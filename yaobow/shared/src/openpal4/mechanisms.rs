@@ -21,7 +21,7 @@ use super::{
     object_component::Pal4ObjectComponent,
     platform_motion::{SequentialMotion, SequentialProgress},
     quake_motion::{QuakeMotion, QuakeMotionProgress},
-    scene::{TAG_OBJECT, object_armature, object_component, play_object_animation},
+    scene::{object_armature, object_component, play_object_animation, TAG_OBJECT},
     vm_context::Pal4VmContext,
 };
 
@@ -172,6 +172,16 @@ impl MotionTaskClock {
     ) -> Option<MotionTaskEvent> {
         self.clock += delta;
         self.update(index, delta, duration, self.clock >= wait)
+    }
+
+    pub(super) fn advance_immediate(
+        &mut self,
+        index: usize,
+        delta: f32,
+        duration: Option<f32>,
+    ) -> Option<MotionTaskEvent> {
+        self.clock += delta;
+        self.update(index, delta, duration, true)
     }
 
     fn update(
@@ -1519,11 +1529,23 @@ pub(crate) fn stored_flag_activation_target(entity: &ComRc<IEntity>) -> bool {
         })
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum TimerTaskKind {
+    Wait { duration: f32 },
+    Script { func: String, wait_for_script: bool },
+    Activate { target: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TimerTask {
+    kind: TimerTaskKind,
+    wait: f32,
+}
+
 pub(crate) struct ObjectTimer {
-    action: TimerAction,
-    duration: f32,
-    waits: [f32; 2],
-    clocks: Option<[MotionTaskClock; 2]>,
+    tasks: Vec<TimerTask>,
+    stored: bool,
+    clocks: Option<Vec<MotionTaskClock>>,
     automatic_pending: bool,
     settling: bool,
     pub(crate) render_ready: bool,
@@ -1539,12 +1561,13 @@ impl ObjectTimer {
                 .and_then(GobProperty::value_i32)
                 .unwrap_or(default)
         };
+        let store = integer(Fixed::STORE, 0);
         if kind != GobObjectType::MACHINE
             || entry.active == 0
             || !entry.research_function.to_string().ok()?.is_empty()
             || integer(Machine::AUTO_TOUCH, 0) != 1
             || integer(Machine::REPEAT, 0) != 1
-            || integer(Fixed::STORE, 0) != 0
+            || !matches!(store, 0 | 1)
             || integer(Fixed::RESEARCH_NUM, -1) != -1
             || integer(Fixed::AUTO_DISAPPEAR, 0) != 0
             || integer(Fixed::HIDE, 0) != 0
@@ -1558,7 +1581,7 @@ impl ObjectTimer {
         {
             return None;
         }
-        let mut tasks = Vec::new();
+        let mut raw_tasks = Vec::new();
         for property in &entry.parameters {
             if let GobProperty::GobPropertyObjectArray(array) = property {
                 if property.name() == Machine::CONDITION {
@@ -1571,58 +1594,80 @@ impl ObjectTimer {
                         return None;
                     }
                 } else if property.name().starts_with(Machine::TASK_LIST_PREFIX) {
-                    tasks.extend(&array.0);
+                    raw_tasks.extend(&array.0);
                 }
             }
         }
-        let [timer, next] = tasks.as_slice() else {
-            return None;
-        };
-        let kind = next.get_property(Task::TYPE)?.value_i32()?;
-        let action = match kind {
-            2 if next.get_property(Task::SCRIPT_WAIT)?.value_i32()? == 0 => TimerAction::Script(
-                next.get_property(Task::SCRIPT_FUNC)?
-                    .value_string()?
-                    .to_owned(),
-            ),
-            15 if next.get_property(Task::ACTIVE_OBJECT_CTRL)?.value_i32()? == 1 => {
-                TimerAction::Activate(
-                    next.get_property(Task::ACTIVE_OBJECT_NAME)?
-                        .value_string()?
-                        .to_owned(),
-                )
-            }
-            _ => return None,
-        };
-        if match &action {
-            TimerAction::Script(name) | TimerAction::Activate(name) => name.is_empty(),
-        } {
+        if raw_tasks.len() < 2 {
             return None;
         }
-        let mut waits = [0.; 2];
-        for (index, (task, kind)) in [(timer, 19), (next, kind)].into_iter().enumerate() {
-            if task.get_property(Task::TYPE)?.value_i32()? != kind
-                || task.get_property(Task::WAIT_MODE)?.value_i32()? != 1
+        let mut tasks = Vec::with_capacity(raw_tasks.len());
+        let mut has_wait = false;
+        let mut has_action = false;
+        for task in raw_tasks {
+            if task.get_property(Task::WAIT_MODE)?.value_i32()? != 1
                 || task.get_property(Task::EXPT_TIME)?.value_f32()? != 0.
             {
                 return None;
             }
-            waits[index] = task.get_property(Task::WAIT_TIME)?.value_f32()?;
-            if !waits[index].is_finite() || waits[index] < 0. {
+            let wait = task.get_property(Task::WAIT_TIME)?.value_f32()?;
+            if !wait.is_finite() || wait < 0. {
                 return None;
             }
+            let kind = match task.get_property(Task::TYPE)?.value_i32()? {
+                19 => {
+                    let duration = task.get_property(Task::TIME_WAIT_MINVAL)?.value_f32()?;
+                    if !duration.is_finite()
+                        || duration < 0.
+                        || task.get_property(Task::TIME_WAIT_MAXVAL)?.value_f32()? != duration
+                    {
+                        return None;
+                    }
+                    has_wait = true;
+                    TimerTaskKind::Wait { duration }
+                }
+                2 => {
+                    let script_wait = task.get_property(Task::SCRIPT_WAIT)?.value_i32()?;
+                    if !matches!(script_wait, 0 | 1) {
+                        return None;
+                    }
+                    let func = task
+                        .get_property(Task::SCRIPT_FUNC)?
+                        .value_string()?
+                        .to_owned();
+                    if func.is_empty() {
+                        return None;
+                    }
+                    has_action = true;
+                    TimerTaskKind::Script {
+                        func,
+                        wait_for_script: script_wait == 1,
+                    }
+                }
+                15 => {
+                    if task.get_property(Task::ACTIVE_OBJECT_CTRL)?.value_i32()? != 1 {
+                        return None;
+                    }
+                    let target = task
+                        .get_property(Task::ACTIVE_OBJECT_NAME)?
+                        .value_string()?
+                        .to_owned();
+                    if target.is_empty() {
+                        return None;
+                    }
+                    has_action = true;
+                    TimerTaskKind::Activate { target }
+                }
+                _ => return None,
+            };
+            tasks.push(TimerTask { kind, wait });
         }
-        let duration = timer.get_property(Task::TIME_WAIT_MINVAL)?.value_f32()?;
-        if !duration.is_finite()
-            || duration < 0.
-            || timer.get_property(Task::TIME_WAIT_MAXVAL)?.value_f32()? != duration
-        {
+        if !has_wait || !has_action {
             return None;
         }
         Some(RefCell::new(Self {
-            action,
-            duration,
-            waits,
+            tasks,
+            stored: store == 1,
             clocks: None,
             automatic_pending: true,
             settling: false,
@@ -1636,56 +1681,61 @@ impl ObjectTimer {
         module: &crate::scripting::angelscript::ScriptModule,
         scene: &ComRc<radiance::comdef::IScene>,
     ) -> bool {
-        use crate::scripting::angelscript::{AsInst, disasm};
-        let script = match &self.action {
-            TimerAction::Activate(name) => {
-                return scene
-                    .find_entities_by_tag(TAG_OBJECT)
-                    .iter()
-                    .find(|entity| entity.name() == *name)
-                    .is_some_and(activation_target);
-            }
-            TimerAction::Script(name) => name,
-        };
-        let Some(function) = module
-            .functions
-            .iter()
-            .find(|function| function.name == *script)
-        else {
-            return false;
-        };
+        use crate::scripting::angelscript::{disasm, AsInst};
         let global = super::scripting::create_context();
-        disasm(function)
-            .iter()
-            .all(|instruction| match instruction.inst {
-                AsInst::CallSys { function_index } => {
-                    let Some(index) = function_index
-                        .checked_neg()
-                        .and_then(|index| index.checked_sub(1))
-                    else {
-                        return false;
-                    };
-                    global
-                        .functions()
-                        .get(index as usize)
-                        .is_some_and(|function| {
-                            matches!(
-                                function.name.as_str(),
-                                "string@"
-                                    | "string.operator="
-                                    | "string.operator+="
-                                    | "string.AddAssignIntToString"
-                                    | "giIMMBegin"
-                                    | "giIMMEnd"
-                                    | "giGetVisibleObject"
-                                    | "giGOBReset"
-                                    | "giSetObjectVisible"
-                            )
-                        })
-                }
-                AsInst::Call { .. } | AsInst::CallBnd { .. } => false,
-                _ => true,
-            })
+        self.tasks.iter().all(|task| match &task.kind {
+            TimerTaskKind::Wait { .. } => true,
+            TimerTaskKind::Activate { target } => scene
+                .find_entities_by_tag(TAG_OBJECT)
+                .iter()
+                .find(|entity| entity.name() == *target)
+                .is_some_and(activation_target),
+            TimerTaskKind::Script { func, .. } => {
+                let Some(function) = module
+                    .functions
+                    .iter()
+                    .find(|function| function.name == *func)
+                else {
+                    return false;
+                };
+                disasm(function)
+                    .iter()
+                    .all(|instruction| match instruction.inst {
+                        AsInst::CallSys { function_index } => {
+                            let Some(index) = function_index
+                                .checked_neg()
+                                .and_then(|index| index.checked_sub(1))
+                            else {
+                                return false;
+                            };
+                            global
+                                .functions()
+                                .get(index as usize)
+                                .is_some_and(|function| {
+                                    matches!(
+                                        function.name.as_str(),
+                                        "string@"
+                                            | "string.operator="
+                                            | "string.operator+="
+                                            | "string.AddAssignIntToString"
+                                            | "giIMMBegin"
+                                            | "giIMMEnd"
+                                            | "giGetVisibleObject"
+                                            | "giGOBReset"
+                                            | "giSetObjectVisible"
+                                            | "giOBJBlendOut"
+                                            | "giOBJBlendIn"
+                                            | "giGOBSetPosition"
+                                            | "giObjectDoAction"
+                                            | "giGOBMovment"
+                                    )
+                                })
+                        }
+                        AsInst::Call { .. } | AsInst::CallBnd { .. } => false,
+                        _ => true,
+                    })
+            }
+        })
     }
 
     fn start(&mut self) -> bool {
@@ -1693,53 +1743,93 @@ impl ObjectTimer {
             return false;
         }
         self.automatic_pending = false;
-        self.clocks = Some([MotionTaskClock::new(); 2]);
+        self.clocks = Some(vec![MotionTaskClock::new(); self.tasks.len()]);
         true
     }
 
+    #[cfg(test)]
     fn advance(&mut self, delta: f32) -> Option<TimerAction> {
+        self.advance_with_scripts(delta, |_| false)
+            .into_iter()
+            .next()
+    }
+
+    fn advance_with_scripts(
+        &mut self,
+        delta: f32,
+        mut is_script_running: impl FnMut(&str) -> bool,
+    ) -> Vec<TimerAction> {
         if !delta.is_finite() || delta <= 0. || !self.render_ready || !self.action_ready {
-            return None;
+            return Vec::new();
         }
         if self.automatic_pending || self.settling {
             self.settling = false;
             self.start();
-            return None;
+            return Vec::new();
         }
-        let clocks = self.clocks.as_mut()?;
+        let Some(clocks) = self.clocks.as_mut() else {
+            return Vec::new();
+        };
         if clocks
             .iter()
             .all(|clock| clock.phase == TaskPhase::Finished)
         {
             self.clocks = None;
             self.settling = true;
-            return None;
+            return Vec::new();
         }
-        if clocks[0].phase == TaskPhase::Running {
-            clocks[0].clock += delta;
-            clocks[0].elapsed += delta;
-            // Native task19 finishes only after elapsed > sampled duration.
-            if clocks[0].elapsed > self.duration {
-                clocks[0].phase = TaskPhase::Finished;
-                clocks[0].finished_at = clocks[0].clock;
+        let mut actions = Vec::new();
+        for (index, task) in self.tasks.iter().enumerate() {
+            let prev = index.checked_sub(1).map(|p| clocks[p]);
+            match &task.kind {
+                TimerTaskKind::Wait { duration } => {
+                    if clocks[index].phase == TaskPhase::Running {
+                        clocks[index].clock += delta;
+                        clocks[index].elapsed += delta;
+                        // Native task19 finishes only after elapsed > sampled duration.
+                        if clocks[index].elapsed > *duration {
+                            clocks[index].phase = TaskPhase::Finished;
+                            clocks[index].finished_at = clocks[index].clock;
+                        }
+                    } else if clocks[index].phase == TaskPhase::Waiting {
+                        clocks[index].advance(index, prev, delta, task.wait, Some(*duration));
+                    }
+                }
+                TimerTaskKind::Script {
+                    func,
+                    wait_for_script,
+                } => {
+                    if clocks[index].phase == TaskPhase::Running {
+                        clocks[index].clock += delta;
+                        if !*wait_for_script || !is_script_running(func) {
+                            clocks[index].phase = TaskPhase::Finished;
+                            clocks[index].finished_at = clocks[index].clock;
+                        }
+                    } else if clocks[index].phase == TaskPhase::Waiting
+                        && matches!(
+                            clocks[index].advance(index, prev, delta, task.wait, None),
+                            Some(MotionTaskEvent::Started(_))
+                        )
+                    {
+                        actions.push(TimerAction::Script(func.clone()));
+                    }
+                }
+                TimerTaskKind::Activate { target } => {
+                    if clocks[index].phase == TaskPhase::Waiting
+                        && matches!(
+                            clocks[index].advance(index, prev, delta, task.wait, None),
+                            Some(MotionTaskEvent::Started(_))
+                        )
+                    {
+                        // Task15 completes in startup, unlike a nonwaiting script update.
+                        clocks[index].phase = TaskPhase::Finished;
+                        clocks[index].finished_at = clocks[index].clock;
+                        actions.push(TimerAction::Activate(target.clone()));
+                    }
+                }
             }
-        } else if clocks[0].phase == TaskPhase::Waiting {
-            clocks[0].advance(0, None, delta, self.waits[0], Some(self.duration));
         }
-        if clocks[1].phase != TaskPhase::Finished
-            && matches!(
-                clocks[1].advance(1, Some(clocks[0]), delta, self.waits[1], None),
-                Some(MotionTaskEvent::Started(_))
-            )
-        {
-            if matches!(self.action, TimerAction::Activate(_)) {
-                // Task15 completes in startup, unlike a nonwaiting script update.
-                clocks[1].phase = TaskPhase::Finished;
-                clocks[1].finished_at = clocks[1].clock;
-            }
-            return Some(self.action.clone());
-        }
-        None
+        actions
     }
 
     pub(crate) fn cancel(&mut self) {
@@ -2197,10 +2287,14 @@ impl Pal4VmContext {
     pub(crate) fn stop_object_motion_sounds(&self) {
         for entity in self.scene.borrow().scene.find_entities_by_tag(TAG_OBJECT) {
             if let Some(component) = object_component(&entity) {
-                if let Some(controller) = &component.inner::<Pal4ObjectComponent>().traversal {
+                let component = component.inner::<Pal4ObjectComponent>();
+                if let Some(quake) = &component.quake {
+                    quake.borrow_mut().stop_sound();
+                }
+                if let Some(controller) = &component.traversal {
                     controller.borrow_mut().stop_sound();
                 }
-                if let Some(motion) = component.inner::<Pal4ObjectComponent>().motion.as_ref() {
+                if let Some(motion) = component.motion.as_ref() {
                     motion.borrow_mut().stop_sound();
                 }
             }
@@ -2362,6 +2456,45 @@ impl Pal4VmContext {
             }
         }
     }
+
+    pub(crate) fn persist_timer_activation(&self, entity: &ComRc<IEntity>) {
+        let Some(component) = object_component(entity) else {
+            return;
+        };
+        let inner = component.inner::<Pal4ObjectComponent>();
+        let Some(timer) = inner.timer.as_ref() else {
+            return;
+        };
+        if !timer.borrow().stored {
+            return;
+        }
+        let active = inner.active.get();
+        let key = self.reward_key(entity);
+        self.session_mut()
+            .state_mut()
+            .set_timer_activation(key, active);
+    }
+
+    pub(crate) fn restore_timer_activations(&self) {
+        let scene = self.scene.borrow();
+        for entity in scene.object_entities() {
+            let Some(component) = object_component(&entity) else {
+                continue;
+            };
+            let Some(timer) = component.inner::<Pal4ObjectComponent>().timer.as_ref() else {
+                continue;
+            };
+            if !timer.borrow().stored {
+                continue;
+            }
+            if let Some(active) = self
+                .persistent_state()
+                .timer_activation(&self.reward_key(&entity))
+            {
+                scene.enable_object(&entity.name(), active);
+            }
+        }
+    }
 }
 
 impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
@@ -2384,21 +2517,24 @@ impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
             let Some(timer) = component.inner::<Pal4ObjectComponent>().timer.as_ref() else {
                 continue;
             };
-            let action = {
+            let actions = {
                 let mut timer = timer.borrow_mut();
-                timer.advance(delta_sec)
+                timer.advance_with_scripts(delta_sec, |script| {
+                    self.task_script_running(&module, script)
+                })
             };
-            match action {
-                Some(TimerAction::Script(script)) => {
-                    self.start_task_script(module.clone(), &script);
-                    log::debug!("PAL4 timer script: {} -> {}", entity.name(), script);
-                }
-                Some(TimerAction::Activate(target)) => {
-                    if self.vm_context().activate_object(&target, true) {
-                        log::debug!("PAL4 timer activation: {} -> {}", entity.name(), target);
+            for action in actions {
+                match action {
+                    TimerAction::Script(script) => {
+                        self.start_task_script(module.clone(), &script);
+                        log::debug!("PAL4 timer script: {} -> {}", entity.name(), script);
+                    }
+                    TimerAction::Activate(target) => {
+                        if self.vm_context().activate_object(&target, true) {
+                            log::debug!("PAL4 timer activation: {} -> {}", entity.name(), target);
+                        }
                     }
                 }
-                None => {}
             }
         }
     }

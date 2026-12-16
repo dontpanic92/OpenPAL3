@@ -581,6 +581,7 @@ impl OpenPAL4Director {
             app.persist_static_activation(&entity);
             app.persist_effect_activation(&entity);
             app.persist_flag_activation(&entity);
+            app.persist_timer_activation(&entity);
             app.persist_model_activation(&entity);
         }
         let position = Some(app.leader_pos());

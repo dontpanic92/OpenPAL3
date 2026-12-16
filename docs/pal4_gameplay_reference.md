@@ -7621,6 +7621,69 @@ function dispatch table, and AngelScript syscall signatures:
 - `void giStartCombat(string &in combat_scene)`
 - `void giMonsterStopPursuit()`, `void giMonsterSetHide(string &in, bool)`, `void giMonsterSetVisible(string &in, bool)`
 
+### Compound quake machines (`[20]`, `[21]`, `[20, 21]`, `[20, 1]`, `[20, 1, 21]`)
+
+`camera_quake.rs`, `mechanisms.rs`, `persistent_state.rs`, `scene.rs`, and
+`vm_context.rs` now admit all 17 original PAL4 quake machines across 12 scenes
+(the two existing `M19/2` singletons `MO006`/`MO009`, `M17/5:quake`, and all 14
+compound `[20, 21]`/`[20, 1]`/`[20, 1, 21]` sources):
+
+- **Native scheduling (`pal4_dump.exe`):** `GameObjectMachine::Update`
+  (`0x0059f000..0x0059f10f`) and `TaskGroup::Update` (`0x005ec0b0..0x005ec15b`)
+  support `wait_mode` `1` (predecessor finished and `(clock - pred_end) > wait`),
+  `2` (`clock >= wait`), and `3` (immediate `mov al, 1; ret` at
+  `0x005ebeaf..0x005ebeb4`, used by `Q06/Q06H:Jeffect001` task 0 via
+  `MotionTaskClock::advance_immediate`). `auto-disappear` (`+0x190`,
+  `0x0059f0cb..0x0059f0f1`) fires only when `research_num` (`+0x198`) reaches
+  `0`; `GameObjectMachine::Update` does not require `visible`.
+- **Sound ownership (`GOMTaskRotate`, `vt=0x0084c068`):** `OnStart`
+  (`0x00625dd0`) starts the authored rotate sound (`-1` loop, `1` one-shot)
+  and `OnEnd` (`0x00626419..0x00626439`) stops its owned sound handle.
+  `ObjectQuake` owns its `AudioSource` with `Drop` cleanup and participates in
+  `stop_object_motion_sounds`.
+- **Lifecycle & persistence:** Supports `AUTO_TOUCH` (`M03/3:MO001`,
+  `M17/5:quake`), `STORE` (`quake_exhausted` in `Pal4PersistentState`, restored
+  by `restore_object_quakes`), `RESEARCH_NUM` `-1 | 1`, `AUTO_DISAPPEAR`
+  (`M06/1B:Jeffect001`, `M13/1:Jeffect011`), and `enable_object` -> `set_active`.
+
+Validation: all 9 `camera_quake` unit and original-asset tests (covering all 17
+sources) and the full `shared` PAL4 library suite pass. Live authenticated
+`M14/3:Jeffect003` acceptance verified start (`HTTP 200`), busy rejection while
+running (`HTTP 409`), repeat after settlement (`HTTP 200`), and zero error/panic
+log records; owned process and temporary files were removed.
+
+### Multi-stage repeating timers (`M10/10`: `calCloseDoor`, `calOpenDoor`, `calTreasure`)
+
+`mechanisms.rs`, `persistent_state.rs`, `vm_context.rs`, and `director.rs` now
+generalize `ObjectTimer` from 2-task `[19, 2]`/`[19, 15]` programs to arbitrary
+multi-stage alternating `Task 19` (`TimeWait`), `Task 2` (`Script`, both
+`script_wait=0` and `script_wait=1`), and `Task 15` (`Activate`) programs:
+
+- **`M10/10` admission:** Admits `calCloseDoor` (`[19, 2, 19, 2, 19, 2]`,
+  `func7010..func7012`), `calOpenDoor` (`[2, 19, 2, 19, 2, 19]`,
+  `func7007..func7009` with `script_wait=1` on `func7009` polled via
+  `ScriptVm::task_script_running`), and `calTreasure`
+  (`[19, 2, 19, 2, 19, 2, 19]`, `func7013..func7015`). Extends
+  `ObjectTimer::action_available`'s allowlist with the five already-implemented
+  sysfns used by `M10.csb` (`giOBJBlendOut`, `giOBJBlendIn`, `giGOBSetPosition`,
+  `giObjectDoAction`, `giGOBMovment`), keeping `M13/1:calculagraphMst`
+  (`giMSTBlendIn`) and `M11/1:auto_weather` (random range) gated.
+- **Native `STORE=1` persistence (`pal4_dump.exe`):** `GameObjectMachine::Load`
+  (`0x005a2090..0x005a227f`) does not serialize `TaskGroup` timer clocks; it
+  restores `active` via `SetActive` (`vtable+0x9c`, `0x005a1990`), which resets
+  task groups and auto-starts active `AUTO_TOUCH` machines. `timer_activations`
+  in `Pal4PersistentState` persists and restores stored timers' `active` flag
+  via `persist_timer_activation` / `restore_timer_activations`.
+
+Validation: all 4 `timer` unit/original-asset tests (including
+`multi_stage_timer_waits_for_script_and_repeats_all_stages` and
+`original_m10_10_multi_stage_timers_admit_all_three_and_schedule_natively`) and
+all 227 `shared` PAL4 library tests pass. Live authenticated `M10/10` acceptance
+verified `calOpenDoor` (`door02` blended out), `calTreasure` multi-stage
+rotation (`treasure02` -> `treasure03`), `timer_activations` save/reload
+restoration (`calOpenDoor` disabled across reload), and zero error/panic log
+records; owned process and temporary files were removed.
+
 
 
 

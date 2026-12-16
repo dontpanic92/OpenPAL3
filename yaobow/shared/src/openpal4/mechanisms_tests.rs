@@ -209,17 +209,15 @@ fn original_rotation_doors_capture_yaw_preserve_placement_and_restore_every_tick
         assert!(!completed.running());
         assert!(!completed.start(&reloaded));
         motion.cancel();
-        assert!(
-            motion
-                .linear
-                .as_ref()
-                .unwrap()
-                .yaw
-                .as_ref()
-                .unwrap()
-                .start
-                .is_none()
-        );
+        assert!(motion
+            .linear
+            .as_ref()
+            .unwrap()
+            .yaw
+            .as_ref()
+            .unwrap()
+            .start
+            .is_none());
         let pose = *entity.transform().borrow().matrix();
         motion.advance(&entity, 100.);
         assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
@@ -297,12 +295,12 @@ fn original_timed_activation_preserves_pose_and_rejects_incomplete_targets() {
     );
     assert!(!scene.object_active("flag"));
     timer.action_ready = true;
-    timer.duration = 0.5;
+    timer.tasks[0].kind = TimerTaskKind::Wait { duration: 0.5 };
     let mut starts = Vec::new();
     for tick in 0..22 {
         if let Some(action) = timer.advance(0.25) {
             assert_eq!(action, TimerAction::Activate("flag".into()));
-            assert_eq!(timer.clocks.unwrap()[1].phase, TaskPhase::Finished);
+            assert_eq!(timer.clocks.as_ref().unwrap()[1].phase, TaskPhase::Finished);
             assert!(scene.activate_object_flag("flag", true));
             assert!(scene.object_active("flag"));
             assert!(entity.enabled());
@@ -462,8 +460,10 @@ fn original_rendered_activation_targets_require_complete_registered_motion_progr
         let mut timer = ObjectTimer::from_entry(timer_entry, GobObjectType::MACHINE)
             .unwrap()
             .into_inner();
-        timer.action = TimerAction::Activate(target.into());
-        timer.duration = 0.1;
+        timer.tasks[1].kind = TimerTaskKind::Activate {
+            target: target.into(),
+        };
+        timer.tasks[0].kind = TimerTaskKind::Wait { duration: 0.1 };
         timer.render_ready = true;
         let scene = Pal4Scene::new_empty();
         assert!(!timer.action_available(&module, &scene.scene));
@@ -502,7 +502,7 @@ fn original_rendered_activation_targets_require_complete_registered_motion_progr
         timer.action_ready = true;
         let action = (0..10).find_map(|_| timer.advance(0.1)).unwrap();
         assert_eq!(action, TimerAction::Activate(target.into()));
-        assert_eq!(timer.clocks.unwrap()[1].phase, TaskPhase::Finished);
+        assert_eq!(timer.clocks.as_ref().unwrap()[1].phase, TaskPhase::Finished);
         scene.activate_object(target, true).unwrap();
         assert!(entity.enabled() && entity.visible() && scene.object_active(target));
         assert!(motion.borrow().running());
@@ -551,7 +551,7 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
     for (scene, block, name, supported) in [
         ("M06", "1A", "playerRot", true),
         ("M10", "1", "calCtrl", true),
-        ("M13", "1", "calculagraphMst", false),
+        ("M13", "1", "calculagraphMst", true),
         ("M11", "1", "auto_weather", false),
         ("M03", "3", "calMst", true),
     ] {
@@ -593,19 +593,19 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
         assert!(!timer.action_available(&missing, &target_scene.scene));
         assert!(timer.advance(1000.).is_none(), "render gate");
         timer.render_ready = true;
-        timer.duration = 0.5;
+        timer.tasks[0].kind = TimerTaskKind::Wait { duration: 0.5 };
         let mut starts = Vec::new();
         for tick in 0..28 {
             if timer.advance(0.25).is_some() {
                 starts.push(tick);
             }
-            let before = serde_json::to_value(timer.clocks).unwrap();
+            let before = serde_json::to_value(&timer.clocks).unwrap();
             assert!(timer.advance(0.).is_none());
             assert!(timer.advance(f32::NAN).is_none());
-            assert_eq!(before, serde_json::to_value(timer.clocks).unwrap());
+            assert_eq!(before, serde_json::to_value(&timer.clocks).unwrap());
             if tick == 3 {
-                assert_eq!(timer.clocks.unwrap()[0].elapsed, 0.5);
-                assert_eq!(timer.clocks.unwrap()[0].phase, TaskPhase::Running);
+                assert_eq!(timer.clocks.as_ref().unwrap()[0].elapsed, 0.5);
+                assert_eq!(timer.clocks.as_ref().unwrap()[0].phase, TaskPhase::Running);
                 assert!(!timer.start());
             }
         }
@@ -620,7 +620,7 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
         let mut invalid = entry.clone();
         for property in &mut invalid.properties {
             if let GobProperty::GobPropertyI32(property) = property {
-                if property.name == Fixed::STORE {
+                if property.name == Fixed::RESEARCH_NUM {
                     property.value = 1;
                 }
             }
@@ -660,6 +660,166 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
             .unwrap()
             .borrow();
         assert!(timer.clocks.is_none() && !timer.automatic_pending && !timer.settling);
+    }
+}
+
+#[test]
+fn multi_stage_timer_waits_for_script_and_repeats_all_stages() {
+    let mut timer = ObjectTimer {
+        tasks: vec![
+            TimerTask {
+                kind: TimerTaskKind::Script {
+                    func: "stage_a".into(),
+                    wait_for_script: false,
+                },
+                wait: 0.,
+            },
+            TimerTask {
+                kind: TimerTaskKind::Wait { duration: 0.5 },
+                wait: 0.,
+            },
+            TimerTask {
+                kind: TimerTaskKind::Script {
+                    func: "stage_b".into(),
+                    wait_for_script: true,
+                },
+                wait: 0.,
+            },
+            TimerTask {
+                kind: TimerTaskKind::Wait { duration: 0.25 },
+                wait: 0.,
+            },
+        ],
+        stored: true,
+        clocks: None,
+        automatic_pending: true,
+        settling: false,
+        render_ready: true,
+        action_ready: true,
+    };
+
+    let mut running_b_ticks = 0usize;
+    let mut fired = Vec::new();
+    for tick in 0..45 {
+        let actions = timer.advance_with_scripts(0.25, |name| {
+            if name == "stage_b" && running_b_ticks > 0 {
+                running_b_ticks -= 1;
+                true
+            } else {
+                false
+            }
+        });
+        for action in actions {
+            if let TimerAction::Script(name) = action {
+                if name == "stage_b" {
+                    // Hold stage_b active for 3 ticks before letting the trailing wait start.
+                    running_b_ticks = 3;
+                }
+                fired.push((tick, name));
+            }
+        }
+    }
+
+    // First cycle:
+    // tick 0: automatic_pending -> start
+    // tick 1: stage_a starts (Running)
+    // tick 2: stage_a finishes
+    // tick 3: wait 0.5 starts
+    // tick 4..5: elapsed=0.25, 0.50 (<= 0.5)
+    // tick 6: elapsed=0.75 (> 0.5) -> wait finishes
+    // tick 7: stage_b starts (running_b_ticks=3)
+    // tick 8,9,10: stage_b stays Running while script is running
+    // tick 11: stage_b finishes
+    // tick 12: wait 0.25 starts
+    // tick 13: elapsed=0.25 (<= 0.25)
+    // tick 14: elapsed=0.50 (> 0.25) -> wait finishes
+    // tick 15: all Finished -> settling
+    // tick 16: settling -> restart
+    // tick 17: stage_a starts (2nd cycle!)
+    assert_eq!(fired[0], (1, "stage_a".into()));
+    assert_eq!(fired[1], (7, "stage_b".into()));
+    assert_eq!(fired[2], (17, "stage_a".into()));
+    assert_eq!(fired[3], (23, "stage_b".into()));
+}
+
+#[test]
+#[ignore = "requires local original PAL4 assets via PAL4_ASSET_ROOT"]
+fn original_m10_10_multi_stage_timers_admit_all_three_and_schedule_natively() {
+    use crate::scripting::angelscript::ScriptModule;
+    use common::store_ext::StoreExt2;
+    use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+    let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+    let gob = GobFile::read(&mut std::io::Cursor::new(
+        vfs.read_to_end("/gamedata/scenedata/M10/10/GameObjs.gob")
+            .unwrap(),
+    ))
+    .unwrap();
+    let module =
+        ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M10.csb").unwrap())
+            .unwrap();
+    let target_scene = super::super::scene::Pal4Scene::new_empty();
+
+    for (name, expected_tasks, expected_funcs) in [
+        (
+            "calCloseDoor",
+            6usize,
+            vec!["func7010", "func7011", "func7012"],
+        ),
+        (
+            "calOpenDoor",
+            6usize,
+            vec!["func7007", "func7008", "func7009"],
+        ),
+        (
+            "calTreasure",
+            7usize,
+            vec!["func7013", "func7014", "func7015"],
+        ),
+    ] {
+        let index = gob
+            .entries
+            .iter()
+            .position(|entry| entry.name.to_string().unwrap() == name)
+            .unwrap();
+        let entry = &gob.entries[index];
+        let mut timer = ObjectTimer::from_entry(entry, gob.header.object_types[index])
+            .unwrap_or_else(|| panic!("expected M10/10:{name} to be admitted"))
+            .into_inner();
+        assert!(timer.stored, "{name} has STORE=1");
+        assert!(timer.render_ready, "{name} has CLIP=0");
+        assert_eq!(timer.tasks.len(), expected_tasks);
+        assert!(
+            timer.action_available(&module, &target_scene.scene),
+            "all callbacks of M10/10:{name} should be supported"
+        );
+        timer.action_ready = true;
+        // Scale waits down to 0.1s so we can step two full cycles fast.
+        for task in &mut timer.tasks {
+            if let TimerTaskKind::Wait { duration } = &mut task.kind {
+                *duration = 0.1;
+            }
+        }
+        let mut seen = Vec::new();
+        for _ in 0..80 {
+            for action in timer.advance_with_scripts(0.1, |_| false) {
+                if let TimerAction::Script(func) = action {
+                    seen.push(func);
+                }
+            }
+            if seen.len() >= expected_funcs.len() * 2 {
+                break;
+            }
+        }
+        let expected_two_cycles: Vec<String> = expected_funcs
+            .iter()
+            .chain(expected_funcs.iter())
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(
+            &seen[..expected_two_cycles.len()],
+            expected_two_cycles.as_slice(),
+            "M10/10:{name} should execute all stages in order and repeat"
+        );
     }
 }
 
@@ -709,13 +869,11 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
                 .position(|entry| entry.name.to_string().unwrap() == *target)
                 .unwrap();
             let entry = &gob.entries[index];
-            assert!(
-                super::super::scene::continuous_rotation_speed(
-                    entry,
-                    gob.header.object_types[index],
-                )
-                .is_some()
-            );
+            assert!(super::super::scene::continuous_rotation_speed(
+                entry,
+                gob.header.object_types[index],
+            )
+            .is_some());
             let entity = CoreEntity::create(target.clone(), true);
             let component = Pal4ObjectComponent::create(
                 entry.clone(),
@@ -975,7 +1133,7 @@ fn original_forward_sequence_is_manual_reaches_both_waypoints_and_never_rolls_ba
 use super::super::{
     comdef::IPal4ObjectComponent,
     scene::Pal4Scene,
-    states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState},
+    states::persistent_state::{Pal4PersistentState, PAL4_APP_NAME},
 };
 use super::*;
 use radiance::{
@@ -1201,10 +1359,11 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
                 .iter()
                 .position(|entry| entry.name.to_string().unwrap() == switch.borrow().target)
                 .unwrap();
-            assert!(
-                ObjectMotion::from_entry(&gob.entries[target], gob.header.object_types[target])
-                    .is_some()
-            );
+            assert!(ObjectMotion::from_entry(
+                &gob.entries[target],
+                gob.header.object_types[target]
+            )
+            .is_some());
             let animation = format!(
                 "/{}{}.anm",
                 entry.folder.to_string().unwrap(),
@@ -1265,14 +1424,12 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
             assert!(scene.test_interaction(input(), 0).is_none());
             assert!(scene.reset_object(&entity.name()));
             for _ in 0..2 {
-                assert!(
-                    !component
-                        .switch
-                        .as_ref()
-                        .unwrap()
-                        .borrow_mut()
-                        .advance(1., false, false)
-                );
+                assert!(!component
+                    .switch
+                    .as_ref()
+                    .unwrap()
+                    .borrow_mut()
+                    .advance(1., false, false));
             }
         }
     }
@@ -2468,10 +2625,9 @@ fn original_motion_metadata_reset_sound_and_unsupported_platforms() {
         assert_eq!(parsed.borrow().stored, stored);
         assert_eq!(parsed.borrow().sound.as_deref(), sound);
         if let Some(sound) = sound {
-            assert!(
-                vfs.read_to_end(&format!("/gamedata/PALSound/{sound}.wav"))
-                    .is_ok()
-            );
+            assert!(vfs
+                .read_to_end(&format!("/gamedata/PALSound/{sound}.wav"))
+                .is_ok());
             let mut unsupported = entry.clone();
             for property in &mut unsupported.parameters {
                 if let GobProperty::GobPropertyObjectArray(array) = property {
@@ -2626,10 +2782,9 @@ fn original_linear_platforms_restore_tasks_and_tilted_poses_and_reach_their_targ
         assert_eq!(original.sound.as_deref(), sound);
         assert_eq!(original.progress.remaining, -1);
         if let Some(sound) = sound {
-            assert!(
-                vfs.read_to_end(&format!("/gamedata/PALSound/{sound}.wav"))
-                    .is_ok()
-            );
+            assert!(vfs
+                .read_to_end(&format!("/gamedata/PALSound/{sound}.wav"))
+                .is_ok());
         }
         let entity = CoreEntity::create(name.into(), true);
         entity

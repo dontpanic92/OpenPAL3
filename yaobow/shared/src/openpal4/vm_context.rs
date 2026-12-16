@@ -77,7 +77,7 @@ pub struct PartySnapshot {
 use super::{
     actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimation, Pal4ActorAnimationConfig},
     asset_loader::AssetLoader,
-    scene::{Pal4Scene, object_armature, play_object_animation},
+    scene::{object_armature, play_object_animation, Pal4Scene},
     session::Pal4Session,
     states::persistent_state::Pal4PersistentState,
 };
@@ -663,6 +663,7 @@ impl Pal4VmContext {
             self.persist_static_activation(&object);
             self.persist_effect_activation(&object);
             self.persist_flag_activation(&object);
+            self.persist_timer_activation(&object);
             self.persist_model_activation(&object);
         }
     }
@@ -676,6 +677,7 @@ impl Pal4VmContext {
         self.persist_static_activation(&entity);
         self.persist_effect_activation(&entity);
         self.persist_flag_activation(&entity);
+        self.persist_timer_activation(&entity);
         self.persist_model_activation(&entity);
         true
     }
@@ -1391,6 +1393,8 @@ impl Pal4VmContext {
         self.restore_static_activations();
         self.restore_effect_activations();
         self.restore_flag_activations();
+        self.restore_timer_activations();
+        self.restore_object_quakes();
         self.restore_item_callback_visibility();
         self.restore_traversal_controllers();
         self.script_music_active = false;
@@ -2485,7 +2489,7 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_camera_distance_deltas_preserve_the_selected_anchor_and_saved_orbit() {
-        use super::{Pal4PersistentState, Transform, Vec3, adjust_camera_distance};
+        use super::{adjust_camera_distance, Pal4PersistentState, Transform, Vec3};
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::cam::CameraDataFile};
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
@@ -2557,7 +2561,7 @@ mod tests {
 
     #[test]
     fn camera_distance_handles_vertical_views_and_rejects_invalid_changes_atomically() {
-        use super::{Pal4PersistentState, Transform, Vec3, adjust_camera_distance};
+        use super::{adjust_camera_distance, Pal4PersistentState, Transform, Vec3};
         let target = Vec3::new(10., 20., 30.);
         let mut transform = Transform::new();
         transform
@@ -2664,7 +2668,7 @@ mod tests {
 
     #[test]
     fn camera_orbit_crosses_yaw_seam_and_rejects_unknown_or_rolled_targets() {
-        use super::{CameraOrbit, Transform, Vec3, camera_faces_target};
+        use super::{camera_faces_target, CameraOrbit, Transform, Vec3};
         let target = fileformats::pal4::cam::CameraOrbitTarget {
             look_at: [0.; 3],
             cached_eye: [0.174524, 0., 9.998477],

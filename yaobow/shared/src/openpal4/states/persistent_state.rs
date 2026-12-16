@@ -173,6 +173,10 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     flag_activations: HashMap<String, bool>,
     #[serde(default)]
+    quake_exhausted: HashMap<String, bool>,
+    #[serde(default)]
+    timer_activations: HashMap<String, bool>,
+    #[serde(default)]
     model_activations: HashMap<String, bool>,
     #[serde(default)]
     recent_properties: Vec<i32>,
@@ -311,6 +315,8 @@ impl Pal4PersistentState {
             static_activations: HashMap::new(),
             effect_activations: HashMap::new(),
             flag_activations: HashMap::new(),
+            quake_exhausted: HashMap::new(),
+            timer_activations: HashMap::new(),
             model_activations: HashMap::new(),
             recent_properties: Vec::new(),
             property_acquisition_order: Vec::new(),
@@ -599,6 +605,26 @@ impl Pal4PersistentState {
 
     pub(crate) fn set_flag_activation(&mut self, key: String, active: bool) {
         self.flag_activations.insert(key, active);
+    }
+
+    pub(crate) fn quake_exhausted(&self, key: &str) -> bool {
+        self.quake_exhausted.get(key).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn set_quake_exhausted(&mut self, key: String, exhausted: bool) {
+        if exhausted {
+            self.quake_exhausted.insert(key, true);
+        } else {
+            self.quake_exhausted.remove(&key);
+        }
+    }
+
+    pub(crate) fn timer_activation(&self, key: &str) -> Option<bool> {
+        self.timer_activations.get(key).copied()
+    }
+
+    pub(crate) fn set_timer_activation(&mut self, key: String, active: bool) {
+        self.timer_activations.insert(key, active);
     }
 
     pub(crate) fn model_activation(&self, key: &str) -> Option<bool> {

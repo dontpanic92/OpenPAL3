@@ -6,7 +6,8 @@ use fileformats::pal4::gob::{
     GobObjectType, GobProperty,
 };
 use radiance::{
-    comdef::{IEntity, ISceneExt},
+    audio::{AudioSource, Codec},
+    comdef::{IEntity, IEntityExt, ISceneExt},
     math::{Transform, Vec3},
 };
 use serde::{Deserialize, Serialize};
@@ -120,11 +121,44 @@ pub(super) enum Action {
     Stop,
 }
 
-pub(crate) struct ObjectQuake {
-    action: Action,
+#[derive(Clone, Debug)]
+enum QuakeTaskKind {
+    Start(QuakeParameters),
+    Stop,
+    RotateSound { sound: String, looping: bool },
+}
+
+#[derive(Clone, Debug)]
+struct QuakeTask {
+    kind: QuakeTaskKind,
+    wait_mode: i32,
     wait: f32,
     expected: f32,
-    clock: Option<MotionTaskClock>,
+}
+
+#[derive(Default)]
+struct QuakeTickOutcome {
+    actions: Vec<Action>,
+    start_sound: Option<(String, bool)>,
+    disappear: bool,
+    settled: bool,
+}
+
+pub(crate) struct ObjectQuake {
+    tasks: Vec<QuakeTask>,
+    clocks: Option<Vec<MotionTaskClock>>,
+    automatic: bool,
+    automatic_pending: bool,
+    stored: bool,
+    auto_disappear: bool,
+    remaining_uses: Option<i32>,
+    sound_source: Option<Box<dyn AudioSource>>,
+}
+
+impl Drop for ObjectQuake {
+    fn drop(&mut self) {
+        self.stop_sound();
+    }
 }
 
 impl ObjectQuake {
@@ -136,16 +170,20 @@ impl ObjectQuake {
                 .and_then(GobProperty::value_i32)
                 .unwrap_or(default)
         };
+        let automatic = integer(Machine::AUTO_TOUCH, 0);
+        let stored = integer(Fixed::STORE, 0);
+        let research_num = integer(Fixed::RESEARCH_NUM, -1);
+        let auto_disappear = integer(Fixed::AUTO_DISAPPEAR, 0);
         if kind != GobObjectType::MACHINE
-            || entry.flags != [1, 0, 0]
+            || !matches!(entry.flags, [1, 0, 0] | [0, 0, 0])
             || !entry.research_function.to_string().ok()?.is_empty()
-            || integer(Machine::AUTO_TOUCH, 0) != 0
+            || !matches!(automatic, 0 | 1)
             || integer(Machine::REPEAT, 0) != 0
-            || integer(Fixed::STORE, 0) != 0
-            || integer(Fixed::RESEARCH_NUM, -1) != -1
-            || integer(Fixed::CLIP, 0) != 0
+            || !matches!(stored, 0 | 1)
+            || !matches!(research_num, -1 | 1)
+            || !matches!(integer(Fixed::CLIP, 0), 0 | 1)
             || integer(Fixed::CAMERA_COLLIDE, 0) != 0
-            || integer(Fixed::AUTO_DISAPPEAR, 0) != 0
+            || !matches!(auto_disappear, 0 | 1)
             || integer(Fixed::HIDE, 0) != 0
             || integer(Fixed::VALIDFOR, -1) != -1
             || integer(Fixed::MARKER, 0) != 0
@@ -161,7 +199,12 @@ impl ObjectQuake {
         {
             return None;
         }
-        let mut tasks = Vec::new();
+        let is_mc_dummy = entry.file_name.to_string().is_ok_and(|name| name == "MC")
+            && entry
+                .folder
+                .to_string()
+                .is_ok_and(|folder| folder.eq_ignore_ascii_case("gamedata\\PALObject\\MC\\"));
+        let mut raw_tasks = Vec::new();
         for property in &entry.parameters {
             if let GobProperty::GobPropertyObjectArray(array) = property {
                 if property.name() == Machine::CONDITION {
@@ -174,65 +217,189 @@ impl ObjectQuake {
                         return None;
                     }
                 } else if property.name().starts_with(Machine::TASK_LIST_PREFIX) {
-                    tasks.extend(&array.0);
+                    raw_tasks.extend(&array.0);
                 }
             }
         }
-        let [task] = tasks.as_slice() else {
-            return None;
-        };
-        let action = match task.get_property(Task::TYPE)?.value_i32()? {
-            20 => Action::Start(QuakeParameters::from_task(task)?),
-            21 => Action::Stop,
-            _ => return None,
-        };
-        let mode = task.get_property(Task::WAIT_MODE)?.value_i32()?;
-        let wait = task.get_property(Task::WAIT_TIME)?.value_f32()?;
-        let expected = task.get_property(Task::EXPT_TIME)?.value_f32()?;
-        if !matches!(mode, 1 | 2)
-            || !wait.is_finite()
-            || wait < 0.
-            || !expected.is_finite()
-            || expected < 0.
-        {
+        if raw_tasks.is_empty() || raw_tasks.len() > 3 {
             return None;
         }
+        let mut tasks = Vec::with_capacity(raw_tasks.len());
+        let mut has_quake_task = false;
+        for task in raw_tasks {
+            let mode = task.get_property(Task::WAIT_MODE)?.value_i32()?;
+            let wait = task.get_property(Task::WAIT_TIME)?.value_f32()?;
+            let expected = task.get_property(Task::EXPT_TIME)?.value_f32()?;
+            if !matches!(mode, 1 | 2 | 3)
+                || !wait.is_finite()
+                || wait < 0.
+                || !expected.is_finite()
+                || expected < 0.
+            {
+                return None;
+            }
+            let kind = match task.get_property(Task::TYPE)?.value_i32()? {
+                20 => {
+                    has_quake_task = true;
+                    QuakeTaskKind::Start(QuakeParameters::from_task(task)?)
+                }
+                21 => {
+                    has_quake_task = true;
+                    QuakeTaskKind::Stop
+                }
+                1 if is_mc_dummy && expected > 0. => {
+                    if task
+                        .get_property(Task::ROTATE_EFFECT_NAME)?
+                        .value_string()?
+                        != ""
+                    {
+                        return None;
+                    }
+                    let sound = task.get_property(Task::ROTATE_SOUND_NAME)?.value_string()?;
+                    let sound_time = task.get_property(Task::ROTATE_SOUND_TIME)?.value_i32()?;
+                    if sound.is_empty() || !matches!(sound_time, -1 | 1) {
+                        return None;
+                    }
+                    for prop in [
+                        Task::ROTATE_TARGET_X,
+                        Task::ROTATE_TARGET_Y,
+                        Task::ROTATE_TARGET_Z,
+                    ] {
+                        if !task.get_property(prop)?.value_f32()?.is_finite() {
+                            return None;
+                        }
+                    }
+                    QuakeTaskKind::RotateSound {
+                        sound: sound.to_owned(),
+                        looping: sound_time == -1,
+                    }
+                }
+                _ => return None,
+            };
+            tasks.push(QuakeTask {
+                kind,
+                wait_mode: mode,
+                wait,
+                expected,
+            });
+        }
+        if !has_quake_task {
+            return None;
+        }
+        let automatic = automatic != 0;
         Some(RefCell::new(Self {
-            action,
-            wait,
-            expected,
-            clock: None,
+            tasks,
+            clocks: None,
+            automatic,
+            automatic_pending: automatic && entry.active != 0,
+            stored: stored != 0,
+            auto_disappear: auto_disappear != 0,
+            remaining_uses: (research_num > 0).then_some(research_num),
+            sound_source: None,
         }))
     }
 
     pub fn available(&self) -> bool {
-        self.clock.is_none()
+        self.clocks.is_none() && self.remaining_uses.is_none_or(|uses| uses > 0)
     }
 
     fn begin(&mut self) -> bool {
         if !self.available() {
             return false;
         }
-        self.clock = Some(MotionTaskClock::new());
+        self.automatic_pending = false;
+        if let Some(uses) = &mut self.remaining_uses {
+            *uses -= 1;
+        }
+        self.clocks = Some(vec![MotionTaskClock::new(); self.tasks.len()]);
         true
     }
 
-    fn advance(&mut self, delta: f32) -> Option<Action> {
+    fn advance(&mut self, delta: f32) -> QuakeTickOutcome {
+        let mut outcome = QuakeTickOutcome::default();
         if !delta.is_finite() || delta <= 0. {
-            return None;
+            return outcome;
         }
-        let clock = self.clock.as_mut()?;
-        if clock.phase == TaskPhase::Finished {
-            self.cancel();
-            return None;
+        let Some(mut clocks) = self.clocks.take() else {
+            return outcome;
+        };
+        if clocks
+            .iter()
+            .all(|clock| clock.phase == TaskPhase::Finished)
+        {
+            self.stop_sound();
+            outcome.settled = true;
+            if self.remaining_uses == Some(0) && self.auto_disappear {
+                outcome.disappear = true;
+            }
+            return outcome;
         }
-        // With no predecessor, both native wait modes use the group clock.
-        let event = clock.advance_group_relative(0, delta, self.wait, Some(self.expected));
-        matches!(event, Some(MotionTaskEvent::Started(_))).then_some(self.action)
+        let mut stop_sound = false;
+        for (index, task) in self.tasks.iter().enumerate() {
+            let was_running = clocks[index].phase == TaskPhase::Running;
+            let predecessor = index.checked_sub(1).map(|prev| clocks[prev]);
+            let event = match (task.wait_mode, predecessor) {
+                (1, Some(prev)) => {
+                    clocks[index].advance(index, Some(prev), delta, task.wait, Some(task.expected))
+                }
+                (1, None) | (2, _) => clocks[index].advance_group_relative(
+                    index,
+                    delta,
+                    task.wait,
+                    Some(task.expected),
+                ),
+                (3, _) => clocks[index].advance_immediate(index, delta, Some(task.expected)),
+                _ => None,
+            };
+            if matches!(event, Some(MotionTaskEvent::Started(_))) {
+                match &task.kind {
+                    QuakeTaskKind::Start(parameters) => {
+                        outcome.actions.push(Action::Start(*parameters));
+                    }
+                    QuakeTaskKind::Stop => outcome.actions.push(Action::Stop),
+                    QuakeTaskKind::RotateSound { sound, looping } => {
+                        outcome.start_sound = Some((sound.clone(), *looping));
+                    }
+                }
+            }
+            if was_running
+                && clocks[index].phase == TaskPhase::Finished
+                && matches!(task.kind, QuakeTaskKind::RotateSound { .. })
+            {
+                stop_sound = true;
+            }
+        }
+        self.clocks = Some(clocks);
+        if stop_sound {
+            self.stop_sound();
+        }
+        outcome
+    }
+
+    pub fn stop_sound(&mut self) {
+        if let Some(mut source) = self.sound_source.take() {
+            source.stop();
+        }
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        self.cancel();
+        if active && self.automatic && self.remaining_uses.is_none_or(|uses| uses > 0) {
+            self.automatic_pending = true;
+        }
+    }
+
+    fn mark_exhausted(&mut self) {
+        self.cancel();
+        if self.remaining_uses.is_some() {
+            self.remaining_uses = Some(0);
+        }
     }
 
     pub fn cancel(&mut self) {
-        self.clock = None;
+        self.clocks = None;
+        self.automatic_pending = false;
+        self.stop_sound();
     }
 }
 
@@ -307,28 +474,31 @@ impl Pal4VmContext {
     }
 
     pub(crate) fn start_object_quake(&mut self, entity: &ComRc<IEntity>) -> bool {
-        if !entity.visible()
-            || !entity.enabled()
-            || self.camera_transform().is_none_or(|transform| {
-                !valid_camera(
-                    &transform,
-                    self.persistent_state()
-                        .camera_target()
-                        .unwrap_or_else(|| self.leader_pos()),
-                )
-            })
-        {
+        if !entity.enabled() || !self.quake_camera_ready() {
             return false;
         }
         let Some(component) = object_component(entity) else {
             return false;
         };
         let component = component.inner::<Pal4ObjectComponent>();
-        component.active.get()
-            && component
-                .quake
-                .as_ref()
-                .is_some_and(|quake| quake.borrow_mut().begin())
+        if !component.active.get() {
+            return false;
+        }
+        let Some(quake) = component.quake.as_ref() else {
+            return false;
+        };
+        let started = quake.borrow_mut().begin();
+        if started {
+            let persist = {
+                let quake = quake.borrow();
+                quake.stored && quake.remaining_uses == Some(0)
+            };
+            if persist {
+                let key = self.reward_key(entity);
+                self.persistent_state_mut().set_quake_exhausted(key, true);
+            }
+        }
+        started
     }
 
     pub(crate) fn tick_object_quakes(&mut self, delta: f32) {
@@ -345,10 +515,76 @@ impl Pal4VmContext {
                 quake.borrow_mut().cancel();
                 continue;
             }
-            let Some(action) = quake.borrow_mut().advance(delta) else {
+            let auto_ready = quake.borrow().automatic_pending
+                && delta.is_finite()
+                && delta > 0.
+                && self.quake_camera_ready();
+            if auto_ready {
+                quake.borrow_mut().begin();
+            }
+            let outcome = quake.borrow_mut().advance(delta);
+            for action in outcome.actions {
+                self.apply_quake_action(action);
+            }
+            if let Some((sound, looping)) = outcome.start_sound {
+                quake.borrow_mut().stop_sound();
+                match self.play_sound_internal(&sound, Codec::Wav, looping) {
+                    Ok(source) => {
+                        log::debug!(
+                            "PAL4 quake sound started: {} (loop={}, {})",
+                            sound,
+                            looping,
+                            entity.name()
+                        );
+                        quake.borrow_mut().sound_source = Some(source);
+                    }
+                    Err(error) => log::warn!("PAL4 quake sound '{}': {error:#}", sound),
+                }
+            }
+            if outcome.disappear {
+                component.active.set(false);
+                entity.set_enabled(false);
+                entity.set_visible(false);
+            }
+            if outcome.disappear || outcome.settled {
+                let persist = {
+                    let quake = quake.borrow();
+                    quake.stored && quake.remaining_uses == Some(0)
+                };
+                if persist {
+                    let key = self.reward_key(&entity);
+                    self.persistent_state_mut().set_quake_exhausted(key, true);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn restore_object_quakes(&self) {
+        let entities = self.scene.borrow().object_entities();
+        for entity in entities {
+            let Some(component) = object_component(&entity) else {
                 continue;
             };
-            self.apply_quake_action(action);
+            let component = component.inner::<Pal4ObjectComponent>();
+            let Some(quake) = &component.quake else {
+                continue;
+            };
+            if !quake.borrow().stored {
+                continue;
+            }
+            let key = self.reward_key(&entity);
+            if self.persistent_state().quake_exhausted(&key) {
+                let auto_disappear = {
+                    let mut quake = quake.borrow_mut();
+                    quake.mark_exhausted();
+                    quake.auto_disappear
+                };
+                if auto_disappear {
+                    component.active.set(false);
+                    entity.set_enabled(false);
+                    entity.set_visible(false);
+                }
+            }
         }
     }
 
@@ -588,6 +824,115 @@ mod tests {
     }
 
     #[test]
+    fn compound_quake_scheduling_sound_ownership_and_single_use_disappear() {
+        use radiance::audio::{AudioSource, AudioSourceState};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        struct MockSound {
+            stopped: Arc<AtomicBool>,
+        }
+        impl AudioSource for MockSound {
+            fn play(&mut self, _: bool) {}
+            fn restart(&mut self) {}
+            fn pause(&mut self) {}
+            fn resume(&mut self) {}
+            fn stop(&mut self) {
+                self.stopped.store(true, Ordering::SeqCst);
+            }
+            fn state(&self) -> AudioSourceState {
+                if self.stopped.load(Ordering::SeqCst) {
+                    AudioSourceState::Stopped
+                } else {
+                    AudioSourceState::Playing
+                }
+            }
+            fn update(&mut self) {}
+        }
+
+        // wait_mode 3 immediate start + Rotate sound carrier + QuakeStop + single-use disappear
+        let mut quake = ObjectQuake {
+            tasks: vec![
+                QuakeTask {
+                    kind: QuakeTaskKind::Start(parameters()),
+                    wait_mode: 3,
+                    wait: 99.,
+                    expected: 0.,
+                },
+                QuakeTask {
+                    kind: QuakeTaskKind::RotateSound {
+                        sound: "WE017".into(),
+                        looping: true,
+                    },
+                    wait_mode: 2,
+                    wait: 0.,
+                    expected: 2.0,
+                },
+                QuakeTask {
+                    kind: QuakeTaskKind::Stop,
+                    wait_mode: 1,
+                    wait: 0.5,
+                    expected: 0.,
+                },
+            ],
+            clocks: None,
+            automatic: false,
+            automatic_pending: false,
+            stored: true,
+            auto_disappear: true,
+            remaining_uses: Some(1),
+            sound_source: None,
+        };
+        assert!(quake.begin());
+        assert!(!quake.begin());
+
+        // Tick 1: task 0 (wait_mode 3) and task 1 (wait_mode 2, wait 0) both start immediately.
+        let tick1 = quake.advance(0.1);
+        assert!(matches!(tick1.actions.as_slice(), [Action::Start(_)]));
+        assert_eq!(tick1.start_sound, Some(("WE017".into(), true)));
+        let stopped = Arc::new(AtomicBool::new(false));
+        quake.sound_source = Some(Box::new(MockSound {
+            stopped: stopped.clone(),
+        }));
+
+        // Run task 1 to completion (2.0s) -> sound stops on Rotate::OnEnd.
+        let _ = quake.advance(1.0);
+        assert!(!stopped.load(Ordering::SeqCst));
+        let _ = quake.advance(1.0);
+        assert!(
+            stopped.load(Ordering::SeqCst),
+            "Rotate task end must stop its owned sound"
+        );
+
+        // Task 2 has wait_mode 1, wait 0.5s after task 1 finishes (strictly greater).
+        let at_exact = quake.advance(0.5);
+        assert!(
+            at_exact.actions.is_empty(),
+            "wait_mode 1 requires elapsed > wait, not =="
+        );
+        let after = quake.advance(0.1);
+        assert!(matches!(after.actions.as_slice(), [Action::Stop]));
+
+        // Task 2 finishes on next tick, group settles on the tick after with disappear = true.
+        let finish_tick = quake.advance(0.1);
+        assert!(!finish_tick.settled);
+        let settle_tick = quake.advance(0.1);
+        assert!(settle_tick.settled);
+        assert!(settle_tick.disappear);
+        assert!(!quake.available(), "single-use quake stays exhausted");
+
+        // Drop must also stop any active owned sound.
+        let drop_stopped = Arc::new(AtomicBool::new(false));
+        quake.sound_source = Some(Box::new(MockSound {
+            stopped: drop_stopped.clone(),
+        }));
+        drop(quake);
+        assert!(drop_stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_standalone_m19_quakes_keep_complete_groups_and_native_startup_ticks() {
         use crate::openpal4::{
@@ -621,7 +966,7 @@ mod tests {
         };
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
         let mut found = Vec::new();
-        for (scene, block) in [("M19", "2"), ("M17", "5"), ("M09", "1"), ("M07", "4")] {
+        for (scene, block) in [("M19", "2"), ("M07", "4")] {
             let gob = GobFile::read(&mut std::io::Cursor::new(
                 vfs.read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/GameObjs.gob"))
                     .unwrap(),
@@ -635,34 +980,51 @@ mod tests {
                 let name = entry.name.to_string().unwrap();
                 assert_eq!(
                     scene, "M19",
-                    "mixed/collidable/automatic sources must stay gated"
+                    "M07/4 mixed motion+quake+activation sources must stay in QuakeMotion"
                 );
                 found.push(name.clone());
                 assert!(program.begin());
                 assert!(!program.begin());
-                assert!(program.advance(0.).is_none());
-                let action = program.advance(0.1).unwrap();
-                match (name.as_str(), action) {
+                assert!(program.advance(0.).actions.is_empty());
+                let tick = program.advance(0.1);
+                let [action] = tick.actions.as_slice() else {
+                    panic!("expected single startup quake action for {name}");
+                };
+                match (name.as_str(), *action) {
                     ("MO006", Action::Start(parameters)) => {
                         assert_eq!(parameters.duration, 1200.);
                         assert_eq!(parameters.amplitude, 20.);
                         assert_eq!(parameters.frequency, 1.);
+                        assert!(tick.start_sound.is_none());
                     }
-                    ("MO009", Action::Stop) => {}
+                    ("MO008", Action::Start(parameters)) => {
+                        assert_eq!(parameters.duration, 1200.);
+                        assert_eq!(parameters.amplitude, 40.);
+                        assert_eq!(parameters.frequency, 1.);
+                        assert_eq!(tick.start_sound, Some(("WE017".into(), true)));
+                    }
+                    ("MO009", Action::Stop) => {
+                        assert!(tick.start_sound.is_none());
+                    }
                     _ => panic!("unexpected source {name}"),
                 }
                 assert!(!program.available());
-                assert!(program.advance(0.5).is_none());
+                let max_expected = program
+                    .tasks
+                    .iter()
+                    .map(|task| task.expected)
+                    .fold(0.0_f32, f32::max);
+                assert!(program.advance(0.5).actions.is_empty());
                 assert!(
                     !program.available(),
                     "authored expected time controls completion, not update's return value"
                 );
-                assert!(program.advance(program.expected - 0.5).is_none());
+                assert!(program.advance(max_expected - 0.5).actions.is_empty());
                 assert!(
                     !program.available(),
                     "task completion and group settlement are separate ticks"
                 );
-                assert!(program.advance(0.1).is_none());
+                assert!(program.advance(0.1).settled);
                 assert!(program.available());
                 assert!(program.begin());
                 program.cancel();
@@ -706,6 +1068,143 @@ mod tests {
             }
         }
         found.sort();
-        assert_eq!(found, ["MO006", "MO009"]);
+        assert_eq!(found, ["MO006", "MO008", "MO009"]);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_compound_quakes_admit_all_seventeen_sources_with_native_scheduling_and_sounds() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let scenes = [
+            ("M03", "3"),
+            ("M06", "1B"),
+            ("M09", "1"),
+            ("M13", "1"),
+            ("M14", "3"),
+            ("M15", "1"),
+            ("M15", "2"),
+            ("M17", "5"),
+            ("M19", "2"),
+            ("Q06", "Q06H"),
+            ("Q06", "QN05"),
+            ("Q14", "LN01"),
+        ];
+        let mut admitted = Vec::new();
+        for (scene, block) in scenes {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            for (entry, kind) in gob.entries.iter().zip(&gob.header.object_types) {
+                let Some(program) = ObjectQuake::from_entry(entry, *kind) else {
+                    continue;
+                };
+                let mut program = program.into_inner();
+                let name = entry.name.to_string().unwrap();
+                let key = format!("{scene}/{block}:{name}");
+                admitted.push(key.clone());
+
+                // Verify every RotateSound asset exists in VFS.
+                for task in &program.tasks {
+                    if let QuakeTaskKind::RotateSound { sound, .. } = &task.kind {
+                        let path = format!("/gamedata/PALSound/{sound}.wav");
+                        assert!(
+                            vfs.read_to_end(&path).is_ok(),
+                            "missing quake sound asset {path} for {key}"
+                        );
+                    }
+                }
+
+                if matches!(key.as_str(), "M03/3:MO001" | "M17/5:quake") {
+                    assert!(program.automatic && program.automatic_pending, "{key}");
+                } else {
+                    assert!(!program.automatic, "unexpected auto_touch on {key}");
+                }
+
+                assert!(program.begin(), "{key} must begin");
+                let mut saw_start = false;
+                let mut saw_stop = false;
+                let mut saw_sound = None;
+                let mut disappeared = false;
+                let mut settled = false;
+                for _ in 0..300 {
+                    let tick = program.advance(0.25);
+                    for action in tick.actions {
+                        match action {
+                            Action::Start(_) => saw_start = true,
+                            Action::Stop => saw_stop = true,
+                        }
+                    }
+                    if tick.start_sound.is_some() {
+                        saw_sound = tick.start_sound;
+                    }
+                    disappeared |= tick.disappear;
+                    if tick.settled {
+                        settled = true;
+                        break;
+                    }
+                }
+                if key == "M19/2:MO008" {
+                    // 1200s sound carrier; advance remaining duration in one step + settle.
+                    let _ = program.advance(1200.);
+                    let _ = program.advance(0.1);
+                    settled = program.available();
+                }
+                assert!(settled, "{key} must settle cleanly");
+                if key == "M19/2:MO009" {
+                    assert!(saw_stop && !saw_start);
+                } else {
+                    assert!(saw_start, "{key} must emit Action::Start");
+                }
+                if program
+                    .tasks
+                    .iter()
+                    .any(|task| matches!(task.kind, QuakeTaskKind::Stop))
+                {
+                    assert!(saw_stop, "{key} must emit Action::Stop");
+                }
+                if let Some(QuakeTaskKind::RotateSound { sound, looping }) =
+                    program.tasks.iter().find_map(|task| {
+                        matches!(task.kind, QuakeTaskKind::RotateSound { .. }).then_some(&task.kind)
+                    })
+                {
+                    assert_eq!(saw_sound, Some((sound.clone(), *looping)), "{key}");
+                }
+                if matches!(key.as_str(), "M06/1B:Jeffect001" | "M13/1:Jeffect011") {
+                    assert!(disappeared, "{key} single-use quake must disappear");
+                    assert!(!program.available());
+                } else {
+                    assert!(!disappeared, "{key} unlimited quake must not disappear");
+                    assert!(program.available());
+                }
+            }
+        }
+        admitted.sort();
+        assert_eq!(
+            admitted,
+            [
+                "M03/3:MO001",
+                "M06/1B:Jeffect001",
+                "M09/1:Jeffect002",
+                "M13/1:Jeffect011",
+                "M14/3:Jeffect003",
+                "M15/1:Jeffect001",
+                "M15/2:Jeffect002",
+                "M15/2:Jeffect003",
+                "M17/5:Jeffect001",
+                "M17/5:Jeffect002",
+                "M17/5:quake",
+                "M19/2:MO006",
+                "M19/2:MO008",
+                "M19/2:MO009",
+                "Q06/Q06H:Jeffect001",
+                "Q06/QN05:Jeffect001",
+                "Q14/LN01:Jeffect001",
+            ]
+        );
     }
 }

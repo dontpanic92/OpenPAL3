@@ -1865,7 +1865,7 @@ impl Pal4Scene {
             }
             component.active.set(enable);
             if let Some(quake) = &component.quake {
-                quake.borrow_mut().cancel();
+                quake.borrow_mut().set_active(enable);
             }
             if let Some(controller) = &component.item_activation {
                 controller.borrow_mut().cancel();
