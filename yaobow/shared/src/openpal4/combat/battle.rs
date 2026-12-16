@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{bail, ensure, Result};
 
 use crate::openpal4::gameplay::GameplayCatalog;
-use crate::openpal4::states::persistent_state::{PLAYER_COUNT, Pal4PersistentState};
+use crate::openpal4::states::persistent_state::{Pal4PersistentState, PLAYER_COUNT};
 
 use super::catalog::{CombatCatalog, PrizeCategory};
 use super::formulas::{
@@ -92,12 +92,18 @@ impl BattleSimulation {
                     .or_else(|| role_def.map(|r| r.stats.clone()))
                     .unwrap_or_default()
             };
-            let stats = CombatantStats::from_character_stats(
+            let mut stats = CombatantStats::from_character_stats(
                 &total_stats,
                 member.level.max(1),
                 0,
                 Default::default(),
             );
+            if stats.additional_rage == 0 {
+                stats.additional_rage = role_def
+                    .map(|r| r.stats.integer("CA_ADDITIONAL_RAGE"))
+                    .unwrap_or(5);
+            }
+            let physical_atk_range = role_def.map(|r| r.physical_atk_range).unwrap_or(0);
             let hp = if member.hp > 0 {
                 member.hp.min(stats.max_hp)
             } else {
@@ -182,8 +188,9 @@ impl BattleSimulation {
                     stunts,
                     equip_skills,
                     equipped_weapon: member.equipment.weapon,
+                    physical_atk_range,
                     experience_reward: 0,
-                    atk_added_rage: 10,
+                    atk_added_rage: 0,
                     stealable_item_id: 0,
                     stealable_item_count: 0,
                     stealable_money: 0,
@@ -204,6 +211,7 @@ impl BattleSimulation {
                     stunts,
                     equip_skills,
                     equipped_weapon: member.equipment.weapon,
+                    physical_atk_range,
                 });
             }
         }
@@ -621,7 +629,6 @@ impl BattleSimulation {
             CombatCommand::Defend => {
                 if let Some(c) = self.combatant_mut(actor_id) {
                     c.defending = true;
-                    c.add_rage(5);
                 }
                 events.push(CombatEvent::DefendStarted { actor: actor_id });
             }
@@ -794,13 +801,42 @@ impl BattleSimulation {
         raw_target_id: CombatantId,
         events: &mut Vec<CombatEvent>,
     ) -> Result<()> {
-        self.resolve_basic_attack_inner(attacker_id, raw_target_id, true, events)
+        let (attacker_side, is_aoe) = self
+            .combatant(attacker_id)
+            .map(|c| (c.side, c.physical_atk_range == 1))
+            .ok_or_else(|| anyhow::anyhow!("missing attacker {attacker_id}"))?;
+
+        // `pal4_dump.exe` `0x00556fa8..0x00557065`:
+        // When `cbActor::vtable[+0x1a4]()` (`PHYSICAL_ATK_RANGE`) == 1 (e.g. Liu Mengli's
+        // konghou or AoE monsters), iterate all alive targets on the target's team and
+        // scale per-hit rage gain by `ConfigCombatParam[26]` (`aoe_rage_attenuation = 0.35`).
+        if is_aoe {
+            let rage_factor = self.catalog.formulas.aoe_rage_attenuation();
+            let target_side =
+                self.combatant(raw_target_id)
+                    .map(|c| c.side)
+                    .unwrap_or(match attacker_side {
+                        CombatSide::Player => CombatSide::Enemy,
+                        CombatSide::Enemy => CombatSide::Player,
+                    });
+            let targets = self.alive_ids(target_side);
+            for tid in targets {
+                if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
+                    break;
+                }
+                self.resolve_basic_attack_inner(attacker_id, tid, rage_factor, true, events)?;
+            }
+            Ok(())
+        } else {
+            self.resolve_basic_attack_inner(attacker_id, raw_target_id, 1.0, true, events)
+        }
     }
 
     fn resolve_basic_attack_inner(
         &mut self,
         attacker_id: CombatantId,
         raw_target_id: CombatantId,
+        rage_factor: f32,
         allow_extra_attacks: bool,
         events: &mut Vec<CombatEvent>,
     ) -> Result<()> {
@@ -876,8 +912,8 @@ impl BattleSimulation {
         if !is_crit {
             // 3. Block is rolled SECOND (`0x005570ea`): Bound/Sleep targets cannot block (`0x005570fc` / `0x00557432`).
             // On Block, target takes 1 HP (`0x0055743a`: `vtable[+0x54](7, -1)`).
-            let blocked = !target.cannot_act()
-                && self.rng.chance(block_rate(target.effective_fend_off()));
+            let blocked =
+                !target.cannot_act() && self.rng.chance(block_rate(target.effective_fend_off()));
             if blocked {
                 let _ = self.apply_damage(effective_target_id, 1, Some(attacker_id), events);
                 if target.side == CombatSide::Player {
@@ -933,7 +969,10 @@ impl BattleSimulation {
             &mut self.rng,
         );
 
-        // Apply damage and cross-side rage gain (`0x0052b9c0` skips same-side hits).
+        // Apply damage and cross-side rage gain (`pal4_dump.exe` `0x0052b9c0` skips same-side hits):
+        // - Attacker gains `(int)(vtable[+0x1b0]() * rage_factor)` = `CA_ADDITIONAL_RAGE * factor`.
+        // - Target gains `(int)(vtable[+0x1ac]() * rage_factor)`: `0` when attacker is `cbRole`
+        //   (`0x00562120`), `MA_ATK_ADDED_RAGE` (`3`) when attacker is `cbMonster` (`0x00531b60`).
         let target_died = self.apply_damage(
             effective_target_id,
             dmg_out.target_damage,
@@ -941,13 +980,16 @@ impl BattleSimulation {
             events,
         );
         if attacker.side != target.side {
+            let target_rage_gain = ((attacker.atk_added_rage as f32) * rage_factor) as i32;
             if let Some(a) = self.combatant_mut(attacker_id) {
-                let gain = a.effective_additional_rage().max(5);
-                a.add_rage(gain);
+                let gain = ((a.effective_additional_rage() as f32) * rage_factor) as i32;
+                if gain != 0 {
+                    a.add_rage(gain);
+                }
             }
-            if dmg_out.target_damage > 0 {
+            if target_rage_gain != 0 {
                 if let Some(t) = self.combatant_mut(effective_target_id) {
-                    t.add_rage(5);
+                    t.add_rage(target_rage_gain);
                 }
             }
         }
@@ -1099,6 +1141,7 @@ impl BattleSimulation {
                 self.resolve_basic_attack_inner(
                     attacker_id,
                     effective_target_id,
+                    rage_factor,
                     false,
                     events,
                 )?;
@@ -1170,7 +1213,11 @@ impl BattleSimulation {
                     count += 1.0;
                 }
             }
-            if count > 0.0 { sum / count } else { 1.0 }
+            if count > 0.0 {
+                sum / count
+            } else {
+                1.0
+            }
         };
         let prob = flee_rate(
             &self.catalog.formulas,
@@ -1230,6 +1277,7 @@ impl BattleSimulation {
             stunts: outgoing.stunts.clone(),
             equip_skills: outgoing.equip_skills.clone(),
             equipped_weapon: outgoing.equipped_weapon,
+            physical_atk_range: outgoing.physical_atk_range,
         };
 
         outgoing.role_slot = Some(incoming.role_slot);
@@ -1243,6 +1291,7 @@ impl BattleSimulation {
         outgoing.stunts = incoming.stunts;
         outgoing.equip_skills = incoming.equip_skills;
         outgoing.equipped_weapon = incoming.equipped_weapon;
+        outgoing.physical_atk_range = incoming.physical_atk_range;
         outgoing.statuses.clear();
         outgoing.defending = false;
 
@@ -1721,8 +1770,9 @@ mod tests {
             stunts: Vec::new(),
             equip_skills: Vec::new(),
             equipped_weapon: None,
+            physical_atk_range: 0,
             experience_reward: 50,
-            atk_added_rage: 10,
+            atk_added_rage: if side == CombatSide::Enemy { 3 } else { 0 },
             stealable_item_id: 0,
             stealable_item_count: 0,
             stealable_money: 0,
@@ -2122,11 +2172,9 @@ mod tests {
         // First tick: player fills ATB, skips action due to Bound, ticks Bound down to 0 and expires it,
         // and does NOT enter AwaitingPlayerCommand.
         let events = sim.tick(1000.0);
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, CombatEvent::TurnReady { actor: 0 }))
-        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, CombatEvent::TurnReady { actor: 0 })));
         assert_eq!(sim.phase, BattlePhase::AtbRunning);
         assert!(!sim.combatant(0).unwrap().has_status(StatusKind::Bound));
         assert_eq!(sim.combatant(0).unwrap().atb_progress, 0.0);
@@ -2504,13 +2552,9 @@ mod tests {
         let events = sim.run_quick_combat(2);
         assert_eq!(sim.outcome(), BattleOutcome::Victory);
         assert_eq!(sim.combatant(1).unwrap().hp, 0);
-        assert!(events.iter().any(|e| matches!(
-            e,
-            CombatEvent::CombatantDefeated {
-                id: 1,
-                by: Some(0)
-            }
-        )));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 1, by: Some(0) })));
         assert!(events.iter().any(|e| matches!(
             e,
             CombatEvent::BattleEnded {
@@ -2629,5 +2673,97 @@ mod tests {
             player_hit_ally,
             "Mad player should be able to target alive allies"
         );
+    }
+
+    #[test]
+    fn aoe_basic_attack_and_rage_gain_match_binary() {
+        // `pal4_dump.exe` `0x00556fa8`, `0x00557170`, `0x0052b9c0`, `0x00531b60`, `0x00562120`:
+        // 1. Single-target player attack: player gains `CA_ADDITIONAL_RAGE` (5), monster gains 0 (`0x562120`).
+        // 2. Single-target monster attack: monster gains `CA_ADDITIONAL_RAGE` (5), player gains `MA_ATK_ADDED_RAGE` (3, `0x531b60`).
+        // 3. AoE basic attack (`physical_atk_range == 1`, e.g. Liu Mengli): hits all alive enemies,
+        //    and scales per-hit rage gain by `ConfigCombatParam[26]` (`aoe_rage_attenuation = 0.35`).
+        // 4. `Defend` sets `defending = true` without granting rage.
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let catalog = Rc::new(CombatCatalog::default());
+
+        // Single-target player vs monster (guaranteed hit, no crit/block).
+        let mut p0 = make_combatant(0, CombatSide::Player, 50, 1000, 100);
+        p0.stats.additional_hitting = 10.0;
+        p0.stats.additional_critical = -10.0;
+        let mut e0 = make_combatant(1, CombatSide::Enemy, 50, 1000, 100);
+        e0.stats.additional_hitting = 10.0;
+        e0.stats.additional_critical = -10.0;
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            vec![p0, e0],
+            BattleConfig::default(),
+        );
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let _ = sim
+            .submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        assert_eq!(sim.combatant(0).unwrap().rage, 5);
+        assert_eq!(
+            sim.combatant(1).unwrap().rage,
+            0,
+            "cbRole::vtable[+0x1ac] (0x562120) returns 0: player basic attack gives monster 0 rage"
+        );
+
+        // Single-target monster attacks player: monster gains 5, player gains MA_ATK_ADDED_RAGE (3).
+        let mut events = Vec::new();
+        sim.resolve_basic_attack(1, 0, &mut events).unwrap();
+        assert_eq!(sim.combatant(1).unwrap().rage, 5);
+        assert_eq!(sim.combatant(0).unwrap().rage, 8);
+
+        // Defend adds 0 rage.
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let _ = sim.submit_command(0, CombatCommand::Defend).unwrap();
+        assert!(sim.combatant(0).unwrap().defending);
+        assert_eq!(sim.combatant(0).unwrap().rage, 8);
+
+        // AoE player (`physical_atk_range == 1`, e.g. Liu Mengli) vs 3 enemies:
+        // Hits all 3 enemies, gains `(int)(5 * 0.35) = 1` rage per hit = 3 total, enemies gain 0.
+        let mut mengli = make_combatant(0, CombatSide::Player, 50, 1000, 100);
+        mengli.physical_atk_range = 1;
+        mengli.stats.additional_hitting = 10.0;
+        mengli.stats.additional_critical = -10.0;
+        let mut m1 = make_combatant(1, CombatSide::Enemy, 10, 1000, 20);
+        m1.slot = 0;
+        let mut m2 = make_combatant(2, CombatSide::Enemy, 10, 1000, 20);
+        m2.slot = 1;
+        let mut m3 = make_combatant(3, CombatSide::Enemy, 10, 1000, 20);
+        m3.slot = 2;
+        let mut sim_aoe = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            vec![mengli, m1, m2, m3],
+            BattleConfig::default(),
+        );
+        sim_aoe.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let aoe_events = sim_aoe
+            .submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        let hit_targets: Vec<CombatantId> = aoe_events
+            .iter()
+            .filter_map(|e| match e {
+                CombatEvent::AttackPerformed {
+                    attacker: 0,
+                    target,
+                    hit: true,
+                    ..
+                } => Some(*target),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hit_targets, vec![1, 2, 3]);
+        assert_eq!(
+            sim_aoe.combatant(0).unwrap().rage,
+            3,
+            "AoE basic attack scales rage by ConfigCombatParam[26] (0.35): 3 * floor(5 * 0.35) = 3"
+        );
+        assert_eq!(sim_aoe.combatant(1).unwrap().rage, 0);
+        assert_eq!(sim_aoe.combatant(2).unwrap().rage, 0);
+        assert_eq!(sim_aoe.combatant(3).unwrap().rage, 0);
     }
 }

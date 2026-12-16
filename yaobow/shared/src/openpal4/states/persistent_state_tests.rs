@@ -62,9 +62,7 @@ fn camera_auto_seek_selects_only_current_leader_and_preserves_control_across_sav
     let mut restored: Pal4PersistentState =
         serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
     assert!(restored.player_locked());
-    assert!(
-        (0..PLAYER_COUNT).all(|player| restored.camera_follows_player(player) == (player == 1))
-    );
+    assert!((0..PLAYER_COUNT).all(|player| restored.camera_follows_player(player) == (player == 1)));
     restored.set_camera_auto_seek(false);
     assert!(restored.player_locked());
     assert!((0..PLAYER_COUNT).all(|player| !restored.camera_follows_player(player)));
@@ -89,6 +87,7 @@ fn catalog() -> GameplayCatalog {
                 id: 1001 + slot as i32,
                 name: format!("role {slot}"),
                 model: String::new(),
+                physical_atk_range: 0,
                 stats: stats(90, 30, 18),
             },
         );
@@ -588,11 +587,9 @@ fn unequipping_preserves_instances_and_recency_and_clamps_resources_after_reload
     assert_eq!(restored.recent_inventory_ids(true), [3672, 3671]);
     let before = serde_json::to_value(&restored).unwrap();
     for (role, position) in [(0, 0), (0, 4), (1, 4), (99, 4), (0, 6)] {
-        assert!(
-            restored
-                .unequip_to_inventory(role, position, &catalog)
-                .is_err()
-        );
+        assert!(restored
+            .unequip_to_inventory(role, position, &catalog)
+            .is_err());
         assert_eq!(serde_json::to_value(&restored).unwrap(), before);
     }
     state.add_equipment(3671, i32::MAX);

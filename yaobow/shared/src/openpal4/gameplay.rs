@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use common::store_ext::StoreExt2;
 use fileformats::pal4::database::{Database, Table, Value};
 use mini_fs::MiniFs;
@@ -35,6 +35,7 @@ pub struct RoleDefinition {
     pub id: i32,
     pub name: String,
     pub model: String,
+    pub physical_atk_range: i32,
     pub stats: CharacterStats,
 }
 
@@ -582,6 +583,7 @@ impl GameplayCatalog {
                 id,
                 name: row.text("RA_NAME")?,
                 model: row.text("RA_MODEL")?,
+                physical_atk_range: row.integer("PHYSICAL_ATK_RANGE")?,
                 stats: row.stats()?,
             };
             ensure!(

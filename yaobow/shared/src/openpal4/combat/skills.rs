@@ -1376,7 +1376,7 @@ fn apply_stat_param(
     let (key, base) = match stat_code {
         // Authoritative 77-code table from `pal4_dump.exe` `0x008f7958` (`0x005806d0`):
         1 => ("CA_MAX_HP", target.stats.max_hp as f32),
-        4 => ("CA_ADDITIONAL_RAGE", target.atk_added_rage as f32),
+        4 => ("CA_ADDITIONAL_RAGE", target.stats.additional_rage as f32),
         5 => ("CA_MAX_MP", target.stats.max_mp as f32),
         7 => ("CA_PHYSICAL", target.stats.physical as f32),
         8 => ("CA_TOUGHNESS", target.stats.toughness as f32),
@@ -1533,8 +1533,9 @@ mod tests {
             stunts: Vec::new(),
             equip_skills: Vec::new(),
             equipped_weapon: None,
+            physical_atk_range: 0,
             experience_reward: 50,
-            atk_added_rage: 10,
+            atk_added_rage: 3,
             stealable_item_id: 3001,
             stealable_item_count: 1,
             stealable_money: 200,

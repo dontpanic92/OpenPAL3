@@ -104,6 +104,8 @@ pub struct CombatantStats {
     pub level: i32,
     pub max_hp: i32,
     pub max_mp: i32,
+    /// `CA_ADDITIONAL_RAGE`: attacker's own rage gain per basic-attack hit (`cbActor::vtable[+0x1b0]`).
+    pub additional_rage: i32,
     pub physical: i32,
     pub toughness: i32,
     pub speed: i32,
@@ -129,6 +131,7 @@ impl Default for CombatantStats {
             level: 1,
             max_hp: 100,
             max_mp: 50,
+            additional_rage: 5,
             physical: 20,
             toughness: 10,
             speed: 50,
@@ -162,6 +165,7 @@ impl CombatantStats {
             level: level.max(1),
             max_hp: stats.integer("CA_MAX_HP").max(1),
             max_mp: stats.integer("CA_MAX_MP").max(0),
+            additional_rage: stats.integer("CA_ADDITIONAL_RAGE"),
             physical: stats.integer("CA_PHYSICAL"),
             toughness: stats.integer("CA_TOUGHNESS"),
             speed: stats.integer("CA_SPEED").max(1),
@@ -240,7 +244,13 @@ pub struct Combatant {
     pub equip_skills: Vec<i32>,
     /// Equipped weapon `Equip.ID` (party members only) for 3D hand-bone attachment & ranged check.
     pub equipped_weapon: Option<i32>,
+    /// `PHYSICAL_ATK_RANGE`: `0` = single target, `1` = AoE all alive on target side
+    /// (`pal4_dump.exe` `0x00556fa8`: `cbActor::vtable[+0x1a4]`).
+    pub physical_atk_range: i32,
     pub experience_reward: i32,
+    /// `MA_ATK_ADDED_RAGE`: rage granted to the **target** on basic-attack hit (`0x0052b9c0`).
+    /// `cbRole::vtable[+0x1ac]` (`0x00562120`) returns `0`; `cbMonster::vtable[+0x1ac]` (`0x00531b60`)
+    /// returns `Monster.MA_ATK_ADDED_RAGE` (`3`).
     pub atk_added_rage: i32,
     pub stealable_item_id: i32,
     pub stealable_item_count: i32,
@@ -285,6 +295,7 @@ impl Combatant {
             stunts: Vec::new(),
             equip_skills: Vec::new(),
             equipped_weapon: None,
+            physical_atk_range: def.physical_atk_range,
             experience_reward: def.experience,
             atk_added_rage: def.atk_added_rage,
             stealable_item_id: def.stealable_item_id,
@@ -433,7 +444,7 @@ impl Combatant {
     }
 
     pub fn effective_additional_rage(&self) -> i32 {
-        (self.atk_added_rage + self.status_delta("CA_ADDITIONAL_RAGE").round() as i32).max(0)
+        (self.stats.additional_rage + self.status_delta("CA_ADDITIONAL_RAGE").round() as i32).max(0)
     }
 
     pub fn effective_efe(&self) -> [i32; 5] {
@@ -609,6 +620,7 @@ pub struct ReserveMember {
     pub stunts: Vec<i32>,
     pub equip_skills: Vec<i32>,
     pub equipped_weapon: Option<i32>,
+    pub physical_atk_range: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
