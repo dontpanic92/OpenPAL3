@@ -214,6 +214,7 @@ struct Active3DEffect {
 struct ActorVisual {
     side: CombatSide,
     model_name: String,
+    last_clip: String,
     entity: ComRc<IEntity>,
     anim: Option<ComRc<IPal4ActorAnimationController>>,
     /// Active alternate action model created by native `cbRole::playAction`
@@ -242,12 +243,19 @@ impl ActorVisual {
     }
 }
 
+struct PendingAmfEft {
+    delay_sec: f32,
+    effect_name: String,
+    caster: CombatantId,
+}
+
 pub struct CombatPresentation {
     scene: ComRc<IScene>,
     loader: Rc<AssetLoader>,
     audio_engine: Rc<dyn AudioEngine>,
     actors: HashMap<CombatantId, ActorVisual>,
     effects_3d: Vec<Active3DEffect>,
+    pending_amf_efts: Vec<PendingAmfEft>,
     target_ring: Option<ComRc<IEntity>>,
     highlighted_target: Option<CombatantId>,
     pub eft_player: EftCombatPlayer,
@@ -317,6 +325,7 @@ impl CombatPresentation {
             audio_engine,
             actors: HashMap::new(),
             effects_3d: Vec::new(),
+            pending_amf_efts: Vec::new(),
             target_ring: None,
             highlighted_target: None,
             eft_player: EftCombatPlayer::new(),
@@ -487,6 +496,7 @@ impl CombatPresentation {
                 ActorVisual {
                     side: c.side,
                     model_name,
+                    last_clip: String::new(),
                     entity,
                     anim,
                     alt_model: None,
@@ -756,8 +766,8 @@ impl CombatPresentation {
                                 played_eft = self.play_authored_eft(&vfx.ef, *caster, None);
                             }
                             if !vfx.ef1.is_empty() {
-                                // Secondary attached cast effect (`cbAttachCast` `0x556320`).
-                                let _ = self.play_authored_eft(&vfx.ef1, *caster, None);
+                                // Secondary attached cast effect (`cbProcMsgTask` `0x55625e` / `cbAttachCast`).
+                                self.schedule_amf_ef1(&vfx.ef1, *caster);
                             }
                         }
                     }
@@ -810,8 +820,8 @@ impl CombatPresentation {
                                 played_eft = self.play_authored_eft(&vfx.ef, *caster, None);
                             }
                             if !vfx.ef1.is_empty() {
-                                // Secondary attached cast effect (`cbAttachCast` `0x556320`).
-                                let _ = self.play_authored_eft(&vfx.ef1, *caster, None);
+                                // Secondary attached cast effect (`cbProcMsgTask` `0x55625e` / `cbAttachCast`).
+                                self.schedule_amf_ef1(&vfx.ef1, *caster);
                             }
                         }
                     }
@@ -1257,6 +1267,21 @@ impl CombatPresentation {
             self.cam_target.y - self.cam_pos.y,
             self.cam_target.z - self.cam_pos.z,
         ));
+        // Trigger any AMF `ef1`-timed secondary cast effects (`cbProcMsgTask` `0x55625e`).
+        let mut ready_amf_efts = Vec::new();
+        self.pending_amf_efts.retain_mut(|p| {
+            p.delay_sec -= dt;
+            if p.delay_sec <= 0.0 {
+                ready_amf_efts.push((p.effect_name.clone(), p.caster));
+                false
+            } else {
+                true
+            }
+        });
+        for (effect_name, caster) in ready_amf_efts {
+            let _ = self.play_authored_eft(&effect_name, caster, None);
+        }
+
         let cam_right = normalize3(cross3(cam_fwd, Vec3::UP));
         let cam_up = cross3(cam_right, cam_fwd);
         self.eft_player.update_with_camera(dt, cam_right, cam_up);
@@ -1357,6 +1382,33 @@ impl CombatPresentation {
             if *rem <= 0.0 {
                 self.screen_flash = None;
             }
+        }
+    }
+
+    /// Schedules a secondary `EF1` effect at the caster's active animation `.amf`
+    /// `ef1` event timestamp (`cbProcMsgTask` `0x55625e`), or plays it immediately
+    /// when the clip's `.amf` has no positive `ef1` tick.
+    fn schedule_amf_ef1(&mut self, effect_name: &str, caster: CombatantId) {
+        let delay = self
+            .actors
+            .get(&caster)
+            .filter(|a| !a.last_clip.is_empty())
+            .and_then(|a| {
+                let events = self.loader.load_amf(&a.model_name, &a.last_clip);
+                events
+                    .into_iter()
+                    .find(|ev| ev.name.eq_ignore_ascii_case("ef1"))
+                    .map(|ev| ev.tick)
+            })
+            .unwrap_or(0.0);
+        if delay > 0.0 {
+            self.pending_amf_efts.push(PendingAmfEft {
+                delay_sec: delay,
+                effect_name: effect_name.to_string(),
+                caster,
+            });
+        } else {
+            let _ = self.play_authored_eft(effect_name, caster, None);
         }
     }
 
@@ -1578,6 +1630,7 @@ impl CombatPresentation {
         if actor.dead {
             return;
         }
+        actor.last_clip = clip.to_string();
         if self.loader.load_animation(&actor.model_name, clip).is_ok() {
             actor.restore_base_model();
             if let Some(ref ctrl) = actor.anim {
