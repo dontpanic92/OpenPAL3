@@ -36,61 +36,63 @@ use crate::{
     },
 };
 
-/// Party formation home positions (3 active slots on +Z side facing -Z).
+/// Native PAL4 party formation stand positions (`cbRole::getStandPosition`,
+/// `pal4_dump.exe` `0x537a90` -> `.rdata` `0x8459d0`, 3 active slots on +Z side facing -Z).
 const PARTY_SLOTS: [Vec3; 4] = [
     Vec3 {
-        x: -85.0,
+        x: -58.0,
         y: 0.0,
-        z: 135.0,
+        z: 172.0,
     },
     Vec3 {
-        x: 0.0,
+        x: 8.0,
         y: 0.0,
-        z: 155.0,
+        z: 156.0,
     },
     Vec3 {
-        x: 85.0,
+        x: 70.0,
         y: 0.0,
-        z: 135.0,
+        z: 170.0,
     },
     Vec3 {
-        x: 0.0,
+        x: 8.0,
         y: 0.0,
-        z: 195.0,
+        z: 210.0,
     },
 ];
 
-/// Monster formation home positions (up to 6 slots in 2 rows on -Z side facing +Z).
+/// Native PAL4 monster formation stand positions (`cbMonster::getStandPosition`,
+/// `pal4_dump.exe` `0x530d40` -> `.rdata` `0x845a00`, 6 slots in 2 rows on -Z side facing +Z).
 const MONSTER_SLOTS: [Vec3; 6] = [
     Vec3 {
-        x: -95.0,
+        x: -92.0,
         y: 0.0,
-        z: -115.0,
+        z: -102.0,
     },
     Vec3 {
-        x: 0.0,
+        x: 41.0,
         y: 0.0,
-        z: -135.0,
+        z: -148.0,
     },
     Vec3 {
-        x: 95.0,
+        x: 161.0,
         y: 0.0,
-        z: -115.0,
+        z: -91.0,
     },
     Vec3 {
-        x: -120.0,
-        y: 0.0,
-        z: -215.0,
-    },
-    Vec3 {
-        x: 0.0,
+        x: -159.0,
         y: 0.0,
         z: -230.0,
     },
     Vec3 {
-        x: 120.0,
+        x: -34.0,
         y: 0.0,
-        z: -215.0,
+        z: -272.0,
+    },
+    Vec3 {
+        x: 126.0,
+        y: 0.0,
+        z: -218.0,
     },
 ];
 
@@ -374,11 +376,11 @@ impl CombatPresentation {
             let (home_pos, facing_target) = match c.side {
                 CombatSide::Player => (
                     PARTY_SLOTS[c.slot.min(PARTY_SLOTS.len() - 1)],
-                    Vec3::new(0.0, 0.0, -135.0),
+                    MONSTER_SLOTS[1],
                 ),
                 CombatSide::Enemy => (
                     MONSTER_SLOTS[c.slot.min(MONSTER_SLOTS.len() - 1)],
-                    Vec3::new(0.0, 0.0, 155.0),
+                    PARTY_SLOTS[1],
                 ),
             };
 
