@@ -97,6 +97,17 @@ impl MonsterInfo {
             .get_property_by_name("AAB_MST_ESSBEH_script_func")?
             .string()
     }
+
+    /// Authored 0-based combat formation slot (`0..6`) for monster `index`
+    /// (`AAB_MST_ESSBEH_combat_pos_{index}`, read at `pal4_dump.exe` `0x433f69`).
+    pub fn combat_pos(&self, index: usize) -> Option<i32> {
+        let key = format!("AAB_MST_ESSBEH_combat_pos_{}", index);
+        self.buffer_cache
+            .root
+            .as_ref()?
+            .get_property_by_name(&key)?
+            .i32()
+    }
 }
 
 #[cfg(test)]

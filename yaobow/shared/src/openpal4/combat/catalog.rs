@@ -395,12 +395,14 @@ impl CombatCatalog {
         Ok(catalog)
     }
 
-    /// Resolves the `COMBAT_SCENE` arena name for a world scene and floor/section.
-    /// Falls back to floor `0` if an exact floor match is not present.
+    /// Resolves `(WORLD, FLOOR)` combat scene matching `pal4_dump.exe`
+    /// `0x41f590`: tries `floor`, then `floor + 1`, then `floor - 1`, then `0`.
     pub fn resolve_combat_scene(&self, world: &str, floor: i32) -> Option<&str> {
         let key = world.to_ascii_uppercase();
         self.combat_scenes
             .get(&(key.clone(), floor))
+            .or_else(|| self.combat_scenes.get(&(key.clone(), floor + 1)))
+            .or_else(|| self.combat_scenes.get(&(key.clone(), floor - 1)))
             .or_else(|| self.combat_scenes.get(&(key, 0)))
             .map(String::as_str)
     }

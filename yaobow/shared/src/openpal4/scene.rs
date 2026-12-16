@@ -100,6 +100,8 @@ pub struct FieldMonster {
     pub has_script_func: bool,
     pub max_pursuit_speed: f32,
     pub monster_ids: Vec<i32>,
+    /// Authored 0-based formation slots (`AAB_MST_ESSBEH_combat_pos_i`).
+    pub monster_slots: Vec<Option<usize>>,
     pub facing_rad: f32,
     pub patrol_target: Option<Vec3>,
     pub patrol_pause_sec: f32,
@@ -159,9 +161,41 @@ pub fn classify_field_encounter_advantage(
     }
 }
 
+/// Assigns up to 6 monsters to 0-based formation slots (`0..6`) matching
+/// `pal4_dump.exe` `0x574dae..0x574e16`:
+/// - Pass 1 places each monster with a valid, unoccupied `preferred_slot < 6`
+///   directly into that slot.
+/// - Pass 2 places remaining monsters (missing/out-of-range/colliding slot)
+///   into the lowest unoccupied slots in `0..6`.
+pub fn assign_monster_formation_slots(
+    monster_ids: &[i32],
+    preferred_slots: &[Option<usize>],
+) -> Vec<(i32, usize)> {
+    let mut occupied = [false; 6];
+    let mut assigned = Vec::with_capacity(monster_ids.len().min(6));
+    let mut overflow = Vec::new();
+    for (i, &id) in monster_ids.iter().take(6).enumerate() {
+        let pref = preferred_slots.get(i).copied().flatten();
+        if let Some(slot) = pref.filter(|&s| s < 6 && !occupied[s]) {
+            occupied[slot] = true;
+            assigned.push((id, slot));
+        } else {
+            overflow.push(id);
+        }
+    }
+    for id in overflow {
+        if let Some(slot) = occupied.iter().position(|&used| !used) {
+            occupied[slot] = true;
+            assigned.push((id, slot));
+        }
+    }
+    assigned
+}
+
 pub struct Pal4Scene {
     pub(crate) scene: ComRc<IScene>,
     pub(crate) scene_name: String,
+    pub(crate) block_name: String,
     pub(crate) players: [ComRc<IEntity>; 4],
     pub(crate) player_interaction_diameters: [f32; 4],
     pub(crate) events: Vec<EvfEvent>,
@@ -277,6 +311,7 @@ impl Pal4Scene {
         Self {
             scene: CoreScene::create(),
             scene_name: String::new(),
+            block_name: String::new(),
             players: [
                 CoreEntity::create("".to_string(), false),
                 CoreEntity::create("".to_string(), false),
@@ -903,6 +938,13 @@ impl Pal4SceneLoader {
                     acc.wrapping_mul(31).wrapping_add(b as u32)
                 });
                 let has_script_func = mst.script_func().is_some_and(|s| !s.trim().is_empty());
+                let monster_slots: Vec<Option<usize>> = (0..mst.monster_ids.len())
+                    .map(|i| {
+                        mst.combat_pos(i)
+                            .and_then(|p| usize::try_from(p).ok())
+                            .filter(|&s| s < 6)
+                    })
+                    .collect();
                 self.field_monsters.push(FieldMonster {
                     name: mst_name,
                     entity,
@@ -913,6 +955,7 @@ impl Pal4SceneLoader {
                     has_script_func,
                     max_pursuit_speed: mst.max_pursuit_speed().unwrap_or(150.0).max(40.0),
                     monster_ids: mst.monster_ids.clone(),
+                    monster_slots,
                     facing_rad: init_yaw,
                     patrol_target: None,
                     patrol_pause_sec: 1.5,
@@ -1341,6 +1384,7 @@ impl Pal4SceneLoader {
         Ok(Pal4Scene {
             scene,
             scene_name: self.scene_name.clone(),
+            block_name: self.block_name.clone(),
             players,
             player_interaction_diameters: ["101", "103", "106", "105"]
                 .map(|actor| self.asset_loader.actor_interaction_diameter(actor)),
@@ -1688,18 +1732,12 @@ impl Pal4Scene {
         }
 
         let primary = &self.field_monsters[primary_idx];
-        let scene_upper = self.scene_name.to_uppercase();
+        let floor = self.block_name.trim().parse::<i32>().unwrap_or(0);
         let combat_scene = combat_catalog
-            .and_then(|c| c.combat_scenes.get(&(scene_upper.clone(), 0)))
-            .cloned()
+            .and_then(|c| c.resolve_combat_scene(&self.scene_name, floor))
+            .map(str::to_string)
             .unwrap_or_else(|| self.scene_name.clone());
-        let monsters: Vec<(i32, usize)> = primary
-            .monster_ids
-            .iter()
-            .take(6)
-            .enumerate()
-            .map(|(slot, &id)| (id, slot))
-            .collect();
+        let monsters = assign_monster_formation_slots(&primary.monster_ids, &primary.monster_slots);
         let config = super::combat::BattleConfig {
             combat_scene,
             advantage: triggered_advantage,
@@ -2393,6 +2431,20 @@ mod tests {
             ),
             EncounterAdvantage::Normal
         );
+    }
+
+    #[test]
+    fn assign_monster_formation_slots_matches_0x574dae_collision_overflow() {
+        // Explicit slots [2, 1] placed directly; colliding second `1` overflows
+        // into the lowest free slot (`0`).
+        let assigned =
+            assign_monster_formation_slots(&[2501, 2502, 2503], &[Some(2), Some(1), Some(1)]);
+        assert_eq!(assigned, vec![(2501, 2), (2502, 1), (2503, 0)]);
+
+        // Unspecified / out-of-range slots fill lowest free slots after valid ones.
+        let assigned2 =
+            assign_monster_formation_slots(&[2501, 2502, 2503], &[None, Some(4), Some(99)]);
+        assert_eq!(assigned2, vec![(2502, 4), (2501, 0), (2503, 1)]);
     }
 
     /// A minimal placeholder `GobEntry` for tests that only exercise
