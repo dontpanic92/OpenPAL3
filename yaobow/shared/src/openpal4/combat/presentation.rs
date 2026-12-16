@@ -1009,7 +1009,9 @@ impl CombatPresentation {
                         v.dead = true;
                         was_player = v.side == CombatSide::Player;
                         if !was_player {
-                            v.death_hide_timer = 0.95;
+                            // Original PAL4 `FinalHitPipeline` (`0x56a91a..0x56a922`) schedules
+                            // `FadeOffTask` with 1.5s delay + 1.0s fade duration (2.5s total).
+                            v.death_hide_timer = 2.5;
                         }
                         let dead_clip = match v.side {
                             CombatSide::Player => "Z10",
@@ -1026,7 +1028,18 @@ impl CombatPresentation {
                     if was_player {
                         self.play_combatant_voice(*id, VoiceCue::Defeated, sim);
                     } else {
-                        // Original PAL4 `DeadEffectTask` (`0x55a7a7`) plays `EFF6.eft` on defeated enemies.
+                        // Original PAL4 `FinalHitPipeline` (`0x56a837..0x56a8c8`) runs
+                        // `cbFinalHitTask` with the monster's `EFF_FINAL_HIT` script bound to `T1`
+                        // before `DeadEffectTask` (`EFF6.eft`, `0x55a7a7`).
+                        if let Some(eff_final_hit) = sim
+                            .combatant(*id)
+                            .and_then(|c| c.monster_id)
+                            .and_then(|mid| sim.catalog.monsters.get(&mid))
+                            .map(|m| m.eff_final_hit.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                        {
+                            self.play_authored_eft(&eff_final_hit, *id, Some(*id));
+                        }
                         self.play_authored_eft("EFF6", *id, Some(*id));
                         self.play_sfx_first(&["WD01", "WD02", "WA14"]);
                     }
@@ -1042,17 +1055,27 @@ impl CombatPresentation {
                         if let Some(&hero_id) = survivors.first() {
                             self.play_combatant_voice(hero_id, VoiceCue::Victory, sim);
                         }
-                        // Play native Victory hold pose (`Z16`, fallback `Z14`) on surviving party members.
-                        for cid in survivors {
+                        // Original PAL4 `WinAction::build` (`0x5655e0..0x565850`) rolls 50/50
+                        // between `Z14` and `Z15` for each surviving party member.
+                        for (idx, cid) in survivors.into_iter().enumerate() {
                             if let Some(v) = self.actors.get_mut(&cid) {
                                 if let Some(ref ctrl) = v.anim {
-                                    let win_clip =
-                                        if self.loader.load_animation(&v.model_name, "Z16").is_ok()
-                                        {
-                                            "Z16"
-                                        } else {
-                                            "Z14"
-                                        };
+                                    let prefer_z15 =
+                                        ((self.elapsed * 1000.0) as usize + idx) % 2 == 1;
+                                    let (primary, fallback) = if prefer_z15 {
+                                        ("Z15", "Z14")
+                                    } else {
+                                        ("Z14", "Z15")
+                                    };
+                                    let win_clip = if self
+                                        .loader
+                                        .load_animation(&v.model_name, primary)
+                                        .is_ok()
+                                    {
+                                        primary
+                                    } else {
+                                        fallback
+                                    };
                                     if self.loader.load_animation(&v.model_name, win_clip).is_ok() {
                                         ctrl.play_action(
                                             win_clip,
@@ -1064,14 +1087,16 @@ impl CombatPresentation {
                             }
                         }
                     }
-                    let banner = match outcome {
-                        super::state::BattleOutcome::Victory => "战斗胜利!",
-                        super::state::BattleOutcome::Defeat => "全军覆没...",
-                        super::state::BattleOutcome::Fled => "成功撤退",
-                        super::state::BattleOutcome::Ongoing => "",
+                    // Original PAL4 (`0x579ff0..0x57a135`) displays `zhangdoushibai` ("战斗失败")
+                    // for 4.0s on defeat before closing the combat system.
+                    let (banner, duration) = match outcome {
+                        super::state::BattleOutcome::Victory => ("战斗胜利!", 3.0),
+                        super::state::BattleOutcome::Defeat => ("战斗失败", 4.0),
+                        super::state::BattleOutcome::Fled => ("成功撤退", 3.0),
+                        super::state::BattleOutcome::Ongoing => ("", 0.0),
                     };
                     if !banner.is_empty() {
-                        self.action_banner = Some((banner.to_string(), 3.0));
+                        self.action_banner = Some((banner.to_string(), duration));
                     }
                 }
                 _ => {}
