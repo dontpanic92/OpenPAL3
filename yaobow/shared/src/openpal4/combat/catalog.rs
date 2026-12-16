@@ -343,6 +343,9 @@ pub struct CombatCatalog {
     pub formulas: CombatFormulaConfig,
     pub prize: CombatPrizeConfig,
     pub drop_properties: Vec<i32>,
+    /// Grade bonus prize pools from `Pal4db.db::Property` grouped by `PRIZE_LEVEL` (`1..=6`),
+    /// matching `pal4_dump.exe` `0x570b63..0x5721d0` (`0x572650`).
+    pub prize_properties: BTreeMap<i32, Vec<i32>>,
     /// Keyed by `(WORLD_UPPER, FLOOR)` -> `COMBAT_SCENE`.
     pub combat_scenes: HashMap<(String, i32), String>,
     pub monsters: BTreeMap<i32, MonsterDefinition>,
@@ -377,6 +380,7 @@ impl CombatCatalog {
         catalog.load_formula_config(pal4_db)?;
         catalog.load_prize(pal4_db)?;
         catalog.load_drop_properties(pal4_db)?;
+        catalog.load_prize_properties(pal4_db)?;
         catalog.load_combat_scenes(pal4_db)?;
         catalog.load_monsters(pal4_db)?;
         catalog.load_role_wounded_sounds(pal4_db)?;
@@ -455,6 +459,24 @@ impl CombatCatalog {
         for values in &table.rows {
             let row = Row { table, values };
             self.drop_properties.push(row.integer("ITEM_ID")?);
+        }
+        Ok(())
+    }
+
+    fn load_prize_properties(&mut self, db: &Database) -> Result<()> {
+        let Some(table) = db.tables.iter().find(|t| t.name == "Property") else {
+            return Ok(());
+        };
+        for values in &table.rows {
+            let row = Row { table, values };
+            let prize_level = row.integer("PRIZE_LEVEL").unwrap_or(0);
+            if prize_level > 0 {
+                let item_id = row.integer("ID")?;
+                self.prize_properties
+                    .entry(prize_level)
+                    .or_default()
+                    .push(item_id);
+            }
         }
         Ok(())
     }
@@ -874,6 +896,16 @@ mod tests {
         assert_eq!(catalog.ai_configs.len(), 31);
         assert_eq!(catalog.ai_properties.len(), 992);
         assert_eq!(catalog.drop_properties.len(), 6);
+        for tier in 1..=6 {
+            assert!(
+                !catalog
+                    .prize_properties
+                    .get(&tier)
+                    .map(Vec::is_empty)
+                    .unwrap_or(true),
+                "expected non-empty Property.PRIZE_LEVEL tier {tier}"
+            );
+        }
         assert_eq!(catalog.combat_scenes.len(), 58);
         assert_eq!(catalog.translations.len(), 229);
 

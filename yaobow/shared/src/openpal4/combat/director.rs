@@ -710,7 +710,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                             if stage == 2 && elapsed >= 0.75 {
                                 if sett.money_gained > 0
                                     || !sett.items_gained.is_empty()
-                                    || sett.grade_bonus_item.is_some()
+                                    || !sett.grade_bonus_items.is_empty()
                                 {
                                     pres.play_settlement_prize_sfx();
                                 }

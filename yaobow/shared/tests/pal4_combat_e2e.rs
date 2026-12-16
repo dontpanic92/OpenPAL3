@@ -68,8 +68,10 @@ fn pal4_session_combat_staging_and_generation_lifecycle() {
         total_base_exp: 500,
         exp_per_role: [(0, 500)].into_iter().collect(),
         level_ups: vec![(0, 1, 2)],
+        learned_skills: vec![],
         money_gained: 80,
         items_gained: vec![],
+        grade_bonus_items: vec![],
         grade_bonus_item: None,
         defeated_monster_ids: vec![401, 402],
     };

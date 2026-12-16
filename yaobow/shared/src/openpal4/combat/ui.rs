@@ -2905,7 +2905,7 @@ fn render_settlement_overlay(
     let show_loot = ending_elapsed >= 0.75;
     let show_levelup = ending_elapsed >= 1.05;
 
-    let has_bonus_prize = show_loot && sett.grade_bonus_item.is_some();
+    let has_bonus_prize = show_loot && !sett.grade_bonus_items.is_empty();
     let has_items = show_loot && !sett.items_gained.is_empty();
     let has_money = show_loot && sett.money_gained > 0;
     let drew_cegui = ending_layout.is_some_and(|ew| {
@@ -3189,24 +3189,28 @@ fn render_settlement_overlay(
                     ui.text_at_small(ndr.x, ndr.y, 0.12, 0.20, 0.34, 1.0, &format!("{need_exp}"));
                 }
             }
-            // Populate grade bonus prize when awarded (`PanelPrize`).
+            // Populate grade bonus prizes (`PanelPrize` -> `EditPrizeLeft` / `EditPrizeRight`).
             if has_bonus_prize {
-                if let Some(bonus_id) = sett.grade_bonus_item {
+                let left_rect = find_window_rect(ew, "EditPrizeLeft", w, h);
+                let right_rect = find_window_rect(ew, "EditPrizeRight", w, h);
+                for (idx, &(bonus_id, count)) in sett.grade_bonus_items.iter().take(6).enumerate() {
                     let bonus_name = sim
                         .gameplay
                         .properties
                         .get(&bonus_id)
                         .map(|p| p.name.as_str())
-                        .unwrap_or("特等奖励");
-                    if let Some(pr) = find_window_rect(ew, "EditPrizeLeft", w, h) {
+                        .unwrap_or("评价奖励");
+                    let target_rect = if idx < 3 { left_rect } else { right_rect };
+                    if let Some(pr) = target_rect {
+                        let row = (idx % 3) as f32;
                         ui.text_at_small(
                             pr.x + 4.0,
-                            pr.y + 4.0,
+                            pr.y + 4.0 + row * 18.0,
                             1.0,
                             0.92,
                             0.55,
                             1.0,
-                            &format!("特等奖励: {bonus_name} x1"),
+                            &format!("{bonus_name} x{count}"),
                         );
                     }
                 }

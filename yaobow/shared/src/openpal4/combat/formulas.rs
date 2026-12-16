@@ -278,7 +278,8 @@ pub fn settlement_exp(
     if is_last_hit {
         exp *= 1.0 + cfg.last_hit_exp_bonus();
     }
-    exp.round() as i32
+    // `pal4_dump.exe` `0x57249c..0x5724a7` converts via `_ftol2_sse` (truncation toward zero).
+    exp as i32
 }
 
 #[cfg(test)]

@@ -51,10 +51,38 @@ pub struct BattleSettlement {
     pub total_base_exp: i32,
     pub exp_per_role: BTreeMap<usize, i32>,
     pub level_ups: Vec<(usize, i32, i32)>,
+    pub learned_skills: Vec<(usize, i32)>,
     pub money_gained: i32,
     pub items_gained: Vec<(i32, i32)>,
+    /// Grade bonus items from `Property.PRIZE_LEVEL` tiers (`pal4_dump.exe` `0x570b20..0x5721fb`),
+    /// kept separate from monster drops just like native `EditPrizeLeft`/`EditPrizeRight`.
+    pub grade_bonus_items: Vec<(i32, i32)>,
     pub grade_bonus_item: Option<i32>,
     pub defeated_monster_ids: Vec<i32>,
+}
+
+impl CombatGrade {
+    /// Native grade EXP & money multiplier (`pal4_dump.exe` `0x57148c..0x572038`):
+    /// Special = 1.9x, First = 1.6x, Second = 1.3x, Third/Fourth = 1.0x.
+    pub fn reward_multiplier(self) -> f32 {
+        match self {
+            Self::Special => 1.9,
+            Self::First => 1.6,
+            Self::Second => 1.3,
+            Self::Third | Self::Fourth => 1.0,
+        }
+    }
+
+    /// Native `Property.PRIZE_LEVEL` tiers rolled for each grade (`pal4_dump.exe` `0x570b27..0x5721fb`).
+    pub fn prize_level_tiers(self) -> &'static [i32] {
+        match self {
+            Self::Special => &[4, 3, 2, 1, 5, 6],
+            Self::First => &[3, 2, 1, 6],
+            Self::Second => &[2, 1, 6],
+            Self::Third => &[1],
+            Self::Fourth => &[],
+        }
+    }
 }
 
 impl BattleSettlement {
@@ -69,8 +97,10 @@ impl BattleSettlement {
                 total_base_exp: 0,
                 exp_per_role: BTreeMap::new(),
                 level_ups: Vec::new(),
+                learned_skills: Vec::new(),
                 money_gained: 0,
                 items_gained: Vec::new(),
+                grade_bonus_items: Vec::new(),
                 grade_bonus_item: None,
                 defeated_monster_ids: Vec::new(),
             };
@@ -181,7 +211,10 @@ impl BattleSettlement {
         }
 
         // Strict `>` thresholds match `pal4_dump.exe` `CombatPrize::GetGrade` (0x573800).
-        let grade = if score > prize.threshold_s {
+        // Quick combat (`isQuickCombat`, `0x5746d0`) always clamps grade to Fourth (0x573813).
+        let grade = if sim.config.quick_combat {
+            CombatGrade::Fourth
+        } else if score > prize.threshold_s {
             CombatGrade::Special
         } else if score > prize.threshold_1 {
             CombatGrade::First
@@ -195,7 +228,7 @@ impl BattleSettlement {
 
         // Roll money, drops, and base EXP from defeated monsters.
         let mut total_base_exp = 0;
-        let mut money_gained = sim.stolen_money;
+        let mut drop_money = 0;
         let mut items_gained = sim.stolen_items.clone();
         let mut defeated_monster_ids = Vec::new();
 
@@ -218,7 +251,7 @@ impl BattleSettlement {
                 }
                 let lo = def.min_drop_money.min(def.max_drop_money).max(0);
                 let hi = def.min_drop_money.max(def.max_drop_money).max(0);
-                money_gained += sim.rng.range_i32(lo, hi);
+                drop_money += sim.rng.range_i32(lo, hi);
                 for drop in &def.drops {
                     if drop.item_id > 0 && drop.rate > 0.0 && sim.rng.chance(drop.rate) {
                         items_gained.push((drop.item_id, 1));
@@ -227,19 +260,45 @@ impl BattleSettlement {
             }
         }
 
-        // Grade bonus item from `DropProperty` for Special / First / Second grades.
-        let grade_bonus_item = if matches!(
+        // Apply native grade multiplier to monster EXP & drop money (`pal4_dump.exe` `0x57148c..0x572038`):
+        // Special = 1.9x, First = 1.6x, Second = 1.3x, Third/Fourth = 1.0x.
+        let grade_mult = grade.reward_multiplier();
+        if (grade_mult - 1.0).abs() > f32::EPSILON {
+            total_base_exp = (total_base_exp as f32 * grade_mult) as i32;
+            drop_money = (drop_money as f32 * grade_mult) as i32;
+        }
+        let money_gained = drop_money + sim.stolen_money;
+
+        // Grade bonus items from `Property.PRIZE_LEVEL` tiers (`pal4_dump.exe` `0x570b20..0x5721fb`).
+        let mut raw_bonus_items: Vec<(i32, i32)> = Vec::new();
+        if !sim.catalog.prize_properties.is_empty() {
+            for &tier in grade.prize_level_tiers() {
+                if let Some(pool) = sim.catalog.prize_properties.get(&tier) {
+                    if !pool.is_empty() {
+                        let idx = (sim.rng.next_u32() as usize) % pool.len();
+                        raw_bonus_items.push((pool[idx], 1));
+                    }
+                }
+            }
+        } else if matches!(
             grade,
             CombatGrade::Special | CombatGrade::First | CombatGrade::Second
         ) && !sim.catalog.drop_properties.is_empty()
         {
+            // Fallback for lightweight unit tests that only populate `drop_properties`.
             let idx = (sim.rng.next_u32() as usize) % sim.catalog.drop_properties.len();
-            let bonus = sim.catalog.drop_properties[idx];
-            items_gained.push((bonus, 1));
-            Some(bonus)
-        } else {
-            None
-        };
+            raw_bonus_items.push((sim.catalog.drop_properties[idx], 1));
+        }
+
+        let mut grade_bonus_items: Vec<(i32, i32)> = Vec::with_capacity(raw_bonus_items.len());
+        for (item_id, count) in raw_bonus_items {
+            if let Some(existing) = grade_bonus_items.iter_mut().find(|(id, _)| *id == item_id) {
+                existing.1 += count;
+            } else {
+                grade_bonus_items.push((item_id, count));
+            }
+        }
+        let grade_bonus_item = grade_bonus_items.first().map(|&(id, _)| id);
 
         // Per-role EXP calculation (`pal4_dump.exe` `0x005723d0`).
         let mut exp_per_role = BTreeMap::new();
@@ -292,8 +351,10 @@ impl BattleSettlement {
             total_base_exp,
             exp_per_role,
             level_ups: Vec::new(),
+            learned_skills: Vec::new(),
             money_gained,
             items_gained,
+            grade_bonus_items,
             grade_bonus_item,
             defeated_monster_ids,
         }
@@ -342,7 +403,11 @@ impl BattleSettlement {
         } else if self.outcome == BattleOutcome::Victory {
             state.record_battle_victory(self.grade.index(), &self.defeated_monster_ids);
             state.add_money(self.money_gained);
-            for &(item_id, count) in &self.items_gained {
+            for &(item_id, count) in self
+                .items_gained
+                .iter()
+                .chain(self.grade_bonus_items.iter())
+            {
                 if gameplay.properties.contains_key(&item_id) {
                     let _ = state.add_property(item_id, count, gameplay);
                 } else {
@@ -350,8 +415,10 @@ impl BattleSettlement {
                 }
             }
 
-            // Award EXP and process level-ups from `UpgradeData`.
+            // Award EXP and process level-ups from `UpgradeData` (`pal4_dump.exe` `0x572533..0x57255d`,
+            // `0x580800` stat/HP/MP refresh + `0x539dc0`/`0x42ff90` level-up stunt learning).
             self.level_ups.clear();
+            self.learned_skills.clear();
             for (&role, &exp_gain) in &self.exp_per_role {
                 if exp_gain <= 0 {
                     continue;
@@ -378,6 +445,15 @@ impl BattleSettlement {
                         p.max_mp = lvl_def.stats.integer("CA_MAX_MP").max(p.max_mp);
                         p.hp = p.max_hp;
                         p.mp = p.max_mp;
+                    }
+                    if role < 4 {
+                        for stunt in gameplay.stunts.values() {
+                            let req = stunt.level_limits[role];
+                            if req > 0 && new_level >= req && !p.skills.contains(&stunt.id) {
+                                p.skills.push(stunt.id);
+                                self.learned_skills.push((role, stunt.id));
+                            }
+                        }
                     }
                     self.level_ups.push((role, old_level, new_level));
                 }
@@ -554,17 +630,198 @@ mod tests {
 
         let mut settlement = BattleSettlement::compute(&mut sim);
         assert_eq!(settlement.grade, CombatGrade::Special);
-        assert_eq!(settlement.money_gained, 50);
+        // Special grade applies 1.9x to drop money (50 * 1.9 = 95) and base EXP (100 * 1.9 = 190).
+        assert_eq!(settlement.money_gained, 95);
         assert_eq!(settlement.grade_bonus_item, Some(3000));
-        assert_eq!(settlement.exp_per_role.get(&0), Some(&101)); // 100 * 1.01 last-hit
+        assert_eq!(settlement.exp_per_role.get(&0), Some(&191)); // floor(190 * 1.01) last-hit
 
         let mut ps = Pal4PersistentState::new("OpenPAL4".to_string());
         settlement.apply_to_persistent_state(&sim, &mut ps, &gameplay);
-        assert_eq!(ps.money(), 50);
-        assert_eq!(ps.player(0).unwrap().experience, 101);
+        assert_eq!(ps.money(), 95);
+        assert_eq!(ps.player(0).unwrap().experience, 191);
         assert_eq!(ps.battle_wins(), 1);
         assert_eq!(ps.battle_grade_count(0), 1);
         assert_eq!(ps.defeated_monster_count(), 1);
+    }
+
+    #[test]
+    fn settlement_grade_multipliers_prize_tiers_quick_combat_and_levelup_skills() {
+        use crate::openpal4::gameplay::{CharacterStats, LevelDefinition, StuntDefinition};
+
+        let mut gp = GameplayCatalog::default();
+        let mut lvl_stats = CharacterStats::default();
+        lvl_stats.integers.insert("CA_MAX_HP".to_string(), 250);
+        lvl_stats.integers.insert("CA_MAX_MP".to_string(), 80);
+        gp.levels.insert(
+            (0, 2),
+            LevelDefinition {
+                experience: 100,
+                stats: lvl_stats,
+            },
+        );
+        gp.stunts.insert(
+            7001,
+            StuntDefinition {
+                id: 7001,
+                name: "飞羽箭".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [2, 0, 0, 0],
+                consumed_rage: 20,
+                ai_cmd_type: 0,
+                target: 0,
+            },
+        );
+        let gameplay = Rc::new(gp);
+
+        let mut catalog = CombatCatalog::default();
+        catalog.prize = CombatPrizeConfig {
+            deltas: [(PrizeCategory::AllSurvive, 250)].into_iter().collect(),
+            caps: [(PrizeCategory::AllSurvive, 250)].into_iter().collect(),
+            base_score: 0,
+            threshold_s: 230,
+            threshold_1: 180,
+            threshold_2: 130,
+            threshold_3: 80,
+        };
+        for tier in 1..=6 {
+            catalog.prize_properties.insert(tier, vec![9000 + tier]);
+        }
+        catalog.monsters.insert(
+            2500,
+            MonsterDefinition {
+                id: 2500,
+                name: "测试怪".to_string(),
+                min_drop_money: 100,
+                max_drop_money: 100,
+                experience: 100,
+                count_for_stats: true,
+                ..Default::default()
+            },
+        );
+        let catalog = Rc::new(catalog);
+
+        let make_sim = |quick_combat: bool| {
+            let p0 = Combatant {
+                id: 0,
+                side: CombatSide::Player,
+                slot: 0,
+                role_slot: Some(0),
+                monster_id: None,
+                name: "云天河".to_string(),
+                model: String::new(),
+                is_boss: false,
+                ai_type: 0,
+                hp: 100,
+                mp: 20,
+                rage: 0,
+                atb_progress: 1.0,
+                action_count: 0,
+                pending_extra_attacks: 0,
+                stats: CombatantStats {
+                    level: 1,
+                    max_hp: 200,
+                    max_mp: 50,
+                    physical: 500,
+                    ..Default::default()
+                },
+                statuses: Vec::new(),
+                defending: false,
+                fled: false,
+                magics: Vec::new(),
+                stunts: Vec::new(),
+                equip_skills: Vec::new(),
+                equipped_weapon: None,
+                physical_atk_range: 0,
+                experience_reward: 0,
+                atk_added_rage: 5,
+                stealable_item_id: 0,
+                stealable_item_count: 0,
+                stealable_money: 0,
+                acted_count: 0,
+                took_damage: false,
+            };
+            let e0 = Combatant {
+                id: 1,
+                side: CombatSide::Enemy,
+                slot: 0,
+                role_slot: None,
+                monster_id: Some(2500),
+                name: "测试怪".to_string(),
+                model: String::new(),
+                is_boss: false,
+                ai_type: 1,
+                hp: 10,
+                mp: 0,
+                rage: 0,
+                atb_progress: 0.0,
+                action_count: 0,
+                pending_extra_attacks: 0,
+                stats: CombatantStats {
+                    level: 1,
+                    max_hp: 10,
+                    ..Default::default()
+                },
+                statuses: Vec::new(),
+                defending: false,
+                fled: false,
+                magics: Vec::new(),
+                stunts: Vec::new(),
+                equip_skills: Vec::new(),
+                equipped_weapon: None,
+                physical_atk_range: 0,
+                experience_reward: 100,
+                atk_added_rage: 0,
+                stealable_item_id: 0,
+                stealable_item_count: 0,
+                stealable_money: 0,
+                acted_count: 0,
+                took_damage: false,
+            };
+            let mut cfg = BattleConfig::default();
+            cfg.quick_combat = quick_combat;
+            let mut sim = BattleSimulation::from_combatants(
+                gameplay.clone(),
+                catalog.clone(),
+                vec![p0, e0],
+                cfg,
+            );
+            sim.tick(10.0);
+            sim.submit_command(0, CombatCommand::Attack { target: 1 })
+                .unwrap();
+            sim
+        };
+
+        // Normal combat -> Special grade: 6 prize tiers [4,3,2,1,5,6], 1.9x money/EXP, level-up learns stunt 7001.
+        let mut sim_normal = make_sim(false);
+        let mut sett = BattleSettlement::compute(&mut sim_normal);
+        assert_eq!(sett.grade, CombatGrade::Special);
+        assert_eq!(sett.money_gained, 190);
+        assert_eq!(
+            sett.grade_bonus_items,
+            vec![
+                (9004, 1),
+                (9003, 1),
+                (9002, 1),
+                (9001, 1),
+                (9005, 1),
+                (9006, 1)
+            ]
+        );
+        let mut ps = Pal4PersistentState::new("OpenPAL4".to_string());
+        sett.apply_to_persistent_state(&sim_normal, &mut ps, &gameplay);
+        assert_eq!(ps.player(0).unwrap().level, 2);
+        assert_eq!(ps.player(0).unwrap().hp, 250);
+        assert_eq!(ps.player(0).unwrap().mp, 80);
+        assert!(ps.player(0).unwrap().skills.contains(&7001));
+        assert_eq!(sett.learned_skills, vec![(0, 7001)]);
+
+        // Quick combat -> always clamps to Fourth grade (0x573800), 0 bonus items, 1.0x money.
+        let mut sim_quick = make_sim(true);
+        let sett_quick = BattleSettlement::compute(&mut sim_quick);
+        assert_eq!(sett_quick.grade, CombatGrade::Fourth);
+        assert_eq!(sett_quick.money_gained, 100);
+        assert!(sett_quick.grade_bonus_items.is_empty());
     }
 
     #[test]
