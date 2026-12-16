@@ -609,6 +609,9 @@ pub struct BattleState {
     favor_deltas: [i32; 5],
     /// Native `0xbfdb71..=0xbfdb77`: per-bead charges for `6119..=6125` (initialized to 3 at `0x40be1d`).
     spirit_bead_charges: [u8; 7],
+    /// Native PAL3A `CBStageScene + 0x3e8` (`0x5040c1`, `0x4de954` `CheckGroundEffect`):
+    /// battleground Five-Spirit element (`0=None, 1=Water, 2=Fire, 3=Wind, 4=Thunder, 5=Earth`).
+    ground_element: u8,
     /// Native PAL3A `CBStageScene + 0x3ec / + 0x3f0` (`0x504429`, `0x4f378d`):
     /// active Five-Spirit Arena Element (`0=None, 1=Water, 2=Fire, 3=Wind, 4=Thunder, 5=Earth`)
     /// and owner force (`0=None, 1=Ally, 2=Enemy`).
@@ -624,6 +627,8 @@ pub struct BattleState {
     /// Native PAL3A `0x4f2c44..0x4f2de4`: defeated enemy `(slot, [water, fire, wind, thunder, earth])`
     /// bursts queued for `ImbibeNimbus0..4.tga` flying orb UI presentation.
     pending_imbibe_events: Vec<(usize, [i32; 5])>,
+    /// Native PAL3A `0x4ea0ac` (`HandleChongLouAnamo`) -> `CreateMonster`: pending summoned enemies (`(slot, role_id)`).
+    pending_summons: Vec<(usize, u32)>,
     combined_actions: Option<(
         crate::GameType,
         Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
@@ -663,12 +668,14 @@ impl BattleState {
             protect_target: None,
             favor_deltas: [0; 5],
             spirit_bead_charges: [3; 7],
+            ground_element: 0,
             five_lineup_element: 0,
             five_lineup_owner: 0,
             five_lineup_owner_slot: 0,
             five_lineup_rounds: 0,
             five_wheel_charges: [0; 5],
             pending_imbibe_events: Vec::new(),
+            pending_summons: Vec::new(),
             combined_actions: None,
             opening,
             game: crate::GameType::PAL3,
@@ -681,6 +688,65 @@ impl BattleState {
 
     pub(crate) fn game(&self) -> crate::GameType {
         self.game
+    }
+
+    pub fn ground_element(&self) -> u8 {
+        self.ground_element
+    }
+
+    /// Native PAL3A `CCBScene::Init` (`0x5040c1`, `[scene + 0x3e8]`):
+    /// set the battleground Five-Spirit element (`0=None, 1=Water, 2=Fire, 3=Wind, 4=Thunder, 5=Earth`).
+    pub fn set_ground_element(&mut self, element: u8) {
+        self.ground_element = if element <= 5 { element } else { 0 };
+    }
+
+    /// Native PAL3A `CCBRoleState::CheckGroundEffect` (`0x4de954..0x4dea6d`):
+    /// for alive player slots (`0..5`) standing on either the center formation (`6`) or the
+    /// tile matching `ground_element` (`1..=5`), grants:
+    /// - `1` (Water): `+5.0%` MP regen for this turn
+    /// - `2` (Fire): Attack Up (`condition 6`, 1 round) if remaining `<= 0`
+    /// - `3` (Wind): Luck Up (`condition 10`, 1 round) if remaining `<= 0`
+    /// - `4` (Thunder): Speed Up (`condition 12`, 1 round) if remaining `<= 0`
+    /// - `5` (Earth): Defense Up (`condition 8`, 1 round) if remaining `<= 0`
+    fn check_ground_effect(&mut self, slot: usize) -> f32 {
+        if self.game != crate::GameType::PAL3A
+            || slot >= 5
+            || !(1..=5).contains(&self.ground_element)
+        {
+            return 0.0;
+        }
+        let ground = self.ground_element;
+        let Some(actor) = self.actors[slot].as_mut() else {
+            return 0.0;
+        };
+        if actor.vitals.current.hp <= 0
+            || (actor.formation != 6 && actor.formation != i32::from(ground))
+        {
+            return 0.0;
+        }
+        if ground == 1 {
+            return 5.0;
+        }
+        let stat_index = match ground {
+            2 => 0, // condition 6: Attack Up
+            3 => 4, // condition 10: Luck Up
+            4 => 6, // condition 12: Speed Up
+            5 => 2, // condition 8: Defense Up
+            _ => return 0.0,
+        };
+        if actor.stat_modifiers.remaining[stat_index] > 0 {
+            return 0.0;
+        }
+        let invulnerable = actor.vitals.invulnerable;
+        actor.stat_modifiers.set(stat_index, true, invulnerable);
+        if actor.stat_modifiers.active[stat_index] {
+            actor.stat_modifiers.remaining[stat_index] = 1;
+            if stat_index == 6 {
+                let speed = actor.effective_speed();
+                self.timeline.update_speed(slot, speed);
+            }
+        }
+        0.0
     }
 
     pub fn five_lineup_element(&self) -> u8 {
@@ -820,6 +886,39 @@ impl BattleState {
     /// Drains PAL3A `ImbibeNimbus` enemy-death spirit bursts queued for UI flying-orb animation.
     pub fn take_pending_imbibe_events(&mut self) -> Vec<(usize, [i32; 5])> {
         std::mem::take(&mut self.pending_imbibe_events)
+    }
+
+    /// Drains pending skill-summoned enemies (`(slot, role_id)`, e.g. PAL3A ChongLou clones `7364`/`7365`).
+    pub fn take_pending_summons(&mut self) -> Vec<(usize, u32)> {
+        std::mem::take(&mut self.pending_summons)
+    }
+
+    /// Native PAL3A `0x4e9cd5` (`CreateMonster`): spawns enemy `role_id` into `slot` (`5..=10`).
+    fn spawn_enemy_by_role_id(
+        &mut self,
+        slot: usize,
+        role_id: u32,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) {
+        if !(5..ACTOR_SLOTS).contains(&slot) {
+            return;
+        }
+        let Some(definition) = data.combat_role(role_id) else {
+            return;
+        };
+        let mut actor = super::setup::build_enemy_actor(definition, role_id, self.game);
+        actor.formation = slot.saturating_sub(4) as i32;
+        let speed = actor.effective_speed();
+        self.actors[slot] = Some(actor);
+        self.pending_deaths[slot] = false;
+        self.pending_boss_transforms[slot] = None;
+        self.timeline.register_slot(slot, speed);
+        for (cond_idx, &enabled) in definition.initial_conditions.iter().enumerate() {
+            if enabled {
+                self.apply_native_state(slot, (cond_idx + 1) as u8);
+            }
+        }
+        self.pending_summons.push((slot, role_id));
     }
 
     /// Native PAL3A `0x513d94` (`CBFiveWheelWindow::AddCharge`): adds `delta` to `slot`
@@ -1821,6 +1920,23 @@ impl BattleState {
                 self.money = self.money.wrapping_add(theft.money);
                 report.theft = Some(theft);
             }
+            // Native PAL3A `0x4e24ae..0x4e24f4`: enemy `7811` (`0x1e83`) immediately escapes
+            // when hit by a normal physical attack (`delta <= 0`, sets `[actor + 0x62c] = 1`
+            // and queues stage task `0x16` flee).
+            if self.game == crate::GameType::PAL3A
+                && delta <= 0
+                && recipient >= 5
+                && let Some(defender) = self.actors[recipient].as_mut()
+                && defender.role_id == Some(7811)
+            {
+                defender.escaped = true;
+                defender.vitals.enabled = false;
+                defender.vitals.removed = true;
+                defender.vitals.current.hp = 0;
+                defender.death_credit = None;
+                self.pending_deaths[recipient] = false;
+                self.timeline.reset_progress(recipient);
+            }
         }
         Ok(report)
     }
@@ -2008,12 +2124,14 @@ impl BattleState {
         }
         let has_condition_effect =
             spell.conditions[..24].iter().any(|&value| value != 0) || can_revive;
+        let has_special_effect = matches!(spell.spec_effect, 1 | 2 | 25 | 29);
         let invalid_resources = if is_ally_spell {
             spell.resource_amounts[0] < 0
                 || !matches!(spell.resource_modes[0], 0..=2)
                 || (spell.resource_amounts[0] == 0
                     && spell.resource_modes[0] != 2
-                    && !has_condition_effect)
+                    && !has_condition_effect
+                    && !has_special_effect)
                 || spell.resource_amounts[1..].iter().any(|&value| value != 0)
         } else {
             spell.resource_amounts[0] > 0
@@ -2219,54 +2337,16 @@ impl BattleState {
                 });
                 continue;
             }
-            // Native `0x4f278e` (`ApplyItemSpecial` -> `0x4f1fa0(source, target, item.use_kind)`),
+            // Native `0x4f278e` / PAL3A `0x4e3806` (`ItemSpecAffect` -> `SpecAffect(source, target, item.use_kind)`),
             // executed before `ApplyConditions` (`0x4ef4a0`) and `ApplyResources` (`0x4eef20`).
-            let mut poison_changed = false;
-            match item.use_kind {
-                1 => {
-                    // Native `0x4f1fc6` -> `0x4f3d10(target)`: apply random 5-element poison (0..5)
-                    // unless target is poison-immune (`0x4f3d90(target, 0x1a)`) or already poisoned (`0x4f3cc0`).
-                    let can_poison = self.actors[target].as_ref().is_some_and(|defender| {
-                        !defender.poison_immune && !defender.poison.active.contains(&true)
-                    });
-                    if can_poison {
-                        let poison_index = (self.rng.next_u15() % 5) as usize;
-                        let defender = self.actors[target].as_mut().unwrap();
-                        poison_changed |= defender.poison.set(
-                            poison_index,
-                            true,
-                            defender.vitals.invulnerable,
-                            defender.poison_immune,
-                        );
-                    }
-                }
-                2 => {
-                    // Native `0x4f1fdf`: guaranteed battle escape (subject to `no_flee`).
-                    report.flee_requested = true;
-                }
-                25 => {
-                    // Native `0x4f2125` -> `0x4f2390`: 32-swap Fisher-Yates shuffle of
-                    // party five-element formation positions `[1, 2, 3, 4, 5, 6]`.
-                    let mut positions = [1i32, 2, 3, 4, 5, 6];
-                    for _ in 0..32 {
-                        let a = (self.rng.next_u15() % 6) as usize;
-                        let b = (self.rng.next_u15() % 6) as usize;
-                        if a != b {
-                            positions.swap(a, b);
-                        }
-                    }
-                    for slot in 0..5 {
-                        if let Some(member) = self.actors[slot].as_mut() {
-                            if member.vitals.enabled {
-                                member.formation = positions[slot];
-                            }
-                        }
-                    }
-                    report.formations_shuffled = true;
-                }
-                // `0` (normal) and `24 | 30` (`0x4f22b7` native no-op).
-                _ => {}
-            }
+            let mut poison_changed = self.apply_spec_affect(
+                source,
+                target,
+                item.use_kind,
+                data,
+                &mut report.flee_requested,
+                &mut report.formations_shuffled,
+            );
             if item.category == 1 && item.conditions[24] == 2 {
                 self.revive_dead_actor(target);
             }
@@ -3100,6 +3180,120 @@ impl BattleState {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Native `CCBRoleState::SpecAffect` (PAL3 `0x4f1fa0`, PAL3A `0x4e3599`),
+    /// shared by both `ItemSpecAffect` (`item.use_kind`) and `MagicSpecAffect` (`spell.spec_effect`).
+    /// Returns whether a poison flag changed on `target`.
+    fn apply_spec_affect(
+        &mut self,
+        source: usize,
+        target: usize,
+        spec_effect: u8,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        flee_requested: &mut bool,
+        formations_shuffled: &mut bool,
+    ) -> bool {
+        match spec_effect {
+            1 => {
+                // Native PAL3 `0x4f1fc6` -> `0x4f3d10` / PAL3A `0x4e58e0`: apply random 5-element
+                // poison (0..5) unless target is poison-immune (`0x1a`) or already poisoned.
+                let can_poison = self.actors[target].as_ref().is_some_and(|defender| {
+                    !defender.poison_immune && !defender.poison.active.contains(&true)
+                });
+                if can_poison {
+                    let poison_index = (self.rng.next_u15() % 5) as usize;
+                    let defender = self.actors[target].as_mut().unwrap();
+                    return defender.poison.set(
+                        poison_index,
+                        true,
+                        defender.vitals.invulnerable,
+                        defender.poison_immune,
+                    );
+                }
+                false
+            }
+            2 => {
+                // Native PAL3 `0x4f1fdf` / PAL3A `0x4e35da`: guaranteed battle escape (subject to `no_flee`).
+                *flee_requested = true;
+                false
+            }
+            25 => {
+                // Native PAL3 `0x4f2125` -> `0x4f2390` / PAL3A `0x4e3866`: 32-swap shuffle of
+                // party five-element formation positions `[1, 2, 3, 4, 5, 6]`.
+                let mut positions = [1i32, 2, 3, 4, 5, 6];
+                for _ in 0..32 {
+                    let a = (self.rng.next_u15() % 6) as usize;
+                    let b = (self.rng.next_u15() % 6) as usize;
+                    if a != b {
+                        positions.swap(a, b);
+                    }
+                }
+                for slot in 0..5 {
+                    if let Some(member) = self.actors[slot].as_mut() {
+                        if member.vitals.enabled {
+                            member.formation = positions[slot];
+                        }
+                    }
+                }
+                *formations_shuffled = true;
+                false
+            }
+            29 => {
+                let alive_enemies = (5..ACTOR_SLOTS)
+                    .filter(|&slot| {
+                        self.actors[slot].as_ref().is_some_and(|a| {
+                            a.vitals.enabled && !a.vitals.removed && a.vitals.current.hp > 0
+                        })
+                    })
+                    .count();
+                if alive_enemies == 1 {
+                    match self.game {
+                        crate::GameType::PAL3 => {
+                            // Native PAL3 `0x4f8fd0`: when slots 5 and 7 are not alive, 16-swap
+                            // shuffles `[7369, 7368, 7370]` and spawns the first two at slots 5 and 7.
+                            let slot_alive = |slot: usize| {
+                                self.actors[slot].as_ref().is_some_and(|a| {
+                                    a.vitals.enabled && !a.vitals.removed && a.vitals.current.hp > 0
+                                })
+                            };
+                            if !slot_alive(5) && !slot_alive(7) {
+                                let mut pool = [7369u32, 7368, 7370];
+                                for _ in 0..16 {
+                                    let a = (self.rng.next_u15() % 3) as usize;
+                                    let b = (self.rng.next_u15() % 3) as usize;
+                                    if a != b {
+                                        pool.swap(a, b);
+                                    }
+                                }
+                                self.spawn_enemy_by_role_id(5, pool[0], data);
+                                self.spawn_enemy_by_role_id(7, pool[1], data);
+                            }
+                        }
+                        crate::GameType::PAL3A => {
+                            // Native PAL3A `0x4ea0ac` (`HandleChongLouAnamo`): spawns clones `7364`
+                            // and `7365` into two distinct slots in `6..=10` != `source` (fallback `(5, 7)`).
+                            let (mut slot1, mut slot2) = (5usize, 7usize);
+                            for _ in 0..256 {
+                                let s1 = (self.rng.next_u15() as usize % 5) + 6;
+                                let s2 = (self.rng.next_u15() as usize % 5) + 6;
+                                if s1 != source && s2 != source && s1 != s2 {
+                                    slot1 = s1;
+                                    slot2 = s2;
+                                    break;
+                                }
+                            }
+                            self.spawn_enemy_by_role_id(slot1, 7364, data);
+                            self.spawn_enemy_by_role_id(slot2, 7365, data);
+                        }
+                        _ => {}
+                    }
+                }
+                false
+            }
+            // `0` (normal) and `24 | 30` (native no-op).
+            _ => false,
+        }
+    }
+
     fn resolve_spell_effects(
         &mut self,
         source: usize,
@@ -3128,6 +3322,8 @@ impl BattleState {
             targets: vec![],
             qi_change: 0,
             mp_change: 0,
+            flee_requested: false,
+            formations_shuffled: false,
         };
         for target in selected {
             let missed = !spell.allow_moving_target && !at_rest[target];
@@ -3140,11 +3336,20 @@ impl BattleState {
                 });
                 continue;
             }
+            // Native PAL3 `0x4f266f` / PAL3A `0x4e3a61` (`MagicSpecAffect` -> `SpecAffect`),
+            // executed per target before `ApplyConditions` and `ApplyResources`.
+            let mut poison_changed = self.apply_spec_affect(
+                source,
+                target,
+                spell.spec_effect,
+                data,
+                &mut report.flee_requested,
+                &mut report.formations_shuffled,
+            );
             if matches!(spell.kind, 1 | 3) && spell.conditions[24] == 2 {
                 self.revive_dead_actor(target);
             }
             let actor = self.actors[target].as_mut().unwrap();
-            let mut poison_changed = false;
             for (index, &request) in spell.conditions[..5].iter().enumerate() {
                 if request != 0 {
                     poison_changed |= actor.poison.set(
@@ -3481,13 +3686,16 @@ impl BattleState {
                 self.apply_hp_with_notices(3, -delta, -1, visible[3], &mut publish);
             }
         }
+        // Native PAL3A `CCBRoleState::CheckGroundEffect` (`0x4dec3f -> 0x4de954`):
+        // runs in `CheckPerRound` right before per-turn HP/Qi/MP % regeneration.
+        let ground_mp_regen_bonus = self.check_ground_effect(slot);
         // Native 0x4ecc3f..0x4ecd10: per-turn equipment HP/Qi/MP % regeneration
         // (`+0x2a0/+0x2a4/+0x2a8`) when alive and below max.
         let regen = self.actors[slot].as_ref().and_then(|a| {
             (a.vitals.current.hp > 0).then_some((
                 a.hp_regen_percent,
                 a.qi_regen_percent,
-                a.mp_regen_percent,
+                a.mp_regen_percent + ground_mp_regen_bonus,
                 a.vitals.current,
                 a.vitals.maximum,
             ))
@@ -3607,6 +3815,8 @@ impl BattleState {
             901 => self.apply_native_state(target, 3),
             902 | 918 | 926 => self.apply_native_state(target, 4),
             903 => self.apply_native_state(target, 1),
+            932 if self.game == crate::GameType::PAL3A => self.apply_native_state(target, 1),
+            933 if self.game == crate::GameType::PAL3A => self.apply_native_state(target, 3),
             904 => self.apply_native_state(target, 2),
             905 | 920 | 927 => self.apply_native_state(target, 5),
             906 => self.apply_native_state(target, 14),
@@ -3654,7 +3864,12 @@ impl BattleState {
                     if count > 0 {
                         let idx = (self.rng.next_u15() as usize) % count;
                         if let Some(item_id) = inventory.stacks().get(idx).map(|stack| stack.id) {
-                            inventory.remove_stack(item_id);
+                            if self.game == crate::GameType::PAL3A {
+                                // Native PAL3A `0x4e37f1..0x4e37f8`: removes quantity `1` (`[ebp - 8] = 1`).
+                                inventory.remove_one(item_id);
+                            } else {
+                                inventory.remove_stack(item_id);
+                            }
                             return Some(item_id);
                         }
                     }
@@ -4028,7 +4243,7 @@ impl BattleState {
             .as_ref()
             .map(|actor| actor.formation)
             .unwrap_or(0);
-        let mut actor = super::setup::build_enemy_actor(definition, role_id);
+        let mut actor = super::setup::build_enemy_actor(definition, role_id, self.game);
         actor.formation = formation;
         let speed = actor.effective_speed();
         self.actors[slot] = Some(actor);

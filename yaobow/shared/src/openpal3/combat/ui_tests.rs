@@ -8286,3 +8286,64 @@ fn five_wheel_transform_and_petal_close_open_submenus() {
         Some(BattleUiCommand::FiveWheelTransform { source: 0 })
     );
 }
+
+#[test]
+fn pal3a_transformed_slot2_keeps_magic_enabled_under_magic_seal() {
+    let attrs = Attributes {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+        attack: 50,
+        defense: 30,
+        speed: 20,
+        luck: 10,
+        elements: [0; 5],
+    };
+    let res = Resources {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+    };
+    let mut actors = std::array::from_fn(|_| None);
+    let mut slot2 = PhysicalActor::new(10, attrs, res);
+    slot2.transformed = true;
+    slot2.magic_sealed = true;
+    actors[2] = Some(slot2);
+    actors[5] = Some(PhysicalActor::new(10, attrs, res));
+
+    let mut spell = fileformats::pal3::gdb::MagicDefinition::default();
+    spell.id = 301;
+    spell.kind = 1;
+    spell.target_mode = 3;
+    spell.mp_cost = 10;
+    spell.usable_by[2] = true;
+    let data = std::rc::Rc::new(
+        crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+            crate::GameType::PAL3A,
+            &[],
+            &[spell],
+            &[],
+        ),
+    );
+    let mut party_magic = crate::openpal3::states::magic::MagicState::default();
+    party_magic.learn(2, 301, &data);
+
+    let mut battle =
+        BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(party_magic);
+    battle.set_game(crate::GameType::PAL3A);
+    let commands = BattleCommands::new(battle);
+
+    let mut ui = BattleUi::default();
+    ui.enable_player_spells(data);
+    assert!(ui.select_source(&commands, 2));
+    // Native PAL3A `0x4d0148`: transformed slot 2 visually enables Magic (`+0x54`) even when
+    // magic-sealed, while `0x4d02b7` still rejects opening spells under condition 15.
+    let wheel = ui.command_wheel_enabled(&commands, 2, true);
+    assert!(!wheel[0]); // Attack disabled
+    assert!(!wheel[1]); // Skill disabled
+    assert!(wheel[2]); // Magic button enabled
+    assert!(!wheel[3]); // Item disabled
+    assert!(!wheel[5]); // AI disabled
+    assert!(wheel[8]); // Defend enabled
+    assert!(!ui.open_spells(&commands));
+}

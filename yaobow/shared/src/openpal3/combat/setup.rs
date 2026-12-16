@@ -105,30 +105,49 @@ impl BattleSetup {
             let Some(id) = id else { continue };
             let definition = data.combat_role(id).ok_or(SetupError::UnknownRole(id))?;
             enemy_initial_conditions[index] = definition.initial_conditions;
-            let actor = build_enemy_actor(definition, id);
+            let actor = build_enemy_actor(definition, id, data.game());
             actors[5 + index] = Some(actor);
             formation_slots[5 + index] = Some(index as u8 + 1);
             enemy_profiles[index] = Some(EnemyAiProfile::from_role(definition));
         }
-        // 0x4ed8c0 initializes weapon patterns for all five saved characters,
-        // even absent ones, and falls back to the magic sword when unequipped.
+        // Native PAL3 `0x4ed8c0` falls back to `6603` for all 5 roles;
+        // native PAL3A `0x4df935..0x4df9a3` falls back to per-role weapons
+        // `[82110, 82209, 82310, 82402, 82508]`.
         for role in 0..5 {
             let character = stats.character(role as i32).unwrap();
-            let weapon_id = character.equipment()[5].unwrap_or(6603);
+            let weapon_id =
+                character.equipment()[5].unwrap_or_else(|| fallback_weapon_id(data.game(), role));
             let weapon = data
                 .item(weapon_id)
                 .ok_or(SetupError::UnknownEquipment(weapon_id))?;
-            let mut reduced = match weapon.subtype {
-                0 => {
-                    if rng.next_u15() % 1024 >= 307 {
-                        rng.next_u15();
+            let mut reduced = if data.game() == crate::GameType::PAL3A {
+                // Native PAL3A `0x4df9de..0x4dfa42` (`0x4dfade` jump table):
+                // subtype 0 rolls 30% twice (always setting row or all);
+                // subtypes 2, 10 set row (`+0x289`); subtypes 4, 9 set all (`+0x28a`);
+                // subtypes 1, 3, 5, 6, 7, 8 clear all flags.
+                match weapon.subtype {
+                    0 => {
+                        if rng.next_u15() % 1024 >= 307 {
+                            rng.next_u15();
+                        }
+                        true
                     }
-                    true
+                    2 | 4 | 9 | 10 => true,
+                    _ => false,
                 }
-                1 | 3 | 4 | 7 => true,
-                _ => false,
+            } else {
+                match weapon.subtype {
+                    0 => {
+                        if rng.next_u15() % 1024 >= 307 {
+                            rng.next_u15();
+                        }
+                        true
+                    }
+                    1 | 3 | 4 | 7 => true,
+                    _ => false,
+                }
             };
-            if role == 0 {
+            if data.game() != crate::GameType::PAL3A && role == 0 {
                 reduced = true;
             }
             if !party.contains(role as i32) {
@@ -208,8 +227,9 @@ impl BattleSetup {
             }
             // Native PAL3 `0x4ee390..0x4ee405`: 5-piece money-shield set (`+0x2bc`),
             // counter ornament `8110` (`+0x2bd`), and stealth ornament `8114`.
+            // Native PAL3A `0x4e014c..0x4e015e`: counter ornament `8108` (`0x1fac`, `+0x2c1`).
+            let equip = character.equipment();
             if data.game() != crate::GameType::PAL3A {
-                let equip = character.equipment();
                 if equip[0] == Some(80015)
                     && equip[1] == Some(84018)
                     && equip[2] == Some(83012)
@@ -224,6 +244,8 @@ impl BattleSetup {
                 if equip[3] == Some(8114) || equip[4] == Some(8114) {
                     party_stealth_ornament[role] = true;
                 }
+            } else if equip[3] == Some(8108) || equip[4] == Some(8108) {
+                actor.counter = true;
             }
             formation_slots[role] = party.formation_slot(role as i32);
             actor.formation = i32::from(formation_slots[role].unwrap());
@@ -304,9 +326,21 @@ pub fn shuffle_enemy_slots(enemies: &mut [Option<u32>; 6], rng: &mut CombatRng) 
     }
 }
 
+/// Native PAL3 `0x4ed9a3` (`6603`) and PAL3A `0x4df94f..0x4df989` per-role
+/// fallback weapons when a character enters combat with no weapon equipped.
+pub(crate) fn fallback_weapon_id(game: crate::GameType, role: usize) -> u32 {
+    if game == crate::GameType::PAL3A {
+        const PAL3A_FALLBACK_WEAPONS: [u32; 5] = [82110, 82209, 82310, 82402, 82508];
+        PAL3A_FALLBACK_WEAPONS[role]
+    } else {
+        6603
+    }
+}
+
 pub(crate) fn build_enemy_actor(
     definition: &fileformats::pal3::gdb::RoleDefinition,
     id: u32,
+    game: crate::GameType,
 ) -> PhysicalActor {
     let [
         hp,
@@ -347,7 +381,13 @@ pub(crate) fn build_enemy_actor(
         item_id: definition.stealable_item,
         item_count: i32::from(definition.stealable_item_count),
     };
-    actor.reduced_pattern = matches!(actor.normal_attack, 916..=923 | 926..=928);
+    // Native PAL3 `0x4ed8db..0x4ed988`: `916..=923 | 926..=928`.
+    // Native PAL3A `0x4df897..0x4df917`: also includes `930..=933` (`0x3a2..=0x3a5`).
+    actor.reduced_pattern = if game == crate::GameType::PAL3A {
+        matches!(actor.normal_attack, 916..=923 | 926..=928 | 930..=933)
+    } else {
+        matches!(actor.normal_attack, 916..=923 | 926..=928)
+    };
     actor.element_table = definition.attack_elements.map(|value| {
         let value = value as u32;
         (value << 16) | value
@@ -996,23 +1036,43 @@ mod tests {
         enemy.level = 10;
         enemy.attributes[0] = 200;
         enemy.attributes[5] = 5;
+        enemy.normal_attack = 932;
 
-        let mut weapon = ItemDefinition::default();
-        weapon.id = 6603;
-        weapon.subtype = 0;
-        weapon.hit_divisor = 1;
-
+        // Native PAL3A `0x4df94f..0x4df989` per-role fallback weapons with distinct subtypes:
+        // role 0 subtype 1 -> not reduced (no PAL3 role-0 override);
+        // role 1 subtype 2 -> reduced (`0x4dfade` PAL3A table).
+        let fallback_specs = [
+            (82110, 1u8),
+            (82209, 2),
+            (82310, 4),
+            (82402, 3),
+            (82508, 10),
+        ];
+        let mut items: Vec<ItemDefinition> = fallback_specs
+            .iter()
+            .map(|&(id, subtype)| ItemDefinition {
+                id,
+                subtype,
+                hit_divisor: 1,
+                ..Default::default()
+            })
+            .collect();
         let mut ornament = ItemDefinition::default();
         ornament.id = 8110;
+        let mut pal3a_counter = ItemDefinition::default();
+        pal3a_counter.id = 8108;
+        items.push(ornament);
+        items.push(pal3a_counter);
 
         let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
             crate::GameType::PAL3A,
             &[enemy],
             &[],
-            &[weapon, ornament],
+            &items,
         );
         let mut party = PartyState::default();
         party.set_in_team(0, true);
+        party.set_in_team(1, true);
         let mut stats = StatsState::default();
         for role in 0..5 {
             for slot in 0..6 {
@@ -1037,5 +1097,26 @@ mod tests {
         assert!(!slot0.magic_sword);
         assert!(slot0.magic_sword_charge.is_none());
         assert!(!slot0.counter);
+        assert_eq!(slot0.weapon_subtype, 1);
+        assert!(!slot0.reduced_pattern);
+        let slot1 = setup.battle.actor(1).unwrap();
+        assert_eq!(slot1.weapon_subtype, 2);
+        assert!(slot1.reduced_pattern);
+        assert!(setup.battle.actor(5).unwrap().reduced_pattern);
+
+        // Native PAL3A `0x4e014c..0x4e015e`: ornament `8108` (`0x1fac`) enables counter-attack.
+        stats.set_equipment(0, 4, Some(8108), &data);
+        let with_8108 = BattleSetup::new(
+            &party,
+            &stats,
+            &MagicState::default(),
+            &data,
+            [Some(7301), None, None, None, None, None],
+            Opening::PartyReady,
+            CombatRng::new(1),
+            0,
+        )
+        .unwrap();
+        assert!(with_8108.battle.actor(0).unwrap().counter);
     }
 }

@@ -230,6 +230,9 @@ impl ActiveTrial {
         let config = ArenaConfig::load(&assets)?;
         let terrain = scn.combat_terrain_at_role(state.role_controlled());
         let selection = config.select(scn.name(), scn.sub_name(), terrain)?;
+        setup
+            .battle
+            .set_ground_element((selection.element + 1) as u8);
         state.play_combat_bgm(scn.name());
         let [width, height] = ui.io().display_size;
         let (mut arena, entry) = BattleArena::load_ordinary_entry(
@@ -429,32 +432,45 @@ impl ActiveTrial {
                 .inventory_mut()
                 .add_stack(item_id, count);
         }
+        let is_pal3a = state.asset_mgr().stats_data().game() == crate::GameType::PAL3A;
         for &item_id in &step.stolen_player_items {
-            state
-                .persistent_state_mut()
-                .inventory_mut()
-                .remove_stack(item_id);
+            if is_pal3a {
+                state
+                    .persistent_state_mut()
+                    .inventory_mut()
+                    .remove_one(item_id);
+            } else {
+                state
+                    .persistent_state_mut()
+                    .inventory_mut()
+                    .remove_stack(item_id);
+            }
         }
+        let mut all_summons = Vec::new();
         if let Some(turns) = &step.turns {
             for turn in &turns.turns {
-                if let Some((slot, role_id)) = turn.summoned {
-                    if let Some(role) = state.asset_mgr().stats_data().combat_role(role_id) {
-                        let model = role.model.clone();
-                        let entity = create_mv3_entity(
-                            state.asset_mgr(),
-                            &model,
-                            "z1",
-                            format!("trial-battle-{slot}"),
-                            true,
-                        )
-                        .map_err(|error| {
-                            anyhow::anyhow!("Cannot load summoned actor {model}: {error:?}")
-                        })?;
-                        self.host
-                            .install_summoned_enemy(slot, model.clone(), entity)?;
-                        self.names[slot] = model;
-                    }
+                if let Some(entry) = turn.summoned {
+                    all_summons.push(entry);
                 }
+            }
+        }
+        all_summons.extend_from_slice(&step.summoned_enemies);
+        for (slot, role_id) in all_summons {
+            if let Some(role) = state.asset_mgr().stats_data().combat_role(role_id) {
+                let model = role.model.clone();
+                let entity = create_mv3_entity(
+                    state.asset_mgr(),
+                    &model,
+                    "z1",
+                    format!("trial-battle-{slot}"),
+                    true,
+                )
+                .map_err(|error| {
+                    anyhow::anyhow!("Cannot load summoned actor {model}: {error:?}")
+                })?;
+                self.host
+                    .install_summoned_enemy(slot, model.clone(), entity)?;
+                self.names[slot] = model;
             }
         }
         for &(slot, role_id) in &step.boss_transforms {

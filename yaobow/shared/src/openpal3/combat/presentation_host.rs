@@ -62,6 +62,8 @@ pub struct PresentationHostStep {
     pub stolen_player_items: Vec<u32>,
     /// Native `0x4f2e1f -> 0x4f8fa0`: pending in-place boss transforms (`(slot, role_id)`).
     pub boss_transforms: Vec<(usize, u32)>,
+    /// Native PAL3A `0x4ea0ac` (`HandleChongLouAnamo`): skill-summoned enemies (`(slot, role_id)`).
+    pub summoned_enemies: Vec<(usize, u32)>,
     /// Native PAL3A `0x4f345a..0x4f35ad`: pending in-place party model swaps (`(slot, model)`).
     pub party_transforms: Vec<(usize, &'static str)>,
 }
@@ -2093,6 +2095,7 @@ impl BattlePresentationHost {
         }
         report.cleanup_audio = std::mem::take(&mut self.pending_cleanup_audio);
         report.boss_transforms = self.commands.battle_mut().take_pending_boss_transforms();
+        report.summoned_enemies = self.commands.battle_mut().take_pending_summons();
         report.party_transforms = self.commands.battle_mut().take_pending_party_transforms();
         let imbibe_events = self.commands.battle_mut().take_pending_imbibe_events();
         if !imbibe_events.is_empty() {
@@ -3565,6 +3568,25 @@ impl BattlePresentationHost {
             self.actor_tasks[slot] = current.take_tasks();
             self.casts[slot] = None;
             self.groups.complete_group(group_id, 0);
+        }
+        if let Some(effect) = step
+            .callback
+            .as_ref()
+            .and_then(|callback| callback.effect.as_ref())
+        {
+            if effect.formations_shuffled {
+                self.arena.sync_party_formations(self.commands.battle());
+            }
+            if effect.flee_requested {
+                let escaped = !self.no_flee;
+                let caption = if escaped {
+                    report.escaped = true;
+                    self.flee_labels.0.clone()
+                } else {
+                    self.flee_labels.1.clone()
+                };
+                self.show_action_banner(slot, caption, now, 3.0, true, true);
+            }
         }
         self.apply_death_presentations()?;
         let recipients: Vec<_> = step

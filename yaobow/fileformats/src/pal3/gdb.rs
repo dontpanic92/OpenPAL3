@@ -170,6 +170,8 @@ pub struct MagicDefinition {
     pub kind: u8,
     /// 1/2: single/all allies; 3/4: single/all opponents.
     pub target_mode: u8,
+    /// Native `record[0x242]` (`MagicSpecAffect` -> `SpecAffect`, e.g. PAL3A `29` = ChongLou clones).
+    pub spec_effect: u8,
     pub base_effect: i16,
     pub qi_cost: i32,
     pub mp_cost: i32,
@@ -235,6 +237,7 @@ pub fn read_magic(bytes: &[u8]) -> io::Result<Vec<MagicDefinition>> {
                 id: u32::from_le_bytes(record[..4].try_into().unwrap()),
                 kind: record[4],
                 target_mode: record[0x241],
+                spec_effect: record[0x242],
                 base_effect: i16::from_le_bytes(record[0x250..0x252].try_into().unwrap()),
                 qi_cost: i32::from_le_bytes(record[0x2b0..0x2b4].try_into().unwrap()),
                 mp_cost: i32::from_le_bytes(record[0x2b4..0x2b8].try_into().unwrap()),

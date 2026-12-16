@@ -2612,6 +2612,8 @@ impl BattleUi {
                         BattleUiCommand::Defend { .. }
                             | BattleUiCommand::Flee { .. }
                             | BattleUiCommand::MagicSword { .. }
+                            | BattleUiCommand::FiveWheelPetal { .. }
+                            | BattleUiCommand::FiveWheelTransform { .. }
                             | BattleUiCommand::SetAi { .. }
                             | BattleUiCommand::SetProtect { .. }
                     )
@@ -2976,7 +2978,7 @@ impl BattleUi {
         enabled[2] = self.pending.is_none()
             && self.spell_data.is_some()
             && commands.battle().party_magic().is_some()
-            && !magic_sealed
+            && (!magic_sealed || beast_transformed)
             && !wolf_transformed;
         enabled[3] = self.pending.is_none()
             && self.spell_data.is_some()

@@ -194,19 +194,28 @@ fn settled_vitals(role: usize, actor: &super::battle::PhysicalActor) -> (Resourc
     (cur, max)
 }
 
-/// Native 0x4ed8c0 repairs missing weapons for all saved characters (PAL3 only; PAL3A does
-/// not have Jing Tian's Magic Sword `6603` fallback).
+/// Native PAL3 `0x4ed8c0` repairs missing weapons with `6603`;
+/// native PAL3A `0x4df935..0x4df9a3` repairs missing weapons with per-role
+/// defaults `[82110, 82209, 82310, 82402, 82508]` when present in the GDB.
 fn repair_missing_weapons(
     staged: &mut PersistentState,
     data: &StatsData,
 ) -> Result<(), SettlementFailure> {
-    if data.game() == crate::GameType::PAL3A {
-        return Ok(());
-    }
     for role in 0..5 {
         if staged.stats().character(role).unwrap().equipment()[5].is_none() {
-            data.item(6603).ok_or(SettlementFailure::UnknownItem)?;
-            staged.stats_mut().set_equipment(role, 5, Some(6603), data);
+            let fallback = super::setup::fallback_weapon_id(data.game(), role as usize);
+            if data.game() == crate::GameType::PAL3A {
+                if data.item(fallback).is_some() {
+                    staged
+                        .stats_mut()
+                        .set_equipment(role, 5, Some(fallback), data);
+                }
+            } else {
+                data.item(fallback).ok_or(SettlementFailure::UnknownItem)?;
+                staged
+                    .stats_mut()
+                    .set_equipment(role, 5, Some(fallback), data);
+            }
         }
     }
     Ok(())

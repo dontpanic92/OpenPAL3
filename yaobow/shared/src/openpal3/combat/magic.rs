@@ -36,6 +36,8 @@ pub struct SpellReport {
     pub targets: Vec<SpellTargetReport>,
     pub qi_change: i32,
     pub mp_change: i32,
+    pub flee_requested: bool,
+    pub formations_shuffled: bool,
 }
 
 /// Native 0x4f98b0 case 2, enemy caster branch. Enemy damage uses 0.1+0.05*Lv,

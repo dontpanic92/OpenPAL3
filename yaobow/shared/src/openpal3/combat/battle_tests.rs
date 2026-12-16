@@ -2840,3 +2840,457 @@ fn pal3_enemy_7312_self_destructs_on_spell_210_not_308() {
         .expect("7312 spell 210 should resolve");
     assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 0);
 }
+
+#[test]
+fn pal3a_enemy_7811_escapes_on_normal_attack_and_914_steals_single_item() {
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = actor();
+    hero.attributes.attack = 120;
+    hero.vitals.maximum.hp = 500;
+    hero.vitals.current.hp = 500;
+    actors[0] = Some(hero);
+
+    let mut e7811 = actor();
+    e7811.role_id = Some(7811);
+    e7811.vitals.maximum.hp = 500;
+    e7811.vitals.current.hp = 500;
+    actors[5] = Some(e7811);
+
+    let mut thief = actor();
+    thief.normal_attack = 914;
+    thief.attributes.attack = 120;
+    thief.vitals.maximum.hp = 500;
+    thief.vitals.current.hp = 500;
+    actors[6] = Some(thief);
+
+    let mut battle = BattleState::new(actors.clone(), Opening::PartyReady, 1, 0);
+    battle.set_game(crate::GameType::PAL3A);
+
+    // 1. Normal physical attack on enemy 7811 (`0x1e83`) makes it escape immediately (`0x4e24ae`).
+    let attack = battle
+        .resolve_physical(0, 5)
+        .expect("normal attack on 7811 should resolve");
+    assert!(!attack.evaded);
+    let fled = battle.actor(5).unwrap();
+    assert!(fled.escaped);
+    assert!(fled.vitals.removed);
+    assert!(!fled.vitals.enabled);
+    assert_eq!(fled.vitals.current.hp, 0);
+    assert!(!battle.take_deaths()[5]);
+
+    // 2. Enemy attack 914 (`SpecAffect(28)`) removes quantity 1 in PAL3A (`0x4e37f1`).
+    let mut herb = fileformats::pal3::gdb::ItemDefinition::default();
+    herb.id = 6001;
+    herb.category = 1;
+    herb.amounts[0] = 50;
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[],
+        &[],
+        &[herb],
+    );
+    let mut inv = crate::openpal3::states::inventory::InventoryState::default();
+    inv.add_stack(6001, 3);
+
+    // Retry with increasing seeds until the 914 proc rolls and steals 1 item (leaving 2).
+    let mut stolen = None;
+    for seed in 1..200u32 {
+        let mut b = BattleState::new(actors.clone(), Opening::PartyReady, seed, 0);
+        b.set_game(crate::GameType::PAL3A);
+        let mut test_inv = inv.clone();
+        if let Ok(r) = b.resolve_physical_with_inventory(6, 0, &mut test_inv, &data)
+            && r.stolen_player_item == Some(6001)
+        {
+            stolen = Some(test_inv.quantity(6001));
+            break;
+        }
+    }
+    assert_eq!(stolen, Some(2));
+
+    // 3. PAL3A `AttackSpecAffect` (`0x4e3515`): 932 -> Water poison (state 1), 933 -> Wind poison (state 3).
+    let mut actors_932 = actors.clone();
+    actors_932[6].as_mut().unwrap().normal_attack = 932;
+    let mut procced_water = false;
+    for seed in 1..200u32 {
+        let mut b = BattleState::new(actors_932.clone(), Opening::PartyReady, seed, 0);
+        b.set_game(crate::GameType::PAL3A);
+        if b.resolve_physical(6, 0).is_ok() && b.actor(0).unwrap().poison.active[0] {
+            procced_water = true;
+            break;
+        }
+    }
+    assert!(procced_water);
+
+    let mut actors_933 = actors;
+    actors_933[6].as_mut().unwrap().normal_attack = 933;
+    let mut procced_wind = false;
+    for seed in 1..200u32 {
+        let mut b = BattleState::new(actors_933.clone(), Opening::PartyReady, seed, 0);
+        b.set_game(crate::GameType::PAL3A);
+        if b.resolve_physical(6, 0).is_ok() && b.actor(0).unwrap().poison.active[2] {
+            procced_wind = true;
+            break;
+        }
+    }
+    assert!(procced_wind);
+}
+
+#[test]
+fn pal3a_spec_effect_29_spawns_chonglou_clones_7364_and_7365() {
+    let mut clone_a = fileformats::pal3::gdb::RoleDefinition::default();
+    clone_a.id = 7364;
+    clone_a.level = 30;
+    clone_a.attributes[0] = 500;
+    clone_a.attributes[5] = 12;
+    let mut clone_b = fileformats::pal3::gdb::RoleDefinition::default();
+    clone_b.id = 7365;
+    clone_b.level = 30;
+    clone_b.attributes[0] = 500;
+    clone_b.attributes[5] = 12;
+    let mut caster_role = fileformats::pal3::gdb::RoleDefinition::default();
+    caster_role.id = 7363;
+    caster_role.spells[0] = 4999;
+
+    let mut spell = fileformats::pal3::gdb::MagicDefinition::default();
+    spell.id = 4999;
+    spell.kind = 2;
+    spell.target_mode = 3;
+    spell.spec_effect = 29;
+    spell.prerequisite = -1;
+    spell.allow_moving_target = true;
+
+    let profile = EnemyAiProfile::from_role(&caster_role);
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[clone_a, clone_b, caster_role],
+        &[spell],
+        &[],
+    );
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut h = actor();
+    h.vitals.maximum.hp = 500;
+    h.vitals.current.hp = 500;
+    actors[0] = Some(h);
+    let mut e = actor();
+    e.vitals.maximum.hp = 500;
+    e.vitals.current.hp = 500;
+    actors[6] = Some(e);
+
+    let mut pal3a = BattleState::new(actors.clone(), Opening::PartyReady, 7, 0);
+    pal3a.set_game(crate::GameType::PAL3A);
+    pal3a
+        .resolve_enemy_spell(
+            6,
+            &profile,
+            4999,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    let summons = pal3a.take_pending_summons();
+    assert_eq!(summons.len(), 2);
+    assert_eq!(summons[0].1, 7364);
+    assert_eq!(summons[1].1, 7365);
+    assert_ne!(summons[0].0, 6);
+    assert_ne!(summons[1].0, 6);
+    assert_ne!(summons[0].0, summons[1].0);
+    assert!((6..=10).contains(&summons[0].0));
+    assert!((6..=10).contains(&summons[1].0));
+    assert_eq!(pal3a.actor(summons[0].0).unwrap().role_id, Some(7364));
+    assert_eq!(pal3a.actor(summons[1].0).unwrap().role_id, Some(7365));
+
+    // When more than one enemy is already alive, `HandleChongLouAnamo` (`0x4ea0b6`) does not summon.
+    pal3a
+        .resolve_enemy_spell(
+            6,
+            &profile,
+            4999,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert!(pal3a.take_pending_summons().is_empty());
+
+    // PAL3 uses `[7369, 7368, 7370]` (not `7364`/`7365`), so with only PAL3A roles present it spawns nothing.
+    let mut pal3 = BattleState::new(actors, Opening::PartyReady, 7, 0);
+    pal3.resolve_enemy_spell(
+        6,
+        &profile,
+        4999,
+        SpellTargets::Single(0),
+        [true; ACTOR_SLOTS],
+        &data,
+    )
+    .unwrap();
+    assert!(pal3.take_pending_summons().is_empty());
+}
+
+#[test]
+fn pal3_spec_effect_29_spawns_clones_into_slots_5_and_7() {
+    let mut role_a = fileformats::pal3::gdb::RoleDefinition::default();
+    role_a.id = 7368;
+    role_a.name = "CloneA".to_owned();
+    role_a.level = 30;
+    role_a.attributes[0] = 300;
+    role_a.attributes[5] = 12;
+    let mut role_b = role_a.clone();
+    role_b.id = 7369;
+    role_b.name = "CloneB".to_owned();
+    let mut role_c = role_a.clone();
+    role_c.id = 7370;
+    role_c.name = "CloneC".to_owned();
+
+    let mut caster_role = fileformats::pal3::gdb::RoleDefinition::default();
+    caster_role.id = 7360;
+    caster_role.spells = [4999, 0, 0, 0];
+
+    let mut spell = fileformats::pal3::gdb::MagicDefinition::default();
+    spell.id = 4999;
+    spell.spec_effect = 29;
+    spell.kind = 2;
+    spell.target_mode = 3;
+    spell.prerequisite = -1;
+    spell.allow_moving_target = true;
+
+    let profile = EnemyAiProfile::from_role(&caster_role);
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3,
+        &[role_a, role_b, role_c, caster_role],
+        &[spell],
+        &[],
+    );
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut h = actor();
+    h.vitals.maximum.hp = 500;
+    h.vitals.current.hp = 500;
+    actors[0] = Some(h);
+    let mut e = actor();
+    e.vitals.maximum.hp = 500;
+    e.vitals.current.hp = 500;
+    actors[6] = Some(e);
+
+    let mut battle = BattleState::new(actors.clone(), Opening::PartyReady, 7, 0);
+    battle
+        .resolve_enemy_spell(
+            6,
+            &profile,
+            4999,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    let summons = battle.take_pending_summons();
+    assert_eq!(summons.len(), 2);
+    assert_eq!(summons[0].0, 5);
+    assert_eq!(summons[1].0, 7);
+    assert_ne!(summons[0].1, summons[1].1);
+    assert!([7368, 7369, 7370].contains(&summons[0].1));
+    assert!([7368, 7369, 7370].contains(&summons[1].1));
+    assert_eq!(battle.actor(5).unwrap().role_id, Some(summons[0].1));
+    assert_eq!(battle.actor(7).unwrap().role_id, Some(summons[1].1));
+
+    // Native PAL3 `0x4f8ffe..0x4f902e`: if slot 5 is already occupied by the lone alive enemy, do not spawn.
+    let mut occupied5 = actors;
+    occupied5[5] = occupied5[6].take();
+    let mut blocked = BattleState::new(occupied5, Opening::PartyReady, 7, 0);
+    blocked
+        .resolve_enemy_spell(
+            5,
+            &profile,
+            4999,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert!(blocked.take_pending_summons().is_empty());
+}
+
+#[test]
+fn spell_spec_effect_1_2_25_apply_random_poison_flee_and_formation_shuffle() {
+    let mut spell_poison = fileformats::pal3::gdb::MagicDefinition::default();
+    spell_poison.id = 4901;
+    spell_poison.spec_effect = 1;
+    spell_poison.kind = 2;
+    spell_poison.target_mode = 3;
+    spell_poison.prerequisite = -1;
+    spell_poison.allow_moving_target = true;
+
+    let mut spell_flee = spell_poison.clone();
+    spell_flee.id = 4902;
+    spell_flee.spec_effect = 2;
+    spell_flee.kind = 1;
+    spell_flee.target_mode = 1;
+    spell_flee.usable_by = [true; 5];
+    spell_flee.elements[0] = true;
+
+    let mut spell_shuffle = spell_poison.clone();
+    spell_shuffle.id = 4903;
+    spell_shuffle.spec_effect = 25;
+
+    let mut caster_role = fileformats::pal3::gdb::RoleDefinition::default();
+    caster_role.id = 7361;
+    caster_role.spells = [4901, 4903, 0, 0];
+    let profile = EnemyAiProfile::from_role(&caster_role);
+
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3,
+        &[caster_role],
+        &[spell_poison, spell_flee, spell_shuffle],
+        &[],
+    );
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    for slot in 0..3 {
+        let mut h = actor();
+        h.vitals.maximum.hp = 500;
+        h.vitals.current.hp = 500;
+        h.formation = (slot + 1) as i32;
+        actors[slot] = Some(h);
+    }
+    let mut e = actor();
+    e.vitals.maximum.hp = 500;
+    e.vitals.current.hp = 500;
+    actors[5] = Some(e);
+
+    let mut magic = MagicState::default();
+    magic.learn(0, 4902, &data);
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 11, 0).with_party_magic(magic);
+
+    // SpecAffect(1): random 5-element poison on unpoisoned target.
+    let r_poison = battle
+        .resolve_enemy_spell(
+            5,
+            &profile,
+            4901,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert!(r_poison.targets[0].poison_changed);
+    assert_eq!(
+        battle
+            .actor(0)
+            .unwrap()
+            .poison
+            .active
+            .iter()
+            .filter(|&&p| p)
+            .count(),
+        1
+    );
+
+    // SpecAffect(2): guaranteed battle escape request.
+    let r_flee = battle
+        .resolve_player_spell(0, 4902, SpellTargets::Single(0), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert!(r_flee.flee_requested);
+
+    // SpecAffect(25): shuffles party formation positions into distinct slots in 1..=6.
+    let r_shuffle = battle
+        .resolve_enemy_spell(
+            5,
+            &profile,
+            4903,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert!(r_shuffle.formations_shuffled);
+    let formations: Vec<i32> = (0..3)
+        .map(|slot| battle.actor(slot).unwrap().formation)
+        .collect();
+    assert!(formations.iter().all(|&f| (1..=6).contains(&f)));
+    assert_ne!(formations[0], formations[1]);
+    assert_ne!(formations[0], formations[2]);
+    assert_ne!(formations[1], formations[2]);
+}
+
+#[test]
+fn pal3a_check_ground_effect_grants_water_mp_regen_and_elemental_1_round_buffs() {
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut center = actor();
+    center.vitals.maximum.hp = 500;
+    center.vitals.current.hp = 500;
+    center.vitals.maximum.mp = 200;
+    center.vitals.current.mp = 100;
+    center.formation = 6;
+    actors[0] = Some(center);
+
+    let mut matching = actor();
+    matching.vitals.maximum.hp = 500;
+    matching.vitals.current.hp = 500;
+    matching.vitals.maximum.mp = 200;
+    matching.vitals.current.mp = 100;
+    matching.formation = 1;
+    actors[1] = Some(matching);
+
+    let mut off_tile = actor();
+    off_tile.vitals.maximum.hp = 500;
+    off_tile.vitals.current.hp = 500;
+    off_tile.vitals.maximum.mp = 200;
+    off_tile.vitals.current.mp = 100;
+    off_tile.formation = 2;
+    actors[2] = Some(off_tile);
+
+    let mut enemy = actor();
+    enemy.vitals.maximum.hp = 500;
+    enemy.vitals.current.hp = 500;
+    enemy.vitals.maximum.mp = 200;
+    enemy.vitals.current.mp = 100;
+    enemy.formation = 6;
+    actors[5] = Some(enemy);
+
+    // 1. Water (1): +5% MP regen on Center (6) and Water (1) tiles, not on Fire (2) tile or enemy.
+    let mut battle = BattleState::new(actors.clone(), Opening::PartyReady, 7, 0);
+    battle.set_game(crate::GameType::PAL3A);
+    battle.set_ground_element(1);
+    for slot in [0, 1, 2, 5] {
+        battle.process_poison_turn(slot).unwrap();
+    }
+    // Native `0x4ded55..0x4ded61` multiplies by `0.01_f32` (`0x5589f8`) before `__ftol` truncation (`9`).
+    assert_eq!(battle.actor(0).unwrap().vitals.current.mp, 109);
+    assert_eq!(battle.actor(1).unwrap().vitals.current.mp, 109);
+    assert_eq!(battle.actor(2).unwrap().vitals.current.mp, 100);
+    assert_eq!(battle.actor(5).unwrap().vitals.current.mp, 100);
+
+    // PAL3 does not run PAL3A CheckGroundEffect.
+    let mut pal3 = BattleState::new(actors.clone(), Opening::PartyReady, 7, 0);
+    pal3.set_ground_element(1);
+    pal3.process_poison_turn(0).unwrap();
+    assert_eq!(pal3.actor(0).unwrap().vitals.current.mp, 100);
+
+    // 2. Fire (2 -> Atk Up 0), Thunder (3 -> Luck Up 4), Wind (4 -> Spd Up 6), Earth (5 -> Def Up 2):
+    //    grants 1-round buff on matching/center tile, and does NOT overwrite an existing longer buff.
+    for (ground, stat_index) in [(2u8, 0usize), (3, 4), (4, 6), (5, 2)] {
+        let mut b = BattleState::new(actors.clone(), Opening::PartyReady, 7, 0);
+        b.set_game(crate::GameType::PAL3A);
+        b.set_ground_element(ground);
+        b.process_poison_turn(0).unwrap();
+        let mods = &b.actor(0).unwrap().stat_modifiers;
+        assert!(
+            mods.active[stat_index],
+            "ground {ground} should activate stat {stat_index}"
+        );
+        assert_eq!(mods.remaining[stat_index], 1);
+
+        // Pre-existing 5-round buff (after 1 turn tick -> 4) must NOT be clobbered to 1.
+        let mut b2 = BattleState::new(actors.clone(), Opening::PartyReady, 7, 0);
+        b2.set_game(crate::GameType::PAL3A);
+        b2.set_ground_element(ground);
+        b2.actors[0]
+            .as_mut()
+            .unwrap()
+            .stat_modifiers
+            .set(stat_index, true, false);
+        b2.process_poison_turn(0).unwrap();
+        assert_eq!(b2.actor(0).unwrap().stat_modifiers.remaining[stat_index], 4);
+    }
+}
