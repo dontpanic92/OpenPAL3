@@ -30,6 +30,10 @@ pub enum ShaderProgram {
     /// tangent stream generated from bind-pose position/UV triangles.
     Pal5NormalLit,
 
+    /// PAL5 animated water plane shader (`Shader/waterX2.vsh` / `waterX2.psh`),
+    /// sampling `Shader/wavesbump.tga` across four scrolling world-XZ octaves.
+    Pal5Water,
+
     /// PAL3 actor (skin) shader. Faithful reproduction of the original PAL3
     /// `gfxscript/skin_lit*.cg` model: at most the two nearest omni point
     /// lights, a hard N·L clamp at 0, ambient added flat, texture-modulated.

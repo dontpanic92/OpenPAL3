@@ -1,6 +1,6 @@
 use std::ffi::CString;
 
-use crate::rendering::{Shader, ShaderProgram, VertexComponents, shader::ShaderProgramData};
+use crate::rendering::{shader::ShaderProgramData, Shader, ShaderProgram, VertexComponents};
 
 pub struct VitaGLShader {
     name: String,
@@ -149,6 +149,12 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
                 | VertexComponents::NORMAL
                 | VertexComponents::TANGENT
                 | VertexComponents::TEXCOORD,
+        ),
+        ShaderProgram::Pal5Water => ShaderProgramData::new(
+            "Pal5Water",
+            include_bytes!("shaders/simple_triangle.vert"),
+            include_bytes!("shaders/simple_triangle.frag"),
+            VertexComponents::POSITION | VertexComponents::TEXCOORD,
         ),
         // The Vita backend has no terrain-splat shader; fall back to the
         // unlit textured program (samples only the first bound texture). The

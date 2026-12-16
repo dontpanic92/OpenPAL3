@@ -1,0 +1,65 @@
+#version 450
+#extension GL_ARB_separate_shader_objects : enable
+
+// PAL5 animated water plane — vertex stage (`Shader/waterX2.vsh`).
+//
+// Computes four scrolling world-XZ UV octaves from `perFrameUbo.timeParams.x`,
+// `wave_uv_scale = mat.uv_xform.x`, and `wave_speed = mat.uv_xform.y`.
+
+layout(set = 0, binding = 0) uniform PerFrameUbo {
+    mat4 view;
+    mat4 proj;
+    vec4 ambient;
+    vec4 lightPos[16];
+    vec4 lightColor[16];
+    vec4 sunDir;
+    vec4 sunColor;
+    mat4 lightViewProj[3];
+    vec4 cascadeSplits;
+    vec4 shadowParams;
+    vec4 fogColor;
+    vec4 fogParams;
+    vec4 timeParams;
+} perFrameUbo;
+
+layout(set = 1, binding = 0) uniform PerInstanceUbo {
+    mat4 model;
+} perInstanceUbo;
+
+layout(set = 3, binding = 0) uniform MaterialParams {
+    vec4 tint;        // xyz = WaterColor, w = fresnelBias
+    vec4 misc;        // x = alphaTest, y = transScale, z = refrBump, w = fogExempt
+    vec4 uv_xform;    // x = waveUvScale, y = waveSpeed
+    vec4 reflectance; // xyz = WaveColor, w = reflBump
+    vec4 emissive;
+} mat;
+
+layout(location = 0) in vec3 position;
+layout(location = 2) in vec2 inTexCoord;
+
+layout(location = 0) out vec3 fragWorldPos;
+layout(location = 1) out vec4 fragUv12; // xy = octave 1, zw = octave 2
+layout(location = 2) out vec4 fragUv34; // xy = octave 3, zw = octave 4
+
+mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
+                 vec4(0.0, -1.0, 0.0, 0.0),
+                 vec4(0.0, 0.0, 0.5, 0.5),
+                 vec4(0.0, 0.0, 0.0, 1.0));
+
+void main() {
+    vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
+    gl_Position = world * perFrameUbo.view * perFrameUbo.proj * clip;
+    fragWorldPos = world.xyz;
+
+    float uvScale = mat.uv_xform.x;
+    float speed = mat.uv_xform.y;
+    // Match `waterX2.vsh`: 4 scrolling octaves (1x, 2x, 4x, 8x) drifting at
+    // `time * 0.01 * wave_speed`, scaled in world XZ so ripple size stays
+    // consistent across small ponds and large lakes.
+    float t = perFrameUbo.timeParams.x * 0.01 * speed;
+    vec2 baseUv = world.xz * (uvScale * 0.004);
+    fragUv12.xy = baseUv + vec2(t * 200.0, t * 20.0);
+    fragUv12.zw = baseUv * 2.0 + vec2(t * 400.0, -t * 30.0);
+    fragUv34.xy = baseUv * 4.0 + vec2(-t * 200.0, t * 50.0);
+    fragUv34.zw = baseUv * 8.0 + vec2(t * 100.0, t * 40.0);
+}

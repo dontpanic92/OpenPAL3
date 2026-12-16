@@ -8,3 +8,4 @@ pub mod scene;
 pub mod script;
 pub mod shadow;
 pub mod terrain;
+pub mod water;

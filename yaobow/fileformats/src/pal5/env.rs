@@ -96,6 +96,26 @@ pub struct EnvBloom {
     pub threshold: [f32; 3],
 }
 
+/// Per-map animated water plane (`Shader/waterX2.vsh` + `waterX2.psh`)
+/// decoded from `envinfo.env`'s 116-byte water record array.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct EnvWater {
+    pub id: u32,
+    pub water_color: [f32; 3],
+    pub refr_bump: f32,
+    pub refl_bump: f32,
+    pub trans_scale: f32,
+    pub wave_speed: f32,
+    pub wave_uv_scale: f32,
+    pub wave_color: [f32; 3],
+    pub position: [f32; 3],
+    pub rotation_deg: [f32; 3],
+    pub scale: [f32; 3],
+    pub aabb_max: [f32; 3],
+    pub aabb_min: [f32; 3],
+    pub fresnel_bias: f32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EnvFile {
     /// Ambient light color (RGB, linear 0..1).
@@ -124,6 +144,8 @@ pub struct EnvFile {
     pub skybox_id: u32,
     /// Per-map bloom ("Glow") parameters when enabled (`body[0x44] == 1`).
     pub bloom: Option<EnvBloom>,
+    /// Per-map `waterX2` water planes.
+    pub waters: Vec<EnvWater>,
 }
 
 impl EnvFile {
@@ -136,15 +158,14 @@ impl EnvFile {
             anyhow::bail!("envinfo.env bad magic: 0x{magic:08x}");
         }
 
+        let body = &data[GAMEBOX_HEADER..];
         let f = |off: usize| -> f32 {
-            let b = GAMEBOX_HEADER + off;
-            f32::from_le_bytes([data[b], data[b + 1], data[b + 2], data[b + 3]])
+            f32::from_le_bytes([body[off], body[off + 1], body[off + 2], body[off + 3]])
         };
         let u = |off: usize| -> u32 {
-            let b = GAMEBOX_HEADER + off;
-            u32::from_le_bytes([data[b], data[b + 1], data[b + 2], data[b + 3]])
+            u32::from_le_bytes([body[off], body[off + 1], body[off + 2], body[off + 3]])
         };
-        let byte = |off: usize| -> u8 { data[GAMEBOX_HEADER + off] };
+        let byte = |off: usize| -> u8 { body[off] };
 
         let fog_color = [
             byte(0x30) as f32 / 255.0,
@@ -154,12 +175,14 @@ impl EnvFile {
         ];
 
         // Optional glow/bloom block immediately following the skybox id:
-        //   0x44: u32 has_bloom (0 or 1; when 0, the block is absent)
-        //   0x48..0x4d: fixed header (0x00020000, 0x00)
+        //   0x44: u8 has_bloom (0 or 1; when 0, the 20-byte block is absent)
+        //   0x45..0x4d: header (0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00)
         //   0x4d: u32 blur_iterations (1..=6 across all shipped maps)
         //   0x51: u8[4] blend_color (RGB + pad)
         //   0x55: u8[4] threshold (RGB + pad)
-        let bloom = if data.len() >= GAMEBOX_HEADER + 0x59 && u(0x44) == 1 {
+        let mut off = 0x44usize;
+        let bloom = if body.len() >= 0x59 && byte(0x44) == 1 {
+            off = 0x59;
             let blur_iterations = u(0x4d).clamp(1, 8);
             let blend_color = [
                 byte(0x51) as f32 / 255.0,
@@ -177,8 +200,80 @@ impl EnvFile {
                 threshold,
             })
         } else {
+            if off < body.len() {
+                off += 1;
+            }
             None
         };
+
+        // Optional weather/particle blocks precede the water-plane array:
+        //   u8 has_weather (if 1, 12 bytes follow)
+        //   u8 has_sub_records (if 1, u32 count + count * 28 bytes follow)
+        //   u32 water_count + water_count * 116-byte EnvWater records
+        let mut waters = Vec::new();
+        let parse_waters = |body: &[u8], mut off: usize| -> Option<Vec<EnvWater>> {
+            let b0 = *body.get(off)?;
+            off += 1;
+            if b0 == 1 {
+                off = off.checked_add(12)?;
+            } else if b0 != 0 {
+                return None;
+            }
+            let b1 = *body.get(off)?;
+            off += 1;
+            if b1 == 1 {
+                if off + 4 > body.len() {
+                    return None;
+                }
+                let cnt = u32::from_le_bytes(body[off..off + 4].try_into().ok()?) as usize;
+                off = off.checked_add(4)?.checked_add(cnt.checked_mul(28)?)?;
+            } else if b1 != 0 {
+                return None;
+            }
+            if off + 4 > body.len() {
+                return None;
+            }
+            let water_count = u32::from_le_bytes(body[off..off + 4].try_into().ok()?) as usize;
+            off += 4;
+            let bytes_needed = water_count.checked_mul(116)?;
+            if off.checked_add(bytes_needed)? > body.len() {
+                return None;
+            }
+            let mut out = Vec::with_capacity(water_count);
+            for i in 0..water_count {
+                let base = off + i * 116;
+                let wid = u32::from_le_bytes(body[base..base + 4].try_into().ok()?);
+                // Guard against the two 4-byte-shifted editor records in `kaifeng`
+                // where a float sits in the `id` slot.
+                if wid > 10_000 {
+                    continue;
+                }
+                let wf = |idx: usize| -> f32 {
+                    let o = base + 4 + idx * 4;
+                    f32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]])
+                };
+                out.push(EnvWater {
+                    id: wid,
+                    water_color: [wf(0), wf(1), wf(2)],
+                    refr_bump: wf(3),
+                    refl_bump: wf(4),
+                    trans_scale: wf(5),
+                    wave_speed: wf(6),
+                    wave_uv_scale: wf(7),
+                    wave_color: [wf(8), wf(9), wf(10)],
+                    position: [wf(11), wf(12), wf(13)],
+                    rotation_deg: [wf(14), wf(15), wf(16)],
+                    scale: [wf(17), wf(18), wf(19)],
+                    aabb_max: [wf(20), wf(21), wf(22)],
+                    aabb_min: [wf(23), wf(24), wf(25)],
+                    fresnel_bias: wf(26),
+                });
+            }
+            Some(out)
+        };
+        if let Some(parsed) = parse_waters(body, off) {
+            waters = parsed;
+        }
 
         Ok(Self {
             ambient: [f(0x00), f(0x04), f(0x08)],
@@ -190,6 +285,7 @@ impl EnvFile {
             fog_param_b: f(0x3c),
             skybox_id: u(0x40),
             bloom,
+            waters,
         })
     }
 
@@ -360,6 +456,64 @@ mod tests {
         // When 0x44 == 0, bloom is disabled even if trailing bytes exist.
         raw[GAMEBOX_HEADER + 0x44] = 0;
         assert!(EnvFile::read(&raw).unwrap().bloom.is_none());
+    }
+
+    #[test]
+    fn decodes_water_planes_after_bloom_and_weather() {
+        let mut raw = make_env(
+            [0.8; 3],
+            [1.0; 3],
+            0.0,
+            45.0,
+            [0, 0, 0, 0xff],
+            0.08,
+            0.82,
+            2003,
+        );
+        // has_bloom = 1 + 20-byte bloom block
+        raw.push(1);
+        raw.extend_from_slice(&[0u8; 8]);
+        raw.extend_from_slice(&4u32.to_le_bytes());
+        raw.extend_from_slice(&[49, 49, 49, 0xcc]);
+        raw.extend_from_slice(&[60, 60, 60, 0xcc]);
+        // has_weather = 1 (+12 bytes), has_sub = 0
+        raw.push(1);
+        raw.extend_from_slice(&[0u8; 12]);
+        raw.push(0);
+        // 2 water records: 1 valid + 1 malformed (id > 10_000)
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        // Record 0 (valid)
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        let floats: [f32; 27] = [
+            0.0, 0.27, 0.20, // water_color
+            0.03, 0.03, 0.7, 0.02, 5.0, // refr, refl, trans, speed, uv_scale
+            0.39, 0.43, 0.47, // wave_color
+            2186.4, 576.61, 4536.77, // position
+            0.0, 15.0, 0.0, // rotation_deg
+            5.0, 1.0, 6.0, // scale
+            2500.0, 576.61, 4900.0, // aabb_max
+            1800.0, 576.61, 4100.0, // aabb_min
+            0.2,    // fresnel_bias
+        ];
+        for v in floats {
+            raw.extend_from_slice(&v.to_le_bytes());
+        }
+        raw.extend_from_slice(&0u32.to_le_bytes()); // flags
+                                                    // Record 1 (malformed id = float bits 0x3f800000)
+        raw.extend_from_slice(&0x3f80_0000u32.to_le_bytes());
+        raw.extend_from_slice(&[0u8; 112]);
+        // 36-byte trailer
+        raw.extend_from_slice(&[0u8; 36]);
+
+        let env = EnvFile::read(&raw).unwrap();
+        assert!(env.bloom.is_some());
+        assert_eq!(env.waters.len(), 1);
+        let w = env.waters[0];
+        assert_eq!(w.id, 0);
+        assert!((w.position[0] - 2186.4).abs() < 1e-3);
+        assert!((w.position[1] - 576.61).abs() < 1e-3);
+        assert!((w.wave_uv_scale - 5.0).abs() < 1e-6);
+        assert!((w.fresnel_bias - 0.2).abs() < 1e-6);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::device::Device;
 use crate::rendering::vertex_buffer::{VertexComponents, VertexComponentsLayout};
-use crate::rendering::{Shader, ShaderProgram, shader::ShaderProgramData};
+use crate::rendering::{shader::ShaderProgramData, Shader, ShaderProgram};
 use ash::vk;
 use std::error::Error;
 use std::rc::Rc;
@@ -194,6 +194,10 @@ static PAL5_NORMAL_LIT_VERT: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal5_normal_lit.vert.spv"));
 static PAL5_NORMAL_LIT_FRAG: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal5_normal_lit.frag.spv"));
+static PAL5_WATER_VERT: &'static [u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/pal5_water.vert.spv"));
+static PAL5_WATER_FRAG: &'static [u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/pal5_water.frag.spv"));
 static TERRAIN_SPLAT_VERT: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/terrain_splat.vert.spv"));
 static TERRAIN_SPLAT_FRAG: &'static [u8] =
@@ -280,6 +284,12 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
                 | VertexComponents::NORMAL
                 | VertexComponents::TANGENT
                 | VertexComponents::TEXCOORD,
+        ),
+        ShaderProgram::Pal5Water => ShaderProgramData::new(
+            "pal5_water",
+            PAL5_WATER_VERT,
+            PAL5_WATER_FRAG,
+            VertexComponents::POSITION | VertexComponents::TEXCOORD,
         ),
         ShaderProgram::TerrainSplat => ShaderProgramData::new(
             "terrain_splat",

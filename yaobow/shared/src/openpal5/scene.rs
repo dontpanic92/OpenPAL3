@@ -125,6 +125,22 @@ impl Pal5Scene {
                         scene.add_entity(skybox);
                     }
                 }
+
+                // Animated water planes (`Shader/waterX2.*` + `wavesbump.tga`)
+                // authored in `envinfo.env`.
+                if !env.waters.is_empty() {
+                    let water_entities =
+                        super::water::build_water_entities(asset_loader, &env.waters);
+                    let count = water_entities.len();
+                    for entity in water_entities {
+                        scene.add_entity(entity);
+                    }
+                    log::info!(
+                        "Pal5Scene '{}': {} water plane(s) loaded",
+                        scene_name,
+                        count
+                    );
+                }
             }
             None => {
                 scene.set_lighting(radiance::scene::SceneLighting::new([1.0, 1.0, 1.0], vec![]));
