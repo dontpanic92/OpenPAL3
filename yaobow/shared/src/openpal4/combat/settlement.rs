@@ -112,23 +112,35 @@ impl BattleSettlement {
             }
         }
 
-        // Compute prize score using `CombatPrize` deltas & caps.
+        // Compute prize score using `CombatPrize` deltas & caps (matches `pal4_dump.exe` 0x573e30):
+        // positive contributions clamp down to `cap` (`min`), while non-positive penalties clamp up
+        // to their negative `cap` (`max`), preventing a single -5 penalty from slamming to -100.
         let prize = &sim.catalog.prize;
         let mut score = prize.base_score;
         for (&cat, &count) in &sim.prize_tracker.counts {
             let delta = prize.deltas.get(&cat).copied().unwrap_or(0);
-            let cap = prize.caps.get(&cat).copied().unwrap_or(i32::MAX);
-            let contrib = (delta * count as i32).min(cap);
+            let raw = delta * count as i32;
+            let contrib = match prize.caps.get(&cat).copied() {
+                Some(cap) => {
+                    if raw > 0 {
+                        raw.min(cap)
+                    } else {
+                        raw.max(cap)
+                    }
+                }
+                None => raw,
+            };
             score += contrib;
         }
 
-        let grade = if score >= prize.threshold_s {
+        // Strict `>` thresholds match `pal4_dump.exe` `CombatPrize::GetGrade` (0x573800).
+        let grade = if score > prize.threshold_s {
             CombatGrade::Special
-        } else if score >= prize.threshold_1 {
+        } else if score > prize.threshold_1 {
             CombatGrade::First
-        } else if score >= prize.threshold_2 {
+        } else if score > prize.threshold_2 {
             CombatGrade::Second
-        } else if score >= prize.threshold_3 {
+        } else if score > prize.threshold_3 {
             CombatGrade::Third
         } else {
             CombatGrade::Fourth
@@ -488,5 +500,147 @@ mod tests {
         assert_eq!(ps.battle_wins(), 1);
         assert_eq!(ps.battle_grade_count(0), 1);
         assert_eq!(ps.defeated_monster_count(), 1);
+    }
+
+    #[test]
+    fn negative_prize_penalties_clamp_to_negative_cap_and_grades_use_strict_gt() {
+        let mut catalog = CombatCatalog::default();
+        catalog.prize = CombatPrizeConfig {
+            deltas: [
+                (PrizeCategory::AllSurvive, 100),
+                (PrizeCategory::Unattacked, 100),
+                (PrizeCategory::WinAtFirstBout, 35),
+                (PrizeCategory::TakeAction, -5),
+            ]
+            .into_iter()
+            .collect(),
+            caps: [
+                (PrizeCategory::AllSurvive, 100),
+                (PrizeCategory::Unattacked, 100),
+                (PrizeCategory::WinAtFirstBout, 35),
+                (PrizeCategory::TakeAction, -100),
+            ]
+            .into_iter()
+            .collect(),
+            base_score: 0,
+            threshold_s: 230,
+            threshold_1: 180,
+            threshold_2: 130,
+            threshold_3: 80,
+        };
+        let gameplay = Rc::new(GameplayCatalog::default());
+
+        let p0 = Combatant {
+            id: 0,
+            side: CombatSide::Player,
+            slot: 0,
+            role_slot: Some(0),
+            monster_id: None,
+            name: "云天河".to_string(),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 0,
+            stats: CombatantStats {
+                level: 5,
+                max_hp: 500,
+                max_mp: 100,
+                physical: 150,
+                toughness: 10,
+                speed: 200,
+                lucky: 10,
+                will: 40,
+                ..Default::default()
+            },
+            hp: 500,
+            mp: 100,
+            rage: 0,
+            atb_progress: 1.0,
+            defending: false,
+            fled: false,
+            statuses: Vec::new(),
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            experience_reward: 0,
+            atk_added_rage: 0,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+
+        let e0 = Combatant {
+            id: 1,
+            side: CombatSide::Enemy,
+            slot: 0,
+            role_slot: None,
+            monster_id: Some(2500),
+            name: "朱蛤".to_string(),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 0,
+            stats: CombatantStats {
+                level: 1,
+                max_hp: 30,
+                max_mp: 0,
+                physical: 10,
+                toughness: 5,
+                speed: 1,
+                lucky: 5,
+                will: 5,
+                ..Default::default()
+            },
+            hp: 30,
+            mp: 0,
+            rage: 0,
+            atb_progress: 0.0,
+            defending: false,
+            fled: false,
+            statuses: Vec::new(),
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            experience_reward: 30,
+            atk_added_rage: 0,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+
+        // 1 action: 100 + 100 + 35 - 5 = 230 -> strictly `>` 230 means First (not Special).
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            Rc::new(catalog.clone()),
+            vec![p0.clone(), e0.clone()],
+            BattleConfig::default(),
+        );
+        sim.tick(10.0);
+        sim.submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        let settlement = BattleSettlement::compute(&mut sim);
+        assert_eq!(settlement.score, 230);
+        assert_eq!(settlement.grade, CombatGrade::First);
+
+        // 30 recorded TakeAction penalties: raw -150 clamps up to cap -100 -> 235 - 100 = 135 -> Second.
+        let mut sim2 = BattleSimulation::from_combatants(
+            gameplay,
+            Rc::new(catalog),
+            vec![p0, e0],
+            BattleConfig::default(),
+        );
+        for _ in 0..29 {
+            sim2.prize_tracker.record(PrizeCategory::TakeAction);
+        }
+        sim2.tick(10.0);
+        sim2.submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        let settlement2 = BattleSettlement::compute(&mut sim2);
+        assert_eq!(settlement2.score, 135);
+        assert_eq!(settlement2.grade, CombatGrade::Second);
     }
 }

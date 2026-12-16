@@ -447,41 +447,43 @@ pub fn render_combat_hud(
         );
     }
 
-    // 1. Top ATB Timeline Bar (driven by CombatMainWindow.xml when loaded)
-    render_atb_bar(
-        ui,
-        sim,
-        hud.portraits.as_ref(),
-        hud.chrome.as_ref(),
-        hud.layouts.as_ref(),
-        w,
-        h,
-    );
+    // 1. Top ATB Timeline Bar & Encounter Badge (hidden during settlement modal)
+    if !ending {
+        render_atb_bar(
+            ui,
+            sim,
+            hud.portraits.as_ref(),
+            hud.chrome.as_ref(),
+            hud.layouts.as_ref(),
+            w,
+            h,
+        );
 
-    // 1b. Top-Left Encounter Status Badge (Chain Wave / Sneak / Ambush)
-    if sim.total_waves > 1 || sim.config.advantage != super::state::EncounterAdvantage::Normal {
-        let mut badge = String::new();
-        if sim.total_waves > 1 {
-            badge.push_str(&format!("连战 {}/{}", sim.current_wave, sim.total_waves));
-        }
-        match sim.config.advantage {
-            super::state::EncounterAdvantage::PlayerSneak => {
-                if !badge.is_empty() {
-                    badge.push_str("  ");
-                }
-                badge.push_str("偷袭");
+        // 1b. Top-Left Encounter Status Badge (Chain Wave / Sneak / Ambush)
+        if sim.total_waves > 1 || sim.config.advantage != super::state::EncounterAdvantage::Normal {
+            let mut badge = String::new();
+            if sim.total_waves > 1 {
+                badge.push_str(&format!("连战 {}/{}", sim.current_wave, sim.total_waves));
             }
-            super::state::EncounterAdvantage::EnemyAmbush => {
-                if !badge.is_empty() {
-                    badge.push_str("  ");
+            match sim.config.advantage {
+                super::state::EncounterAdvantage::PlayerSneak => {
+                    if !badge.is_empty() {
+                        badge.push_str("  ");
+                    }
+                    badge.push_str("偷袭");
                 }
-                badge.push_str("被偷袭");
+                super::state::EncounterAdvantage::EnemyAmbush => {
+                    if !badge.is_empty() {
+                        badge.push_str("  ");
+                    }
+                    badge.push_str("被偷袭");
+                }
+                super::state::EncounterAdvantage::Normal => {}
             }
-            super::state::EncounterAdvantage::Normal => {}
+            ui.fill_rect(14.0, 14.0, 178.0, 42.0, 0.06, 0.08, 0.14, 0.84);
+            ui.fill_rect(14.0, 14.0, 178.0, 16.0, 0.88, 0.68, 0.24, 0.95);
+            ui.text_at_size(24.0, 20.0, 15.0, 1.0, 0.92, 0.65, 1.0, &badge);
         }
-        ui.fill_rect(14.0, 14.0, 178.0, 42.0, 0.06, 0.08, 0.14, 0.84);
-        ui.fill_rect(14.0, 14.0, 178.0, 16.0, 0.88, 0.68, 0.24, 0.95);
-        ui.text_at_size(24.0, 20.0, 15.0, 1.0, 0.92, 0.65, 1.0, &badge);
     }
 
     // 2. Top-Right Enemy Status Strip + World-Space 3D Floating Enemy Labels & Raycast Picking
@@ -546,10 +548,11 @@ pub fn render_combat_hud(
 
     // Original PAL4 has no top-right enemy card stack (which would overlap the command flower);
     // only fall back to `render_enemy_strip` if no alive enemy has a valid 3D projection.
-    if sim
-        .alive_ids(CombatSide::Enemy)
-        .iter()
-        .all(|id| pres.actor_screen_pos(*id, 0.0, aspect).is_none())
+    if !ending
+        && sim
+            .alive_ids(CombatSide::Enemy)
+            .iter()
+            .all(|id| pres.actor_screen_pos(*id, 0.0, aspect).is_none())
     {
         if let Some(target_id) = render_enemy_strip(
             ui,
@@ -593,20 +596,22 @@ pub fn render_combat_hud(
         }
     }
 
-    // 3. Action Banner (skill / stunt / battle end announcement)
-    if let Some((ref banner, _)) = pres.action_banner {
-        let bw = 280.0_f32.min(w * 0.45);
-        let bx = (w - bw) * 0.5;
-        let by = 68.0;
-        let drew_chrome = hud
-            .chrome
-            .as_ref()
-            .is_some_and(|ch| ch.draw(ui, "skillusingblank", bx, by - 4.0, bx + bw, by + 40.0));
-        if !drew_chrome {
-            ui.fill_rect(bx, by, bx + bw, by + 34.0, 0.06, 0.08, 0.14, 0.85);
-            ui.fill_rect(bx, by, bx + bw, by + 2.0, 0.85, 0.72, 0.32, 0.95);
+    // 3. Action Banner (skill / stunt / battle end announcement; hidden during settlement modal)
+    if !ending {
+        if let Some((ref banner, _)) = pres.action_banner {
+            let bw = 280.0_f32.min(w * 0.45);
+            let bx = (w - bw) * 0.5;
+            let by = 68.0;
+            let drew_chrome = hud
+                .chrome
+                .as_ref()
+                .is_some_and(|ch| ch.draw(ui, "skillusingblank", bx, by - 4.0, bx + bw, by + 40.0));
+            if !drew_chrome {
+                ui.fill_rect(bx, by, bx + bw, by + 34.0, 0.06, 0.08, 0.14, 0.85);
+                ui.fill_rect(bx, by, bx + bw, by + 2.0, 0.85, 0.72, 0.32, 0.95);
+            }
+            ui.text_at_size(bx + 18.0, by + 8.0, 18.0, 1.0, 0.94, 0.72, 1.0, banner);
         }
-        ui.text_at_size(bx + 18.0, by + 8.0, 18.0, 1.0, 0.94, 0.72, 1.0, banner);
     }
 
     // 4. Floating Damage / Heal / Status Popups (native bitmap digit fonts + 3D anchor projection)
@@ -692,37 +697,39 @@ pub fn render_combat_hud(
 
     // 5. Bottom Party Status Cards (driven by CombatRoleState.xml when loaded)
     let mut open_swap_from_bar = false;
-    if let Some(ally_id) = render_party_cards(
-        ui,
-        sim,
-        hud.portraits.as_ref(),
-        hud.bust_portraits.as_ref(),
-        hud.defeat_banner.as_ref(),
-        hud.status_icons.as_ref(),
-        hud.layouts.as_ref(),
-        w,
-        h,
-        mx,
-        my,
-        clicked,
-        waiting_actor,
-        selecting_enemy,
-        &mut open_swap_from_bar,
-    ) {
-        if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
-            (waiting_actor, hud.submenu)
-        {
-            if !matches!(pending, PendingTargetAction::Attack) {
-                action = Some(CombatUiAction::SubmitCommand(
-                    actor_id,
-                    build_targeted_command(pending, ally_id),
-                ));
-                hud.set_submenu(CommandSubmenu::Root);
+    if !ending {
+        if let Some(ally_id) = render_party_cards(
+            ui,
+            sim,
+            hud.portraits.as_ref(),
+            hud.bust_portraits.as_ref(),
+            hud.defeat_banner.as_ref(),
+            hud.status_icons.as_ref(),
+            hud.layouts.as_ref(),
+            w,
+            h,
+            mx,
+            my,
+            clicked,
+            waiting_actor,
+            selecting_enemy,
+            &mut open_swap_from_bar,
+        ) {
+            if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
+                (waiting_actor, hud.submenu)
+            {
+                if !matches!(pending, PendingTargetAction::Attack) {
+                    action = Some(CombatUiAction::SubmitCommand(
+                        actor_id,
+                        build_targeted_command(pending, ally_id),
+                    ));
+                    hud.set_submenu(CommandSubmenu::Root);
+                }
             }
         }
-    }
-    if open_swap_from_bar && waiting_actor.is_some() {
-        hud.set_submenu(CommandSubmenu::Swap);
+        if open_swap_from_bar && waiting_actor.is_some() {
+            hud.set_submenu(CommandSubmenu::Swap);
+        }
     }
 
     // 6. Command Panel (driven by CombatActionConsoleWindow.xml + Combat*SelectWindow.xml)
