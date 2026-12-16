@@ -974,12 +974,24 @@ impl BattlePresentationHost {
                         .inner::<RoleController>()
                         .set_model_tint(Some([pulse, pulse, pulse]));
                 }
-            } else if self.selected_actor_highlights[slot] {
-                if let Some(entity) = self.arena.actor(slot)
+                let role = self
+                    .commands
+                    .battle()
+                    .actor(slot)
+                    .and_then(|actor| actor.role_id);
+                let active = self
+                    .arena
+                    .label_anchor(slot, role)
+                    .map(|anchor| (anchor, self.time));
+                self.arena.set_target_pointer(slot, active);
+            } else {
+                if self.selected_actor_highlights[slot]
+                    && let Some(entity) = self.arena.actor(slot)
                     && let Some(controller) = RoleController::get_role_controller(entity)
                 {
                     let _ = controller.inner::<RoleController>().set_model_tint(None);
                 }
+                self.arena.set_target_pointer(slot, None);
             }
         }
         self.selected_actor_highlights = selected;

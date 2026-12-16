@@ -110,6 +110,10 @@ pub struct PersistentState {
     money: i32,
     #[serde(default)]
     favor: [i32; 5],
+    /// Native PAL3A `0x50e7c8` (`[0xc1c314..0xc1c328]`): Five-Spirit Wheel petal charges (`0..=9`)
+    /// persisted across battles and save files.
+    #[serde(default)]
+    five_wheel_charges: [i32; 5],
     play_seconds: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thumbnail_png: Option<Vec<u8>>,
@@ -155,6 +159,7 @@ impl PersistentState {
             party: PartyState::default(),
             money: 0,
             favor: [0; 5],
+            five_wheel_charges: [0; 5],
             play_seconds: 0.0,
             thumbnail_png: None,
             stats,
@@ -320,6 +325,16 @@ impl PersistentState {
 
     pub fn inventory(&self) -> &InventoryState {
         &self.inventory
+    }
+
+    pub fn five_wheel_charges(&self) -> [i32; 5] {
+        self.five_wheel_charges
+    }
+
+    pub fn set_five_wheel_charges(&mut self, charges: [i32; 5]) {
+        for (dst, val) in self.five_wheel_charges.iter_mut().zip(charges) {
+            *dst = val.clamp(0, 9);
+        }
     }
 
     pub(crate) fn inventory_mut(&mut self) -> &mut InventoryState {

@@ -5,14 +5,14 @@ use fileformats::pal3::scene_names::SceneNames;
 use ini::Ini;
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
-    math::Vec3,
+    math::{Mat44, Vec3},
     scene::{Camera, CoreScene},
 };
 
 use crate::openpal3::{
     asset_manager::AssetManager,
     loaders::pol::try_create_entity_from_pol_model,
-    scene::{RoleAnimationRepeatMode, RoleController},
+    scene::{RoleAnimationRepeatMode, RoleController, try_create_entity_from_cvd_model},
 };
 
 use super::{
@@ -208,6 +208,25 @@ impl ArenaConfig {
     }
 }
 
+/// Native `CBStageScene::LoadPointer` (`PAL3 0x510540`, `PAL3A 0x50455b`) 3D
+/// target-picking pointer model shared by both PAL3 and PAL3A.
+pub(crate) const TARGET_POINTER_MODEL_PATH: &str =
+    "/basedata/basedata/ui/combat/pointer/pointer.cvd";
+
+/// Native `CBStage::Render` (`PAL3 0x4fc4a4..0x4fc57e`, `PAL3A 0x4ed8e3..0x4ed995`
+/// and `0x4edac9..0x4edb7b`) world transform for a selected slot's 3D target pointer:
+/// `Translate(anchor.x, anchor.y + 6.0 + 5.0 * s, anchor.z) * Scale(1.0, 1.0 + 0.2 * s, 1.0)`
+/// where `s = sin(elapsed * 10.0 + slot as f32)`.
+pub(crate) fn target_pointer_matrix(anchor: Vec3, slot: usize, elapsed: f32) -> Mat44 {
+    let s = (f64::from(elapsed) * 10.0 + slot as f64).sin();
+    let mut matrix = Mat44::new_identity();
+    matrix[1][1] = (1.0 + 0.2 * s) as f32;
+    matrix[0][3] = anchor.x;
+    matrix[1][3] = (f64::from(anchor.y) + 6.0 + 5.0 * s) as f32;
+    matrix[2][3] = anchor.z;
+    matrix
+}
+
 pub struct BattleArena {
     pub scene: ComRc<IScene>,
     pub selection: ArenaSelection,
@@ -217,6 +236,7 @@ pub struct BattleArena {
     visual_anchors: SpellVisualAnchors,
     action_clips: super::action_clips::CombatActionClips,
     actors: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
+    target_pointers: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
 }
 
 impl BattleArena {
@@ -290,6 +310,19 @@ impl BattleArena {
             config.positions[9],
             config.positions[10],
         ];
+        let target_pointers = std::array::from_fn(|slot| {
+            let entity = try_create_entity_from_cvd_model(
+                assets.component_factory(),
+                assets.vfs(),
+                TARGET_POINTER_MODEL_PATH,
+                format!("battle-target-pointer-{slot}"),
+                true,
+            )
+            .ok()?;
+            entity.set_visible(false);
+            scene.add_entity(entity.clone());
+            Some(entity)
+        });
         Ok(Self {
             scene,
             selection,
@@ -299,7 +332,36 @@ impl BattleArena {
             visual_anchors,
             action_clips: super::action_clips::CombatActionClips::for_game(assets.game()),
             actors: std::array::from_fn(|_| None),
+            target_pointers,
         })
+    }
+
+    /// Shows or hides the native 3D target-picking pointer (`pointer.cvd`) for `slot`.
+    pub(super) fn set_target_pointer(&self, slot: usize, active: Option<(Vec3, f32)>) {
+        let Some(pointer) = self.target_pointers.get(slot).and_then(Option::as_ref) else {
+            return;
+        };
+        if let Some((anchor, elapsed)) = active
+            && anchor.x.is_finite()
+            && anchor.y.is_finite()
+            && anchor.z.is_finite()
+            && elapsed.is_finite()
+        {
+            pointer
+                .transform()
+                .borrow_mut()
+                .set_matrix(target_pointer_matrix(anchor, slot, elapsed));
+            if !pointer.visible() {
+                pointer.set_visible(true);
+            }
+        } else if pointer.visible() {
+            pointer.set_visible(false);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn target_pointer(&self, slot: usize) -> Option<ComRc<IEntity>> {
+        self.target_pointers.get(slot).and_then(Clone::clone)
     }
 
     pub fn visual_anchors(&self) -> &SpellVisualAnchors {

@@ -217,6 +217,9 @@ impl ActiveTrial {
                 setup.battle.set_actor_favor(role, value);
             }
             setup
+                .battle
+                .set_five_wheel_charges(persistent.five_wheel_charges());
+            setup
         };
         let action_clips = super::action_clips::CombatActionClips::for_game(assets.game());
         setup.battle.set_game(assets.game());
@@ -360,6 +363,11 @@ impl ActiveTrial {
         }
         // This UI completion does not claim native actor/casting ending parity.
         let (outcome, plan) = self.result.take().unwrap();
+        if state.asset_mgr().game() == crate::GameType::PAL3A {
+            state
+                .persistent_state_mut()
+                .set_five_wheel_charges(self.host.commands().battle().five_wheel_charges());
+        }
         state
             .story_battle_mut()
             .finish_presentation(self.id, outcome)

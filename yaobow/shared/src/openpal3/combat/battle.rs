@@ -615,10 +615,8 @@ pub struct BattleState {
     five_lineup_element: u8,
     five_lineup_owner: u8,
     /// Native PAL3A `CBFiveWheelWindow` (`0x513d94..0x513f22`): per-petal charges (`0..=9`)
-    /// for slots `0..=4` (`0=Water, 1=Fire, 2=Thunder, 3=Wind, 4=Earth`) and remaining
-    /// Nan Gonghuang (`slot 0`) transform turns (`3 / 6 / 9`, `0x4dea70`, `0x513ee7`).
+    /// for slots `0..=4` (`0=Water, 1=Fire, 2=Thunder, 3=Wind, 4=Earth`).
     five_wheel_charges: [i32; 5],
-    five_wheel_transform_turns: i32,
     combined_actions: Option<(
         crate::GameType,
         Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
@@ -660,7 +658,6 @@ impl BattleState {
             five_lineup_element: 0,
             five_lineup_owner: 0,
             five_wheel_charges: [0; 5],
-            five_wheel_transform_turns: 0,
             combined_actions: None,
             game: crate::GameType::PAL3,
         }
@@ -788,7 +785,25 @@ impl BattleState {
     }
 
     pub fn five_wheel_transform_remaining(&self) -> i32 {
-        self.five_wheel_transform_turns
+        self.actor(0)
+            .filter(|actor| actor.transformed)
+            .map(|actor| i32::from(actor.transform_rounds_remaining))
+            .unwrap_or(0)
+    }
+
+    /// Native PAL3A `0x4f2c88..0x4f2ce6` (`ImbibeNimbus`): absorbs an enemy's 5-element spirit
+    /// array `[Water, Fire, Wind, Thunder, Earth]` into wheel slots `[Water, Fire, Thunder, Wind, Earth]`
+    /// (swapping indices `2 <-> 3`), clamping each slot to `0..=9`.
+    pub fn absorb_enemy_five_wheel_spirits(&mut self, elements: [i32; 5]) {
+        if self.game != crate::GameType::PAL3A {
+            return;
+        }
+        const ELEMENT_TO_WHEEL_SLOT: [usize; 5] = [0, 1, 3, 2, 4];
+        for (idx, count) in elements.into_iter().enumerate() {
+            if count > 0 {
+                self.add_five_wheel_charge(ELEMENT_TO_WHEEL_SLOT[idx], count);
+            }
+        }
     }
 
     /// Native PAL3A `0x50ea92` / `0x4f3008`: only untransformed Nan Gonghuang (`slot 0`) can
@@ -813,20 +828,15 @@ impl BattleState {
     }
 
     /// Native PAL3A `0x4dea70..0x4deab3` & `0x4f33e2..0x4f3404`: activate Transform (`0x225`, `bs`),
-    /// setting Nan Gonghuang (`slot 0`) transformed, recording `3/6/9` turns, and clearing all 5 petals.
+    /// swapping Nan Gonghuang (`slot 0`) into Wolf form (`"107"`) for `3/6/9` turns and clearing all 5 petals.
     pub fn activate_five_wheel_transform(&mut self, source: usize) -> bool {
         if !self.can_use_five_wheel(source) || self.five_wheel_transform_level() == 0 {
             return false;
         }
-        let turns = self.five_wheel_transform_turns();
-        if let Some(actor) = self.actors[0].as_mut() {
-            actor.transformed = true;
-            self.five_wheel_transform_turns = turns;
-            self.clear_five_wheel_all();
-            true
-        } else {
-            false
-        }
+        let turns = self.five_wheel_transform_turns() as u8;
+        self.apply_wolf_transform(0, turns);
+        self.clear_five_wheel_all();
+        true
     }
 
     pub(crate) fn set_game(&mut self, game: crate::GameType) {
@@ -1057,6 +1067,20 @@ impl BattleState {
             .is_some_and(|slot| disabled.get(slot).copied().unwrap_or(false))
         {
             self.protect_target = None;
+        }
+        // Native PAL3A 0x4f2af1..0x4f2ce6 (`ImbibeNimbus`): defeated enemies feed their
+        // 5-element spirit table (`FightInfo + 0x244`) into the Five-Spirit Wheel.
+        if self.game == crate::GameType::PAL3A {
+            for (slot, &just_died) in disabled.iter().enumerate().skip(5) {
+                if just_died {
+                    let elements = self.actors[slot]
+                        .as_ref()
+                        .map(|actor| actor.element_table.map(|word| i32::from(word as i16)));
+                    if let Some(elements) = elements {
+                        self.absorb_enemy_five_wheel_spirits(elements);
+                    }
+                }
+            }
         }
         disabled
     }

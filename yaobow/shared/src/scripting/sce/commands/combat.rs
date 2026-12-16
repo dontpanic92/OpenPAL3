@@ -2,10 +2,7 @@ use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
 
-use crate::{
-    GameType,
-    scripting::sce::{SceCommand, SceState},
-};
+use crate::scripting::sce::{SceCommand, SceState};
 
 #[derive(Debug, Clone)]
 pub struct SceCommandCombatBoss {
@@ -25,8 +22,7 @@ impl SceCommandCombatBoss {
 }
 
 fn enabled(state: &SceState) -> bool {
-    state.asset_mgr().game() == GameType::PAL3
-        && state.global_state().story_battle().trial_enabled()
+    state.asset_mgr().game().is_pal3_family() && state.global_state().story_battle().trial_enabled()
 }
 
 impl SceCommand for SceCommandCombatBoss {

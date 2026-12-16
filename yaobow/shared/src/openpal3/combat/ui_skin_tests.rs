@@ -1636,8 +1636,22 @@ fn pal3a_five_wheel_charge_stage_petal_and_transform_parity() {
             mp: 100,
         },
     );
+    let mut enemy = PhysicalActor::new(
+        1,
+        Attributes {
+            hp: 100,
+            ..Default::default()
+        },
+        Resources {
+            hp: 0,
+            qi: 0,
+            mp: 0,
+        },
+    );
+    enemy.element_table = [1u32, 0, 2, 1, 3].map(|v| (v << 16) | v);
     actors[0] = Some(hero.clone());
     actors[1] = Some(hero);
+    actors[5] = Some(enemy);
 
     let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
     // PAL3 cannot use Five-Spirit Wheel.
@@ -1683,10 +1697,113 @@ fn pal3a_five_wheel_charge_stage_petal_and_transform_parity() {
     assert_eq!(battle.five_wheel_transform_level(), 3);
     assert_eq!(battle.five_wheel_transform_turns(), 9);
 
-    // Transform activates Wolf form on slot 0, records 9 turns, clears all 5 petals, and locks wheel.
+    // Transform activates Wolf form ("107") on slot 0, records 9 turns, clears all 5 petals, and locks wheel.
     assert!(battle.activate_five_wheel_transform(0));
     assert!(battle.actor(0).unwrap().transformed);
     assert_eq!(battle.five_wheel_transform_remaining(), 9);
+    assert_eq!(battle.take_pending_party_transforms(), vec![(0, "107")]);
     assert_eq!(battle.five_wheel_charges(), [0; 5]);
     assert!(!battle.can_use_five_wheel(0));
+
+    // ImbibeNimbus (`0x4f2c88..0x4f2ce6`) maps [Water, Fire, Wind, Thunder, Earth] -> slots [0, 1, 3, 2, 4].
+    battle.absorb_enemy_five_wheel_spirits([1, 2, 3, 4, 5]);
+    assert_eq!(battle.five_wheel_charges(), [1, 2, 4, 3, 5]);
+
+    // Enemy death automatically triggers ImbibeNimbus from `element_table` ([1, 0, 2, 1, 3] -> +[1, 0, 1, 2, 3]).
+    let disabled = battle.normalize_resources();
+    assert!(disabled[5]);
+    assert_eq!(battle.five_wheel_charges(), [2, 2, 5, 5, 8]);
+
+    // PersistentState clamps and stores cross-battle Five-Spirit Wheel charges (`0x50e7c8`).
+    let mut persistent = crate::openpal3::states::persistent_state::PersistentState::new(
+        GameType::PAL3A.app_name().to_string(),
+    );
+    persistent.set_five_wheel_charges([-1, 2, 5, 9, 12]);
+    assert_eq!(persistent.five_wheel_charges(), [0, 2, 5, 9, 9]);
+}
+
+#[test]
+fn target_pointer_matrix_matches_native_bob_and_squash_stretch() {
+    use crate::openpal3::combat::arena::target_pointer_matrix;
+    use radiance::math::Vec3;
+
+    let anchor = Vec3::new(12.5, 40.0, -25.0);
+    for (slot, elapsed) in [(0usize, 0.0_f32), (2, 0.35), (5, 1.25), (10, 2.7)] {
+        let s = (f64::from(elapsed) * 10.0 + slot as f64).sin();
+        let matrix = target_pointer_matrix(anchor, slot, elapsed);
+        assert!((matrix[0][0] - 1.0).abs() < 1e-6);
+        assert!((matrix[1][1] - (1.0 + 0.2 * s) as f32).abs() < 1e-5);
+        assert!((matrix[2][2] - 1.0).abs() < 1e-6);
+        assert!((matrix[0][3] - anchor.x).abs() < 1e-5);
+        assert!((matrix[1][3] - (f64::from(anchor.y) + 6.0 + 5.0 * s) as f32).abs() < 1e-5);
+        assert!((matrix[2][3] - anchor.z).abs() < 1e-5);
+    }
+}
+
+#[test]
+#[ignore = "requires local shipped PAL3A assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_loads_native_3d_target_pointer_cvd() {
+    use crate::openpal3::{
+        combat::{
+            arena::{ArenaConfig, BattleArena, TARGET_POINTER_MODEL_PATH},
+            timeline::ACTOR_SLOTS,
+        },
+        scene::mechanism_tests::UnusedFactory,
+    };
+    use radiance::comdef::IEntityExt;
+    use radiance::math::Vec3;
+
+    let assets = AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        GameType::PAL3A,
+    );
+    let entity = crate::openpal3::scene::try_create_entity_from_cvd_model(
+        assets.component_factory(),
+        assets.vfs(),
+        TARGET_POINTER_MODEL_PATH,
+        "test-pointer".to_string(),
+        true,
+    )
+    .expect("shipped PAL3A pointer.cvd should load");
+    assert!(!entity.children().is_empty());
+
+    let config = ArenaConfig::load(&assets).expect("PAL3A ArenaConfig");
+    let formation = [
+        Some(1),
+        None,
+        None,
+        None,
+        None,
+        Some(1),
+        None,
+        None,
+        None,
+        None,
+        None,
+    ];
+    let selection = config
+        .select("q01", "q01", 0)
+        .expect("PAL3A q01_q01 arena selection");
+    let (arena, _) =
+        BattleArena::load_ordinary_entry(&assets, &config, selection, &formation, 4.0 / 3.0)
+            .expect("PAL3A BattleArena");
+
+    for slot in 0..ACTOR_SLOTS {
+        let pointer = arena
+            .target_pointer(slot)
+            .expect("each slot should have a preloaded pointer.cvd entity");
+        assert!(!pointer.visible(), "pointer {slot} must start hidden");
+    }
+
+    let anchor = Vec3::new(10.0, 50.0, -20.0);
+    arena.set_target_pointer(5, Some((anchor, 0.5)));
+    let enemy_pointer = arena.target_pointer(5).unwrap();
+    assert!(enemy_pointer.visible());
+    assert!((enemy_pointer.transform().borrow().matrix()[0][3] - 10.0).abs() < 1e-5);
+    arena.set_target_pointer(5, None);
+    assert!(!enemy_pointer.visible());
 }
