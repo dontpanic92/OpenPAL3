@@ -16,10 +16,10 @@ use super::{
         find_window_rect,
     },
     presentation::{CombatPresentation, PopupKind, VfxKind},
-    settlement::BattleSettlement,
+    settlement::{BattleSettlement, CombatGrade},
     state::{
-        BattleOutcome, BattlePhase, CombatCommand, CombatSide, CombatTarget, Combatant,
-        CombatantId, StatusKind,
+        ActiveStatus, BattleOutcome, BattlePhase, CombatCommand, CombatSide, CombatTarget,
+        Combatant, CombatantId, StatusKind,
     },
 };
 use crate::loaders::cegui::imageset as cegui_imageset;
@@ -279,9 +279,13 @@ impl CombatChromeAtlas {
 pub struct CombatHudState {
     pub submenu: CommandSubmenu,
     pub last_turn_actor: Option<CombatantId>,
+    pub submenu_scroll: usize,
+    pub magic_element_filter: Option<usize>,
+    pub item_category_filter: Option<i32>,
     pub portraits: Option<CombatPortraitAtlas>,
     pub chrome: Option<CombatChromeAtlas>,
     pub defeat_banner: Option<CombatChromeAtlas>,
+    pub status_icons: Option<CombatChromeAtlas>,
     pub layouts: Option<CombatCeguiLayouts>,
 }
 
@@ -303,6 +307,10 @@ impl CombatHudState {
             self.defeat_banner =
                 CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/imagesets/zi_0.imageset");
         }
+        if self.status_icons.is_none() {
+            self.status_icons =
+                CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/imagesets/kuang_0.imageset");
+        }
         if self.layouts.is_none() {
             let loaded = CombatCeguiLayouts::load(vfs, cache.clone());
             if loaded.has_any() {
@@ -316,6 +324,16 @@ impl CombatHudState {
         if self.last_turn_actor != actor {
             self.last_turn_actor = actor;
             self.submenu = CommandSubmenu::Root;
+            self.submenu_scroll = 0;
+            self.magic_element_filter = None;
+            self.item_category_filter = None;
+        }
+    }
+
+    fn set_submenu(&mut self, next: CommandSubmenu) {
+        if self.submenu != next {
+            self.submenu = next;
+            self.submenu_scroll = 0;
         }
     }
 }
@@ -418,7 +436,9 @@ pub fn render_combat_hud(
         ui,
         sim,
         hud.portraits.as_ref(),
+        hud.status_icons.as_ref(),
         w,
+        h,
         mx,
         my,
         clicked,
@@ -478,10 +498,12 @@ pub fn render_combat_hud(
     }
 
     // 5. Bottom Party Status Cards (driven by CombatRoleState.xml when loaded)
+    let mut open_swap_from_bar = false;
     if let Some(ally_id) = render_party_cards(
         ui,
         sim,
         hud.portraits.as_ref(),
+        hud.status_icons.as_ref(),
         hud.layouts.as_ref(),
         w,
         h,
@@ -490,6 +512,7 @@ pub fn render_combat_hud(
         clicked,
         waiting_actor,
         selecting_enemy,
+        &mut open_swap_from_bar,
     ) {
         if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
             (waiting_actor, hud.submenu)
@@ -499,9 +522,12 @@ pub fn render_combat_hud(
                     actor_id,
                     build_targeted_command(pending, ally_id),
                 ));
-                hud.submenu = CommandSubmenu::Root;
+                hud.set_submenu(CommandSubmenu::Root);
             }
         }
+    }
+    if open_swap_from_bar && waiting_actor.is_some() {
+        hud.set_submenu(CommandSubmenu::Swap);
     }
 
     // 6. Command Panel (driven by CombatActionConsoleWindow.xml + Combat*SelectWindow.xml)
@@ -740,16 +766,19 @@ fn render_enemy_strip(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
     portraits: Option<&CombatPortraitAtlas>,
+    status_icons: Option<&CombatChromeAtlas>,
     w: f32,
+    h: f32,
     mx: f32,
     my: f32,
     clicked: bool,
     target_mode: bool,
 ) -> Option<CombatantId> {
-    let card_w = 216.0;
-    let card_h = 40.0;
+    let ui_scale = (h / 600.0).clamp(0.75, 1.5);
+    let card_w = (216.0 * ui_scale).min(w * 0.32);
+    let card_h = 40.0 * ui_scale;
     let x0 = w - card_w - 14.0;
-    let mut y = 68.0;
+    let mut y = 68.0 * ui_scale;
     let mut picked = None;
 
     for c in sim
@@ -769,9 +798,21 @@ fn render_enemy_strip(
             ui.fill_rect(x0, y, x0 + card_w, y + 2.0, 1.0, 0.78, 0.25, border_a);
         }
 
-        let drew_portrait =
-            portraits.is_some_and(|atlas| atlas.draw_portrait(ui, c, x0 + 4.0, y + 4.0, 32.0));
-        let text_x = if drew_portrait { x0 + 40.0 } else { x0 + 6.0 };
+        let portrait_sz = 32.0 * ui_scale;
+        let drew_portrait = portraits.is_some_and(|atlas| {
+            atlas.draw_portrait(
+                ui,
+                c,
+                x0 + 4.0,
+                y + (card_h - portrait_sz) * 0.5,
+                portrait_sz,
+            )
+        });
+        let text_x = if drew_portrait {
+            x0 + portrait_sz + 8.0
+        } else {
+            x0 + 6.0
+        };
 
         let title = if c.is_boss {
             format!("[BOSS] {} Lv.{}", c.name, c.stats.level)
@@ -781,14 +822,30 @@ fn render_enemy_strip(
         ui.text_at_small(text_x, y + 3.0, 0.98, 0.88, 0.85, 1.0, &title);
 
         if !c.statuses.is_empty() {
-            let badges: String = c
-                .statuses
-                .iter()
-                .take(3)
-                .map(|s| short_status(s.kind))
-                .collect::<Vec<_>>()
-                .join(" ");
-            ui.text_at_small(x0 + card_w - 64.0, y + 3.0, 1.0, 0.86, 0.35, 1.0, &badges);
+            let icon_sz = 16.0 * ui_scale;
+            let mut drew_any_icon = false;
+            if let Some(atlas) = status_icons {
+                for (i, st) in c.statuses.iter().take(4).enumerate() {
+                    let Some(spr) = status_icon_sprite(st) else {
+                        continue;
+                    };
+                    let ix = x0 + card_w - 6.0 - (i as f32 + 1.0) * (icon_sz + 2.0);
+                    let iy = y + 2.0;
+                    if atlas.draw(ui, spr, ix, iy, ix + icon_sz, iy + icon_sz) {
+                        drew_any_icon = true;
+                    }
+                }
+            }
+            if !drew_any_icon {
+                let badges: String = c
+                    .statuses
+                    .iter()
+                    .take(3)
+                    .map(|s| short_status(s.kind))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                ui.text_at_small(x0 + card_w - 64.0, y + 3.0, 1.0, 0.86, 0.35, 1.0, &badges);
+            }
         }
 
         let hp_frac = if c.stats.max_hp > 0 {
@@ -797,10 +854,11 @@ fn render_enemy_strip(
             0.0
         };
         let bx = text_x;
-        let by = y + 22.0;
+        let by = y + card_h * 0.55;
         let bw = (x0 + card_w - 6.0 - bx).max(60.0);
-        ui.fill_rect(bx, by, bx + bw, by + 11.0, 0.18, 0.12, 0.12, 0.9);
-        ui.fill_rect(bx, by, bx + bw * hp_frac, by + 11.0, 0.86, 0.22, 0.20, 0.95);
+        let bh = 11.0 * ui_scale;
+        ui.fill_rect(bx, by, bx + bw, by + bh, 0.18, 0.12, 0.12, 0.9);
+        ui.fill_rect(bx, by, bx + bw * hp_frac, by + bh, 0.86, 0.22, 0.20, 0.95);
         let hp_txt = format!("{}/{}", c.hp, c.stats.max_hp);
         ui.text_at_small(bx + 4.0, by - 2.0, 1.0, 1.0, 1.0, 0.95, &hp_txt);
 
@@ -817,6 +875,7 @@ fn render_party_cards(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
     portraits: Option<&CombatPortraitAtlas>,
+    status_icons: Option<&CombatChromeAtlas>,
     layouts: Option<&CombatCeguiLayouts>,
     w: f32,
     h: f32,
@@ -825,6 +884,7 @@ fn render_party_cards(
     clicked: bool,
     active_actor: Option<CombatantId>,
     target_mode: bool,
+    open_swap_out: &mut bool,
 ) -> Option<CombatantId> {
     let players: Vec<_> = sim
         .combatants
@@ -846,14 +906,17 @@ fn render_party_cards(
             CeguiButtonState::Normal,
             1.0,
         );
+        let has_alive_reserve = sim.reserve.iter().any(|r| r.hp > 0);
         let mut picked = None;
         for (idx, c) in players.iter().take(3).enumerate() {
             let slot = idx + 1;
             let frame_name = format!("ImageFrame{slot}");
-            let kuang_name = if slot == 1 {
-                "zhangdoukuang".to_string()
-            } else {
-                format!("zhangdoukuang{slot}")
+            // Exact CombatRoleState.xml names: slot 1 = zhangdoukuang, slot 2 = zhangdoukuang2,
+            // slot 3 = touxiangkuang3.
+            let kuang_name = match slot {
+                1 => "zhangdoukuang".to_string(),
+                2 => "zhangdoukuang2".to_string(),
+                _ => format!("touxiangkuang{slot}"),
             };
             let hp_bar_name = format!("ImageHp{slot}");
             let rage_bar_name = format!("ImageRage{slot}");
@@ -861,13 +924,14 @@ fn render_party_cards(
             let hp_txt_name = format!("StaticRoleHp{slot}");
             let rage_txt_name = format!("StaticRoleRage{slot}");
             let mp_txt_name = format!("StaticRoleMp{slot}");
+            let sub_btn_name = format!("BtnSubstitution{slot}");
 
             let is_active = active_actor == Some(c.id);
             let portrait_rect = find_window_rect(role_layout, &kuang_name, w, h)
                 .or_else(|| find_window_rect(role_layout, &frame_name, w, h));
             let hit_rect = find_window_rect(role_layout, &frame_name, w, h).or(portrait_rect);
 
-            // Portrait centered inside the circular jade `zhangdoukuang` frame.
+            // Portrait centered inside the circular jade frame.
             draw_named_widget(
                 ui,
                 role_layout,
@@ -903,6 +967,24 @@ fn render_party_cards(
                     ui.fill_rect(hr.x, hr.y, hr.x + hr.w, hr.y + 3.0, 0.35, 0.95, 0.55, 1.0);
                     if clicked {
                         picked = Some(c.id);
+                    }
+                }
+            }
+
+            // Native reserve substitution button (`BtnSubstitution1..3`).
+            if is_active && has_alive_reserve {
+                if let Some(sr) = find_window_rect(role_layout, &sub_btn_name, w, h) {
+                    let hov = sr.contains(mx, my);
+                    let st = if hov && clicked {
+                        CeguiButtonState::Pressed
+                    } else if hov {
+                        CeguiButtonState::Hover
+                    } else {
+                        CeguiButtonState::Normal
+                    };
+                    draw_named_widget(ui, role_layout, &sub_btn_name, w, h, st, 1.0);
+                    if hov && clicked {
+                        *open_swap_out = true;
                     }
                 }
             }
@@ -947,7 +1029,24 @@ fn render_party_cards(
                 mp_frac,
             );
 
-            // Numeric labels & actor name / status badges.
+            // Native 22x22 status icons from `kuang_0.imageset` rendered inside
+            // `CombatRoleState.xml`'s `ImgStatus{slot}0..9` scaled rects.
+            let mut drew_status_icons = false;
+            if let Some(atlas) = status_icons {
+                for (si, st) in c.statuses.iter().take(10).enumerate() {
+                    let Some(spr) = status_icon_sprite(st) else {
+                        continue;
+                    };
+                    let img_name = format!("ImgStatus{slot}{si}");
+                    if let Some(ir) = find_window_rect(role_layout, &img_name, w, h) {
+                        if atlas.draw(ui, spr, ir.x, ir.y, ir.x + ir.w, ir.y + ir.h) {
+                            drew_status_icons = true;
+                        }
+                    }
+                }
+            }
+
+            // Numeric labels & actor name / fallback status badges.
             if let Some(r) = find_window_rect(role_layout, &hp_txt_name, w, h).or(hp_rect) {
                 ui.text_at_small(
                     r.x,
@@ -964,7 +1063,7 @@ fn render_party_cards(
             }
             if let Some(r) = find_window_rect(role_layout, &mp_txt_name, w, h).or(mp_rect) {
                 let mut line = format!("{}/{}", c.mp, c.stats.max_mp);
-                if !c.statuses.is_empty() {
+                if !drew_status_icons && !c.statuses.is_empty() {
                     let badges: String = c
                         .statuses
                         .iter()
@@ -1458,18 +1557,61 @@ fn render_command_panel(
             None
         }
         CommandSubmenu::Magic => {
-            let (sx, sy, sw, sh) =
-                if let Some(ml) = hud.layouts.as_ref().and_then(|l| l.magic_select.as_ref()) {
-                    draw_layout_filtered(ui, ml, w, h, |n| n.starts_with("Edit") || n == "List");
-                    let r = find_window_rect(ml, "List", w, h)
-                        .or_else(|| find_window_rect(ml, "WinSelect1", w, h));
-                    r.map(|r| (r.x, r.y - 26.0, r.w.max(250.0), (r.h + 26.0).max(200.0)))
-                        .unwrap_or((x0, h - 234.0, 250.0, 220.0))
-                } else {
-                    (x0, h - 234.0, 250.0, 220.0)
-                };
+            let magic_layout = hud.layouts.as_ref().and_then(|l| l.magic_select.as_ref());
+            let (sx, sy, sw, sh, desc_rect) = if let Some(ml) = magic_layout {
+                draw_layout_filtered(ui, ml, w, h, |n| {
+                    n.starts_with("Edit")
+                        || n == "List"
+                        || matches!(
+                            n,
+                            "BtnWater" | "BtnFire" | "BtnThunder" | "BtnAir" | "BtnEarth"
+                        )
+                });
+                // Native 5-element filter tabs (`BtnWater`..`BtnEarth`).
+                let elem_btns = [
+                    ("BtnWater", 0usize),
+                    ("BtnFire", 1),
+                    ("BtnThunder", 2),
+                    ("BtnAir", 3),
+                    ("BtnEarth", 4),
+                ];
+                for (btn_name, elem_idx) in elem_btns {
+                    let rect = find_window_rect(ml, btn_name, w, h);
+                    let hov = rect.is_some_and(|r| r.contains(mx, my));
+                    let active = hud.magic_element_filter == Some(elem_idx);
+                    let st = if active {
+                        CeguiButtonState::Pressed
+                    } else if hov {
+                        CeguiButtonState::Hover
+                    } else {
+                        CeguiButtonState::Normal
+                    };
+                    draw_named_widget(ui, ml, btn_name, w, h, st, 1.0);
+                    if hov && clicked {
+                        hud.magic_element_filter = if active { None } else { Some(elem_idx) };
+                        hud.submenu_scroll = 0;
+                    }
+                }
+                let r = find_window_rect(ml, "List", w, h)
+                    .or_else(|| find_window_rect(ml, "WinSelect1", w, h));
+                let dr = find_window_rect(ml, "EditDescription", w, h);
+                let (x, y, rw, rh) = r
+                    .map(|r| (r.x, r.y - 26.0, r.w.max(250.0), (r.h + 26.0).max(200.0)))
+                    .unwrap_or((x0, h - 234.0, 250.0, 220.0));
+                (x, y, rw, rh, dr)
+            } else {
+                (x0, h - 234.0, 250.0, 220.0, None)
+            };
             ui.fill_rect(sx, sy, sx + sw, sy + sh, 0.05, 0.08, 0.14, 0.86);
-            ui.text_at_small(sx + 8.0, sy + 6.0, 0.65, 0.88, 1.0, 1.0, "选择仙术");
+            let title = match hud.magic_element_filter {
+                Some(0) => "选择仙术 · 水",
+                Some(1) => "选择仙术 · 火",
+                Some(2) => "选择仙术 · 雷",
+                Some(3) => "选择仙术 · 风",
+                Some(4) => "选择仙术 · 土",
+                _ => "选择仙术 · 全部",
+            };
+            ui.text_at_small(sx + 8.0, sy + 6.0, 0.65, 0.88, 1.0, 1.0, title);
             if draw_button(
                 ui,
                 sx + sw - 62.0,
@@ -1483,13 +1625,18 @@ fn render_command_panel(
                 true,
                 false,
             ) {
-                hud.submenu = CommandSubmenu::Root;
+                hud.set_submenu(CommandSubmenu::Root);
                 return None;
             }
-            let mut ry = sy + 28.0;
-            let sealed = actor.has_status(StatusKind::Forbidden);
-            for &mid in actor.magics.iter().take(7) {
-                if let Some(m) = sim.gameplay.magics.get(&mid) {
+            let sealed = actor.has_status(StatusKind::Seal);
+            let entries: Vec<(i32, String, bool, i32, String)> = actor
+                .magics
+                .iter()
+                .filter_map(|&mid| {
+                    let m = sim.gameplay.magics.get(&mid)?;
+                    if hud.magic_element_filter.is_some_and(|ef| m.element != ef) {
+                        return None;
+                    }
                     let forbidden = sim.is_skill_forbidden(actor_id, mid);
                     let can_cast = !sealed && !forbidden && actor.mp >= m.consumed_mp;
                     let label = if forbidden {
@@ -1497,49 +1644,66 @@ fn render_command_panel(
                     } else {
                         format!("{} (神:{})", m.name, m.consumed_mp)
                     };
-                    if draw_button(
-                        ui,
-                        sx + 8.0,
-                        ry,
-                        sw - 16.0,
-                        24.0,
-                        &label,
-                        mx,
-                        my,
-                        clicked,
-                        can_cast,
-                        false,
-                    ) {
-                        if let Some(auto_target) = auto_target_for_code(m.target) {
-                            hud.submenu = CommandSubmenu::Root;
-                            return Some(CombatUiAction::SubmitCommand(
-                                actor_id,
-                                CombatCommand::Magic {
-                                    magic_id: mid,
-                                    target: auto_target,
-                                },
-                            ));
-                        } else {
-                            hud.submenu =
-                                CommandSubmenu::SelectTarget(PendingTargetAction::Magic(mid));
-                        }
-                    }
-                    ry += 26.0;
+                    Some((mid, label, can_cast, m.target, m.description.clone()))
+                })
+                .collect();
+            let row_labels: Vec<(&str, bool)> = entries
+                .iter()
+                .map(|(_, lbl, ok, _, _)| (lbl.as_str(), *ok))
+                .collect();
+            let (picked_idx, hovered_idx) = render_scrollable_list(
+                ui,
+                sx + 8.0,
+                sy + 28.0,
+                sw - 16.0,
+                (sh - 34.0).max(56.0),
+                &row_labels,
+                &mut hud.submenu_scroll,
+                mx,
+                my,
+                clicked,
+                "没有符合条件的仙术",
+            );
+            if let (Some(dr), Some(hi)) = (desc_rect, hovered_idx) {
+                let desc = &entries[hi].4;
+                if !desc.is_empty() {
+                    ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.07, 0.12, 0.82);
+                    ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.90, 0.94, 0.98, 1.0, desc);
+                }
+            }
+            if let Some(pi) = picked_idx {
+                let (mid, _, _, target_code, _) = &entries[pi];
+                if let Some(auto_target) = auto_target_for_code(*target_code) {
+                    hud.set_submenu(CommandSubmenu::Root);
+                    return Some(CombatUiAction::SubmitCommand(
+                        actor_id,
+                        CombatCommand::Magic {
+                            magic_id: *mid,
+                            target: auto_target,
+                        },
+                    ));
+                } else {
+                    hud.set_submenu(CommandSubmenu::SelectTarget(PendingTargetAction::Magic(
+                        *mid,
+                    )));
                 }
             }
             None
         }
         CommandSubmenu::Stunt => {
-            let (sx, sy, sw, sh) =
-                if let Some(sl) = hud.layouts.as_ref().and_then(|l| l.stunt_select.as_ref()) {
-                    draw_layout_filtered(ui, sl, w, h, |n| n.starts_with("Edit") || n == "List");
-                    let r = find_window_rect(sl, "List", w, h)
-                        .or_else(|| find_window_rect(sl, "WinSelect", w, h));
-                    r.map(|r| (r.x, r.y - 26.0, r.w.max(250.0), (r.h + 26.0).max(200.0)))
-                        .unwrap_or((x0, h - 214.0, 250.0, 200.0))
-                } else {
-                    (x0, h - 214.0, 250.0, 200.0)
-                };
+            let stunt_layout = hud.layouts.as_ref().and_then(|l| l.stunt_select.as_ref());
+            let (sx, sy, sw, sh, desc_rect) = if let Some(sl) = stunt_layout {
+                draw_layout_filtered(ui, sl, w, h, |n| n.starts_with("Edit") || n == "List");
+                let r = find_window_rect(sl, "List", w, h)
+                    .or_else(|| find_window_rect(sl, "WinSelect", w, h));
+                let dr = find_window_rect(sl, "EditDescription", w, h);
+                let (x, y, rw, rh) = r
+                    .map(|r| (r.x, r.y - 26.0, r.w.max(250.0), (r.h + 26.0).max(200.0)))
+                    .unwrap_or((x0, h - 214.0, 250.0, 200.0));
+                (x, y, rw, rh, dr)
+            } else {
+                (x0, h - 214.0, 250.0, 200.0, None)
+            };
             ui.fill_rect(sx, sy, sx + sw, sy + sh, 0.08, 0.07, 0.12, 0.86);
             ui.text_at_small(sx + 8.0, sy + 6.0, 1.0, 0.80, 0.45, 1.0, "选择特技");
             if draw_button(
@@ -1555,68 +1719,116 @@ fn render_command_panel(
                 true,
                 false,
             ) {
-                hud.submenu = CommandSubmenu::Root;
+                hud.set_submenu(CommandSubmenu::Root);
                 return None;
             }
-            let mut ry = sy + 28.0;
-            let sealed = actor.has_status(StatusKind::Seal);
-            for &sid in actor.stunts.iter().take(6) {
-                if let Some(s) = sim.gameplay.stunts.get(&sid) {
+            let forbidden_status = actor.has_status(StatusKind::Forbidden);
+            let entries: Vec<(i32, String, bool, i32, String)> = actor
+                .stunts
+                .iter()
+                .filter_map(|&sid| {
+                    let s = sim.gameplay.stunts.get(&sid)?;
                     let forbidden = sim.is_skill_forbidden(actor_id, sid);
-                    let can_use = !sealed && !forbidden && actor.rage >= s.consumed_rage;
+                    let can_use = !forbidden_status && !forbidden && actor.rage >= s.consumed_rage;
                     let label = if forbidden {
                         format!("{} (封印)", s.name)
                     } else {
                         format!("{} (气:{})", s.name, s.consumed_rage)
                     };
-                    if draw_button(
-                        ui,
-                        sx + 8.0,
-                        ry,
-                        sw - 16.0,
-                        24.0,
-                        &label,
-                        mx,
-                        my,
-                        clicked,
-                        can_use,
-                        false,
-                    ) {
-                        if let Some(auto_target) = auto_target_for_code(s.target) {
-                            hud.submenu = CommandSubmenu::Root;
-                            return Some(CombatUiAction::SubmitCommand(
-                                actor_id,
-                                CombatCommand::Stunt {
-                                    stunt_id: sid,
-                                    target: auto_target,
-                                },
-                            ));
-                        } else {
-                            hud.submenu =
-                                CommandSubmenu::SelectTarget(PendingTargetAction::Stunt(sid));
-                        }
-                    }
-                    ry += 26.0;
+                    Some((sid, label, can_use, s.target, s.description.clone()))
+                })
+                .collect();
+            let row_labels: Vec<(&str, bool)> = entries
+                .iter()
+                .map(|(_, lbl, ok, _, _)| (lbl.as_str(), *ok))
+                .collect();
+            let (picked_idx, hovered_idx) = render_scrollable_list(
+                ui,
+                sx + 8.0,
+                sy + 28.0,
+                sw - 16.0,
+                (sh - 34.0).max(56.0),
+                &row_labels,
+                &mut hud.submenu_scroll,
+                mx,
+                my,
+                clicked,
+                "没有可用特技",
+            );
+            if let (Some(dr), Some(hi)) = (desc_rect, hovered_idx) {
+                let desc = &entries[hi].4;
+                if !desc.is_empty() {
+                    ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.06, 0.05, 0.10, 0.82);
+                    ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.96, 0.92, 0.86, 1.0, desc);
+                }
+            }
+            if let Some(pi) = picked_idx {
+                let (sid, _, _, target_code, _) = &entries[pi];
+                if let Some(auto_target) = auto_target_for_code(*target_code) {
+                    hud.set_submenu(CommandSubmenu::Root);
+                    return Some(CombatUiAction::SubmitCommand(
+                        actor_id,
+                        CombatCommand::Stunt {
+                            stunt_id: *sid,
+                            target: auto_target,
+                        },
+                    ));
+                } else {
+                    hud.set_submenu(CommandSubmenu::SelectTarget(PendingTargetAction::Stunt(
+                        *sid,
+                    )));
                 }
             }
             None
         }
         CommandSubmenu::Item => {
-            let (sx, sy, sw, sh) = if let Some(pl) = hud
+            let prop_layout = hud
                 .layouts
                 .as_ref()
-                .and_then(|l| l.property_select.as_ref())
-            {
-                draw_layout_filtered(ui, pl, w, h, |n| n.starts_with("Edit") || n == "List");
+                .and_then(|l| l.property_select.as_ref());
+            let (sx, sy, sw, sh, desc_rect) = if let Some(pl) = prop_layout {
+                draw_layout_filtered(ui, pl, w, h, |n| {
+                    n.starts_with("Edit")
+                        || n == "List"
+                        || matches!(n, "BtnCure" | "BtnAuxiliary" | "BtnAttackable")
+                });
+                // Native 3-category filter tabs (`BtnCure`, `BtnAuxiliary`, `BtnAttackable`).
+                let cat_btns = [("BtnCure", 0i32), ("BtnAuxiliary", 2), ("BtnAttackable", 1)];
+                for (btn_name, cat) in cat_btns {
+                    let rect = find_window_rect(pl, btn_name, w, h);
+                    let hov = rect.is_some_and(|r| r.contains(mx, my));
+                    let active = hud.item_category_filter == Some(cat);
+                    let st = if active {
+                        CeguiButtonState::Pressed
+                    } else if hov {
+                        CeguiButtonState::Hover
+                    } else {
+                        CeguiButtonState::Normal
+                    };
+                    draw_named_widget(ui, pl, btn_name, w, h, st, 1.0);
+                    if hov && clicked {
+                        hud.item_category_filter = if active { None } else { Some(cat) };
+                        hud.submenu_scroll = 0;
+                    }
+                }
                 let r = find_window_rect(pl, "List", w, h)
                     .or_else(|| find_window_rect(pl, "WinSelect2", w, h));
-                r.map(|r| (r.x, r.y - 26.0, r.w.max(250.0), (r.h + 26.0).max(220.0)))
-                    .unwrap_or((x0, h - 234.0, 250.0, 220.0))
+                let dr = find_window_rect(pl, "EditDescription", w, h);
+                let (x, y, rw, rh) = r
+                    .map(|r| (r.x, r.y - 26.0, r.w.max(250.0), (r.h + 26.0).max(220.0)))
+                    .unwrap_or((x0, h - 234.0, 250.0, 220.0));
+                (x, y, rw, rh, dr)
             } else {
-                (x0, h - 234.0, 250.0, 220.0)
+                (x0, h - 234.0, 250.0, 220.0, None)
             };
             ui.fill_rect(sx, sy, sx + sw, sy + sh, 0.06, 0.09, 0.10, 0.86);
-            ui.text_at_small(sx + 8.0, sy + 6.0, 0.65, 0.95, 0.72, 1.0, "选择物品");
+            let title = match hud.item_category_filter {
+                Some(0) => "选择物品 · 恢复",
+                Some(1) => "选择物品 · 攻击",
+                Some(2) => "选择物品 · 辅助",
+                _ => "选择物品 · 全部",
+            };
+            ui.text_at_small(sx + 8.0, sy + 6.0, 0.65, 0.95, 0.72, 1.0, title);
             if draw_button(
                 ui,
                 sx + sw - 62.0,
@@ -1630,62 +1842,78 @@ fn render_command_panel(
                 true,
                 false,
             ) {
-                hud.submenu = CommandSubmenu::Root;
+                hud.set_submenu(CommandSubmenu::Root);
                 return None;
             }
-            let mut ry = sy + 28.0;
-            let mut shown = 0usize;
-            for (&pid, prop) in &sim.gameplay.properties {
-                if shown >= 7 {
-                    break;
-                }
-                if prop.skill_id <= 0 {
-                    continue;
-                }
-                let count = state.equipment_count(pid);
-                if count <= 0 {
-                    continue;
-                }
-                let label = format!("{} x{}", prop.name, count);
-                if draw_button(
-                    ui,
-                    sx + 8.0,
-                    ry,
-                    sw - 16.0,
-                    24.0,
-                    &label,
-                    mx,
-                    my,
-                    clicked,
-                    true,
-                    false,
-                ) {
-                    if let Some(auto_target) = auto_target_for_code(prop.target) {
-                        hud.submenu = CommandSubmenu::Root;
-                        return Some(CombatUiAction::SubmitCommand(
-                            actor_id,
-                            CombatCommand::Item {
-                                item_id: pid,
-                                target: auto_target,
-                            },
-                        ));
-                    } else {
-                        hud.submenu = CommandSubmenu::SelectTarget(PendingTargetAction::Item(pid));
+            let role_slot = actor.role_slot.unwrap_or(0);
+            let entries: Vec<(i32, String, bool, i32, String)> = sim
+                .gameplay
+                .properties
+                .iter()
+                .filter_map(|(&pid, prop)| {
+                    if prop.skill_id <= 0 {
+                        return None;
                     }
+                    if hud
+                        .item_category_filter
+                        .is_some_and(|cf| prop.category != cf)
+                    {
+                        return None;
+                    }
+                    let count = state.equipment_count(pid);
+                    if count <= 0 {
+                        return None;
+                    }
+                    let usable = prop.usable_by.get(role_slot).copied().unwrap_or(true);
+                    let label = format!("{} x{}", prop.name, count);
+                    let desc = if !prop.detail.is_empty() {
+                        prop.detail.clone()
+                    } else {
+                        prop.description.clone()
+                    };
+                    Some((pid, label, usable, prop.target, desc))
+                })
+                .collect();
+            let row_labels: Vec<(&str, bool)> = entries
+                .iter()
+                .map(|(_, lbl, ok, _, _)| (lbl.as_str(), *ok))
+                .collect();
+            let (picked_idx, hovered_idx) = render_scrollable_list(
+                ui,
+                sx + 8.0,
+                sy + 28.0,
+                sw - 16.0,
+                (sh - 34.0).max(56.0),
+                &row_labels,
+                &mut hud.submenu_scroll,
+                mx,
+                my,
+                clicked,
+                "没有可用战斗物品",
+            );
+            if let (Some(dr), Some(hi)) = (desc_rect, hovered_idx) {
+                let desc = &entries[hi].4;
+                if !desc.is_empty() {
+                    ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.08, 0.09, 0.82);
+                    ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.88, 0.96, 0.90, 1.0, desc);
                 }
-                ry += 26.0;
-                shown += 1;
             }
-            if shown == 0 {
-                ui.text_at_small(
-                    sx + 12.0,
-                    sy + 44.0,
-                    0.7,
-                    0.72,
-                    0.76,
-                    1.0,
-                    "没有可用战斗物品",
-                );
+            if let Some(pi) = picked_idx {
+                let (pid, _, _, target_code, _) = &entries[pi];
+                if let Some(auto_target) = auto_target_for_code(*target_code) {
+                    hud.set_submenu(CommandSubmenu::Root);
+                    return Some(CombatUiAction::SubmitCommand(
+                        actor_id,
+                        CombatCommand::Item {
+                            item_id: *pid,
+                            target: auto_target,
+                        },
+                    ));
+                } else {
+                    hud.set_submenu(CommandSubmenu::SelectTarget(PendingTargetAction::Item(
+                        *pid,
+                    )));
+                }
             }
             None
         }
@@ -1892,14 +2120,55 @@ fn render_settlement_overlay(
     let y0 = (h - ph) * 0.5;
 
     ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.45);
-    let drew_cegui = layouts
-        .and_then(|l| l.ending_window.as_ref())
-        .is_some_and(|ew| {
-            draw_layout_filtered(ui, ew, w, h, |name| {
-                name.starts_with("Static") || name.starts_with("Edit")
-            });
-            true
+    let ending_layout = layouts.and_then(|l| l.ending_window.as_ref());
+    let drew_cegui = ending_layout.is_some_and(|ew| {
+        draw_layout_filtered(ui, ew, w, h, |name| {
+            name.starts_with("Static") || name.starts_with("Edit")
         });
+        true
+    });
+
+    // Native Victory grade stamp (`tedeng`/`yideng`/`erdeng`/`sandeng`/`sideng`) from
+    // `zi_0.imageset` rendered inside `CombatEndingWindow.xml`'s `ImgScoreLv` rect.
+    if sett.outcome == BattleOutcome::Victory {
+        let (primary, fallback) = grade_sprite_name(sett.grade);
+        if let Some(ew) = ending_layout {
+            if let Some(gr) = find_window_rect(ew, "ImgScoreLv", w, h)
+                .or_else(|| find_window_rect(ew, "PanelScoreLv", w, h))
+            {
+                if let Some(atlas) = defeat_banner {
+                    if !atlas.draw(ui, primary, gr.x, gr.y, gr.x + gr.w, gr.y + gr.h) {
+                        atlas.draw(ui, fallback, gr.x, gr.y, gr.x + gr.w, gr.y + gr.h);
+                    }
+                }
+            }
+            if let Some(sr) = find_window_rect(ew, "StaticScoreMark", w, h) {
+                ui.text_at_size(
+                    sr.x,
+                    sr.y,
+                    18.0,
+                    1.0,
+                    0.92,
+                    0.62,
+                    1.0,
+                    &format!("{}", sett.score),
+                );
+            }
+            if let Some(mr) = find_window_rect(ew, "StaticMoney", w, h) {
+                ui.text_at_size(
+                    mr.x,
+                    mr.y,
+                    16.0,
+                    1.0,
+                    0.88,
+                    0.48,
+                    1.0,
+                    &format!("+{} 文", sett.money_gained),
+                );
+            }
+        }
+    }
+
     let drew_chrome = drew_cegui
         || chrome.is_some_and(|ch| {
             let ok = ch.draw(
@@ -1933,7 +2202,7 @@ fn render_settlement_overlay(
     if !drew_chrome {
         ui.fill_rect(x0, y0, x0 + pw, y0 + ph, 0.06, 0.08, 0.13, 0.94);
         ui.fill_rect(x0, y0, x0 + pw, y0 + 3.0, 1.0, 0.82, 0.28, 1.0);
-    } else {
+    } else if !drew_cegui {
         // Semi-transparent dark backing inside the ornate jade frame for crisp text contrast.
         ui.fill_rect(
             x0 + 18.0,
@@ -1945,6 +2214,83 @@ fn render_settlement_overlay(
             0.13,
             0.80,
         );
+    }
+    // If CEGUI `CombatEndingWindow` isn't present, still stamp the native grade sprite in the
+    // top-right corner of the victory panel.
+    if !drew_cegui && sett.outcome == BattleOutcome::Victory {
+        if let Some(atlas) = defeat_banner {
+            let (primary, fallback) = grade_sprite_name(sett.grade);
+            let gx0 = x0 + pw - 96.0;
+            let gy0 = y0 + 14.0;
+            if !atlas.draw(ui, primary, gx0, gy0, gx0 + 78.0, gy0 + 74.0) {
+                atlas.draw(ui, fallback, gx0, gy0, gx0 + 78.0, gy0 + 74.0);
+            }
+        }
+    }
+
+    if drew_cegui && sett.outcome == BattleOutcome::Victory {
+        if let Some(ew) = ending_layout {
+            // Populate per-role EXP & level-up panels (`PanelRole0..3`).
+            for (panel_idx, (&role_slot, &exp)) in sett.exp_per_role.iter().take(4).enumerate() {
+                let name = sim
+                    .gameplay
+                    .roles
+                    .get(&role_slot)
+                    .map(|r| r.name.as_str())
+                    .unwrap_or("队员");
+                let lvl_up = sett
+                    .level_ups
+                    .iter()
+                    .find(|lu| lu.0 == role_slot)
+                    .map(|lu| format!(" 升Lv.{}", lu.2))
+                    .unwrap_or_default();
+                let name_w = format!("StaticName{panel_idx}");
+                let exp_w = format!("StaticExp{panel_idx}");
+                if let Some(nr) = find_window_rect(ew, &name_w, w, h) {
+                    ui.text_at_small(nr.x, nr.y, 1.0, 0.94, 0.78, 1.0, &format!("{name}{lvl_up}"));
+                }
+                if let Some(er) = find_window_rect(ew, &exp_w, w, h) {
+                    ui.text_at_small(er.x, er.y, 0.85, 0.96, 0.82, 1.0, &format!("+{exp}"));
+                }
+            }
+            // Populate item drops (`EditPropLeft` / `EditPropRight`).
+            let left_rect = find_window_rect(ew, "EditPropLeft", w, h);
+            let right_rect = find_window_rect(ew, "EditPropRight", w, h);
+            for (idx, &(item_id, count)) in sett.items_gained.iter().take(8).enumerate() {
+                let item_name = sim
+                    .gameplay
+                    .properties
+                    .get(&item_id)
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("物品");
+                let target_rect = if idx < 4 { left_rect } else { right_rect };
+                if let Some(ir) = target_rect {
+                    let row = (idx % 4) as f32;
+                    ui.text_at_small(
+                        ir.x + 4.0,
+                        ir.y + 4.0 + row * 18.0,
+                        0.92,
+                        0.94,
+                        0.98,
+                        1.0,
+                        &format!("{item_name} x{count}"),
+                    );
+                }
+            }
+            return draw_button(
+                ui,
+                w * 0.5 - 70.0,
+                h - 52.0,
+                140.0,
+                30.0,
+                "继续 [Enter]",
+                mx,
+                my,
+                clicked,
+                true,
+                true,
+            );
+        }
     }
 
     let tx = if drew_chrome { x0 + 32.0 } else { x0 + 20.0 };
@@ -2261,6 +2607,187 @@ fn auto_target_for_code(target_code: i32) -> Option<CombatTarget> {
         5 => Some(CombatTarget::SelfOnly),
         _ => None,
     }
+}
+
+/// Native PAL4 status icon sprite names in `kuang_0.imageset` (all 22×22).
+fn status_icon_sprite(status: &ActiveStatus) -> Option<&'static str> {
+    match status.kind {
+        StatusKind::Bound => Some("ding"),
+        StatusKind::Seal => Some("feng"),
+        StatusKind::Forbidden => Some("jin"),
+        StatusKind::Sleep => Some("mian"),
+        StatusKind::Mad => Some("kuang"),
+        StatusKind::Disorder => Some("luan"),
+        StatusKind::WaterPoison => Some("shui"),
+        StatusKind::FirePoison => Some("huo"),
+        StatusKind::ThunderPoison => Some("lei"),
+        StatusKind::AirPoison => Some("fen"),
+        StatusKind::EarthPoison => Some("tu"),
+        StatusKind::ImmunePhysical => Some("bi"),
+        StatusKind::ImmuneMagic => Some("jie"),
+        StatusKind::ReflectMagic => Some("jing"),
+        StatusKind::StatMod => {
+            if let Some((key, &val)) = status.stat_deltas.iter().next() {
+                let up = val >= 0.0;
+                match key.as_str() {
+                    "CA_PHYSICAL" => Some(if up { "wu1" } else { "wu2" }),
+                    "CA_TOUGHNESS" => Some(if up { "fang1" } else { "fang2" }),
+                    "CA_SPEED" => Some(if up { "su1" } else { "su2" }),
+                    "CA_LUCKY" => Some(if up { "yun1" } else { "yun2" }),
+                    "CA_WILL" => Some(if up { "ling1" } else { "ling2" }),
+                    _ => None,
+                }
+            } else if (status.phys_atk_mult - 1.0).abs() > 0.01 {
+                Some(if status.phys_atk_mult >= 1.0 {
+                    "wu1"
+                } else {
+                    "wu2"
+                })
+            } else if (status.magic_atk_mult - 1.0).abs() > 0.01 {
+                Some(if status.magic_atk_mult >= 1.0 {
+                    "ling1"
+                } else {
+                    "ling2"
+                })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Native PAL4 victory grade stamp sprites in `zi_0.imageset`.
+fn grade_sprite_name(grade: CombatGrade) -> (&'static str, &'static str) {
+    match grade {
+        CombatGrade::Special => ("tedeng", "tedeng2"),
+        CombatGrade::First => ("yideng", "yideng2"),
+        CombatGrade::Second => ("erdeng", "erdeng2"),
+        CombatGrade::Third => ("sandeng", "sandeng2"),
+        CombatGrade::Fourth => ("sideng", "sideng"),
+    }
+}
+
+/// Scrollable submenu list with mouse-wheel support, scrollbar thumb, and ▲/▼ buttons.
+/// Returns `(clicked_index, hovered_index)`.
+#[allow(clippy::too_many_arguments)]
+fn render_scrollable_list(
+    ui: &ComRc<IUiHost>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    items: &[(&str, bool)],
+    scroll: &mut usize,
+    mx: f32,
+    my: f32,
+    clicked: bool,
+    empty_label: &str,
+) -> (Option<usize>, Option<usize>) {
+    if items.is_empty() {
+        *scroll = 0;
+        ui.text_at_small(x + 6.0, y + 14.0, 0.7, 0.72, 0.76, 1.0, empty_label);
+        return (None, None);
+    }
+    let row_h = 24.0;
+    let row_step = 26.0;
+    let visible = ((h / row_step).floor() as usize).max(1);
+    let max_scroll = items.len().saturating_sub(visible);
+    if *scroll > max_scroll {
+        *scroll = max_scroll;
+    }
+
+    // Mouse-wheel scrolling when pointer is over the list region.
+    let over_list = mx >= x && mx <= x + w && my >= y && my <= y + h;
+    if over_list && max_scroll > 0 {
+        let wheel = ui.mouse_wheel();
+        if wheel > 0.1 {
+            *scroll = scroll.saturating_sub(1);
+        } else if wheel < -0.1 {
+            *scroll = (*scroll + 1).min(max_scroll);
+        }
+    }
+
+    let need_bar = max_scroll > 0;
+    let bar_w = if need_bar { 18.0 } else { 0.0 };
+    let item_w = (w - bar_w - if need_bar { 4.0 } else { 0.0 }).max(40.0);
+
+    let mut picked = None;
+    let mut hovered = None;
+    let end = (*scroll + visible).min(items.len());
+    for (vis_idx, idx) in (*scroll..end).enumerate() {
+        let (label, enabled) = items[idx];
+        let ry = y + vis_idx as f32 * row_step;
+        let is_hov = mx >= x && mx <= x + item_w && my >= ry && my <= ry + row_h;
+        if is_hov {
+            hovered = Some(idx);
+        }
+        if draw_button(
+            ui, x, ry, item_w, row_h, label, mx, my, clicked, enabled, false,
+        ) {
+            picked = Some(idx);
+        }
+    }
+
+    if need_bar {
+        let bx = x + w - bar_w;
+        let btn_h = 18.0;
+        if draw_button(
+            ui,
+            bx,
+            y,
+            bar_w,
+            btn_h,
+            "▲",
+            mx,
+            my,
+            clicked,
+            *scroll > 0,
+            false,
+        ) {
+            *scroll = scroll.saturating_sub(1);
+        }
+        if draw_button(
+            ui,
+            bx,
+            y + h - btn_h,
+            bar_w,
+            btn_h,
+            "▼",
+            mx,
+            my,
+            clicked,
+            *scroll < max_scroll,
+            false,
+        ) {
+            *scroll = (*scroll + 1).min(max_scroll);
+        }
+        let track_y = y + btn_h + 2.0;
+        let track_h = (h - 2.0 * btn_h - 4.0).max(12.0);
+        ui.fill_rect(
+            bx + 3.0,
+            track_y,
+            bx + bar_w - 3.0,
+            track_y + track_h,
+            0.12,
+            0.15,
+            0.22,
+            0.85,
+        );
+        let thumb_h = (track_h * (visible as f32 / items.len() as f32)).clamp(12.0, track_h);
+        let thumb_y = track_y + (track_h - thumb_h) * (*scroll as f32 / max_scroll as f32);
+        ui.fill_rect(
+            bx + 2.0,
+            thumb_y,
+            bx + bar_w - 2.0,
+            thumb_y + thumb_h,
+            0.56,
+            0.72,
+            0.88,
+            0.92,
+        );
+    }
+
+    (picked, hovered)
 }
 
 fn short_status(kind: StatusKind) -> &'static str {
