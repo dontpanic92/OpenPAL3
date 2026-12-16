@@ -85,21 +85,21 @@ pub fn block_rate(target_fend_off: f32) -> f32 {
     (target_fend_off + 0.01).clamp(0.0, 1.0)
 }
 
-/// Flee probability (`pal4_dump.exe` `0x0057cc60`):
-/// `min(1.0, cfg[9] * (party_avg_speed / enemy_avg_speed))`.
-pub fn flee_rate(cfg: &CombatFormulaConfig, party_avg_speed: f32, enemy_avg_speed: f32) -> f32 {
-    if enemy_avg_speed <= 0.0 {
+/// Flee probability (`pal4_dump.exe` `0x0057cc60`, called by `cbFleeAction` `0x00568ae0`):
+/// `min(1.0, cfg[9] * (actor_speed / opponent_avg_speed))`.
+pub fn flee_rate(cfg: &CombatFormulaConfig, actor_speed: f32, opponent_avg_speed: f32) -> f32 {
+    if opponent_avg_speed <= 0.0 {
         return 1.0;
     }
-    (cfg.flee_base_rate() * (party_avg_speed / enemy_avg_speed)).clamp(0.0, 1.0)
+    (cfg.flee_base_rate() * (actor_speed / opponent_avg_speed)).clamp(0.0, 1.0)
 }
 
-/// Protect (援护) trigger probability (`pal4_dump.exe` `0x00538990`):
-/// `favor / cfg[12] * cfg[13] + cfg[14] + (0.05 if role_bonus_small else 0.10)`.
-pub fn protect_rate(cfg: &CombatFormulaConfig, favor: f32, small_bonus: bool) -> f32 {
+/// Protect (援护) trigger probability (`pal4_dump.exe` `0x00538920..0x00538a42`):
+/// `favor / cfg[12] * cfg[13] + cfg[14] + (0.05 if target_wounded else 0.10 for critical)`.
+pub fn protect_rate(cfg: &CombatFormulaConfig, favor: f32, target_wounded: bool) -> f32 {
     let (div, mult, base) = cfg.protect_params();
     let div = if div.abs() < 1e-6 { 10.0 } else { div };
-    let extra = if small_bonus { 0.05 } else { 0.10 };
+    let extra = if target_wounded { 0.05 } else { 0.10 };
     ((favor / div) * mult + base + extra).clamp(0.0, 1.0)
 }
 

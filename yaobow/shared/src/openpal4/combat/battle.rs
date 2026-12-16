@@ -1211,10 +1211,22 @@ impl BattleSimulation {
         let Some(target) = self.combatant(target_id) else {
             return (target_id, None);
         };
-        if target.side != CombatSide::Player || target.hp * 4 > target.stats.max_hp {
+        if target.side != CombatSide::Player || !target.alive() || target.stats.max_hp <= 0 {
             return (target_id, None);
         }
-        let target_role = target.role_slot.unwrap_or(0);
+        // `pal4_dump.exe` `0x5845b0..0x584617` (`updateHpState`) + `0x53895f..0x5389f8`:
+        // hp_state 2 (Critical): hp / max_hp <= 0.20 (+0.10 bonus).
+        // hp_state 1 (Wounded):  0.20 < hp / max_hp <= 0.40 (+0.05 bonus).
+        // hp_state 0 (Normal):   hp / max_hp > 0.40 (cannot be protected).
+        let hp_ratio = target.hp as f32 / target.stats.max_hp as f32;
+        if hp_ratio > 0.40 {
+            return (target_id, None);
+        }
+        let target_wounded = hp_ratio > 0.20;
+
+        // `pal4_dump.exe` `0x538938..0x538951` + `0x562f1a..0x562fc0`:
+        // Alive allies excluding `mindState` in {Dead(1), Sleep(4), Mad(5), Bound/Disorder(6)}.
+        // Collect all allies whose `tryProtect` roll passes, then pick one uniformly at random.
         let candidates: Vec<(CombatantId, usize)> = self
             .combatants
             .iter()
@@ -1222,54 +1234,70 @@ impl BattleSimulation {
                 c.side == CombatSide::Player
                     && c.id != target_id
                     && c.alive()
-                    && c.hp * 2 > c.stats.max_hp
+                    && !c.cannot_act()
+                    && !c.has_status(StatusKind::Mad)
+                    && !c.has_status(StatusKind::Disorder)
             })
             .filter_map(|c| c.role_slot.map(|rs| (c.id, rs)))
             .collect();
+        let mut passing = Vec::new();
         for (ally_id, ally_role) in candidates {
             let favor = self.config.favor.get(ally_role).copied().unwrap_or(0) as f32;
-            let prob = protect_rate(&self.catalog.formulas, favor, target_role == 1);
+            let prob = protect_rate(&self.catalog.formulas, favor, target_wounded);
             if self.rng.chance(prob) {
-                self.prize_tracker.record(PrizeCategory::Protect);
-                return (ally_id, Some(ally_id));
+                passing.push(ally_id);
             }
+        }
+        if !passing.is_empty() {
+            let ally_id = passing[self.rng.next_u32() as usize % passing.len()];
+            self.prize_tracker.record(PrizeCategory::Protect);
+            return (ally_id, Some(ally_id));
         }
         (target_id, None)
     }
 
     fn resolve_flee(&mut self, actor_id: CombatantId, events: &mut Vec<CombatEvent>) {
-        let actor_side = self
+        let Some((actor_side, actor_speed)) = self
             .combatant(actor_id)
-            .map(|c| c.side)
-            .unwrap_or(CombatSide::Player);
-        if actor_side == CombatSide::Player && !self.config.allow_flee {
-            self.prize_tracker.record(PrizeCategory::FleeFail);
+            .map(|c| (c.side, c.effective_speed() as f32))
+        else {
+            return;
+        };
+        let opponent_side = match actor_side {
+            CombatSide::Player => CombatSide::Enemy,
+            CombatSide::Enemy => CombatSide::Player,
+        };
+        let mut opp_speed_sum = 0.0f32;
+        let mut opp_count = 0.0f32;
+        let mut any_opp_boss = false;
+        for c in &self.combatants {
+            if c.side == opponent_side && c.alive() {
+                opp_speed_sum += c.effective_speed() as f32;
+                opp_count += 1.0;
+                if c.is_boss {
+                    any_opp_boss = true;
+                }
+            }
+        }
+        // `pal4_dump.exe` `0x568ae0..0x568bfd` (`cbFleeAction`):
+        // Uses fleeing actor's own speed vs alive opponents' average speed,
+        // and fails if any alive opponent is a boss or flee is forbidden.
+        if (actor_side == CombatSide::Player && !self.config.allow_flee) || any_opp_boss {
+            if actor_side == CombatSide::Player {
+                self.prize_tracker.record(PrizeCategory::FleeFail);
+            }
             events.push(CombatEvent::FleeAttempt {
                 actor: actor_id,
                 succeeded: false,
             });
             return;
         }
-        let avg_speed = |side: CombatSide| -> f32 {
-            let mut sum = 0.0;
-            let mut count = 0.0;
-            for c in &self.combatants {
-                if c.side == side && c.alive() {
-                    sum += c.effective_speed() as f32;
-                    count += 1.0;
-                }
-            }
-            if count > 0.0 {
-                sum / count
-            } else {
-                1.0
-            }
+        let opp_avg_speed = if opp_count > 0.0 {
+            opp_speed_sum / opp_count
+        } else {
+            1.0
         };
-        let prob = flee_rate(
-            &self.catalog.formulas,
-            avg_speed(CombatSide::Player),
-            avg_speed(CombatSide::Enemy),
-        );
+        let prob = flee_rate(&self.catalog.formulas, actor_speed, opp_avg_speed);
         let succeeded = self.rng.chance(prob);
         events.push(CombatEvent::FleeAttempt {
             actor: actor_id,
@@ -3329,5 +3357,81 @@ mod tests {
         assert_eq!(ambush.combatant(1).unwrap().atb_progress, a1);
         assert_eq!(ambush.combatant(2).unwrap().atb_progress, 1.0);
         assert_eq!(ambush.combatant(3).unwrap().atb_progress, 1.0);
+    }
+
+    #[test]
+    fn flee_speed_ratio_and_protect_eligibility_match_binary() {
+        use crate::openpal4::combat::state::ActiveStatus;
+
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let catalog = Rc::new(CombatCatalog::default());
+
+        // 1. Flee uses actor's own speed / avg_opponent_speed (`0x568ae0..0x568bfd`):
+        // Fast player (speed 400) flees with 100% chance even when paired with slow ally (speed 1),
+        // while slow monster (speed 1) fails to flee against fast players (avg speed 200.5).
+        let fast_p = make_combatant(0, CombatSide::Player, 400, 500, 50);
+        let slow_p = make_combatant(1, CombatSide::Player, 1, 500, 50);
+        let slow_e = make_combatant(2, CombatSide::Enemy, 1, 500, 50);
+        let mid_e = make_combatant(3, CombatSide::Enemy, 100, 500, 50);
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            vec![fast_p, slow_p, slow_e, mid_e],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        // Fast player: 0.7 * (400 / 50.5) >= 1.0 -> guaranteed flee.
+        sim.resolve_flee(0, &mut events);
+        assert_eq!(sim.outcome(), BattleOutcome::Fled);
+
+        // Monster flee uses monster_speed / avg_player_speed (not inverted):
+        // Monster speed 1 vs avg player speed 200.5 -> ~0.35% chance, fails deterministically.
+        let mut sim2 = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            vec![
+                make_combatant(0, CombatSide::Player, 400, 500, 50),
+                make_combatant(1, CombatSide::Enemy, 1, 500, 50),
+            ],
+            BattleConfig::default(),
+        );
+        events.clear();
+        sim2.resolve_flee(1, &mut events);
+        assert!(!sim2.combatant(1).unwrap().fled);
+
+        // 2. Protect (`0x538920..0x538a42`, `0x5845b0..0x584617`):
+        // - Target at 35% HP (Wounded, 0.20 < ratio <= 0.40) CAN be protected.
+        // - Protector at 30% HP (<= 50% HP) CAN protect (no HP > 50% restriction).
+        // - Sleeping protector CANNOT protect (`mindState == 4`).
+        let mut target = make_combatant(0, CombatSide::Player, 50, 1000, 50);
+        target.hp = 350; // 35% -> Wounded (hp_state == 1)
+        let mut low_hp_ally = make_combatant(1, CombatSide::Player, 50, 1000, 50);
+        low_hp_ally.hp = 300; // 30% HP
+        low_hp_ally.role_slot = Some(1);
+        let mut sleeping_ally = make_combatant(2, CombatSide::Player, 50, 1000, 50);
+        sleeping_ally.role_slot = Some(2);
+        sleeping_ally.statuses.push(ActiveStatus {
+            skill_id: 1,
+            status_id: 4,
+            mutex_id: 0,
+            kind: StatusKind::Sleep,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        let enemy = make_combatant(3, CombatSide::Enemy, 50, 1000, 50);
+        let mut cfg = BattleConfig::default();
+        cfg.favor = [1000, 1000, 1000, 1000]; // 100% protect rate
+        let mut sim3 = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            vec![target, low_hp_ally, sleeping_ally, enemy],
+            cfg,
+        );
+        let (eff_target, protector) = sim3.check_protect(CombatSide::Enemy, 0);
+        assert_eq!(
+            eff_target, 1,
+            "low-HP awake ally must protect Wounded target (35% HP)"
+        );
+        assert_eq!(protector, Some(1), "sleeping ally must not protect");
     }
 }
