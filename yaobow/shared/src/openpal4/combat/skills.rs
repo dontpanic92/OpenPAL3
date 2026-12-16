@@ -392,9 +392,12 @@ fn execute_single_skill(
             }
         }
 
-        // 9106: Life/MP siphon (`p[0]` prob, `p[1]` HP drain ratio, `p[2]` MP drain ratio).
+        // 9106: Life/MP siphon (`pal4_dump.exe` `0x0057f260..0x0057f35b`):
+        // rolls `rand() % 1000 * 0.001 <= p[0]`, checks siphon immunity (`0x57d040(target+0x154, 0)`),
+        // then transfers `trunc(target.max_hp * p[1])` HP and `trunc(target.max_mp * p[2])` MP
+        // from target to caster (`_ftol2_sse` truncation, no `.round()` and no `.max(1)`).
         9106 => {
-            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            let prob = p[0];
             for &tid in targets {
                 let Some(tgt) = sim.combatant(tid).cloned() else {
                     continue;
@@ -403,38 +406,42 @@ fn execute_single_skill(
                     continue;
                 }
                 let eff_prob = (prob * (1.0 - tgt.stats.immunities.siphon)).clamp(0.0, 1.0);
-                if !sim.rng.chance(eff_prob) {
+                if eff_prob <= 0.0 || !sim.rng.chance(eff_prob) {
                     continue;
                 }
                 if p[1] > 0.0 {
-                    let drain = ((tgt.stats.max_hp as f32 * p[1]).round() as i32).max(1);
-                    sim.apply_damage(tid, drain, Some(caster_id), events);
-                    if let Some(c) = sim.combatant_mut(caster_id) {
-                        let healed = c.apply_hp_delta(drain);
-                        events.push(CombatEvent::HpChanged {
-                            target: caster_id,
-                            delta: healed,
-                            new_hp: c.hp,
-                        });
+                    let drain = (tgt.stats.max_hp as f32 * p[1]) as i32;
+                    if drain > 0 {
+                        sim.apply_damage(tid, drain, Some(caster_id), events);
+                        if let Some(c) = sim.combatant_mut(caster_id) {
+                            let healed = c.apply_hp_delta(drain);
+                            events.push(CombatEvent::HpChanged {
+                                target: caster_id,
+                                delta: healed,
+                                new_hp: c.hp,
+                            });
+                        }
                     }
                 }
                 if p[2] > 0.0 {
-                    let mp_drain = ((tgt.stats.max_mp as f32 * p[2]).round() as i32).max(1);
-                    if let Some(t) = sim.combatant_mut(tid) {
-                        let lost = t.apply_mp_delta(-mp_drain);
-                        events.push(CombatEvent::MpChanged {
-                            target: tid,
-                            delta: lost,
-                            new_mp: t.mp,
-                        });
-                    }
-                    if let Some(c) = sim.combatant_mut(caster_id) {
-                        let gained = c.apply_mp_delta(mp_drain);
-                        events.push(CombatEvent::MpChanged {
-                            target: caster_id,
-                            delta: gained,
-                            new_mp: c.mp,
-                        });
+                    let mp_drain = (tgt.stats.max_mp as f32 * p[2]) as i32;
+                    if mp_drain > 0 {
+                        if let Some(t) = sim.combatant_mut(tid) {
+                            let lost = t.apply_mp_delta(-mp_drain);
+                            events.push(CombatEvent::MpChanged {
+                                target: tid,
+                                delta: lost,
+                                new_mp: t.mp,
+                            });
+                        }
+                        if let Some(c) = sim.combatant_mut(caster_id) {
+                            let gained = c.apply_mp_delta(mp_drain);
+                            events.push(CombatEvent::MpChanged {
+                                target: caster_id,
+                                delta: gained,
+                                new_mp: c.mp,
+                            });
+                        }
                     }
                 }
             }
@@ -525,7 +532,9 @@ fn execute_single_skill(
             }
         }
 
-        // 9109: Passive / status rage or counter boost.
+        // 9109: Counterpunch rate boost (`pal4_dump.exe` `0x0057f500`:
+        // `target->vtable[+0x38](4, p[0])` adds `p[0]` to `floatAttr[4]` at `actor + 0x258`,
+        // which is rolled against `rand() % 1000 * 0.001` at `0x005643fc` for counterpunch).
         9109 => {
             let bonus = p[0];
             for &tid in targets {

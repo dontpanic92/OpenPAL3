@@ -2800,6 +2800,36 @@ fn render_mid_battle_dialogue(
     )
 }
 
+/// Computes `(display_level, need_exp)` for a role during the `CombatEndingWindow` EXP rollout,
+/// matching `pal4_dump.exe` `0x54738e..0x5473d8` (`getLevelExp(role_id, cur_level + 1) - cur_exp`).
+pub fn ending_exp_display(
+    gameplay: &crate::openpal4::gameplay::GameplayCatalog,
+    role_slot: usize,
+    old_level: i32,
+    pre_exp: i32,
+    shown_exp: i32,
+) -> (i32, i32) {
+    let cur_exp = pre_exp.saturating_add(shown_exp.max(0));
+    let mut cur_level = old_level.max(1);
+    while cur_level < 99 {
+        let Some(next_row) = gameplay.levels.get(&(role_slot, cur_level + 1)) else {
+            break;
+        };
+        if next_row.experience > 0 && cur_exp >= next_row.experience {
+            cur_level += 1;
+        } else {
+            break;
+        }
+    }
+    let next_req = gameplay
+        .levels
+        .get(&(role_slot, cur_level + 1))
+        .map(|r| r.experience)
+        .unwrap_or(0);
+    let need_exp = (next_req - cur_exp).max(0);
+    (cur_level, need_exp)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_settlement_overlay(
     ui: &ComRc<IUiHost>,
@@ -3113,11 +3143,24 @@ fn render_settlement_overlay(
                     .unwrap_or(1)
                     .max(1);
                 let lvl_up = sett.level_ups.iter().find(|lu| lu.0 == role_slot);
-                let display_lvl = lvl_up.map(|lu| lu.2).unwrap_or(cur_lvl);
+                let old_lvl = lvl_up.map(|lu| lu.1).unwrap_or(cur_lvl);
+                let pre_exp = sett
+                    .pre_exp_per_role
+                    .get(&role_slot)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        sim.gameplay
+                            .levels
+                            .get(&(role_slot, old_lvl))
+                            .map(|r| r.experience)
+                            .unwrap_or(0)
+                    });
                 let shown_exp = ((exp as f32) * exp_progress).round() as i32;
+                let (display_lvl, need_exp) =
+                    ending_exp_display(&sim.gameplay, role_slot, old_lvl, pre_exp, shown_exp);
                 let lvl_text = if let Some(lu) = lvl_up {
-                    if show_levelup {
-                        format!("{}→{} 升级!", lu.1, lu.2)
+                    if show_levelup || display_lvl > lu.1 {
+                        format!("{}→{} 升级!", lu.1, display_lvl.max(lu.2))
                     } else {
                         format!("{}", lu.1)
                     }
@@ -3173,20 +3216,25 @@ fn render_settlement_overlay(
                     ui.text_at_small(er.x, er.y, 0.08, 0.22, 0.42, 1.0, &format!("+{shown_exp}"));
                 }
                 if let Some(ndr) = find_window_rect(ew, &need_w, w, h) {
-                    let next_req = sim
-                        .gameplay
-                        .levels
-                        .get(&(role_slot, display_lvl + 1))
-                        .map(|r| r.experience)
-                        .unwrap_or(0);
-                    let cur_base = sim
-                        .gameplay
-                        .levels
-                        .get(&(role_slot, display_lvl))
-                        .map(|r| r.experience)
-                        .unwrap_or(0);
-                    let need_exp = (next_req - cur_base - shown_exp).max(0);
                     ui.text_at_small(ndr.x, ndr.y, 0.12, 0.20, 0.34, 1.0, &format!("{need_exp}"));
+                }
+                // Level-up & newly learned skill hint (`CombatEndingLevelUpHint`,
+                // `pal4_dump.exe` `0x542553..0x5426cf`).
+                if show_levelup && lvl_up.is_some() {
+                    let learned_names: Vec<&str> = sett
+                        .learned_skills
+                        .iter()
+                        .filter(|&&(r, _)| r == role_slot)
+                        .filter_map(|&(_, sid)| {
+                            sim.gameplay.stunts.get(&sid).map(|s| s.name.as_str())
+                        })
+                        .collect();
+                    if !learned_names.is_empty() {
+                        if let Some(nr) = find_window_rect(ew, &name_w, w, h) {
+                            let hint = format!("领悟特技: {}", learned_names.join("、"));
+                            ui.text_at_small(nr.x, nr.y - 18.0, 1.0, 0.90, 0.38, 1.0, &hint);
+                        }
+                    }
                 }
             }
             // Populate grade bonus prizes (`PanelPrize` -> `EditPrizeLeft` / `EditPrizeRight`).
@@ -3291,6 +3339,17 @@ fn render_settlement_overlay(
             .find(|lu| lu.0 == role_slot)
             .map(|lu| format!("  升级! Lv.{} -> Lv.{}", lu.1, lu.2))
             .unwrap_or_default();
+        let learned = sett
+            .learned_skills
+            .iter()
+            .filter(|&&(r, _)| r == role_slot)
+            .filter_map(|&(_, sid)| sim.gameplay.stunts.get(&sid).map(|s| s.name.as_str()))
+            .collect::<Vec<_>>();
+        let learned_suffix = if learned.is_empty() {
+            String::new()
+        } else {
+            format!("  领悟特技: {}", learned.join("、"))
+        };
         ui.text_at_small(
             x0 + 24.0,
             y,
@@ -3298,7 +3357,7 @@ fn render_settlement_overlay(
             0.96,
             0.82,
             1.0,
-            &format!("{}: +{} EXP{}", name, exp, lvl_up),
+            &format!("{}: +{} EXP{}{}", name, exp, lvl_up, learned_suffix),
         );
         y += 20.0;
     }

@@ -50,6 +50,10 @@ pub struct BattleSettlement {
     pub grade: CombatGrade,
     pub total_base_exp: i32,
     pub exp_per_role: BTreeMap<usize, i32>,
+    /// Pre-battle total EXP per role slot (captured in `apply_to_persistent_state`),
+    /// used by `CombatEndingWindow` to compute `StaticNeedExp = next_level_exp - cur_exp`
+    /// (`pal4_dump.exe` `0x54738e..0x5473d8`).
+    pub pre_exp_per_role: BTreeMap<usize, i32>,
     pub level_ups: Vec<(usize, i32, i32)>,
     pub learned_skills: Vec<(usize, i32)>,
     pub money_gained: i32,
@@ -96,6 +100,7 @@ impl BattleSettlement {
                 grade: CombatGrade::Fourth,
                 total_base_exp: 0,
                 exp_per_role: BTreeMap::new(),
+                pre_exp_per_role: BTreeMap::new(),
                 level_ups: Vec::new(),
                 learned_skills: Vec::new(),
                 money_gained: 0,
@@ -350,6 +355,7 @@ impl BattleSettlement {
             grade,
             total_base_exp,
             exp_per_role,
+            pre_exp_per_role: BTreeMap::new(),
             level_ups: Vec::new(),
             learned_skills: Vec::new(),
             money_gained,
@@ -417,15 +423,18 @@ impl BattleSettlement {
 
             // Award EXP and process level-ups from `UpgradeData` (`pal4_dump.exe` `0x572533..0x57255d`,
             // `0x580800` stat/HP/MP refresh + `0x539dc0`/`0x42ff90` level-up stunt learning).
+            self.pre_exp_per_role.clear();
             self.level_ups.clear();
             self.learned_skills.clear();
             for (&role, &exp_gain) in &self.exp_per_role {
+                let pre_exp = state.player(role).map(|p| p.experience).unwrap_or(0);
+                self.pre_exp_per_role.insert(role, pre_exp);
                 if exp_gain <= 0 {
                     continue;
                 }
                 let old_level = state.player(role).map(|p| p.level).unwrap_or(1).max(1);
                 let mut new_level = old_level;
-                let total_exp = state.player(role).map(|p| p.experience).unwrap_or(0) + exp_gain;
+                let total_exp = pre_exp + exp_gain;
                 while new_level < 99 {
                     let Some(next_row) = gameplay.levels.get(&(role, new_level + 1)) else {
                         break;
@@ -822,6 +831,43 @@ mod tests {
         assert_eq!(sett_quick.grade, CombatGrade::Fourth);
         assert_eq!(sett_quick.money_gained, 100);
         assert!(sett_quick.grade_bonus_items.is_empty());
+
+        // Verify `pre_exp_per_role` + `ending_exp_display` match `pal4_dump.exe` `0x54738e..0x5473d8`:
+        // `need_exp = getLevelExp(role, cur_level + 1) - (pre_exp + shown_exp)` rather than subtracting
+        // `cur_level` base EXP.
+        assert_eq!(sett.pre_exp_per_role.get(&0).copied(), Some(0));
+        let mut gp_roll = GameplayCatalog::default();
+        gp_roll.levels.insert(
+            (0, 1),
+            LevelDefinition {
+                experience: 0,
+                stats: CharacterStats::default(),
+            },
+        );
+        gp_roll.levels.insert(
+            (0, 2),
+            LevelDefinition {
+                experience: 1000,
+                stats: CharacterStats::default(),
+            },
+        );
+        gp_roll.levels.insert(
+            (0, 3),
+            LevelDefinition {
+                experience: 2500,
+                stats: CharacterStats::default(),
+            },
+        );
+        // Mid-level: pre_exp=600, shown_exp=100 -> cur_exp=700 -> Lv.1, need_exp=300 (not 900).
+        assert_eq!(
+            super::super::ui::ending_exp_display(&gp_roll, 0, 1, 600, 100),
+            (1, 300)
+        );
+        // Crossing Lv.2 threshold during rollout: pre_exp=600, shown_exp=500 -> cur_exp=1100 -> Lv.2, need_exp=1400.
+        assert_eq!(
+            super::super::ui::ending_exp_display(&gp_roll, 0, 1, 600, 500),
+            (2, 1400)
+        );
     }
 
     #[test]

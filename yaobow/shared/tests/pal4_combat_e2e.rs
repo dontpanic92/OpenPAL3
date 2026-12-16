@@ -67,6 +67,7 @@ fn pal4_session_combat_staging_and_generation_lifecycle() {
         grade: CombatGrade::Special,
         total_base_exp: 500,
         exp_per_role: [(0, 500)].into_iter().collect(),
+        pre_exp_per_role: [(0, 0)].into_iter().collect(),
         level_ups: vec![(0, 1, 2)],
         learned_skills: vec![],
         money_gained: 80,
