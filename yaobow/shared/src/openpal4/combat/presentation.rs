@@ -245,6 +245,9 @@ pub struct CombatPresentation {
     cam_focus_timer: f32,
     cam_shake_timer: f32,
     cam_shake_intensity: f32,
+    /// Dramatic slow-motion timer (`cbFinalHitTask`, `pal4_dump.exe` `0x55ab40`)
+    /// triggered when the final surviving enemy takes the killing blow.
+    final_hit_timer: f32,
     elapsed: f32,
     sfx_ring: Vec<Box<dyn AudioMemorySource>>,
     pub popups: Vec<CombatPopup>,
@@ -311,6 +314,7 @@ impl CombatPresentation {
             cam_focus_timer: 0.0,
             cam_shake_timer: 0.0,
             cam_shake_intensity: 0.0,
+            final_hit_timer: 0.0,
             elapsed: 0.0,
             sfx_ring: Vec::new(),
             popups: Vec::new(),
@@ -1026,6 +1030,20 @@ impl CombatPresentation {
                         }
                         self.play_authored_eft("EFF6", *id, Some(*id));
                         self.play_sfx_first(&["WD01", "WD02", "WA14"]);
+                        if sim.alive_ids(CombatSide::Enemy).is_empty() {
+                            // Final surviving enemy fell: trigger `cbFinalHitTask` slow-motion
+                            // emphasis + close-up impact camera before Victory settlement.
+                            self.final_hit_timer = 0.65;
+                            self.focus_cinematic_shot(
+                                CinematicShot::Melee,
+                                *id,
+                                Some(*id),
+                                0.75,
+                            );
+                            self.screen_flash = Some(([1.0, 0.96, 0.88, 0.28], 0.25));
+                            self.cam_shake_timer = 0.30;
+                            self.cam_shake_intensity = 9.0;
+                        }
                     }
                 }
                 CombatEvent::BattleEnded { outcome } => {
@@ -1097,7 +1115,8 @@ impl CombatPresentation {
     /// while the battle entry curtain, any actor's lunge/action/dying clip, or
     /// an active `.eft`/3D skill VFX is still playing.
     pub fn is_action_busy(&self) -> bool {
-        if self.entry_fade > 0.05 || self.eft_player.active_count() > 0 {
+        if self.entry_fade > 0.05 || self.final_hit_timer > 0.0 || self.eft_player.active_count() > 0
+        {
             return true;
         }
         if self.effects_3d.iter().any(|e| e.active) {
@@ -1109,13 +1128,19 @@ impl CombatPresentation {
     }
 
     pub fn update(&mut self, delta_sec: f32, ending: bool) {
-        let dt = delta_sec.clamp(0.0, 0.1);
+        let raw_dt = delta_sec.clamp(0.0, 0.1);
+        let in_final_hit = self.final_hit_timer > 0.0;
+        if in_final_hit {
+            self.final_hit_timer = (self.final_hit_timer - raw_dt).max(0.0);
+        }
+        // Slow down presentation motion during `cbFinalHitTask` killing-blow emphasis.
+        let dt = if in_final_hit { raw_dt * 0.35 } else { raw_dt };
         self.elapsed += dt;
         if self.entry_fade > 0.0 {
-            self.entry_fade = (self.entry_fade - dt * 2.2).max(0.0);
+            self.entry_fade = (self.entry_fade - raw_dt * 2.2).max(0.0);
         }
         if self.cam_shake_timer > 0.0 {
-            self.cam_shake_timer = (self.cam_shake_timer - dt).max(0.0);
+            self.cam_shake_timer = (self.cam_shake_timer - raw_dt).max(0.0);
         }
 
         // Advance actor lunge & idle recovery.
