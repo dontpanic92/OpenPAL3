@@ -5,8 +5,8 @@ use crosscom::ComRc;
 use super::{
     render_object::VulkanRenderObject,
     shadow_map::{
-        cascade_view_proj, cascade_volume, CascadeVolume, CASCADE_COUNT, CASCADE_SPLIT_LAMBDA,
-        SHADOW_FAR_CAP,
+        CASCADE_COUNT, CASCADE_SPLIT_LAMBDA, CascadeVolume, SHADOW_FAR_CAP, cascade_view_proj,
+        cascade_volume,
     },
 };
 use crate::{
@@ -45,6 +45,7 @@ pub(super) struct FrameScratch {
     pub(super) shadow_casters: Vec<Vec<Rc<VulkanRenderObject>>>,
     pub(super) shadow_for_prepare: Vec<(Rc<VulkanRenderObject>, Mat44)>,
     pub(super) caster_band: Option<(f32, f32)>,
+    pub(super) primary_water_y: Option<f32>,
 }
 
 impl FrameScratch {
@@ -60,6 +61,7 @@ impl FrameScratch {
             shadow_casters: (0..CASCADE_COUNT).map(|_| Vec::new()).collect(),
             shadow_for_prepare: Vec::new(),
             caster_band: None,
+            primary_water_y: None,
         }
     }
 
@@ -73,6 +75,7 @@ impl FrameScratch {
         self.caster_candidates_cutout.clear();
         self.shadow_for_prepare.clear();
         self.caster_band = None;
+        self.primary_water_y = None;
     }
 
     pub(super) fn clear_shadow_casters(&mut self) {
@@ -102,6 +105,7 @@ impl FrameScratch {
         };
         let mut band_near = f32::MAX;
         let mut band_far = f32::MIN;
+        let mut nearest_water_dist_sq = f32::INFINITY;
         let band_min_depth = camera.near_clip().max(1.0);
         let frustum = camera.frustum();
 
@@ -218,13 +222,17 @@ impl FrameScratch {
                         let dx = wx - camera_world[0];
                         let dy = wy - camera_world[1];
                         let dz = wz - camera_world[2];
+                        let dist_sq = dx * dx + dy * dy + dz * dz;
+                        if vro.material().key().program
+                            == crate::rendering::ShaderProgram::Pal5Water
+                            && dist_sq < nearest_water_dist_sq
+                        {
+                            nearest_water_dist_sq = dist_sq;
+                            self.primary_water_y = Some(wy);
+                        }
                         self.visible_for_prepare.push((vro.clone(), world));
-                        self.transparent.push((
-                            dx * dx + dy * dy + dz * dz,
-                            entity_idx,
-                            ro_idx,
-                            vro.clone(),
-                        ));
+                        self.transparent
+                            .push((dist_sq, entity_idx, ro_idx, vro.clone()));
                     }
                 }
             }

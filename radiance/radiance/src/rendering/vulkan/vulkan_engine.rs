@@ -17,7 +17,7 @@ use crate::{
     rendering::{ComponentFactory, RenderingEngine, Window},
 };
 use ash::ext::debug_utils::Instance as DebugUtils;
-use ash::{vk, Entry};
+use ash::{Entry, vk};
 use crosscom::ComRc;
 
 use std::ptr;
@@ -839,6 +839,58 @@ impl VulkanRenderingEngine {
         }
         self.images_in_flight[image_index as usize] = self.in_flight_fences[frame];
 
+        // Build Per-frame Uniform Buffer (and mirrored planar reflection UBO
+        // if a PAL5 water plane is visible). With no camera (scene-less imgui
+        // frame), substitute identity matrices — the empty 3D pass doesn't
+        // sample them anyway, but the UBO slot still needs valid data so
+        // descriptor binding doesn't trip validation.
+        let (ubo, water_reflection_ubo) = match camera {
+            Some(cam) => {
+                let view = Mat44::inversed(cam.transform().matrix());
+                let proj = cam.projection_matrix();
+                let time_s = engine_time_seconds();
+                let shadow_tuple = cascade_data.map(|(matrices, splits)| {
+                    (
+                        matrices,
+                        splits,
+                        [
+                            1.0,
+                            super::shadow_map::SHADOW_BIAS,
+                            1.0 / super::shadow_map::SHADOW_MAP_SIZE as f32,
+                            super::shadow_map::SHADOW_PCF_RADIUS,
+                        ],
+                    )
+                });
+                let mut ubo = PerFrameUniformBuffer::new(&view, proj);
+                ubo.set_lighting(lighting.0, &lighting.1);
+                ubo.set_sun(lighting.2);
+                ubo.set_fog(lighting.3);
+                ubo.set_time(time_s);
+                if let Some(s) = shadow_tuple {
+                    ubo.set_shadow(Some(s));
+                }
+
+                let refl_ubo = self.scratch.primary_water_y.map(|water_y| {
+                    let refl_view = super::water_reflection::mirrored_view_matrix(cam, water_y);
+                    let mut r = PerFrameUniformBuffer::new(&refl_view, proj);
+                    r.set_lighting(lighting.0, &lighting.1);
+                    r.set_sun(lighting.2);
+                    r.set_fog(lighting.3);
+                    r.set_time(time_s);
+                    if let Some(s) = shadow_tuple {
+                        r.set_shadow(Some(s));
+                    }
+                    r
+                });
+
+                (ubo, refl_ubo)
+            }
+            None => {
+                let identity = Mat44::new_identity();
+                (PerFrameUniformBuffer::new(&identity, &identity), None)
+            }
+        };
+
         let command_buffer = swapchain!()
             .record_command_buffers(
                 image_index as usize,
@@ -851,49 +903,11 @@ impl VulkanRenderingEngine {
                 ui_frame,
                 shadows_enabled,
                 lighting.5,
+                water_reflection_ubo.as_ref(),
             )
             .unwrap();
 
-        // Update Per-frame Uniform Buffers. With no camera (scene-less
-        // imgui frame), substitute identity matrices — the empty
-        // 3D pass doesn't sample them anyway, but the UBO slot still
-        // needs valid data so descriptor binding doesn't trip
-        // validation.
-        {
-            let ubo = match camera {
-                Some(cam) => {
-                    let view = Mat44::inversed(cam.transform().matrix());
-                    let proj = cam.projection_matrix();
-                    let mut ubo = PerFrameUniformBuffer::new(&view, proj);
-                    ubo.set_lighting(lighting.0, &lighting.1);
-                    ubo.set_sun(lighting.2);
-                    ubo.set_fog(lighting.3);
-                    ubo.set_time(engine_time_seconds());
-
-                    // Directional CSM: upload the per-cascade matrices + split
-                    // depths computed (and used to cull casters) above.
-                    if let Some((matrices, splits)) = cascade_data {
-                        ubo.set_shadow(Some((
-                            matrices,
-                            splits,
-                            [
-                                1.0,
-                                super::shadow_map::SHADOW_BIAS,
-                                1.0 / super::shadow_map::SHADOW_MAP_SIZE as f32,
-                                super::shadow_map::SHADOW_PCF_RADIUS,
-                            ],
-                        )));
-                    }
-                    ubo
-                }
-                None => {
-                    let identity = Mat44::new_identity();
-                    PerFrameUniformBuffer::new(&identity, &identity)
-                }
-            };
-
-            swapchain!().update_ubo(image_index as usize, &[ubo]);
-        }
+        swapchain!().update_ubo(image_index as usize, &[ubo]);
 
         // Submit commands
         {

@@ -33,6 +33,7 @@ mod swapchain_record;
 mod texture;
 mod uniform_buffers;
 mod vulkan_engine;
+mod water_reflection;
 
 pub use vulkan_engine::VulkanRenderingEngine;
 

@@ -40,6 +40,7 @@ layout(location = 2) in vec2 inTexCoord;
 layout(location = 0) out vec3 fragWorldPos;
 layout(location = 1) out vec4 fragUv12; // xy = octave 1, zw = octave 2
 layout(location = 2) out vec4 fragUv34; // xy = octave 3, zw = octave 4
+layout(location = 3) out vec4 fragClipPos;
 
 mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
                  vec4(0.0, -1.0, 0.0, 0.0),
@@ -48,18 +49,19 @@ mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
 
 void main() {
     vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
-    gl_Position = world * perFrameUbo.view * perFrameUbo.proj * clip;
+    vec4 clipPos = world * perFrameUbo.view * perFrameUbo.proj * clip;
+    gl_Position = clipPos;
     fragWorldPos = world.xyz;
+    fragClipPos = clipPos;
 
     float uvScale = mat.uv_xform.x;
     float speed = mat.uv_xform.y;
-    // Match `waterX2.vsh`: 4 scrolling octaves (1x, 2x, 4x, 8x) drifting at
-    // `time * 0.01 * wave_speed`, scaled in world XZ so ripple size stays
-    // consistent across small ponds and large lakes.
-    float t = perFrameUbo.timeParams.x * 0.01 * speed;
-    vec2 baseUv = world.xz * (uvScale * 0.004);
-    fragUv12.xy = baseUv + vec2(t * 200.0, t * 20.0);
-    fragUv12.zw = baseUv * 2.0 + vec2(t * 400.0, -t * 30.0);
-    fragUv34.xy = baseUv * 4.0 + vec2(-t * 200.0, t * 50.0);
-    fragUv34.zw = baseUv * 8.0 + vec2(t * 100.0, t * 40.0);
+    // Match `waterX2.vsh`: world XZ * wave_uv_scale (e.g. 0.01 -> 1 tile per
+    // 100 world units) with 4 scrolling octaves (1x, 2x, 4x, 8x).
+    float t = perFrameUbo.timeParams.x * speed;
+    vec2 baseUv = world.xz * uvScale;
+    fragUv12.xy = baseUv + vec2(t * 0.20, t * 0.02);
+    fragUv12.zw = baseUv * 2.0 + vec2(t * 0.40, -t * 0.03);
+    fragUv34.xy = baseUv * 4.0 + vec2(-t * 0.20, t * 0.05);
+    fragUv34.zw = baseUv * 8.0 + vec2(t * 0.10, t * 0.04);
 }

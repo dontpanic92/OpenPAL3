@@ -40,6 +40,13 @@ pub struct DescriptorManager {
     _dummy_shadow_image: Image,
     _dummy_shadow_view: ImageView,
     dummy_shadow_sampler: vk::Sampler,
+
+    /// Placeholder 1×1 transparent RGBA image written into per-frame **binding 2**
+    /// (`waterReflectionMap`) by default. Alpha = 0 signals no planar reflection
+    /// pass is active so `pal5_water.frag` falls back gracefully.
+    _dummy_water_image: Image,
+    _dummy_water_view: ImageView,
+    dummy_water_sampler: vk::Sampler,
 }
 
 impl DescriptorManager {
@@ -105,6 +112,37 @@ impl DescriptorManager {
         .expect("failed to create dummy shadow image view");
         let dummy_shadow_sampler = create_shadow_sampler(&device)?;
 
+        let mut dummy_water_image = Image::new_color_attachment_image_with(
+            allocator,
+            1,
+            1,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+        )
+        .expect("failed to allocate dummy water reflection image");
+        dummy_water_image
+            .transit_layout(
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                command_runner,
+            )
+            .expect("failed to transition dummy water reflection image");
+        let dummy_water_view = ImageView::new_color_image_view(
+            device.clone(),
+            dummy_water_image.vk_image(),
+            vk::Format::R8G8B8A8_UNORM,
+            1,
+        )
+        .expect("failed to create dummy water reflection image view");
+        let dummy_water_sampler = device.create_sampler(
+            &vk::SamplerCreateInfo::default()
+                .mag_filter(vk::Filter::LINEAR)
+                .min_filter(vk::Filter::LINEAR)
+                .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+        )?;
+
         Ok(Self {
             device,
             texture_pool,
@@ -119,6 +157,9 @@ impl DescriptorManager {
             _dummy_shadow_image: dummy_shadow_image,
             _dummy_shadow_view: dummy_shadow_view,
             dummy_shadow_sampler,
+            _dummy_water_image: dummy_water_image,
+            _dummy_water_view: dummy_water_view,
+            dummy_water_sampler,
         })
     }
 
@@ -282,6 +323,10 @@ impl DescriptorManager {
                 .sampler(self.dummy_shadow_sampler)
                 .image_view(self._dummy_shadow_view.vk_image_view())
                 .image_layout(vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)];
+            let water_image_info = [vk::DescriptorImageInfo::default()
+                .sampler(self.dummy_water_sampler)
+                .image_view(self._dummy_water_view.vk_image_view())
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             let write_descriptor_sets = [
                 vk::WriteDescriptorSet::default()
                     .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
@@ -295,12 +340,39 @@ impl DescriptorManager {
                     .dst_binding(1)
                     .dst_array_element(0)
                     .image_info(&shadow_image_info),
+                vk::WriteDescriptorSet::default()
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .dst_set(descriptor_sets[i])
+                    .dst_binding(2)
+                    .dst_array_element(0)
+                    .image_info(&water_image_info),
             ];
             self.device
                 .update_descriptor_sets(&write_descriptor_sets, &[])
         }
 
         Ok(descriptor_sets)
+    }
+
+    /// Overwrite **binding 2** (`waterReflectionMap`) of a single per-frame
+    /// descriptor set with the swapchain image's planar reflection view.
+    pub fn write_water_reflection_binding(
+        &self,
+        descriptor_set: vk::DescriptorSet,
+        image_view: vk::ImageView,
+        sampler: vk::Sampler,
+    ) {
+        let image_info = [vk::DescriptorImageInfo::default()
+            .sampler(sampler)
+            .image_view(image_view)
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let writes = [vk::WriteDescriptorSet::default()
+            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .dst_set(descriptor_set)
+            .dst_binding(2)
+            .dst_array_element(0)
+            .image_info(&image_info)];
+        self.device.update_descriptor_sets(&writes, &[]);
     }
 
     /// Overwrite **binding 1** (the shadow map sampler) of the supplied
@@ -483,6 +555,11 @@ impl DescriptorManager {
                 .descriptor_count(1)
                 .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                 .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(2)
+                .descriptor_count(1)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
         ];
         let create_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
         device.create_descriptor_set_layout(&create_info)
@@ -512,6 +589,7 @@ impl DescriptorManager {
 impl Drop for DescriptorManager {
     fn drop(&mut self) {
         self.device.destroy_sampler(self.dummy_shadow_sampler);
+        self.device.destroy_sampler(self.dummy_water_sampler);
         self.device
             .destroy_descriptor_set_layout(self.texture_layout);
         self.device

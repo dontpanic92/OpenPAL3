@@ -9,6 +9,7 @@ use super::pipeline_manager::PipelineManager;
 use super::render_object::VulkanRenderObject;
 use super::shadow_map::ShadowMap;
 use super::uniform_buffers::PerFrameUniformBuffer;
+use super::water_reflection::{WATER_REFLECTION_SIZE, WaterReflectionPass};
 use super::{adhoc_command_runner::AdhocCommandRunner, device::Device};
 use super::{
     buffer::{Buffer, BufferType},
@@ -22,6 +23,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub struct SwapChain {
+    instance: Rc<Instance>,
+    physical_device: vk::PhysicalDevice,
     pub(super) device: Rc<Device>,
     allocator: Rc<vk_mem::Allocator>,
     pub(super) descriptor_manager: Rc<DescriptorManager>,
@@ -60,6 +63,10 @@ pub struct SwapChain {
     /// Lazily-allocated PAL5-style bloom post-process pass. Stays `None`
     /// until a scene requests `SceneLighting::bloom = Some(...)`.
     bloom: Option<BloomPass>,
+
+    /// Lazily-allocated 512×512 planar reflection pass for PAL5 water planes.
+    /// Stays `None` until a scene draws a `ShaderProgram::Pal5Water` object.
+    water_reflection: Option<WaterReflectionPass>,
 
     device_fn: ash::khr::swapchain::Device,
 }
@@ -234,6 +241,8 @@ impl SwapChain {
         };
 
         Ok(Self {
+            instance: instance.clone(),
+            physical_device,
             device,
             allocator: allocator.clone(),
             descriptor_manager: descriptor_manager.clone(),
@@ -256,6 +265,7 @@ impl SwapChain {
             shadow_map,
             logical,
             bloom: None,
+            water_reflection: None,
             device_fn,
         })
     }
@@ -361,6 +371,7 @@ impl SwapChain {
         ui_frame: ImguiFrame,
         shadows_enabled: bool,
         bloom: Option<Bloom>,
+        water_reflection_ubo: Option<&PerFrameUniformBuffer>,
     ) -> Result<vk::CommandBuffer, vk::Result> {
         // Lazily allocate bloom resources on the first frame that requests
         // bloom; if allocation fails, log and fall back to non-bloom rendering.
@@ -387,11 +398,7 @@ impl SwapChain {
                     }
                 }
             }
-            if self.bloom.is_some() {
-                Some(b)
-            } else {
-                None
-            }
+            if self.bloom.is_some() { Some(b) } else { None }
         } else {
             None
         };
@@ -432,6 +439,80 @@ impl SwapChain {
                 shadow_casters,
                 dub_manager,
             );
+        }
+
+        // Lazily-allocated 512×512 planar reflection pass for PAL5 water.
+        if let Some(refl_ubo) = water_reflection_ubo {
+            if self.water_reflection.is_none() {
+                match WaterReflectionPass::new(
+                    &self.instance,
+                    self.physical_device,
+                    self.device.clone(),
+                    &self.allocator,
+                    self.descriptor_manager.clone(),
+                    &self.shadow_map,
+                    self.format.format,
+                    self.depth_format,
+                    self.images.len(),
+                ) {
+                    Ok(pass) => {
+                        for (i, &ds) in self.per_frame_descriptor_sets.iter().enumerate() {
+                            self.descriptor_manager.write_water_reflection_binding(
+                                ds,
+                                pass.color_view(i),
+                                pass.sampler(),
+                            );
+                        }
+                        self.water_reflection = Some(pass);
+                    }
+                    Err(e) => {
+                        log::error!("WaterReflectionPass creation failed ({}); disabling.", e);
+                    }
+                }
+            }
+            if let Some(refl) = self.water_reflection.as_mut() {
+                refl.update_ubo(image_index, refl_ubo);
+                let refl_rp = refl.render_pass();
+                let refl_fb = refl.framebuffer(image_index);
+                let refl_ds = refl.per_frame_descriptor_set(image_index);
+                let refl_extent = vk::Extent2D {
+                    width: WATER_REFLECTION_SIZE,
+                    height: WATER_REFLECTION_SIZE,
+                };
+                let refl_begin = vk::RenderPassBeginInfo::default()
+                    .render_pass(refl_rp)
+                    .framebuffer(refl_fb)
+                    .render_area(
+                        vk::Rect2D::default()
+                            .offset(vk::Offset2D::default().x(0).y(0))
+                            .extent(refl_extent),
+                    )
+                    .clear_values(&clear_values);
+                self.device.cmd_begin_render_pass(
+                    command_buffer,
+                    &refl_begin,
+                    vk::SubpassContents::INLINE,
+                );
+                self.device.cmd_set_viewport(
+                    command_buffer,
+                    crate::math::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: WATER_REFLECTION_SIZE as f32,
+                        height: WATER_REFLECTION_SIZE as f32,
+                    },
+                );
+                self.bind_per_frame_set_if_any(
+                    command_buffer,
+                    refl_ds,
+                    opaque_objects,
+                    cutout_objects,
+                    &[],
+                );
+                self.draw_bucket_grouped(command_buffer, opaque_objects, dub_manager);
+                self.draw_bucket_grouped(command_buffer, cutout_objects, dub_manager);
+                self.device.cmd_end_render_pass(command_buffer);
+            }
         }
 
         if self.logical.is_some() {
