@@ -18,6 +18,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 fogParams;
 } perFrameUbo;
 
+layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
 layout(set = 2, binding = 0) uniform sampler2D texSampler[2];
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
@@ -34,6 +35,39 @@ layout(location = 3) in vec3 fragTangent;
 
 layout(location = 0) out vec4 outColor;
 
+int selectCascade(vec3 worldPos) {
+    float viewZ = -(vec4(worldPos, 1.0) * perFrameUbo.view).z;
+    if (viewZ <= perFrameUbo.cascadeSplits.x) return 0;
+    if (viewZ <= perFrameUbo.cascadeSplits.y) return 1;
+    return 2;
+}
+
+float sunVisibility(vec3 worldPos) {
+    if (perFrameUbo.shadowParams.x < 0.5) {
+        return 1.0;
+    }
+    int cascade = selectCascade(worldPos);
+    vec4 lp = vec4(worldPos, 1.0) * perFrameUbo.lightViewProj[cascade];
+    vec3 proj = lp.xyz / lp.w;
+    vec2 uv = proj.xy * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || proj.z > 1.0) {
+        return 1.0;
+    }
+    float currentDepth = proj.z - perFrameUbo.shadowParams.y;
+    float texel = perFrameUbo.shadowParams.z;
+    int r = int(perFrameUbo.shadowParams.w + 0.5);
+    float visible = 0.0;
+    float count = 0.0;
+    for (int x = -r; x <= r; x++) {
+        for (int y = -r; y <= r; y++) {
+            float closest = texture(shadowMap, vec3(uv + vec2(x, y) * texel, float(cascade))).r;
+            visible += currentDepth <= closest ? 1.0 : 0.0;
+            count += 1.0;
+        }
+    }
+    return visible / count;
+}
+
 vec3 tangentSpaceNormal(vec3 normalSample, vec3 geometricNormal, vec3 tangentInput) {
     vec3 tangent = normalize(tangentInput - geometricNormal * dot(tangentInput, geometricNormal));
     vec3 bitangent = normalize(cross(tangent, geometricNormal));
@@ -47,29 +81,63 @@ void main() {
         discard;
     }
 
+    vec3 geomNormal = normalize(fragNormal);
     vec3 normal = tangentSpaceNormal(
         texture(texSampler[1], fragTexCoord).rgb,
-        normalize(fragNormal),
+        geomNormal,
         normalize(fragTangent)
     );
-    vec3 lightDir = normalize(perFrameUbo.sunDir.xyz);
-    float ndl = max(dot(normal, lightDir), 0.0);
+
+    // PAL5 `normalmap.psh` / `normalmap_sm4p.psh` (verified against RenderDoc):
+    //   c1 = ambient, c3 = 0.6 * sunColor, c4 = (specScale = 0.7, specPow = 32)
+    //   Specular is gated on BOTH `dot(geomNormal, L) > 0` AND
+    //   `dot(mappedNormal, L) > 0` so back-facing silhouettes never glint.
     vec3 lit = perFrameUbo.ambient.rgb * mat.reflectance.x;
     vec3 specular = vec3(0.0);
     if (perFrameUbo.sunDir.w > 0.5) {
-        vec3 viewPosition = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
-        vec3 viewDir = normalize(-viewPosition);
-        vec3 viewLightDir = normalize((vec4(lightDir, 0.0) * perFrameUbo.view).xyz);
-        vec3 viewNormal = normalize((vec4(normal, 0.0) * perFrameUbo.view).xyz);
-        vec3 reflected = reflect(-viewLightDir, viewNormal);
-        float spec = pow(max(dot(reflected, viewDir), 0.0), 32.0);
-        lit += perFrameUbo.sunColor.rgb * mat.reflectance.y * ndl;
-        specular = perFrameUbo.sunColor.rgb * mat.reflectance.z * spec;
+        vec3 lightDir = normalize(perFrameUbo.sunDir.xyz);
+        float geomNdl = dot(geomNormal, lightDir);
+        float mapNdl = dot(normal, lightDir);
+        float visS = sunVisibility(fragWorldPos);
+        vec3 sunDiff = perFrameUbo.sunColor.rgb * 0.6;
+        lit += sunDiff * mat.reflectance.y * max(mapNdl, 0.0) * visS;
+
+        if (geomNdl > 0.0 && mapNdl > 0.0 && visS > 0.0) {
+            vec3 viewPosition = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
+            vec3 viewDir = normalize(-viewPosition);
+            vec3 viewLightDir = normalize((vec4(lightDir, 0.0) * perFrameUbo.view).xyz);
+            vec3 viewNormal = normalize((vec4(normal, 0.0) * perFrameUbo.view).xyz);
+            vec3 reflected = reflect(-viewLightDir, viewNormal);
+            float specScale = mat.reflectance.z > 0.0 ? mat.reflectance.z : 0.7;
+            float shininess = mat.reflectance.w > 0.0 ? mat.reflectance.w : 32.0;
+            float spec = pow(max(dot(reflected, viewDir), 0.0), shininess) * specScale;
+            specular = sunDiff * spec * visS;
+        }
     }
 
-    vec3 rgb = diffuseSample.rgb * lit * mat.tint.rgb * mat.tint.a;
-    rgb += specular * mat.tint.rgb * mat.tint.a;
-    outColor = vec4(rgb, diffuseSample.a * mat.tint.a);
+    // Saturate ambient + directional sun to [0, 1] before adding local point
+    // lights (matches `min(r2 * v0, 1.0) + v6` in `normalmap.psh`).
+    lit = clamp(lit * mat.tint.rgb, vec3(0.0), vec3(1.0));
+    int count = int(perFrameUbo.ambient.w);
+    for (int i = 0; i < count; i++) {
+        vec3 d = perFrameUbo.lightPos[i].xyz - fragWorldPos;
+        float dist = length(d);
+        vec3 L = dist > 0.0 ? d / dist : vec3(0.0, 1.0, 0.0);
+        float ndl = max(dot(normal, L), 0.2);
+
+        float outer = perFrameUbo.lightPos[i].w;
+        float inner = perFrameUbo.lightColor[i].w;
+        float atten = 1.0;
+        if (outer < 1.0e18) {
+            float edge0 = max(inner, outer * 0.85);
+            atten = 1.0 - smoothstep(edge0, outer, dist);
+        }
+        lit += perFrameUbo.lightColor[i].rgb * ndl * atten;
+    }
+
+    float outAlpha = diffuseSample.a * mat.tint.a;
+    vec3 rgb = diffuseSample.rgb * lit * mat.tint.a + specular * outAlpha;
+    outColor = vec4(min(rgb, vec3(outAlpha)), outAlpha);
 
     if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
         float depth = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;

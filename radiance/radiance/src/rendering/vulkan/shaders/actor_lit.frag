@@ -1,10 +1,14 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
 
-// Dynamically-lit actor shader: per-pixel Lambert diffuse summed over the
-// scene's omni point lights plus a flat ambient term. Used by PAL3 roles,
-// whose MV3 meshes ship per-frame vertex normals. Static scenery keeps its
-// own (unlit / lightmap / baked vertex-color) path.
+// Dynamically-lit static prop / actor shader (PAL5 `gloss_lit_np.vsh` +
+// `gloss.psh`, verified against RenderDoc captures):
+// - Zero-floor Lambert directional sun scaled by 0.6 (`c12 = 0.6 * sunColor`)
+// - Overbright excess (`max(ambient + sunDiff - 1.0, 0.0)`) + Phong specular
+//   (`pow(R·V, 32)` gated on `N·L >= 0` and shadow visibility) scaled by
+//   `0.3 * sunColor` (`c13`), modulating albedo (`tex * (oD0 + pointLights + oD1)`)
+// - D3D9 COLOR0 saturation of ambient + sun to `[0, 1]` before adding local
+//   point lights, and premultiplied-alpha saturation before linear fog.
 
 layout(constant_id = 0) const bool ALPHA_TEST = true;
 
@@ -84,7 +88,38 @@ void main() {
     }
 
     vec3 N = normalize(fragNormal);
-    vec3 lit = perFrameUbo.ambient.rgb;
+    vec3 baseLit = perFrameUbo.ambient.rgb;
+    vec3 specTerm = vec3(0.0);
+
+    // Directional sun (parallel, no attenuation): PAL5 `gloss_lit_np.vsh` uses
+    // zero-floor Lambert (`max(N·L, 0)`), `c12 = 0.6 * sunColor`, and computes
+    // `oD1 = clamp((max(ambient + sunDiff - 1, 0) + pow(R·V, 32)) * c13, 0, 1)`
+    // with `c13 = 0.3 * sunColor`.
+    if (perFrameUbo.sunDir.w > 0.5) {
+        vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
+        float rawNdl = dot(N, Ls);
+        float ndlS = max(rawNdl, 0.0);
+        float visS = sunVisibility(fragWorldPos);
+        baseLit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
+
+        vec3 excess = max(baseLit - vec3(1.0), vec3(0.0));
+        float spec = 0.0;
+        if (rawNdl >= 0.0 && visS > 0.0) {
+            vec3 viewPos = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
+            vec3 viewDir = normalize(-viewPos);
+            vec3 viewLightDir = normalize((vec4(Ls, 0.0) * perFrameUbo.view).xyz);
+            vec3 viewNormal = normalize((vec4(N, 0.0) * perFrameUbo.view).xyz);
+            vec3 reflected = reflect(-viewLightDir, viewNormal);
+            float rdv = max(dot(reflected, viewDir), 0.0);
+            spec = pow(rdv, 32.0) * visS;
+        }
+        vec3 specColor = perFrameUbo.sunColor.rgb * 0.3;
+        specTerm = clamp((excess + vec3(spec)) * specColor, vec3(0.0), vec3(1.0));
+    }
+
+    // D3D9 oD0 saturation to [0, 1] after multiplying by material tint, then
+    // add local point lights (`t1_texcoord1` in `gloss.psh`).
+    vec3 diffLit = clamp(baseLit * mat.tint.rgb, vec3(0.0), vec3(1.0));
 
     int count = int(perFrameUbo.ambient.w);
     for (int i = 0; i < count; i++) {
@@ -93,45 +128,24 @@ void main() {
         vec3 L = dist > 0.0 ? d / dist : vec3(0.0, 1.0, 0.0);
         float ndl = max(dot(N, L), 0.2);
 
-        // Distance attenuation. The `w` lanes carry the light's [inner, outer]
-        // radii (outer in lightPos.w, inner in lightColor.w). PAL3 omni lights
-        // ship FLT_MAX radii (≈3.4e38) meaning "no attenuation"; treat any very
-        // large outer radius as infinite.
-        //
-        // PAL3's interior key lights (e.g. the YN09 candle, range 30→200)
-        // behave like Direct3D point lights: roughly *constant* within their
-        // range with a cutoff at the far edge — NOT a gradual dimming across
-        // the whole radius. So the light stays at full strength out to
-        // `inner` (and most of the way to `outer`), then falls off only over
-        // the outer shell. A whole-range ramp here left actors that sit well
-        // inside the candle's reach far too dark vs. the original.
         float outer = perFrameUbo.lightPos[i].w;
         float inner = perFrameUbo.lightColor[i].w;
         float atten = 1.0;
         if (outer < 1.0e18) {
-            // Fully lit until `edge0`, smooth cutoff from there to `outer`.
             float edge0 = max(inner, outer * 0.85);
             atten = 1.0 - smoothstep(edge0, outer, dist);
         }
 
-        lit += perFrameUbo.lightColor[i].rgb * ndl * atten;
+        diffLit += perFrameUbo.lightColor[i].rgb * ndl * atten;
     }
 
-    // Directional sun: parallel light, no attenuation. `sunDir.w` is the
-    // enabled flag. Uses the same 0.2 wrap floor as the point lights so
-    // back-facing surfaces still pick up a little fill rather than going
-    // fully black.
-    if (perFrameUbo.sunDir.w > 0.5) {
-        vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
-        float ndlS = max(dot(N, Ls), 0.2);
-        lit += perFrameUbo.sunColor.rgb * ndlS * sunVisibility(fragWorldPos);
-    }
-
-    // Premultiplied-alpha invariant matches `simple_triangle.frag`: scale RGB
-    // and alpha by tint.a; the lighting term replaces the flat white the unlit
-    // shader would otherwise use.
-    vec3 rgb = sampled.rgb * lit * mat.tint.rgb * mat.tint.a;
-    outColor = vec4(rgb, sampled.a * mat.tint.a);
+    // `gloss.psh`: `min(tex.rgb * (oD0 + pointLights) + tex.rgb * oD1, 1.0)`.
+    // Premultiplied-alpha invariant: `sampled.rgb` is premultiplied by
+    // `sampled.a`, so clamping to `vec3(outAlpha)` saturates straight RGB to
+    // `[0, 1]` without distorting translucent/cutout edges.
+    float outAlpha = sampled.a * mat.tint.a;
+    vec3 rgb = min(sampled.rgb * (diffLit + specTerm) * mat.tint.a, vec3(outAlpha));
+    outColor = vec4(rgb, outAlpha);
 
     // Linear distance fog (gated on scene fog + per-material exemption). Blend
     // the (premultiplied) output toward the fog color by view-space depth so
