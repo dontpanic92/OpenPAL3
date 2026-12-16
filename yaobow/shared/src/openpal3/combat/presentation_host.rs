@@ -572,6 +572,9 @@ pub struct BattlePresentationHost {
     no_flee: bool,
     flee_labels: (String, String),
     sneak_attack_labels: (String, String),
+    /// Native PAL3A `CCBStage::ProcShowForbidName` (`0x4ef20d`):
+    /// `(WeForbidEnemy*, EnemyForbidUs*)` indexed by `0=Water, 1=Fire, 2=Wind, 3=Thunder, 4=Earth`.
+    forbid_labels: ([String; 5], [String; 5]),
     action_banners: Vec<ActionBanner>,
     turns_allowed: bool,
     round_limit_reached: bool,
@@ -652,6 +655,22 @@ impl BattlePresentationHost {
             no_flee: false,
             flee_labels: ("逃跑成功".to_string(), "逃跑失败".to_string()),
             sneak_attack_labels: ("我方偷袭敌方".to_string(), "敌方偷袭我方".to_string()),
+            forbid_labels: (
+                [
+                    "我方封锁敌方水属性仙术".to_string(),
+                    "我方封锁敌方火属性仙术".to_string(),
+                    "我方封锁敌方风属性仙术".to_string(),
+                    "我方封锁敌方雷属性仙术".to_string(),
+                    "我方封锁敌方土属性仙术".to_string(),
+                ],
+                [
+                    "敌方封锁我方水属性仙术".to_string(),
+                    "敌方封锁我方火属性仙术".to_string(),
+                    "敌方封锁我方风属性仙术".to_string(),
+                    "敌方封锁我方雷属性仙术".to_string(),
+                    "敌方封锁我方土属性仙术".to_string(),
+                ],
+            ),
             action_banners: Vec::new(),
             turns_allowed: true,
             round_limit_reached: false,
@@ -864,6 +883,32 @@ impl BattlePresentationHost {
                 super::ending_rewards::notice_label(&text, "EnemySneakAttackUs"),
             ) {
                 self.sneak_attack_labels = (we_sneak, enemy_sneak);
+            }
+            const WE_FORBID_KEYS: [&str; 5] = [
+                "WeForbidEnemyWater",
+                "WeForbidEnemyFire",
+                "WeForbidEnemyWind",
+                "WeForbidEnemyThunder",
+                "WeForbidEnemyEarth",
+            ];
+            const ENEMY_FORBID_KEYS: [&str; 5] = [
+                "EnemyForbidUsWater",
+                "EnemyForbidUsFire",
+                "EnemyForbidUsWind",
+                "EnemyForbidUsThunder",
+                "EnemyForbidUsEarth",
+            ];
+            for (idx, (we_key, enemy_key)) in WE_FORBID_KEYS
+                .iter()
+                .zip(ENEMY_FORBID_KEYS.iter())
+                .enumerate()
+            {
+                if let Ok(label) = super::ending_rewards::notice_label(&text, we_key) {
+                    self.forbid_labels.0[idx] = label;
+                }
+                if let Ok(label) = super::ending_rewards::notice_label(&text, enemy_key) {
+                    self.forbid_labels.1[idx] = label;
+                }
             }
         }
     }
@@ -2338,9 +2383,14 @@ impl BattlePresentationHost {
                 self.commands.set_protect_target(target);
             }
             BattleUiCommand::FiveWheelPetal { source, slot } => {
-                self.commands
+                if self
+                    .commands
                     .battle_mut()
-                    .activate_five_wheel_petal(source, slot);
+                    .activate_five_wheel_petal(source, slot)
+                {
+                    let element = self.commands.battle().five_lineup_element();
+                    self.trigger_five_lineup_forbid_presentation(source, element, self.time);
+                }
             }
             BattleUiCommand::FiveWheelTransform { source } => {
                 self.commands
@@ -2503,6 +2553,22 @@ impl BattlePresentationHost {
         self.action_banners = active_banners;
     }
 
+    /// Native PAL3A `CCBStage::ProcShowForbidName` (`0x4ef20d`, `1.8s` at `0x55e76c`) +
+    /// `ProcShowFiveLineup` (`0x4ee3d5`, `2.0s` at `0x5586fc`).
+    fn trigger_five_lineup_forbid_presentation(&mut self, source: usize, element: u8, now: f32) {
+        let Some(elem_idx) = element.checked_sub(1).map(usize::from).filter(|&i| i < 5) else {
+            return;
+        };
+        let label = if source < 5 {
+            self.forbid_labels.0[elem_idx].clone()
+        } else {
+            self.forbid_labels.1[elem_idx].clone()
+        };
+        self.show_action_banner(source, label, now, 1.8, true, false);
+        self.party_lineup_pulse = Some(FiveLineupPulse::show(2.0));
+        self.enemy_lineup_pulse = Some(FiveLineupPulse::show(2.0));
+    }
+
     fn show_action_banner(
         &mut self,
         source: usize,
@@ -2630,9 +2696,11 @@ impl BattlePresentationHost {
             CommandEvent::DefendEnded { source, .. } => expired_guards.push(source),
             CommandEvent::SpellPreparing { id, source, .. }
                 if self.queued[source] == Some(id) && self.trial_casting.is_some() => {}
-            CommandEvent::SpellReady { id, source, .. }
-                if self.queued[source] == Some(id) && self.trial_casting.is_some() =>
-            {
+            CommandEvent::SpellReady {
+                id,
+                source,
+                spell_id,
+            } if self.queued[source] == Some(id) && self.trial_casting.is_some() => {
                 if self.melees[source].is_some()
                     || self.guards[source].is_some()
                     || self.casts[source].is_some()
@@ -2649,6 +2717,22 @@ impl BattlePresentationHost {
                     LiveGroup::Cast { slot: source, id },
                 )?;
                 let (data, links) = self.trial_casting.as_ref().unwrap();
+                let forbid_element = (self.commands.battle().game() == crate::GameType::PAL3A
+                    && (0x108..=0x10c).contains(&spell_id))
+                .then(|| {
+                    data.magic(spell_id).and_then(|spell| {
+                        (spell.elements.iter().filter(|&&e| e).count() == 1)
+                            .then(|| {
+                                spell
+                                    .elements
+                                    .iter()
+                                    .position(|&e| e)
+                                    .map(|idx| idx as u8 + 1)
+                            })
+                            .flatten()
+                    })
+                })
+                .flatten();
                 let cast = match CastingPresentation::new_with_owner(
                     &mut self.commands,
                     id,
@@ -2665,6 +2749,9 @@ impl BattlePresentationHost {
                         return Err(error);
                     }
                 };
+                if let Some(element) = forbid_element {
+                    self.trigger_five_lineup_forbid_presentation(source, element, now);
+                }
                 self.casts[source] = Some(cast);
                 self.queued[source] = None;
                 self.clear_actor_idle_state(source);

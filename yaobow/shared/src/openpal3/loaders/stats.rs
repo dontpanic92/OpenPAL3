@@ -261,6 +261,18 @@ pub(crate) fn test_data_with_combat_items(
 }
 
 #[cfg(test)]
+pub(crate) fn test_data_with_combat_for_game(
+    game: crate::GameType,
+    roles: &[RoleDefinition],
+    magic: &[MagicDefinition],
+    items: &[ItemDefinition],
+) -> StatsData {
+    let mut data = test_data_with_combat_items(roles, magic, items);
+    data.game = game;
+    data
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -20,6 +20,7 @@ pub enum SpellError {
     UnsupportedPrerequisite,
     UnsupportedEquipment,
     UnsupportedBoss,
+    ForbiddenByField,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

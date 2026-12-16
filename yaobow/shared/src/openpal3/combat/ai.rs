@@ -78,7 +78,7 @@ pub fn choose_noncasting_physical_with_rest(
     rng: &mut CombatRng,
     at_rest: [bool; ACTOR_SLOTS],
 ) -> Result<Option<usize>, AiError> {
-    choose_action(actors, source, profile, rng, at_rest, None).map(|choice| {
+    choose_action(actors, source, profile, rng, at_rest, None, (0, 0)).map(|choice| {
         choice.map(|action| match action {
             EnemyAction::Physical { target } => target,
             EnemyAction::Spell { .. } => unreachable!("non-casting profile"),
@@ -96,7 +96,103 @@ pub fn choose_offensive_action(
     at_rest: [bool; ACTOR_SLOTS],
     data: &StatsData,
 ) -> Result<Option<EnemyAction>, AiError> {
-    choose_action(actors, source, profile, rng, at_rest, Some(data))
+    choose_action(actors, source, profile, rng, at_rest, Some(data), (0, 0))
+}
+
+/// Native PAL3A enemy decision tree with active BattleFieldAttr `(element, owner)`:
+/// - `IsForbidWithBFA` (`0x4eb5f5`) filters single-element spells matching an ally-owned field.
+/// - `CastBFAMagic` (`0x4cb220..0x4cb27d` -> `0x4cd85c`) casts `0x108..=0x10c` when no field is active.
+/// - `CastBFAAttackMagic` (`0x4cb27f..0x4cb2c1` -> `0x4cd8fb`) prefers field-boosted attack spells.
+pub fn choose_offensive_action_with_five_lineup(
+    actors: &[Option<PhysicalActor>; ACTOR_SLOTS],
+    source: usize,
+    profile: &EnemyAiProfile,
+    rng: &mut CombatRng,
+    at_rest: [bool; ACTOR_SLOTS],
+    data: &StatsData,
+    five_lineup: (u8, u8),
+) -> Result<Option<EnemyAction>, AiError> {
+    choose_action(
+        actors,
+        source,
+        profile,
+        rng,
+        at_rest,
+        Some(data),
+        five_lineup,
+    )
+}
+
+/// Convenience wrapper for tests checking `IsForbidWithBFA` filtering with an ally-owned field.
+#[cfg(test)]
+pub fn choose_offensive_action_with_forbidden_element(
+    actors: &[Option<PhysicalActor>; ACTOR_SLOTS],
+    source: usize,
+    profile: &EnemyAiProfile,
+    rng: &mut CombatRng,
+    at_rest: [bool; ACTOR_SLOTS],
+    data: &StatsData,
+    forbidden_element: Option<u8>,
+) -> Result<Option<EnemyAction>, AiError> {
+    let five_lineup = forbidden_element.map_or((0, 0), |elem| (elem, 1));
+    choose_action(
+        actors,
+        source,
+        profile,
+        rng,
+        at_rest,
+        Some(data),
+        five_lineup,
+    )
+}
+
+fn spell_matches_element(spell: &fileformats::pal3::gdb::MagicDefinition, element: u8) -> bool {
+    let elem_count = spell.elements.iter().filter(|&&e| e).count();
+    elem_count == 1
+        && spell
+            .elements
+            .iter()
+            .position(|&e| e)
+            .is_some_and(|idx| idx as u8 + 1 == element)
+}
+
+fn spell_forbidden_by_field(
+    spell: &fileformats::pal3::gdb::MagicDefinition,
+    forbidden_element: Option<u8>,
+) -> bool {
+    forbidden_element.is_some_and(|forbidden| spell_matches_element(spell, forbidden))
+}
+
+/// Native PAL3A `CCBRoleState::HasBFAMagic` (`0x4eb528`) / `GetBestBFAMagic` (`0x4eb68a`):
+/// returns the first affordable BFA spell (`0x108..=0x10c`) carried by the enemy role.
+fn select_bfa_spell(profile: &EnemyAiProfile, data: &StatsData, mp: i32) -> Option<u32> {
+    profile.spells.iter().copied().find(|&id| {
+        (0x108..=0x10c).contains(&id) && data.magic(id).is_some_and(|s| s.mp_cost <= mp)
+    })
+}
+
+/// Native PAL3A `CCBRoleState::GetBestBFAAttackMagic` (`0x4eb77f`):
+/// picks an offensive spell matching the active Five-Spirit Arena Element (and not forbidden).
+fn select_bfa_attack_spell(
+    profile: &EnemyAiProfile,
+    data: &StatsData,
+    mp: i32,
+    field_element: u8,
+    forbidden_element: Option<u8>,
+) -> Option<(u32, bool)> {
+    for &id in profile.spells.iter().filter(|&&id| id != 0) {
+        let spell = data.magic(id)?;
+        if spell.kind != 2
+            || !matches!(spell.target_mode, 3 | 4)
+            || spell.mp_cost > mp
+            || !spell_matches_element(spell, field_element)
+            || spell_forbidden_by_field(spell, forbidden_element)
+        {
+            continue;
+        }
+        return Some((id, spell.target_mode == 4));
+    }
+    None
 }
 
 fn choose_action(
@@ -106,6 +202,7 @@ fn choose_action(
     rng: &mut CombatRng,
     at_rest: [bool; ACTOR_SLOTS],
     data: Option<&StatsData>,
+    five_lineup: (u8, u8),
 ) -> Result<Option<EnemyAction>, AiError> {
     let actor = validate_enemy_ai_inputs(actors, source, profile, at_rest, data)?;
     if actor.skips_turn() {
@@ -125,23 +222,50 @@ fn choose_action(
     let (party_needs_area_action, average_hp) = side_hp_summary(&actors[..5]);
     let magic_sealed = actor.magic_sealed;
     let source_mp = actor.vitals.current.mp;
+    let (five_lineup_element, five_lineup_owner) = five_lineup;
+    let forbidden_element =
+        (five_lineup_owner == 1 && five_lineup_element != 0).then_some(five_lineup_element);
+    let is_pal3a = data.is_some_and(|d| d.game() == crate::GameType::PAL3A);
+    let is_boss = actor.is_boss;
     let select_offense = |area: bool, hp: i32| {
         if magic_sealed {
             return None;
         }
-        data.and_then(|data| select_offensive_spell(profile, data, source_mp, area, hp))
+        data.and_then(|data| {
+            select_offensive_spell(profile, data, source_mp, area, hp, forbidden_element)
+        })
     };
     let select_heal = |area: bool, delta: i32, max_hp: i32| {
         if magic_sealed {
             return None;
         }
-        data.and_then(|data| select_heal_spell(profile, data, source_mp, area, delta, max_hp))
+        data.and_then(|data| {
+            select_heal_spell(
+                profile,
+                data,
+                source_mp,
+                area,
+                delta,
+                max_hp,
+                forbidden_element,
+            )
+        })
     };
     let select_cure = |area: bool, state_id: usize, max_hp: i32| {
         if magic_sealed {
             return None;
         }
-        data.and_then(|data| select_cure_spell(profile, data, source_mp, area, state_id, max_hp))
+        data.and_then(|data| {
+            select_cure_spell(
+                profile,
+                data,
+                source_mp,
+                area,
+                state_id,
+                max_hp,
+                forbidden_element,
+            )
+        })
     };
     // The original samples each slot in order, including absent slots, rather
     // than choosing uniformly among living party members.
@@ -236,6 +360,46 @@ fn choose_action(
             }
         }
         if slot < 5 {
+            // Native PAL3A `0x4cb220..0x4cb2c7`:
+            // - When no BFA is active and enemy carries a BFA spell (`0x108..=0x10c`), roll
+            //   70% (boss) / 90% (normal) to cast `GetBestBFAMagic` (`0x4cd85c`).
+            // - When BFA is active and enemy carries a BFA spell, roll 60% (boss) / 50% (normal)
+            //   to cast a field-matching offensive spell (`GetBestBFAAttackMagic` `0x4cd8fb`).
+            if is_pal3a && !magic_sealed {
+                if let Some(data) = data {
+                    if five_lineup_element == 0 {
+                        if let Some(bfa_id) = select_bfa_spell(profile, data, source_mp) {
+                            let pct = if is_boss { 70 } else { 90 };
+                            if (rng.next_u15() % 100) < pct {
+                                return Ok(Some(EnemyAction::Spell {
+                                    spell_id: bfa_id,
+                                    target: None,
+                                }));
+                            }
+                        }
+                    } else if profile
+                        .spells
+                        .iter()
+                        .any(|&id| (0x108..=0x10c).contains(&id))
+                    {
+                        let pct = if is_boss { 60 } else { 50 };
+                        if (rng.next_u15() % 100) < pct
+                            && let Some((spell_id, is_area)) = select_bfa_attack_spell(
+                                profile,
+                                data,
+                                source_mp,
+                                five_lineup_element,
+                                forbidden_element,
+                            )
+                        {
+                            return Ok(Some(EnemyAction::Spell {
+                                spell_id,
+                                target: (!is_area).then_some(slot),
+                            }));
+                        }
+                    }
+                }
+            }
             // A 15%/10% casting attempt prefers area, then single-target,
             // before physical fallback. Unavailable casting still draws.
             let roll = rng.next_u15() % 1024;
@@ -275,9 +439,9 @@ fn choose_action(
                 }
             }
             if rng.next_u15() % 1024 < 307 && !magic_sealed {
-                if let Some(spell_id) =
-                    data.and_then(|data| select_buff_spell(profile, data, source_mp, false, rng))
-                {
+                if let Some(spell_id) = data.and_then(|data| {
+                    select_buff_spell(profile, data, source_mp, false, rng, forbidden_element)
+                }) {
                     return Ok(Some(EnemyAction::Spell {
                         spell_id,
                         target: Some(slot),
@@ -510,12 +674,17 @@ fn select_offensive_spell(
     mp: i32,
     area: bool,
     hp: i32,
+    forbidden_element: Option<u8>,
 ) -> Option<u32> {
     let mut best = None;
     let mut distance = i32::MAX;
     for &id in profile.spells.iter().filter(|&&id| id != 0) {
         let spell = data.magic(id).unwrap();
-        if spell.kind != 2 || spell.target_mode != if area { 4 } else { 3 } || spell.mp_cost > mp {
+        if spell.kind != 2
+            || spell.target_mode != if area { 4 } else { 3 }
+            || spell.mp_cost > mp
+            || spell_forbidden_by_field(spell, forbidden_element)
+        {
             continue;
         }
         let delta = i32::from(spell.base_effect)
@@ -538,12 +707,17 @@ fn select_heal_spell(
     area: bool,
     target_delta: i32,
     target_max_hp: i32,
+    forbidden_element: Option<u8>,
 ) -> Option<u32> {
     let mut best = None;
     let mut distance = i32::MAX;
     for &id in profile.spells.iter().filter(|&&id| id != 0) {
         let spell = data.magic(id).unwrap();
-        if spell.kind != 3 || spell.target_mode != if area { 2 } else { 1 } || spell.mp_cost > mp {
+        if spell.kind != 3
+            || spell.target_mode != if area { 2 } else { 1 }
+            || spell.mp_cost > mp
+            || spell_forbidden_by_field(spell, forbidden_element)
+        {
             continue;
         }
         let est = estimate_heal_amount(spell, target_max_hp);
@@ -566,6 +740,7 @@ fn select_buff_spell(
     mp: i32,
     area: bool,
     rng: &mut CombatRng,
+    forbidden_element: Option<u8>,
 ) -> Option<u32> {
     let mut candidates = [0u32; 4];
     let mut count = 0usize;
@@ -575,6 +750,7 @@ fn select_buff_spell(
             && spell.kind == 1
             && spell.target_mode == if area { 2 } else { 1 }
             && spell.mp_cost <= mp
+            && !spell_forbidden_by_field(spell, forbidden_element)
         {
             candidates[count] = id;
             count += 1;
@@ -595,6 +771,7 @@ fn select_cure_spell(
     area: bool,
     state_id: usize,
     target_max_hp: i32,
+    forbidden_element: Option<u8>,
 ) -> Option<u32> {
     let cond_index = state_id.checked_sub(1)?;
     let mut best = None;
@@ -605,6 +782,7 @@ fn select_cure_spell(
             || spell.target_mode != if area { 2 } else { 1 }
             || spell.mp_cost > mp
             || spell.conditions.get(cond_index) != Some(&2)
+            || spell_forbidden_by_field(spell, forbidden_element)
         {
             continue;
         }

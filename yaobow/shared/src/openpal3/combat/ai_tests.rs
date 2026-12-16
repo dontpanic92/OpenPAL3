@@ -584,6 +584,109 @@ fn player_ai_prioritizes_reviving_dead_allies_under_negative_strategy() {
 }
 
 #[test]
+fn pal3a_enemy_ai_skips_spells_forbidden_by_ally_five_lineup() {
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 100,
+            ..Default::default()
+        },
+        Resources {
+            hp: 100,
+            qi: 0,
+            mp: 0,
+        },
+    );
+    hero.vitals.enabled = true;
+    let mut enemy = PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            mp: 200,
+            ..Default::default()
+        },
+        Resources {
+            hp: 200,
+            qi: 0,
+            mp: 200,
+        },
+    );
+    enemy.vitals.enabled = true;
+    actors[0] = Some(hero);
+    actors[5] = Some(enemy);
+
+    // Fire spell (element 2) has closer base_effect (-100) to hero HP (100) than Water (-40).
+    let mut fire_spell = fileformats::pal3::gdb::MagicDefinition::default();
+    fire_spell.id = 501;
+    fire_spell.name = "fire".to_owned();
+    fire_spell.kind = 2;
+    fire_spell.target_mode = 3;
+    fire_spell.mp_cost = 10;
+    fire_spell.prerequisite = -1;
+    fire_spell.base_effect = -100;
+    fire_spell.elements = [false, true, false, false, false];
+
+    let mut water_spell = fire_spell.clone();
+    water_spell.id = 502;
+    water_spell.name = "water".to_owned();
+    water_spell.base_effect = -40;
+    water_spell.elements = [true, false, false, false, false];
+
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+        &[],
+        &[fire_spell, water_spell],
+        &[],
+    );
+    let profile = EnemyAiProfile {
+        role_id: 9001,
+        spells: [501, 502, 0, 0],
+        uses_items: false,
+    };
+
+    // Find a seed where unrestricted AI picks the closer Fire spell (501).
+    let seed = (0u32..1000)
+        .find(|&s| {
+            let mut rng = CombatRng::new(s);
+            choose_offensive_action_with_forbidden_element(
+                &actors,
+                5,
+                &profile,
+                &mut rng,
+                [true; ACTOR_SLOTS],
+                &data,
+                None,
+            )
+            .ok()
+                == Some(Some(EnemyAction::Spell {
+                    spell_id: 501,
+                    target: Some(0),
+                }))
+        })
+        .expect("seed choosing offensive Fire spell 501");
+
+    // With Fire forbidden (`Some(2)`), the exact same seed skips 501 and selects Water (502).
+    let mut rng_b = CombatRng::new(seed);
+    let action_forbidden = choose_offensive_action_with_forbidden_element(
+        &actors,
+        5,
+        &profile,
+        &mut rng_b,
+        [true; ACTOR_SLOTS],
+        &data,
+        Some(2),
+    )
+    .unwrap();
+    assert_eq!(
+        action_forbidden,
+        Some(EnemyAction::Spell {
+            spell_id: 502,
+            target: Some(0),
+        })
+    );
+}
+
+#[test]
 #[ignore = "requires PAL3_AI_ORACLE"]
 fn original_noncasting_health_bands_match_proposals_and_rng() {
     use serde::Deserialize;
@@ -926,10 +1029,13 @@ fn offensive_selection_uses_first_nearest_effect_and_raw_mana_cost() {
     let mut profile = profile();
     profile.spells = [207, 215, 0, 0];
     assert_eq!(
-        select_offensive_spell(&profile, &data, 20, false, 50),
+        select_offensive_spell(&profile, &data, 20, false, 50, None),
         Some(207)
     );
-    assert_eq!(select_offensive_spell(&profile, &data, 19, false, 50), None);
+    assert_eq!(
+        select_offensive_spell(&profile, &data, 19, false, 50, None),
+        None
+    );
 }
 
 #[test]
@@ -1837,4 +1943,143 @@ fn shipped_pal3a_wang_pengxu_4308_transform_requires_full_qi_grants_buffs_free_m
     assert_eq!(actor.attributes.defense, 30);
     assert_eq!(actor.attributes.speed, 6);
     assert_eq!(ko_battle.take_pending_party_transforms(), vec![(2, "103")]);
+}
+
+#[test]
+fn pal3a_enemy_ai_casts_bfa_spell_and_boosted_elemental_attack_and_battle_resolves_bfa() {
+    use crate::openpal3::combat::magic::{SpellError, SpellTargets};
+    use crate::openpal3::combat::timeline::Opening;
+
+    let mut bfa_fire = fileformats::pal3::gdb::MagicDefinition::default();
+    bfa_fire.id = 0x109;
+    bfa_fire.name = "bfa_fire".to_owned();
+    bfa_fire.kind = 0;
+    bfa_fire.target_mode = 0;
+    bfa_fire.mp_cost = 10;
+    bfa_fire.prerequisite = -1;
+    bfa_fire.elements = [false, true, false, false, false];
+
+    let mut fire_attack = fileformats::pal3::gdb::MagicDefinition::default();
+    fire_attack.id = 302;
+    fire_attack.name = "fire_attack".to_owned();
+    fire_attack.kind = 2;
+    fire_attack.target_mode = 3;
+    fire_attack.mp_cost = 12;
+    fire_attack.prerequisite = -1;
+    fire_attack.base_effect = -120;
+    fire_attack.elements = [false, true, false, false, false];
+
+    let pal3a_data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[],
+        &[bfa_fire.clone(), fire_attack.clone()],
+        &[],
+    );
+    let pal3_data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+        &[],
+        &[bfa_fire, fire_attack],
+        &[],
+    );
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = Default::default();
+    actors[0] = Some(actor());
+    let mut enemy = actor();
+    enemy.vitals.current.mp = 100;
+    actors[5] = Some(enemy);
+    let profile = EnemyAiProfile {
+        role_id: 9002,
+        spells: [0x109, 302, 0, 0],
+        uses_items: false,
+    };
+
+    // 1. With no active BFA in PAL3A, enemy casts BFA spell 0x109 (90% chance for normal enemy).
+    let mut saw_bfa_cast = false;
+    for seed in 1..40u32 {
+        let mut rng = CombatRng::new(seed);
+        let action = choose_offensive_action_with_five_lineup(
+            &actors,
+            5,
+            &profile,
+            &mut rng,
+            [true; ACTOR_SLOTS],
+            &pal3a_data,
+            (0, 0),
+        )
+        .unwrap();
+        if action
+            == Some(EnemyAction::Spell {
+                spell_id: 0x109,
+                target: None,
+            })
+        {
+            saw_bfa_cast = true;
+            break;
+        }
+    }
+    assert!(
+        saw_bfa_cast,
+        "PAL3A enemy with BFA spell must cast 0x109 when no BFA is active"
+    );
+
+    // 2. BattleState validates and resolves PAL3A enemy BFA spell 0x109, updating field & MP.
+    let mut pal3a_battle = BattleState::new(actors.clone(), Opening::Normal, 1, 0);
+    pal3a_battle.set_game(crate::GameType::PAL3A);
+    let mp_before = pal3a_battle.actor(5).unwrap().vitals.current.mp;
+    let group_targets = SpellTargets::Group(std::array::from_fn(|slot| slot < 5));
+    pal3a_battle
+        .validate_enemy_spell(5, &profile, 0x109, group_targets, &pal3a_data, true)
+        .expect("PAL3A BFA spell 0x109 must pass validation");
+    let report = pal3a_battle
+        .resolve_enemy_spell(
+            5,
+            &profile,
+            0x109,
+            group_targets,
+            [true; ACTOR_SLOTS],
+            &pal3a_data,
+        )
+        .expect("PAL3A BFA spell 0x109 must resolve");
+    assert!(report.targets.is_empty());
+    assert_eq!(
+        pal3a_battle.actor(5).unwrap().vitals.current.mp,
+        mp_before - 10
+    );
+    assert_eq!(pal3a_battle.five_lineup_element(), 2);
+    assert_eq!(pal3a_battle.five_lineup_owner(), 2);
+
+    // 3. With enemy-owned Fire BFA active, enemy casts field-boosted Fire attack spell 302.
+    let mut saw_bfa_attack = false;
+    for seed in 1..40u32 {
+        let mut rng = CombatRng::new(seed);
+        let action = choose_offensive_action_with_five_lineup(
+            &actors,
+            5,
+            &profile,
+            &mut rng,
+            [true; ACTOR_SLOTS],
+            &pal3a_data,
+            (2, 2),
+        )
+        .unwrap();
+        if action
+            == Some(EnemyAction::Spell {
+                spell_id: 302,
+                target: Some(0),
+            })
+        {
+            saw_bfa_attack = true;
+            break;
+        }
+    }
+    assert!(
+        saw_bfa_attack,
+        "PAL3A enemy with BFA spell must prefer field-matching attack spell 302 when BFA is active"
+    );
+
+    // 4. PAL3 must NOT treat 0x109 as a valid BFA spell.
+    let pal3_battle = BattleState::new(actors.clone(), Opening::Normal, 1, 0);
+    assert_eq!(
+        pal3_battle.validate_enemy_spell(5, &profile, 0x109, group_targets, &pal3_data, true),
+        Err(SpellError::UnsupportedKind)
+    );
 }

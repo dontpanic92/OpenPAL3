@@ -2192,6 +2192,124 @@ fn enemy_turn_escape_and_7372_attack_up_match_native_4ecd10_4ece88() {
 }
 
 #[test]
+fn pal3a_five_lineup_same_element_boost_forbid_and_five_round_expiry_parity() {
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero0 = actor();
+    hero0.vitals.current.mp = 200;
+    hero0.vitals.maximum.mp = 200;
+    let mut hero1 = hero0.clone();
+    hero1.vitals.current.hp = 100;
+    let mut enemy = actor();
+    enemy.vitals.current.hp = 500;
+    enemy.vitals.maximum.hp = 500;
+    actors[0] = Some(hero0);
+    actors[1] = Some(hero1);
+    actors[5] = Some(enemy);
+
+    let mut water_spell = fileformats::pal3::gdb::MagicDefinition::default();
+    water_spell.id = 401;
+    water_spell.name = "water".to_string();
+    water_spell.kind = 2;
+    water_spell.target_mode = 3;
+    water_spell.usable_by = [true; 5];
+    water_spell.mp_cost = 10;
+    water_spell.prerequisite = -1;
+    water_spell.base_effect = -100;
+    water_spell.resource_amounts[0] = -100;
+    water_spell.elements = [true, false, false, false, false]; // Water = 1
+
+    let mut earth_spell = water_spell.clone();
+    earth_spell.id = 402;
+    earth_spell.name = "earth".to_string();
+    earth_spell.elements = [false, false, false, false, true]; // Earth = 5 (countered by Water)
+
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+        &[],
+        &[water_spell, earth_spell],
+        &[],
+    );
+    let mut magic = MagicState::default();
+    assert!(magic.learn(0, 401, &data));
+    assert!(magic.learn(0, 402, &data));
+
+    let make_battle = || {
+        let mut b = BattleState::new(actors.clone(), Opening::PartyReady, 7, 0)
+            .with_party_magic(magic.clone());
+        b.set_game(crate::GameType::PAL3A);
+        b
+    };
+
+    // Baseline Water damage without BFA.
+    let mut base_battle = make_battle();
+    let base_report = base_battle
+        .resolve_player_spell(0, 401, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    let base_dmg = -base_report.targets[0].hp_change;
+    assert!(base_dmg > 0);
+
+    // Ally-owned Water BFA: Water gets +30% (`0x4eaf44`), Earth gets -50% (`0x4eaf86`).
+    let mut boost_battle = make_battle();
+    boost_battle.set_five_lineup(1, 1);
+    let boost_report = boost_battle
+        .resolve_player_spell(0, 401, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    let boost_dmg = -boost_report.targets[0].hp_change;
+    let expected_boost =
+        base_dmg + super::super::native_integer((f64::from(base_dmg) * f64::from(0.3_f32)) as f32);
+    assert_eq!(boost_dmg, expected_boost);
+
+    let mut counter_battle = make_battle();
+    counter_battle.set_five_lineup(1, 1);
+    let counter_report = counter_battle
+        .resolve_player_spell(0, 402, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    let counter_dmg = -counter_report.targets[0].hp_change;
+    assert_eq!(counter_dmg, base_dmg - base_dmg / 2);
+
+    // Enemy-owned Water BFA forbids player from casting single-element Water (`IsForbidWithBFA`),
+    // while allowing Earth and dual-element spells.
+    let mut forbid_battle = make_battle();
+    forbid_battle.set_five_lineup(1, 2);
+    assert_eq!(
+        forbid_battle
+            .resolve_player_spell(0, 401, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data)
+            .unwrap_err(),
+        SpellError::ForbiddenByField
+    );
+    assert!(
+        forbid_battle
+            .resolve_player_spell(0, 402, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data)
+            .is_ok()
+    );
+    assert!(!forbid_battle.is_spell_forbidden_by_five_lineup(0, [true, true, false, false, false]));
+
+    // 5-round BFA expiry (`InitBFACounter` + `CheckBFARound`):
+    // non-owner party slot and enemy turns do not advance the counter; 5 owner turns expire it.
+    let mut round_battle = make_battle();
+    round_battle.set_five_lineup(2, 1);
+    round_battle.check_five_lineup_round(1);
+    round_battle.check_five_lineup_round(5);
+    for _ in 0..4 {
+        round_battle.check_five_lineup_round(0);
+        assert_eq!(round_battle.five_lineup_element(), 2);
+    }
+    round_battle.check_five_lineup_round(0);
+    assert_eq!(round_battle.five_lineup_element(), 0);
+    assert_eq!(round_battle.five_lineup_owner(), 0);
+
+    // If slot 0 dies, ownership reassigns to the first alive party slot (slot 1).
+    round_battle.set_five_lineup(3, 2);
+    round_battle.check_five_lineup_round(0); // round 1 on slot 0
+    round_battle.mutate_hp_for_test(0, -20_000);
+    for _ in 0..3 {
+        round_battle.check_five_lineup_round(1); // rounds 2, 3, 4 on reassigned slot 1
+        assert_eq!(round_battle.five_lineup_element(), 3);
+    }
+    round_battle.check_five_lineup_round(1); // round 5 expires BFA
+    assert_eq!(round_battle.five_lineup_element(), 0);
+}
+
+#[test]
 fn enemy_7378_and_7395_summoning_matches_native_4eceab_4f8bb0() {
     // Find a seed whose first u15 draw satisfies `(draw & 0x3ff) < 51`.
     let low_seed = (0u32..10_000)
@@ -2341,4 +2459,77 @@ fn boss_738_transforms_in_place_into_739_at_zero_hp_without_dying() {
     assert_eq!(transformed.vitals.current.hp, 9000);
     assert_eq!(transformed.vitals.maximum.hp, 9000);
     assert_eq!(battle.timeline().meter(5).unwrap().ready, 0);
+}
+
+#[test]
+fn pal3a_skills_4301_hp_drain_and_4504_mp_drain_parity() {
+    let mut skill_4301 = fileformats::pal3::gdb::MagicDefinition::default();
+    skill_4301.id = 0x10cd;
+    skill_4301.name = "4301".to_owned();
+    skill_4301.kind = 0;
+    skill_4301.target_mode = 3;
+    skill_4301.qi_cost = 10;
+    skill_4301.prerequisite = -1;
+    skill_4301.resource_amounts[0] = -100;
+    skill_4301.usable_by[2] = true;
+
+    let mut skill_4504 = fileformats::pal3::gdb::MagicDefinition::default();
+    skill_4504.id = 0x1198;
+    skill_4504.name = "4504".to_owned();
+    skill_4504.kind = 0;
+    skill_4504.target_mode = 3;
+    skill_4504.qi_cost = 10;
+    skill_4504.prerequisite = -1;
+    skill_4504.resource_amounts[0] = -60;
+    skill_4504.usable_by[4] = true;
+
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[],
+        &[skill_4301, skill_4504],
+        &[],
+    );
+
+    let mut actors = std::array::from_fn(|_| None);
+    let mut pengxu = actor();
+    pengxu.vitals.maximum.hp = 300;
+    pengxu.vitals.current.hp = 100;
+    pengxu.vitals.current.qi = 50;
+    actors[2] = Some(pengxu);
+
+    let mut yuange = actor();
+    yuange.vitals.maximum.mp = 200;
+    yuange.vitals.current.mp = 20;
+    yuange.vitals.current.qi = 50;
+    actors[4] = Some(yuange);
+
+    let mut enemy = actor();
+    enemy.vitals.maximum.hp = 500;
+    enemy.vitals.current.hp = 500;
+    actors[5] = Some(enemy);
+
+    let mut magic = crate::openpal3::states::magic::MagicState::default();
+    magic.learn(2, 0x10cd, &data);
+    magic.learn(4, 0x1198, &data);
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
+    battle.set_game(crate::GameType::PAL3A);
+
+    // PAL3A `0x4e3ab8`: 0x10cd (4301) heals caster by abs((hp_before - hp_after) / 2).
+    let r1 = battle
+        .resolve_player_skill(2, 0x10cd, SpellTargets::Single(5), None, &data)
+        .expect("PAL3A 0x10cd should resolve");
+    let dealt = r1.targets[0].hp_change.abs();
+    assert!(dealt > 0);
+    assert_eq!(r1.source_hp_change, dealt / 2);
+    assert_eq!(battle.actor(2).unwrap().vitals.current.hp, 100 + dealt / 2);
+
+    // PAL3A `0x4e3abf`: 0x1198 (4504) restores caster MP by abs(hp_change).
+    let r2 = battle
+        .resolve_player_skill(4, 0x1198, SpellTargets::Single(5), None, &data)
+        .expect("PAL3A 0x1198 should resolve");
+    let dealt2 = r2.targets[0].hp_change.abs();
+    assert!(dealt2 > 0);
+    assert_eq!(r2.source_mp_change, dealt2);
+    assert_eq!(battle.actor(4).unwrap().vitals.current.mp, 20 + dealt2);
 }

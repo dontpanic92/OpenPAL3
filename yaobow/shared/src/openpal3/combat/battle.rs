@@ -10,7 +10,7 @@ use super::{
     CombatRng,
     ai::{
         AiError, EnemyAction, EnemyAiProfile, choose_noncasting_physical,
-        choose_noncasting_physical_with_rest, choose_offensive_action,
+        choose_noncasting_physical_with_rest,
     },
     loot::{StealPool, TheftReport},
     magic::{
@@ -614,6 +614,10 @@ pub struct BattleState {
     /// and owner force (`0=None, 1=Ally, 2=Enemy`).
     five_lineup_element: u8,
     five_lineup_owner: u8,
+    /// Native PAL3A `CBStage + 0x60 / + 0x64` (`0x4f5fb4`, `0x4f6002`):
+    /// party slot whose turns advance the 5-round BFA expiration counter.
+    five_lineup_owner_slot: usize,
+    five_lineup_rounds: u8,
     /// Native PAL3A `CBFiveWheelWindow` (`0x513d94..0x513f22`): per-petal charges (`0..=9`)
     /// for slots `0..=4` (`0=Water, 1=Fire, 2=Thunder, 3=Wind, 4=Earth`).
     five_wheel_charges: [i32; 5],
@@ -661,6 +665,8 @@ impl BattleState {
             spirit_bead_charges: [3; 7],
             five_lineup_element: 0,
             five_lineup_owner: 0,
+            five_lineup_owner_slot: 0,
+            five_lineup_rounds: 0,
             five_wheel_charges: [0; 5],
             pending_imbibe_events: Vec::new(),
             combined_actions: None,
@@ -685,8 +691,8 @@ impl BattleState {
         self.five_lineup_owner
     }
 
-    /// Native PAL3A `0x504429` / `0x4f378d`: set the active Five-Spirit Arena Element (`0..=5`)
-    /// and owning side (`0=None, 1=Ally, 2=Enemy`).
+    /// Native PAL3A `0x504429` / `0x4f378d` + `InitBFACounter` (`0x4f5fb4`):
+    /// set the active Five-Spirit Arena Element (`0..=5`) and owning side (`0=None, 1=Ally, 2=Enemy`).
     pub fn set_five_lineup(&mut self, element: u8, owner: u8) {
         self.five_lineup_element = if element <= 5 { element } else { 0 };
         self.five_lineup_owner = if self.five_lineup_element == 0 {
@@ -694,6 +700,71 @@ impl BattleState {
         } else {
             owner.min(2)
         };
+        self.five_lineup_rounds = 0;
+        if self.five_lineup_element != 0 {
+            self.five_lineup_owner_slot = self.first_alive_bfa_counter_slot();
+        }
+    }
+
+    fn first_alive_bfa_counter_slot(&self) -> usize {
+        if self.actors[0]
+            .as_ref()
+            .is_some_and(|a| !a.vitals.removed && a.vitals.current.hp > 0)
+        {
+            return 0;
+        }
+        (0..5)
+            .find(|&slot| {
+                self.actors[slot]
+                    .as_ref()
+                    .is_some_and(|a| !a.vitals.removed && a.vitals.current.hp > 0)
+            })
+            .unwrap_or(0)
+    }
+
+    /// Native PAL3A `CCBStage::CheckBFARound` (`0x4f6002`) + `CancelBFA` (`0x4f607c`):
+    /// counts 5 turns of the tracked party slot (slot 0 if alive, else first alive party slot)
+    /// and clears the active Five-Spirit Arena Element on expiry.
+    pub fn check_five_lineup_round(&mut self, role: usize) {
+        if self.game != crate::GameType::PAL3A || role >= 5 || self.five_lineup_element == 0 {
+            return;
+        }
+        let owner_alive = self
+            .actors
+            .get(self.five_lineup_owner_slot)
+            .and_then(Option::as_ref)
+            .is_some_and(|a| !a.vitals.removed && a.vitals.current.hp > 0);
+        if !owner_alive {
+            self.five_lineup_owner_slot = self.first_alive_bfa_counter_slot();
+        }
+        if role == self.five_lineup_owner_slot {
+            self.five_lineup_rounds = self.five_lineup_rounds.saturating_add(1);
+            if self.five_lineup_rounds >= 5 {
+                self.set_five_lineup(0, 0);
+            }
+        }
+    }
+
+    /// Native PAL3A `CCBRoleState::IsForbidWithBFA` (`0x4eb5f5`):
+    /// returns `true` when `source` belongs to the opposing side of an active Five-Spirit Field
+    /// and the spell's single element matches the active field element.
+    pub fn is_spell_forbidden_by_five_lineup(&self, source: usize, elements: [bool; 5]) -> bool {
+        if self.game != crate::GameType::PAL3A
+            || self.five_lineup_element == 0
+            || self.five_lineup_owner == 0
+        {
+            return false;
+        }
+        let caster_force = if source < 5 { 1 } else { 2 };
+        if caster_force == self.five_lineup_owner {
+            return false;
+        }
+        let elem_count = elements.iter().filter(|&&e| e).count();
+        elem_count == 1
+            && elements
+                .iter()
+                .position(|&e| e)
+                .is_some_and(|idx| idx as u8 + 1 == self.five_lineup_element)
     }
 
     /// Native PAL3A `0x504440`: element countered by the active Five-Spirit Arena Element
@@ -1275,7 +1346,20 @@ impl BattleState {
         at_rest: [bool; ACTOR_SLOTS],
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<Option<EnemyAction>, AiError> {
-        choose_offensive_action(&self.actors, source, profile, &mut self.rng, at_rest, data)
+        let five_lineup = if self.game == crate::GameType::PAL3A {
+            (self.five_lineup_element, self.five_lineup_owner)
+        } else {
+            (0, 0)
+        };
+        super::ai::choose_offensive_action_with_five_lineup(
+            &self.actors,
+            source,
+            profile,
+            &mut self.rng,
+            at_rest,
+            data,
+            five_lineup,
+        )
     }
 
     /// Resolves effects after preparation, not player-command submission.
@@ -1844,6 +1928,9 @@ impl BattleState {
         if !spell.usable_by[source] || !spell.elements.contains(&true) {
             return Err(SpellError::NotOwned);
         }
+        if self.is_spell_forbidden_by_five_lineup(source, spell.elements) {
+            return Err(SpellError::ForbiddenByField);
+        }
         let is_ally_spell = matches!(spell.kind, 1 | 3);
         let unsupported_player_conditions = if is_ally_spell {
             !matches!(spell.conditions[24], 0 | 2)
@@ -1896,6 +1983,17 @@ impl BattleState {
             return Err(SpellError::InvalidActor);
         }
         let spell = data.magic(spell_id).ok_or(SpellError::UnknownSpell)?;
+        // Native PAL3A `0x508c36` / `0x5091d7` -> `ProcSetBFA` (`0x4f2e12`):
+        // BFA spells (`0x108..=0x10c`) are arena-wide field-element shifts (`kind=0, target_mode=0`).
+        if self.game == crate::GameType::PAL3A && (0x108..=0x10c).contains(&spell_id) {
+            if admission && caster.vitals.current.mp < spell.mp_cost {
+                return Err(SpellError::InsufficientMp);
+            }
+            if caster.unsupported_equipment {
+                return Err(SpellError::UnsupportedEquipment);
+            }
+            return Ok(Vec::new());
+        }
         if !matches!((spell.kind, spell.target_mode), (1 | 3, 1 | 2) | (2, 3 | 4)) {
             return Err(SpellError::UnsupportedKind);
         }
@@ -2789,15 +2887,19 @@ impl BattleState {
                 0
             };
             last_hp_delta = hp_change;
-            // Native 0x4f2690 (`ApplySkill`) special hooks.
-            if def.id == 0x1069 {
+            // Native PAL3 `0x4f2690` / PAL3A `0x4e3ab5` (`ApplySkill`) special hooks.
+            if (self.game != crate::GameType::PAL3A && def.id == 0x1069)
+                || (self.game == crate::GameType::PAL3A && def.id == 0x10cd)
+            {
                 let target_hp_after = self.actors[target].as_ref().unwrap().vitals.current.hp;
                 let heal = ((target_hp_before - target_hp_after) / 2).abs();
                 if heal != 0 {
                     report.source_hp_change +=
                         self.apply_hp_with_notices(source, heal, -1, visible[source], &mut publish);
                 }
-            } else if def.id == 0x10d0 {
+            } else if (self.game != crate::GameType::PAL3A && def.id == 0x10d0)
+                || (self.game == crate::GameType::PAL3A && def.id == 0x1198)
+            {
                 let mp_gain = hp_change.abs();
                 if mp_gain != 0 {
                     let caster = self.actors[source].as_mut().unwrap();
@@ -2806,7 +2908,7 @@ impl BattleState {
                             .vitals
                             .change_mp_with_notices(mp_gain, false, |n| publish(source, n));
                 }
-            } else if def.id == 0x1132 {
+            } else if self.game != crate::GameType::PAL3A && def.id == 0x1132 {
                 // Native 0x4f26d3..0x4f26f6: arm per-turn HP drain (`+0x56e = 1, +0x56f = 0`).
                 if let Some(actor) = self.actors[target].as_mut() {
                     actor.drain_active = true;
@@ -2993,9 +3095,9 @@ impl BattleState {
         publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
     ) -> SpellReport {
         let spell = data.magic(spell_id).unwrap();
-        // Native PAL3A `0x4f2a20..0x4f2a7f` -> `0x4f378d`: single-element spell cast updates
-        // the active Five-Spirit Arena Element and owner (`1=Ally`, `2=Enemy`).
-        if self.game == crate::GameType::PAL3A {
+        // Native PAL3A `0x508c36` / `0x5091d7` -> `ProcSetBFA` (`0x4f2e12`) -> `SetBFAAttr` (`0x4f378d`):
+        // BFA spells (`0x108..=0x10c`) update the active Five-Spirit Arena Element and owner (`1=Ally`, `2=Enemy`).
+        if self.game == crate::GameType::PAL3A && (0x108..=0x10c).contains(&spell_id) {
             let elem_count = spell.elements.iter().filter(|&&e| e).count();
             if elem_count == 1
                 && let Some(idx) = spell.elements.iter().position(|&e| e)
@@ -3114,9 +3216,17 @@ impl BattleState {
                     }
                     _ => raw_delta,
                 };
-                // Native PAL3A `0x4eaf86..0x4eafde`: spell element countered by the active
-                // Five-Spirit Arena Element halves its delta (`edi += edi / -2`).
+                // Native PAL3A `0x4eaf44..0x4eafde` & `0x4eb146..0x4eb1d2`:
+                // same Five-Spirit Arena Element adds +30% (`fistp(edi * 0.3f)`),
+                // and countered element halves (`edi += edi / -2`).
                 if self.game == crate::GameType::PAL3A && self.five_lineup_element != 0 {
+                    if spell.elements.iter().enumerate().any(|(idx, &present)| {
+                        present && (idx as u8 + 1) == self.five_lineup_element
+                    }) {
+                        delta = delta.wrapping_add(super::native_integer(
+                            (f64::from(delta) * f64::from(0.3_f32)) as f32,
+                        ));
+                    }
                     let counter = Self::five_lineup_counter_element(self.five_lineup_element);
                     for (idx, &present) in spell.elements.iter().enumerate() {
                         if present && (idx as u8 + 1) == counter {
@@ -3288,6 +3398,7 @@ impl BattleState {
                 self.revert_wang_pengxu_transform(slot, false);
             }
         }
+        self.check_five_lineup_round(slot);
         // Native 0x4ecb9b..0x4ecc3a: skill 0x1132 per-turn HP drain (`+0x56e`/`+0x56f`).
         // Increments tick counter (1..=4), deactivates at 4, drains 5%/10%/15%/0% of
         // target max HP (f32 constant multiply truncated toward zero), and heals slot 3.
