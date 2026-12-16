@@ -52,30 +52,9 @@ let LOAD_DONE:     int = 4;
 // want imgui's own window background drawing over our composition.
 let IMGUI_NO_BACKGROUND: int = 128;
 
-// Minimum on-screen duration after the load finishes. Avoids the
-// loading screen blinking in and out for cheap < 100 ms loads.
-let MIN_HOLD_SECS: float = 0.2;
-
-// Per-frame cap applied to `dt` while draining `MIN_HOLD_SECS`. The
-// synchronous `load_scene` inflates the next real frame's `dt` to
-// 1-2s; subtracting that raw `dt` would drain the hold in a single
-// tick. 1/30 keeps the on-screen dwell honest at any frame rate up
-// to 30 FPS. (The Rust-side `Pal4TransitionDirector` applies the
-// same clamp -- belt-and-braces in case anything still drives the
-// p7 overlay's state machine directly.)
-let HOLD_DT_CAP: float = 0.0333333;
-
-// Exponential easing rate for the progress bar (1/sec). Higher =
-// snappier follow of the `target_progress` step changes.
-let PROGRESS_EASE_RATE: float = 100.0;
-
-// Synthetic "creep" rate (units/sec) applied to `target_progress`
-// itself during PAINTING so the bar doesn't sit dead at 0 if the
-// host hasn't reported a milestone yet. Capped at 0.15 so real
-// staged set_progress() calls from the transition dominate as soon
-// as they start landing.
-let PROGRESS_CREEP_RATE: float = 0.5;
-let PROGRESS_CREEP_CEIL: float = 0.15;
+// Per-frame cap applied to `dt` for the fairy wing-flap animation so
+// a slow synchronous load stage doesn't spin the frame cycler.
+let FAIRY_DT_CAP: float = 0.0333333;
 
 // Fairy (juaner) wing-flap cadence. 4 source frames cycled
 // ping-pong (1->2->3->4->3->2) so the wings rise and fall
@@ -98,7 +77,8 @@ pub struct[openpal4.IPal4LoadingOverlay] Pal4LoadingOverlayImpl(
     pub paint_elapsed: float,
     pub pending_scene: string,
     pub pending_block: string,
-    // Progress bar state (eased toward `target_progress`).
+    // Progress bar state (directly driven by real load milestones,
+    // matching native LoadingUI::SetProgress at 0x453d20).
     pub target_progress: float,
     pub eased_progress: float,
     // Fairy (juaner) frame animation.
@@ -118,9 +98,10 @@ pub struct[openpal4.IPal4LoadingOverlay] Pal4LoadingOverlayImpl(
         self.pending_block = block_name;
         self.frames_drawn = 0;
         self.paint_elapsed = 0.0;
-        self.hold_remaining = MIN_HOLD_SECS;
+        self.hold_remaining = 0.0;
         self.phase = LOAD_PAINTING;
-        self.target_progress = 0.05;
+        // Native LoadingUI::vtable[1](1, 0) (0x453d00) resets progress to 0.0.
+        self.target_progress = 0.0;
         self.eased_progress = 0.0;
         self.fairy_t = 0.0;
         self.fairy_index = 0;
@@ -132,6 +113,7 @@ pub struct[openpal4.IPal4LoadingOverlay] Pal4LoadingOverlayImpl(
         let t: float = if target < 0.0 { 0.0 } else if target > 1.0 { 1.0 } else { target };
         if t > self.target_progress {
             self.target_progress = t;
+            self.eased_progress = t;
         }
         0
     }
@@ -141,22 +123,8 @@ pub struct[openpal4.IPal4LoadingOverlay] Pal4LoadingOverlayImpl(
             return LOAD_IDLE;
         }
 
-        let clamped_dt: float = if dt > HOLD_DT_CAP { HOLD_DT_CAP } else { dt };
-
-        // Synthetic creep during PAINTING + READY so the bar moves
-        // even if the host hasn't reported a milestone yet.
-        if self.phase == LOAD_PAINTING || self.phase == LOAD_READY {
-            let creep: float = self.target_progress + PROGRESS_CREEP_RATE * clamped_dt;
-            let capped: float = if creep > PROGRESS_CREEP_CEIL { PROGRESS_CREEP_CEIL } else { creep };
-            if capped > self.target_progress {
-                self.target_progress = capped;
-            }
-        }
-
-        // Exponential ease toward `target_progress`.
-        let step: float = PROGRESS_EASE_RATE * clamped_dt;
-        let alpha: float = if step > 1.0 { 1.0 } else { step };
-        self.eased_progress = self.eased_progress + (self.target_progress - self.eased_progress) * alpha;
+        let clamped_dt: float = if dt > FAIRY_DT_CAP { FAIRY_DT_CAP } else { dt };
+        self.eased_progress = self.target_progress;
 
         // Fairy frame cycler: ping-pong 1..frame_count..1 at FAIRY_FPS.
         self.fairy_t = self.fairy_t + clamped_dt;
@@ -202,12 +170,8 @@ pub struct[openpal4.IPal4LoadingOverlay] Pal4LoadingOverlayImpl(
         }
 
         if self.phase == LOAD_HOLDING {
-            self.hold_remaining = self.hold_remaining - clamped_dt;
-            if self.hold_remaining <= 0.0 {
-                self.phase = LOAD_DONE;
-                return LOAD_DONE;
-            }
-            return LOAD_HOLDING;
+            self.phase = LOAD_DONE;
+            return LOAD_DONE;
         }
 
         // LOAD_DONE — caller reads once, then we self-reset.
@@ -220,14 +184,14 @@ pub struct[openpal4.IPal4LoadingOverlay] Pal4LoadingOverlayImpl(
     }
 
     pub fn notify_load_complete(self: &Self) -> int {
-        // Director has finished the synchronous `app.load_scene`.
-        // Move into the hold phase so the overlay stays up for at
-        // least `MIN_HOLD_SECS` before dismissing.
+        // Native PAL4_GameState_Loading::Update (0x58e8d0) switches back
+        // to Adventure immediately after the 1.0 milestone with no hold.
         if self.phase == LOAD_READY {
-            self.phase = LOAD_HOLDING;
-            self.hold_remaining = MIN_HOLD_SECS;
+            self.phase = LOAD_DONE;
+            self.hold_remaining = 0.0;
         }
         self.target_progress = 1.0;
+        self.eased_progress = 1.0;
         0
     }
 
@@ -259,22 +223,9 @@ pub struct[openpal4.IPal4LoadingOverlay] Pal4LoadingOverlayImpl(
         }
 
         // Animation tick (transition.rs only calls render(), not
-        // tick(), so all per-frame animation work happens here).
-        let clamped_dt: float = if dt > HOLD_DT_CAP { HOLD_DT_CAP } else { dt };
-
-        // Synthetic creep so the bar moves before the host reports a
-        // milestone (covers the brief PAINTING window before the
-        // synchronous load blocks).
-        let creep: float = self.target_progress + PROGRESS_CREEP_RATE * clamped_dt;
-        let creep_cap: float = if creep > PROGRESS_CREEP_CEIL { PROGRESS_CREEP_CEIL } else { creep };
-        if creep_cap > self.target_progress {
-            self.target_progress = creep_cap;
-        }
-
-        // Exponential ease toward target_progress.
-        let step: float = PROGRESS_EASE_RATE * clamped_dt;
-        let alpha: float = if step > 1.0 { 1.0 } else { step };
-        self.eased_progress = self.eased_progress + (self.target_progress - self.eased_progress) * alpha;
+        // tick(), so fairy frame advancement happens here).
+        let clamped_dt: float = if dt > FAIRY_DT_CAP { FAIRY_DT_CAP } else { dt };
+        self.eased_progress = self.target_progress;
 
         // Fairy frame ping-pong at FAIRY_FPS.
         self.fairy_t = self.fairy_t + clamped_dt;

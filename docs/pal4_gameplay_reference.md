@@ -5924,6 +5924,37 @@ tracks when `hold_end == false` so engine-ticked bones do not replay. Focused
 unit tests in `skinned_mesh_tests.rs` and `actor.rs` cover finite repeats,
 `hold_end`, frame-driven reset, and script-flag mapping.
 
+### Native loading screen timing & progress milestones
+
+Disassembly of local `pal4_dump.exe` verified `PAL4_GameState_Loading`
+(vtable `0x00849614`, state ID `6`) and `LoadingUI` (`0x00453b20` /
+`SetProgress` `0x00453d20`):
+
+- **Zero post-load hold:** `PAL4_GameState_Loading::Enter` (`0x0058e5a0`)
+  shows `LoadingUI` at progress `0.0`. `Update` (`0x0058e8d0`) runs
+  `LoadTerrainAndBase` (`0x005185e0`), `LoadGameplayData` (`0x00518eb0`), and
+  `PostLoad` (`0x00519500`) — or `SaveManager::Load` (`0x005cbcd0`) — and then
+  **immediately** calls `GameStateManager::SwitchState(1, 0)` (`0x005b5820`)
+  with no minimum hold timer. `Leave` (`0x0058e990`) immediately hides
+  `LoadingUI`.
+- **Direct milestone progress:** `PAL4_DrawLoadingProgress(float)`
+  (`0x0051a6b0`) passes each milestone directly to `LoadingUI::SetProgress`
+  (`0x00453d20`) and presents a frame inline — no synthetic creep and no
+  exponential easing lag. Native milestones across `0x005185e0` /
+  `0x00518eb0`: `0.00` start, `0.10` reset, `0.20` BSP, `0.30`
+  fog/sky/cloud/clip, `0.35` `_floor`, `0.40` `_wall`, `0.50` navMesh,
+  `0.55` players, `0.60` NPCs, `0.65` GOBs, `0.70` monsters, `0.75` EVF,
+  `0.80` emitters, `0.82..0.90` post-load attach, `0.95` leader/camera,
+  `0.98` scene script, `1.00` complete.
+
+`Pal4TransitionDirector` (`transition.rs`) and `loading_overlay.p7` now remove
+the invented `MIN_HOLD_SECS` / `HOLD_DT_CAP` / `PROGRESS_CREEP_*` delays,
+align `Pal4SceneLoader::stage_fraction` (`scene.rs`) to the native milestones
+(`0.10` init, `0.20`, `0.30`, `0.40`, `0.60`, `0.75`, `0.90`, `1.00`), paint
+the `1.0` completion frame once before handing off immediately, and preserve
+headless `PAINT_TIMEOUT_SECS` fallback, silent mode, and save-load rollback
+ordering.
+
 ### M14 transport-button controllers
 
 The complete original M14/3 `ctrl_trans02` and `ctrl_trans08` programs now

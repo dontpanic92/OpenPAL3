@@ -361,6 +361,21 @@ impl Pal4SceneLoader {
         }
     }
 
+    /// Cumulative progress fraction reported after each stage completes,
+    /// aligned to native `PAL4_Scene::LoadTerrainAndBase` (`0x5185e0`)
+    /// and `PAL4_Scene::LoadGameplayData` (`0x518eb0`).
+    pub(crate) const fn stage_fraction(stage: u8) -> f32 {
+        match stage {
+            0 => 0.20,
+            1 => 0.30,
+            2 => 0.40,
+            3 => 0.60,
+            4 => 0.75,
+            5 => 0.90,
+            _ => 1.0,
+        }
+    }
+
     /// Run exactly one stage and return the post-stage progress. On
     /// the final stage the result is returned in `done`. After
     /// `done.is_some()`, further calls return `done: None` with
@@ -393,15 +408,10 @@ impl Pal4SceneLoader {
             _ => unreachable!(),
         };
         self.next_stage = stage + 1;
-        let fraction = match stage {
-            0 => 0.20,
-            1 => 0.35,
-            2 => 0.50,
-            3 => 0.70,
-            4 => 0.85,
-            5 => 0.95,
-            _ => 1.0,
-        };
+        // Native PAL4_Scene::Load milestones (pal4_dump.exe 0x5185e0 /
+        // 0x518eb0): 0.20 BSP, 0.30 fog/sky/clip, 0.40 floor+wall,
+        // 0.55..0.75 players/EVF/NPCs, 0.90 GOBs/emitters/attach, 1.00 finalize.
+        let fraction = Self::stage_fraction(stage);
         // Surface a stage error early as a `done: Some(Err(_))` so
         // the caller can abort the transition. Stages that
         // tolerate partial failure (NPCs, GOB) handle it inline and

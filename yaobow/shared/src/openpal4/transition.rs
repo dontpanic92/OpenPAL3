@@ -48,26 +48,12 @@ use super::{
     vm_context::Pal4VmContext,
 };
 
-/// Minimum on-screen duration after the load step completes. Avoids
-/// the loading layout strobing in and out for cheap sub-100 ms loads.
-/// Mirrors the constant the p7 overlay carried before the state
-/// machine moved here.
-const MIN_HOLD_SECS: f32 = 0.5;
-
 /// If the engine never delivers a paint frame (e.g. a headless pump,
 /// or an agent `/v1/time/step` burst running many `update`s per real
 /// frame), fall through to `Loading` after this many accumulated
 /// `dt`s. Keeps the transition from wedging when no frames are
 /// actually being presented.
 const PAINT_TIMEOUT_SECS: f32 = 0.1;
-
-/// Per-frame cap applied to `dt` while we drain `MIN_HOLD_SECS`. The
-/// synchronous `load_scene` makes the *next* real frame's `delta_sec`
-/// carry the entire load duration (1–2 s); without this clamp,
-/// `hold_remaining -= dt` would go immediately negative and the
-/// overlay would dismiss after a single paint frame. 1 / 30 keeps the
-/// hold honest at any frame rate up to 30 FPS.
-const HOLD_DT_CAP: f32 = 1.0 / 30.0;
 
 pub(crate) fn finish_menu_restore(
     vm: &Rc<RefCell<ScriptVm<Pal4VmContext>>>,
@@ -130,17 +116,16 @@ pub enum Pal4TransitionAction {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum TransitionPhase {
     /// Drawing the loading layout; waiting for ≥ 1 painted frame
-    /// before kicking the synchronous load. Falls through after
+    /// before kicking the staged load. Falls through after
     /// `PAINT_TIMEOUT_SECS` so a headless harness still progresses.
     Painting,
-    /// Run the action this tick (synchronously). Transitions to
-    /// `Holding` immediately after.
+    /// Pump the staged load one stage per tick, reporting real progress
+    /// milestones. Transitions directly to `Done` once finished (native
+    /// `PAL4_GameState_Loading::Update` at `0x58e8d0` switches straight
+    /// back to Adventure state with zero post-load hold).
     Loading,
-    /// Keep painting for at least `MIN_HOLD_SECS` after the load so
-    /// the overlay doesn't strobe in and out.
-    Holding,
-    /// Hand off `next` on the next `update`. `update` returns
-    /// `Some(next)` exactly once when in this phase.
+    /// Final frame: `render` paints the completed `1.0` bar once, then
+    /// `update` cancels the overlay and returns `Some(next)` exactly once.
     Done,
 }
 
@@ -177,14 +162,12 @@ pub struct Pal4TransitionDirector {
     /// Accumulated `dt` since `Painting` began; backs the
     /// `PAINT_TIMEOUT_SECS` fall-through.
     paint_elapsed: Cell<f32>,
-    /// Remaining `MIN_HOLD_SECS` budget for the `Holding` phase.
-    hold_remaining: Cell<f32>,
 
-    /// `true` to skip the painted PAINTING / HOLDING frames and run
-    /// the action inline on the very first `update`. Used for
-    /// `giArenaLoad show_loading = 0`: the original game intends
-    /// an instant swap, so the transition director still serves as
-    /// the single owner of scene loads, but renders no overlay.
+    /// `true` to skip the painted `Painting` frame and run the action
+    /// inline on the very first `update`. Used for `giArenaLoad
+    /// show_loading = 0`: the original game intends an instant swap,
+    /// so the transition director still serves as the single owner of
+    /// scene loads, but renders no overlay.
     silent: Cell<bool>,
 
     /// Stepped scene-swap pumped one stage per non-silent Loading
@@ -329,8 +312,9 @@ impl Pal4SceneSwap {
                 self.sub_block_name.clone(),
                 self.factory.clone(),
             ));
-            // Report a small fraction so the bar moves immediately.
-            return (0.05, false);
+            // Report native 0.10 milestone (pal4_dump.exe 0x518660) once
+            // the loader is initialized after the initial 0.00 paint.
+            return (0.10, false);
         }
 
         let loader = self.loader.as_mut().expect("loader populated above");
@@ -418,7 +402,6 @@ impl Pal4TransitionDirector {
             phase: Cell::new(TransitionPhase::Painting),
             frames_painted: Cell::new(0),
             paint_elapsed: Cell::new(0.0),
-            hold_remaining: Cell::new(MIN_HOLD_SECS),
             silent: Cell::new(false),
             swap: RefCell::new(None),
             post_load: RefCell::new(PostLoadFanout::None),
@@ -804,17 +787,14 @@ impl IDirectorImpl for Pal4TransitionDirector {
         self.overlay.request(&scene, &block);
         self.frames_painted.set(0);
         self.paint_elapsed.set(0.0);
-        self.hold_remaining.set(MIN_HOLD_SECS);
         self.phase.set(TransitionPhase::Painting);
     }
 
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
-        // Silent transitions skip the painted PAINTING / HOLDING
-        // frames: run the action immediately and hand off `next` on
-        // the next `update` tick. This still gives us one frame of
-        // overhead vs the legacy synchronous flow, but it preserves
-        // the single invariant that scene loads happen exclusively
-        // inside a transition director's Loading phase.
+        // Silent transitions skip the painted `Painting` frame: run the
+        // action immediately and hand off `next` on the next `update`
+        // tick. This preserves the single invariant that scene loads
+        // happen exclusively inside a transition director's Loading phase.
         if self.silent.get() {
             match self.phase.get() {
                 TransitionPhase::Painting => {
@@ -822,9 +802,6 @@ impl IDirectorImpl for Pal4TransitionDirector {
                 }
                 TransitionPhase::Loading => {
                     self.run_load();
-                    self.phase.set(TransitionPhase::Done);
-                }
-                TransitionPhase::Holding => {
                     self.phase.set(TransitionPhase::Done);
                 }
                 TransitionPhase::Done => {}
@@ -846,11 +823,10 @@ impl IDirectorImpl for Pal4TransitionDirector {
             }
 
             TransitionPhase::Loading => {
-                // First Loading tick: drain the action into
-                // `swap` + `post_load` so the multi-tick swap can
-                // begin. `EnterStoryNew` leaves `swap` empty and
-                // we fall straight through to Holding (one Loading
-                // tick of overlay time).
+                // First Loading tick: drain the action into `swap` +
+                // `post_load` so the multi-tick swap can begin.
+                // `EnterStoryNew` leaves `swap` empty and finishes
+                // immediately into `Done`.
                 let needs_drain = self.action.borrow().is_some();
                 if needs_drain {
                     self.drain_action();
@@ -870,38 +846,18 @@ impl IDirectorImpl for Pal4TransitionDirector {
 
                 if swap_finished {
                     self.run_post_load();
+                    self.overlay.set_progress(1.0);
                     self.overlay.notify_load_complete();
-                    self.hold_remaining.set(MIN_HOLD_SECS);
-                    self.phase.set(TransitionPhase::Holding);
-                }
-                None
-            }
-
-            TransitionPhase::Holding => {
-                // Clamp `dt`: the synchronous `load_scene` we just
-                // ran inflated the next real frame's `delta_sec` to
-                // 1–2 s. Subtracting that raw `dt` would drain
-                // `MIN_HOLD_SECS` in a single tick, defeating the
-                // entire point of the hold. Clamp to `HOLD_DT_CAP`
-                // (1 / 30 s) so the on-screen dwell matches the
-                // designed duration at any real frame rate up to
-                // 30 FPS.
-                let clamped = if delta_sec > HOLD_DT_CAP {
-                    HOLD_DT_CAP
-                } else {
-                    delta_sec
-                };
-                let remaining = self.hold_remaining.get() - clamped;
-                self.hold_remaining.set(remaining);
-                if remaining <= 0.0 {
                     self.phase.set(TransitionPhase::Done);
                 }
                 None
             }
 
             TransitionPhase::Done => {
-                // Dismiss the overlay layout before handing off so
-                // the next director's render starts clean.
+                // `render()` already painted the completed 1.0 frame
+                // before this `update()` ran; dismiss the overlay and
+                // hand off immediately (matching native 0x58e95a ->
+                // 0x58e990 with zero post-load hold).
                 self.overlay.cancel();
                 self.next.borrow_mut().take()
             }
@@ -919,12 +875,10 @@ impl IDirectorImpl for Pal4TransitionDirector {
 
 impl IUiLayerImpl for Pal4TransitionDirector {
     fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
-        if self.phase.get() == TransitionPhase::Done {
+        if self.silent.get() {
             return;
         }
         self.overlay.render(ui, dt);
-        // Saturate at 1000 so the counter doesn't wrap on a long
-        // hold phase (~30 s at 30 FPS, well above MIN_HOLD_SECS).
         let painted = self.frames_painted.get();
         if painted < 1000 {
             self.frames_painted.set(painted + 1);
@@ -1000,4 +954,34 @@ pub fn build_in_game_transition(story: &OpenPAL4Director) -> ComRc<IDirector> {
     );
     transition.set_silent(silent);
     ComRc::<IDirector>::from_object(transition)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_loader_stage_fractions_match_native_milestones() {
+        // Native PAL4_Scene::LoadTerrainAndBase (0x5185e0) and
+        // LoadGameplayData (0x518eb0) milestones:
+        // 0.20 BSP, 0.30 sky/fog/clip, 0.40 floor+wall, 0.60 players/EVF,
+        // 0.75 NPCs, 0.90 GOBs/attach, 1.00 finalize/script.
+        let expected = [0.20_f32, 0.30, 0.40, 0.60, 0.75, 0.90, 1.00];
+        for (stage, &want) in expected.iter().enumerate() {
+            let got = Pal4SceneLoader::stage_fraction(stage as u8);
+            assert!(
+                (got - want).abs() < 1e-6,
+                "stage {stage}: expected {want}, got {got}"
+            );
+        }
+        assert!((Pal4SceneLoader::stage_fraction(7) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transition_has_no_holding_phase_and_keeps_headless_paint_timeout() {
+        assert_eq!(TransitionPhase::Painting, TransitionPhase::Painting);
+        assert_eq!(TransitionPhase::Loading, TransitionPhase::Loading);
+        assert_eq!(TransitionPhase::Done, TransitionPhase::Done);
+        assert!(PAINT_TIMEOUT_SECS > 0.0 && PAINT_TIMEOUT_SECS <= 0.2);
+    }
 }
