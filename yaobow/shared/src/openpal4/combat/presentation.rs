@@ -109,6 +109,15 @@ pub struct CombatVfxBurst {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CinematicShot {
+    Melee,
+    SpellCast,
+    StuntDramatic,
+    JointAttack,
+    Summon,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VoiceCue {
     Attack,
     Magic,
@@ -159,6 +168,8 @@ pub struct CombatPresentation {
     loader: Rc<AssetLoader>,
     audio_engine: Rc<dyn AudioEngine>,
     actors: HashMap<CombatantId, ActorVisual>,
+    overview_cam_pos: Vec3,
+    overview_cam_target: Vec3,
     cam_pos: Vec3,
     cam_target: Vec3,
     cam_goal_pos: Vec3,
@@ -193,12 +204,18 @@ impl CombatPresentation {
                 CoreScene::create()
             });
 
+        let (overview_pos, overview_target) = resolve_overview_camera(
+            sim.config.camera.as_deref(),
+            sim.config.ground_camera.as_deref(),
+            sim.combatants.iter().any(|c| c.is_boss),
+        );
+
         {
             let mut cam = scene.camera_mut();
             cam.set_fov43(45_f32.to_radians());
             cam.transform_mut()
-                .set_position(&OVERVIEW_CAM_POS)
-                .look_at(&OVERVIEW_CAM_TARGET);
+                .set_position(&overview_pos)
+                .look_at(&overview_target);
         }
 
         let mut pres = Self {
@@ -206,10 +223,12 @@ impl CombatPresentation {
             loader,
             audio_engine,
             actors: HashMap::new(),
-            cam_pos: OVERVIEW_CAM_POS,
-            cam_target: OVERVIEW_CAM_TARGET,
-            cam_goal_pos: OVERVIEW_CAM_POS,
-            cam_goal_target: OVERVIEW_CAM_TARGET,
+            overview_cam_pos: overview_pos,
+            overview_cam_target: overview_target,
+            cam_pos: overview_pos,
+            cam_target: overview_target,
+            cam_goal_pos: overview_pos,
+            cam_goal_target: overview_target,
             cam_focus_timer: 0.0,
             cam_shake_timer: 0.0,
             cam_shake_intensity: 0.0,
@@ -424,6 +443,12 @@ impl CombatPresentation {
                         0.65,
                         sim,
                     );
+                    self.focus_cinematic_shot(
+                        CinematicShot::JointAttack,
+                        *leader,
+                        Some(*target),
+                        1.1,
+                    );
                     self.action_banner = Some(("合击!".to_string(), 1.2));
                     self.push_popup(*target, format!("合击 -{}", damage), PopupKind::Crit, sim);
                     self.screen_flash = Some(([1.0, 0.75, 0.25, 0.25], 0.2));
@@ -457,7 +482,7 @@ impl CombatPresentation {
                         .filter(|s| !s.is_empty())
                         .unwrap_or("Z07");
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
-                    self.focus_camera_on(*caster, None, 1.0);
+                    self.focus_cinematic_shot(CinematicShot::SpellCast, *caster, None, 1.1);
                     let elem = sim.gameplay.magics.get(magic_id).map(|m| m.element);
                     let elem_sfx: &[&str] = match elem {
                         Some(0) => &["WE001", "WB005", "WA05"],
@@ -495,7 +520,7 @@ impl CombatPresentation {
                         .filter(|s| !s.is_empty())
                         .unwrap_or("Z08");
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
-                    self.focus_camera_on(*caster, None, 1.2);
+                    self.focus_cinematic_shot(CinematicShot::StuntDramatic, *caster, None, 1.35);
                     self.play_sfx_first(&["WE050", "WB012", "WA07", "WA08", "WA04"]);
                     self.play_combatant_voice(*caster, VoiceCue::Stunt, sim);
                     self.push_vfx(
@@ -617,11 +642,28 @@ impl CombatPresentation {
                     self.action_banner = Some(("换人!".to_string(), 1.2));
                     self.play_sfx_first(&["WA09", "WA10"]);
                 }
-                CombatEvent::MonsterSummoned { caster, .. } => {
+                CombatEvent::MonsterSummoned {
+                    caster,
+                    spawned_ids,
+                } => {
                     self.spawn_side_actors(sim, CombatSide::Enemy);
-                    self.focus_camera_on(*caster, None, 1.1);
+                    self.focus_cinematic_shot(
+                        CinematicShot::Summon,
+                        *caster,
+                        spawned_ids.first().copied(),
+                        1.1,
+                    );
+                    for &sid in spawned_ids {
+                        self.push_vfx(
+                            sid,
+                            VfxKind::StatusPulse,
+                            [0.95, 0.45, 1.0, 0.90],
+                            0.75,
+                            sim,
+                        );
+                    }
                     self.action_banner = Some(("召唤!".to_string(), 1.4));
-                    self.play_sfx_first(&["WA05", "WA06"]);
+                    self.play_sfx_first(&["WE050", "WA05", "WA06"]);
                 }
                 CombatEvent::StealResult {
                     target,
@@ -646,6 +688,25 @@ impl CombatPresentation {
                         "偷窃成功!".to_string()
                     };
                     self.push_popup(*target, msg, PopupKind::Status, sim);
+                }
+                CombatEvent::BossPhaseShift {
+                    boss,
+                    phase: _,
+                    message,
+                } => {
+                    self.focus_cinematic_shot(CinematicShot::StuntDramatic, *boss, None, 1.4);
+                    self.play_sfx_first(&["WD01", "WE050", "WA07"]);
+                    self.push_vfx(
+                        *boss,
+                        VfxKind::ElementalRing,
+                        [1.0, 0.22, 0.16, 0.95],
+                        0.95,
+                        sim,
+                    );
+                    self.action_banner = Some((message.clone(), 2.0));
+                    self.screen_flash = Some(([1.0, 0.18, 0.12, 0.30], 0.30));
+                    self.cam_shake_timer = 0.40;
+                    self.cam_shake_intensity = 12.0;
                 }
                 CombatEvent::CombatantDefeated { id, .. } => {
                     let mut was_player = false;
@@ -752,18 +813,18 @@ impl CombatPresentation {
         } else if self.cam_focus_timer > 0.0 {
             self.cam_focus_timer -= dt;
             if self.cam_focus_timer <= 0.0 {
-                self.cam_goal_pos = OVERVIEW_CAM_POS;
-                self.cam_goal_target = OVERVIEW_CAM_TARGET;
+                self.cam_goal_pos = self.overview_cam_pos;
+                self.cam_goal_target = self.overview_cam_target;
             }
         } else {
             // Subtle idle sway on the overview camera.
             let sway = (self.elapsed * 0.4).sin() * 14.0;
             self.cam_goal_pos = Vec3::new(
-                OVERVIEW_CAM_POS.x + sway,
-                OVERVIEW_CAM_POS.y,
-                OVERVIEW_CAM_POS.z,
+                self.overview_cam_pos.x + sway,
+                self.overview_cam_pos.y,
+                self.overview_cam_pos.z,
             );
-            self.cam_goal_target = OVERVIEW_CAM_TARGET;
+            self.cam_goal_target = self.overview_cam_target;
         }
 
         let lerp_t = (dt * 4.5).clamp(0.0, 1.0);
@@ -852,19 +913,52 @@ impl CombatPresentation {
     }
 
     fn focus_camera_on(&mut self, actor: CombatantId, target: Option<CombatantId>, duration: f32) {
+        self.focus_cinematic_shot(CinematicShot::Melee, actor, target, duration);
+    }
+
+    fn focus_cinematic_shot(
+        &mut self,
+        shot: CinematicShot,
+        actor: CombatantId,
+        target: Option<CombatantId>,
+        duration: f32,
+    ) {
         let Some(a_pos) = self.actors.get(&actor).map(|a| a.home_pos) else {
             return;
         };
-        let mid = if let Some(t_pos) = target
+        let t_pos = target
             .and_then(|id| self.actors.get(&id))
-            .map(|a| a.home_pos)
-        {
-            Vec3::new((a_pos.x + t_pos.x) * 0.5, 35.0, (a_pos.z + t_pos.z) * 0.5)
+            .map(|a| a.home_pos);
+        let mid = if let Some(tp) = t_pos {
+            Vec3::new((a_pos.x + tp.x) * 0.5, 35.0, (a_pos.z + tp.z) * 0.5)
         } else {
-            Vec3::new(a_pos.x, 40.0, a_pos.z)
+            Vec3::new(a_pos.x, 42.0, a_pos.z)
         };
-        self.cam_goal_pos = Vec3::new(mid.x + 120.0, 120.0, mid.z + 210.0);
-        self.cam_goal_target = mid;
+        let (cam_pos, cam_target) = match shot {
+            CinematicShot::Melee => (Vec3::new(mid.x + 120.0, 118.0, mid.z + 205.0), mid),
+            CinematicShot::SpellCast => (
+                // Low dramatic close-up orbiting the caster looking slightly upward.
+                Vec3::new(a_pos.x - 75.0, 68.0, a_pos.z + 135.0),
+                Vec3::new(a_pos.x, 52.0, a_pos.z),
+            ),
+            CinematicShot::StuntDramatic => (
+                // Wide heroic sweeping angle for stunts and boss phase shifts.
+                Vec3::new(a_pos.x + 145.0, 92.0, a_pos.z + 150.0),
+                Vec3::new(a_pos.x, 48.0, a_pos.z),
+            ),
+            CinematicShot::JointAttack => (
+                // Elevated diagonal framing covering both heroes and target.
+                Vec3::new(mid.x - 165.0, 145.0, mid.z + 220.0),
+                mid,
+            ),
+            CinematicShot::Summon => (
+                // Zoom toward enemy flank on reinforcement summon.
+                Vec3::new(mid.x + 95.0, 105.0, mid.z + 175.0),
+                mid,
+            ),
+        };
+        self.cam_goal_pos = cam_pos;
+        self.cam_goal_target = cam_target;
         self.cam_focus_timer = duration;
     }
 
@@ -1002,6 +1096,27 @@ impl CombatPresentation {
             }
         }
     }
+}
+
+fn resolve_overview_camera(
+    camera: Option<&str>,
+    ground_camera: Option<&str>,
+    has_boss: bool,
+) -> (Vec3, Vec3) {
+    let hint = camera
+        .or(ground_camera)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if hint.contains("high") || hint.contains("far") {
+        return (Vec3::new(0.0, 210.0, 410.0), Vec3::new(0.0, 30.0, -30.0));
+    }
+    if hint.contains("low") || hint.contains("close") {
+        return (Vec3::new(40.0, 115.0, 285.0), Vec3::new(0.0, 42.0, -15.0));
+    }
+    if has_boss || hint.contains("boss") {
+        return (Vec3::new(-45.0, 145.0, 355.0), Vec3::new(0.0, 45.0, -35.0));
+    }
+    (OVERVIEW_CAM_POS, OVERVIEW_CAM_TARGET)
 }
 
 fn lerp_vec3(a: Vec3, b: Vec3, t: f32) -> Vec3 {

@@ -1065,6 +1065,9 @@ fn render_settlement_overlay(
 
     let title = match sett.outcome {
         BattleOutcome::Victory => format!("战斗胜利  评价: {}", sett.grade.label()),
+        BattleOutcome::Defeat if sim.config.allow_defeat_continue => {
+            "虽败犹荣 · 剧情继续".to_string()
+        }
         BattleOutcome::Defeat => "战斗失败".to_string(),
         BattleOutcome::Fled => "撤退成功".to_string(),
         BattleOutcome::Ongoing => "战斗结算".to_string(),

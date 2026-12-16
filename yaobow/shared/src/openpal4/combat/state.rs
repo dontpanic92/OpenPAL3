@@ -568,6 +568,11 @@ pub enum CombatEvent {
         caster: CombatantId,
         spawned_ids: Vec<CombatantId>,
     },
+    BossPhaseShift {
+        boss: CombatantId,
+        phase: u32,
+        message: String,
+    },
     StealResult {
         actor: CombatantId,
         target: CombatantId,

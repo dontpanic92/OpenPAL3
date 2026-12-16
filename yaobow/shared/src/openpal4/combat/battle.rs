@@ -43,6 +43,7 @@ pub struct BattleSimulation {
     pub stolen_money: i32,
     pub consumed_items: Vec<(i32, i32)>,
     pub consumed_money: i32,
+    pub boss_phases_triggered: std::collections::HashSet<(CombatantId, u32)>,
     pub rng: CombatRng,
 }
 
@@ -227,6 +228,7 @@ impl BattleSimulation {
             stolen_money: 0,
             consumed_items: Vec::new(),
             consumed_money: 0,
+            boss_phases_triggered: std::collections::HashSet::new(),
             rng,
         })
     }
@@ -262,6 +264,7 @@ impl BattleSimulation {
             stolen_money: 0,
             consumed_items: Vec::new(),
             consumed_money: 0,
+            boss_phases_triggered: std::collections::HashSet::new(),
             rng,
         }
     }
@@ -309,6 +312,18 @@ impl BattleSimulation {
                 .iter()
                 .any(|c| c.side == CombatSide::Enemy && c.monster_id == Some(vip_id) && c.alive());
             if has_vip && !vip_alive {
+                return BattleOutcome::Victory;
+            }
+        }
+        // Scripted defeat-count objective (`giConfigCombatScript`).
+        if self.config.scripted_target_count > 0 {
+            let defeated_now = self
+                .combatants
+                .iter()
+                .filter(|c| c.side == CombatSide::Enemy && !c.alive())
+                .count()
+                + self.defeated_monsters.len();
+            if defeated_now >= self.config.scripted_target_count as usize {
                 return BattleOutcome::Victory;
             }
         }
@@ -500,6 +515,7 @@ impl BattleSimulation {
             c.atb_progress = 0.0;
         }
         self.tick_actor_statuses(actor_id, &mut events);
+        self.check_boss_phase_shifts(&mut events);
 
         let outcome = self.outcome();
         if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
@@ -519,6 +535,32 @@ impl BattleSimulation {
         }
 
         Ok(events)
+    }
+
+    fn check_boss_phase_shifts(&mut self, events: &mut Vec<CombatEvent>) {
+        let mut triggers: Vec<(CombatantId, u32, String, i32)> = Vec::new();
+        for c in &self.combatants {
+            if c.side != CombatSide::Enemy || !c.is_boss || !c.alive() || c.stats.max_hp <= 0 {
+                continue;
+            }
+            let ratio = c.hp as f32 / c.stats.max_hp as f32;
+            if ratio <= 0.50 && !self.boss_phases_triggered.contains(&(c.id, 2)) {
+                triggers.push((c.id, 2, format!("{} 怒气爆发!", c.name), 35));
+            } else if ratio <= 0.25 && !self.boss_phases_triggered.contains(&(c.id, 3)) {
+                triggers.push((c.id, 3, format!("{} 进入狂暴状态!", c.name), 50));
+            }
+        }
+        for (boss_id, phase, message, bonus_rage) in triggers {
+            self.boss_phases_triggered.insert((boss_id, phase));
+            if let Some(b) = self.combatant_mut(boss_id) {
+                b.add_rage(bonus_rage);
+            }
+            events.push(CombatEvent::BossPhaseShift {
+                boss: boss_id,
+                phase,
+                message,
+            });
+        }
     }
 
     fn advance_chain_wave(&mut self, events: &mut Vec<CombatEvent>) {
