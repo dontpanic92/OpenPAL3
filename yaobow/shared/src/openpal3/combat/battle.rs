@@ -1276,23 +1276,6 @@ impl BattleState {
         {
             self.protect_target = None;
         }
-        // Native PAL3A 0x4f2af1..0x4f2ce6 (`ImbibeNimbus`): defeated enemies feed their
-        // 5-element spirit table (`FightInfo + 0x244`) into the Five-Spirit Wheel.
-        if self.game == crate::GameType::PAL3A {
-            for (slot, &just_died) in disabled.iter().enumerate().skip(5) {
-                if just_died {
-                    let elements = self.actors[slot]
-                        .as_ref()
-                        .map(|actor| actor.element_table.map(|word| i32::from(word as i16)));
-                    if let Some(elements) = elements {
-                        self.absorb_enemy_five_wheel_spirits(elements);
-                        if elements.iter().any(|&count| count > 0) {
-                            self.pending_imbibe_events.push((slot, elements));
-                        }
-                    }
-                }
-            }
-        }
         disabled
     }
 
@@ -1584,6 +1567,101 @@ impl BattleState {
             &mut |_, _| false,
             steal_inventory,
         )
+    }
+
+    /// Native PAL3A `0x4eab8b..0x4eac4f` (`FixFormula(7, 0, target, 0, 0)`):
+    /// normal-attack damage estimate from slot 0 (Nan Gonghuang) to `target`, used as
+    /// the HP threshold in `CCBRoleState::CanBeImbibeNimbus` (`0x4e0857`).
+    fn fix_formula_7_imbibe_threshold(&mut self, target: usize) -> i32 {
+        let Some(attacker) = self.actor(0).cloned() else {
+            return 0;
+        };
+        let Some(defender) = self.actor(target).cloned() else {
+            return 0;
+        };
+        let mut delta = physical_base_delta(
+            attacker.level,
+            self.effective_attack_for_slot(0),
+            self.effective_defense_for_slot(target),
+            Some(&mut self.rng),
+        );
+        if attacker.reduced_pattern {
+            let offset = (self.rng.next_u15() % 5) as i32;
+            let percent = if self.rng.next_u15() % 1024 >= 512 {
+                100 + offset
+            } else {
+                100 - offset
+            };
+            delta = delta.wrapping_mul(percent - 45) / 100;
+        }
+        let adjustment = elemental_adjustment(&attacker.element_table, &defender.element_table);
+        native_integer(
+            (f64::from(delta) * (1.0 - f64::from(0.05f32) * f64::from(adjustment))) as f32,
+        )
+        .abs()
+    }
+
+    /// Native PAL3A `CCBRoleState::CanBeImbibeNimbus` (`0x4e0857..0x4e08b0`):
+    /// returns `true` when `slot` is an alive, non-boss enemy whose current HP is at or
+    /// below `abs(FixFormula(7, 0, slot, 0, 0))`.
+    pub fn can_be_imbibe_nimbus(&mut self, slot: usize) -> bool {
+        if self.game != crate::GameType::PAL3A || !(5..ACTOR_SLOTS).contains(&slot) {
+            return false;
+        }
+        let Some(actor) = self.actor(slot) else {
+            return false;
+        };
+        if !actor.vitals.enabled
+            || actor.vitals.removed
+            || actor.vitals.current.hp <= 0
+            || actor.is_boss
+        {
+            return false;
+        }
+        let hp = actor.vitals.current.hp;
+        hp <= self.fix_formula_7_imbibe_threshold(slot)
+    }
+
+    /// Native PAL3A `CCBStage::HandleImbibeNimbus` (`0x4f2af1..0x4f2e0f`):
+    /// invoked exclusively when slot 0 (Nan Gonghuang) casts skill `0x1006` (`4102`, 摄灵法阵).
+    /// Scans enemy slots `5..11`; each enemy passing `CanBeImbibeNimbus` with a positive
+    /// `CheckRoleNimbus` spirit sum feeds its 5-element table into the Five-Spirit Wheel,
+    /// queues a flying-orb event, and is instantly defeated (`ChangeRoleHP(slot, -hp)`).
+    fn execute_pal3a_imbibe_nimbus(
+        &mut self,
+        visible: [bool; ACTOR_SLOTS],
+        publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> Vec<(usize, [i32; 5])> {
+        if self.game != crate::GameType::PAL3A {
+            return Vec::new();
+        }
+        let mut absorbed = Vec::new();
+        for slot in 5..ACTOR_SLOTS {
+            if !self.can_be_imbibe_nimbus(slot) {
+                continue;
+            }
+            let Some((hp, elements)) = self.actors[slot].as_ref().map(|actor| {
+                (
+                    actor.vitals.current.hp,
+                    actor.element_table.map(|word| i32::from(word as i16)),
+                )
+            }) else {
+                continue;
+            };
+            if elements.iter().sum::<i32>() <= 0 {
+                continue;
+            }
+            self.absorb_enemy_five_wheel_spirits(elements);
+            self.pending_imbibe_events.push((slot, elements));
+            self.apply_hp_with_notices(slot, -hp, 0, visible[slot], publish);
+            absorbed.push((slot, elements));
+        }
+        absorbed
+    }
+
+    /// Public entry point for PAL3A `ImbibeNimbus` (`0x4f2af1`, skill `0x1006`).
+    pub fn resolve_pal3a_imbibe_nimbus(&mut self) -> Vec<(usize, [i32; 5])> {
+        self.execute_pal3a_imbibe_nimbus([false; ACTOR_SLOTS], &mut |_, _| false)
     }
 
     /// Native `0x4ef7e0(source, target, false)` physical damage calculation.
@@ -3169,6 +3247,12 @@ impl BattleState {
                 );
             }
             _ => {}
+        }
+        // Native PAL3A `0x4f2100..0x4f2126` -> `CCBStage::HandleImbibeNimbus` (`0x4f2af1`):
+        // when slot 0 (Nan Gonghuang) casts skill `0x1006` (`4102`, 摄灵法阵), absorb spirits
+        // from and defeat every non-boss enemy passing `CanBeImbibeNimbus` (`0x4e0857`).
+        if self.game == crate::GameType::PAL3A && source == 0 && def.id == 0x1006 {
+            self.execute_pal3a_imbibe_nimbus(visible, &mut publish);
         }
         report
     }

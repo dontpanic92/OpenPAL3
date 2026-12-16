@@ -1413,7 +1413,7 @@ impl BattleUiSkin {
                 };
                 image(
                     &self.timeline.background,
-                    timeline_hud::BACKGROUND,
+                    timeline_hud::background_rect_for_game(self.game),
                     u32::MAX,
                 );
                 for marker in markers {

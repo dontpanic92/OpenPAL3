@@ -3522,3 +3522,100 @@ fn can_role_move_and_has_unmovable_role_in_lineup_block_hold_sleep_chaos_berserk
     assert_eq!(battle.actor(0).unwrap().formation, 2);
     assert_eq!(battle.actor(1).unwrap().formation, 6);
 }
+
+#[test]
+fn pal3a_imbibe_nimbus_requires_skill_1006_non_boss_hp_threshold_and_nonzero_spirits() {
+    // Native PAL3A `0x4f2100..0x4f2126` (`HandleImbibeNimbus` `0x4f2af1`) +
+    // `CCBRoleState::CanBeImbibeNimbus` (`0x4e0857`) + `CheckRoleNimbus` (`0x4e08b3`).
+    let mut skill_1006 = fileformats::pal3::gdb::MagicDefinition::default();
+    skill_1006.id = 0x1006;
+    skill_1006.name = "ImbibeNimbus".to_owned();
+    skill_1006.kind = 0;
+    skill_1006.target_mode = 1;
+    skill_1006.prerequisite = -1;
+    skill_1006.usable_by[0] = true;
+
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[],
+        &[skill_1006],
+        &[],
+    );
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut hero = actor();
+    hero.level = 20;
+    hero.attributes.attack = 150;
+    hero.vitals.maximum.hp = 500;
+    hero.vitals.current.hp = 500;
+    actors[0] = Some(hero);
+
+    // Slot 5: weak non-boss enemy (HP 50 <= ~110 threshold) with spirits [1, 0, 2, 1, 3] -> eligible.
+    let mut weak = actor();
+    weak.attributes.defense = 50;
+    weak.vitals.maximum.hp = 500;
+    weak.vitals.current.hp = 50;
+    weak.element_table = [1, 0, 2, 1, 3];
+    actors[5] = Some(weak);
+
+    // Slot 6: healthy non-boss enemy (HP 400 > ~110 threshold) -> NOT eligible.
+    let mut healthy = actor();
+    healthy.attributes.defense = 50;
+    healthy.vitals.maximum.hp = 500;
+    healthy.vitals.current.hp = 400;
+    healthy.element_table = [2, 2, 2, 2, 2];
+    actors[6] = Some(healthy);
+
+    // Slot 7: weak boss enemy (HP 1, is_boss = true) -> NOT eligible.
+    let mut boss = actor();
+    boss.attributes.defense = 50;
+    boss.vitals.maximum.hp = 500;
+    boss.vitals.current.hp = 1;
+    boss.is_boss = true;
+    boss.element_table = [3, 3, 3, 3, 3];
+    actors[7] = Some(boss);
+
+    // Slot 8: weak non-boss enemy with zero spirits -> NOT defeated/absorbed (`CheckRoleNimbus == 0`).
+    let mut zero_spirit = actor();
+    zero_spirit.attributes.defense = 50;
+    zero_spirit.vitals.maximum.hp = 500;
+    zero_spirit.vitals.current.hp = 10;
+    zero_spirit.element_table = [0; 5];
+    actors[8] = Some(zero_spirit);
+
+    // Slot 9: already-dead enemy -> normal death must NOT auto-absorb Five-Spirit Wheel charges.
+    let mut dead = actor();
+    dead.vitals.maximum.hp = 500;
+    dead.vitals.current.hp = 0;
+    dead.element_table = [5, 5, 5, 5, 5];
+    actors[9] = Some(dead);
+
+    let mut magic = MagicState::default();
+    magic.learn(0, 0x1006, &data);
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 7, 0).with_party_magic(magic);
+    battle.set_game(crate::GameType::PAL3A);
+
+    // Normal death normalization does NOT feed Five-Spirit Wheel.
+    let disabled = battle.normalize_resources();
+    assert!(disabled[9]);
+    assert_eq!(battle.five_wheel_charges(), [0; 5]);
+    assert!(battle.take_pending_imbibe_events().is_empty());
+
+    // Casting skill 0x1006 as slot 0 absorbs and defeats ONLY slot 5.
+    battle
+        .resolve_player_skill(0, 0x1006, SpellTargets::Single(0), None, &data)
+        .expect("PAL3A skill 0x1006 should resolve");
+
+    // Slot 5: absorbed ([1, 0, 2, 1, 3] -> wheel slots [1, 0, 1, 2, 3]) and instantly defeated.
+    assert_eq!(battle.five_wheel_charges(), [1, 0, 1, 2, 3]);
+    assert_eq!(
+        battle.take_pending_imbibe_events(),
+        vec![(5, [1, 0, 2, 1, 3])]
+    );
+    assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 0);
+
+    // Slots 6 (too much HP), 7 (boss), and 8 (zero spirits) remain alive and unabsorbed.
+    assert_eq!(battle.actor(6).unwrap().vitals.current.hp, 400);
+    assert_eq!(battle.actor(7).unwrap().vitals.current.hp, 1);
+    assert_eq!(battle.actor(8).unwrap().vitals.current.hp, 10);
+}

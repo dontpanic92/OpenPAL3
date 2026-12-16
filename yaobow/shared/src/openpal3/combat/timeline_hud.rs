@@ -5,8 +5,30 @@ use super::{
 };
 
 pub(super) const BACKGROUND: [i32; 4] = [483, 10, 803, 42];
+/// Native PAL3A `0x50c9d0..0x50ca17` (`0x5ebec4..0x5ebecc`): shifted left by 73px and down by 4px
+/// (`left = 800 - 320 - 70 = 410, top = 14`) to clear the top-right Five-Spirit Wheel (`x = 710..800`).
+pub(super) const BACKGROUND_PAL3A: [i32; 4] = [410, 14, 730, 46];
 
-pub(super) fn marker_rect(meter: &InitiativeMeter) -> [i32; 4] {
+pub(super) fn background_rect_for_game(game: crate::GameType) -> [i32; 4] {
+    if game == crate::GameType::PAL3A {
+        BACKGROUND_PAL3A
+    } else {
+        BACKGROUND
+    }
+}
+
+pub(super) fn marker_rect_for_game(game: crate::GameType, meter: &InitiativeMeter) -> [i32; 4] {
+    if game == crate::GameType::PAL3A {
+        // Native PAL3A `0x4cf2e3..0x4cf36f` & `0x4ceb18..0x4ceb20` (`[0x55e500] = 1.0f / 11500.0f`):
+        // bar_left = 410, Y = 14 - 2 = 12, slot1 = 197 * ready * inv + 387, slot2 = 90 * action * inv + 586.
+        let inv = f64::from(1_f32 / 11500.);
+        let x = if meter.preparing {
+            90. * f64::from(meter.action) * inv + 586.
+        } else {
+            197. * f64::from(meter.ready) * inv + 387.
+        } as i32;
+        return [x, 12, x + 64, 76];
+    }
     // Native 4dbb20 keeps x87 precision until truncation, including the
     // f32 coefficient's just-below-657 readiness endpoint.
     let x = if meter.preparing {
@@ -73,7 +95,7 @@ impl TimelineHud {
             .filter_map(|slot| {
                 Some(TimelineMarker {
                     slot,
-                    rect: marker_rect(battle.timeline().meter(slot)?),
+                    rect: marker_rect_for_game(battle.game(), battle.timeline().meter(slot)?),
                     tint: if selected[slot] {
                         selection_tint(slot, now)
                     } else {
@@ -149,6 +171,33 @@ mod tests {
         ] {
             assert!(hud.markers(&battle, selected, 4.).is_empty());
         }
+    }
+
+    #[test]
+    fn pal3a_timeline_hud_shifts_left_and_down_per_native_50c9d0_and_4cf2d0() {
+        assert_eq!(
+            background_rect_for_game(crate::GameType::PAL3),
+            [483, 10, 803, 42]
+        );
+        assert_eq!(
+            background_rect_for_game(crate::GameType::PAL3A),
+            [410, 14, 730, 46]
+        );
+        let mut battle = battle(true, false, 100);
+        battle.set_game(crate::GameType::PAL3A);
+        let mut hud = TimelineHud::default();
+        let markers = hud.markers(&battle, [false; ACTOR_SLOTS], 0.);
+        // Slot 0 starts ready (11500) -> 197 * 11500 * (1.0f / 11500.0f) + 387 = 583.9999... -> 583
+        assert_eq!(markers[0].rect, [583, 12, 647, 76]);
+        // Slot 5 starts at 0 -> 387
+        assert_eq!(markers[5].rect, [387, 12, 451, 76]);
+        // Slot 2 phase (`preparing = true`, action = 0 -> 586; action = 11500 -> 675)
+        battle.timeline_mut().begin_action(0, 100);
+        let prep0 = hud.markers(&battle, [false; ACTOR_SLOTS], 0.);
+        assert_eq!(prep0[0].rect, [586, 12, 650, 76]);
+        battle.timeline_mut().set_progress(0, 0, 11500, true);
+        let prep_full = hud.markers(&battle, [false; ACTOR_SLOTS], 0.);
+        assert_eq!(prep_full[0].rect, [675, 12, 739, 76]);
     }
 
     #[test]

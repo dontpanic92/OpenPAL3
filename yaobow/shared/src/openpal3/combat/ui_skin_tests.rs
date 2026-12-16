@@ -1775,10 +1775,11 @@ fn pal3a_five_wheel_charge_stage_petal_and_transform_parity() {
     battle.absorb_enemy_five_wheel_spirits([1, 2, 3, 4, 5]);
     assert_eq!(battle.five_wheel_charges(), [1, 2, 4, 3, 5]);
 
-    // Enemy death automatically triggers ImbibeNimbus from `element_table` ([1, 0, 2, 1, 3] -> +[1, 0, 1, 2, 3]).
+    // Native PAL3A `0x4f2100..0x4f2126`: ordinary enemy death does NOT trigger ImbibeNimbus;
+    // only slot 0 casting skill `0x1006` (`4102`, 摄灵法阵) absorbs spirits.
     let disabled = battle.normalize_resources();
     assert!(disabled[5]);
-    assert_eq!(battle.five_wheel_charges(), [2, 2, 5, 5, 8]);
+    assert_eq!(battle.five_wheel_charges(), [1, 2, 4, 3, 5]);
 
     // PersistentState clamps and stores cross-battle Five-Spirit Wheel charges (`0x50e7c8`).
     let mut persistent = crate::openpal3::states::persistent_state::PersistentState::new(
@@ -1932,12 +1933,13 @@ fn pal3a_imbibe_orb_homes_to_wheel_petal_and_battle_queues_enemy_death_events() 
     let orb1 = ImbibeOrb::spawn(0, [180.0, 220.0], 1);
     assert!((orb1.accel - 3.06).abs() > 1e-3);
 
-    // Verify BattleState queues `pending_imbibe_events` on PAL3A enemy death only.
+    // Verify BattleState queues `pending_imbibe_events` on PAL3A `ImbibeNimbus` (`0x4f2af1`) only.
     let mut actors = std::array::from_fn(|_| None);
     actors[0] = Some(PhysicalActor::new(
         10,
         Attributes {
             hp: 500,
+            attack: 100,
             ..Default::default()
         },
         Resources {
@@ -1953,7 +1955,7 @@ fn pal3a_imbibe_orb_homes_to_wheel_petal_and_battle_queues_enemy_death_events() 
             ..Default::default()
         },
         Resources {
-            hp: 0,
+            hp: 20,
             qi: 0,
             mp: 0,
         },
@@ -1962,17 +1964,18 @@ fn pal3a_imbibe_orb_homes_to_wheel_petal_and_battle_queues_enemy_death_events() 
     actors[5] = Some(enemy);
 
     let mut pal3 = BattleState::new(actors.clone(), Opening::PartyReady, 1, 0);
-    pal3.normalize_resources();
+    pal3.resolve_pal3a_imbibe_nimbus();
     assert!(pal3.take_pending_imbibe_events().is_empty());
 
     let mut pal3a = BattleState::new(actors, Opening::PartyReady, 1, 0);
     pal3a.set_game(GameType::PAL3A);
-    pal3a.normalize_resources();
+    pal3a.resolve_pal3a_imbibe_nimbus();
     assert_eq!(
         pal3a.take_pending_imbibe_events(),
         vec![(5, [2, 1, 0, 3, 1])]
     );
     assert!(pal3a.take_pending_imbibe_events().is_empty());
+    assert_eq!(pal3a.actor(5).unwrap().vitals.current.hp, 0);
 }
 
 #[test]
