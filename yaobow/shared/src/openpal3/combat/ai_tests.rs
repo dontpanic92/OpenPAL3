@@ -2085,6 +2085,142 @@ fn pal3a_enemy_ai_casts_bfa_spell_and_boosted_elemental_attack_and_battle_resolv
 }
 
 #[test]
+fn pal3a_enemy_ai_callup_magic_0x112_requires_boss_and_single_alive_enemy() {
+    let mut callup = fileformats::pal3::gdb::MagicDefinition::default();
+    callup.id = 0x112;
+    callup.name = "callup_chonglou".to_owned();
+    callup.kind = 1;
+    callup.target_mode = 2;
+    callup.mp_cost = 10;
+    callup.prerequisite = -1;
+    callup.spec_effect = 29;
+
+    let pal3a_data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[],
+        &[callup.clone()],
+        &[],
+    );
+    let pal3_data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3,
+        &[],
+        &[callup],
+        &[],
+    );
+
+    let profile = EnemyAiProfile {
+        role_id: 7363,
+        spells: [0x112, 0, 0, 0],
+        uses_items: false,
+    };
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = Default::default();
+    actors[0] = Some(actor());
+    let mut boss = actor();
+    boss.vitals.current.mp = 50;
+    boss.vitals.maximum.mp = 50;
+    boss.is_boss = true;
+    actors[5] = Some(boss);
+
+    // 1. PAL3A boss alone (alive_enemies == 1) selects CallupMagic 0x112.
+    let mut saw_callup = false;
+    for seed in 1..40u32 {
+        let mut rng = CombatRng::new(seed);
+        let action = choose_offensive_action(
+            &actors,
+            5,
+            &profile,
+            &mut rng,
+            [true; ACTOR_SLOTS],
+            &pal3a_data,
+        )
+        .unwrap();
+        if action
+            == Some(EnemyAction::Spell {
+                spell_id: 0x112,
+                target: None,
+            })
+        {
+            saw_callup = true;
+            break;
+        }
+    }
+    assert!(
+        saw_callup,
+        "PAL3A boss alone with spell 0x112 must select CallupMagic (`0x4e5a34`/`0x4e5a51`)"
+    );
+
+    // 2. With a second alive enemy (`alive_enemies == 2`), `CanUseCallupMagic` (`0x4e5a51`) blocks 0x112.
+    let mut two_enemies = actors.clone();
+    two_enemies[6] = Some(actor());
+    for seed in 1..40u32 {
+        let mut rng = CombatRng::new(seed);
+        let action = choose_offensive_action(
+            &two_enemies,
+            5,
+            &profile,
+            &mut rng,
+            [true; ACTOR_SLOTS],
+            &pal3a_data,
+        )
+        .unwrap();
+        assert_ne!(
+            action,
+            Some(EnemyAction::Spell {
+                spell_id: 0x112,
+                target: None,
+            }),
+            "CallupMagic 0x112 must not fire when alive_enemies > 1"
+        );
+    }
+
+    // 3. Non-boss (`is_boss == false`) is rejected by `0x4df033` before `0x4e5a34`.
+    let mut non_boss_actors = actors.clone();
+    non_boss_actors[5].as_mut().unwrap().is_boss = false;
+    for seed in 1..40u32 {
+        let mut rng = CombatRng::new(seed);
+        let action = choose_offensive_action(
+            &non_boss_actors,
+            5,
+            &profile,
+            &mut rng,
+            [true; ACTOR_SLOTS],
+            &pal3a_data,
+        )
+        .unwrap();
+        assert_ne!(
+            action,
+            Some(EnemyAction::Spell {
+                spell_id: 0x112,
+                target: None,
+            }),
+            "CallupMagic 0x112 must require is_boss == true (`0x4df033`)"
+        );
+    }
+
+    // 4. PAL3 does not trigger PAL3A's CallupMagic branch.
+    for seed in 1..20u32 {
+        let mut rng = CombatRng::new(seed);
+        let action = choose_offensive_action(
+            &actors,
+            5,
+            &profile,
+            &mut rng,
+            [true; ACTOR_SLOTS],
+            &pal3_data,
+        )
+        .unwrap();
+        assert_ne!(
+            action,
+            Some(EnemyAction::Spell {
+                spell_id: 0x112,
+                target: None,
+            })
+        );
+    }
+}
+
+#[test]
 fn player_ai_selects_kind3_heal_revive_spells_and_pal3a_4106_heal_skill() {
     use crate::openpal3::{
         combat::{

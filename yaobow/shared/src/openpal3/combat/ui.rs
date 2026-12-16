@@ -178,6 +178,7 @@ pub struct BattleUi {
     pal3a_quick_attack: [bool; 5],
     pal3a_quick_defend: [bool; 5],
     pal3a_last_command: [Option<BattleUiCommand>; 5],
+    cancel_all_ai_requested: bool,
 }
 
 impl BattleUi {
@@ -2351,6 +2352,9 @@ impl BattleUi {
         &mut self,
         commands: &mut BattleCommands,
     ) -> Result<Option<ActionId>, CommandError> {
+        if self.take_cancel_all_ai_request() {
+            commands.cancel_all_party_ai();
+        }
         let Some(command) = self.take_pending() else {
             return Ok(None);
         };
@@ -2482,12 +2486,23 @@ impl BattleUi {
         Some(command)
     }
 
+    /// Native `F5` (`PAL3 0x513215`, `PAL3A 0x506b68`): request clearing Party AI
+    /// (`enabled/attack/magic/skill/item`) for all active party actors (`0..5`).
+    pub fn request_cancel_all_ai(&mut self) {
+        self.cancel_all_ai_requested = true;
+    }
+
+    pub fn take_cancel_all_ai_request(&mut self) -> bool {
+        std::mem::take(&mut self.cancel_all_ai_requested)
+    }
+
     /// Functional host controls; native atlas composition is a separate layer.
-    /// Native PAL3A `0x506be3..0x506cb5`: arm quick-repeat (`R`, `+0x400`),
-    /// quick-auto-attack (`F`, `+0x401`), or quick-defend (`Q`, `+0x402`) for
-    /// all active party actors (`0..5`). No-op outside `GameType::PAL3A`.
+    /// Native `PAL3 0x513297..0x513328` (`R`/`F`) and `PAL3A 0x506be3..0x506cb5` (`Q`/`R`/`F`):
+    /// arm quick-repeat (`R`), quick-auto-attack (`F`), or PAL3A-only quick-defend (`Q`)
+    /// for all active party actors (`0..5`).
     pub fn trigger_pal3a_quick_key(&mut self, commands: &BattleCommands, key: Pal3aQuickKey) {
-        if commands.battle().game() != crate::GameType::PAL3A {
+        let is_pal3a = commands.battle().game() == crate::GameType::PAL3A;
+        if !is_pal3a && key == Pal3aQuickKey::Defend {
             return;
         }
         for slot in 0..5 {
@@ -2564,25 +2579,26 @@ impl BattleUi {
         best_slot
     }
 
-    /// Native PAL3A `0x507440..0x507610` + `0x4cc920` + `0x4ccad0`: consumes
-    /// armed quick-attack (`+0x401`), quick-defend (`+0x402`), or quick-repeat (`+0x400`)
+    /// Native `PAL3 0x513999..0x513a31` and `PAL3A 0x507440..0x507610` + `0x4cc920` + `0x4ccad0`:
+    /// consumes armed quick-attack (`F`), PAL3A-only quick-defend (`Q`), or quick-repeat (`R`)
     /// for party `slot` in native priority order.
     pub fn take_pal3a_quick_command(
         &mut self,
         commands: &BattleCommands,
         slot: usize,
     ) -> Option<BattleUiCommand> {
-        if commands.battle().game() != crate::GameType::PAL3A || slot >= 5 {
+        if slot >= 5 {
             return None;
         }
+        let is_pal3a = commands.battle().game() == crate::GameType::PAL3A;
         let actor = commands.battle().actor(slot)?;
         if !actor.vitals.enabled || actor.vitals.removed || actor.vitals.current.hp <= 0 {
             return None;
         }
 
-        // 1. Quick Auto-Attack (`+0x401`, `0x507449..0x5074c1`)
+        // 1. Quick Auto-Attack (`PAL3 +0x36d`, `PAL3A +0x401`)
         if self.pal3a_quick_attack[slot] {
-            if slot == 2 && actor.transformed {
+            if is_pal3a && slot == 2 && actor.transformed {
                 self.pal3a_quick_attack[slot] = false;
                 self.pal3a_quick_repeat[slot] = false;
                 return None;
@@ -2596,8 +2612,8 @@ impl BattleUi {
             }
         }
 
-        // 2. Quick Defend (`+0x402`, `0x5074d0..0x507572`)
-        if self.pal3a_quick_defend[slot] {
+        // 2. Quick Defend (`PAL3A +0x402`, `0x5074d0..0x507572`; PAL3A-only)
+        if is_pal3a && self.pal3a_quick_defend[slot] {
             self.pal3a_quick_defend[slot] = false;
             // Native `0x5074f0`: `HasState(slot, 0x10)` (`item_sealed`) blocks Quick Defend.
             if !actor.item_sealed {
@@ -2605,13 +2621,19 @@ impl BattleUi {
             }
         }
 
-        // 3. Quick Repeat (`+0x400`, `0x507580..0x507610` + `0x50724c`/`0x5072ad` + `0x4ccad0`)
+        // 3. Quick Repeat (`PAL3 +0x36c` clears all 5 slots at `0x5139f1`/`0x513a19`;
+        //    `PAL3A +0x400` clears only `slot` at `0x5075d6`)
         if self.pal3a_quick_repeat[slot] {
-            self.pal3a_quick_repeat[slot] = false;
-            self.pal3a_quick_attack[slot] = false;
+            if is_pal3a {
+                self.pal3a_quick_repeat[slot] = false;
+                self.pal3a_quick_attack[slot] = false;
+            } else {
+                self.pal3a_quick_repeat = [false; 5];
+            }
             let last = self.pal3a_last_command[slot];
-            // Native `0x50724c`: transformed slot 2 only allows Spell or Defend.
-            if slot == 2
+            // Native `PAL3A 0x50724c`: transformed slot 2 only allows Spell or Defend.
+            if is_pal3a
+                && slot == 2
                 && actor.transformed
                 && !matches!(
                     last,
@@ -2620,8 +2642,9 @@ impl BattleUi {
             {
                 return None;
             }
-            // Native `0x5072ad`: transformed slot 0 forbids Skill, Spell, and Item.
-            if slot == 0
+            // Native `PAL3A 0x5072ad`: transformed slot 0 forbids Skill, Spell, and Item.
+            if is_pal3a
+                && slot == 0
                 && actor.transformed
                 && matches!(
                     last,
@@ -2808,33 +2831,37 @@ impl BattleUi {
             return;
         }
         self.cancel_unavailable_source(commands, actor_idle);
-        // Native PAL3A `0x506be3..0x506cb5` + `0x507440..0x507610`: Q/R/F quick keys.
-        if commands.battle().game() == crate::GameType::PAL3A {
-            if ui.is_key_pressed_no_repeat(imgui::Key::R) {
-                self.trigger_pal3a_quick_key(commands, Pal3aQuickKey::Repeat);
-            }
-            if ui.is_key_pressed_no_repeat(imgui::Key::F) {
-                self.trigger_pal3a_quick_key(commands, Pal3aQuickKey::AutoAttack);
-            }
-            if ui.is_key_pressed_no_repeat(imgui::Key::Q) {
-                self.trigger_pal3a_quick_key(commands, Pal3aQuickKey::Defend);
-            }
-            if let Some(source) = self.source {
-                if self.pending.is_none() && self.has_pal3a_quick_command(source) {
-                    if let Some(cmd) = self.take_pal3a_quick_command(commands, source) {
-                        self.selecting_target = false;
-                        self.selecting_spell = false;
-                        self.selecting_skill = false;
-                        self.selecting_item = false;
-                        self.selecting_ai = false;
-                        self.selecting_lineup = false;
-                        self.selecting_protect = false;
-                        self.spell = None;
-                        self.skill = None;
-                        self.item = None;
-                        self.target = None;
-                        self.pending = Some(cmd);
-                    }
+        // Native `F5` (`PAL3 0x513215`, `PAL3A 0x506b68`): cancel Party AI for all slots `0..5`.
+        if ui.is_key_pressed_no_repeat(imgui::Key::F5) {
+            self.request_cancel_all_ai();
+        }
+        // Native `PAL3 0x513297..0x513328` (`R`/`F`) and `PAL3A 0x506be3..0x506cb5` (`Q`/`R`/`F`).
+        if ui.is_key_pressed_no_repeat(imgui::Key::R) {
+            self.trigger_pal3a_quick_key(commands, Pal3aQuickKey::Repeat);
+        }
+        if ui.is_key_pressed_no_repeat(imgui::Key::F) {
+            self.trigger_pal3a_quick_key(commands, Pal3aQuickKey::AutoAttack);
+        }
+        if commands.battle().game() == crate::GameType::PAL3A
+            && ui.is_key_pressed_no_repeat(imgui::Key::Q)
+        {
+            self.trigger_pal3a_quick_key(commands, Pal3aQuickKey::Defend);
+        }
+        if let Some(source) = self.source {
+            if self.pending.is_none() && self.has_pal3a_quick_command(source) {
+                if let Some(cmd) = self.take_pal3a_quick_command(commands, source) {
+                    self.selecting_target = false;
+                    self.selecting_spell = false;
+                    self.selecting_skill = false;
+                    self.selecting_item = false;
+                    self.selecting_ai = false;
+                    self.selecting_lineup = false;
+                    self.selecting_protect = false;
+                    self.spell = None;
+                    self.skill = None;
+                    self.item = None;
+                    self.target = None;
+                    self.pending = Some(cmd);
                 }
             }
         }

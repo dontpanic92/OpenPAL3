@@ -1296,6 +1296,35 @@ impl BattleState {
         true
     }
 
+    /// Native `F5` auto-battle cancel (`PAL3 0x513215..0x513290` `+0x340..+0x343/+0x345`,
+    /// `PAL3A 0x506b68..0x506be1` `+0x3b4..+0x3b7/+0x3b9`): clears `enabled`, `attack`,
+    /// `magic`, `skill`, and `item` for all enabled party actors (`0..5`), preserving `negative`.
+    pub fn cancel_all_party_ai(&mut self) -> bool {
+        let mut cleared = false;
+        for slot in 0..5 {
+            let Some(actor) = self.actors.get_mut(slot).and_then(Option::as_mut) else {
+                continue;
+            };
+            if !actor.vitals.enabled {
+                continue;
+            }
+            if actor.ai.enabled
+                || actor.ai.attack
+                || actor.ai.magic
+                || actor.ai.skill
+                || actor.ai.item
+            {
+                cleared = true;
+            }
+            actor.ai.enabled = false;
+            actor.ai.attack = false;
+            actor.ai.magic = false;
+            actor.ai.skill = false;
+            actor.ai.item = false;
+        }
+        cleared
+    }
+
     /// Native PAL3 `0x4f0750` / PAL3A `0x4e1e5f` (`CCBRoleState::CanRoleMove`):
     /// returns `true` if `slot` is alive and not afflicted by Hold (`14`), Sleep (`17`),
     /// Chaos (`18`), or Berserk (`19`).

@@ -8516,14 +8516,85 @@ fn pal3a_quick_hotkeys_q_r_f_match_native_and_do_not_trigger_in_pal3() {
         BattleCommands::new(battle)
     };
 
-    // PAL3 must ignore Q/R/F quick keys.
+    // PAL3 supports R (Repeat, clearing all 5 slots on first consumption, `0x5139f1`/`0x513a19`)
+    // and F (Auto-Attack, `0x5132d0`), while Q (Quick Defend) remains PAL3A-only.
     let pal3_commands = make_commands(crate::GameType::PAL3);
     let mut pal3_ui = BattleUi::default();
     pal3_ui.trigger_pal3a_quick_key(&pal3_commands, Pal3aQuickKey::Defend);
-    pal3_ui.trigger_pal3a_quick_key(&pal3_commands, Pal3aQuickKey::AutoAttack);
-    pal3_ui.trigger_pal3a_quick_key(&pal3_commands, Pal3aQuickKey::Repeat);
     assert!(!pal3_ui.has_pal3a_quick_command(0));
     assert_eq!(pal3_ui.take_pal3a_quick_command(&pal3_commands, 0), None);
+
+    pal3_ui.trigger_pal3a_quick_key(&pal3_commands, Pal3aQuickKey::AutoAttack);
+    assert_eq!(
+        pal3_ui.take_pal3a_quick_command(&pal3_commands, 0),
+        Some(BattleUiCommand::Attack {
+            source: 0,
+            target: 8,
+        })
+    );
+    assert!(!pal3_ui.has_pal3a_quick_command(0));
+    // PAL3 F clears only the consuming slot, leaving slot 2 armed.
+    assert!(pal3_ui.has_pal3a_quick_command(2));
+    assert_eq!(
+        pal3_ui.take_pal3a_quick_command(&pal3_commands, 2),
+        Some(BattleUiCommand::Attack {
+            source: 2,
+            target: 8,
+        })
+    );
+
+    pal3_ui.record_pal3a_last_command(&BattleUiCommand::Defend { source: 0 });
+    pal3_ui.trigger_pal3a_quick_key(&pal3_commands, Pal3aQuickKey::Repeat);
+    assert!(pal3_ui.has_pal3a_quick_command(0));
+    assert!(pal3_ui.has_pal3a_quick_command(2));
+    assert_eq!(
+        pal3_ui.take_pal3a_quick_command(&pal3_commands, 0),
+        Some(BattleUiCommand::Defend { source: 0 })
+    );
+    // Native PAL3 `0x5139f1..0x513a07`: consuming Repeat clears `+0x36c` for all 5 party slots.
+    assert!(!pal3_ui.has_pal3a_quick_command(2));
+    assert_eq!(pal3_ui.take_pal3a_quick_command(&pal3_commands, 2), None);
+
+    // Native F5 (`PAL3 0x513215`, `PAL3A 0x506b68`): clears enabled/attack/magic/skill/item
+    // across all enabled party slots while preserving `negative`.
+    for (game, mut cmds) in [
+        (crate::GameType::PAL3, pal3_commands),
+        (
+            crate::GameType::PAL3A,
+            make_commands(crate::GameType::PAL3A),
+        ),
+    ] {
+        let mut f5_ui = BattleUi::default();
+        let ai = crate::openpal3::combat::battle::PlayerAiStrategy {
+            enabled: true,
+            attack: true,
+            magic: true,
+            skill: true,
+            item: true,
+            negative: true,
+        };
+        assert!(cmds.set_actor_ai(0, ai));
+        assert!(cmds.set_actor_ai(2, ai));
+        f5_ui.request_cancel_all_ai();
+        assert_eq!(f5_ui.apply_pending(&mut cmds), Ok(None));
+        for slot in [0, 2] {
+            let cleared = cmds.battle().actor(slot).unwrap().ai;
+            assert!(
+                !cleared.enabled
+                    && !cleared.attack
+                    && !cleared.magic
+                    && !cleared.skill
+                    && !cleared.item,
+                "{} F5 must clear enabled/attack/magic/skill/item for slot {slot}",
+                game.app_name()
+            );
+            assert!(
+                cleared.negative,
+                "{} F5 must preserve `negative` for slot {slot}",
+                game.app_name()
+            );
+        }
+    }
 
     // PAL3A F (Auto-Attack): picks lowest HP-ratio enemy (slot 8: 25% < slot 5: 80%).
     let mut pal3a_commands = make_commands(crate::GameType::PAL3A);

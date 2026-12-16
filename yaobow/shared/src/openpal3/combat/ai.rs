@@ -189,6 +189,19 @@ fn spell_forbidden_by_field(
     forbidden_element.is_some_and(|forbidden| spell_matches_element(spell, forbidden))
 }
 
+/// Native PAL3A `0x43268c` (`RandPercent(pct)`):
+/// computes `round(pct * 10.24f)` (`fistp`) and tests `(rng.next_u15() % 1024) < threshold`.
+fn rand_percent_1024(rng: &mut CombatRng, pct: i32) -> bool {
+    if pct <= 0 {
+        return false;
+    }
+    if pct >= 100 {
+        return true;
+    }
+    let threshold = (pct as f32 * 10.24f32).round() as u32;
+    (rng.next_u15() % 1024) < threshold
+}
+
 /// Native PAL3A `CCBRoleState::HasBFAMagic` (`0x4eb528`) / `GetBestBFAMagic` (`0x4eb68a`):
 /// returns the first affordable BFA spell (`0x108..=0x10c`) carried by the enemy role.
 fn select_bfa_spell(profile: &EnemyAiProfile, data: &StatsData, mp: i32) -> Option<u32> {
@@ -401,7 +414,7 @@ fn choose_action(
                     if five_lineup_element == 0 {
                         if let Some(bfa_id) = select_bfa_spell(profile, data, source_mp) {
                             let pct = if is_boss { 70 } else { 90 };
-                            if (rng.next_u15() % 100) < pct {
+                            if rand_percent_1024(rng, pct) {
                                 return Ok(Some(EnemyAction::Spell {
                                     spell_id: bfa_id,
                                     target: None,
@@ -414,7 +427,7 @@ fn choose_action(
                         .any(|&id| (0x108..=0x10c).contains(&id))
                     {
                         let pct = if is_boss { 60 } else { 50 };
-                        if (rng.next_u15() % 100) < pct
+                        if rand_percent_1024(rng, pct)
                             && let Some((spell_id, is_area)) = select_bfa_attack_spell(
                                 profile,
                                 data,
@@ -427,6 +440,43 @@ fn choose_action(
                                 spell_id,
                                 target: (!is_area).then_some(slot),
                             }));
+                        }
+                    }
+                    // Native PAL3A `0x4cb2c7..0x4cb30e` (healthy 60%), `0x4cb913..0x4cb95a`
+                    // (wounded 50%), `0x4cbf8c..0x4cbfce` (critical 40%):
+                    // boss carrying `0x112` (`IsHaveCallupMagic`, `0x4e5a34`) casts it via
+                    // `CastSpecifyMagic` (`0x4cd774`) when `GetAliveRoleNum(enemy) == 1` (`0x4e5a51`).
+                    if is_boss && profile.spells.contains(&0x112) {
+                        let alive_enemies = actors[5..]
+                            .iter()
+                            .flatten()
+                            .filter(|a| {
+                                a.vitals.enabled && !a.vitals.removed && a.vitals.current.hp > 0
+                            })
+                            .count();
+                        if alive_enemies == 1 {
+                            let pct = if healthy {
+                                60
+                            } else if critical {
+                                40
+                            } else {
+                                50
+                            };
+                            if rand_percent_1024(rng, pct)
+                                && let Some(spell) = data.magic(0x112)
+                                && spell.mp_cost <= source_mp
+                                && !spell_forbidden_by_field(spell, forbidden_element)
+                            {
+                                let target = match spell.target_mode {
+                                    1 => Some(source),
+                                    3 => Some(slot),
+                                    _ => None,
+                                };
+                                return Ok(Some(EnemyAction::Spell {
+                                    spell_id: 0x112,
+                                    target,
+                                }));
+                            }
                         }
                     }
                 }
@@ -622,7 +672,9 @@ pub(super) fn is_enemy_ai_selectable_spell(
     spell: &fileformats::pal3::gdb::MagicDefinition,
     game: crate::GameType,
 ) -> bool {
-    if game == crate::GameType::PAL3 && spell.id == 7710 {
+    if (game == crate::GameType::PAL3 && spell.id == 7710)
+        || (game == crate::GameType::PAL3A && spell.id == 0x112)
+    {
         return false;
     }
     matches!((spell.kind, spell.target_mode), (1 | 3, 1 | 2) | (2, 3 | 4))

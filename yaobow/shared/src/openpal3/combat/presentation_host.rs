@@ -2376,6 +2376,9 @@ impl BattlePresentationHost {
     }
 
     fn dispatch_pending_ui_command(&mut self, report: &mut PresentationHostStep) {
+        if self.ui.take_cancel_all_ai_request() {
+            self.commands.cancel_all_party_ai();
+        }
         let Some(command) = self.ui.take_pending() else {
             return;
         };

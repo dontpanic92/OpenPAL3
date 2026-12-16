@@ -620,6 +620,10 @@ impl BattleCommands {
         self.battle.set_actor_ai(slot, ai)
     }
 
+    pub fn cancel_all_party_ai(&mut self) -> bool {
+        self.battle.cancel_all_party_ai()
+    }
+
     /// Native `0x513ab8` (`0x4db750(slot, 0, 0, 0)`): resets a ready incapacitated actor's
     /// ATB meter after its turn-boundary status timers have ticked.
     pub(super) fn skip_incapacitated_turn(&mut self, slot: usize) {
