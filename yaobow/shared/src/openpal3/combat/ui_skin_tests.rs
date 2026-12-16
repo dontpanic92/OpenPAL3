@@ -1872,6 +1872,22 @@ fn shipped_pal3a_loads_native_3d_target_pointer_cvd() {
     assert!((enemy_pointer.transform().borrow().matrix()[0][3] - 10.0).abs() < 1e-5);
     arena.set_target_pointer(5, None);
     assert!(!enemy_pointer.visible());
+
+    // Native PAL3/PAL3A Five-Element Lineup ground array (`fivelineup.tga` + `fivelineup_center.tga`).
+    let [outer, center] = arena.five_lineup_quads();
+    let outer = outer.expect("shipped PAL3A fivelineup.tga should load");
+    let center = center.expect("shipped PAL3A fivelineup_center.tga should load");
+    assert!(!outer.visible(), "five lineup outer quad must start hidden");
+    assert!(
+        !center.visible(),
+        "five lineup center quad must start hidden"
+    );
+    arena.set_five_lineup_visible(true);
+    assert!(outer.visible());
+    assert!(center.visible());
+    arena.set_five_lineup_visible(false);
+    assert!(!outer.visible());
+    assert!(!center.visible());
 }
 
 #[test]

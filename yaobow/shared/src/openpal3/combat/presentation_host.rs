@@ -1019,6 +1019,8 @@ impl BattlePresentationHost {
             self.ui.cancel();
             self.commands.set_selection_source(None);
         }
+        self.arena
+            .set_five_lineup_visible(self.ui.native_selected_source().is_some());
     }
 
     pub(crate) fn set_ui_skin(

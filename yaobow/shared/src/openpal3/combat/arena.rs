@@ -3,10 +3,13 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal3::scene_names::SceneNames;
 use ini::Ini;
+use mini_fs::StoreExt;
 use radiance::{
-    comdef::{IEntity, IEntityExt, IScene, ISceneExt},
+    comdef::{IEntity, IEntityExt, IScene, ISceneExt, IStaticMeshComponent},
+    components::mesh::{Geometry, StaticMeshComponent, TexCoord},
     math::{Mat44, Vec3},
-    scene::{Camera, CoreScene},
+    rendering::{BlendMode, CullMode, DepthMode, SimpleMaterialDef},
+    scene::{Camera, CoreEntity, CoreScene},
 };
 
 use crate::openpal3::{
@@ -72,6 +75,8 @@ pub struct ArenaConfig {
     mappings: SceneNames,
     positions: [Vec3; ACTOR_SLOTS],
     party_lineup: [f32; 3],
+    party_lineup_radius: f32,
+    party_lineup_roll: f32,
 }
 
 pub struct ArenaSelection {
@@ -146,10 +151,33 @@ impl ArenaConfig {
             // Native 0x5119b0 stores original XYZ without POL/MV3 reflection.
             party_lineup[axis] = value;
         }
+        let parse_optional_f32 = |key: &str| -> Result<f32> {
+            let Some(raw) = lineup.get(key) else {
+                return Ok(0.);
+            };
+            let value: f32 = raw
+                .split(';')
+                .next()
+                .unwrap()
+                .trim()
+                .parse()
+                .with_context(|| format!("Invalid [FiveLineup] {key}"))?;
+            if !value.is_finite() {
+                bail!("Nonfinite [FiveLineup] {key}");
+            }
+            Ok(value)
+        };
+        let party_lineup_radius = parse_optional_f32("radius")?;
+        if party_lineup_radius < 0. {
+            bail!("Negative [FiveLineup] radius");
+        }
+        let party_lineup_roll = parse_optional_f32("roll")?;
         Ok(Self {
             mappings: SceneNames::parse(mapping),
             positions,
             party_lineup,
+            party_lineup_radius,
+            party_lineup_roll,
         })
     }
 
@@ -213,6 +241,105 @@ impl ArenaConfig {
 pub(crate) const TARGET_POINTER_MODEL_PATH: &str =
     "/basedata/basedata/ui/combat/pointer/pointer.cvd";
 
+/// Native `CCBScene::Create` (`PAL3 0x50fffc`/`0x510045`, `PAL3A 0x503ef7`/`0x503f3c`)
+/// Five-Element Lineup ground array textures rendered with `gfxscript\additiveblend.gbf`
+/// at alpha `0x3c` (`60`) during player command/lineup stages (`PAL3 0x4fc634..0x4fc66e`).
+pub(crate) const FIVE_LINEUP_TEXTURE_PATH: &str = "/basedata/basedata/cbScene/fivelineup.tga";
+pub(crate) const FIVE_LINEUP_CENTER_TEXTURE_PATH: &str =
+    "/basedata/basedata/cbScene/fivelineup_center.tga";
+const FIVE_LINEUP_STAGE_ALPHA: f32 = 60.0 / 255.0;
+
+/// Native `CCBScene::UpdateFiveLineup` (`PAL3 0x5107c0..0x510a63`) outer & center
+/// ground-quad vertices in OpenPAL3's X/Z-reflected arena coordinates.
+pub(crate) fn five_lineup_quad_vertices(
+    center: [f32; 3],
+    radius: f32,
+    roll: f32,
+) -> ([Vec3; 4], [Vec3; 4]) {
+    let sin = f64::from(roll).sin() as f32;
+    let cos = f64::from(roll).cos() as f32;
+    let outer_local = [
+        [-radius, -radius],
+        [radius, -radius],
+        [radius, radius],
+        [-radius, radius],
+    ];
+    // Native 0x5108ce..0x510a5d rotates (x, z) by `roll`, adds (center.x, center.z),
+    // sets Y=0.5, then OpenPAL3 reflects X/Z to match POL/MV3 arena coordinates.
+    let outer = outer_local.map(|[x, z]| {
+        let rx = x * cos + z * sin + center[0];
+        let rz = z * cos - x * sin + center[2];
+        Vec3::new(-rx, 0.5, -rz)
+    });
+    // Native 0x5107fe..0x510876 builds an unrotated half-radius center quad; lift
+    // slightly above the Y=0 arena floor to avoid z-fighting.
+    let half = radius * 0.5;
+    let center_quad = [
+        Vec3::new(-(center[0] - half), 0.55, -(center[2] - half)),
+        Vec3::new(-(center[0] + half), 0.55, -(center[2] - half)),
+        Vec3::new(-(center[0] + half), 0.55, -(center[2] + half)),
+        Vec3::new(-(center[0] - half), 0.55, -(center[2] + half)),
+    ];
+    (outer, center_quad)
+}
+
+fn build_five_lineup_quad(
+    assets: &AssetManager,
+    texture_path: &str,
+    entity_name: &str,
+    material_name: &str,
+    verts: [Vec3; 4],
+) -> Option<ComRc<IEntity>> {
+    use std::io::Read;
+    let tga_path = std::path::Path::new(texture_path);
+    let dds_path = tga_path.with_extension("dds");
+    let mut file = assets
+        .vfs()
+        .open(&dds_path)
+        .or_else(|_| assets.vfs().open(tga_path))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let mut image = image::load_from_memory(&bytes)
+        .or_else(|_| image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga))
+        .ok()?
+        .flipv()
+        .to_rgba8();
+    // Radiance `BlendMode::Additive` uses (ONE, ONE); premultiply RGB by
+    // (pixel_alpha / 255) * (0x3c / 255) to match native D3D9 (SRC_ALPHA, ONE) at alpha 0x3c.
+    for px in image.pixels_mut() {
+        let scale = (f32::from(px[3]) / 255.0) * FIVE_LINEUP_STAGE_ALPHA;
+        px[0] = (f32::from(px[0]) * scale).round().clamp(0.0, 255.0) as u8;
+        px[1] = (f32::from(px[1]) * scale).round().clamp(0.0, 255.0) as u8;
+        px[2] = (f32::from(px[2]) * scale).round().clamp(0.0, 255.0) as u8;
+        px[3] = 255;
+    }
+    let texcoords = vec![
+        TexCoord::new(0.0, 0.0),
+        TexCoord::new(1.0, 0.0),
+        TexCoord::new(1.0, 1.0),
+        TexCoord::new(0.0, 1.0),
+    ];
+    let indices = vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2];
+    let material = SimpleMaterialDef::create_with_image(material_name, Some(image))
+        .with_blend(BlendMode::Additive)
+        .with_depth(DepthMode::TestOnly)
+        .with_cull(CullMode::None)
+        .make_unique();
+    let geometry = Geometry::new(
+        &verts,
+        None,
+        std::slice::from_ref(&texcoords),
+        indices,
+        material,
+    );
+    let entity = CoreEntity::create(entity_name.to_string(), true);
+    let mesh = StaticMeshComponent::new(entity.clone(), vec![geometry], assets.component_factory());
+    entity.add_component(IStaticMeshComponent::uuid(), ComRc::from_object(mesh));
+    entity.set_visible(false);
+    Some(entity)
+}
+
 /// Native `CBStage::Render` (`PAL3 0x4fc4a4..0x4fc57e`, `PAL3A 0x4ed8e3..0x4ed995`
 /// and `0x4edac9..0x4edb7b`) world transform for a selected slot's 3D target pointer:
 /// `Translate(anchor.x, anchor.y + 6.0 + 5.0 * s, anchor.z) * Scale(1.0, 1.0 + 0.2 * s, 1.0)`
@@ -237,6 +364,7 @@ pub struct BattleArena {
     action_clips: super::action_clips::CombatActionClips,
     actors: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
     target_pointers: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
+    five_lineup_quads: [Option<ComRc<IEntity>>; 2],
 }
 
 impl BattleArena {
@@ -261,6 +389,7 @@ impl BattleArena {
             action_clips: super::action_clips::CombatActionClips::for_game(crate::GameType::PAL3),
             actors: std::array::from_fn(|_| None),
             target_pointers: std::array::from_fn(|_| None),
+            five_lineup_quads: [None, None],
         }
     }
 
@@ -347,6 +476,33 @@ impl BattleArena {
             scene.add_entity(entity.clone());
             Some(entity)
         });
+        let five_lineup_quads = if config.party_lineup_radius > 0.0 {
+            let (outer_verts, center_verts) = five_lineup_quad_vertices(
+                config.party_lineup,
+                config.party_lineup_radius,
+                config.party_lineup_roll,
+            );
+            let outer = build_five_lineup_quad(
+                assets,
+                FIVE_LINEUP_TEXTURE_PATH,
+                "battle-five-lineup",
+                "battle_five_lineup",
+                outer_verts,
+            );
+            let center = build_five_lineup_quad(
+                assets,
+                FIVE_LINEUP_CENTER_TEXTURE_PATH,
+                "battle-five-lineup-center",
+                "battle_five_lineup_center",
+                center_verts,
+            );
+            for entity in [&outer, &center].into_iter().flatten() {
+                scene.add_entity(entity.clone());
+            }
+            [outer, center]
+        } else {
+            [None, None]
+        };
         Ok(Self {
             scene,
             selection,
@@ -357,7 +513,23 @@ impl BattleArena {
             action_clips: super::action_clips::CombatActionClips::for_game(assets.game()),
             actors: std::array::from_fn(|_| None),
             target_pointers,
+            five_lineup_quads,
         })
+    }
+
+    /// Shows or hides the native Five-Element Lineup ground array (`fivelineup.tga` +
+    /// `fivelineup_center.tga`) during player command/lineup stages (`PAL3 0x4fc634..0x4fc66e`).
+    pub(super) fn set_five_lineup_visible(&self, visible: bool) {
+        for quad in self.five_lineup_quads.iter().flatten() {
+            if quad.visible() != visible {
+                quad.set_visible(visible);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn five_lineup_quads(&self) -> [Option<ComRc<IEntity>>; 2] {
+        self.five_lineup_quads.clone()
     }
 
     /// Shows or hides the native 3D target-picking pointer (`pointer.cvd`) for `slot`.
@@ -801,6 +973,35 @@ mod tests {
                     .unwrap();
             assert!(invalid.select("q01", "x", 0).is_err());
         }
+    }
+
+    #[test]
+    fn five_lineup_quad_geometry_matches_native_rotation_and_config_parsing() {
+        let with_radius = format!("{}radius=120.0 ; native\nroll=1.5707964\n", combat());
+        let config = ArenaConfig::parse("", &with_radius).unwrap();
+        assert!((config.party_lineup_radius - 120.0).abs() < 1e-5);
+        assert!((config.party_lineup_roll - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+
+        let neg = format!("{}radius=-5.0\n", combat());
+        assert!(ArenaConfig::parse("", &neg).is_err());
+
+        // Native 0x5107c0..0x510a63: outer rotated by roll, center unrotated at half radius.
+        let (outer, center) = five_lineup_quad_vertices([10.0, 0.0, -30.0], 100.0, 0.0);
+        assert!((outer[0].x - 90.0).abs() < 1e-4);
+        assert!((outer[0].y - 0.5).abs() < 1e-4);
+        assert!((outer[0].z - 130.0).abs() < 1e-4);
+        assert!((outer[2].x - -110.0).abs() < 1e-4);
+        assert!((outer[2].z - -70.0).abs() < 1e-4);
+        assert!((center[0].x - 40.0).abs() < 1e-4);
+        assert!((center[0].z - 80.0).abs() < 1e-4);
+        assert!((center[2].x - -60.0).abs() < 1e-4);
+        assert!((center[2].z - -20.0).abs() < 1e-4);
+
+        // 90-degree roll maps [-r, -r] -> [-r, +r] in native XZ, then reflects X/Z.
+        let (rot, _) =
+            five_lineup_quad_vertices([0.0, 0.0, 0.0], 100.0, std::f32::consts::FRAC_PI_2);
+        assert!((rot[0].x - 100.0).abs() < 1e-3);
+        assert!((rot[0].z - -100.0).abs() < 1e-3);
     }
 
     #[test]

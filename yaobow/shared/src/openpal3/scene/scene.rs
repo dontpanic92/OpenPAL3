@@ -2442,6 +2442,35 @@ impl ScnScene {
         None
     }
 
+    /// Native PAL3 `0x40c80d..0x40c946` (item `6403` Sight / 窥敌水):
+    /// returns `(world_head_anchor, group_count)` for each active visible `b1 == 2` monster.
+    pub fn active_monster_sight_markers(&self) -> Vec<([f32; 3], u8)> {
+        let sources = self.source_role_entities.borrow();
+        let mut markers = Vec::new();
+        for (source_ordinal, role) in self.scn_file.roles.iter().enumerate() {
+            if role.b1 != 2 {
+                continue;
+            }
+            let count = (role.path_mode & 0xff) as u8;
+            let Some(Some(enemy_entity)) = sources.get(source_ordinal) else {
+                continue;
+            };
+            if !enemy_entity.visible() {
+                continue;
+            }
+            let Some(enemy_rc) = RoleController::get_role_controller(enemy_entity.clone()) else {
+                continue;
+            };
+            let enemy_ctrl = enemy_rc.inner::<RoleController>();
+            if !enemy_ctrl.is_active() {
+                continue;
+            }
+            let pos = enemy_entity.transform().borrow().position();
+            markers.push(([pos.x, pos.y + 80.0, pos.z], count));
+        }
+        markers
+    }
+
     /// All role entities currently in the scene (named `ROLE_<n>`).
     pub fn role_entities(&self) -> Vec<ComRc<IEntity>> {
         self.scene

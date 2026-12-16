@@ -812,15 +812,66 @@ impl AdventureDirectorProps {
                 .advance_encounter_helpers(delta_sec);
         }
 
+        let helpers = self
+            .sce_vm
+            .global_state()
+            .persistent_state()
+            .encounter_helpers();
+        if helpers.sight
+            && self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3
+            && let Some(scene) = self.scene_manager.scene()
+            && let Some(scene_rc) = self.scene_manager.scn_scene()
+        {
+            let scn = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
+            let markers = scn.active_monster_sight_markers();
+            if !markers.is_empty() {
+                let ui = self.ui.ui();
+                let [display_w, display_h] = ui.io().display_size;
+                if display_w.is_finite()
+                    && display_h.is_finite()
+                    && display_w > 0.0
+                    && display_h > 0.0
+                {
+                    let camera = scene.camera();
+                    let world = camera.transform().matrix();
+                    let cam_pos = camera.transform().position();
+                    let proj = camera.projection_matrix();
+                    let draw_list = ui.get_background_draw_list();
+                    let color = [200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 128.0 / 255.0];
+                    for (anchor, count) in markers {
+                        let v = radiance::math::Vec3::new(anchor[0], anchor[1], anchor[2]);
+                        let delta = radiance::math::Vec3::sub(&v, &cam_pos);
+                        let local: [f32; 3] = std::array::from_fn(|axis| {
+                            (f64::from(delta.x) * f64::from(world[0][axis])
+                                + f64::from(delta.y) * f64::from(world[1][axis])
+                                + f64::from(delta.z) * f64::from(world[2][axis]))
+                                as f32
+                        });
+                        if local.iter().any(|x| !x.is_finite()) || local[2] >= -f32::EPSILON {
+                            continue;
+                        }
+                        // Native PAL3 `0x40c916`: subtract 0.05 (`[0x56a778]`) from NDC X.
+                        let ndc_x = (-f64::from(local[0]) / f64::from(local[2])
+                            * f64::from(proj[0][0])) as f32
+                            - 0.05;
+                        let ndc_y = (-f64::from(local[1]) / f64::from(local[2])
+                            * f64::from(proj[1][1])) as f32;
+                        if ndc_x.is_finite() && ndc_y.is_finite() {
+                            let screen = [
+                                (ndc_x + 1.0) * 0.5 * display_w,
+                                (1.0 - ndc_y) * 0.5 * display_h,
+                            ];
+                            draw_list.add_text(screen, color, format!("{count}"));
+                        }
+                    }
+                }
+            }
+        }
+
         if self.sce_vm.global_state().story_battle().trial_enabled()
             && !self.sce_vm.global_state().story_battle().suspended()
             && self.sce_vm.state().asset_mgr().game().is_pal3_family()
         {
-            let helpers = self
-                .sce_vm
-                .global_state()
-                .persistent_state()
-                .encounter_helpers();
             let trigger = self
                 .scene_manager
                 .get_resolved_role(self.sce_vm.state(), -1)
