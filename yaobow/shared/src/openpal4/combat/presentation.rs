@@ -216,6 +216,10 @@ struct ActorVisual {
     model_name: String,
     entity: ComRc<IEntity>,
     anim: Option<ComRc<IPal4ActorAnimationController>>,
+    /// Active alternate action model created by native `cbRole::playAction`
+    /// (`pal4_dump.exe` `0x5391e0..0x539390`) when `<clip>.anm` lives in
+    /// `PALActor/<model_name><clip>/` instead of `PALActor/<model_name>/`.
+    alt_model: Option<(String, ComRc<IEntity>, Option<ComRc<IPal4ActorAnimationController>>)>,
     home_pos: Vec3,
     facing_target: Vec3,
     lunge_target: Option<Vec3>,
@@ -227,6 +231,15 @@ struct ActorVisual {
     dead: bool,
     /// Countdown (seconds) before hiding a defeated enemy corpse after its `Z04` death clip.
     death_hide_timer: f32,
+}
+
+impl ActorVisual {
+    fn restore_base_model(&mut self) {
+        if let Some((_, ref alt_ent, _)) = self.alt_model {
+            alt_ent.set_visible(false);
+        }
+        self.entity.set_visible(true);
+    }
 }
 
 pub struct CombatPresentation {
@@ -461,6 +474,7 @@ impl CombatPresentation {
                     model_name,
                     entity,
                     anim,
+                    alt_model: None,
                     home_pos,
                     facing_target,
                     lunge_target: None,
@@ -1207,6 +1221,7 @@ impl CombatPresentation {
             if actor.action_recover_timer > 0.0 {
                 actor.action_recover_timer -= dt;
                 if actor.action_recover_timer <= 0.0 && !actor.dead {
+                    actor.restore_base_model();
                     if let Some(ref ctrl) = actor.anim {
                         ctrl.play_default();
                     }
@@ -1548,12 +1563,61 @@ impl CombatPresentation {
         if actor.dead {
             return;
         }
-        if let Some(ref ctrl) = actor.anim {
-            if self.loader.load_animation(&actor.model_name, clip).is_ok() {
+        if self.loader.load_animation(&actor.model_name, clip).is_ok() {
+            actor.restore_base_model();
+            if let Some(ref ctrl) = actor.anim {
                 ctrl.play_action(clip, config);
                 actor.action_recover_timer = 0.75;
-            } else if clip != "Z03" && self.loader.load_animation(&actor.model_name, "Z03").is_ok()
-            {
+            }
+            return;
+        }
+
+        // Native `cbRole::playAction` (`pal4_dump.exe` `0x5391e0..0x539390`):
+        // when `<clip>.anm` is absent from the base role model folder, swap to
+        // the alternate action model `PALActor/<base_model><clip>/` (e.g. `101T01`,
+        // `101J33`) at the same position and facing, then restore on recovery.
+        if actor.side == CombatSide::Player {
+            let alt_name = format!("{}{}", actor.model_name, clip);
+            if self.loader.load_animation(&alt_name, clip).is_ok() {
+                let reuse = actor
+                    .alt_model
+                    .as_ref()
+                    .map(|(n, _, _)| n == &alt_name)
+                    .unwrap_or(false);
+                if !reuse {
+                    if let Some((_, old_ent, _)) = actor.alt_model.take() {
+                        old_ent.set_visible(false);
+                    }
+                    let alt_ent_name = format!("combat_alt_{}_{}", id, alt_name);
+                    if let Ok(alt_ent) = self.loader.load_actor(&alt_ent_name, &alt_name, None) {
+                        alt_ent.load();
+                        self.scene.add_entity(alt_ent.clone());
+                        let alt_ctrl = alt_ent
+                            .get_component(IPal4ActorAnimationController::uuid())
+                            .and_then(|c| c.query_interface::<IPal4ActorAnimationController>());
+                        actor.alt_model = Some((alt_name, alt_ent, alt_ctrl));
+                    }
+                }
+                if let Some((_, ref alt_ent, ref alt_ctrl)) = actor.alt_model {
+                    orient_actor_toward(
+                        &mut alt_ent.transform().borrow_mut(),
+                        actor.home_pos,
+                        actor.facing_target,
+                    );
+                    actor.entity.set_visible(false);
+                    alt_ent.set_visible(true);
+                    if let Some(ctrl) = alt_ctrl {
+                        ctrl.play_action(clip, config);
+                    }
+                    actor.action_recover_timer = 1.6;
+                    return;
+                }
+            }
+        }
+
+        actor.restore_base_model();
+        if let Some(ref ctrl) = actor.anim {
+            if clip != "Z03" && self.loader.load_animation(&actor.model_name, "Z03").is_ok() {
                 ctrl.play_action("Z03", config);
                 actor.action_recover_timer = 0.75;
             }
