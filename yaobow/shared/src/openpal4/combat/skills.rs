@@ -616,6 +616,28 @@ fn execute_single_skill(
             }
         }
 
+        // 9112: Magic damage multiplier additive (`pal4_dump.exe` `0x0057f680`:
+        // calls `target->vtable[+0x38](0, p[0])` -> `floatAttr[0]` at `actor + 0x248`).
+        9112 => {
+            let delta = p[0];
+            for &tid in targets {
+                if let Some(tgt) = sim.combatant_mut(tid) {
+                    tgt.stats.magic_atk_mult = (tgt.stats.magic_atk_mult + delta).max(0.0);
+                }
+            }
+        }
+
+        // 9113: Physical damage multiplier additive (`pal4_dump.exe` `0x0057f6a0`:
+        // calls `target->vtable[+0x38](1, p[0])` -> `floatAttr[1]` at `actor + 0x24c`).
+        9113 => {
+            let delta = p[0];
+            for &tid in targets {
+                if let Some(tgt) = sim.combatant_mut(tid) {
+                    tgt.stats.phys_atk_mult = (tgt.stats.phys_atk_mult + delta).max(0.0);
+                }
+            }
+        }
+
         // 9114: Passive race damage multiplier (`猎兽`, `pal4_dump.exe` `0x0057f6c0`):
         // `p[0]` in `50..=56` (`Race` 0..=6; `56` = Beast), adds `p[1]` to `RACE_ATK_MULT_{race}`.
         9114 => {
@@ -887,6 +909,21 @@ fn execute_single_skill(
         // 9120 / 9121: Map-only items (no-op in combat).
         9120 | 9121 => {}
 
+        // 9122: Kill all other allies on caster's side (`pal4_dump.exe` `0x0057fe10`:
+        // calls `caster->vtable[+0x160](&allies)`, and for every `ally != caster` sets HP = 0
+        // via `vtable[+0x44](7, 0)` and triggers death via `vtable[+0x184]()`).
+        9122 => {
+            let victims: Vec<(CombatantId, i32)> = sim
+                .combatants
+                .iter()
+                .filter(|c| c.side == caster.side && c.id != caster_id && c.alive())
+                .map(|c| (c.id, c.hp))
+                .collect();
+            for (vid, lethal_hp) in victims {
+                sim.apply_damage(vid, lethal_hp, Some(caster_id), events);
+            }
+        }
+
         // 9123: Money transfer (`招财进宝` / `灵猴探宝`, `pal4_dump.exe` `0x0057feb0`):
         // subtracts `ftol(p[0])` gold from target (`vtable[+0x16c](-amt)`) and adds to caster.
         9123 => {
@@ -1013,12 +1050,28 @@ fn execute_single_skill(
                 if !tgt.alive() || !sim.rng.chance(prob) {
                     continue;
                 }
-                let immunity = tgt.stats.immunities.mortal.clamp(0.0, 1.0);
+                let immunity = read_combatant_attr(&tgt, 77).clamp(0.0, 1.0);
                 if immunity >= 1.0 || (immunity > 0.0 && sim.rng.chance(immunity)) {
                     continue;
                 }
                 let lethal = tgt.hp;
                 sim.apply_damage(tid, lethal, Some(caster_id), events);
+            }
+        }
+
+        // 9128 / 9129: Set attributes `p[0..=8]` in `0x8f7958` (`0x5806d0`) on target to
+        // `1.0` (`9128`, `pal4_dump.exe` `0x005802b0`) or `0.0` (`9129`, `0x005802f0`).
+        9128 | 9129 => {
+            let value = if skill.function == 9128 { 1.0 } else { 0.0 };
+            for &tid in targets {
+                if let Some(tgt) = sim.combatant_mut(tid) {
+                    for &raw in p.iter() {
+                        let attr_id = raw as i32;
+                        if (1..=77).contains(&attr_id) {
+                            set_combatant_attr(tgt, attr_id, value);
+                        }
+                    }
+                }
             }
         }
 
@@ -1356,6 +1409,65 @@ fn read_combatant_attr(target: &Combatant, attr_id: i32) -> f32 {
             (target.stats.immunities.mortal + bonus).clamp(0.0, 1.0)
         }
         _ => 0.0,
+    }
+}
+
+/// Sets a combatant's attribute from the `pal4_dump.exe` `0x008f7958` (`0x005806d0`) table
+/// via `attr->vtable[+8](target, value)` (`0x0057c110` -> `0x005ecf70`).
+/// Used by skill functions `9128` (`value = 1.0`) and `9129` (`value = 0.0`).
+fn set_combatant_attr(target: &mut Combatant, attr_id: i32, value: f32) {
+    match attr_id {
+        17 => target.stats.additional_critical = value,
+        18 => target.stats.fend_off = value,
+        19 => target.stats.additional_hitting = value,
+        20 => target.stats.extract[0] = value,
+        22 => target.stats.react[0] = value,
+        28..=32 => target.stats.extract[(attr_id - 27) as usize] = value,
+        33..=37 => target.stats.react[(attr_id - 32) as usize] = value,
+        39..=47 => {
+            if attr_id == 47 {
+                target.stats.pay_for_spare = value;
+            }
+            let key = format!("EAST_{attr_id}");
+            for status in &mut target.statuses {
+                if status.stat_deltas.contains_key(&key) {
+                    status.stat_deltas.insert(key.clone(), value);
+                }
+            }
+            if value != 0.0
+                && !target
+                    .statuses
+                    .iter()
+                    .any(|s| s.stat_deltas.contains_key(&key))
+            {
+                let mut stat_deltas = BTreeMap::new();
+                stat_deltas.insert(key, value);
+                target.statuses.push(ActiveStatus {
+                    skill_id: 0,
+                    status_id: 0,
+                    mutex_id: 0,
+                    kind: StatusKind::StatMod,
+                    remaining_turns: -1,
+                    stat_deltas,
+                    ..Default::default()
+                });
+            }
+        }
+        48 => target.stats.phys_atk_mult = value.max(0.0),
+        49 => target.stats.magic_atk_mult = value.max(0.0),
+        58 => target.stats.immunities.water = value,
+        59 => target.stats.immunities.fire = value,
+        60 => target.stats.immunities.thunder = value,
+        61 => target.stats.immunities.air = value,
+        62 => target.stats.immunities.earth = value,
+        63 => target.stats.immunities.bondage = value,
+        64 => target.stats.immunities.seal = value,
+        65 => target.stats.immunities.forbidden = value,
+        66 => target.stats.immunities.sleep = value,
+        67 => target.stats.immunities.mad = value,
+        68 => target.stats.immunities.disorder = value,
+        77 => target.stats.immunities.mortal = value,
+        _ => {}
     }
 }
 
@@ -2482,5 +2594,114 @@ mod tests {
             2
         );
         assert!(sim.combatants.iter().any(|c| c.monster_id == Some(9901)));
+    }
+
+    #[test]
+    fn skill_9112_9113_9122_9128_9129_match_binary_semantics() {
+        let mut gp = GameplayCatalog::default();
+        // 9112: magic_atk_mult += 0.25 (`floatAttr[0]`).
+        gp.skills.insert(
+            9912,
+            SkillDefinition {
+                kind: 0,
+                function: 9112,
+                trigger: 2,
+                duration: 0,
+                parameters: [0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9113: phys_atk_mult += 0.50 (`floatAttr[1]`).
+        gp.skills.insert(
+            9913,
+            SkillDefinition {
+                kind: 0,
+                function: 9113,
+                trigger: 2,
+                duration: 0,
+                parameters: [0.50, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9122: kill all other allies on caster's side (preserving caster & enemies).
+        gp.skills.insert(
+            9922,
+            SkillDefinition {
+                kind: 0,
+                function: 9122,
+                trigger: 2,
+                duration: 0,
+                parameters: [0.0; 9],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9128: set attr 63 (Bound immunity) & 77 (Mortal immunity) to 1.0.
+        gp.skills.insert(
+            9928,
+            SkillDefinition {
+                kind: 0,
+                function: 9128,
+                trigger: 2,
+                duration: 0,
+                parameters: [63.0, 77.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9129: clear attr 63 & 77 back to 0.0.
+        gp.skills.insert(
+            9929,
+            SkillDefinition {
+                kind: 0,
+                function: 9129,
+                trigger: 2,
+                duration: 0,
+                parameters: [63.0, 77.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+
+        let p0 = make_unit(0, CombatSide::Player, 500);
+        let e0 = make_unit(1, CombatSide::Enemy, 500);
+        let e1 = make_unit(2, CombatSide::Enemy, 500);
+        let e2 = make_unit(3, CombatSide::Enemy, 500);
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, e0, e1, e2],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+
+        // 9112 & 9113: additively modify magic_atk_mult / phys_atk_mult.
+        execute_skill_chain(&mut sim, 0, 9912, None, 0.0, &[0], &mut events, 0);
+        execute_skill_chain(&mut sim, 0, 9913, None, 0.0, &[0], &mut events, 0);
+        assert!((sim.combatant(0).unwrap().magic_atk_mult() - 1.25).abs() < 1e-4);
+        assert!((sim.combatant(0).unwrap().phys_atk_mult() - 1.50).abs() < 1e-4);
+
+        // 9128 sets Bound (63) & Mortal (77) immunities to 1.0; 9129 clears them to 0.0.
+        execute_skill_chain(&mut sim, 0, 9928, None, 0.0, &[0], &mut events, 0);
+        assert!((read_combatant_attr(sim.combatant(0).unwrap(), 63) - 1.0).abs() < 1e-4);
+        assert!((read_combatant_attr(sim.combatant(0).unwrap(), 77) - 1.0).abs() < 1e-4);
+        execute_skill_chain(&mut sim, 0, 9929, None, 0.0, &[0], &mut events, 0);
+        assert!((read_combatant_attr(sim.combatant(0).unwrap(), 63) - 0.0).abs() < 1e-4);
+        assert!((read_combatant_attr(sim.combatant(0).unwrap(), 77) - 0.0).abs() < 1e-4);
+
+        // 9122 cast by e0 kills allied minions e1 & e2, leaving caster e0 and player p0 alive.
+        execute_skill_chain(&mut sim, 1, 9922, None, 0.0, &[0], &mut events, 0);
+        assert!(sim.combatant(0).unwrap().alive());
+        assert!(sim.combatant(1).unwrap().alive());
+        assert!(!sim.combatant(2).unwrap().alive());
+        assert!(!sim.combatant(3).unwrap().alive());
     }
 }

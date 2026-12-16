@@ -121,6 +121,10 @@ pub struct CombatantStats {
     pub additional_hitting: f32,
     pub counterpunch_rate: f32,
     pub pay_for_spare: f32,
+    /// `floatAttr[0]` (`actor + 0x248`, modified by skill fn `9112` `0x0057f680`).
+    pub magic_atk_mult: f32,
+    /// `floatAttr[1]` (`actor + 0x24c`, modified by skill fn `9113` `0x0057f6a0`).
+    pub phys_atk_mult: f32,
     pub race: i32,
     pub immunities: MonsterImmunities,
 }
@@ -147,6 +151,8 @@ impl Default for CombatantStats {
             additional_hitting: 0.0,
             counterpunch_rate: 0.0,
             pay_for_spare: 0.0,
+            magic_atk_mult: 1.0,
+            phys_atk_mult: 1.0,
             race: 0,
             immunities: MonsterImmunities::default(),
         }
@@ -207,6 +213,8 @@ impl CombatantStats {
             additional_hitting: rate("CA_ADDITIONAL_HITTING"),
             counterpunch_rate: rate("CA_COUNTERPUNCH_RATE"),
             pay_for_spare: rate("CA_PAY_FOR_SPARE"),
+            magic_atk_mult: 1.0,
+            phys_atk_mult: 1.0,
             race,
             immunities,
         }
@@ -534,15 +542,21 @@ impl Combatant {
     }
 
     pub fn phys_atk_mult(&self) -> f32 {
-        self.statuses
-            .iter()
-            .fold(1.0_f32, |acc, s| acc * s.phys_atk_mult)
+        (self.stats.phys_atk_mult
+            * self
+                .statuses
+                .iter()
+                .fold(1.0_f32, |acc, s| acc * s.phys_atk_mult))
+        .max(0.0)
     }
 
     pub fn magic_atk_mult(&self) -> f32 {
-        self.statuses
-            .iter()
-            .fold(1.0_f32, |acc, s| acc * s.magic_atk_mult)
+        (self.stats.magic_atk_mult
+            * self
+                .statuses
+                .iter()
+                .fold(1.0_f32, |acc, s| acc * s.magic_atk_mult))
+        .max(0.0)
     }
 
     pub fn damage_view(&self, race_atk_mult: f32) -> DamageActorView {
