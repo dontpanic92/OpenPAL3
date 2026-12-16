@@ -708,9 +708,10 @@ impl BattleSimulation {
             }
         }
 
-        // End of turn: reset ATB, tick periodic statuses & durations.
+        // End of turn: reset ATB (`pal4_dump.exe` `0x0057a8e9..0x0057a909`:
+        // Defend sets ATB to `32.0 / 64.0 = 0.50` instead of `0.0`), tick periodic statuses & durations.
         if let Some(c) = self.combatant_mut(actor_id) {
-            c.atb_progress = 0.0;
+            c.atb_progress = if c.defending { 0.5 } else { 0.0 };
         }
         self.tick_actor_statuses(actor_id, &mut events);
 
@@ -875,11 +876,11 @@ impl BattleSimulation {
                 if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
                     break;
                 }
-                self.resolve_basic_attack_inner(attacker_id, tid, rage_factor, true, events)?;
+                self.resolve_basic_attack_inner(attacker_id, tid, rage_factor, true, true, events)?;
             }
             Ok(())
         } else {
-            self.resolve_basic_attack_inner(attacker_id, raw_target_id, 1.0, true, events)
+            self.resolve_basic_attack_inner(attacker_id, raw_target_id, 1.0, true, true, events)
         }
     }
 
@@ -889,6 +890,7 @@ impl BattleSimulation {
         raw_target_id: CombatantId,
         rage_factor: f32,
         allow_extra_attacks: bool,
+        allow_joint_attack: bool,
         events: &mut Vec<CombatEvent>,
     ) -> Result<()> {
         let attacker = self
@@ -1126,13 +1128,15 @@ impl BattleSimulation {
             });
         }
 
-        // Joint attack (`合击`, `pal4_dump.exe` `0x0055786d..0x00557a75`):
+        // Joint attack (`合击`, `pal4_dump.exe` `0x0055786d..0x00557a75`, `QuickAttack` `0x005645b0..0x00564650`):
         // Roll `param[15]` (`joint_atk_rate`) once, collect all eligible player allies
         // (`can_joint_attack_as_partner` && `atb_progress > param[16]`), and pick one at random.
-        if attacker.side == CombatSide::Player && !target_died {
+        // The partner executes the full `cbAttackEffect` pipeline (`0x00556ef0`) with
+        // `allow_joint_attack = false` (`[edi+0x49] = 0`) and without resetting partner ATB.
+        if allow_joint_attack && attacker.side == CombatSide::Player && !target_died {
             let threshold = self.catalog.formulas.joint_atk_atb_threshold();
             if self.rng.next_f32() <= self.catalog.formulas.joint_atk_rate() {
-                let eligible_partners: Vec<Combatant> = self
+                let eligible_partners: Vec<CombatantId> = self
                     .combatants
                     .iter()
                     .filter(|c| {
@@ -1141,30 +1145,35 @@ impl BattleSimulation {
                             && c.can_joint_attack_as_partner()
                             && c.atb_progress > threshold
                     })
-                    .cloned()
+                    .map(|c| c.id)
                     .collect();
                 if !eligible_partners.is_empty() {
                     let pick = (self.rng.next_u32() as usize) % eligible_partners.len();
-                    let partner = &eligible_partners[pick];
-                    let joint_out = basic_physical_damage(
-                        &self.catalog.formulas,
-                        &partner.damage_view(partner.race_atk_mult_against(target.stats.race)),
-                        &target.damage_view(1.0),
-                        false,
-                        &mut self.rng,
-                    );
-                    self.apply_damage(
-                        effective_target_id,
-                        joint_out.target_damage,
-                        Some(partner.id),
-                        events,
-                    );
+                    let partner_id = eligible_partners[pick];
                     self.prize_tracker.record(PrizeCategory::JointAtk);
+                    let events_before = events.len();
+                    self.resolve_basic_attack_inner(
+                        partner_id,
+                        effective_target_id,
+                        1.0,
+                        true,
+                        false,
+                        events,
+                    )?;
+                    let joint_damage: i32 = events[events_before..]
+                        .iter()
+                        .filter_map(|e| match e {
+                            CombatEvent::AttackPerformed {
+                                attacker, damage, ..
+                            } if *attacker == partner_id => Some(*damage),
+                            _ => None,
+                        })
+                        .sum();
                     events.push(CombatEvent::JointAttackTriggered {
                         leader: attacker_id,
-                        partner: partner.id,
+                        partner: partner_id,
                         target: effective_target_id,
-                        damage: joint_out.target_damage,
+                        damage: joint_damage,
                     });
                 }
             }
@@ -1189,6 +1198,7 @@ impl BattleSimulation {
                     effective_target_id,
                     rage_factor,
                     false,
+                    allow_joint_attack,
                     events,
                 )?;
             }
@@ -3433,5 +3443,88 @@ mod tests {
             "low-HP awake ally must protect Wounded target (35% HP)"
         );
         assert_eq!(protector, Some(1), "sleeping ally must not protect");
+    }
+
+    #[test]
+    fn defend_resets_atb_to_half_and_joint_attack_runs_full_pipeline() {
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let mut catalog_val = CombatCatalog::default();
+        catalog_val.formulas.values[15] = 1.0; // 100% joint attack rate
+        catalog_val.formulas.values[16] = 0.0; // any positive ATB qualifies
+        let catalog = Rc::new(catalog_val);
+
+        // 1. Defend resets ATB to 0.50 (`32.0 / 64.0`, `pal4_dump.exe` `0x0057a8e9..0x0057a909`).
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            vec![
+                make_combatant(0, CombatSide::Player, 50, 1000, 50),
+                make_combatant(1, CombatSide::Enemy, 50, 1000, 50),
+            ],
+            BattleConfig::default(),
+        );
+        sim.combatant_mut(0).unwrap().atb_progress = 1.0;
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let _ = sim.submit_command(0, CombatCommand::Defend).unwrap();
+        assert!(sim.combatant(0).unwrap().defending);
+        assert!(
+            (sim.combatant(0).unwrap().atb_progress - 0.5).abs() < 1e-6,
+            "Defend must set ATB to 0.50 (32.0 / 64.0), got {}",
+            sim.combatant(0).unwrap().atb_progress
+        );
+
+        // 2. Joint Attack (`QuickAttack`, `0x005645b0..0x00564650`) executes the full
+        // `cbAttackEffect` pipeline for the partner (emitting AttackPerformed, granting
+        // partner rage, preserving partner ATB, and never chaining a second Joint Attack).
+        let mut leader = make_combatant(0, CombatSide::Player, 50, 1000, 50);
+        leader.atb_progress = 1.0;
+        let mut partner = make_combatant(1, CombatSide::Player, 50, 1000, 50);
+        partner.role_slot = Some(1);
+        partner.atb_progress = 0.75;
+        partner.rage = 0;
+        partner.stats.additional_rage = 15;
+        let enemy = make_combatant(2, CombatSide::Enemy, 50, 5000, 50);
+
+        let mut sim2 = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            vec![leader, partner, enemy],
+            BattleConfig::default(),
+        );
+        sim2.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let events = sim2
+            .submit_command(0, CombatCommand::Attack { target: 2 })
+            .unwrap();
+
+        let partner_attacked = events.iter().any(|e| {
+            matches!(
+                e,
+                CombatEvent::AttackPerformed {
+                    attacker: 1,
+                    target: 2,
+                    ..
+                }
+            )
+        });
+        assert!(
+            partner_attacked,
+            "Joint Attack partner must execute full AttackPerformed pipeline"
+        );
+        let joint_count = events
+            .iter()
+            .filter(|e| matches!(e, CombatEvent::JointAttackTriggered { .. }))
+            .count();
+        assert_eq!(
+            joint_count, 1,
+            "Joint Attack must not chain into a second Joint Attack"
+        );
+        assert!(
+            (sim2.combatant(1).unwrap().atb_progress - 0.75).abs() < 1e-6,
+            "Joint Attack must not reset partner ATB"
+        );
+        assert!(
+            sim2.combatant(1).unwrap().rage >= 15,
+            "Joint Attack partner must gain rage on hit"
+        );
     }
 }
