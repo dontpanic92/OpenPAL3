@@ -517,13 +517,35 @@ pub(super) fn enable_sts(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
     Pal4FunctionState::Completed
 }
 
+const OBJECT_DO_ACTION_TIMEOUT_SEC: f32 = 10.0;
+
 pub(super) fn object_do_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, object_file_str: i32, action_file_str: i32, _action_id: i32, do_action: i32);
+    as_params!(vm, object_file_str: i32, action_file_str: i32, play_times: i32, sync: i32);
     let object = get_str(vm, object_file_str as usize).unwrap_or_default();
     let action = get_str(vm, action_file_str as usize).unwrap_or_default();
-    vm.vm_context
-        .object_do_action(&object, &action, do_action != 0);
-    Pal4FunctionState::Completed
+    let started = vm.vm_context.object_do_action(&object, &action, play_times);
+    if !started || sync == 0 || (play_times <= 0 && play_times != -1) {
+        return Pal4FunctionState::Completed;
+    }
+
+    let mut waited = 0.0f32;
+    Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
+        if vm.vm_context.object_act_completed(&object) {
+            ContinuationState::Completed
+        } else {
+            waited += delta_sec;
+            if waited > OBJECT_DO_ACTION_TIMEOUT_SEC {
+                log::warn!(
+                    "giObjectDoAction('{}', play_times={}): action did not complete within {}s; continuing",
+                    object,
+                    play_times,
+                    OBJECT_DO_ACTION_TIMEOUT_SEC
+                );
+                return ContinuationState::Completed;
+            }
+            ContinuationState::Loop
+        }
+    }))
 }
 
 pub(super) fn obj_blend_out(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

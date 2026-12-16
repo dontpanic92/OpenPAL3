@@ -26,11 +26,17 @@ pub struct ArmatureComponent {
     animation_state: RefCell<AnimationState>,
     animation_length: RefCell<f32>,
     animation_looping: RefCell<bool>,
-    /// When set (and not looping), the clip plays once and then *holds*
-    /// on its final keyframe instead of stopping and snapping back to
-    /// the start. Used by PAL4 ACTION props with a finite `play-times`
-    /// and `holding-end == 1`. Default `false` preserves the actor
-    /// one-shot behaviour (stop + reset).
+    /// Remaining cycles for a finite non-looping clip (`>= 1`).
+    /// Decremented on each wrap until `1`, at which point the final
+    /// wrap either holds on the end keyframe (`animation_hold_end`)
+    /// or stops and resets to frame 0.
+    animation_repeat_count: RefCell<u32>,
+    /// When set (and not looping), the clip plays through its finite
+    /// repeat count and then *holds* on its final keyframe instead of
+    /// stopping and snapping back to the start. Used by PAL4 ACTION
+    /// props with a finite `play-times` and `holding-end == 1`, and by
+    /// `giObjectDoAction(..., -1, ...)`. Default `false` preserves the
+    /// actor one-shot behaviour (stop + reset).
     animation_hold_end: RefCell<bool>,
     /// When set, the armature's `bones` are ordinary scene-graph *frame*
     /// entities (each carrying an [`HAnimBoneComponent`]) rather than a
@@ -68,6 +74,7 @@ impl ArmatureComponent {
             animation_state: RefCell::new(AnimationState::NoAnimation),
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
+            animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
             frame_driven: false,
             frame_mirrors: RefCell::new(Vec::new()),
@@ -90,6 +97,7 @@ impl ArmatureComponent {
             animation_state: RefCell::new(AnimationState::NoAnimation),
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
+            animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
             frame_driven: true,
             frame_mirrors: RefCell::new(Vec::new()),
@@ -188,7 +196,19 @@ impl ArmatureComponent {
 
         self.animation_state.replace(AnimationState::Playing);
         self.animation_length.replace(animation_length);
+        self.animation_repeat_count.replace(1);
         self.event_manager.borrow_mut().set_events(events);
+    }
+
+    /// Set how many complete cycles a non-looping clip plays before
+    /// stopping or holding at the end. Values `< 1` clamp to `1`.
+    pub fn set_repeat_count(&self, count: u32) {
+        self.animation_repeat_count.replace(count.max(1));
+    }
+
+    /// Remaining finite cycles for the current non-looping clip.
+    pub fn animation_repeat_count(&self) -> u32 {
+        *self.animation_repeat_count.borrow()
     }
 
     /// Inherent setter for the hold-on-final-keyframe flag. See
@@ -238,6 +258,7 @@ impl ArmatureComponent {
 /// accessors on a `ComRc<IArmatureComponent>` handle.
 pub trait IArmatureComponentExt {
     fn set_animation(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>);
+    fn set_repeat_count(&self, count: u32);
     fn set_hold_end(&self, hold_end: bool);
     fn animation_state(&self) -> AnimationState;
     fn bones(&self) -> Vec<ComRc<IEntity>>;
@@ -248,6 +269,9 @@ impl IArmatureComponentExt for ComRc<crate::comdef::IArmatureComponent> {
     fn set_animation(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>) {
         self.inner::<ArmatureComponent>()
             .set_animation(keyframes, events)
+    }
+    fn set_repeat_count(&self, count: u32) {
+        self.inner::<ArmatureComponent>().set_repeat_count(count)
     }
     fn set_hold_end(&self, hold_end: bool) {
         self.inner::<ArmatureComponent>().set_hold_end(hold_end)
@@ -276,22 +300,42 @@ impl IComponentImpl for ArmatureComponent {
             if new_tick > *self.animation_length.borrow() {
                 if *self.animation_looping.borrow() {
                     self.reset_animation_state();
-                } else if *self.animation_hold_end.borrow() || self.frame_driven {
-                    // Freeze on the final keyframe: clamp the clock and
-                    // pause. For the skinned path the trailing
-                    // `root_bone.update` below still runs this frame
-                    // (each bone clamps its own `last_time` to its final
-                    // key), so the held pose is the end of the clip;
-                    // `Paused` then keeps it there without resetting the
-                    // timestamps to 0. For the frame-driven path the
-                    // engine-ticked frame bones likewise clamp at their
-                    // final key, so a non-looping clip naturally holds —
-                    // we must never `stop()` (which resets to frame 0 and
-                    // would let the self-ticking frame bones replay).
-                    self.animation_tick.replace(*self.animation_length.borrow());
-                    self.animation_state.replace(AnimationState::Paused);
                 } else {
-                    self.stop();
+                    let remaining = *self.animation_repeat_count.borrow();
+                    if remaining > 1 {
+                        self.animation_repeat_count.replace(remaining - 1);
+                        self.reset_animation_state();
+                    } else if *self.animation_hold_end.borrow() {
+                        // Freeze on the final keyframe: clamp the clock and
+                        // pause. For the skinned path the trailing
+                        // `root_bone.update` below still runs this frame
+                        // (each bone clamps its own `last_time` to its final
+                        // key), so the held pose is the end of the clip;
+                        // `Paused` then keeps it there without resetting the
+                        // timestamps to 0. For the frame-driven path the
+                        // engine-ticked frame bones likewise clamp at their
+                        // final key, so a non-looping clip naturally holds.
+                        self.animation_tick.replace(*self.animation_length.borrow());
+                        self.animation_state.replace(AnimationState::Paused);
+                    } else if self.frame_driven {
+                        // Frame-driven props self-tick via each bone's
+                        // `HAnimBoneComponent::on_updating`, so simply calling
+                        // `stop()` (which resets timestamps to 0) would let
+                        // them replay. Snap each bone back to keyframe 0 and
+                        // clear its track so the prop freezes at its start pose.
+                        self.event_manager.borrow_mut().reset();
+                        self.animation_tick.replace(0.);
+                        for b in &self.bones {
+                            b.get_component(IHAnimBoneComponent::uuid())
+                                .unwrap()
+                                .query_interface::<IHAnimBoneComponent>()
+                                .unwrap()
+                                .reset_to_start_and_clear();
+                        }
+                        self.animation_state.replace(AnimationState::Stopped);
+                    } else {
+                        self.stop();
+                    }
                 }
             } else {
                 self.animation_tick.replace(new_tick);

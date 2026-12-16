@@ -82,6 +82,7 @@ impl IPal4ActorAnimationControllerImpl for Pal4ActorAnimationController {
         self.animation_config
             .replace(Pal4ActorAnimationConfig::OneTime);
         self.armature.set_looping(false);
+        self.armature.set_repeat_count(1);
         self.armature.play();
     }
 
@@ -138,12 +139,33 @@ impl Pal4ActorAnimationController {
 
         match config {
             Pal4ActorAnimationConfig::OneTime | Pal4ActorAnimationConfig::PauseOnHold => {
-                self.armature.set_looping(false)
+                self.armature.set_looping(false);
+                self.armature.set_repeat_count(1);
+            }
+            Pal4ActorAnimationConfig::Repeat(count) => {
+                self.armature.set_looping(false);
+                self.armature.set_repeat_count(count.max(1));
             }
             Pal4ActorAnimationConfig::Looping => self.armature.set_looping(true),
         }
 
         self.current.replace(Pal4ActorAnimation::Unknown);
+    }
+
+    /// Completion check for a synchronous `giPlayerDoAction` / `giNpcDoAction`
+    /// call (`sync != 0`). Mirrors native `ActorDoAction::update` (`0x5df5f0`):
+    /// - `flag == -1` (`PauseOnHold`): completes when `"hold"` pauses the
+    ///   armature (or if the clip stops without a `"hold"` event).
+    /// - `flag > 0`: completes when all `flag` cycles finish (`Stopped`).
+    /// - `flag == 0` / `< -1`: looping, never blocks.
+    pub fn do_action_sync_completed(&self, flag: i32) -> bool {
+        if flag == -1 {
+            self.armature.animation_state() != AnimationState::Playing
+        } else if flag > 0 {
+            self.animation_completed()
+        } else {
+            true
+        }
     }
 
     /// Inherent counterpart to the formerly-IDL `set_default`.
@@ -213,6 +235,7 @@ pub trait IPal4ActorAnimationControllerExt {
     fn play(&self, animation: Pal4ActorAnimation, config: Pal4ActorAnimationConfig);
     fn play_action(&self, act_name: &str, config: Pal4ActorAnimationConfig);
     fn current(&self) -> Pal4ActorAnimation;
+    fn do_action_sync_completed(&self, flag: i32) -> bool;
     fn play_animation(
         &self,
         keyframes: Vec<Vec<AnimKeyFrame>>,
@@ -236,6 +259,10 @@ impl IPal4ActorAnimationControllerExt for ComRc<IPal4ActorAnimationController> {
     }
     fn current(&self) -> Pal4ActorAnimation {
         self.inner::<Pal4ActorAnimationController>().current()
+    }
+    fn do_action_sync_completed(&self, flag: i32) -> bool {
+        self.inner::<Pal4ActorAnimationController>()
+            .do_action_sync_completed(flag)
     }
     fn play_animation(
         &self,
@@ -295,9 +322,55 @@ pub(crate) fn animation_config_from_i32(v: i32) -> Pal4ActorAnimationConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pal4ActorAnimationConfig {
     OneTime,
     Looping,
     PauseOnHold,
+    /// Play `count` complete cycles (`count >= 1`), then stop.
+    Repeat(u32),
+}
+
+impl Pal4ActorAnimationConfig {
+    /// Map the native `play_times` integer from `giPlayerDoAction` /
+    /// `giPlayerCurrentDoAction` / `giNpcDoAction` (`pal4_dump.exe`
+    /// `0x5df5f0`): `-1` pauses on `"hold"`, `1` plays once, `n > 1`
+    /// repeats `n` cycles, and `0` (or `< -1`) loops indefinitely.
+    pub fn from_script_flag(flag: i32) -> Self {
+        match flag {
+            -1 => Self::PauseOnHold,
+            1 => Self::OneTime,
+            n if n > 1 => Self::Repeat(n as u32),
+            _ => Self::Looping,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_flag_maps_native_repeat_and_loop_semantics() {
+        assert_eq!(
+            Pal4ActorAnimationConfig::from_script_flag(-1),
+            Pal4ActorAnimationConfig::PauseOnHold
+        );
+        assert_eq!(
+            Pal4ActorAnimationConfig::from_script_flag(0),
+            Pal4ActorAnimationConfig::Looping
+        );
+        assert_eq!(
+            Pal4ActorAnimationConfig::from_script_flag(-2),
+            Pal4ActorAnimationConfig::Looping
+        );
+        assert_eq!(
+            Pal4ActorAnimationConfig::from_script_flag(1),
+            Pal4ActorAnimationConfig::OneTime
+        );
+        assert_eq!(
+            Pal4ActorAnimationConfig::from_script_flag(3),
+            Pal4ActorAnimationConfig::Repeat(3)
+        );
+    }
 }

@@ -8,7 +8,7 @@ use crosscom::ComRc;
 use fileformats::pal4::cam::CameraDataFile;
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, AudioSourceState},
-    comdef::{IEntity, IEntityExt, ISceneExt, ISceneManager},
+    comdef::{IArmatureComponentExt, IEntity, IEntityExt, ISceneExt, ISceneManager},
     input::InputEngine,
     math::{Transform, Vec3},
     radiance::UiManager,
@@ -77,7 +77,7 @@ pub struct PartySnapshot {
 use super::{
     actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimation, Pal4ActorAnimationConfig},
     asset_loader::AssetLoader,
-    scene::{object_armature, play_object_animation, Pal4Scene},
+    scene::{Pal4Scene, object_armature, play_object_animation_repeated},
     session::Pal4Session,
     states::persistent_state::Pal4PersistentState,
 };
@@ -993,7 +993,7 @@ impl Pal4VmContext {
             .rotate_axis_angle_local(&Vec3::UP, ang.to_radians());
     }
 
-    pub fn player_do_action(&mut self, player: i32, action: &str, flag: i32) {
+    pub fn player_do_action(&mut self, player: i32, action: &str, flag: i32) -> bool {
         let player = self.map_player(player);
         let metadata = self.scene.borrow().get_player_metadata(player);
         let anm = match self.loader.load_anm(metadata.actor_name(), action) {
@@ -1005,22 +1005,30 @@ impl Pal4VmContext {
                     metadata.actor_name(),
                     e
                 );
-                return;
+                return false;
             }
         };
         let events = self.loader.load_amf(metadata.actor_name(), action);
-
-        let config = match flag {
-            -1 => Pal4ActorAnimationConfig::PauseOnHold,
-            0 => Pal4ActorAnimationConfig::Looping,
-
-            // TODO: >0 means playing n times
-            _ => Pal4ActorAnimationConfig::OneTime,
-        };
+        let config = Pal4ActorAnimationConfig::from_script_flag(flag);
 
         if let Some(controller) = self.scene.borrow().get_player_controller(player) {
             controller.play_animation(anm, events, config);
+            true
+        } else {
+            false
         }
+    }
+
+    pub fn player_do_action_sync_completed(&mut self, player: i32, flag: i32) -> bool {
+        let player = self.map_player(player);
+        if !self.scene.borrow().get_player(player).enabled() {
+            return true;
+        }
+        self.scene
+            .borrow()
+            .get_player_controller(player)
+            .map(|c| c.do_action_sync_completed(flag))
+            .unwrap_or(true)
     }
 
     pub fn player_play_animation(&mut self, player: i32, animation: Pal4ActorAnimation) {
@@ -1037,53 +1045,68 @@ impl Pal4VmContext {
             .map(|controller| controller.play(animation, Pal4ActorAnimationConfig::Looping));
     }
 
-    pub fn npc_do_action(&mut self, name: &str, action: &str, flag: i32) {
-        let config = match flag {
-            -1 => Pal4ActorAnimationConfig::PauseOnHold,
-            0 => Pal4ActorAnimationConfig::Looping,
-            // TODO: >0 means playing n times
-            _ => Pal4ActorAnimationConfig::OneTime,
-        };
+    pub fn npc_do_action(&mut self, name: &str, action: &str, flag: i32) -> bool {
+        let config = Pal4ActorAnimationConfig::from_script_flag(flag);
         if let Some(controller) = self.scene.borrow().get_npc_controller(name) {
             controller.play_action(action, config);
+            true
+        } else {
+            false
         }
+    }
+
+    pub fn npc_do_action_sync_completed(&self, name: &str, flag: i32) -> bool {
+        let scene = self.scene.borrow();
+        let Some(entity) = scene.get_npc(name) else {
+            return true;
+        };
+        if !entity.enabled() {
+            return true;
+        }
+        scene
+            .get_npc_controller(name)
+            .map(|c| c.do_action_sync_completed(flag))
+            .unwrap_or(true)
     }
 
     /// Script-driven game-object animation (`giObjectDoAction`).
     ///
-    /// `do_action != 0` loads `<object-folder>/<action_file>.anm` and
-    /// plays it once on the object's armature, freezing on the final
-    /// keyframe (the dominant cutscene pattern — a lever/door driven
-    /// open and left there). `do_action == 0` stops any animation in
-    /// progress. No-op (with a warning) for unknown objects or objects
-    /// without a skeleton.
-    pub fn object_do_action(&mut self, object: &str, action_file: &str, do_action: bool) {
+    /// Mirrors native `0x5e5e30` / `0x5e6060`:
+    /// - `play_times > 0`: play `play_times` complete cycles, then snap
+    ///   back to frame `0.0` and stop/pause.
+    /// - `play_times == -1`: play 1 cycle and hold on the final keyframe.
+    /// - `play_times == 0` (or `< -1`): loop indefinitely.
+    ///
+    /// Returns `true` when the clip loaded and started on an armature.
+    pub fn object_do_action(&mut self, object: &str, action_file: &str, play_times: i32) -> bool {
         let entity = self.scene.borrow().get_object(object);
         let Some(entity) = entity else {
             log::warn!("giObjectDoAction: unknown object '{}'", object);
-            return;
+            return false;
         };
-
-        if !do_action {
-            if let Some(armature) = object_armature(&entity) {
-                // Clear the keyframes rather than `stop()`: a frame-driven
-                // prop's bones self-tick via the engine, so `stop()` (which
-                // resets timestamps to 0) would let them replay. Clearing
-                // makes each frame hold its current pose.
-                armature.clear_animation();
-            }
-            return;
-        }
 
         let Some(folder) = self.scene.borrow().get_object_folder(object) else {
             log::warn!("giObjectDoAction: no GOB folder for object '{}'", object);
-            return;
+            return false;
+        };
+
+        let (looping, repeat_count, hold_end) = if play_times > 0 {
+            (false, play_times as u32, false)
+        } else if play_times == -1 {
+            (false, 1, true)
+        } else {
+            (true, 1, false)
         };
 
         match self.loader.load_object_animation(&folder, action_file) {
-            Ok(anim) => {
-                play_object_animation(&entity, anim.keyframes, anim.events, false, true);
-            }
+            Ok(anim) => play_object_animation_repeated(
+                &entity,
+                anim.keyframes,
+                anim.events,
+                looping,
+                repeat_count,
+                hold_end,
+            ),
             Err(e) => {
                 log::warn!(
                     "giObjectDoAction: failed to load '{}{}.anm' for object '{}': {:#}",
@@ -1092,8 +1115,29 @@ impl Pal4VmContext {
                     object,
                     e
                 );
+                false
             }
         }
+    }
+
+    pub fn object_act_completed(&self, object: &str) -> bool {
+        let Some(entity) = self.scene.borrow().get_object(object) else {
+            return true;
+        };
+        if !entity.enabled() {
+            return true;
+        }
+        let Some(armature) = object_armature(&entity) else {
+            return true;
+        };
+        if armature
+            .inner::<radiance::components::mesh::skinned_mesh::ArmatureComponent>()
+            .animation_looping()
+        {
+            return true;
+        }
+        armature.animation_state()
+            != radiance::components::mesh::skinned_mesh::AnimationState::Playing
     }
 
     pub fn npc_unhold_act(&mut self, name: &str) {
@@ -2699,7 +2743,7 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_camera_distance_deltas_preserve_the_selected_anchor_and_saved_orbit() {
-        use super::{adjust_camera_distance, Pal4PersistentState, Transform, Vec3};
+        use super::{Pal4PersistentState, Transform, Vec3, adjust_camera_distance};
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::cam::CameraDataFile};
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
@@ -2771,7 +2815,7 @@ mod tests {
 
     #[test]
     fn camera_distance_handles_vertical_views_and_rejects_invalid_changes_atomically() {
-        use super::{adjust_camera_distance, Pal4PersistentState, Transform, Vec3};
+        use super::{Pal4PersistentState, Transform, Vec3, adjust_camera_distance};
         let target = Vec3::new(10., 20., 30.);
         let mut transform = Transform::new();
         transform
@@ -2830,7 +2874,7 @@ mod tests {
 
     #[test]
     fn camera_ypr_readback_matches_all_six_presets_and_gimbal_poles() {
-        use super::{camera_matrix_from_ypr, camera_ypr_deg, Pal4PersistentState, Transform, Vec3};
+        use super::{Pal4PersistentState, Transform, Vec3, camera_matrix_from_ypr, camera_ypr_deg};
         let presets = [
             (0, 225., 26.),
             (1, 180., 18.),
@@ -2888,7 +2932,7 @@ mod tests {
 
     #[test]
     fn camera_ypr_and_yprd_preserve_selected_anchor_clamp_distance_and_reject_invalid_atomically() {
-        use super::{adjust_camera_yprd, camera_ypr_deg, Pal4PersistentState, Transform, Vec3};
+        use super::{Pal4PersistentState, Transform, Vec3, adjust_camera_yprd, camera_ypr_deg};
         let target = Vec3::new(10., 20., 30.);
         let eye = Vec3::new(10., 120., -170.);
         let mut transform = Transform::new();
@@ -2980,7 +3024,7 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_camera_yprd_deltas_match_native_basis_and_saved_orbit() {
-        use super::{adjust_camera_yprd, camera_ypr_deg, Pal4PersistentState, Transform, Vec3};
+        use super::{Pal4PersistentState, Transform, Vec3, adjust_camera_yprd, camera_ypr_deg};
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::cam::CameraDataFile};
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
@@ -3099,7 +3143,7 @@ mod tests {
 
     #[test]
     fn camera_orbit_crosses_yaw_seam_and_rejects_unknown_or_rolled_targets() {
-        use super::{camera_faces_target, CameraOrbit, Transform, Vec3};
+        use super::{CameraOrbit, Transform, Vec3, camera_faces_target};
         let target = fileformats::pal4::cam::CameraOrbitTarget {
             look_at: [0.; 3],
             cached_eye: [0.174524, 0., 9.998477],

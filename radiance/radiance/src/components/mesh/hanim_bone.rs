@@ -140,6 +140,19 @@ impl HAnimBoneComponent {
         props.frames = keyframes;
     }
 
+    /// Snap the bone back to its first keyframe (`t = 0.0`) and clear
+    /// its track so engine-ticked frame-driven props freeze at frame 0
+    /// instead of replaying on the next frame.
+    pub fn reset_to_start_and_clear(&self) {
+        let mut props = self.props.borrow_mut();
+        if !props.frames.is_empty() {
+            props.last_time = 0.;
+            props.update(self.entity.clone(), 0.);
+            props.frames.clear();
+            props.max_time = 0.;
+        }
+    }
+
     /// Inherent counterpart to the formerly-IDL `set_bond_pose`.
     pub fn set_bond_pose(&self, matrix: Mat44) {
         self.props.borrow_mut().bond_pose = matrix;
@@ -156,6 +169,7 @@ impl HAnimBoneComponent {
 pub trait IHAnimBoneComponentExt {
     fn bone_id(&self) -> u32;
     fn set_keyframes(&self, keyframes: Vec<AnimKeyFrame>);
+    fn reset_to_start_and_clear(&self);
     fn set_bond_pose(&self, matrix: Mat44);
     fn bond_pose(&self) -> Mat44;
 }
@@ -166,6 +180,10 @@ impl IHAnimBoneComponentExt for ComRc<crate::comdef::IHAnimBoneComponent> {
     }
     fn set_keyframes(&self, keyframes: Vec<AnimKeyFrame>) {
         self.inner::<HAnimBoneComponent>().set_keyframes(keyframes)
+    }
+    fn reset_to_start_and_clear(&self) {
+        self.inner::<HAnimBoneComponent>()
+            .reset_to_start_and_clear()
     }
     fn set_bond_pose(&self, matrix: Mat44) {
         self.inner::<HAnimBoneComponent>().set_bond_pose(matrix)

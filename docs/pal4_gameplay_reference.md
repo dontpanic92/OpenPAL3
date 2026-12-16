@@ -5894,6 +5894,36 @@ reject nonfinite inputs or coincident eye/target geometry. Focused unit tests
 and ignored original-asset tests across all four M08 `viewfloor` /
 `restoreMode5` `.cam` geometries pass.
 
+### Native animation repeat counts & `giObjectDoAction` / GOB `ACTION` lifecycle
+
+Disassembly of local `pal4_dump.exe` verified the exact repeat-count, hold,
+and wait semantics across all three PAL4 animation lifecycles:
+
+- **Actor `DoAction` (`giPlayerDoAction` `0x005df380`, `giPlayerCurrentDoAction`
+  `0x005df7f0`, `giNpcDoAction` `0x005e2590`, task update `0x005df5f0`):**
+  `play_times > 0` plays `play_times` full cycles before completing;
+  `play_times == -1` pauses when the `"hold"` animation event fires (and
+  completes the sync wait on hold); `play_times == 0` (or `< -1`) loops
+  indefinitely. The 4th `bool` parameter (`sync`) blocks script execution until
+  completion when nonzero on finite or `-1` actions.
+- **Object `DoAction` (`giObjectDoAction` `0x005e5e30`, task update
+  `0x005e6060`):** signature is `(object, action, play_times: int, sync: bool)`.
+  `play_times > 0` plays `play_times` cycles, then snaps back to `t = 0.0` and
+  stops/pauses; `play_times == -1` plays 1 cycle and holds on the final
+  keyframe; `play_times == 0` (or `< -1`) loops indefinitely. `sync != 0`
+  yields until completion for finite and `-1` clips.
+- **GOB `ACTION` props (`0x0059a090` / `0x00599d50`):** `action-play-times`
+  defaults to `0`, and any `<= 0` loops indefinitely. A positive count plays
+  `play_times` cycles and then either holds on the final keyframe
+  (`action-holding-end != 0`) or snaps back to `t = 0.0` and pauses
+  (`action-holding-end == 0`).
+
+`ArmatureComponent` now tracks `animation_repeat_count` (`set_repeat_count`),
+and frame-driven armatures cleanly snap to `t = 0.0` and clear their bone
+tracks when `hold_end == false` so engine-ticked bones do not replay. Focused
+unit tests in `skinned_mesh_tests.rs` and `actor.rs` cover finite repeats,
+`hold_end`, frame-driven reset, and script-flag mapping.
+
 ### M14 transport-button controllers
 
 The complete original M14/3 `ctrl_trans02` and `ctrl_trans08` programs now

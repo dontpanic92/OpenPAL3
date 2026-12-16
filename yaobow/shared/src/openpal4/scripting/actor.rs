@@ -246,13 +246,38 @@ pub(super) fn pet_show(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Functio
     Pal4FunctionState::Completed
 }
 
+fn wait_player_do_action(player: i32, flag: i32, sync: i32, started: bool) -> Pal4FunctionState {
+    if !started || sync == 0 || (flag <= 0 && flag != -1) {
+        return Pal4FunctionState::Completed;
+    }
+
+    let mut waited = 0.0f32;
+    Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
+        if vm.vm_context.player_do_action_sync_completed(player, flag) {
+            ContinuationState::Completed
+        } else {
+            waited += delta_sec;
+            if waited > END_ACTION_TIMEOUT_SEC {
+                log::warn!(
+                    "giPlayerDoAction({}, flag={}): action did not complete within {}s; continuing",
+                    player,
+                    flag,
+                    END_ACTION_TIMEOUT_SEC
+                );
+                return ContinuationState::Completed;
+            }
+            ContinuationState::Loop
+        }
+    }))
+}
+
 pub(super) fn player_do_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, player: i32, action_str: i32, flag: i32, _sync: i32);
+    as_params!(vm, player: i32, action_str: i32, flag: i32, sync: i32);
 
     let action = get_str(vm, action_str as usize).unwrap();
-    vm.vm_context.player_do_action(player, &action, flag);
+    let started = vm.vm_context.player_do_action(player, &action, flag);
 
-    Pal4FunctionState::Completed
+    wait_player_do_action(player, flag, sync, started)
 }
 
 /// Upper bound on how long `giPlayerEndAction` /
@@ -304,12 +329,12 @@ pub(super) fn player_current_do_action(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm, action_str: i32, flag: i32, _sync: i32);
+    as_params!(vm, action_str: i32, flag: i32, sync: i32);
 
     let action = get_str(vm, action_str as usize).unwrap();
-    vm.vm_context.player_do_action(-1, &action, flag);
+    let started = vm.vm_context.player_do_action(-1, &action, flag);
 
-    Pal4FunctionState::Completed
+    wait_player_do_action(-1, flag, sync, started)
 }
 
 pub(super) fn player_current_end_action(
@@ -611,11 +636,32 @@ pub(super) fn npc_back_to(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
 }
 
 pub(super) fn npc_do_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, npc_file_str: i32, action_file_str: i32, flag: i32, _sync: i32);
+    as_params!(vm, npc_file_str: i32, action_file_str: i32, flag: i32, sync: i32);
     let name = get_str(vm, npc_file_str as usize).unwrap_or_default();
     let action = get_str(vm, action_file_str as usize).unwrap_or_default();
-    vm.vm_context.npc_do_action(&name, &action, flag);
-    Pal4FunctionState::Completed
+    let started = vm.vm_context.npc_do_action(&name, &action, flag);
+    if !started || sync == 0 || (flag <= 0 && flag != -1) {
+        return Pal4FunctionState::Completed;
+    }
+
+    let mut waited = 0.0f32;
+    Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
+        if vm.vm_context.npc_do_action_sync_completed(&name, flag) {
+            ContinuationState::Completed
+        } else {
+            waited += delta_sec;
+            if waited > END_ACTION_TIMEOUT_SEC {
+                log::warn!(
+                    "giNpcDoAction('{}', flag={}): action did not complete within {}s; continuing",
+                    name,
+                    flag,
+                    END_ACTION_TIMEOUT_SEC
+                );
+                return ContinuationState::Completed;
+            }
+            ContinuationState::Loop
+        }
+    }))
 }
 
 pub(super) fn npc_end_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

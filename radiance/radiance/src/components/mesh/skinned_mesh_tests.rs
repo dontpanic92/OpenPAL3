@@ -171,3 +171,130 @@ fn armature_initializes_bind_pose_world_transforms_and_mirrors_frames() {
     assert!((mirrored[1][3] - 27.0).abs() < 1e-4, "y={}", mirrored[1][3]);
     assert!((mirrored[2][3] - -1.0).abs() < 1e-4, "z={}", mirrored[2][3]);
 }
+
+#[test]
+fn armature_repeat_count_plays_n_cycles_before_stopping_or_holding() {
+    use crate::comdef::IComponent;
+    use crate::scene::CoreEntity;
+
+    let parent = CoreEntity::create("actor".to_string(), true);
+    let root_bone = CoreEntity::create("root_bone".to_string(), false);
+    let comp = ComRc::<IComponent>::from_object(HAnimBoneComponent::new(root_bone.clone(), 1));
+    root_bone.add_component(IHAnimBoneComponent::uuid(), comp);
+
+    let armature = ComRc::<IArmatureComponent>::from_object(ArmatureComponent::new(
+        parent,
+        root_bone.clone(),
+        vec![root_bone.clone()],
+    ));
+    let armature_comp = armature.query_interface::<IComponent>().unwrap();
+    let track = vec![
+        AnimKeyFrame {
+            rotation: Quaternion::new(0., 0., 0., 1.),
+            position: Vec3::new(0., 0., 0.),
+            timestamp: 0.0,
+        },
+        AnimKeyFrame {
+            rotation: Quaternion::new(0., 0., 0., 1.),
+            position: Vec3::new(10., 0., 0.),
+            timestamp: 1.0,
+        },
+    ];
+
+    // 3 finite cycles without hold_end -> stops after 3rd wrap.
+    armature.set_animation(vec![track.clone()], vec![]);
+    armature.set_looping(false);
+    armature.set_hold_end(false);
+    armature.set_repeat_count(3);
+
+    armature_comp.on_updating(0.6);
+    armature_comp.on_updating(0.6); // wrap 1 -> 2 remaining
+    assert_eq!(armature.animation_state(), AnimationState::Playing);
+    assert_eq!(
+        armature
+            .inner::<ArmatureComponent>()
+            .animation_repeat_count(),
+        2
+    );
+
+    armature_comp.on_updating(0.6);
+    armature_comp.on_updating(0.6); // wrap 2 -> 1 remaining
+    assert_eq!(armature.animation_state(), AnimationState::Playing);
+    assert_eq!(
+        armature
+            .inner::<ArmatureComponent>()
+            .animation_repeat_count(),
+        1
+    );
+
+    armature_comp.on_updating(0.6);
+    armature_comp.on_updating(0.6); // wrap 3 -> Stopped
+    assert_eq!(armature.animation_state(), AnimationState::Stopped);
+
+    // 2 finite cycles with hold_end -> pauses at final keyframe.
+    armature.set_animation(vec![track], vec![]);
+    armature.set_looping(false);
+    armature.set_hold_end(true);
+    armature.set_repeat_count(2);
+
+    armature_comp.on_updating(0.6);
+    armature_comp.on_updating(0.6); // wrap 1 -> 1 remaining
+    assert_eq!(armature.animation_state(), AnimationState::Playing);
+    armature_comp.on_updating(0.6);
+    armature_comp.on_updating(0.6); // wrap 2 -> Paused at end
+    assert_eq!(armature.animation_state(), AnimationState::Paused);
+    assert!((root_bone.transform().borrow().matrix()[0][3] - 10.0).abs() < 1e-4);
+}
+
+#[test]
+fn frame_driven_armature_repeat_count_and_reset_to_start() {
+    use crate::comdef::IComponent;
+    use crate::scene::CoreEntity;
+
+    let entity = CoreEntity::create("door".to_string(), true);
+    let frame = CoreEntity::create("door_leaf".to_string(), true);
+    let bone_comp = ComRc::<IComponent>::from_object(HAnimBoneComponent::new(frame.clone(), 1));
+    frame.add_component(IHAnimBoneComponent::uuid(), bone_comp.clone());
+
+    let armature = ComRc::<IArmatureComponent>::from_object(ArmatureComponent::new_frame_driven(
+        entity,
+        vec![frame.clone()],
+    ));
+    let armature_comp = armature.query_interface::<IComponent>().unwrap();
+    let track = vec![
+        AnimKeyFrame {
+            rotation: Quaternion::new(0., 0., 0., 1.),
+            position: Vec3::new(1., 0., 0.),
+            timestamp: 0.0,
+        },
+        AnimKeyFrame {
+            rotation: Quaternion::new(0., 0., 0., 1.),
+            position: Vec3::new(9., 0., 0.),
+            timestamp: 1.0,
+        },
+    ];
+
+    armature.set_animation(vec![track], vec![]);
+    armature.set_looping(false);
+    armature.set_hold_end(false);
+    armature.set_repeat_count(2);
+
+    // Cycle 1 wraps and continues playing.
+    bone_comp.on_updating(0.6);
+    armature_comp.on_updating(0.6);
+    bone_comp.on_updating(0.6);
+    armature_comp.on_updating(0.6);
+    assert_eq!(armature.animation_state(), AnimationState::Playing);
+
+    // Cycle 2 finishes: snaps back to frame 0 (x=1.0), stops, and stays frozen
+    // even if the engine keeps ticking the frame bone.
+    bone_comp.on_updating(0.6);
+    armature_comp.on_updating(0.6);
+    bone_comp.on_updating(0.6);
+    armature_comp.on_updating(0.6);
+    assert_eq!(armature.animation_state(), AnimationState::Stopped);
+    assert!((frame.transform().borrow().matrix()[0][3] - 1.0).abs() < 1e-4);
+
+    bone_comp.on_updating(0.5);
+    assert!((frame.transform().borrow().matrix()[0][3] - 1.0).abs() < 1e-4);
+}

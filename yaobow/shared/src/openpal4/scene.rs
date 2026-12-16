@@ -16,12 +16,12 @@ use radiance::{
         IArmatureComponent, IArmatureComponentExt, IAudioSourceComponent, IComponent, IEntity,
         IEntityExt, IScene, ISceneExt, IStaticMeshComponent,
     },
-    components::audio::{sanitise_interval, AudioNodeConfig, AudioSourceComponent, PlaybackMode},
+    components::audio::{AudioNodeConfig, AudioSourceComponent, PlaybackMode, sanitise_interval},
     components::collision::{CollisionWorldComponent, TriggerVolumeComponent},
     input::InputEngine,
     math::{Mat44, Vec3},
     rendering::GradientYMaterialDef,
-    scene::{wrap_scene_camera, CoreEntity, CoreScene},
+    scene::{CoreEntity, CoreScene, wrap_scene_camera},
 };
 use radiance_scripting::services::InputService;
 
@@ -1021,9 +1021,15 @@ impl Pal4SceneLoader {
                     // "repeat indefinitely". `holding-end` only matters
                     // for a *finite* count — freeze on the final keyframe
                     // after the last repeat instead of snapping back.
+                    // Native `PAL4_GameObject_Action` (`0x59a090` / `0x599d50`):
+                    // `action-play-times` defaults to `0`, and any `<= 0`
+                    // loops indefinitely. A positive count plays `play_times`
+                    // cycles, then either holds on the final keyframe
+                    // (`holding-end != 0`) or resets to frame 0 and pauses.
                     if object_type == GobObjectType::ACTION && entry.action_default_play() {
-                        let play_times = entry.action_play_times().unwrap_or(-1);
-                        let looping = play_times < 0;
+                        let play_times = entry.action_play_times().unwrap_or(0);
+                        let looping = play_times <= 0;
+                        let repeat_count = if play_times > 0 { play_times as u32 } else { 1 };
                         let hold_end = !looping && entry.action_holding_end();
                         play_object_default_animation(
                             &entity,
@@ -1031,6 +1037,7 @@ impl Pal4SceneLoader {
                             &folder,
                             &file_name,
                             looping,
+                            repeat_count,
                             hold_end,
                         );
                     }
@@ -2108,6 +2115,19 @@ pub(crate) fn play_object_animation(
     looping: bool,
     hold_end: bool,
 ) -> bool {
+    play_object_animation_repeated(entity, keyframes, events, looping, 1, hold_end)
+}
+
+/// Start an animation clip on a game object's armature with an explicit
+/// finite `repeat_count` (`>= 1`, ignored when `looping` is `true`).
+pub(crate) fn play_object_animation_repeated(
+    entity: &ComRc<IEntity>,
+    keyframes: Vec<Vec<radiance::components::mesh::skinned_mesh::AnimKeyFrame>>,
+    events: Vec<radiance::components::mesh::event::AnimationEvent>,
+    looping: bool,
+    repeat_count: u32,
+    hold_end: bool,
+) -> bool {
     let Some(armature) = object_armature(entity) else {
         log::warn!(
             "play_object_animation: object '{}' has no armature; cannot animate",
@@ -2118,6 +2138,7 @@ pub(crate) fn play_object_animation(
 
     armature.set_animation(keyframes, events);
     armature.set_looping(looping);
+    armature.set_repeat_count(repeat_count);
     armature.set_hold_end(hold_end);
     armature.play();
     true
@@ -2125,14 +2146,16 @@ pub(crate) fn play_object_animation(
 
 /// Load and start an ACTION prop's default animation
 /// (`<folder>/<file_name>.anm`). `looping` repeats the clip
-/// indefinitely (the `play-times < 0` case); when not looping,
-/// `hold_end` freezes on the final keyframe instead of resetting.
+/// indefinitely (the `play-times <= 0` case); when not looping,
+/// the clip plays `repeat_count` cycles and `hold_end` freezes on
+/// the final keyframe instead of resetting to frame 0.
 fn play_object_default_animation(
     entity: &ComRc<IEntity>,
     asset_loader: &Rc<AssetLoader>,
     folder: &str,
     file_name: &str,
     looping: bool,
+    repeat_count: u32,
     hold_end: bool,
 ) {
     if object_armature(entity).is_none() {
@@ -2143,7 +2166,14 @@ fn play_object_default_animation(
 
     match asset_loader.load_object_animation(folder, file_name) {
         Ok(anim) => {
-            play_object_animation(entity, anim.keyframes, anim.events, looping, hold_end);
+            play_object_animation_repeated(
+                entity,
+                anim.keyframes,
+                anim.events,
+                looping,
+                repeat_count,
+                hold_end,
+            );
         }
         Err(e) => {
             log::warn!(
