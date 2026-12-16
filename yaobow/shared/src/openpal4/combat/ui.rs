@@ -274,6 +274,32 @@ impl CombatChromeAtlas {
         true
     }
 
+    /// Draw a complete non-overlapping PAL4 CEGUI 9-slice panel (`{prefix}1`..`{prefix}9`:
+    /// TL, T, TR, R, BR, B, BL, L, Center) filling `(x0, y0, x1, y1)` without double-alpha seams.
+    fn draw_nine_slice(
+        &self,
+        ui: &ComRc<IUiHost>,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        prefix: &str,
+        cw: f32,
+        ch: f32,
+    ) {
+        let cw = cw.min((x1 - x0) * 0.45);
+        let ch = ch.min((y1 - y0) * 0.45);
+        self.draw(ui, &format!("{prefix}9"), x0 + cw, y0 + ch, x1 - cw, y1 - ch);
+        self.draw(ui, &format!("{prefix}1"), x0, y0, x0 + cw, y0 + ch);
+        self.draw(ui, &format!("{prefix}2"), x0 + cw, y0, x1 - cw, y0 + ch);
+        self.draw(ui, &format!("{prefix}3"), x1 - cw, y0, x1, y0 + ch);
+        self.draw(ui, &format!("{prefix}8"), x0, y0 + ch, x0 + cw, y1 - ch);
+        self.draw(ui, &format!("{prefix}4"), x1 - cw, y0 + ch, x1, y1 - ch);
+        self.draw(ui, &format!("{prefix}7"), x0, y1 - ch, x0 + cw, y1);
+        self.draw(ui, &format!("{prefix}6"), x0 + cw, y1 - ch, x1 - cw, y1);
+        self.draw(ui, &format!("{prefix}5"), x1 - cw, y1 - ch, x1, y1);
+    }
+
     /// Render a numeric popup string (e.g. `"-98"`, `"+120"`, `"98"`) using native 19x25
     /// PAL4 bitmap digit glyphs (`MonsterHpDec`, `RoleHpDec`, `HpInc`, `MpInc`).
     /// Returns `true` if at least one bitmap digit glyph was drawn.
@@ -2450,12 +2476,20 @@ fn render_settlement_overlay(
             || sim.reserve.iter().any(|res| res.role_slot == r)
     };
     let has_bonus_prize = sett.grade_bonus_item.is_some();
+    let has_items = !sett.items_gained.is_empty();
+    let has_money = sett.money_gained > 0;
     let drew_cegui = ending_layout.is_some_and(|ew| {
         draw_layout_filtered(ui, ew, w, h, |name| {
             if name.starts_with("Static") || name.starts_with("Edit") || name == "ImgScoreLv" {
                 return true;
             }
-            if name == "PanelPrize" && !has_bonus_prize {
+            if name == "PanelPrize" && (!has_bonus_prize || chrome.is_some()) {
+                return true;
+            }
+            if name == "PanelProp" && (!has_items || chrome.is_some()) {
+                return true;
+            }
+            if (name == "PanelMoney" || name == "zuo") && (!has_money || chrome.is_some()) {
                 return true;
             }
             // Hide role cards (and their child widgets) for heroes not in the current party.
@@ -2486,6 +2520,50 @@ fn render_settlement_overlay(
                 if let Some(atlas) = defeat_banner {
                     if !atlas.draw(ui, primary, gr.x, gr.y, gr.x + gr.w, gr.y + gr.h) {
                         atlas.draw(ui, fallback, gr.x, gr.y, gr.x + gr.w, gr.y + gr.h);
+                    }
+                }
+            }
+            if let Some(ch) = chrome {
+                if has_money {
+                    if let Some(fr) = find_window_rect(ew, "PanelMoney", w, h) {
+                        ch.draw_nine_slice(
+                            ui,
+                            fr.x,
+                            fr.y,
+                            fr.x + fr.w,
+                            fr.y + fr.h,
+                            "zhandoukuang",
+                            45.0,
+                            17.0,
+                        );
+                    }
+                }
+                if has_items {
+                    if let Some(fr) = find_window_rect(ew, "PanelProp", w, h) {
+                        ch.draw_nine_slice(
+                            ui,
+                            fr.x,
+                            fr.y,
+                            fr.x + fr.w,
+                            fr.y + fr.h,
+                            "zhandoukuang",
+                            45.0,
+                            17.0,
+                        );
+                    }
+                }
+                if has_bonus_prize {
+                    if let Some(fr) = find_window_rect(ew, "PanelPrize", w, h) {
+                        ch.draw_nine_slice(
+                            ui,
+                            fr.x,
+                            fr.y,
+                            fr.x + fr.w,
+                            fr.y + fr.h,
+                            "zhandoukuanggolden",
+                            44.0,
+                            22.0,
+                        );
                     }
                 }
             }
