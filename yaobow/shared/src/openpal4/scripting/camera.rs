@@ -6,11 +6,13 @@ use crate::{
     utils,
 };
 
-use super::{Pal4FunctionState, get_str};
+use super::{get_str, Pal4FunctionState};
 use crate::openpal4::vm_context::Pal4VmContext;
 
 pub(super) fn camera_ctrl_ypr(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _yaw: f32, _pitch: f32, _roll: f32, _is_instant: i32);
+    as_params!(vm, yaw: f32, pitch: f32, roll: f32, keep_target: i32);
+    vm.vm_context
+        .adjust_camera_ypr(yaw, pitch, roll, keep_target & 0xff != 0);
     Pal4FunctionState::Completed
 }
 
@@ -22,7 +24,9 @@ pub(super) fn camera_ctrl_dist(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal
 }
 
 pub(super) fn camera_ctrl_yprd(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _yaw: f32, _pitch: f32, _roll: f32, _dist: f32, _is_instant: i32);
+    as_params!(vm, yaw: f32, pitch: f32, roll: f32, delta_dist: f32, keep_target: i32);
+    vm.vm_context
+        .adjust_camera_yprd(yaw, pitch, roll, delta_dist, keep_target & 0xff != 0);
     Pal4FunctionState::Completed
 }
 

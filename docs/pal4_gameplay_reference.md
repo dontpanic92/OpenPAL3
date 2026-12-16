@@ -5844,12 +5844,37 @@ the inspected M01-M20 and Q01-Q29 main modules contain no direct call to
 this syscall. No arbitrary script-evaluation endpoint or validation-only
 game script was added.
 
-The YPR/YPRD control syscalls remain unsupported. The complete M14 transport
+The YPR/YPRD control syscalls are implemented below. The complete M14 transport
 controller subset is implemented below; other mixed groups remain gated.
 The native distance trace also distinguishes the separate
 1200/1800 clipping-distance selector (`0x005cc2f0`) from the six camera
 presets: `0x005eab30` does not select that cutoff. That selector and camera
 obstruction/environmental correction remain unfinished.
+
+### Native additive camera YPR / YPRD control and angular readback
+
+The original `giCameraCtrlYPR` (`0x005d21b0`) and `giCameraCtrlYPRD`
+(`0x005d2210`) wrappers mask their Boolean anchor flag to the low byte and
+delegate to `0x005e9ef0` / `0x005e9f50`, adding the requested angle (and
+optional distance) deltas to camera+0x3c/0x40/0x44(/0x48). The setters
+(`0x005e9040`, `0x005e9120`) wrap each degree angle into `[0, 360)` and clamp
+distance to `5..45000` (matching `0x005e8ef0`), then rebuild the RenderWare
+camera basis in `0x005e93b0` via `RwMatrixRotate` (`0x0069b1e0`/`0x0069af10`):
+row-vector `R_rw(X, pitch) * R_rw(Y, yaw) * R_rw(Z, roll)`, whose column-vector
+transpose is `R(Z, roll) * R(Y, yaw) * R(X, pitch)` with Radiance camera
+columns `(-right_rw, up_rw, -at_rw)`. Branching at `0x005e94c6` keeps the
+look-at target when `keep_target` is true (`eye = target - at_rw * dist`) or
+keeps the eye when false (`target = eye + at_rw * dist`). The getters
+`giCameraGetYaw/Pitch/Roll` (`0x005d2260`/`0x005d2270`/`0x005d2280`) read
+camera+0x3c/0x40/0x44 directly.
+
+`giCameraCtrlYPR`, `giCameraCtrlYPRD`, and `camera_euler_deg` now follow this
+exact native basis and inverse decomposition (including gimbal poles at
+`yaw = 90°/270°` and rolled cameras), update the shared target/orbit without
+cancelling camera tasks or modifying locks/follow/presets, and atomically
+reject nonfinite inputs or coincident eye/target geometry. Focused unit tests
+and ignored original-asset tests across all four M08 `viewfloor` /
+`restoreMode5` `.cam` geometries pass.
 
 ### M14 transport-button controllers
 

@@ -843,11 +843,57 @@ impl Pal4VmContext {
         );
     }
 
-    /// Camera orientation in degrees (`Vec3 { x: pitch, y: yaw, z: roll }`).
+    pub fn adjust_camera_ypr(&mut self, yaw: f32, pitch: f32, roll: f32, keep_target: bool) {
+        let Some(scene) = self.scene_manager.scene() else {
+            return;
+        };
+        let leader = self.leader_pos();
+        let mut camera = scene.camera_mut();
+        adjust_camera_yprd(
+            camera.transform_mut(),
+            &mut self.persistent_state_mut(),
+            leader,
+            yaw,
+            pitch,
+            roll,
+            None,
+            keep_target,
+        );
+    }
+
+    pub fn adjust_camera_yprd(
+        &mut self,
+        yaw: f32,
+        pitch: f32,
+        roll: f32,
+        delta_dist: f32,
+        keep_target: bool,
+    ) {
+        let Some(scene) = self.scene_manager.scene() else {
+            return;
+        };
+        let leader = self.leader_pos();
+        let mut camera = scene.camera_mut();
+        adjust_camera_yprd(
+            camera.transform_mut(),
+            &mut self.persistent_state_mut(),
+            leader,
+            yaw,
+            pitch,
+            roll,
+            Some(delta_dist),
+            keep_target,
+        );
+    }
+
+    /// Native PAL4 camera angles in degrees (`[0, 360)`): `Vec3 { x: pitch, y: yaw, z: roll }`.
     pub fn camera_euler_deg(&self) -> Vec3 {
         self.scene_manager
             .scene()
-            .map(|s| s.camera().transform().euler())
+            .map(|s| {
+                let (yaw, pitch, roll) = camera_ypr_deg(s.camera().transform());
+                Vec3::new(pitch, yaw, roll)
+            })
             .unwrap_or_else(|| Vec3::new(0.0, 0.0, 0.0))
     }
 
@@ -2441,6 +2487,165 @@ fn adjust_camera_distance(
     true
 }
 
+fn normalize_camera_angle_deg(deg: f32) -> f32 {
+    let wrapped = deg.rem_euclid(360.);
+    if !wrapped.is_finite() || wrapped >= 360. || wrapped.abs() <= 1e-5 {
+        0.
+    } else {
+        wrapped
+    }
+}
+
+/// Decompose a Radiance camera transform into native PAL4 `(yaw, pitch, roll)` in `[0, 360)` degrees.
+/// Native `0x5e93b0` builds the RenderWare camera basis via `RwMatrixRotate(X, pitch)` followed by
+/// post-concatenated `(Y, yaw)` and `(Z, roll)`, which transposes to `R(Z, roll) * R(Y, yaw) * R(X, pitch)`
+/// in column-vector form with Radiance camera columns `(-right_rw, up_rw, -at_rw)`.
+fn camera_ypr_deg(transform: &Transform) -> (f32, f32, f32) {
+    let m = transform.matrix();
+    let unit_col = |col: usize, sign: f32| {
+        let v = Vec3::new(sign * m[0][col], sign * m[1][col], sign * m[2][col]);
+        let len = v.norm();
+        if len.is_finite() && len > Transform::EPS {
+            Vec3::new(v.x / len, v.y / len, v.z / len)
+        } else {
+            v
+        }
+    };
+    let c0 = unit_col(0, -1.);
+    let c1 = unit_col(1, 1.);
+    let c2 = unit_col(2, -1.);
+    let cy = c0.x.hypot(c0.y);
+    let (yaw, pitch, roll) = if cy > 1e-5 {
+        let branch1 = ((-c0.z).atan2(cy), c1.z.atan2(c2.z), c0.y.atan2(c0.x));
+        let branch2 = (
+            (-c0.z).atan2(-cy),
+            (-c1.z).atan2(-c2.z),
+            (-c0.y).atan2(-c0.x),
+        );
+        let roll_diff = branch2.2.abs() - branch1.2.abs();
+        if roll_diff < -1e-5 || (roll_diff.abs() <= 1e-5 && branch2.1.abs() < branch1.1.abs()) {
+            branch2
+        } else {
+            branch1
+        }
+    } else if c0.z < 0. {
+        (std::f32::consts::FRAC_PI_2, c1.x.atan2(c1.y), 0.)
+    } else {
+        (-std::f32::consts::FRAC_PI_2, (-c1.x).atan2(c1.y), 0.)
+    };
+    (
+        normalize_camera_angle_deg(yaw.to_degrees()),
+        normalize_camera_angle_deg(pitch.to_degrees()),
+        normalize_camera_angle_deg(roll.to_degrees()),
+    )
+}
+
+fn camera_matrix_from_ypr(
+    yaw_deg: f32,
+    pitch_deg: f32,
+    roll_deg: f32,
+    eye: Vec3,
+) -> (radiance::math::Mat44, Vec3) {
+    let mut rw = Transform::new();
+    rw.rotate_axis_angle_local(&Vec3::BACK, roll_deg.to_radians())
+        .rotate_axis_angle_local(&Vec3::UP, yaw_deg.to_radians())
+        .rotate_axis_angle_local(&Vec3::EAST, pitch_deg.to_radians());
+    let m = rw.matrix();
+    let at_rw = Vec3::new(m[0][2], m[1][2], m[2][2]);
+    let mut out = radiance::math::Mat44::new_identity();
+    for row in 0..3 {
+        out[row][0] = -m[row][0];
+        out[row][1] = m[row][1];
+        out[row][2] = -m[row][2];
+    }
+    out[0][3] = eye.x;
+    out[1][3] = eye.y;
+    out[2][3] = eye.z;
+    (out, at_rw)
+}
+
+fn adjust_camera_yprd(
+    transform: &mut Transform,
+    state: &mut Pal4PersistentState,
+    leader: Vec3,
+    delta_yaw: f32,
+    delta_pitch: f32,
+    delta_roll: f32,
+    delta_dist: Option<f32>,
+    keep_target: bool,
+) -> bool {
+    if ![delta_yaw, delta_pitch, delta_roll]
+        .into_iter()
+        .all(f32::is_finite)
+        || delta_dist.is_some_and(|d| !d.is_finite())
+    {
+        return false;
+    }
+    let target = state.camera_target().unwrap_or(leader);
+    let eye = transform.position();
+    let distance = Vec3::sub(&eye, &target).norm();
+    if !distance.is_finite() || distance <= Transform::EPS {
+        return false;
+    }
+    let (cur_yaw, cur_pitch, cur_roll) = camera_ypr_deg(transform);
+    let yaw = normalize_camera_angle_deg(cur_yaw + delta_yaw);
+    let pitch = normalize_camera_angle_deg(cur_pitch + delta_pitch);
+    let roll = normalize_camera_angle_deg(cur_roll + delta_roll);
+    let new_distance = match delta_dist {
+        Some(delta) => (distance + delta).clamp(5., 45000.),
+        None => distance,
+    };
+    let (_, at_rw) = camera_matrix_from_ypr(yaw, pitch, roll, eye);
+    let (new_eye, new_target) = if keep_target {
+        (
+            Vec3::new(
+                target.x - at_rw.x * new_distance,
+                target.y - at_rw.y * new_distance,
+                target.z - at_rw.z * new_distance,
+            ),
+            target,
+        )
+    } else {
+        (
+            eye,
+            Vec3::new(
+                eye.x + at_rw.x * new_distance,
+                eye.y + at_rw.y * new_distance,
+                eye.z + at_rw.z * new_distance,
+            ),
+        )
+    };
+    if ![
+        new_eye.x,
+        new_eye.y,
+        new_eye.z,
+        new_target.x,
+        new_target.y,
+        new_target.z,
+    ]
+    .into_iter()
+    .all(f32::is_finite)
+    {
+        return false;
+    }
+    let (matrix, _) = camera_matrix_from_ypr(yaw, pitch, roll, new_eye);
+    let offset = Vec3::sub(&new_eye, &new_target);
+    let horizontal = offset.x.hypot(offset.z);
+    let rotation = if horizontal > Transform::EPS {
+        offset.x.atan2(offset.z) - std::f32::consts::FRAC_PI_4
+    } else {
+        state.camera_orbit()[0]
+    };
+    transform.set_matrix(matrix);
+    state.set_camera_target(Some(new_target));
+    state.set_camera_orbit(
+        rotation.rem_euclid(std::f32::consts::TAU),
+        offset.y,
+        horizontal / std::f32::consts::SQRT_2,
+    );
+    true
+}
+
 pub(super) fn camera_faces_target(transform: &Transform, target: Vec3) -> bool {
     if Vec3::sub(&transform.position(), &target).norm() <= Transform::EPS {
         return false;
@@ -2616,6 +2821,227 @@ mod tests {
             true
         ));
         assert_eq!(serde_json::to_string(&state).unwrap(), before);
+    }
+
+    #[test]
+    fn camera_ypr_readback_matches_all_six_presets_and_gimbal_poles() {
+        use super::{camera_matrix_from_ypr, camera_ypr_deg, Pal4PersistentState, Transform, Vec3};
+        let presets = [
+            (0, 225., 26.),
+            (1, 180., 18.),
+            (2, 240., 18.),
+            (3, 120., 18.),
+            (4, 180., 18.),
+            (5, 225., 7.),
+        ];
+        let target = Vec3::new(100., 25., -50.);
+        for (mode, expected_yaw, expected_pitch) in presets {
+            let mut state = Pal4PersistentState::new("OpenPAL4".into());
+            assert!(state.set_camera_mode(mode));
+            let [rotation, height, distance] = state.camera_orbit();
+            let eye = Vec3::new(
+                target.x + distance * (rotation.cos() + rotation.sin()),
+                target.y + height,
+                target.z + distance * (rotation.cos() - rotation.sin()),
+            );
+            let mut transform = Transform::new();
+            transform.set_position(&eye).look_at(&target);
+            let (yaw, pitch, roll) = camera_ypr_deg(&transform);
+            assert!((yaw - expected_yaw).abs() < 0.01, "mode {mode}: yaw={yaw}");
+            assert!(
+                (pitch - expected_pitch).abs() < 0.01,
+                "mode {mode}: pitch={pitch}"
+            );
+            assert!(roll.abs() < 0.01, "mode {mode}: roll={roll}");
+        }
+        for (expected_yaw, expected_pitch, expected_roll) in [
+            (90., 25., 0.),
+            (270., 35., 0.),
+            (30., 20., 15.),
+            (225., 15., 345.),
+            (0., 0., 0.),
+        ] {
+            let (matrix, _) =
+                camera_matrix_from_ypr(expected_yaw, expected_pitch, expected_roll, target);
+            let mut transform = Transform::new();
+            transform.set_matrix(matrix);
+            let (yaw, pitch, roll) = camera_ypr_deg(&transform);
+            assert!(
+                (yaw - expected_yaw).abs() < 0.01,
+                "expected yaw {expected_yaw}, got {yaw}"
+            );
+            assert!(
+                (pitch - expected_pitch).abs() < 0.01,
+                "expected pitch {expected_pitch}, got {pitch}"
+            );
+            assert!(
+                (roll - expected_roll).abs() < 0.01,
+                "expected roll {expected_roll}, got {roll}"
+            );
+        }
+    }
+
+    #[test]
+    fn camera_ypr_and_yprd_preserve_selected_anchor_clamp_distance_and_reject_invalid_atomically() {
+        use super::{adjust_camera_yprd, camera_ypr_deg, Pal4PersistentState, Transform, Vec3};
+        let target = Vec3::new(10., 20., 30.);
+        let eye = Vec3::new(10., 120., -170.);
+        let mut transform = Transform::new();
+        transform.set_position(&eye).look_at(&target);
+        let initial_dist = Vec3::sub(&eye, &target).norm();
+        let (yaw0, pitch0, roll0) = camera_ypr_deg(&transform);
+
+        let mut state = Pal4PersistentState::new("OpenPAL4".into());
+        state.set_camera_mode(2);
+        state.set_camera_auto_seek(false);
+        state.set_camera_target(Some(target));
+
+        // Additive YPR keeping target preserves distance & target, wraps yaw across 360.
+        assert!(adjust_camera_yprd(
+            &mut transform,
+            &mut state,
+            Vec3::new(999., 999., 999.),
+            -45.,
+            10.,
+            12.,
+            None,
+            true,
+        ));
+        assert!(Vec3::sub(&state.camera_target().unwrap(), &target).norm() < 0.001);
+        assert!((Vec3::sub(&transform.position(), &target).norm() - initial_dist).abs() < 0.02);
+        let (yaw1, pitch1, roll1) = camera_ypr_deg(&transform);
+        assert!((yaw1 - (yaw0 - 45.).rem_euclid(360.)).abs() < 0.02);
+        assert!((pitch1 - (pitch0 + 10.).rem_euclid(360.)).abs() < 0.02);
+        assert!((roll1 - (roll0 + 12.).rem_euclid(360.)).abs() < 0.02);
+        assert_eq!(state.camera_mode(), Some(2));
+        assert!(!state.camera_follows_player(0));
+
+        // Additive YPRD keeping eye moves target and clamps distance to [5, 45000].
+        let eye_before = transform.position();
+        assert!(adjust_camera_yprd(
+            &mut transform,
+            &mut state,
+            Vec3::new(999., 999., 999.),
+            15.,
+            -5.,
+            -12.,
+            Some(-100000.),
+            false,
+        ));
+        assert!(Vec3::sub(&transform.position(), &eye_before).norm() < 0.001);
+        assert!(
+            (Vec3::sub(&transform.position(), &state.camera_target().unwrap()).norm() - 5.).abs()
+                < 0.01
+        );
+
+        // Atomic rejection on nonfinite inputs and coincident eye/target.
+        let before_state = serde_json::to_string(&state).unwrap();
+        let before_matrix = *transform.matrix();
+        for (dy, dp, dr, dd) in [
+            (f32::NAN, 0., 0., None),
+            (0., f32::INFINITY, 0., None),
+            (0., 0., f32::NEG_INFINITY, None),
+            (0., 0., 0., Some(f32::NAN)),
+        ] {
+            assert!(!adjust_camera_yprd(
+                &mut transform,
+                &mut state,
+                target,
+                dy,
+                dp,
+                dr,
+                dd,
+                true,
+            ));
+            assert_eq!(serde_json::to_string(&state).unwrap(), before_state);
+            for r in 0..4 {
+                assert_eq!(transform.matrix()[r], before_matrix[r]);
+            }
+        }
+        transform.set_position(&state.camera_target().unwrap());
+        assert!(!adjust_camera_yprd(
+            &mut transform,
+            &mut state,
+            target,
+            10.,
+            0.,
+            0.,
+            Some(10.),
+            true,
+        ));
+        assert_eq!(serde_json::to_string(&state).unwrap(), before_state);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_camera_yprd_deltas_match_native_basis_and_saved_orbit() {
+        use super::{adjust_camera_yprd, camera_ypr_deg, Pal4PersistentState, Transform, Vec3};
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::cam::CameraDataFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        for block in ["2", "3"] {
+            for name in ["viewfloor", "restoreMode5"] {
+                let file = CameraDataFile::read(&mut std::io::Cursor::new(
+                    vfs.read_to_end(&format!("/gamedata/scenedata/M08/{block}/{name}.cam"))
+                        .unwrap(),
+                ))
+                .unwrap();
+                let original = file.entries()[0].orbit_target().unwrap();
+                let eye = Vec3::from(original.cached_eye);
+                let target = Vec3::from(original.cached_look_at);
+                let distance = Vec3::sub(&eye, &target).norm();
+                for keep_target in [false, true] {
+                    let mut transform = Transform::new();
+                    transform.set_position(&eye).look_at(&target);
+                    let (yaw0, pitch0, roll0) = camera_ypr_deg(&transform);
+                    assert!(roll0.abs() < 0.01);
+                    let mut state = Pal4PersistentState::new("OpenPAL4".into());
+                    state.set_camera_mode(5);
+                    state.set_camera_auto_seek(false);
+                    state.set_camera_target(Some(target));
+                    assert!(adjust_camera_yprd(
+                        &mut transform,
+                        &mut state,
+                        Vec3::new(40000., 40000., 40000.),
+                        22.5,
+                        -6.0,
+                        0.0,
+                        Some(45.0),
+                        keep_target,
+                    ));
+                    let (yaw1, pitch1, roll1) = camera_ypr_deg(&transform);
+                    assert!((yaw1 - (yaw0 + 22.5).rem_euclid(360.)).abs() < 0.05);
+                    assert!((pitch1 - (pitch0 - 6.0).rem_euclid(360.)).abs() < 0.05);
+                    assert!(roll1.abs() < 0.05);
+                    let after_target = state.camera_target().unwrap();
+                    let after_eye = transform.position();
+                    assert!(
+                        (Vec3::sub(&after_eye, &after_target).norm()
+                            - (distance + 45.0).clamp(5., 45000.))
+                        .abs()
+                            < 0.02
+                    );
+                    assert!(
+                        Vec3::sub(
+                            &if keep_target { after_target } else { after_eye },
+                            &if keep_target { target } else { eye },
+                        )
+                        .norm()
+                            < 0.001
+                    );
+                    let restored: Pal4PersistentState =
+                        serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+                    let [rotation, height, orbit_dist] = restored.camera_orbit();
+                    let saved_target = restored.camera_target().unwrap();
+                    let composed_eye = Vec3::new(
+                        saved_target.x + orbit_dist * (rotation.cos() + rotation.sin()),
+                        saved_target.y + height,
+                        saved_target.z + orbit_dist * (rotation.cos() - rotation.sin()),
+                    );
+                    assert!(Vec3::sub(&composed_eye, &after_eye).norm() < 0.02);
+                }
+            }
+        }
     }
 
     #[test]
