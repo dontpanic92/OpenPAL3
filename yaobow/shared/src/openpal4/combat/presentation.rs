@@ -136,11 +136,15 @@ pub struct CombatPresentation {
     cam_goal_pos: Vec3,
     cam_goal_target: Vec3,
     cam_focus_timer: f32,
+    cam_shake_timer: f32,
+    cam_shake_intensity: f32,
     elapsed: f32,
     sfx_ring: Vec<Box<dyn AudioMemorySource>>,
     pub popups: Vec<CombatPopup>,
     pub action_banner: Option<(String, f32)>,
     pub screen_flash: Option<([f32; 4], f32)>,
+    /// Black fade-in curtain (`1.0 -> 0.0`) on battle entry.
+    pub entry_fade: f32,
 }
 
 impl CombatPresentation {
@@ -178,6 +182,8 @@ impl CombatPresentation {
             cam_goal_pos: OVERVIEW_CAM_POS,
             cam_goal_target: OVERVIEW_CAM_TARGET,
             cam_focus_timer: 0.0,
+            cam_shake_timer: 0.0,
+            cam_shake_intensity: 0.0,
             elapsed: 0.0,
             sfx_ring: Vec::new(),
             popups: Vec::new(),
@@ -191,6 +197,7 @@ impl CombatPresentation {
                 super::state::EncounterAdvantage::Normal => None,
             },
             screen_flash: None,
+            entry_fade: 1.0,
         };
 
         pres.spawn_combatants(sim);
@@ -368,6 +375,8 @@ impl CombatPresentation {
                     self.action_banner = Some(("合击!".to_string(), 1.2));
                     self.push_popup(*target, format!("合击 -{}", damage), PopupKind::Crit, sim);
                     self.screen_flash = Some(([1.0, 0.75, 0.25, 0.25], 0.2));
+                    self.cam_shake_timer = 0.28;
+                    self.cam_shake_intensity = 9.0;
                 }
                 CombatEvent::CounterAttack {
                     attacker,
@@ -390,10 +399,20 @@ impl CombatPresentation {
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_camera_on(*caster, None, 1.0);
                     self.play_sfx_first(&["WA05", "WA06", "WA04"]);
+                    let flash_rgba = match sim.gameplay.magics.get(magic_id).map(|m| m.element) {
+                        Some(0) => [0.22, 0.72, 1.0, 0.22],  // Water
+                        Some(1) => [1.0, 0.36, 0.16, 0.24],  // Fire
+                        Some(2) => [0.78, 0.42, 1.0, 0.24],  // Thunder
+                        Some(3) => [0.28, 0.92, 0.56, 0.20], // Wind
+                        Some(4) => [0.92, 0.72, 0.28, 0.22], // Earth
+                        _ => [0.35, 0.65, 1.0, 0.18],
+                    };
                     if let Some(m) = sim.gameplay.magics.get(magic_id) {
                         self.action_banner = Some((m.name.clone(), 1.2));
                     }
-                    self.screen_flash = Some(([0.35, 0.65, 1.0, 0.18], 0.22));
+                    self.screen_flash = Some((flash_rgba, 0.25));
+                    self.cam_shake_timer = 0.22;
+                    self.cam_shake_intensity = 6.0;
                 }
                 CombatEvent::StuntUsed {
                     caster, stunt_id, ..
@@ -411,6 +430,8 @@ impl CombatPresentation {
                         self.action_banner = Some((s.name.clone(), 1.4));
                     }
                     self.screen_flash = Some(([1.0, 0.55, 0.2, 0.24], 0.26));
+                    self.cam_shake_timer = 0.32;
+                    self.cam_shake_intensity = 10.0;
                 }
                 CombatEvent::ItemUsed { actor, item_id } => {
                     self.play_actor_clip(*actor, "Z09", Pal4ActorAnimationConfig::OneTime);
@@ -540,6 +561,12 @@ impl CombatPresentation {
     pub fn update(&mut self, delta_sec: f32, ending: bool) {
         let dt = delta_sec.clamp(0.0, 0.1);
         self.elapsed += dt;
+        if self.entry_fade > 0.0 {
+            self.entry_fade = (self.entry_fade - dt * 2.2).max(0.0);
+        }
+        if self.cam_shake_timer > 0.0 {
+            self.cam_shake_timer = (self.cam_shake_timer - dt).max(0.0);
+        }
 
         // Advance actor lunge & idle recovery.
         for actor in self.actors.values_mut() {
@@ -610,10 +637,21 @@ impl CombatPresentation {
         self.cam_pos = lerp_vec3(self.cam_pos, self.cam_goal_pos, lerp_t);
         self.cam_target = lerp_vec3(self.cam_target, self.cam_goal_target, lerp_t);
 
+        let effective_cam_pos = if self.cam_shake_timer > 0.0 {
+            let amp = self.cam_shake_intensity * (self.cam_shake_timer / 0.3).clamp(0.0, 1.0);
+            Vec3::new(
+                self.cam_pos.x + (self.elapsed * 55.0).sin() * amp,
+                self.cam_pos.y + (self.elapsed * 73.0).cos() * amp * 0.6,
+                self.cam_pos.z,
+            )
+        } else {
+            self.cam_pos
+        };
+
         {
             let mut cam = self.scene.camera_mut();
             cam.transform_mut()
-                .set_position(&self.cam_pos)
+                .set_position(&effective_cam_pos)
                 .look_at(&self.cam_target);
         }
 

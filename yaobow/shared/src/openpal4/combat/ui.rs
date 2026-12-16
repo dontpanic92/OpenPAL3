@@ -92,6 +92,20 @@ pub fn render_combat_hud(
         ui.fill_rect(0.0, 0.0, w, h, rgba[0], rgba[1], rgba[2], a);
     }
 
+    // Battle entry fade-in curtain.
+    if pres.entry_fade > 0.001 {
+        ui.fill_rect(
+            0.0,
+            0.0,
+            w,
+            h,
+            0.0,
+            0.0,
+            0.0,
+            pres.entry_fade.clamp(0.0, 1.0),
+        );
+    }
+
     // 1. Top ATB Timeline Bar
     render_atb_bar(ui, sim, w);
 
@@ -336,10 +350,17 @@ fn render_atb_bar(ui: &ComRc<IUiHost>, sim: &BattleSimulation, w: f32) {
         ui.text_at_small(cx + 2.0, cy - 1.0, 0.05, 0.06, 0.08, 1.0, &short_name);
     }
 
+    let reserve_alive = sim.reserve.iter().filter(|r| r.hp > 0).count();
+    let reserve_txt = if reserve_alive > 0 {
+        format!("  |  替补: {}", reserve_alive)
+    } else {
+        String::new()
+    };
     let header = format!(
-        "回合 {}  |  场景: {}  {}",
+        "回合 {}  |  场景: {}{}  {}",
         sim.bout_count.max(1),
         sim.config.combat_scene,
+        reserve_txt,
         if sim.config.auto_fight {
             "[自动]"
         } else {
@@ -387,6 +408,17 @@ fn render_enemy_strip(
             format!("{} Lv.{}", c.name, c.stats.level)
         };
         ui.text_at_small(x0 + 6.0, y + 3.0, 0.98, 0.88, 0.85, 1.0, &title);
+
+        if !c.statuses.is_empty() {
+            let badges: String = c
+                .statuses
+                .iter()
+                .take(3)
+                .map(|s| short_status(s.kind))
+                .collect::<Vec<_>>()
+                .join(" ");
+            ui.text_at_small(x0 + card_w - 64.0, y + 3.0, 1.0, 0.86, 0.35, 1.0, &badges);
+        }
 
         let hp_frac = if c.stats.max_hp > 0 {
             (c.hp as f32 / c.stats.max_hp as f32).clamp(0.0, 1.0)

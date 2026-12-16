@@ -215,16 +215,58 @@ impl Pal4BattleDirector {
     }
 
     fn start_bgm(&self) {
-        let Some(ref bgm) = self.bgm_name else {
-            return;
-        };
-        if let Ok(data) = self.loader.load_music(bgm) {
-            let mut src = self.audio.create_source();
-            src.set_data(data, Codec::Mp3);
-            src.play(true);
-            *self.bgm_source.borrow_mut() = Some(src);
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(ref bgm) = self.bgm_name {
+            if !bgm.is_empty() {
+                candidates.push(bgm.clone());
+            }
+        }
+        let has_boss = self
+            .sim
+            .borrow()
+            .combatants
+            .iter()
+            .any(|c| c.side == CombatSide::Enemy && c.is_boss);
+        let fallbacks: &[&str] = if has_boss {
+            &["P15", "P16", "P14", "P10", "P01"]
         } else {
-            log::debug!("Pal4BattleDirector: combat BGM '{}' not found", bgm);
+            &["P10", "P11", "P12", "P01"]
+        };
+        for &fb in fallbacks {
+            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(fb)) {
+                candidates.push(fb.to_string());
+            }
+        }
+        for name in &candidates {
+            if let Ok(data) = self.loader.load_music(name) {
+                let mut src = self.audio.create_source();
+                src.set_data(data, Codec::Mp3);
+                src.play(true);
+                *self.bgm_source.borrow_mut() = Some(src);
+                return;
+            }
+        }
+        log::debug!(
+            "Pal4BattleDirector: no combat BGM found in {:?}",
+            candidates
+        );
+    }
+
+    fn play_ending_music(&self, outcome: BattleOutcome) {
+        self.stop_bgm();
+        let candidates: &[&str] = match outcome {
+            BattleOutcome::Victory => &["P20", "P19", "P18"],
+            BattleOutcome::Defeat => &["P21", "P22"],
+            _ => return,
+        };
+        for &name in candidates {
+            if let Ok(data) = self.loader.load_music(name) {
+                let mut src = self.audio.create_source();
+                src.set_data(data, Codec::Mp3);
+                src.play(false);
+                *self.bgm_source.borrow_mut() = Some(src);
+                return;
+            }
         }
     }
 
@@ -367,6 +409,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                     if outcome == BattleOutcome::Fled {
                         self.phase.set(BattleDirectorPhase::Done);
                     } else {
+                        self.play_ending_music(outcome);
                         self.ending_timer.set(0.0);
                         self.phase.set(BattleDirectorPhase::Ending);
                     }
