@@ -556,32 +556,33 @@ pub fn render_combat_hud(
     }
 
     // 2. Top-Right Enemy Status Strip + World-Space 3D Floating Enemy Labels & Raycast Picking
-    let selecting_enemy = matches!(
-        hud.submenu,
-        CommandSubmenu::SelectTarget(
-            PendingTargetAction::Attack
-                | PendingTargetAction::Magic(_)
-                | PendingTargetAction::Stunt(_)
-                | PendingTargetAction::Item(_)
-        )
-    );
+    // Matches original PAL4 `cbSelectPickActorIt` (`0x53b990..0x53bc90`):
+    // side and `alive_only` depend on the pending ability's `TARGET` and revive type (`== 5`).
+    let pick_spec = match hud.submenu {
+        CommandSubmenu::SelectTarget(pending) => Some(target_pick_spec(pending, &sim.gameplay)),
+        _ => None,
+    };
+    let selecting_enemy = pick_spec.is_some_and(|s| s.side == CombatSide::Enemy);
+    let ally_pick_spec = pick_spec.filter(|s| s.side == CombatSide::Player);
     let mut hovered_target: Option<CombatantId> = None;
     let mut picked_target: Option<CombatantId> = None;
 
     // 3D arena raycast picking (only when cursor is in the 3D playfield, away from bottom HUD & right strip).
     let in_playfield = !ending && my > 64.0 && my < h - 140.0 && mx < w - 260.0;
     if in_playfield {
-        let side_filter = if selecting_enemy {
-            Some(CombatSide::Enemy)
+        let (side_filter, alive_only) = if let Some(spec) = pick_spec {
+            (Some(spec.side), spec.alive_only)
         } else if waiting_actor.is_some() {
-            Some(CombatSide::Enemy)
+            (Some(CombatSide::Enemy), true)
         } else {
-            None
+            (None, true)
         };
-        if let Some(ray_id) = pres.pick_actor_at_screen(mx / w, my / h, aspect, side_filter) {
+        if let Some(ray_id) =
+            pres.pick_actor_at_screen(mx / w, my / h, aspect, side_filter, alive_only)
+        {
             hovered_target = Some(ray_id);
             if clicked
-                && (selecting_enemy
+                && (pick_spec.is_some()
                     || (waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root))
             {
                 picked_target = Some(ray_id);
@@ -606,7 +607,7 @@ pub fn render_combat_hud(
             selecting_enemy,
             hovered_target,
         );
-        if label_hover.is_some() {
+        if label_hover.is_some() && ally_pick_spec.is_none() {
             hovered_target = label_hover;
         }
         if label_click.is_some()
@@ -640,13 +641,13 @@ pub fn render_combat_hud(
         }
     }
 
-    // Update 3D pulsing target highlight ring under hovered or default selected enemy.
+    // Update 3D pulsing target highlight ring under hovered or default eligible target.
     let ring_target = if ending {
         None
     } else if hovered_target.is_some() {
         hovered_target
-    } else if selecting_enemy {
-        sim.alive_ids(CombatSide::Enemy).into_iter().next()
+    } else if let Some(spec) = pick_spec {
+        default_pick_target(sim, spec)
     } else {
         None
     };
@@ -845,13 +846,13 @@ pub fn render_combat_hud(
             my,
             clicked,
             waiting_actor,
-            selecting_enemy,
+            ally_pick_spec,
             &mut open_swap_from_bar,
         ) {
             if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
                 (waiting_actor, hud.submenu)
             {
-                if !matches!(pending, PendingTargetAction::Attack) {
+                if ally_pick_spec.is_some() {
                     action = Some(CombatUiAction::SubmitCommand(
                         actor_id,
                         build_targeted_command(pending, ally_id),
@@ -1364,7 +1365,7 @@ fn render_party_cards(
     my: f32,
     clicked: bool,
     active_actor: Option<CombatantId>,
-    target_mode: bool,
+    ally_pick_spec: Option<TargetPickSpec>,
     open_swap_out: &mut bool,
 ) -> Option<CombatantId> {
     let players: Vec<_> = sim
@@ -1500,7 +1501,8 @@ fn render_party_cards(
             }
             if let Some(hr) = hit_rect {
                 let hovered = hr.contains(mx, my);
-                if target_mode && hovered {
+                let eligible = ally_pick_spec.is_some_and(|spec| is_valid_pick_target(c, spec));
+                if eligible && hovered {
                     ui.fill_rect(hr.x, hr.y, hr.x + hr.w, hr.y + 3.0, 0.35, 0.95, 0.55, 1.0);
                     if clicked {
                         picked = Some(c.id);
@@ -1638,9 +1640,10 @@ fn render_party_cards(
             (0.06, 0.09, 0.14, 0.86)
         };
         ui.fill_rect(x0, y0, x0 + card_w, y0 + card_h, br, bg, bb, ba);
+        let eligible = ally_pick_spec.is_some_and(|spec| is_valid_pick_target(c, spec));
         if is_active {
             ui.fill_rect(x0, y0, x0 + card_w, y0 + 3.0, 1.0, 0.84, 0.28, 1.0);
-        } else if target_mode && hovered {
+        } else if eligible && hovered {
             ui.fill_rect(x0, y0, x0 + card_w, y0 + 3.0, 0.35, 0.95, 0.55, 1.0);
         } else {
             ui.fill_rect(x0, y0, x0 + card_w, y0 + 1.5, 0.62, 0.52, 0.28, 0.75);
@@ -1760,7 +1763,7 @@ fn render_party_cards(
             ui.text_at_small(bx, y0 + 82.0, 0.95, 0.85, 0.45, 1.0, &badges);
         }
 
-        if target_mode && hovered && clicked {
+        if eligible && hovered && clicked {
             picked = Some(c.id);
         }
     }
@@ -2507,7 +2510,13 @@ fn render_command_panel(
             }
             None
         }
-        CommandSubmenu::SelectTarget(_) => {
+        CommandSubmenu::SelectTarget(pending) => {
+            let spec = target_pick_spec(pending, &sim.gameplay);
+            let prompt = match (spec.side, spec.alive_only) {
+                (CombatSide::Enemy, _) => "请选择敌方目标",
+                (CombatSide::Player, false) => "请选择复活目标 (队友)",
+                (CombatSide::Player, true) => "请选择我方目标",
+            };
             let panel_h = 74.0;
             let y0 = h - panel_h - 14.0;
             if let Some(ch) = hud.chrome.as_ref() {
@@ -2525,15 +2534,7 @@ fn render_command_panel(
                 ui.fill_rect(x0, y0, x0 + 230.0, y0 + panel_h, 0.12, 0.10, 0.06, 0.92);
                 ui.fill_rect(x0, y0, x0 + 230.0, y0 + 2.0, 1.0, 0.82, 0.25, 1.0);
             }
-            ui.text_at_small(
-                x0 + 16.0,
-                y0 + 14.0,
-                1.0,
-                0.92,
-                0.65,
-                1.0,
-                "请点击目标 (敌人/队友)",
-            );
+            ui.text_at_small(x0 + 16.0, y0 + 14.0, 1.0, 0.92, 0.65, 1.0, prompt);
             if draw_button(
                 ui,
                 x0 + 10.0,
@@ -3458,12 +3459,109 @@ fn draw_button(
     hovered && clicked
 }
 
+/// Target side and alive/dead filter derived from original PAL4 `cbSelectPickActorIt`
+/// (`pal4_dump.exe` `0x53b990..0x53bc90`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TargetPickSpec {
+    side: CombatSide,
+    alive_only: bool,
+}
+
+fn target_pick_spec(
+    pending: PendingTargetAction,
+    gameplay: &crate::openpal4::gameplay::GameplayCatalog,
+) -> TargetPickSpec {
+    match pending {
+        PendingTargetAction::Attack => TargetPickSpec {
+            side: CombatSide::Enemy,
+            alive_only: true,
+        },
+        PendingTargetAction::Magic(id) => {
+            if let Some(m) = gameplay.magics.get(&id) {
+                TargetPickSpec {
+                    side: if m.target == 1 {
+                        CombatSide::Player
+                    } else {
+                        CombatSide::Enemy
+                    },
+                    // `0x53ba7b`: `cmp dword [eax+0x8], 0x5; setnz cl; mov [esi+0x50], cl`
+                    alive_only: m.ai_cmd_type != 5,
+                }
+            } else {
+                TargetPickSpec {
+                    side: CombatSide::Enemy,
+                    alive_only: true,
+                }
+            }
+        }
+        PendingTargetAction::Stunt(id) => {
+            if let Some(s) = gameplay.stunts.get(&id) {
+                TargetPickSpec {
+                    side: if s.target == 1 {
+                        CombatSide::Player
+                    } else {
+                        CombatSide::Enemy
+                    },
+                    // `0x53bb7b`: `cmp dword [eax+0x4], 0x5; setnz cl; mov [esi+0x50], cl`
+                    alive_only: s.ai_cmd_type != 5,
+                }
+            } else {
+                TargetPickSpec {
+                    side: CombatSide::Enemy,
+                    alive_only: true,
+                }
+            }
+        }
+        PendingTargetAction::Item(id) => {
+            if let Some(p) = gameplay.properties.get(&id) {
+                TargetPickSpec {
+                    side: if p.target == 1 {
+                        CombatSide::Player
+                    } else {
+                        CombatSide::Enemy
+                    },
+                    // `0x53bafa`: `cmp dword [eax+0x8], 0x5; setnz cl; mov [esi+0x50], cl`
+                    alive_only: p.category != 5,
+                }
+            } else {
+                TargetPickSpec {
+                    side: CombatSide::Enemy,
+                    alive_only: true,
+                }
+            }
+        }
+    }
+}
+
+fn is_valid_pick_target(c: &super::state::Combatant, spec: TargetPickSpec) -> bool {
+    c.side == spec.side && (!spec.alive_only || c.alive())
+}
+
+fn default_pick_target(sim: &BattleSimulation, spec: TargetPickSpec) -> Option<CombatantId> {
+    if !spec.alive_only {
+        // Revive skills/items prefer highlighting a fallen ally first.
+        if let Some(dead) = sim
+            .combatants
+            .iter()
+            .find(|c| c.side == spec.side && !c.alive())
+        {
+            return Some(dead.id);
+        }
+    }
+    sim.combatants
+        .iter()
+        .find(|c| is_valid_pick_target(c, spec))
+        .map(|c| c.id)
+}
+
+/// Maps `Pal4db.db` `TARGET` enum (`pal4_dump.exe` `0x53bba0` jump table `0x53bc78`):
+/// `0` = Self, `1` = Single Ally (pick), `2` = Single Enemy (pick),
+/// `3` = All Allies, `4` = All Enemies.
 fn auto_target_for_code(target_code: i32) -> Option<CombatTarget> {
     match target_code {
-        // PAL4 target codes: 2 = all allies, 4 = all enemies, 5 = self
-        2 => Some(CombatTarget::AllAllies),
+        0 => Some(CombatTarget::SelfOnly),
+        3 => Some(CombatTarget::AllAllies),
         4 => Some(CombatTarget::AllEnemies),
-        5 => Some(CombatTarget::SelfOnly),
         _ => None,
     }
 }
@@ -3666,5 +3764,130 @@ fn short_status(kind: StatusKind) -> &'static str {
         StatusKind::ImmuneMagic => "[法免]",
         StatusKind::ReflectMagic => "[反弹]",
         StatusKind::StatMod => "[增减]",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openpal4::gameplay::{
+        GameplayCatalog, MagicDefinition, PropertyDefinition, StuntDefinition,
+    };
+
+    #[test]
+    fn auto_target_matches_pal4_db_target_enum() {
+        // `pal4_dump.exe` `0x53bba0` jump table `0x53bc78`:
+        // 0 = Self, 1 = Single Ally (pick), 2 = Single Enemy (pick), 3 = All Allies, 4 = All Enemies
+        assert_eq!(auto_target_for_code(0), Some(CombatTarget::SelfOnly));
+        assert_eq!(auto_target_for_code(1), None);
+        assert_eq!(auto_target_for_code(2), None);
+        assert_eq!(auto_target_for_code(3), Some(CombatTarget::AllAllies));
+        assert_eq!(auto_target_for_code(4), Some(CombatTarget::AllEnemies));
+    }
+
+    #[test]
+    fn target_pick_spec_matches_cb_select_pick_actor_it() {
+        let mut gp = GameplayCatalog::default();
+        gp.magics.insert(
+            101,
+            MagicDefinition {
+                id: 101,
+                name: "冰咒".into(),
+                description: String::new(),
+                prop: String::new(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 0,
+                consumed_mp: 10,
+                target: 2,
+                ai_cmd_type: 1,
+            },
+        );
+        gp.magics.insert(
+            102,
+            MagicDefinition {
+                id: 102,
+                name: "烟水还魂".into(),
+                description: String::new(),
+                prop: String::new(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 0,
+                consumed_mp: 25,
+                target: 1,
+                ai_cmd_type: 5,
+            },
+        );
+        gp.properties.insert(
+            201,
+            PropertyDefinition {
+                id: 201,
+                name: "还魂香".into(),
+                description: String::new(),
+                detail: String::new(),
+                category: 5,
+                target: 1,
+                model: String::new(),
+                texture: String::new(),
+                usable_by: [true; 4],
+                usable_in_menu: true,
+                droppable: true,
+                price: 100,
+                skill_id: 0,
+            },
+        );
+        gp.stunts.insert(
+            301,
+            StuntDefinition {
+                id: 301,
+                name: "复活特技".into(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [0; 4],
+                consumed_rage: 30,
+                ai_cmd_type: 5,
+                target: 1,
+            },
+        );
+
+        assert_eq!(
+            target_pick_spec(PendingTargetAction::Attack, &gp),
+            TargetPickSpec {
+                side: CombatSide::Enemy,
+                alive_only: true
+            }
+        );
+        assert_eq!(
+            target_pick_spec(PendingTargetAction::Magic(101), &gp),
+            TargetPickSpec {
+                side: CombatSide::Enemy,
+                alive_only: true
+            }
+        );
+        assert_eq!(
+            target_pick_spec(PendingTargetAction::Magic(102), &gp),
+            TargetPickSpec {
+                side: CombatSide::Player,
+                alive_only: false
+            }
+        );
+        assert_eq!(
+            target_pick_spec(PendingTargetAction::Item(201), &gp),
+            TargetPickSpec {
+                side: CombatSide::Player,
+                alive_only: false
+            }
+        );
+        assert_eq!(
+            target_pick_spec(PendingTargetAction::Stunt(301), &gp),
+            TargetPickSpec {
+                side: CombatSide::Player,
+                alive_only: false
+            }
+        );
     }
 }

@@ -1378,14 +1378,16 @@ impl CombatPresentation {
         self.project_world_to_norm_aspect(Vec3::new(pos.x, pos.y + y_offset, pos.z), aspect)
     }
 
-    /// True 3D camera ray-cylinder picking against alive arena actors.
-    /// Returns the closest intersected actor along the ray matching `side_filter`.
+    /// True 3D camera ray-cylinder picking against arena actors.
+    /// Returns the closest intersected actor along the ray matching `side_filter`
+    /// and `alive_only` (`false` for revive skills/items per `cbSelectPickActorIt`).
     pub fn pick_actor_at_screen(
         &self,
         norm_x: f32,
         norm_y: f32,
         aspect: f32,
         side_filter: Option<CombatSide>,
+        alive_only: bool,
     ) -> Option<CombatantId> {
         let eye = self.cam_pos;
         let forward = normalize3(Vec3::new(
@@ -1412,7 +1414,7 @@ impl CombatPresentation {
 
         let mut best: Option<(CombatantId, f32)> = None;
         for (&id, actor) in &self.actors {
-            if actor.dead {
+            if alive_only && actor.dead {
                 continue;
             }
             if let Some(side) = side_filter {
