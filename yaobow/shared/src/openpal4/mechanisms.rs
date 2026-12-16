@@ -1511,7 +1511,7 @@ pub(crate) fn flag_activation_target(entity: &ComRc<IEntity>) -> bool {
             .research_function
             .to_string()
             .is_ok_and(|name| name.is_empty())
-        && matches!(integer(Fixed::STORE, 0), 0 | 1)
+        && (integer(Fixed::STORE, 0) == 0 || (integer(Fixed::STORE, 0) == 1 && hidden_dummy))
         && integer(Fixed::AUTO_DISAPPEAR, 0) == 0
         && integer(Fixed::RESEARCH_NUM, -1) == -1
         && integer(Fixed::MARKER, 0) == 0
