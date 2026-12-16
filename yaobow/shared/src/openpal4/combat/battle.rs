@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
-use anyhow::{bail, ensure, Result};
+use anyhow::{Result, bail, ensure};
 
 use crate::openpal4::gameplay::GameplayCatalog;
-use crate::openpal4::states::persistent_state::{Pal4PersistentState, PLAYER_COUNT};
+use crate::openpal4::states::persistent_state::{PLAYER_COUNT, Pal4PersistentState};
 
 use super::catalog::{CombatCatalog, PrizeCategory};
 use super::formulas::{
@@ -994,11 +994,7 @@ impl BattleSimulation {
                     count += 1.0;
                 }
             }
-            if count > 0.0 {
-                sum / count
-            } else {
-                1.0
-            }
+            if count > 0.0 { sum / count } else { 1.0 }
         };
         let prob = flee_rate(
             &self.catalog.formulas,

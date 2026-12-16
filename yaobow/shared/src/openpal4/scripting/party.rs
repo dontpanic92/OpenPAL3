@@ -3,7 +3,7 @@ use crate::{
     scripting::angelscript::{ContinuationState, ScriptVm},
 };
 
-use super::{get_str, map_player_slot, Pal4FunctionState};
+use super::{Pal4FunctionState, get_str, map_player_slot};
 use crate::openpal4::{rewards, states, vm_context::Pal4VmContext};
 
 pub(super) fn add_combat_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

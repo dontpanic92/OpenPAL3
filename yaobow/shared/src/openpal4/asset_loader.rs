@@ -28,11 +28,11 @@ use radiance::{
 
 use crate::{
     loaders::{
+        Pal4TextureResolver,
         anm::{load_amf, load_anm},
         bsp::create_entity_from_bsp_model,
-        dff::{create_entity_from_dff_chunks, create_entity_from_dff_model, DffLoaderConfig},
+        dff::{DffLoaderConfig, create_entity_from_dff_chunks, create_entity_from_dff_model},
         smp::load_smp,
-        Pal4TextureResolver,
     },
     scripting::angelscript::ScriptModule,
 };
@@ -835,7 +835,10 @@ impl AssetLoader {
 
     /// Loads and decodes a PAL4 `.eft` effect script from
     /// `/gamedata/effect/Effect/script/<name>.eft`.
-    pub fn load_effect_script(&self, effect_name: &str) -> Option<fileformats::pal4::eft::EftEffect> {
+    pub fn load_effect_script(
+        &self,
+        effect_name: &str,
+    ) -> Option<fileformats::pal4::eft::EftEffect> {
         let normalized = effect_name.trim().replace('\\', "/");
         let leaf = normalized.rsplit('/').next().unwrap_or(&normalized);
         let stem = leaf
@@ -847,8 +850,14 @@ impl AssetLoader {
         }
         let candidates = [
             format!("/gamedata/effect/Effect/script/{stem}.eft"),
-            format!("/gamedata/effect/Effect/script/{}.eft", stem.to_ascii_uppercase()),
-            format!("/gamedata/effect/Effect/script/{}.eft", stem.to_ascii_lowercase()),
+            format!(
+                "/gamedata/effect/Effect/script/{}.eft",
+                stem.to_ascii_uppercase()
+            ),
+            format!(
+                "/gamedata/effect/Effect/script/{}.eft",
+                stem.to_ascii_lowercase()
+            ),
             format!("/gamedata/effect/Effect/script/{stem}.EFT"),
         ];
         for path in candidates {

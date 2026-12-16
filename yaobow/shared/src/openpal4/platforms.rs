@@ -13,7 +13,7 @@ use radiance::{
 use super::vm_context::Pal4VmContext;
 use super::{
     object_component::Pal4ObjectComponent,
-    scene::{object_component, Pal4Scene},
+    scene::{Pal4Scene, object_component},
 };
 use crate::scripting::angelscript::ScriptVm;
 
@@ -398,7 +398,7 @@ pub(crate) fn enable_motion_camera_clip(entity: &ComRc<IEntity>) -> bool {
 pub(crate) fn update_entity_camera_clip_distance(entity: &ComRc<IEntity>, distance: f32) {
     use radiance::{
         comdef::{ISkinnedMeshComponent, IStaticMeshComponent},
-        components::mesh::{skinned_mesh::SkinnedMeshComponent, StaticMeshComponent},
+        components::mesh::{StaticMeshComponent, skinned_mesh::SkinnedMeshComponent},
     };
     if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
         let mesh = mesh.query_interface::<IStaticMeshComponent>().unwrap();

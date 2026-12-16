@@ -140,86 +140,87 @@ impl EftCombatPlayer {
 
         let mut runtimes = Vec::with_capacity(effect.objects.len());
         for (idx, obj) in effect.objects.iter().enumerate() {
-            let (base_pos, base_rot, base_scale, entity, clump_slot, cam_pos, cam_look) = match &obj.kind {
-                EftObjectKind::Clump(c) => {
-                    let (ent, slot) = match self.acquire_clump(&c.file_name, scene, loader) {
-                        Some((e, k, i)) => (Some(e), Some((k, i))),
-                        None => (None, None),
-                    };
-                    (
+            let (base_pos, base_rot, base_scale, entity, clump_slot, cam_pos, cam_look) =
+                match &obj.kind {
+                    EftObjectKind::Clump(c) => {
+                        let (ent, slot) = match self.acquire_clump(&c.file_name, scene, loader) {
+                            Some((e, k, i)) => (Some(e), Some((k, i))),
+                            None => (None, None),
+                        };
+                        (
+                            vec3_from(c.position),
+                            vec3_from(c.rotate),
+                            vec3_from(c.scale),
+                            ent,
+                            slot,
+                            Vec3::new(0.0, 0.0, 0.0),
+                            Vec3::new(0.0, 0.0, 0.0),
+                        )
+                    }
+                    EftObjectKind::Particle(p) => (
+                        vec3_from(p.position),
+                        vec3_from(p.rotate),
+                        vec3_from(p.scale),
+                        None,
+                        None,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(0.0, 0.0, 0.0),
+                    ),
+                    EftObjectKind::Billboard(b) => (
+                        vec3_from(b.position),
+                        vec3_from(b.rotate),
+                        Vec3::new(b.scale_width.max(0.1), b.scale_height.max(0.1), 1.0),
+                        None,
+                        None,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(0.0, 0.0, 0.0),
+                    ),
+                    EftObjectKind::Cylinder(c) => (
                         vec3_from(c.position),
                         vec3_from(c.rotate),
                         vec3_from(c.scale),
-                        ent,
-                        slot,
+                        None,
+                        None,
                         Vec3::new(0.0, 0.0, 0.0),
                         Vec3::new(0.0, 0.0, 0.0),
-                    )
-                }
-                EftObjectKind::Particle(p) => (
-                    vec3_from(p.position),
-                    vec3_from(p.rotate),
-                    vec3_from(p.scale),
-                    None,
-                    None,
-                    Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(0.0, 0.0, 0.0),
-                ),
-                EftObjectKind::Billboard(b) => (
-                    vec3_from(b.position),
-                    vec3_from(b.rotate),
-                    Vec3::new(b.scale_width.max(0.1), b.scale_height.max(0.1), 1.0),
-                    None,
-                    None,
-                    Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(0.0, 0.0, 0.0),
-                ),
-                EftObjectKind::Cylinder(c) => (
-                    vec3_from(c.position),
-                    vec3_from(c.rotate),
-                    vec3_from(c.scale),
-                    None,
-                    None,
-                    Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(0.0, 0.0, 0.0),
-                ),
-                EftObjectKind::Camera(cam) => (
-                    vec3_from(cam.position),
-                    Vec3::new(cam.pitch, cam.yaw, cam.roll),
-                    Vec3::new(1.0, 1.0, 1.0),
-                    None,
-                    None,
-                    vec3_from(cam.position),
-                    vec3_from(cam.look_at),
-                ),
-                EftObjectKind::Sound3D(s) => (
-                    vec3_from(s.position),
-                    Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(1.0, 1.0, 1.0),
-                    None,
-                    None,
-                    Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(0.0, 0.0, 0.0),
-                ),
-                EftObjectKind::SubEffect(sub) => (
-                    vec3_from(sub.position),
-                    vec3_from(sub.rotate),
-                    vec3_from(sub.scale),
-                    None,
-                    None,
-                    Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(0.0, 0.0, 0.0),
-                ),
-                EftObjectKind::Other { position, .. } => (
-                    vec3_from(*position),
-                    Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(1.0, 1.0, 1.0),
-                    None,
-                    None,
-                    Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(0.0, 0.0, 0.0),
-                ),
-            };
+                    ),
+                    EftObjectKind::Camera(cam) => (
+                        vec3_from(cam.position),
+                        Vec3::new(cam.pitch, cam.yaw, cam.roll),
+                        Vec3::new(1.0, 1.0, 1.0),
+                        None,
+                        None,
+                        vec3_from(cam.position),
+                        vec3_from(cam.look_at),
+                    ),
+                    EftObjectKind::Sound3D(s) => (
+                        vec3_from(s.position),
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(1.0, 1.0, 1.0),
+                        None,
+                        None,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(0.0, 0.0, 0.0),
+                    ),
+                    EftObjectKind::SubEffect(sub) => (
+                        vec3_from(sub.position),
+                        vec3_from(sub.rotate),
+                        vec3_from(sub.scale),
+                        None,
+                        None,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(0.0, 0.0, 0.0),
+                    ),
+                    EftObjectKind::Other { position, .. } => (
+                        vec3_from(*position),
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(1.0, 1.0, 1.0),
+                        None,
+                        None,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(0.0, 0.0, 0.0),
+                    ),
+                };
 
             if let Some(ref e) = entity {
                 e.set_visible(false);
@@ -512,10 +513,8 @@ impl EftCombatPlayer {
             return None;
         }
         let pool = self.clump_pool.entry(key.clone()).or_default();
-        if let Some((idx, (entity, in_use))) = pool
-            .iter_mut()
-            .enumerate()
-            .find(|(_, (_, used))| !*used)
+        if let Some((idx, (entity, in_use))) =
+            pool.iter_mut().enumerate().find(|(_, (_, used))| !*used)
         {
             *in_use = true;
             return Some((entity.clone(), key, idx));
@@ -651,9 +650,7 @@ fn rgba_u8_to_f32(c: [u8; 4]) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fileformats::pal4::eft::{
-        EftCamera, EftObject, EftSound3D, EftTask,
-    };
+    use fileformats::pal4::eft::{EftCamera, EftObject, EftSound3D, EftTask};
 
     #[test]
     fn eft_player_evaluates_camera_track_particles_and_sounds() {

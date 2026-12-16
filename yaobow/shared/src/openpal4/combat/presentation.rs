@@ -931,10 +931,7 @@ impl CombatPresentation {
         self.eft_player.update(dt);
         let eft_sounds: Vec<String> = self.eft_player.pending_sounds.drain(..).collect();
         for wav in eft_sounds {
-            let stem = wav
-                .trim()
-                .trim_end_matches(".wav")
-                .trim_end_matches(".WAV");
+            let stem = wav.trim().trim_end_matches(".wav").trim_end_matches(".WAV");
             if !stem.is_empty() {
                 self.play_sfx_first(&[stem]);
             }
@@ -1032,8 +1029,13 @@ impl CombatPresentation {
                     .map(|a| a.facing_target)
                     .unwrap_or(Vec3::new(0.0, 0.0, 0.0))
             });
-        self.eft_player
-            .play(effect_name, anchor_pos, target_pos, &self.scene, &self.loader)
+        self.eft_player.play(
+            effect_name,
+            anchor_pos,
+            target_pos,
+            &self.scene,
+            &self.loader,
+        )
     }
 
     /// Projects a 3D world position through the active combat camera into

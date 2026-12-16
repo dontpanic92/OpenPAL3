@@ -827,8 +827,8 @@ mod tests {
     fn compound_quake_scheduling_sound_ownership_and_single_use_disappear() {
         use radiance::audio::{AudioSource, AudioSourceState};
         use std::sync::{
-            atomic::{AtomicBool, Ordering},
             Arc,
+            atomic::{AtomicBool, Ordering},
         };
 
         struct MockSound {

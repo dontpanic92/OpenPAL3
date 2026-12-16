@@ -24,14 +24,14 @@ use crate::scripting::angelscript::ScriptVm;
 use super::agent::{Pal4AgentBridge, PendingFire};
 use super::{
     asset_loader::AssetLoader,
-    comdef::pal4_debug::{IPal4DebugContext, IPal4DebugOverlay},
     comdef::IPal4LoadingOverlay,
+    comdef::pal4_debug::{IPal4DebugContext, IPal4DebugOverlay},
     pal4_debug::Pal4DebugState,
     scene::Pal4Scene,
     scripting::create_script_vm,
     session::{Pal4Session, RuntimeSnapshot},
     vm_context::{
-        wrap_deg, ActorId, MovingEntity, Pal4VmContext, RotatingEntity, MOTION_FAST_FORWARD_SCALE,
+        ActorId, MOTION_FAST_FORWARD_SCALE, MovingEntity, Pal4VmContext, RotatingEntity, wrap_deg,
     },
 };
 use std::collections::HashMap;

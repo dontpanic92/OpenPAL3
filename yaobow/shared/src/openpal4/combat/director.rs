@@ -31,10 +31,10 @@ use crate::openpal4::{
 };
 
 use super::{
-    presentation::CombatPresentation,
-    ui::{render_combat_hud, CombatHudState, CombatUiAction},
     BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation, CombatCommand, CombatEvent,
     CombatSide, CombatantId,
+    presentation::CombatPresentation,
+    ui::{CombatHudState, CombatUiAction, render_combat_hud},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
