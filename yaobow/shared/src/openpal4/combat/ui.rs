@@ -402,22 +402,36 @@ impl CombatChromeAtlas {
         let step = digit_w * 0.88;
         let mut cx = x;
         let mut drew_any = false;
-        let mut key_buf = [0u8; 1];
         for ch in digits.chars() {
-            if ch == '+' {
+            let Some(key) = bitmap_digit_glyph_key(ch) else {
                 continue;
-            }
-            if !matches!(ch, '-' | '0'..='9') {
-                continue;
-            }
-            key_buf[0] = ch as u8;
-            let key = std::str::from_utf8(&key_buf).unwrap_or("");
+            };
             if self.draw(ui, key, cx, y, cx + digit_w, y + digit_h) {
                 cx += step;
                 drew_any = true;
             }
         }
         drew_any
+    }
+}
+
+/// Maps a combat popup character to its CEGUI imageset glyph name.
+/// Native `HpInc.font` and `MpInc.font` map Codepoint 43 (`'+'`) to `Image="-"`,
+/// while `RoleHpDec.font` and `MonsterHpDec.font` map Codepoint 45 (`'-'`) to `Image="-"`.
+fn bitmap_digit_glyph_key(ch: char) -> Option<&'static str> {
+    match ch {
+        '+' | '-' => Some("-"),
+        '0' => Some("0"),
+        '1' => Some("1"),
+        '2' => Some("2"),
+        '3' => Some("3"),
+        '4' => Some("4"),
+        '5' => Some("5"),
+        '6' => Some("6"),
+        '7' => Some("7"),
+        '8' => Some("8"),
+        '9' => Some("9"),
+        _ => None,
     }
 }
 
@@ -4318,6 +4332,17 @@ mod tests {
     use crate::openpal4::gameplay::{
         GameplayCatalog, MagicDefinition, PropertyDefinition, StuntDefinition,
     };
+
+    #[test]
+    fn bitmap_digit_glyph_key_maps_plus_and_minus_per_native_fonts() {
+        // `HpInc.font` / `MpInc.font` map Codepoint 43 ('+') -> Image="-".
+        assert_eq!(bitmap_digit_glyph_key('+'), Some("-"));
+        // `RoleHpDec.font` / `MonsterHpDec.font` map Codepoint 45 ('-') -> Image="-".
+        assert_eq!(bitmap_digit_glyph_key('-'), Some("-"));
+        assert_eq!(bitmap_digit_glyph_key('0'), Some("0"));
+        assert_eq!(bitmap_digit_glyph_key('9'), Some("9"));
+        assert_eq!(bitmap_digit_glyph_key(' '), None);
+    }
 
     #[test]
     fn auto_target_matches_pal4_db_target_enum() {

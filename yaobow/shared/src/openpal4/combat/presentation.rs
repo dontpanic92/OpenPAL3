@@ -2595,7 +2595,8 @@ impl CombatPresentation {
             norm_x: norm_x + jitter - 0.02,
             norm_y: norm_y - jitter,
             age: 0.0,
-            lifetime: 1.25,
+            // Native `pal4_dump.exe` (`0x53fc8e` / `0x53fdc7`): `1.5f` total duration (`0.5f` hold).
+            lifetime: 1.5,
         });
     }
 
