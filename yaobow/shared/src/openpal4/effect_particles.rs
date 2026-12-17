@@ -327,7 +327,7 @@ impl ParticleDefinition {
                 return None;
             }
         }
-        // Native 0x63ab98 stores Attr_Prt_Force_x as scalar gravity (+0xf0) and
+        // Native 0x612317..0x61239f stores Force_x as scalar gravity (+0xf0) and
         // discards Force_y/Force_z; update (0x6451ee) subtracts gravity * dt from vel.y.
         let gravity = number(node, "Attr_Prt_Force_x")?;
         if number(node, "Attr_Prt_uv_u1")? != 1. || number(node, "Attr_Prt_uv_v1")? != 1. {
@@ -642,7 +642,8 @@ impl ParticleRuntime {
             );
             particle.pos = Vec3::add(&particle.pos, &step);
             if self.definition.gravity != 0. {
-                particle.vel.y -= self.definition.gravity * dt;
+                particle.vel.y =
+                    (particle.vel.y as f64 - self.definition.gravity as f64 * dt as f64) as f32;
             }
             if has_gravitate {
                 let delta = Vec3::sub(&grav_world, &particle.pos);
@@ -1259,6 +1260,21 @@ mod tests {
     }
 
     #[test]
+    fn gravity_keeps_product_precision_until_the_velocity_write() {
+        let mut node = fixture();
+        set_prop(&mut node, "Attr_Prt_PrtEmit", 1.);
+        set_prop(&mut node, "Attr_Prt_Force_x", 0.1);
+        let mut runtime = ParticleRuntime::new(ParticleDefinition::from_node(&node).unwrap(), 1);
+        let identity = Mat44::new_identity();
+        runtime.show();
+        runtime.update(0., &identity);
+        runtime.particles[0].vel.y = 0.1;
+        let dt = f32::from_bits(1.0_f32.to_bits() - 1);
+        runtime.update(dt, &identity);
+        assert_eq!(runtime.particles()[0].vel.y, 0.1 * (1. - dt));
+    }
+
+    #[test]
     fn particles_age_on_birth_and_full_emitters_do_not_refill_until_a_later_tick() {
         let mut node = fixture();
         set_prop(&mut node, "Attr_Prt_MaxPrt", 1.);
@@ -1386,8 +1402,10 @@ mod tests {
         }
         // Negative Force_x accelerates vel.y upward (vel.y -= force_x * dt) and
         // emit_gap=0 emits again on the next frame.
+        let initial_y = rt.particles()[0].pos.y;
         rt.update(0.1, &identity);
         assert_eq!(rt.particles().len(), 80);
+        assert_eq!(rt.particles()[0].pos.y, initial_y);
         assert!((rt.particles()[0].vel.y - 25.0).abs() < 1e-4);
 
         // Axis_XZ locks billboard up to world +Y even when camera_up is pitched.

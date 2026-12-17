@@ -8604,3 +8604,60 @@ full reset bookkeeping and running-original comparison remain open.
 The host still supplies float delta; this is not a claim of arbitrary
 x87 extended-precision or original engine-clock bit identity.
 No parity todo is closed.
+
+### EFT scalar particle gravity and displacement order
+
+The owned particle reader `0x612317..0x61239f` reads
+`Attr_Prt_Force_x` and stores it in emitter scalar `+0xf0`. It also
+looks up `Force_y` and `Force_z`, but discards their parsed float values
+with `fstp st(0)`; neither becomes an acceleration component.
+
+Standard simulation `0x645171..0x6451eb` computes displacement from the
+particle's old velocity, applies the mode-dependent displacement transform
+and adds it to position. Only afterward, `0x6451ee..0x6451fd` subtracts
+`emitter[+0xf0] * delta` from velocity Y. Positive authored X therefore
+means downward Y gravity, while negative X accelerates upward. It does
+not accelerate velocity X. The product and subtraction stay in the x87
+calculation until the final velocity float write.
+
+An audit reproducing runtime object binding and recursive bound sub-effects
+across the 499 owned EFT files found **3,216 bound particle occurrences**.
+Of those, **1,954** have nonzero `Force_x`, **548** have nonzero `Force_y`,
+and none have nonzero Z. Authored X spans -1000 to 800; Y reaches 25.
+For example `419` / `lz.1` uses `(-10, 0, 0)`, and `B14` / `lz2` uses
+`(-5, 5, 0)`. Treating the triple as acceleration visibly changes both
+gravity direction and trajectories, including effects whose only nonzero
+authored channel is the ignored Y.
+
+Combat now displaces with the old velocity and then applies scalar
+downward-Y gravity, ignoring the other two channels. The typed decoder
+retains the authored triple for inspection and compatibility, with its
+native meaning documented. Combat and bounded world particles both keep
+the gravity product/subtraction wider until the velocity write.
+
+Validation passes 170 combat, object-blend, world-particle and dust-task
+tests, including owned original effects/models. Focused cases cover
+positive, negative and zero gravity, ignored nonzero Y/Z, two consecutive
+displacement-before-gravity updates, and cancellation near a float
+boundary where prematurely rounding the gravity product gives a different
+velocity. The world cylinder regression also checks that initial gravity
+changes velocity but not the same update's displacement.
+
+This does not complete force/transform parity: the combat emitter's
+initial direction/position distributions, rotated/scaled particle-frame
+adapters, attraction, star modes and full RNG ownership remain open.
+
+The same native inspection identified a separate sparse-slot issue,
+tracked in `p123-eft-native-particle-slot-reuse`. Emission loops
+`0x645f50..0x645f96` and `0x646300..0x646346` scan allocated slots in
+order, initialize the first inactive slot, increment the emitted count,
+and only then compare it to the requested burst. A sampled zero or
+negative burst can therefore reuse one inactive slot, whereas it appends
+none if no inactive slot exists. `H_077` / `P_01` has authored burst
+20 with bias 20, so zero is a reachable sample, not merely malformed
+input. Current compact particle vectors and burst handling do not
+reproduce native allocation/reuse or draw order. This remains an
+investigation, not an implemented fix.
+
+No running-original visual comparison was performed, and no parity todo
+is closed.

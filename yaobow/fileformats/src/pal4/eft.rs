@@ -75,6 +75,7 @@ pub struct EftParticle {
     pub alpha_auto_gradual: bool,
     pub init_vel: f32,
     pub init_dir: [f32; 3],
+    /// Authored channels; native uses only X as scalar downward-Y gravity.
     pub force: [f32; 3],
     pub emit_gap: f32,
     pub prt_emit: i32,

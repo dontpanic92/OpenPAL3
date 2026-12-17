@@ -3074,12 +3074,10 @@ fn update_emitter(
                 p.start_rgba[i] + (p.end_rgba[i] - p.start_rgba[i]) * k
             }));
         }
-        p.vel.x += spec.force[0] * dt;
-        p.vel.y += spec.force[1] * dt;
-        p.vel.z += spec.force[2] * dt;
         p.pos.x += p.vel.x * dt;
         p.pos.y += p.vel.y * dt;
         p.pos.z += p.vel.z * dt;
+        p.vel.y = (p.vel.y as f64 - spec.force[0] as f64 * dt as f64) as f32;
         true
     });
 }
@@ -5288,7 +5286,7 @@ mod tests {
         };
         spec.init_vel = 2.0;
         spec.init_dir = [0.0, 1.0, 0.0];
-        spec.force = [0.0, 1.0, 0.0];
+        spec.force = [1.0, 0.0, 0.0];
         let quad = CoreEntity::create("particle-visibility".into(), false);
         instance.objects[0].quad_entity = Some(quad.clone());
         instance.objects[0].quad_capacity = 16;
@@ -5363,6 +5361,65 @@ mod tests {
             assert!(object.particle_emission.is_emitting());
             assert_eq!(player.collect_sprites().len(), usize::from(visible));
         }
+    }
+
+    #[test]
+    fn eft_particle_force_x_applies_y_gravity_after_movement_ignoring_other_channels() {
+        for gravity in [-4.0, 0.0, 4.0] {
+            let mut player = particle_color_task_player(false);
+            let effect = Rc::make_mut(&mut player.active[0].effect);
+            effect.tasks[0].wait_time = 10.0;
+            let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                unreachable!()
+            };
+            spec.max_prt = 1;
+            spec.force = [gravity, 8.0, -9.0];
+            restart_instance(&mut player.active[0]);
+            player.active[0].objects[0].visible = true;
+            player.update(0.0);
+            let particle = &mut player.active[0].objects[0].particles[0];
+            particle.pos = Vec3::new(10.0, 20.0, 30.0);
+            particle.vel = Vec3::new(2.0, 3.0, -4.0);
+            player.update(0.25);
+            let particle = &player.active[0].objects[0].particles[0];
+            assert_eq!(
+                [particle.pos.x, particle.pos.y, particle.pos.z],
+                [10.5, 20.75, 29.0],
+            );
+            assert_eq!(
+                [particle.vel.x, particle.vel.y, particle.vel.z],
+                [2.0, 3.0 - gravity * 0.25, -4.0],
+            );
+            player.update(0.25);
+            let particle = &player.active[0].objects[0].particles[0];
+            assert_eq!(
+                [particle.pos.x, particle.pos.y, particle.pos.z],
+                [11.0, 21.5 - gravity * 0.0625, 28.0],
+            );
+            assert_eq!(
+                [particle.vel.x, particle.vel.y, particle.vel.z],
+                [2.0, 3.0 - gravity * 0.5, -4.0],
+            );
+        }
+    }
+
+    #[test]
+    fn eft_particle_gravity_keeps_product_precision_until_the_velocity_write() {
+        let mut player = particle_color_task_player(false);
+        let effect = Rc::make_mut(&mut player.active[0].effect);
+        effect.tasks[0].wait_time = 10.0;
+        let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+            unreachable!()
+        };
+        spec.force[0] = 0.1;
+        player.update(0.25);
+        player.active[0].objects[0].particles[0].vel.y = 0.1;
+        let dt = f32::from_bits(1.0_f32.to_bits() - 1);
+        player.update(dt);
+        assert_eq!(
+            player.active[0].objects[0].particles[0].vel.y,
+            0.1 * (1.0 - dt),
+        );
     }
 
     #[test]
