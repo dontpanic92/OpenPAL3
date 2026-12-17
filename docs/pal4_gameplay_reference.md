@@ -8359,3 +8359,60 @@ lifecycle still needs tracing. Decress/Incress composition, other object
 adapters, resource coverage, model animation and original-game visual
 acceptance remain open. No running-original comparison was performed
 for this slice, and no parity todo is closed.
+
+### EFT dummy clumps and refined resource coverage (partial implementation)
+
+The original Clump loader checks the effect manager's byte `+1` at
+`0x00608e77..0x00608e81`. Normal manager initialization clears that byte
+at `0x00635978`. In that mode, a positive integer `Attr_Dumy` causes
+`0x00608e83..0x00608eaf` to set object byte `+5` and return success
+without loading the model or the remaining clump properties. The
+property-name pointer is at `0x008bf57c`; the spelling really is
+`Attr_Dumy`.
+
+Base construction `0x0063cf20` initializes loaded byte `+4` to zero.
+The early dummy return leaves it clear. Clump reset `0x006099e4`,
+color getter `0x0060a470` and color setter `0x0060a4a0` all check this
+loaded flag before accessing the backing model. These are unloaded
+preview objects, not missing gameplay actors that should be resolved
+through `PALActor`.
+
+The decoder now preserves the positive-only dummy flag, and the combat
+player skips model acquisition and pool allocation for dummy clumps.
+Object slots and task bindings are retained rather than removing entries
+and shifting subsequent task indices. This also suppresses preview
+models whose files exist: original `H_078.eft` references an available
+`HY/JQ02/JQ02` dummy, which previously could become an extra rendered
+model. An owned-asset regression plays it through the real asset loader,
+effect player and scene loading/update lifecycle and checks that no
+`eft_JQ02` entity is created. Original `OM03.eft` provides the non-dummy
+control, which still creates and updates its model.
+
+This refines the previous section's unclassified resource count. Across
+the 499 decoded EFTs there are 615 playback-bound clump occurrences,
+including 184 dummies. The 175 distinct filenames comprise 125
+dummy-only references and 50 references also used by runtime clumps.
+Of the previously reported 127 unresolved names, **123 are dummy-only**.
+The other four are genuine non-dummy references:
+
+| Effect | Unresolved clump |
+| --- | --- |
+| `H_215` | `HY/JL_1/JL_Z01` |
+| `H_216` | `HY/JL_2/JL_Z02` |
+| `H_217` | `HY/JL_3/JL_Z03` |
+| `H_218` | `HY/JL_4/JL_Z04` |
+
+The material regression now inventories runtime references only and
+validates all **46 resolvable runtime clumps out of 50 references**.
+The earlier 48-model check additionally included two dummy-only
+references with existing files. The four paths above do not resolve
+in the current mounted VFS; whether their owning effects are used in
+gameplay and how the original obtains or rejects those resources still
+requires investigation under `p121-eft-clump-resource-coverage`.
+
+Validation passes 142 combat/object-blend tests, 13 EFT decoder/corpus
+tests covering all 499 files, five combat E2E tests, the game build and
+targeted format/whitespace checks. Dummy flags absent, negative, zero
+and positive are covered. This establishes loader suppression, not
+full dummy task/lifecycle or visual parity; no running-original visual
+comparison was performed and no parity todo is closed.

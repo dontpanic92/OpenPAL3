@@ -52,6 +52,7 @@ pub enum EftObjectKind {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct EftClump {
+    pub dummy: bool,
     pub file_name: String,
     pub position: [f32; 3],
     pub rotate: [f32; 3],
@@ -385,6 +386,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
     let label = prop_str(node, "Attr_Label");
     let kind = match class_name.as_str() {
         "ClumpObject" => EftObjectKind::Clump(EftClump {
+            dummy: prop_i32(node, "Attr_Dumy", 0) > 0,
             file_name: prop_str(node, "Attr_Clump_FileName"),
             position: prop_vec3(node, "Attr_Clump_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_Clump_Rotate", [0.0; 3]),
@@ -1336,6 +1338,21 @@ mod tests {
             panic!("expected clump");
         };
         assert_eq!(clump.color_rgba, [255, 0, 1, 255]);
+    }
+
+    #[test]
+    fn decode_clump_dummy_requires_a_positive_authored_flag() {
+        for value in [None, Some(-1), Some(0), Some(1), Some(2)] {
+            let properties = value
+                .map(|value| vec![integer("Attr_Dumy", value)])
+                .unwrap_or_default();
+            let EftObjectKind::Clump(clump) =
+                decode_oxn_object(&node("ClumpObject", properties, vec![])).kind
+            else {
+                panic!("expected clump");
+            };
+            assert_eq!(clump.dummy, value.is_some_and(|value| value > 0));
+        }
     }
 
     #[test]

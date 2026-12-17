@@ -868,9 +868,13 @@ impl EftCombatPlayer {
             let (base_pos, base_rot, base_scale, entity, clump_slot, cam_pos, cam_look) =
                 match &obj.kind {
                     EftObjectKind::Clump(c) => {
-                        let (ent, slot) = match self.acquire_clump(&c.file_name, scene, loader) {
-                            Some((e, k, i)) => (Some(e), Some((k, i))),
-                            None => (None, None),
+                        let (ent, slot) = if c.dummy {
+                            (None, None)
+                        } else {
+                            match self.acquire_clump(&c.file_name, scene, loader) {
+                                Some((e, k, i)) => (Some(e), Some((k, i))),
+                                None => (None, None),
+                            }
                         };
                         (
                             vec3_from(c.position),

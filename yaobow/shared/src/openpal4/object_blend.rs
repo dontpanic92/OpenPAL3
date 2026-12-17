@@ -634,7 +634,7 @@ mod tests {
         fn collect(effect: &EftEffect, paths: &mut BTreeSet<String>) {
             for object in &effect.objects {
                 match &object.kind {
-                    EftObjectKind::Clump(clump) if !clump.file_name.is_empty() => {
+                    EftObjectKind::Clump(clump) if !clump.dummy && !clump.file_name.is_empty() => {
                         paths.insert(clump.file_name.replace('\\', "/"));
                     }
                     EftObjectKind::SubEffect(child) => {
@@ -714,10 +714,95 @@ mod tests {
             eprintln!("Verified original EFT clump material layout: {name}");
         }
         eprintln!(
-            "Verified all {} available original EFT clump layouts from {} references",
+            "Verified all {} available original runtime EFT clump layouts from {} references",
             available.len(),
             paths.len()
         );
+        let unresolved: Vec<_> = paths
+            .iter()
+            .filter(|name| !available.iter().any(|(resolved, _)| resolved == name))
+            .collect();
+        eprintln!("Unresolved runtime clump references: {unresolved:?}");
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_eft_dummy_clumps_do_not_load_available_preview_models() {
+        use crate::openpal4::{asset_loader::AssetLoader, combat::eft_player::EftCombatPlayer};
+        use fileformats::pal4::eft::{EftFile, EftObjectKind};
+        use radiance::{
+            audio::{AudioCustomDecoderSource, AudioEngine, AudioMemorySource},
+            input::{Axis, AxisState, InputEngine, Key, KeyState},
+            math::Vec3,
+            scene::{CoreScene, ISceneExt},
+        };
+
+        struct UnusedServices;
+        impl AudioEngine for UnusedServices {
+            fn create_source(&self) -> Box<dyn AudioMemorySource> {
+                unreachable!()
+            }
+            fn create_custom_decoder_source(&self) -> Box<dyn AudioCustomDecoderSource> {
+                unreachable!()
+            }
+        }
+        impl InputEngine for UnusedServices {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                unreachable!()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                unreachable!()
+            }
+        }
+
+        let root = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = AssetLoader::new(
+            Rc::new(Factory::default()),
+            Rc::new(UnusedServices),
+            Rc::new(RefCell::new(UnusedServices)),
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        for (name, model, dummy) in [("H_078", "JQ02", true), ("OM03", "OM03", false)] {
+            let effect =
+                EftFile::read(&std::fs::read(root.join(format!("script/{name}.eft"))).unwrap())
+                    .unwrap()
+                    .decode();
+            assert!(
+                effect.objects.iter().any(|object| matches!(
+                    &object.kind, EftObjectKind::Clump(clump)
+                    if clump.file_name.replace('\\', "/") == format!("HY/{model}/{model}") && clump.dummy == dummy
+                )),
+                "{name}"
+            );
+            let scene = CoreScene::create();
+            let mut player = EftCombatPlayer::new();
+            assert!(player.play_looping_tagged(
+                "dummy-regression",
+                name,
+                Vec3::new(0., 0., 0.),
+                Vec3::new(0., 0., 1.),
+                &scene,
+                &loader,
+            ));
+            scene.load();
+            for delta in [0., 0.1, 0.5] {
+                player.update(delta);
+                scene.update(delta);
+                assert_eq!(
+                    scene
+                        .root_entities()
+                        .iter()
+                        .filter(|entity| entity.name() == format!("eft_{model}"))
+                        .count(),
+                    usize::from(!dummy),
+                    "{name}",
+                );
+            }
+            player.stop_tag("dummy-regression");
+            scene.unload();
+        }
     }
 
     #[test]
