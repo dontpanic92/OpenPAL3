@@ -58,6 +58,7 @@ pub struct ScnScene {
     hazard_bounds: RefCell<BTreeMap<u16, (Vec3, Vec3)>>,
     loading_cursor: Cell<Option<usize>>,
     script_object_models: RefCell<Vec<Option<ScriptLoadedModel>>>,
+    type37_global_switch: Cell<Option<bool>>,
     script_initial_navigation: OnceCell<Result<ScriptInitialNavigation, String>>,
     script_mutable_navigation: Rc<RefCell<Option<ScriptMutableNavigation>>>,
     source_role_entities: RefCell<Vec<Option<ComRc<IEntity>>>>,
@@ -141,6 +142,7 @@ impl ScnScene {
             hazard_bounds: RefCell::new(BTreeMap::new()),
             loading_cursor: Cell::new(None),
             script_object_models: RefCell::new(script_object_models),
+            type37_global_switch: Cell::new(None),
             script_initial_navigation: OnceCell::new(),
             script_mutable_navigation: Rc::new(RefCell::new(None)),
             source_role_entities: RefCell::new(source_role_entities),
@@ -316,6 +318,9 @@ impl ScnScene {
                 })
                 .collect(),
         );
+        if let Some(enabled) = self.type37_global_switch.get() {
+            state.set_type37_global_switch(Some(enabled));
+        }
     }
 
     pub fn restore_mechanisms(&self, state: &PersistentState) {
@@ -328,6 +333,10 @@ impl ScnScene {
         self.nav.enabled_groups.borrow_mut().clear();
         self.nav.reset_script_clearances();
         self.nav.floors.borrow_mut().clear();
+        let prev_global_switch = self.type37_global_switch.get();
+        if let Some(enabled) = state.type37_global_switch() {
+            self.type37_global_switch.set(Some(enabled));
+        }
         if let Some(Ok(initial)) = self.script_initial_navigation.get() {
             let mut mutable = self.script_mutable_navigation.borrow_mut();
             if mutable.is_some() {
@@ -337,10 +346,41 @@ impl ScnScene {
         self.initialize_script_groups();
         let saved = state.mechanism_states(self.name(), self.sub_name());
         let mut restored_activity: Vec<(u16, bool)> = Vec::new();
+        let mut restored_pass_states: Vec<(u16, bool)> = Vec::new();
+        let mut restored_global_switches: Vec<u8> = Vec::new();
+        let mut restored_poses: Vec<(u16, Vec3, f32, Vec3, f32)> = Vec::new();
         for mechanism in self.mechanisms.borrow_mut().iter_mut() {
             if let Some(state) = saved.and_then(|s| s.get(&mechanism.id)) {
                 mechanism.restore(state);
                 restored_activity.push((mechanism.id, mechanism.active));
+                if mechanism.kind == 22 {
+                    restored_pass_states.push((mechanism.id, mechanism.state.raised));
+                } else if matches!(mechanism.kind, 5 | 7 | 34) {
+                    if let (Some(node), Some((new_pos, new_yaw))) = (
+                        self.scn_file.nodes.iter().find(|n| n.index == mechanism.id),
+                        self.mechanism_script_pose(mechanism),
+                    ) {
+                        if Vec3::sub(&new_pos, &node.position).norm2() > f32::EPSILON
+                            || (new_yaw - node.rotation).abs() > f32::EPSILON
+                        {
+                            restored_poses.push((
+                                mechanism.id,
+                                node.position,
+                                node.rotation,
+                                new_pos,
+                                new_yaw,
+                            ));
+                        }
+                    }
+                } else if mechanism.kind == 23
+                    && self
+                        .scn_file
+                        .nodes
+                        .iter()
+                        .any(|n| n.index == mechanism.id && n.ladder_nav_coord2.0 == 1)
+                {
+                    restored_global_switches.push(mechanism.state.switched);
+                }
             } else if mechanism.kind == 22 {
                 if let Some(node) = self.scn_file.nodes.iter().find(|n| n.index == mechanism.id) {
                     let link = &node.b14a;
@@ -354,6 +394,7 @@ impl ScnScene {
                         {
                             mechanism.restore_raised();
                             restored_activity.push((mechanism.id, mechanism.active));
+                            restored_pass_states.push((mechanism.id, mechanism.state.raised));
                         }
                     }
                 }
@@ -370,6 +411,23 @@ impl ScnScene {
         }
         for (id, active) in restored_activity {
             self.sync_script_navigation_activity(id, active);
+        }
+        for (id, pass_state) in restored_pass_states {
+            self.sync_script_navigation_pass_state(id, pass_state);
+        }
+        for (id, old_pos, old_yaw, new_pos, new_yaw) in restored_poses {
+            self.sync_script_navigation_pose(id, old_pos, old_yaw, new_pos, new_yaw);
+        }
+        if restored_global_switches.is_empty() {
+            if let Some(enabled) = state.type37_global_switch() {
+                if prev_global_switch != Some(enabled) {
+                    self.apply_live_type23_global_switch(u8::from(!enabled));
+                }
+            }
+        } else {
+            for switched in restored_global_switches {
+                self.apply_live_type23_global_switch(switched);
+            }
         }
         if let Some(visibility) = state.object_visibility(self.name(), self.sub_name()) {
             for (&id, &visible) in visibility {
@@ -464,6 +522,13 @@ impl ScnScene {
                             if self.nav.floor_at(*layer, &position) == Some(mechanism.id) {
                                 position.y = mechanism.state.height + 24.;
                                 player.transform().borrow_mut().set_position(&position);
+                                if let Some(controller) =
+                                    RoleController::get_role_controller(player.clone())
+                                {
+                                    controller
+                                        .inner::<RoleController>()
+                                        .sync_carried_position(position);
+                                }
                             }
                         }
                     }
@@ -622,6 +687,154 @@ impl ScnScene {
         }
     }
 
+    fn sync_script_navigation_pass_state(&self, id: u16, pass_state: bool) {
+        if let Some(nav) = self.script_mutable_navigation.borrow_mut().as_mut() {
+            for (slot, node) in self.scn_file.nodes.iter().enumerate() {
+                if node.index == id {
+                    let _ = nav.apply_object_event(
+                        slot,
+                        ScriptObjectEvent::PassState(u8::from(pass_state)),
+                    );
+                }
+            }
+        }
+    }
+
+    fn mechanism_script_pose(&self, mechanism: &Mechanism) -> Option<(Vec3, f32)> {
+        let node = self.scn_file.nodes.iter().find(|n| n.index == mechanism.id)?;
+        match mechanism.kind {
+            5 => {
+                let (path, state) = (mechanism.path()?, mechanism.transport()?);
+                let position = if mechanism.mode() == 1 {
+                    state.position
+                } else {
+                    path.point(state.distance).0
+                };
+                Some((position, node.rotation))
+            }
+            7 => Some((mechanism.position, mechanism.state.native.as_ref()?.rotation)),
+            34 => Some((mechanism.state.action.as_ref()?.position, node.rotation)),
+            _ => None,
+        }
+    }
+
+    fn sync_script_navigation_pose(
+        &self,
+        id: u16,
+        old_pos: Vec3,
+        old_yaw: f32,
+        new_pos: Vec3,
+        new_yaw: f32,
+    ) {
+        if let Some(nav) = self.script_mutable_navigation.borrow_mut().as_mut() {
+            for (slot, node) in self.scn_file.nodes.iter().enumerate() {
+                if node.index == id {
+                    let _ = nav.apply_object_event_at_pose(
+                        slot,
+                        node,
+                        old_pos,
+                        old_yaw,
+                        0.,
+                        ScriptObjectEvent::Footprint(1),
+                    );
+                    let _ = nav.apply_object_event_at_pose(
+                        slot,
+                        node,
+                        new_pos,
+                        new_yaw,
+                        0.,
+                        ScriptObjectEvent::Footprint(0),
+                    );
+                }
+            }
+        }
+    }
+
+    fn apply_live_type23_global_switch(&self, switched: u8) {
+        self.type37_global_switch.set(Some(switched == 0));
+        if self.script_mutable_navigation.borrow().is_none() {
+            return;
+        }
+        let mut replacements: Vec<(usize, Option<ComRc<IEntity>>, ScriptLoadedModel)> = Vec::new();
+        let result = self.apply_type23_global_switch(switched, |slot, node, enabled| {
+            let visible = self
+                .get_root_object(node.index as i32)
+                .map(|e| e.visible())
+                .unwrap_or(node.active != 0);
+            if !node.name.is_empty() {
+                let variant = ScriptMutableNavigation::type37_variant_name(&node.name, enabled);
+                let (entity, model_kind) = self.load_object_model(node, &variant, visible);
+                let entity = entity.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Cannot load PAL3 type37 replacement model {variant} at slot {slot}"
+                    )
+                })?;
+                let bounds = match model_kind {
+                    2 => crate::openpal3::loaders::pol::script_model_box(&entity),
+                    3 => cvd_entity::script_model_box(&entity),
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Missing PAL3 type37 replacement bounds for {variant} at slot {slot}"
+                    )
+                })?;
+                replacements.push((
+                    slot,
+                    Some(entity),
+                    ScriptLoadedModel {
+                        kind: model_kind,
+                        bounds: Some(bounds.clone()),
+                    },
+                ));
+                return Ok((bounds, model_kind));
+            }
+            #[cfg(test)]
+            if let Some(cached) = self.script_object_models.borrow().get(slot).and_then(|m| m.as_ref()) {
+                if matches!(cached.kind, 2 | 3) {
+                    if let Some(bounds) = cached.bounds.clone() {
+                        return Ok((bounds, cached.kind));
+                    }
+                }
+            }
+            anyhow::bail!("Missing PAL3 type37 replacement model at slot {slot}")
+        });
+        match result {
+            Ok(_) => {
+                for (slot, entity, loaded) in replacements {
+                    if self.nav.native {
+                        self.script_object_models.borrow_mut()[slot] = Some(loaded);
+                    }
+                    if let Some(entity) = entity {
+                        let node = &self.scn_file.nodes[slot];
+                        Self::apply_position_rotation(
+                            entity.clone(),
+                            &node.position,
+                            node.rotation.to_radians(),
+                            node.rendered_pitch().to_radians(),
+                        );
+                        cvd_entity::configure_scene_playback(
+                            &entity,
+                            node.node_type,
+                            node.ladder_nav_coord1.1,
+                        );
+                        cvd_entity::configure_scene_materials(
+                            &entity,
+                            &self.scene.lighting(),
+                            &self.cpk_name,
+                            self.scn_file.is_night,
+                        );
+                        self.scene.remove_entities_by_name(&entity.name());
+                        self.scene.add_entity(entity);
+                    }
+                }
+            }
+            Err(error) => {
+                log::warn!("Live PAL3 type23 global switch fanout skipped: {error:#}");
+            }
+        }
+    }
+
     fn set_script_group_passable(&self, group: i32, enabled: bool) {
         self.nav.set_script_group_passable(group, enabled);
         if let Some(nav) = self.script_mutable_navigation.borrow_mut().as_mut()
@@ -646,36 +859,53 @@ impl ScnScene {
     }
 
     pub fn trigger_mechanism(&self, id: u16) {
-        let mut mechanisms = self.mechanisms.borrow_mut();
-        if let Some(mechanism) = mechanisms.iter_mut().find(|m| m.id == id) {
-            if mechanism.activate(true) == Activation::Started {
-                if matches!(mechanism.kind, 19 | 34) {
-                    self.mechanism_sounds
-                        .borrow_mut()
-                        .push(mechanism.action_sound(false).into());
-                }
-                if mechanism.kind == 19 {
-                    if let Some((player, _)) = self.mechanism_player.borrow().as_ref() {
-                        let position = player.transform().borrow().position();
-                        let target =
-                            Vec3::new(mechanism.position.x, position.y, mechanism.position.z);
-                        if Vec3::sub(&target, &position).norm2() > 0.000025 {
-                            player.transform().borrow_mut().look_at(&target);
+        let mut global_switch = None;
+        {
+            let mut mechanisms = self.mechanisms.borrow_mut();
+            if let Some(mechanism) = mechanisms.iter_mut().find(|m| m.id == id) {
+                let was_switched = mechanism.state.switched;
+                if mechanism.activate(true) == Activation::Started {
+                    if matches!(mechanism.kind, 19 | 34) {
+                        self.mechanism_sounds
+                            .borrow_mut()
+                            .push(mechanism.action_sound(false).into());
+                    }
+                    if mechanism.kind == 19 {
+                        if let Some((player, _)) = self.mechanism_player.borrow().as_ref() {
+                            let position = player.transform().borrow().position();
+                            let target =
+                                Vec3::new(mechanism.position.x, position.y, mechanism.position.z);
+                            if Vec3::sub(&target, &position).norm2() > 0.000025 {
+                                player.transform().borrow_mut().look_at(&target);
+                            }
                         }
                     }
+                    if let Some(proc_id) = mechanism.activation_proc() {
+                        self.mechanism_procs.borrow_mut().push(proc_id);
+                    }
+                    self.apply_mechanism_pose(mechanism, false);
+                    if mechanism.kind == 23
+                        && mechanism.state.switched != was_switched
+                        && self
+                            .scn_file
+                            .nodes
+                            .iter()
+                            .any(|n| n.index == mechanism.id && n.ladder_nav_coord2.0 == 1)
+                    {
+                        global_switch = Some(mechanism.state.switched);
+                    }
                 }
-                if let Some(proc_id) = mechanism.activation_proc() {
-                    self.mechanism_procs.borrow_mut().push(proc_id);
-                }
-                self.apply_mechanism_pose(mechanism, false);
+            } else {
+                log::warn!(
+                    "Unsupported PAL3 native Trigger({}) in {}/{}",
+                    id,
+                    self.name(),
+                    self.sub_name()
+                );
             }
-        } else {
-            log::warn!(
-                "Unsupported PAL3 native Trigger({}) in {}/{}",
-                id,
-                self.name(),
-                self.sub_name()
-            );
+        }
+        if let Some(switched) = global_switch {
+            self.apply_live_type23_global_switch(switched);
         }
     }
 
@@ -901,11 +1131,23 @@ impl ScnScene {
                 }
                 return Some(None);
             }
+            let was_switched = mechanism.state.switched;
             match mechanism.activate(false) {
                 Activation::Ignored => continue,
                 Activation::Script(proc_id) => return Some(Some(proc_id)),
                 Activation::Started => {
                     self.apply_mechanism_pose(mechanism, false);
+                    let switched = (mechanism.kind == 23
+                        && mechanism.state.switched != was_switched
+                        && self
+                            .scn_file
+                            .nodes
+                            .iter()
+                            .any(|n| n.index == mechanism.id && n.ladder_nav_coord2.0 == 1))
+                    .then_some(mechanism.state.switched);
+                    if let Some(switched) = switched {
+                        self.apply_live_type23_global_switch(switched);
+                    }
                     return Some(None);
                 }
                 Activation::Interact => {
@@ -993,8 +1235,14 @@ impl ScnScene {
         let mut procs = self.take_mechanism_procs();
         let mut links = vec![];
         let mut activity_changes: Vec<(u16, bool)> = vec![];
+        let mut pass_state_changes: Vec<(u16, bool)> = vec![];
+        let mut global_switch_changes: Vec<u8> = vec![];
+        let mut pose_changes: Vec<(u16, Vec3, f32, Vec3, f32)> = vec![];
         for mechanism in self.mechanisms.borrow_mut().iter_mut() {
             let was_active = mechanism.active;
+            let was_raised = mechanism.state.raised;
+            let was_switched = mechanism.state.switched;
+            let was_pose = self.mechanism_script_pose(mechanism);
             if mechanism.kind == 28 {
                 let ground = self
                     .nav
@@ -1072,6 +1320,15 @@ impl ScnScene {
             if mechanism.kind == 5 {
                 self.update_transport(mechanism, delta_sec.max(0.));
                 self.apply_mechanism_pose(mechanism, false);
+                if let (Some((old_pos, old_yaw)), Some((new_pos, new_yaw))) =
+                    (was_pose, self.mechanism_script_pose(mechanism))
+                {
+                    if Vec3::sub(&new_pos, &old_pos).norm2() > f32::EPSILON
+                        || (new_yaw - old_yaw).abs() > f32::EPSILON
+                    {
+                        pose_changes.push((mechanism.id, old_pos, old_yaw, new_pos, new_yaw));
+                    }
+                }
                 continue;
             }
             if mechanism.kind == 22 || mechanism.state.native.is_some() {
@@ -1130,6 +1387,28 @@ impl ScnScene {
                     links.push((mechanism.target, mechanism.kind, mechanism.state.switched));
                 }
             }
+            if mechanism.kind == 22 && mechanism.state.raised != was_raised {
+                pass_state_changes.push((mechanism.id, mechanism.state.raised));
+            }
+            if let (Some((old_pos, old_yaw)), Some((new_pos, new_yaw))) =
+                (was_pose, self.mechanism_script_pose(mechanism))
+            {
+                if Vec3::sub(&new_pos, &old_pos).norm2() > f32::EPSILON
+                    || (new_yaw - old_yaw).abs() > f32::EPSILON
+                {
+                    pose_changes.push((mechanism.id, old_pos, old_yaw, new_pos, new_yaw));
+                }
+            }
+            if mechanism.kind == 23
+                && mechanism.state.switched != was_switched
+                && self
+                    .scn_file
+                    .nodes
+                    .iter()
+                    .any(|n| n.index == mechanism.id && n.ladder_nav_coord2.0 == 1)
+            {
+                global_switch_changes.push(mechanism.state.switched);
+            }
             if let Some(name) = mechanism
                 .state
                 .platform
@@ -1143,6 +1422,15 @@ impl ScnScene {
         }
         for (id, active) in activity_changes {
             self.sync_script_navigation_activity(id, active);
+        }
+        for (id, pass_state) in pass_state_changes {
+            self.sync_script_navigation_pass_state(id, pass_state);
+        }
+        for (id, old_pos, old_yaw, new_pos, new_yaw) in pose_changes {
+            self.sync_script_navigation_pose(id, old_pos, old_yaw, new_pos, new_yaw);
+        }
+        for switched in global_switch_changes {
+            self.apply_live_type23_global_switch(switched);
         }
         self.sync_platform_objects();
         // Start links after releasing the state borrow; cycles advance at most once per tick.
@@ -1481,7 +1769,13 @@ impl ScnScene {
     }
 
     fn replace_broken_chest(&self, mechanism: &Mechanism) {
-        let Some(node) = self.scn_file.nodes.iter().find(|n| n.index == mechanism.id) else {
+        let Some((ordinal, node)) = self
+            .scn_file
+            .nodes
+            .iter()
+            .enumerate()
+            .find(|(_, n)| n.index == mechanism.id)
+        else {
             return;
         };
         let Some(digit) = node
@@ -1500,6 +1794,13 @@ impl ScnScene {
         ) else {
             return;
         };
+        if self.nav.native {
+            let bounds = cvd_entity::script_model_box(&entity);
+            self.script_object_models.borrow_mut()[ordinal] = Some(ScriptLoadedModel {
+                kind: 3,
+                bounds,
+            });
+        }
         Self::apply_position_rotation(
             entity.clone(),
             &node.position,
@@ -2893,6 +3194,20 @@ impl ScnScene {
         self.load_objects();
     }
 
+    #[cfg(test)]
+    pub(super) fn set_script_object_model_for_test(
+        &self,
+        ordinal: usize,
+        model: ScriptLoadedModel,
+    ) {
+        self.script_object_models.borrow_mut()[ordinal] = Some(model);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_script_initial_navigation_for_test(&self) {
+        self.finish_script_initial_navigation();
+    }
+
     fn load_objects(&self) {
         let mut entities: Vec<_> = self.load_ground().into_iter().collect();
         entities.extend(self.load_background());
@@ -2945,11 +3260,12 @@ impl ScnScene {
                         clearances: costs.clone(),
                     })
                     .collect();
-                ScriptInitialNavigation::new(
+                ScriptInitialNavigation::new_with_global_switch(
                     &nodes,
                     &self.script_object_models.borrow(),
                     layers,
                     self.script_navigation_scene_key(),
+                    self.type37_global_switch.get(),
                 )
                 .map_err(|error| format!("{error:#}"))
             });
@@ -3060,6 +3376,14 @@ impl ScnScene {
             .destroy_object(slot, queue)
     }
 
+    pub fn set_type37_global_switch(&self, enabled: Option<bool>) {
+        self.type37_global_switch.set(enabled);
+    }
+
+    pub fn type37_global_switch(&self) -> Option<bool> {
+        self.type37_global_switch.get()
+    }
+
     pub fn apply_type37_model_switch(
         &self,
         slot: usize,
@@ -3158,56 +3482,22 @@ impl ScnScene {
         }
 
         let visible = obj.node_type != 17 && obj.node_type != 25;
-        if obj.node_type != 37 && obj.node_type != 43 && obj.name.len() != 0 {
-            if obj.name.as_bytes()[0] as char == '_' {
-                match self.asset_mgr.load_scn_pol(
-                    &self.cpk_name,
-                    &self.scn_file.scn_base_name,
-                    &obj.name,
-                    self.scn_file.is_night,
-                    obj.index,
-                ) {
-                    Some(p) => {
-                        model_kind = 2;
-                        entity = Some(p);
-                    }
-                    _ => {
-                        match self.asset_mgr.load_scn_cvd(
-                            &self.cpk_name,
-                            &self.scn_file.scn_base_name,
-                            &obj.name,
-                            self.scn_file.is_night,
-                            obj.index,
-                        ) {
-                            Some(c) => {
-                                model_kind = 3;
-                                entity = Some(c);
-                            }
-                            _ => {
-                                log::error!("Cannot load object: {}", obj.name);
-                            }
-                        }
-                    }
-                }
-            } else if obj.name.to_lowercase().ends_with(".pol") {
-                model_kind = 2;
-                entity = self
-                    .asset_mgr
-                    .load_object_item_pol(&obj.name, obj.index, visible);
-            } else if obj.name.to_lowercase().ends_with(".cvd") {
-                model_kind = 3;
-                entity = self
-                    .asset_mgr
-                    .load_object_item_cvd(&obj.name, obj.index, visible);
-            } else if obj.name.as_bytes()[0] as char == '+' {
-                model_kind = 4;
-                entity = self.build_scene_effect(obj);
-            } else {
-                model_kind = 2;
-                entity = self
-                    .asset_mgr
-                    .load_object_item_pol(&obj.name, obj.index, visible);
-            }
+        let load_name = if obj.node_type == 37 {
+            self.type37_global_switch
+                .get()
+                .filter(|_| !obj.name.is_empty())
+                .map(|enabled| {
+                    ScriptMutableNavigation::type37_variant_name(&obj.name, u8::from(enabled))
+                })
+        } else if obj.node_type != 43 && !obj.name.is_empty() {
+            Some(obj.name.clone())
+        } else {
+            None
+        };
+        if let Some(name) = load_name {
+            let (loaded, kind) = self.load_object_model(obj, &name, visible);
+            entity = loaded;
+            model_kind = kind;
         }
 
         if entity.is_none() && matches!(model_kind, 2 | 3) {
@@ -3289,6 +3579,55 @@ impl ScnScene {
             }
         }
         entity
+    }
+
+    fn load_object_model(
+        &self,
+        obj: &crate::openpal3::loaders::scn_loader::ScnNode,
+        name: &str,
+        visible: bool,
+    ) -> (Option<ComRc<IEntity>>, u32) {
+        if name.as_bytes()[0] as char == '_' {
+            match self.asset_mgr.load_scn_pol(
+                &self.cpk_name,
+                &self.scn_file.scn_base_name,
+                name,
+                self.scn_file.is_night,
+                obj.index,
+            ) {
+                Some(p) => (Some(p), 2),
+                None => match self.asset_mgr.load_scn_cvd(
+                    &self.cpk_name,
+                    &self.scn_file.scn_base_name,
+                    name,
+                    self.scn_file.is_night,
+                    obj.index,
+                ) {
+                    Some(c) => (Some(c), 3),
+                    None => {
+                        log::error!("Cannot load object: {}", name);
+                        (None, 0)
+                    }
+                },
+            }
+        } else if name.to_lowercase().ends_with(".pol") {
+            let entity = self
+                .asset_mgr
+                .load_object_item_pol(name, obj.index, visible);
+            (entity, 2)
+        } else if name.to_lowercase().ends_with(".cvd") {
+            let entity = self
+                .asset_mgr
+                .load_object_item_cvd(name, obj.index, visible);
+            (entity, 3)
+        } else if name.as_bytes()[0] as char == '+' {
+            (self.build_scene_effect(obj), 4)
+        } else {
+            let entity = self
+                .asset_mgr
+                .load_object_item_pol(name, obj.index, visible);
+            (entity, 2)
+        }
     }
 
     /// Build a PAL3 scene "effect" entity for a `+`-prefixed node.

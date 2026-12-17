@@ -508,9 +508,13 @@ impl AdventureDirectorProps {
     }
 
     fn create_scene(&mut self, deferred: bool) {
-        let (name, sub_name) = {
+        let (name, sub_name, type37_global_switch) = {
             let state = self.sce_vm.global_state().persistent_state();
-            (state.scene_name().unwrap(), state.sub_scene_name().unwrap())
+            (
+                state.scene_name().unwrap(),
+                state.sub_scene_name().unwrap(),
+                state.type37_global_switch(),
+            )
         };
         let assets = self.sce_vm.state().asset_mgr();
         let scene = if deferred {
@@ -518,6 +522,14 @@ impl AdventureDirectorProps {
         } else {
             assets.load_scn(&name, &sub_name)
         };
+        if let Some(component) = scene
+            .get_component(crate::openpal3::comdef::IScnSceneComponent::uuid())
+            .and_then(|c| c.query_interface::<crate::openpal3::comdef::IScnSceneComponent>())
+        {
+            component
+                .inner::<crate::openpal3::scene::ScnScene>()
+                .set_type37_global_switch(Some(type37_global_switch.unwrap_or(true)));
+        }
         self.scene_manager.unload_all_scenes();
         self.scene_manager.push_scene(scene);
     }

@@ -206,6 +206,8 @@ pub struct PersistentState {
     scene_mechanisms: HashMap<String, HashMap<u16, MechanismState>>,
     #[serde(default)]
     scene_object_visibility: HashMap<String, HashMap<u16, bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    type37_global_switch: Option<bool>,
 }
 
 impl PersistentState {
@@ -237,6 +239,7 @@ impl PersistentState {
             scene_role_states: None,
             scene_mechanisms: HashMap::new(),
             scene_object_visibility: HashMap::new(),
+            type37_global_switch: None,
         }
     }
 
@@ -749,6 +752,14 @@ impl PersistentState {
     ) {
         self.scene_mechanisms
             .insert(format!("{}/{}", scene, sub_scene).to_lowercase(), states);
+    }
+
+    pub fn type37_global_switch(&self) -> Option<bool> {
+        self.type37_global_switch
+    }
+
+    pub fn set_type37_global_switch(&mut self, enabled: Option<bool>) {
+        self.type37_global_switch = enabled;
     }
 
     pub fn object_visibility(&self, scene: &str, sub_scene: &str) -> Option<&HashMap<u16, bool>> {

@@ -8041,6 +8041,258 @@ fn m09_group2_gate_syncs_live_mutable_navigation_across_active_restore_and_updat
 }
 
 #[test]
+fn kind22_platform_syncs_pass_state_to_live_mutable_navigation_across_raise_lower_and_restore() {
+    let chasm_nav = || NavFile {
+        version: 1,
+        maps: vec![NavMap {
+            layer_triggers: None,
+            min_coord: Vec3::new(0., 0., 0.),
+            max_coord: Vec3::new(36., 0., 12.),
+            width: 3,
+            height: 1,
+            map: vec![vec![
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 2,
+                },
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 0,
+                },
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 2,
+                },
+            ]],
+        }],
+        unknown2: vec![],
+    };
+    let mut platform = node(22, 22, u16::MAX);
+    platform.position = Vec3::new(18., 0., 6.);
+    platform.ladder_nav_coord1.0 = 30;
+    let nodes = vec![platform];
+    let model = super::script_path::ScriptLoadedModel {
+        kind: 2,
+        bounds: Some(super::script_footprint::ScriptPathBox {
+            transform: radiance::math::Mat44::new_identity(),
+            size: Vec3::new(12., 10., 12.),
+        }),
+    };
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let scene = scene_with_nav(nodes.clone(), "m01", chasm_nav(), game);
+        scene.set_script_object_model_for_test(0, model.clone());
+        scene.finish_script_initial_navigation_for_test();
+        let planner = scene.script_follow_planner().unwrap();
+
+        // Lowered kind-22 platform (`pass_state == false`) leaves chasm cell (1, 0) impassable.
+        assert!(!scene.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        assert!(!planner.visible(Vec3::new(6., 0., 6.), Vec3::new(30., 0., 6.), 0));
+
+        // Raising the platform syncs `PassState(1)` and opens the chasm cell.
+        scene.trigger_mechanism(22);
+        scene.update_mechanisms(2.);
+        assert!(scene.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        assert!(planner.visible(Vec3::new(6., 0., 6.), Vec3::new(30., 0., 6.), 0));
+
+        // Restoring saved raised state syncs `PassState(1)` onto a fresh scene.
+        let mut saved = PersistentState::new("OpenPAL3".into());
+        scene.snapshot_mechanisms(&mut saved);
+        let restored = scene_with_nav(nodes.clone(), "m01", chasm_nav(), game);
+        restored.set_script_object_model_for_test(0, model.clone());
+        restored.finish_script_initial_navigation_for_test();
+        assert!(!restored.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        restored.restore_mechanisms(&saved);
+        assert!(restored.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+
+        // Lowering the platform syncs `PassState(0)` and closes the chasm cell again.
+        scene.trigger_mechanism(22);
+        scene.update_mechanisms(2.);
+        assert!(!scene.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        assert!(!planner.visible(Vec3::new(6., 0., 6.), Vec3::new(30., 0., 6.), 0));
+    }
+}
+
+#[test]
+fn type37_global_switch_owner_binds_initial_pass_state_and_restores_from_type23() {
+    let chasm_nav = || NavFile {
+        version: 1,
+        maps: vec![NavMap {
+            layer_triggers: None,
+            min_coord: Vec3::new(0., 0., 0.),
+            max_coord: Vec3::new(36., 0., 12.),
+            width: 3,
+            height: 1,
+            map: vec![vec![
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 2,
+                },
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 0,
+                },
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 2,
+                },
+            ]],
+        }],
+        unknown2: vec![],
+    };
+    let mut bridge = node(37, 37, u16::MAX);
+    bridge.position = Vec3::new(18., 0., 6.);
+    let mut switch = node(23, 23, u16::MAX);
+    switch.position = Vec3::new(100., 0., 100.);
+    switch.ladder_nav_coord2.0 = 1;
+    let nodes = vec![bridge, switch];
+    let model = super::script_path::ScriptLoadedModel {
+        kind: 2,
+        bounds: Some(super::script_footprint::ScriptPathBox {
+            transform: radiance::math::Mat44::new_identity(),
+            size: Vec3::new(12., 10., 12.),
+        }),
+    };
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        // Unbound global switch remains fail-closed.
+        let unbound = scene_with_nav(nodes.clone(), "m22", chasm_nav(), game);
+        unbound.set_script_object_model_for_test(0, model.clone());
+        unbound.set_script_object_model_for_test(1, model.clone());
+        unbound.finish_script_initial_navigation_for_test();
+        assert!(
+            unbound
+                .script_initial_navigation()
+                .unwrap_err()
+                .to_string()
+                .contains("type37")
+        );
+
+        // Bound global switch `Some(false)` initializes pass_state=false (chasm impassable).
+        let disabled = scene_with_nav(nodes.clone(), "m22", chasm_nav(), game);
+        disabled.set_type37_global_switch(Some(false));
+        disabled.set_script_object_model_for_test(0, model.clone());
+        disabled.set_script_object_model_for_test(1, model.clone());
+        disabled.finish_script_initial_navigation_for_test();
+        assert!(!disabled.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+
+        // Bound global switch `Some(true)` initializes pass_state=true (chasm passable).
+        let enabled = scene_with_nav(nodes.clone(), "m22", chasm_nav(), game);
+        enabled.set_type37_global_switch(Some(true));
+        enabled.set_script_object_model_for_test(0, model.clone());
+        enabled.set_script_object_model_for_test(1, model.clone());
+        enabled.finish_script_initial_navigation_for_test();
+        assert!(enabled.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+
+        // Triggering the type23 switch (`ladder_nav_coord2.0 == 1`) fans out to live type37
+        // navigation: `switched == 1` flips `type37_global_switch` to `Some(false)` and closes chasm.
+        enabled.trigger_mechanism(23);
+        enabled.update_mechanisms(1.);
+        assert_eq!(enabled.switch_state(23), 1);
+        assert_eq!(enabled.type37_global_switch(), Some(false));
+        assert!(!enabled.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+
+        // Snapshot persists `type37_global_switch` across JSON serialization, and restoring onto a
+        // fresh initially-passable scene fans out `switched == 1` to close the chasm.
+        let mut saved = PersistentState::new("OpenPAL3".into());
+        enabled.snapshot_mechanisms(&mut saved);
+        assert_eq!(saved.type37_global_switch(), Some(false));
+        let saved: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(saved.type37_global_switch(), Some(false));
+
+        let restored = scene_with_nav(nodes.clone(), "m22", chasm_nav(), game);
+        restored.set_type37_global_switch(Some(true));
+        restored.set_script_object_model_for_test(0, model.clone());
+        restored.set_script_object_model_for_test(1, model.clone());
+        restored.finish_script_initial_navigation_for_test();
+        assert!(restored.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        restored.restore_mechanisms(&saved);
+        assert_eq!(restored.type37_global_switch(), Some(false));
+        assert!(!restored.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+
+        // Toggling the type23 switch back to `switched == 0` re-enables type37 and reopens chasm.
+        restored.trigger_mechanism(23);
+        restored.update_mechanisms(1.);
+        assert_eq!(restored.switch_state(23), 0);
+        assert_eq!(restored.type37_global_switch(), Some(true));
+        assert!(restored.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+    }
+}
+
+#[test]
+fn kind7_rotating_bridge_syncs_footprint_pose_to_live_mutable_navigation_across_rotate_and_restore() {
+    let chasm_nav = || NavFile {
+        version: 1,
+        maps: vec![NavMap {
+            layer_triggers: None,
+            min_coord: Vec3::new(0., 0., 0.),
+            max_coord: Vec3::new(156., 0., 156.),
+            width: 13,
+            height: 13,
+            map: vec![
+                vec![
+                    NavMapPoint {
+                        height: 0.,
+                        distance_to_border: 0,
+                    };
+                    13
+                ];
+                13
+            ],
+        }],
+        unknown2: vec![],
+    };
+    let mut bridge = node(7, 7, u16::MAX);
+    bridge.position = Vec3::new(78., 0., 78.);
+    bridge.rotation = 0.;
+    let nodes = vec![bridge];
+    let model = super::script_path::ScriptLoadedModel {
+        kind: 2,
+        bounds: Some(super::script_footprint::ScriptPathBox {
+            transform: radiance::math::Mat44::new_identity(),
+            size: Vec3::new(84., 10., 48.),
+        }),
+    };
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let scene = scene_with_nav(nodes.clone(), "m01", chasm_nav(), game);
+        scene.set_script_object_model_for_test(0, model.clone());
+        scene.finish_script_initial_navigation_for_test();
+
+        // At 0 degrees, the bridge spans X arms (1,6)/(11,6) and leaves Z arms (6,1)/(6,11) closed.
+        assert!(scene.script_live_cell(0, 1, 6).unwrap().unwrap().walkable);
+        assert!(scene.script_live_cell(0, 11, 6).unwrap().unwrap().walkable);
+        assert!(!scene.script_live_cell(0, 6, 1).unwrap().unwrap().walkable);
+        assert!(!scene.script_live_cell(0, 6, 11).unwrap().unwrap().walkable);
+
+        // Rotating the bridge 90 degrees erases the X arms and opens the Z arms.
+        scene.trigger_mechanism(7);
+        for _ in 0..20 {
+            scene.update_mechanisms(0.5);
+        }
+        assert!(!scene.script_live_cell(0, 1, 6).unwrap().unwrap().walkable);
+        assert!(!scene.script_live_cell(0, 11, 6).unwrap().unwrap().walkable);
+        assert!(scene.script_live_cell(0, 6, 1).unwrap().unwrap().walkable);
+        assert!(scene.script_live_cell(0, 6, 11).unwrap().unwrap().walkable);
+
+        // Saving and restoring onto a fresh scene replays the rotated footprint onto live navigation.
+        let mut saved = PersistentState::new("OpenPAL3".into());
+        scene.snapshot_mechanisms(&mut saved);
+        let restored = scene_with_nav(nodes.clone(), "m01", chasm_nav(), game);
+        restored.set_script_object_model_for_test(0, model.clone());
+        restored.finish_script_initial_navigation_for_test();
+        assert!(restored.script_live_cell(0, 1, 6).unwrap().unwrap().walkable);
+        assert!(!restored.script_live_cell(0, 6, 1).unwrap().unwrap().walkable);
+        restored.restore_mechanisms(&saved);
+        assert!(!restored.script_live_cell(0, 1, 6).unwrap().unwrap().walkable);
+        assert!(!restored.script_live_cell(0, 11, 6).unwrap().unwrap().walkable);
+        assert!(restored.script_live_cell(0, 6, 1).unwrap().unwrap().walkable);
+        assert!(restored.script_live_cell(0, 6, 11).unwrap().unwrap().walkable);
+    }
+}
+
+#[test]
 fn mechanism_gate_restores_easing_then_opens_only_m09_group_two_and_fires_link_once() {
     let mut gate = node(33, 31, 15);
     gate.ladder_nav_coord1.0 = -2;

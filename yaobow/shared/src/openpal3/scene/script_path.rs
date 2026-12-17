@@ -369,6 +369,7 @@ pub struct ScriptInitialNavigation {
 }
 
 impl ScriptInitialNavigation {
+    #[cfg(test)]
     pub(super) fn new(
         nodes: &[ScnNode],
         models: &[Option<ScriptLoadedModel>],
