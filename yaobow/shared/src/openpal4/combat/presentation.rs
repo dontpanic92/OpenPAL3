@@ -240,6 +240,10 @@ struct ActorVisual {
     /// Native `Equip.EA_EF3` (`pal4_dump.exe` `0x529d44..0x529d70`): optional looping
     /// weapon `.eft` aura (`(static_tag, script_name)`) played while alive in combat.
     weapon_effect_eft: Option<(&'static str, String)>,
+    /// Native `Equip.EA_EF1` / `EA_EF2` (`pal4_dump.exe` `0x529cc2..0x529d2c`):
+    /// `.hef` weapon blade-trail ribbons played on melee attack swings.
+    weapon_trail_ef1: Option<String>,
+    weapon_trail_ef2: Option<String>,
     dead: bool,
     fled: bool,
     /// Countdown (seconds) before hiding a defeated or fled enemy after its exit clip/EFT.
@@ -516,6 +520,8 @@ impl CombatPresentation {
             let mut ranged_weapon = model_name == "105" || c.physical_atk_range == 1;
             let mut weapon_entities = Vec::new();
             let mut weapon_effect_eft: Option<(&'static str, String)> = None;
+            let mut weapon_trail_ef1: Option<String> = None;
+            let mut weapon_trail_ef2: Option<String> = None;
             if let Some(weapon_id) = c.equipped_weapon {
                 if let Some(equip) = sim.gameplay.equipment.get(&weapon_id) {
                     if equip.kind == EquipmentType::Zither {
@@ -527,6 +533,8 @@ impl CombatPresentation {
                         .get(&weapon_id)
                         .map(String::as_str)
                         .unwrap_or("");
+                    weapon_trail_ef1 = sim.gameplay.equipment_trail_ef1.get(&weapon_id).cloned();
+                    weapon_trail_ef2 = sim.gameplay.equipment_trail_ef2.get(&weapon_id).cloned();
                     if let (Some(role_slot), Some(ef3)) =
                         (c.role_slot, sim.gameplay.equipment_effects.get(&weapon_id))
                     {
@@ -610,6 +618,8 @@ impl CombatPresentation {
                     action_recover_timer: 0.0,
                     ranged_weapon,
                     weapon_effect_eft,
+                    weapon_trail_ef1,
+                    weapon_trail_ef2,
                     dead: !c.alive(),
                     fled: c.fled,
                     death_hide_timer: 0.0,
@@ -1988,11 +1998,29 @@ impl CombatPresentation {
         let Some(target_pos) = self.actors.get(&target).map(|a| a.home_pos) else {
             return;
         };
+        let mut trail_info: Option<(String, Vec3)> = None;
         if let Some(a) = self.actors.get_mut(&attacker) {
             a.lunge_target = Some(target_pos);
             a.lunge_scale = 0.55;
             a.lunge_timer = 0.0;
             a.lunge_duration = 0.45;
+            if let Some(hef) = a.weapon_trail_ef1.as_ref().or(a.weapon_trail_ef2.as_ref()) {
+                let swing_origin = Vec3::new(
+                    a.home_pos.x + (target_pos.x - a.home_pos.x) * 0.55,
+                    a.home_pos.y,
+                    a.home_pos.z + (target_pos.z - a.home_pos.z) * 0.55,
+                );
+                trail_info = Some((hef.clone(), swing_origin));
+            }
+        }
+        if let Some((hef, swing_origin)) = trail_info {
+            let _ = self.eft_player.play_weapon_trail(
+                &hef,
+                swing_origin,
+                target_pos,
+                &self.scene,
+                &self.loader,
+            );
         }
     }
 

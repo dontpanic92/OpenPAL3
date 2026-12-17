@@ -289,6 +289,10 @@ pub struct GameplayCatalog {
     /// Native `Equip.EA_EF3` (`pal4_dump.exe` `0x4d1bb9`, `0x529d44..0x529d70`): optional
     /// looping weapon `.eft` script name played on the weapon in combat.
     pub equipment_effects: BTreeMap<i32, String>,
+    /// Native `Equip.EA_EF1` / `EA_EF2` (`pal4_dump.exe` `0x4d1a20`, `0x4d1ae6`,
+    /// `0x529cc2..0x529d2c`): `.hef` weapon blade-trail (`Attr_StripSystem`) script names.
+    pub equipment_trail_ef1: BTreeMap<i32, String>,
+    pub equipment_trail_ef2: BTreeMap<i32, String>,
     pub properties: BTreeMap<i32, PropertyDefinition>,
     pub skills: BTreeMap<i32, SkillDefinition>,
     pub magics: BTreeMap<i32, MagicDefinition>,
@@ -667,6 +671,14 @@ impl GameplayCatalog {
             let ef3 = row.text("EA_EF3").unwrap_or_default();
             if !ef3.trim().is_empty() {
                 self.equipment_effects.insert(id, ef3.trim().to_string());
+            }
+            let ef1 = row.text("EA_EF1").unwrap_or_default();
+            if !ef1.trim().is_empty() {
+                self.equipment_trail_ef1.insert(id, ef1.trim().to_string());
+            }
+            let ef2 = row.text("EA_EF2").unwrap_or_default();
+            if !ef2.trim().is_empty() {
+                self.equipment_trail_ef2.insert(id, ef2.trim().to_string());
             }
             ensure!(
                 self.equipment.insert(id, equipment).is_none(),

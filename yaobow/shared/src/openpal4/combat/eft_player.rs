@@ -102,11 +102,109 @@ struct ActiveEftInstance {
     end_act_fired: bool,
 }
 
+/// Decoded PAL4 `.hef` weapon blade-trail (`Attr_StripSystem`, e.g. `DG-01.hef..DG-27.hef`,
+/// referenced by `Equip.EA_EF1` / `EA_EF2` at `pal4_dump.exe` `0x529cc2..0x529d2c`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HefStripConfig {
+    pub alpha_blend: i32,
+    pub color: [u8; 4], // RGBA
+    pub life: f32,
+    pub texture: String,
+    pub hook_tag: i32,
+}
+
+/// Parses a PAL4 binary `.hef` weapon blade-trail file (`Effect/script/DG-*.hef`).
+/// Layout: `version: u32`, `block_count: u32`, `kind: u32`, `attr_count: u32`,
+/// followed by `attr_count` typed records (`1=i32`, `2=f32`, `3=len-prefixed string`).
+pub fn parse_hef_strip_system(bytes: &[u8]) -> Option<HefStripConfig> {
+    if bytes.len() < 16 {
+        return None;
+    }
+    let attr_count = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
+    let mut off = 16usize;
+    let mut cfg = HefStripConfig {
+        alpha_blend: 1,
+        color: [255, 255, 255, 200],
+        life: 0.3,
+        texture: String::new(),
+        hook_tag: 1,
+    };
+    for _ in 0..attr_count {
+        if off + 8 > bytes.len() {
+            return None;
+        }
+        let val_type = u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
+        let name_len = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().ok()?) as usize;
+        off += 8;
+        if off + name_len > bytes.len() {
+            return None;
+        }
+        let name = std::str::from_utf8(&bytes[off..off + name_len]).ok()?;
+        off += name_len;
+        match val_type {
+            1 => {
+                if off + 4 > bytes.len() {
+                    return None;
+                }
+                let v = i32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
+                off += 4;
+                match name {
+                    "Attr_StripSystem_AlphaBlend" => cfg.alpha_blend = v,
+                    "Attr_StripSystem_Color_Red" => cfg.color[0] = v.clamp(0, 255) as u8,
+                    "Attr_StripSystem_Color_Green" => cfg.color[1] = v.clamp(0, 255) as u8,
+                    "Attr_StripSystem_Color_Blue" => cfg.color[2] = v.clamp(0, 255) as u8,
+                    "Attr_StripSystem_Color_Alpha" => cfg.color[3] = v.clamp(0, 255) as u8,
+                    "Hook_Tag" => cfg.hook_tag = v,
+                    _ => {}
+                }
+            }
+            2 => {
+                if off + 4 > bytes.len() {
+                    return None;
+                }
+                let v = f32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
+                off += 4;
+                if name == "Attr_StripSystem_Life" && v.is_finite() && v > 0.0 {
+                    cfg.life = v;
+                }
+            }
+            3 => {
+                if off + 4 > bytes.len() {
+                    return None;
+                }
+                let slen = u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?) as usize;
+                off += 4;
+                if off + slen > bytes.len() {
+                    return None;
+                }
+                let s = String::from_utf8_lossy(&bytes[off..off + slen]).into_owned();
+                off += slen;
+                if name == "Attr_StripSystem_Texture" {
+                    cfg.texture = s;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(cfg)
+}
+
+struct ActiveWeaponTrail {
+    entity: Option<ComRc<IEntity>>,
+    origin: Vec3,
+    target: Vec3,
+    color: [u8; 4],
+    age: f32,
+    life: f32,
+}
+
 /// Manages decoded `.eft` caches and active playback instances in a combat scene.
 pub struct EftCombatPlayer {
     cache: HashMap<String, Option<Rc<EftEffect>>>,
+    hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     active: Vec<ActiveEftInstance>,
+    active_trails: Vec<ActiveWeaponTrail>,
     pub active_camera: Option<EftCameraPose>,
     /// Active `.eft` `WobbleTask` camera quake `(range, fps)`.
     pub active_wobble: Option<(f32, f32)>,
@@ -122,8 +220,10 @@ impl Default for EftCombatPlayer {
     fn default() -> Self {
         Self {
             cache: HashMap::new(),
+            hef_cache: HashMap::new(),
             clump_pool: HashMap::new(),
             active: Vec::new(),
+            active_trails: Vec::new(),
             active_camera: None,
             active_wobble: None,
             active_time_scale: None,
@@ -242,6 +342,58 @@ impl EftCombatPlayer {
                 inst.anchor_pos = anchor_pos;
             }
         }
+    }
+
+    /// Spawns a native `.hef` weapon blade-trail ribbon (`Equip.EA_EF1` / `EA_EF2`,
+    /// `pal4_dump.exe` `0x529cc2..0x529d2c`) sweeping across a melee slash arc.
+    pub fn play_weapon_trail(
+        &mut self,
+        hef_name: &str,
+        origin: Vec3,
+        target: Vec3,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        let stem = hef_name
+            .trim()
+            .trim_end_matches(".hef")
+            .trim_end_matches(".HEF");
+        if stem.is_empty() {
+            return false;
+        }
+        let key = stem.to_ascii_lowercase();
+        let cfg = self
+            .hef_cache
+            .entry(key)
+            .or_insert_with(|| {
+                let candidates = [
+                    format!("/gamedata/effect/Effect/script/{stem}.hef"),
+                    format!("/gamedata/effect/Effect/script/{}.hef", stem.to_uppercase()),
+                ];
+                for path in &candidates {
+                    if let Ok(bytes) = loader.vfs().read_to_end(path) {
+                        if let Some(parsed) = parse_hef_strip_system(&bytes) {
+                            return Some(parsed);
+                        }
+                    }
+                }
+                None
+            })
+            .clone();
+        let Some(cfg) = cfg else {
+            return false;
+        };
+        let (entity, _) =
+            build_eft_quad_entity_with_dims(loader, scene, &cfg.texture, cfg.alpha_blend != 0, 10);
+        self.active_trails.push(ActiveWeaponTrail {
+            entity,
+            origin,
+            target,
+            color: cfg.color,
+            age: 0.0,
+            life: cfg.life.clamp(0.15, 1.5),
+        });
+        true
     }
 
     /// Returns `true` if at least one active instance has `tag`.
@@ -1023,6 +1175,25 @@ impl EftCombatPlayer {
         for idx in finished_indices.into_iter().rev() {
             let inst = self.active.remove(idx);
             self.release_instance(inst);
+        }
+
+        // Update active `.hef` weapon blade-trail ribbons (`Equip.EA_EF1` / `EA_EF2`).
+        let mut finished_trails = Vec::new();
+        for (idx, trail) in self.active_trails.iter_mut().enumerate() {
+            trail.age += dt;
+            if trail.age >= trail.life {
+                if let Some(ref ent) = trail.entity {
+                    ent.set_visible(false);
+                }
+                finished_trails.push(idx);
+                continue;
+            }
+            if let Some(ref ent) = trail.entity {
+                update_weapon_trail_arc(ent, trail);
+            }
+        }
+        for idx in finished_trails.into_iter().rev() {
+            self.active_trails.remove(idx);
         }
     }
 
@@ -2131,9 +2302,129 @@ fn rgba_u8_to_f32(c: [u8; 4]) -> [f32; 4] {
     ]
 }
 
+/// Updates the 10-quad curved slash ribbon mesh for an active `.hef` weapon trail.
+fn update_weapon_trail_arc(entity: &ComRc<IEntity>, trail: &ActiveWeaponTrail) {
+    let Some(rc) = entity.get_rendering_component() else {
+        return;
+    };
+    let ros = rc.render_objects();
+    let Some(ro) = ros.first() else {
+        return;
+    };
+    let k = (trail.age / trail.life).clamp(0.0, 1.0);
+    let fade = (1.0 - k).powf(1.4);
+    let fwd = Vec3::new(
+        trail.target.x - trail.origin.x,
+        0.0,
+        trail.target.z - trail.origin.z,
+    );
+    let flen = (fwd.x * fwd.x + fwd.z * fwd.z).sqrt().max(1e-4);
+    let fx = fwd.x / flen;
+    let fz = fwd.z / flen;
+    let rx = -fz;
+    let rz = fx;
+    let center = Vec3::new(
+        trail.origin.x + fx * 35.0,
+        trail.origin.y + 82.0,
+        trail.origin.z + fz * 35.0,
+    );
+    let segs = 10usize;
+    let head_angle = -1.2 + k.min(0.65) / 0.65 * 2.4;
+    let tail_angle = head_angle - 1.35 * (1.0 - k * 0.4);
+    let r_inner = 22.0f32;
+    let r_outer = 74.0f32;
+    let base_a = trail.color[3] as f32 / 255.0 * fade;
+    let base_r = trail.color[0] as f32 / 255.0;
+    let base_g = trail.color[1] as f32 / 255.0;
+    let base_b = trail.color[2] as f32 / 255.0;
+
+    ro.as_dyn().update_vertices(&|mut vb| {
+        for i in 0..segs {
+            let u0 = i as f32 / segs as f32;
+            let u1 = (i + 1) as f32 / segs as f32;
+            let a0 = tail_angle + (head_angle - tail_angle) * u0;
+            let a1 = tail_angle + (head_angle - tail_angle) * u1;
+            let pt = |ang: f32, r: f32, y_tilt: f32| {
+                let c = ang.cos();
+                let s = ang.sin();
+                Vec3::new(
+                    center.x + (fx * c + rx * s) * r,
+                    center.y + s * y_tilt,
+                    center.z + (fz * c + rz * s) * r,
+                )
+            };
+            let p0_in = pt(a0, r_inner, 16.0);
+            let p0_out = pt(a0, r_outer, 28.0);
+            let p1_in = pt(a1, r_inner, 16.0);
+            let p1_out = pt(a1, r_outer, 28.0);
+            let argb0 = pack_argb_f32([base_r, base_g, base_b, base_a * u0]);
+            let argb1 = pack_argb_f32([base_r, base_g, base_b, base_a * u1]);
+            let corners = [
+                (p0_in, Vec2::new(u0, 0.0), argb0),
+                (p0_out, Vec2::new(u0, 1.0), argb0),
+                (p1_in, Vec2::new(u1, 0.0), argb1),
+                (p1_out, Vec2::new(u1, 1.0), argb1),
+            ];
+            for (c_idx, (pos, uv, argb)) in corners.iter().enumerate() {
+                let v_idx = i * 4 + c_idx;
+                vb.set_component(v_idx, VertexComponents::POSITION, |p: &mut Vec3| *p = *pos);
+                vb.set_component(v_idx, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                    *c = *argb
+                });
+                vb.set_component(v_idx, VertexComponents::TEXCOORD, |t: &mut Vec2| *t = *uv);
+            }
+        }
+    });
+    entity.set_visible(true);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_hef_strip_system_decodes_native_dg_format() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&1u32.to_le_bytes()); // version
+        buf.extend_from_slice(&1u32.to_le_bytes()); // block count
+        buf.extend_from_slice(&0u32.to_le_bytes()); // kind
+        buf.extend_from_slice(&8u32.to_le_bytes()); // attr_count
+        let push_i32 = |b: &mut Vec<u8>, name: &str, v: i32| {
+            b.extend_from_slice(&1u32.to_le_bytes());
+            b.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            b.extend_from_slice(name.as_bytes());
+            b.extend_from_slice(&v.to_le_bytes());
+        };
+        let push_f32 = |b: &mut Vec<u8>, name: &str, v: f32| {
+            b.extend_from_slice(&2u32.to_le_bytes());
+            b.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            b.extend_from_slice(name.as_bytes());
+            b.extend_from_slice(&v.to_le_bytes());
+        };
+        let push_str = |b: &mut Vec<u8>, name: &str, s: &str| {
+            b.extend_from_slice(&3u32.to_le_bytes());
+            b.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            b.extend_from_slice(name.as_bytes());
+            b.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            b.extend_from_slice(s.as_bytes());
+        };
+        push_i32(&mut buf, "Attr_StripSystem_AlphaBlend", 1);
+        push_i32(&mut buf, "Attr_StripSystem_Color_Alpha", 100);
+        push_i32(&mut buf, "Attr_StripSystem_Color_Blue", 200);
+        push_i32(&mut buf, "Attr_StripSystem_Color_Green", 255);
+        push_i32(&mut buf, "Attr_StripSystem_Color_Red", 11);
+        push_f32(&mut buf, "Attr_StripSystem_Life", 0.5);
+        push_str(&mut buf, "Attr_StripSystem_Texture", "HY\\DG.png");
+        push_i32(&mut buf, "Hook_Tag", 1);
+        buf.extend_from_slice(&0u32.to_le_bytes());
+
+        let parsed = parse_hef_strip_system(&buf).expect("valid .hef");
+        assert_eq!(parsed.alpha_blend, 1);
+        assert_eq!(parsed.color, [11, 255, 200, 100]);
+        assert!((parsed.life - 0.5).abs() < 1e-6);
+        assert_eq!(parsed.texture, "HY\\DG.png");
+        assert_eq!(parsed.hook_tag, 1);
+    }
     use fileformats::pal4::eft::{EftCamera, EftObject, EftSound3D, EftTask};
 
     #[test]
