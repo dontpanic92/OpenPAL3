@@ -289,12 +289,15 @@ impl Pal3Service {
         let Some(current) = self.active_adventure_director_owned() else {
             return;
         };
-        if current
+        let return_to_menu = current
             .inner::<AdventureDirector>()
             .sce_vm()
             .state()
             .take_menu_exit()
-        {
+            || current
+                .inner::<AdventureDirector>()
+                .take_minigame_return_to_cover();
+        if return_to_menu {
             let path = self.last_asset_path.borrow().clone();
             let factory = self.script_factory.borrow().clone();
             if let (Some(path), Some(factory)) = (path, factory) {
@@ -729,6 +732,79 @@ impl IPal3ServiceImpl for Pal3Service {
     ) -> Option<ComRc<shared::openpal3::comdef::IPal3MovieGallery>> {
         (self.last_game.get() == GameType::PAL3)
             .then(|| Pal3MovieGallery::snapshot(self.asset_manager_for(asset_path).vfs()))
+    }
+
+    fn minigame_gallery(
+        &self,
+        asset_path: &str,
+    ) -> Option<ComRc<shared::openpal3::comdef::IPal3MinigameGallery>> {
+        (self.last_game.get() == GameType::PAL3).then(|| {
+            shared::openpal3::minigames::Pal3MinigameGallery::snapshot(
+                self.asset_manager_for(asset_path).vfs(),
+            )
+        })
+    }
+
+    fn start_cover_minigame(&self, asset_path: &str, index: i32) -> Option<ComRc<IDirector>> {
+        use shared::openpal3::minigames::{MinigameKind, MinigameUnlocks};
+
+        if self.last_game.get() != GameType::PAL3 {
+            return None;
+        }
+        let kind = usize::try_from(index)
+            .ok()
+            .and_then(MinigameKind::from_index)?;
+        if !MinigameUnlocks::load(&MinigameUnlocks::path())
+            .ok()?
+            .is_unlocked(kind)
+        {
+            return None;
+        }
+
+        let asset_mgr = self.asset_manager_for(asset_path);
+        let dialog_renderer = self.build_dialog_renderer(asset_mgr.clone());
+        let status_renderer = self.build_status_renderer(asset_mgr.clone());
+        let engine_rc = self.app.engine();
+        let engine = engine_rc.borrow();
+        let audio_engine = engine.audio_engine();
+        let scene_manager = engine.scene_manager().clone();
+        let ui = engine.ui_manager();
+        #[cfg(not(target_os = "vita"))]
+        let rendering_engine = engine.rendering_engine();
+        drop(engine);
+        let input_engine = self.input_engine_for_director();
+
+        let adv = AdventureDirector::new_for_cover_minigame(
+            self.last_game.get().app_name(),
+            asset_mgr,
+            audio_engine,
+            input_engine,
+            ui,
+            scene_manager,
+            Some(Self::sce_options()),
+            dialog_renderer,
+            status_renderer,
+            self.fades.clone(),
+        );
+        #[cfg(not(target_os = "vita"))]
+        adv.set_rendering_engine(rendering_engine);
+        #[cfg(feature = "agent")]
+        if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
+            adv.set_agent_bridge(bridge.clone());
+        }
+        if let Some(uploader) = self.thumbnail_uploader.borrow().as_ref() {
+            adv.install_combat_ui(uploader);
+        }
+        #[cfg(not(target_os = "vita"))]
+        if let Some(cache) = self.texture_cache.borrow().as_ref() {
+            adv.sce_vm().state().install_menu_preview(cache.clone());
+        }
+        match kind {
+            MinigameKind::Mountain => adv.start_hide_and_seek(true),
+            MinigameKind::Appraisal => adv.start_appraisal(true),
+            MinigameKind::Skiing => adv.start_skiing(true),
+        }
+        Some(ComRc::<IDirector>::from_object(adv))
     }
 
     fn replay_movie(&self, asset_path: &str, index: i32) -> Option<ComRc<IVideoHandle>> {

@@ -874,16 +874,16 @@ impl SceProcContext {
                 nop_command!(self, SwitchRS, i32)
             }
             104 => {
-                // APPR Entry
-                nop_command!(self, APPREntry)
+                // APPR Entry (`0x437080`)
+                command!(self, SceCommandApprEntry)
             }
             106 => {
                 // ENCAMP_Entry
                 nop_command!(self, ENCAMP_Entry, i32)
             }
             107 => {
-                // SKEE_Entry
-                nop_command!(self, SKEE_Entry, i32)
+                // SKEE_Entry (`0x436f40`)
+                command!(self, SceCommandSkeeEntry, after_proc_id: i32)
             }
             108 => {
                 // Get Appr
@@ -896,6 +896,10 @@ impl SceProcContext {
             111 => {
                 // Specify_Compos
                 nop_command!(self, Specify_Compos, i32)
+            }
+            112 => {
+                // Entry_HideAndSeek (native 0x437c20 -> 0x406ff0(0))
+                command!(self, SceCommandEntryHideAndSeek)
             }
             113 => {
                 // Start_HideFight
@@ -945,6 +949,10 @@ impl SceProcContext {
             }
             128 => {
                 nop_command!(self, RotateInv, i32, i32, i32)
+            }
+            129 => {
+                // SKEE_Entry alias (`0x436f40` registered at both 107 and 129)
+                command!(self, SceCommandSkeeEntry, after_proc_id: i32)
             }
             130 => {
                 // Dist
@@ -1565,6 +1573,7 @@ struct SceInstance {
 
 pub struct SceExecutionContext {
     sce: Rc<SceFile>,
+    init_sce: Rc<SceFile>,
     sce_name: String,
     proc_stack: Vec<SceProcContext>,
     options: Option<SceExecutionOptions>,
@@ -1575,6 +1584,10 @@ pub struct SceExecutionContext {
     active_instance: Option<ScriptInstanceId>,
 }
 
+fn sce_has_proc(sce: &SceFile, proc_id: u32) -> bool {
+    sce.procs.contains_key(&proc_id) && sce.proc_headers.iter().any(|header| header.id == proc_id)
+}
+
 impl SceExecutionContext {
     pub fn new(
         sce: Rc<SceFile>,
@@ -1583,6 +1596,7 @@ impl SceExecutionContext {
         native_pal3: bool,
     ) -> Self {
         Self {
+            init_sce: sce.clone(),
             sce,
             sce_name,
             proc_stack: vec![],
@@ -1608,13 +1622,18 @@ impl SceExecutionContext {
         self.sce_name = sce_name;
     }
 
+    /// Native PAL3 `0x4321b2`: procedures `< 100` (`0x64`) resolve against global `init.sce`
+    /// (`0xd8c2e8`) when not defined in the active scene SCE (`0xd8c2c8`).
+    fn sce_for_proc(&self, proc_id: u32) -> Rc<SceFile> {
+        if proc_id < 100 && !sce_has_proc(&self.sce, proc_id) && sce_has_proc(&self.init_sce, proc_id) {
+            self.init_sce.clone()
+        } else {
+            self.sce.clone()
+        }
+    }
+
     pub(crate) fn has_proc(&self, proc_id: u32) -> bool {
-        self.sce.procs.contains_key(&proc_id)
-            && self
-                .sce
-                .proc_headers
-                .iter()
-                .any(|header| header.id == proc_id)
+        sce_has_proc(&self.sce, proc_id) || (proc_id < 100 && sce_has_proc(&self.init_sce, proc_id))
     }
 
     pub(crate) fn proc_id_by_name(&self, name: &str) -> Option<u32> {
@@ -1636,7 +1655,8 @@ impl SceExecutionContext {
         if !self.has_proc(proc_id) {
             return None;
         }
-        let mut context = SceProcContext::new_from_id(self.sce.clone(), proc_id);
+        let sce = self.sce_for_proc(proc_id);
+        let mut context = SceProcContext::new_from_id(sce, proc_id);
         if self.native_pal3 {
             context.enable_native_pal3();
         }
@@ -1778,7 +1798,8 @@ impl SceExecutionContext {
             self.spawn_instance(proc_id, tracked, global_state);
             return;
         }
-        let mut context = SceProcContext::new_from_id(self.sce.clone(), proc_id);
+        let sce = self.sce_for_proc(proc_id);
+        let mut context = SceProcContext::new_from_id(sce, proc_id);
         if self.native_pal3 {
             context.enable_native_pal3();
         }
@@ -2238,5 +2259,51 @@ mod module_lifetime_tests {
         assert!(!context.is_running());
         assert!(!context.has_tracked_script());
         assert!(!context.is_instance_alive(ScriptInstanceId(3)));
+    }
+
+    #[test]
+    fn global_procs_below_100_resolve_against_retained_init_sce_after_scene_switch() {
+        let init_sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader {
+                id: 99,
+                offset: 0,
+                name: "_hide_start".to_string(),
+            }],
+            procs: HashMap::from([(
+                99,
+                SceProc {
+                    id: 99,
+                    name: "_hide_start".to_string(),
+                    local_vars: vec![],
+                    inst: vec![],
+                },
+            )]),
+        });
+        let scene_sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader {
+                id: 1001,
+                offset: 0,
+                name: "_scene_proc".to_string(),
+            }],
+            procs: HashMap::from([(
+                1001,
+                SceProc {
+                    id: 1001,
+                    name: "_scene_proc".to_string(),
+                    local_vars: vec![],
+                    inst: vec![],
+                },
+            )]),
+        });
+
+        let mut ctx = SceExecutionContext::new(init_sce, "init".to_string(), None, true);
+        ctx.enable_registered_instances();
+        ctx.set_sce(scene_sce, "q01".to_string());
+        assert!(ctx.has_proc(99));
+        assert!(ctx.has_proc(1001));
+        assert!(!ctx.has_proc(98));
+        assert!(!ctx.has_proc(1002));
     }
 }

@@ -10,6 +10,7 @@ import shared.openpal3;
 import radiance_scripting.ui as gui;
 import yaobow.openpal3.save_load;
 import yaobow.openpal3.dream;
+import yaobow.openpal3.bbty;
 
 // Intent codes drained once per `update`.
 // What the user asked for on this frame, drained once per `update`.
@@ -22,11 +23,13 @@ pub enum Intent(
     Exit,
     Load,
     ReplayMovie,
+    PlayMinigame,
 );
 
 let MODE_MAIN: int        = 0;
 let MODE_LOAD: int        = 1;
 let MODE_DREAM: int       = 2;
+let MODE_BBTY: int        = 3;
 
 let NO_SLOT: int          = -1;
 
@@ -41,7 +44,7 @@ let NO_SLOT: int          = -1;
 //   * likaiyouxi   (bottom-right)  — Exit
 //   * zhizuoqun (bottom-left)     — scrolling credits (PAL3 only)
 //   * qianchenyimeng (left scroll) — unlocked movie gallery (PAL3 only)
-//   * babitongyou (right scroll) — unavailable native minigames
+//   * babitongyou (right scroll) — unlocked native minigames (PAL3 only)
 // Button positions, indexed by **sprite name** rather than by role —
 // that mapping (which button is "New Game" etc.) lives only in
 // `dispatch_click`. Sprite dimensions noted for reference.
@@ -259,6 +262,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
     pub credits: &CreditsRoll = &CreditsRoll(),
     pub credits_dismissing: bool = false,
     pub gallery: &dream.Gallery = &dream.Gallery(),
+    pub bbty: &bbty.BbtyMenu = &bbty.BbtyMenu(),
 ) {
     pub fn activate(self: &Self) -> int {
         // When an intro movie is queued we postpone BGM start until
@@ -385,6 +389,16 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
             return 0;
         }
 
+        if self.mode == MODE_BBTY && self.atlas != null {
+            let action = self.bbty.paint(ui, self.atlas!, self.host.input().key_pressed(KEY_ESCAPE));
+            if action == -1 {
+                self.go_main();
+                self.credits_dismissing = true;
+            }
+            if action >= 0 { self.intent = Intent.PlayMinigame; }
+            return 0;
+        }
+
         if self.mode == MODE_LOAD && self.atlas != null {
             let down = ui.mouse_down(0);
             let slot = self.browser.paint(ui, self.atlas!, true,
@@ -484,6 +498,16 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
             self.gallery.begin(snapshot!);
             self.mode = MODE_DREAM;
             if self.bgm != null { self.bgm!.pause(); }
+            return;
+        }
+        if wid == WID_BABITONGYOU && self.atlas != null {
+            let atlas = self.atlas!;
+            if !atlas.has_sprite(BTN_QIANCHENYIMENG_BASE + "0.tga")
+                || atlas.sprite("ui/menu/bbty/background.tga") == null { return; }
+            let snapshot = self.service.minigame_gallery(self.asset_path);
+            if snapshot == null { return; }
+            self.bbty.begin(snapshot!);
+            self.mode = MODE_BBTY;
         }
     }
 
@@ -542,6 +566,15 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
                 if self.mode == MODE_DREAM && self.gallery.movie == null {
                     self.gallery.movie = self.service.replay_movie(self.asset_path, self.gallery.selected);
                     if self.gallery.movie == null { self.gallery.feedback = "无法播放此动画"; }
+                }
+            },
+            Intent.PlayMinigame => {
+                if self.mode == MODE_BBTY {
+                    let director = self.service.start_cover_minigame(self.asset_path, self.bbty.selected);
+                    if director == null {
+                        self.bbty.feedback = "尚未解锁此小游戏";
+                    }
+                    return director;
                 }
             },
             Intent.None => {},

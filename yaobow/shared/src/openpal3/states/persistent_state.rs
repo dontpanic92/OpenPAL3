@@ -179,6 +179,18 @@ pub struct PersistentState {
     five_wheel_charges: [i32; 5],
     #[serde(default)]
     encounter_helpers: EncounterHelpers,
+    /// Native PAL3 `0xDBA250..=0xDBA252` (`S_GAME_A/B/C`) minigame unlock flags saved at `0x538a8c..0x538aa6`.
+    #[serde(default)]
+    minigame_unlocks: [bool; 3],
+    /// Native PAL3 `0xbfda44` story-mode Hide-and-Seek win count (4-tier reward table `0x40726f`).
+    #[serde(default)]
+    hide_and_seek_wins: u32,
+    /// Native PAL3 `0xd92785` story-mode Appraisal attempted flag (persisted at `0x537e12`/`0x538b1f`).
+    #[serde(default)]
+    appraisal_attempted: bool,
+    /// Native PAL3 `0xd92784` Appraisal win result read by SCE opcode `108` (`Get_Appr`).
+    #[serde(default)]
+    appraisal_won: bool,
     play_seconds: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thumbnail_png: Option<Vec<u8>>,
@@ -228,6 +240,10 @@ impl PersistentState {
             favor: [0; 5],
             five_wheel_charges: [0; 5],
             encounter_helpers: EncounterHelpers::default(),
+            minigame_unlocks: [false; 3],
+            hide_and_seek_wins: 0,
+            appraisal_attempted: false,
+            appraisal_won: false,
             play_seconds: 0.0,
             thumbnail_png: None,
             stats,
@@ -492,6 +508,42 @@ impl PersistentState {
 
     pub fn encounter_helpers(&self) -> EncounterHelpers {
         self.encounter_helpers
+    }
+
+    pub fn minigame_unlocks(&self) -> [bool; 3] {
+        self.minigame_unlocks
+    }
+
+    pub fn minigame_unlocked(&self, kind: crate::openpal3::minigames::MinigameKind) -> bool {
+        self.minigame_unlocks[kind.index()]
+    }
+
+    pub fn unlock_minigame(&mut self, kind: crate::openpal3::minigames::MinigameKind) {
+        self.minigame_unlocks[kind.index()] = true;
+    }
+
+    pub fn hide_and_seek_wins(&self) -> u32 {
+        self.hide_and_seek_wins
+    }
+
+    pub fn increment_hide_and_seek_wins(&mut self) {
+        self.hide_and_seek_wins = self.hide_and_seek_wins.saturating_add(1);
+    }
+
+    pub fn appraisal_attempted(&self) -> bool {
+        self.appraisal_attempted
+    }
+
+    pub fn set_appraisal_attempted(&mut self, attempted: bool) {
+        self.appraisal_attempted = attempted;
+    }
+
+    pub fn appraisal_won(&self) -> bool {
+        self.appraisal_won
+    }
+
+    pub fn set_appraisal_won(&mut self, won: bool) {
+        self.appraisal_won = won;
     }
 
     pub fn advance_encounter_helpers(&mut self, dt: f32) {

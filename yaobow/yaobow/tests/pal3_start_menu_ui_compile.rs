@@ -145,7 +145,9 @@ impl IPal3UiAtlasImpl for CreditsAtlas {
             || (name == "ui/uilib/zzq.tga" && self.credits)
             || (self.native
                 && self.credits
-                && (name.starts_with("ui/menu/qcym/") || name.starts_with("ui/menu/sub_exit"))))
+                && (name.starts_with("ui/menu/qcym/")
+                    || name.starts_with("ui/menu/bbty/")
+                    || name.starts_with("ui/menu/sub_exit"))))
         .then(|| ComRc::from_object(Thumbnail))
     }
     fn native_width(&self) -> i32 {
@@ -556,9 +558,26 @@ impl shared::openpal3::comdef::IPal3MovieGalleryImpl for TestMovies {
     }
 }
 
+struct TestMinigames;
+shared::ComObject_Pal3MinigameGallery!(crate::TestMinigames);
+impl shared::openpal3::comdef::IPal3MinigameGalleryImpl for TestMinigames {
+    fn unlocked(&self, index: i32) -> bool {
+        matches!(index, 1 | 2)
+    }
+    fn description(&self, index: i32) -> &str {
+        match index {
+            0 => "mountain desc",
+            1 => "appraisal desc",
+            2 => "skiing desc",
+            _ => "",
+        }
+    }
+}
+
 #[derive(Default)]
 struct MovieCalls {
     requests: std::cell::RefCell<Vec<i32>>,
+    minigames: std::cell::RefCell<Vec<i32>>,
     state: std::cell::Cell<i32>,
     missing: std::cell::Cell<bool>,
     audio: std::cell::RefCell<Vec<&'static str>>,
@@ -628,6 +647,20 @@ yaobow_lib::ComObject_Pal3Service!(crate::TestPal3Service);
 impl shared::openpal3::comdef::IPal3ServiceImpl for TestPal3Service {
     fn movie_gallery(&self, _: &str) -> Option<ComRc<shared::openpal3::comdef::IPal3MovieGallery>> {
         Some(ComRc::from_object(TestMovies))
+    }
+    fn minigame_gallery(
+        &self,
+        _: &str,
+    ) -> Option<ComRc<shared::openpal3::comdef::IPal3MinigameGallery>> {
+        Some(ComRc::from_object(TestMinigames))
+    }
+    fn start_cover_minigame(
+        &self,
+        _: &str,
+        index: i32,
+    ) -> Option<ComRc<radiance::comdef::IDirector>> {
+        self.0.minigames.borrow_mut().push(index);
+        None
     }
     fn replay_movie(
         &self,
@@ -924,6 +957,135 @@ fn dream_routes_unlocked_movies_defers_player_creation_and_restores_cover_audio(
     frame();
     assert_eq!(value("mode"), Data::Int(0));
     assert_eq!(*calls.audio.borrow(), ["pause", "resume"]);
+    for root in roots {
+        host.unroot(root);
+    }
+}
+
+#[test]
+fn bbty_routes_unlocked_minigames_and_returns_to_cover() {
+    let host = ScriptHost::new();
+    host.set_script_assets(install_script_assets());
+    host.load_source(r#"
+        import radiance;
+        import scripting_services;
+        import shared.openpal3;
+        import radiance_scripting.ui as gui;
+        import yaobow.openpal3.start_menu;
+        import yaobow.openpal3.save_load;
+        pub fn make(host: &scripting_services.IHostContext, service: &openpal3.IPal3Service, atlas: &openpal3.IPal3UiAtlas,
+            bgm: &scripting_services.IAudioSource) -> &start_menu.Pal3StartMenuDirector {
+            let xs: array<float> = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0];
+            let names: array<string> = ["","","","","","","","","","","","","","","","","",""];
+            &start_menu.Pal3StartMenuDirector(host, service, "", atlas, bgm,
+                start_menu.Intent.None, 0, -1, 0.0, 0.4, false,
+                box(xs), box(xs), box(xs), box(names), null, false,
+                gui.make_ctx(), save_load.make_browser(), false, null,
+                gui.make_image_batch())
+        }
+
+        pub fn open_bbty(d: &start_menu.Pal3StartMenuDirector) { d.dispatch_click(4); }
+        pub fn mode(d: &start_menu.Pal3StartMenuDirector) -> int { d.mode }
+        pub fn frame(d: &start_menu.Pal3StartMenuDirector, ui: &radiance.IUiHost) { d.render(ui, 0.0); }
+        pub fn update(d: &start_menu.Pal3StartMenuDirector) { d.update(0.0); }
+    "#).unwrap();
+    let calls = std::rc::Rc::new(MovieCalls::default());
+    let escape = std::rc::Rc::new(std::cell::Cell::new(false));
+    let host_id = host.intern(
+        ComRc::<radiance_scripting::comdef::services::IHostContext>::from_object(TestHost(
+            escape.clone(),
+        )),
+    );
+    let host_box = host
+        .foreign_box("radiance_scripting.comdef.services.IHostContext", host_id)
+        .unwrap();
+    let bgm_id = host.intern(
+        ComRc::<radiance_scripting::comdef::services::IAudioSource>::from_object(TestBgm(
+            calls.clone(),
+        )),
+    );
+    let bgm = host
+        .foreign_box("radiance_scripting.comdef.services.IAudioSource", bgm_id)
+        .unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(1600, 600);
+    let ui_id = host.intern(ui);
+    let ui_box = host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap();
+    let service = host
+        .foreign_object(
+            "shared.openpal3.comdef.IPal3Service",
+            ComRc::<shared::openpal3::comdef::IPal3Service>::from_object(TestPal3Service(
+                calls.clone(),
+            )),
+        )
+        .unwrap();
+    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(CreditsAtlas {
+        native: true,
+        credits: true,
+    }));
+    let atlas = host
+        .foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
+        .unwrap();
+    let d = host
+        .call_returning_data(
+            "make",
+            vec![host_box.clone(), service, atlas, bgm.clone()],
+        )
+        .unwrap();
+    let roots = [
+        host.root(host_box),
+        host.root(bgm),
+        host.root(ui_box.clone()),
+        host.root(d.clone()),
+    ];
+    let value = |name| host.call_returning_data(name, vec![d.clone()]).unwrap();
+    let frame = || {
+        host.call_void("frame", vec![d.clone(), ui_box.clone()])
+            .unwrap()
+    };
+    let update = || host.call_void("update", vec![d.clone()]).unwrap();
+
+    host.call_void("open_bbty", vec![d.clone()]).unwrap();
+    assert_eq!(value("mode"), Data::Int(3));
+
+    // Initial frame clears prev_down latch.
+    frame();
+
+    // Clicking locked card 0 (x = 400 + 18..274, y = 190..534) does nothing.
+    *recorder.mouse_pos.borrow_mut() = (500., 300.);
+    recorder.set_mouse_down(true);
+    frame();
+    recorder.set_mouse_down(false);
+    frame();
+    update();
+    assert!(
+        calls.minigames.borrow().is_empty(),
+        "locked BBTY card 0 must not launch"
+    );
+
+    // Hovering + clicking unlocked card 1 (x = 400 + 275..531, y = 190..534) shows description and launches index 1.
+    recorder.calls.borrow_mut().clear();
+    *recorder.mouse_pos.borrow_mut() = (750., 300.);
+    recorder.set_mouse_down(true);
+    frame();
+    assert!(
+        recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, UiCall::TextAt { s, .. } if s == "appraisal desc"))
+    );
+    recorder.set_mouse_down(false);
+    frame();
+    update();
+    assert_eq!(*calls.minigames.borrow(), [1]);
+
+    // Escape returns to main cover (mode 0).
+    escape.set(true);
+    frame();
+    escape.set(false);
+    assert_eq!(value("mode"), Data::Int(0));
+
     for root in roots {
         host.unroot(root);
     }

@@ -120,6 +120,11 @@ interface IPal3Service: IUnknown {
     IPal3MovieGallery? movie_gallery(&str asset_path);
     // Replay only an unlocked catalog entry; null on missing/invalid media.
     IVideoHandle? replay_movie(&str asset_path, int index);
+
+    // Cross-save PAL3 BBTY minigame selector snapshot (0=HideAndSeek, 1=Appraisal, 2=Skiing).
+    IPal3MinigameGallery? minigame_gallery(&str asset_path);
+    // Launch an unlocked cover minigame directly; null when locked or out of range.
+    IDirector? start_cover_minigame(&str asset_path, int index);
 }
 
 // Cross-save collection snapshot; absent for the unresearched PAL3A gallery.
@@ -131,6 +136,16 @@ interface IPal3MovieGallery: IUnknown {
 
 [uuid(f48140f1-b3cf-48aa-9d4b-cd0640c29cd1)]
 class Pal3MovieGallery: IPal3MovieGallery {}
+
+// Cross-save PAL3 BBTY cover minigame snapshot (0=HideAndSeek, 1=Appraisal, 2=Skiing).
+[uuid(7a3e6b82-9d41-4c2e-8f5b-1e9a4c6d8b30)]
+interface IPal3MinigameGallery: IUnknown {
+    bool unlocked(int index);
+    &str description(int index);
+}
+
+[uuid(b8c4e190-5f2a-4a7d-9e3c-2d6f8a1b4c5e)]
+class Pal3MinigameGallery: IPal3MinigameGallery {}
 
 // PAL3 UI-atlas adapter — bridges the PAL3-specific `UI_opt.tli` atlas
 // manifest to the generic `ISprite` layer. Sprite names are the logical

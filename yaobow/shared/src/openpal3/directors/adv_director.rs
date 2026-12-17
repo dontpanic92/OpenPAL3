@@ -12,6 +12,11 @@ use crate::{
         },
         directors::SceneManagerExtensions,
         loaders::stats::StatsData,
+        minigames::{
+            APPRAISAL_PAIRS, AppraisalPhase, AppraisalSession, HideAndSeekOutcome,
+            HideAndSeekSession, MinigameKind, SKIING_COURSE_LENGTH, SKIING_TREASURE_IDS,
+            SkiingInput, SkiingPhase, SkiingSession, parse_appraise_dft, record_minigame_unlock,
+        },
         scene::{LadderTestResult, RoleController},
         states::{global_state::GlobalState, persistent_state::PersistentState},
     },
@@ -115,6 +120,35 @@ mod tests {
 ComObject_AdventureDirector!(super::AdventureDirector);
 
 impl AdventureDirector {
+    /// Build an `AdventureDirector` for launching a standalone cover minigame
+    /// (BBTY) without queuing the story opening `init.sce` proc `51`.
+    pub fn new_for_cover_minigame(
+        app_name: &str,
+        asset_mgr: Rc<AssetManager>,
+        audio_engine: Rc<dyn AudioEngine>,
+        input_engine: Rc<RefCell<dyn InputEngine>>,
+        ui: Rc<UiManager>,
+        scene_manager: ComRc<ISceneManager>,
+        sce_vm_options: Option<SceExecutionOptions>,
+        dialog_renderer: ComRc<crate::openpal3::comdef::IPal3DialogRenderer>,
+        status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
+        fades: Rc<RefCell<FadeController>>,
+    ) -> Self {
+        Self::new_inner(
+            app_name,
+            asset_mgr,
+            audio_engine,
+            input_engine,
+            ui,
+            scene_manager,
+            sce_vm_options,
+            dialog_renderer,
+            status_renderer,
+            fades,
+            None,
+        )
+    }
+
     pub fn new(
         app_name: &str,
         asset_mgr: Rc<AssetManager>,
@@ -126,6 +160,34 @@ impl AdventureDirector {
         dialog_renderer: ComRc<crate::openpal3::comdef::IPal3DialogRenderer>,
         status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
         fades: Rc<RefCell<FadeController>>,
+    ) -> Self {
+        Self::new_inner(
+            app_name,
+            asset_mgr,
+            audio_engine,
+            input_engine,
+            ui,
+            scene_manager,
+            sce_vm_options,
+            dialog_renderer,
+            status_renderer,
+            fades,
+            Some(51),
+        )
+    }
+
+    fn new_inner(
+        app_name: &str,
+        asset_mgr: Rc<AssetManager>,
+        audio_engine: Rc<dyn AudioEngine>,
+        input_engine: Rc<RefCell<dyn InputEngine>>,
+        ui: Rc<UiManager>,
+        scene_manager: ComRc<ISceneManager>,
+        sce_vm_options: Option<SceExecutionOptions>,
+        dialog_renderer: ComRc<crate::openpal3::comdef::IPal3DialogRenderer>,
+        status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
+        fades: Rc<RefCell<FadeController>>,
+        initial_proc: Option<u32>,
     ) -> Self {
         if asset_mgr.game().is_pal3_family() {
             fades.borrow_mut().clear();
@@ -153,7 +215,9 @@ impl AdventureDirector {
             status_renderer,
             fades,
         );
-        sce_vm.call_proc(51);
+        if let Some(proc_id) = initial_proc {
+            sce_vm.call_proc(proc_id);
+        }
 
         Self {
             props: RefCell::new(AdventureDirectorProps {
@@ -168,6 +232,12 @@ impl AdventureDirector {
                 pending_load: None,
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
+                hide_and_seek: None,
+                hide_and_seek_return_to_cover: false,
+                appraisal: None,
+                appraisal_return_to_cover: false,
+                skiing: None,
+                skiing_return_to_cover: false,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -176,6 +246,38 @@ impl AdventureDirector {
 
     fn props_mut(&self) -> RefMut<'_, AdventureDirectorProps> {
         self.props.borrow_mut()
+    }
+
+    pub fn start_hide_and_seek(&self, is_cover: bool) {
+        self.props_mut().start_hide_and_seek(is_cover);
+    }
+
+    pub fn start_appraisal(&self, is_cover: bool) {
+        self.props_mut().start_appraisal(is_cover);
+    }
+
+    pub fn take_appraisal_return_to_cover(&self) -> bool {
+        std::mem::replace(&mut self.props_mut().appraisal_return_to_cover, false)
+    }
+
+    pub fn start_skiing(&self, is_cover: bool) {
+        self.props_mut().start_skiing(is_cover, None);
+    }
+
+    pub fn take_skiing_return_to_cover(&self) -> bool {
+        std::mem::replace(&mut self.props_mut().skiing_return_to_cover, false)
+    }
+
+    pub fn take_hide_and_seek_return_to_cover(&self) -> bool {
+        std::mem::replace(&mut self.props_mut().hide_and_seek_return_to_cover, false)
+    }
+
+    pub fn take_minigame_return_to_cover(&self) -> bool {
+        let mut props = self.props_mut();
+        let a = std::mem::replace(&mut props.hide_and_seek_return_to_cover, false);
+        let b = std::mem::replace(&mut props.appraisal_return_to_cover, false);
+        let c = std::mem::replace(&mut props.skiing_return_to_cover, false);
+        a || b || c
     }
 
     pub fn load(
@@ -259,6 +361,12 @@ impl AdventureDirector {
                 pending_load: show_loading.then_some(SaveLoadPhase::Paint),
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
+                hide_and_seek: None,
+                hide_and_seek_return_to_cover: false,
+                appraisal: None,
+                appraisal_return_to_cover: false,
+                skiing: None,
+                skiing_return_to_cover: false,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -492,6 +600,12 @@ struct AdventureDirectorProps {
     pending_load: Option<SaveLoadPhase>,
     encounter_waits: EncounterWaitRegistry,
     tracked_scene_key: Option<(String, String)>,
+    hide_and_seek: Option<HideAndSeekSession>,
+    hide_and_seek_return_to_cover: bool,
+    appraisal: Option<AppraisalSession>,
+    appraisal_return_to_cover: bool,
+    skiing: Option<SkiingSession>,
+    skiing_return_to_cover: bool,
     /// Agent-server bridge. `None` when the embedded HTTP listener
     /// is not running; `Some(_)` gates pause/step + provides the
     /// synthetic-input overlay backing `/v1/input/*`.
@@ -514,6 +628,540 @@ impl AdventureDirectorProps {
             self.ui.ui(),
             delta_sec,
         )
+    }
+
+    /// Native PAL3 `0x406ff0`: unlock `S_GAME_A` (`0xDBA250`), run global proc `99` (`0x63`),
+    /// reset party roles to idle, select role 0 as leader, and enter timed Hide-and-Seek.
+    fn start_hide_and_seek(&mut self, is_cover: bool) {
+        let is_pal3 = self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3;
+        self.sce_vm
+            .global_state_mut()
+            .persistent_state_mut()
+            .unlock_minigame(MinigameKind::Mountain);
+        if is_pal3 {
+            record_minigame_unlock(MinigameKind::Mountain);
+        }
+        if let Some(scn) = self.scene_manager.scn_scene() {
+            let scene = scn.inner::<crate::openpal3::scene::ScnScene>();
+            for role_id in 0..=4 {
+                if let Some(entity) = scene.get_role_entity(role_id)
+                    && let Some(ctrl) = RoleController::get_role_controller(entity)
+                {
+                    ctrl.inner::<RoleController>().idle();
+                }
+            }
+        }
+        self.sce_vm.global_state_mut().set_role_controlled(0);
+        self.sce_vm.call_proc(HideAndSeekSession::START_PROC);
+        self.hide_and_seek = Some(HideAndSeekSession::new(is_cover));
+        self.hide_and_seek_return_to_cover = false;
+    }
+
+    /// Native PAL3 `0x405690` / `0x4071c0` / `0x406000`: tick 60s countdown, check catch
+    /// distance (`< 24.0`) against active party roles `1..=4`, dispatch ending global proc
+    /// (`95`/`96` cover, `97`/`98` story + `53d1a0` wait registration + 4-tier reward table),
+    /// and draw the native `"%03d"` countdown HUD.
+    fn update_hide_and_seek(&mut self, delta_sec: f32) {
+        let Some(mut session) = self.hide_and_seek.take() else {
+            return;
+        };
+        if let Some(end_script) = session.end_script {
+            let alive = if self.sce_vm.uses_registered_instances() {
+                self.sce_vm.state().context().is_instance_alive(end_script)
+            } else {
+                self.sce_vm.state().context().is_running()
+            };
+            if !alive {
+                self.hide_and_seek_return_to_cover = true;
+                return;
+            }
+            self.hide_and_seek = Some(session);
+            return;
+        }
+
+        let (player_pos, targets) = if let Some(scn) = self.scene_manager.scn_scene() {
+            let scene = scn.inner::<crate::openpal3::scene::ScnScene>();
+            let player_pos = scene
+                .get_role_entity(self.sce_vm.global_state().role_controlled())
+                .map(|e| e.transform().borrow().position());
+            let mut targets = Vec::new();
+            for role_id in 1..=4 {
+                if let Some(entity) = scene.get_role_entity(role_id)
+                    && let Some(ctrl) = RoleController::get_role_controller(entity.clone())
+                    && ctrl.inner::<RoleController>().is_active()
+                {
+                    targets.push((role_id as usize, entity.transform().borrow().position()));
+                }
+            }
+            (player_pos, targets)
+        } else {
+            (None, Vec::new())
+        };
+
+        if let Some(outcome) = session.step(delta_sec, player_pos, &targets) {
+            if let Some(scn) = self.scene_manager.scn_scene() {
+                let scene = scn.inner::<crate::openpal3::scene::ScnScene>();
+                for role_id in 0..=4 {
+                    if let Some(entity) = scene.get_role_entity(role_id)
+                        && let Some(ctrl) = RoleController::get_role_controller(entity)
+                    {
+                        ctrl.inner::<RoleController>().idle();
+                    }
+                }
+            }
+            let proc_id = session.end_proc(outcome);
+            let spawned_id = if self.sce_vm.uses_registered_instances() {
+                let state = self.sce_vm.state_mut();
+                let (context, global_state) = state.context_and_global_mut();
+                context.spawn_instance(proc_id, true, global_state)
+            } else {
+                self.sce_vm.call_proc(proc_id);
+                None
+            };
+            if session.is_cover {
+                session.end_script = spawned_id;
+                self.hide_and_seek = Some(session);
+                return;
+            }
+            if let Some(id) = spawned_id {
+                self.encounter_waits.add_script(id);
+            }
+            if matches!(outcome, HideAndSeekOutcome::Caught(_)) {
+                let wins = self
+                    .sce_vm
+                    .global_state()
+                    .persistent_state()
+                    .hide_and_seek_wins();
+                if let Some(item_id) = HideAndSeekSession::story_reward_item(wins) {
+                    let data = self.sce_vm.state().asset_mgr().stats_data();
+                    let (notices, sound_count) = apply_pickup_rewards(
+                        &mut self.sce_vm.global_state_mut().persistent_state_mut(),
+                        &data,
+                        vec![(item_id as i32, 0)],
+                    );
+                    self.sce_vm.state_mut().show_reward_notices(notices);
+                    for _ in 0..sound_count {
+                        self.play_mechanism_sound("wa006");
+                    }
+                }
+                self.sce_vm
+                    .global_state_mut()
+                    .persistent_state_mut()
+                    .increment_hide_and_seek_wins();
+            }
+            return;
+        }
+
+        // Native `0x406000..0x4060b6`: draw `"%03d"` remaining countdown; pulse red below 30s.
+        let remaining = session.remaining_seconds();
+        let text = format!("{remaining:03}");
+        let color = if session.is_warning() {
+            let pulse = (session.elapsed * 4.0).sin().abs();
+            [1.0, 0.25 + 0.55 * (1.0 - pulse), 0.25, 1.0]
+        } else {
+            [1.0, 0.95, 0.78, 1.0]
+        };
+        self.ui
+            .ui()
+            .get_foreground_draw_list()
+            .add_text([24.0, 20.0], color, &text);
+        self.hide_and_seek = Some(session);
+    }
+
+    fn start_appraisal(&mut self, is_cover: bool) {
+        use common::store_ext::StoreExt2;
+        let assets = self.sce_vm.state().asset_mgr();
+        let dft_text = assets
+            .vfs()
+            .read_to_end_from_gbk("/basedata/basedata/SubGame/Appraise/Exhibit/Appraise.dft")
+            .or_else(|_| assets.vfs().read_to_end_from_gbk("/SubGame/Appraise/Exhibit/Appraise.dft"))
+            .unwrap_or_default();
+        let exhibit_notes = parse_appraise_dft(&dft_text);
+        let stats = assets.stats_data();
+        let antique_info: Vec<(String, String, String)> = APPRAISAL_PAIRS
+            .iter()
+            .map(|&(genuine_id, fake_id)| {
+                let genuine = stats.item(genuine_id);
+                let fake = stats.item(fake_id);
+                let name = genuine
+                    .map(|i| i.name.clone())
+                    .unwrap_or_else(|| format!("古董#{genuine_id}"));
+                let g_desc = genuine.map(|i| i.description.clone()).unwrap_or_default();
+                let f_desc = fake.map(|i| i.description.clone()).unwrap_or_default();
+                (name, g_desc, f_desc)
+            })
+            .collect();
+        let mut genuine_on_right = [false; 5];
+        for slot in &mut genuine_on_right {
+            *slot = rand::random::<bool>();
+        }
+        if is_cover {
+            self.sce_vm
+                .global_state_mut()
+                .persistent_state_mut()
+                .unlock_minigame(MinigameKind::Appraisal);
+            record_minigame_unlock(MinigameKind::Appraisal);
+        }
+        self.sce_vm.state_mut().set_appraisal_active(true);
+        self.appraisal_return_to_cover = false;
+        self.appraisal = Some(AppraisalSession::new(
+            is_cover,
+            genuine_on_right,
+            exhibit_notes,
+            antique_info,
+        ));
+    }
+
+    fn update_appraisal(&mut self, delta_sec: f32) -> bool {
+        let Some(mut session) = self.appraisal.take() else {
+            return false;
+        };
+        session.tick(delta_sec);
+
+        let mut close_won: Option<bool> = None;
+        let mut accepted_story_intro = false;
+        let ui = self.ui.ui();
+        ui.window("鉴宝小游戏")
+            .collapsible(false)
+            .resizable(false)
+            .position([160.0, 90.0], imgui::Condition::Appearing)
+            .size([480.0, 380.0], imgui::Condition::Appearing)
+            .build(|| match session.phase() {
+                AppraisalPhase::IntroPrompt => {
+                    ui.text_wrapped("是否要进入当铺古董鉴定小游戏？");
+                    ui.spacing();
+                    if ui.button("开始鉴定") {
+                        session.answer_intro(true);
+                        accepted_story_intro = true;
+                    }
+                    ui.same_line();
+                    if ui.button("取消") {
+                        session.answer_intro(false);
+                        close_won = Some(false);
+                    }
+                }
+                AppraisalPhase::Exhibit => {
+                    ui.text("【展品观摩】请仔细记住五件真品古董的特征：");
+                    ui.separator();
+                    for idx in 0..APPRAISAL_PAIRS.len() {
+                        let (name, _, _) = session.antique_info(idx);
+                        let label = format!("{}. {}", idx + 1, name);
+                        if ui.selectable_config(&label).selected(session.selected_exhibit() == idx).build() {
+                            session.select_exhibit(idx);
+                        }
+                    }
+                    ui.separator();
+                    let sel = session.selected_exhibit();
+                    let (name, g_desc, _) = session.antique_info(sel);
+                    ui.text(format!("真品：{name}"));
+                    if !g_desc.is_empty() {
+                        ui.text_wrapped(g_desc);
+                    }
+                    let note = session.exhibit_note(sel);
+                    if !note.is_empty() {
+                        ui.text_wrapped(format!("鉴定要点：{note}"));
+                    }
+                    ui.spacing();
+                    if ui.button("开始鉴宝 (60秒)") {
+                        session.start_doing();
+                    }
+                }
+                AppraisalPhase::Doing => {
+                    let round = session.current_round();
+                    let (name, g_desc, f_desc) = session.antique_info(round);
+                    let secs = session.remaining_sec().ceil() as u32;
+                    ui.text(format!(
+                        "剩余时间：{:02}:{:02}   放大镜剩余：{}",
+                        secs / 60,
+                        secs % 60,
+                        session.magnifiers_left()
+                    ));
+                    ui.text(format!("当前古董 ({}/5)：{}", round + 1, name));
+                    if let Some(fb) = session.last_feedback() {
+                        ui.text_wrapped(fb);
+                    }
+                    ui.separator();
+                    let right_is_genuine = session.genuine_on_right(round);
+                    let (left_desc, right_desc) = if right_is_genuine {
+                        (f_desc, g_desc)
+                    } else {
+                        (g_desc, f_desc)
+                    };
+                    if session.is_magnifier_revealed_for_current() {
+                        let note = session.exhibit_note(round);
+                        ui.text_wrapped(format!("【放大镜提示】{}", if note.is_empty() { g_desc } else { note }));
+                        ui.text_wrapped(format!("左侧：{left_desc}"));
+                        ui.text_wrapped(format!("右侧：{right_desc}"));
+                    } else if session.magnifiers_left() > 0 && ui.button("使用放大镜") {
+                        session.use_magnifier();
+                    }
+                    ui.separator();
+                    let sel = session.selected_right();
+                    if ui.radio_button_bool("选择左侧为真品", sel == Some(false)) {
+                        session.set_selected_right(false);
+                    }
+                    ui.same_line();
+                    if ui.radio_button_bool("选择右侧为真品", sel == Some(true)) {
+                        session.set_selected_right(true);
+                    }
+                    ui.spacing();
+                    if let Some(pick_right) = session.selected_right()
+                        && ui.button("确认鉴定")
+                    {
+                        session.submit_choice(pick_right);
+                    }
+                }
+                AppraisalPhase::Finished { won } => {
+                    ui.text(if won { "鉴定成功！" } else { "鉴定结束" });
+                    if let Some(fb) = session.last_feedback() {
+                        ui.text_wrapped(fb);
+                    }
+                    let passed_count = session.passed().iter().filter(|&&p| p).count();
+                    ui.text(format!("正确鉴定古董数量：{passed_count} / 5"));
+                    ui.spacing();
+                    if ui.button("离开") {
+                        close_won = Some(won);
+                    }
+                }
+            });
+
+        if accepted_story_intro {
+            {
+                let mut ps = self.sce_vm.global_state_mut().persistent_state_mut();
+                ps.set_appraisal_attempted(true);
+                ps.unlock_minigame(MinigameKind::Appraisal);
+            }
+            record_minigame_unlock(MinigameKind::Appraisal);
+        }
+
+        if let Some(won) = close_won {
+            self.sce_vm
+                .global_state_mut()
+                .persistent_state_mut()
+                .set_appraisal_won(won);
+            let rewards = session.earned_story_reward_items();
+            if !rewards.is_empty() {
+                let data = self.sce_vm.state().asset_mgr().stats_data();
+                let pairs: Vec<(i32, i32)> = rewards.into_iter().map(|id| (id as i32, 0)).collect();
+                let (notices, sound_count) = apply_pickup_rewards(
+                    &mut self.sce_vm.global_state_mut().persistent_state_mut(),
+                    &data,
+                    pairs,
+                );
+                self.sce_vm.state_mut().show_reward_notices(notices);
+                for _ in 0..sound_count {
+                    self.play_mechanism_sound("wa006");
+                }
+            }
+            self.sce_vm.state_mut().set_appraisal_active(false);
+            if session.is_cover_mode() {
+                self.appraisal_return_to_cover = true;
+            }
+            return true;
+        }
+
+        self.appraisal = Some(session);
+        true
+    }
+
+    /// Native PAL3 `SkeeMgr::Create` (`0x52f269`, state `11`, opcodes `107`/`129`):
+    /// unlocks `S_GAME_C` (`0xdba252`), initializes 59s countdown + 6 obstacles +
+    /// 3 treasures `[6019, 6029, 6017]`.
+    fn start_skiing(&mut self, is_cover: bool, after_proc_id: Option<u32>) {
+        self.sce_vm
+            .global_state_mut()
+            .persistent_state_mut()
+            .unlock_minigame(MinigameKind::Skiing);
+        record_minigame_unlock(MinigameKind::Skiing);
+
+        let stats = self.sce_vm.state().asset_mgr().stats_data();
+        let mut names: [String; 3] = [String::new(), String::new(), String::new()];
+        let mut owned = [false; 3];
+        {
+            let ps = self.sce_vm.global_state().persistent_state();
+            for (i, &item_id) in SKIING_TREASURE_IDS.iter().enumerate() {
+                names[i] = stats
+                    .item(item_id)
+                    .map(|it| it.name.clone())
+                    .unwrap_or_else(|| format!("宝物#{item_id}"));
+                owned[i] = ps.inventory().contains(item_id);
+            }
+        }
+
+        self.sce_vm.state_mut().set_skiing_active(true);
+        self.skiing_return_to_cover = false;
+        self.skiing = Some(SkiingSession::new(is_cover, after_proc_id, names, owned));
+    }
+
+    fn update_skiing(&mut self, delta_sec: f32) -> bool {
+        let Some(mut session) = self.skiing.take() else {
+            return false;
+        };
+
+        if session.phase() == SkiingPhase::Running {
+            let input = self.input_engine.borrow();
+            let steer = (if input.get_key_state(Key::D).is_down()
+                || input.get_key_state(Key::Right).is_down()
+            {
+                1.0
+            } else {
+                0.0
+            }) - (if input.get_key_state(Key::A).is_down()
+                || input.get_key_state(Key::Left).is_down()
+            {
+                1.0
+            } else {
+                0.0
+            });
+            let accel = (if input.get_key_state(Key::W).is_down()
+                || input.get_key_state(Key::Up).is_down()
+            {
+                1.0
+            } else {
+                0.0
+            }) - (if input.get_key_state(Key::S).is_down()
+                || input.get_key_state(Key::Down).is_down()
+            {
+                1.0
+            } else {
+                0.0
+            });
+            let jump = input.get_key_state(Key::Space).pressed();
+            session.tick(
+                delta_sec,
+                SkiingInput {
+                    steer,
+                    accel,
+                    jump,
+                },
+            );
+        }
+
+        let ui = self.ui.ui();
+        let mut close_now = false;
+        let [disp_w, disp_h] = ui.io().display_size;
+        let win_w = 560.0_f32.min((disp_w - 40.0).max(320.0));
+        let win_h = 360.0_f32.min((disp_h - 40.0).max(260.0));
+
+        ui.window("冰风谷滑雪")
+            .position(
+                [(disp_w - win_w) * 0.5, (disp_h - win_h) * 0.5],
+                imgui::Condition::Always,
+            )
+            .size([win_w, win_h], imgui::Condition::Always)
+            .collapsible(false)
+            .resizable(false)
+            .build(|| match session.phase() {
+                SkiingPhase::Running => {
+                    ui.text(format!(
+                        "剩余时间: {:02} 秒 | 进度: {:3.0}% | 速度: {:.0} | 雪球距离: {:.0}",
+                        session.remaining_whole_sec(),
+                        session.progress() * 100.0,
+                        session.player_speed(),
+                        session.snowball_gap(),
+                    ));
+                    ui.text(format!(
+                        "已拾宝物: {}/{} | 操作: A/D 左右转向, W/S 加速减速, Space 跳跃",
+                        session.collected_count(),
+                        session.treasures().len(),
+                    ));
+                    ui.separator();
+
+                    imgui::ProgressBar::new(session.progress())
+                        .size([-1.0, 18.0])
+                        .overlay_text(format!(
+                            "{:.0} / {:.0}",
+                            session.player_distance(),
+                            SKIING_COURSE_LENGTH
+                        ))
+                        .build(ui);
+                    ui.text(format!(
+                        "当前滑道位置: {:.2} (-1左 ~ +1右) | 跳跃高度: {:.2}",
+                        session.player_lane(),
+                        session.jump_height()
+                    ));
+                    ui.separator();
+                    ui.text("前方障碍 / 宝物:");
+                    let d = session.player_distance();
+                    for obs in session.obstacles() {
+                        let rel = obs.distance - d;
+                        if !obs.hit && rel > -10.0 && rel < 220.0 {
+                            ui.text_colored(
+                                [1.0, 0.45, 0.35, 1.0],
+                                format!("  [障碍] 距离 {:4.0} | 滑道 {:+.2}", rel, obs.lane),
+                            );
+                        }
+                    }
+                    for tr in session.treasures() {
+                        let rel = tr.distance - d;
+                        if !tr.collected && !tr.already_owned && rel > -10.0 && rel < 260.0 {
+                            ui.text_colored(
+                                [1.0, 0.88, 0.3, 1.0],
+                                format!(
+                                    "  [宝物] {} 距离 {:4.0} | 滑道 {:+.2}",
+                                    tr.name, rel, tr.lane
+                                ),
+                            );
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("放弃滑行") {
+                        close_now = true;
+                    }
+                }
+                SkiingPhase::Finished { won, score } => {
+                    if won {
+                        ui.text_colored([0.35, 1.0, 0.45, 1.0], "滑行成功！冲过终点！");
+                    } else {
+                        ui.text_colored([1.0, 0.4, 0.35, 1.0], "滑行失败！");
+                    }
+                    ui.text(format!(
+                        "得分: {} (宝物 {} × 100 + 剩余 {} 秒 × 30)",
+                        score,
+                        session.collected_count(),
+                        if won { session.remaining_whole_sec() } else { 0 }
+                    ));
+                    if won && !session.is_cover_mode() {
+                        let rewards = session.earned_story_reward_items();
+                        if !rewards.is_empty() {
+                            ui.text(format!("获得途中宝物 {} 件", rewards.len()));
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("离开") {
+                        close_now = true;
+                    }
+                }
+            });
+
+        if close_now {
+            let rewards = session.earned_story_reward_items();
+            if !rewards.is_empty() {
+                let data = self.sce_vm.state().asset_mgr().stats_data();
+                let pairs: Vec<(i32, i32)> = rewards.into_iter().map(|id| (id as i32, 0)).collect();
+                let (notices, sound_count) = apply_pickup_rewards(
+                    &mut self.sce_vm.global_state_mut().persistent_state_mut(),
+                    &data,
+                    pairs,
+                );
+                self.sce_vm.state_mut().show_reward_notices(notices);
+                for _ in 0..sound_count {
+                    self.play_mechanism_sound("wa006");
+                }
+            }
+            self.sce_vm.state_mut().set_skiing_active(false);
+            if session.is_cover_mode() {
+                self.skiing_return_to_cover = true;
+            } else if let Some(proc_id) = session.after_proc_id() {
+                if proc_id > 0 {
+                    let _ = self.sce_vm.call_proc(proc_id);
+                }
+            }
+            return true;
+        }
+
+        self.skiing = Some(session);
+        true
     }
 
     fn create_scene(&mut self, deferred: bool) {
@@ -680,11 +1328,31 @@ impl AdventureDirectorProps {
     }
 
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        if self.update_appraisal(delta_sec) {
+            return None;
+        }
+        if self.update_skiing(delta_sec) {
+            return None;
+        }
         if self.update_combat_trial(delta_sec) {
             return None;
         }
         let was_loading = self.sce_vm.is_loading();
         self.sce_vm.update(delta_sec);
+        if self.sce_vm.state_mut().take_hide_and_seek_entry() {
+            self.start_hide_and_seek(false);
+        }
+        if self.sce_vm.state_mut().take_appraisal_entry() {
+            self.start_appraisal(false);
+        }
+        if let Some(after_proc_id) = self.sce_vm.state_mut().take_pending_skiing_entry() {
+            let proc = if after_proc_id > 0 {
+                Some(after_proc_id as u32)
+            } else {
+                None
+            };
+            self.start_skiing(false, proc);
+        }
         if self.update_combat_trial(0.) {
             return None;
         }
@@ -706,6 +1374,8 @@ impl AdventureDirectorProps {
         if freeze {
             return None;
         }
+
+        self.update_hide_and_seek(delta_sec);
 
         if let Some(scene) = self.scene_manager.scn_scene() {
             let scene = scene.inner::<crate::openpal3::scene::ScnScene>();

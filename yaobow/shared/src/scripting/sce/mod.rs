@@ -143,6 +143,11 @@ pub struct SceState {
     mechanism_notice: Option<(String, f32)>,
     reward_notices: Vec<RewardNotice>,
     hazard_damage_feedback: Vec<HazardDamageFeedback>,
+    pending_hide_and_seek_entry: bool,
+    pending_appraisal_entry: bool,
+    appraisal_active: bool,
+    pending_skiing_entry: Option<i32>,
+    skiing_active: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -232,7 +237,60 @@ impl SceState {
             mechanism_notice: None,
             reward_notices: vec![],
             hazard_damage_feedback: vec![],
+            pending_hide_and_seek_entry: false,
+            pending_appraisal_entry: false,
+            appraisal_active: false,
+            pending_skiing_entry: None,
+            skiing_active: false,
         }
+    }
+
+    pub fn request_hide_and_seek_entry(&mut self) {
+        self.pending_hide_and_seek_entry = true;
+    }
+
+    pub fn take_hide_and_seek_entry(&mut self) -> bool {
+        std::mem::replace(&mut self.pending_hide_and_seek_entry, false)
+    }
+
+    pub fn request_appraisal_entry(&mut self) {
+        self.pending_appraisal_entry = true;
+    }
+
+    pub fn has_pending_appraisal_entry(&self) -> bool {
+        self.pending_appraisal_entry
+    }
+
+    pub fn take_appraisal_entry(&mut self) -> bool {
+        std::mem::replace(&mut self.pending_appraisal_entry, false)
+    }
+
+    pub fn appraisal_active(&self) -> bool {
+        self.appraisal_active
+    }
+
+    pub fn set_appraisal_active(&mut self, active: bool) {
+        self.appraisal_active = active;
+    }
+
+    pub fn request_skiing_entry(&mut self, after_proc_id: i32) {
+        self.pending_skiing_entry = Some(after_proc_id);
+    }
+
+    pub fn has_pending_skiing_entry(&self) -> bool {
+        self.pending_skiing_entry.is_some()
+    }
+
+    pub fn take_pending_skiing_entry(&mut self) -> Option<i32> {
+        self.pending_skiing_entry.take()
+    }
+
+    pub fn is_skiing_active(&self) -> bool {
+        self.skiing_active
+    }
+
+    pub fn set_skiing_active(&mut self, active: bool) {
+        self.skiing_active = active;
     }
 
     pub fn global_state(&self) -> &GlobalState {
@@ -245,6 +303,10 @@ impl SceState {
 
     pub fn context_mut(&mut self) -> &mut SceExecutionContext {
         &mut self.context
+    }
+
+    pub fn context_and_global_mut(&mut self) -> (&mut SceExecutionContext, &mut GlobalState) {
+        (&mut self.context, &mut self.global_state)
     }
 
     pub fn context(&self) -> &SceExecutionContext {

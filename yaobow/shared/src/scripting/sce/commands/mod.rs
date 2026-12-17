@@ -59,6 +59,7 @@ mod role_turn_face;
 mod script_run_mode;
 mod set_bigmap_element;
 mod show_chat_rest;
+mod skee_entry;
 mod start_hidefight;
 mod stop_music;
 mod testgoto;
@@ -97,7 +98,7 @@ pub use gameplay::{
     SceCommandFavorAdd, SceCommandFullRoleAtt, SceCommandFullTeamAtt, SceCommandInTeam,
     SceCommandRemoveItem,
 };
-pub use get_appr::SceCommandGetAppr;
+pub use get_appr::{SceCommandApprEntry, SceCommandGetAppr};
 pub use get_combat::SceCommandGetCombat;
 pub use get_dlg_sel::SceCommandGetDlgSel;
 pub use get_money::SceCommandGetMoney;
@@ -138,7 +139,8 @@ pub use role_turn_face::SceCommandRoleTurnFace;
 pub use script_run_mode::SceCommandScriptRunMode;
 pub use set_bigmap_element::SceCommandSetBigMapElement;
 pub use show_chat_rest::SceCommandShowChatRest;
-pub use start_hidefight::SceCommandStartHideFight;
+pub use skee_entry::SceCommandSkeeEntry;
+pub use start_hidefight::{SceCommandEntryHideAndSeek, SceCommandStartHideFight};
 pub use stop_music::SceCommandStopMusic;
 pub use testgoto::SceCommandTestGoto;
 
