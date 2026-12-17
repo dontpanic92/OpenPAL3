@@ -19,6 +19,61 @@ const CYLINDER_EMITTER_TYPE: &str = "圆柱体";
 const MAX_PARTICLES_LIMIT: i32 = 4096;
 const GRAVITATE_EPS: f32 = 1e-4;
 
+#[derive(Default)]
+pub(crate) struct ParticleEmissionControl {
+    stopped: bool,
+    decrease: Option<(i32, i32)>,
+}
+
+impl ParticleEmissionControl {
+    pub(crate) fn apply_task(&mut self, decress: bool, incress: bool, time: f32, max_prt: usize) {
+        if !decress {
+            self.stopped = true;
+        } else if incress {
+            // Native 0x613d30 clears decrease here; the traced standard-emitter
+            // update paths do not consume its additional increase bookkeeping.
+            self.decrease = None;
+        } else {
+            self.decrease = Some((
+                max_prt as i32,
+                native_particle_integer(max_prt as f64 / time as f64),
+            ));
+        }
+    }
+
+    pub(crate) fn is_emitting(&self) -> bool {
+        !self.stopped
+    }
+
+    pub(crate) fn current_limit(&self, max_prt: usize) -> i32 {
+        self.decrease.map_or(max_prt as i32, |(limit, _)| limit)
+    }
+
+    pub(crate) fn emission_limit(&mut self, max_prt: usize, dt: f32) -> usize {
+        if self.stopped {
+            return 0;
+        }
+        let current = self.current_limit(max_prt).max(0) as usize;
+        if let Some((limit, rate)) = &mut self.decrease {
+            // 0x645e50 / 0x646200 emit against the old cap and truncate the
+            // whole difference, not just rate * dt.
+            *limit = native_particle_integer(*limit as f64 - *rate as f64 * dt as f64).max(0);
+        }
+        current
+    }
+}
+
+fn native_particle_integer(value: f64) -> i32 {
+    // __ftol at 0x67441c returns the low 32 bits of an x87 signed-qword
+    // conversion. Invalid conversions produce 0x8000000000000000.
+    const LIMIT: f64 = 9223372036854775808.0;
+    if (-LIMIT..LIMIT).contains(&value) {
+        (value as i64) as i32
+    } else {
+        0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmitterShape {
     Cuboid,
@@ -483,29 +538,22 @@ pub struct ParticleRuntime {
     definition: ParticleDefinition,
     particles: Vec<Particle>,
     visible: bool,
-    emitting: bool,
+    emission: ParticleEmissionControl,
     emit_accum: f32,
     emit_next: f32,
-    decreasing: bool,
-    cur_limit: i32,
-    decrease_rate: i32,
     rng_state: u32,
 }
 
 impl ParticleRuntime {
     pub fn new(definition: ParticleDefinition, seed: u32) -> Self {
-        let max_prt = definition.max_prt as i32;
         let emit_next = definition.emit_gap;
         Self {
             definition,
             particles: Vec::new(),
             visible: false,
-            emitting: true,
+            emission: ParticleEmissionControl::default(),
             emit_accum: emit_next,
             emit_next,
-            decreasing: false,
-            cur_limit: max_prt,
-            decrease_rate: 0,
             rng_state: seed,
         }
     }
@@ -531,30 +579,19 @@ impl ParticleRuntime {
     }
 
     pub fn current_limit(&self) -> i32 {
-        if self.decreasing {
-            self.cur_limit
-        } else {
-            self.definition.max_prt as i32
-        }
+        self.emission.current_limit(self.definition.max_prt)
     }
 
     pub fn decrease(&mut self, time: f32) {
-        if !time.is_finite() || time <= 0. {
-            return;
-        }
-        self.decreasing = true;
-        self.cur_limit = self.definition.max_prt as i32;
-        self.decrease_rate = (self.definition.max_prt as f32 / time) as i32;
+        self.emission
+            .apply_task(true, false, time, self.definition.max_prt);
     }
 
     pub fn reset(&mut self) {
         self.particles.clear();
-        self.emitting = true;
+        self.emission = ParticleEmissionControl::default();
         self.emit_next = self.definition.emit_gap;
         self.emit_accum = self.emit_next;
-        self.decreasing = false;
-        self.cur_limit = self.definition.max_prt as i32;
-        self.decrease_rate = 0;
     }
 
     pub fn update(&mut self, dt: f32, owner_world: &Mat44) {
@@ -613,25 +650,17 @@ impl ParticleRuntime {
             index += 1;
         }
 
-        if self.emitting {
+        if self.emission.is_emitting() {
             self.emit_accum += dt;
             if self.emit_accum >= self.emit_next {
                 self.emit_accum = 0.;
                 self.emit_next = self.definition.emit_gap;
-                let limit = if self.decreasing {
-                    self.cur_limit.max(0) as usize
-                } else {
-                    self.definition.max_prt
-                };
+                let limit = self.emission.emission_limit(self.definition.max_prt, dt);
                 let burst = self.next_emit_count();
                 let spawn_count = burst.min(limit.saturating_sub(self.particles.len()));
                 for _ in 0..spawn_count {
                     let particle = self.init_particle(&ltm);
                     self.particles.push(particle);
-                }
-                if self.decreasing {
-                    self.cur_limit =
-                        (self.cur_limit - (self.decrease_rate as f32 * dt) as i32).max(0);
                 }
             }
         }
@@ -1174,6 +1203,57 @@ mod tests {
         assert_eq!(dec_rt.current_limit(), 75);
         dec_rt.update(0.5, &identity);
         assert_eq!(dec_rt.current_limit(), 50);
+    }
+
+    #[test]
+    fn decrease_uses_old_cap_and_truncates_fractional_reductions_even_when_full() {
+        let mut node = fixture();
+        set_prop(&mut node, "Attr_Prt_MaxPrt", 4.);
+        set_prop(&mut node, "Attr_Prt_PrtEmit", 4.);
+        set_prop(&mut node, "Attr_Prt_EmitGap", 0.125);
+        let mut runtime = ParticleRuntime::new(ParticleDefinition::from_node(&node).unwrap(), 1);
+        runtime.show();
+        runtime.decrease(1.);
+        let identity = Mat44::new_identity();
+        runtime.update(0.125, &identity);
+        assert_eq!(runtime.particles().len(), 4);
+        assert_eq!(runtime.current_limit(), 3);
+        runtime.update(0.125, &identity);
+        assert_eq!(runtime.particles().len(), 4);
+        assert_eq!(runtime.current_limit(), 2);
+    }
+
+    #[test]
+    fn emission_stop_survives_later_controls_until_reset() {
+        let mut control = ParticleEmissionControl::default();
+        control.apply_task(true, false, 1., 4);
+        assert_eq!(control.emission_limit(4, 0.5), 4);
+        assert_eq!(control.current_limit(4), 2);
+        control.apply_task(false, false, 0., 4);
+        assert_eq!(control.current_limit(4), 2);
+        assert!(!control.is_emitting());
+        control.apply_task(true, false, 1., 4);
+        assert_eq!(control.emission_limit(4, 0.5), 0);
+        control.apply_task(true, true, 1., 4);
+        assert!(!control.is_emitting());
+        assert_eq!(control.emission_limit(4, 0.5), 0);
+        control = ParticleEmissionControl::default();
+        assert_eq!(control.emission_limit(4, 0.5), 4);
+    }
+
+    #[test]
+    fn decrease_preserves_native_zero_negative_and_truncated_rates() {
+        for (time, expected_limit) in [(0., 4), (-1., 5), (10., 4), (1., 3)] {
+            let mut control = ParticleEmissionControl::default();
+            control.apply_task(true, false, time, 4);
+            assert_eq!(control.emission_limit(4, 0.25), 4);
+            assert_eq!(control.current_limit(4), expected_limit);
+        }
+        let mut control = ParticleEmissionControl::default();
+        control.apply_task(true, false, 1., 4);
+        control.emission_limit(4, 0.5);
+        control.apply_task(true, true, 1., 4);
+        assert_eq!(control.emission_limit(4, 0.5), 4);
     }
 
     #[test]

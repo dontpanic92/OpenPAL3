@@ -6833,8 +6833,10 @@ not register H_077 or admit M07.
   - `0x64716f..0x647210` computes `2DRotateGradual` rate as `end - start`
     without dividing by `life`, unlike `ColorGradual` and `SizeGradual`.
   - `0x613d30` / `0x645ed6..0x645ef8` implements `DecressTask` by capping
-    emission bursts at `cur_limit` and decrementing by `(int)((max_prt / time) * dt)`
-    on each emission tick.
+    emission bursts at the old `cur_limit`, then storing
+    `max(trunc(cur_limit - trunc(max_prt / time) * dt), 0)` for later
+    emission ticks. The whole subtraction is truncated, not only its
+    decrement; see the subsequent emission-control appendix.
   - `0x6135e0` / `0x613600` (`Visible`) toggles both update and render;
     `0x6466c0` builds local `T * Rz * Ry * Rx * S`; `0x7ad8ba`/`0x7ae780`
     builds rotated camera-aligned billboard quads.
@@ -8416,3 +8418,76 @@ targeted format/whitespace checks. Dummy flags absent, negative, zero
 and positive are covered. This establishes loader suppression, not
 full dummy task/lifecycle or visual parity; no running-original visual
 comparison was performed and no parity todo is closed.
+
+### EFT DecressTask particle emission controls
+
+Clean-room inspection of the owned `pal4_dump.exe` establishes that
+`DecressTask` is not a generic object transparency fade:
+
+- Reader `0x61d0c0` treats only positive `Attr_Task_Decress_Decress`
+  values as enabled. Missing/nonpositive values force decrease false,
+  increase false and time zero, ignoring the other authored properties.
+  When enabled, increase also requires a positive value, and missing time
+  defaults to 1.0; zero and negative times are not clamped.
+- Startup `0x61d070` queries the target's `DecressTask` interface and
+  invokes its stop-emission or timed-control method once. Task completion
+  `0x61d0b0` clears the interface pointer without undoing emitter state.
+  Authored task expectation is independent of the control's time.
+- Particle adapter `0x613d10` clears emitter byte `+1`, preventing further
+  emission without killing existing particles. A later timed control
+  does not set that byte back to true.
+- Decrease adapter `0x613d30` initializes the current limit to authored
+  `MaxPrt` and the signed rate to `trunc(MaxPrt / time)`. Emission paths
+  `0x645e50` and `0x646200` take the **old** current limit as this burst's
+  cap, then store `max(trunc(old_limit - rate * dt), 0)` for later ticks.
+  This still advances when the emitter is full. Existing particles are
+  not culled to meet a falling cap.
+- The same paths emit at most one burst per update and reset the emission
+  accumulator to zero instead of catching up missed bursts. Decrease
+  advances only on emission ticks and uses that update's delta, not the
+  entire elapsed emission interval.
+- Integer helper `0x67441c` temporarily selects x87 truncation and converts
+  to a signed 64-bit integer; these callers retain its low 32 bits.
+  Masked invalid conversions return a qword with zero low bits. Thus a
+  zero time produces a zero stored rate, not an expectation-based fade.
+- The increase branch clears decrease and writes additional fields
+  `+0x10`, `+0x14`, `+0x18`, `+0x20` and `+0x24`. No consumer of this
+  bookkeeping was demonstrated in the traced standard-emitter update
+  paths (`0x6447c0`, `0x645330`, `0x645100`, `0x645360` and both emission
+  variants). The implementation preserves the demonstrated removal of
+  the decrease cap without inventing a gradual alpha/particle ramp.
+  General increase behavior remains unverified.
+
+An inventory reproducing runtime label/index object binding and recursive
+bound `EffectObject` traversal across **499** owned EFT files found
+**1,510** bound decrease tasks in **242** files. All target
+`RtkPrtStdAtomicObject`; **1,369** have decrease/increase `(1, 0)`, and
+**141** have `(0, 0)`. No bound task enables increase. Authored times span
+0.2 to 5.0 seconds; disabled tasks may still contain nonzero time, which
+the native reader ignores. Examples include `CA22` (decrease, 0.5),
+`H_085` (decrease, 5.0), and `HW_TH03.1` (immediate stop despite stored
+time 1.0).
+
+Combat now applies these controls only at particle-task startup, sharing
+the count-control arithmetic with the bounded world dust emitter.
+Explicit restart clears the control. Color tasks and per-particle alpha
+ramps remain independent; unsupported non-particle targets no longer
+receive a synthetic fade. The old billboard regression used a target
+without a demonstrated native decrease interface; ignoring that invalid
+combination is not a claim about native malformed-task handling.
+
+Remaining gaps under `p120-eft-native-particle-simulation` and
+`p122-eft-emission-control-parity` include the combat player's existing
+48-particle/six-per-burst ceilings, emission-gap/lifetime clamps,
+randomization, initial emission accumulator, emit-versus-age ordering,
+hidden updates, increase bookkeeping, full reset/ownership behavior and
+running-original comparisons. In particular, this change does not make
+the bounded emitter a native-identical particle simulation.
+
+Validation passes 148 combat/world-particle/task tests and 14 EFT decoder
+tests, including the 499-file original corpus, plus five combat E2E tests,
+the game build and targeted format/whitespace checks. Regressions cover positive
+flag/default gating, preserved zero/negative time, fractional cap
+truncation, the old cap and full-emitter case, startup-only dispatch,
+independent task completion, preserved color, particle draining,
+emission-overshoot discard and explicit restart. No parity todo is closed.

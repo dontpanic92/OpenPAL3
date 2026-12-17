@@ -22,7 +22,10 @@ use radiance::{
     scene::CoreEntity,
 };
 
-use crate::openpal4::{asset_loader::AssetLoader, object_blend::Model as ClumpColorModel};
+use crate::openpal4::{
+    asset_loader::AssetLoader, effect_particles::ParticleEmissionControl,
+    object_blend::Model as ClumpColorModel,
+};
 
 // Native base-object tail duration at pal4_dump.exe 0x84362c (getter 0x605df0).
 const EFT_OBJECT_FADE_DURATION: f32 = 0.8;
@@ -80,6 +83,7 @@ struct EftObjectRuntime {
     base_color: [f32; 4],
     cur_color: [f32; 4],
     particle_color: EftParticleColorControl,
+    particle_emission: ParticleEmissionControl,
     emit_accum: f32,
     emit_seed: u32,
     rump_accum: f32,
@@ -1125,6 +1129,7 @@ impl EftCombatPlayer {
                 base_color,
                 cur_color: base_color,
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
                 rump_accum: 0.0,
@@ -1350,6 +1355,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
             model.set_color(Some(obj.base_color.map(|c| (c * 255.0).round() as u8)));
         }
         obj.particle_color = EftParticleColorControl::default();
+        obj.particle_emission = ParticleEmissionControl::default();
         obj.cam_cur_pos = obj.cam_base_pos;
         obj.cam_cur_look_at = obj.cam_base_look_at;
         obj.emit_accum = 0.0;
@@ -1809,20 +1815,18 @@ fn update_instance(
                 incress,
                 time,
             } => {
-                let span = if *time > 1e-4 {
-                    *time
-                } else {
-                    (st.end_time - st.start_time).max(1e-4)
-                };
-                let k = ((t - st.start_time) / span).clamp(0.0, 1.0);
-                let alpha_mult = if *decress && !*incress {
-                    1.0 - k
-                } else if *incress && !*decress {
-                    k
-                } else {
-                    1.0
-                };
-                obj_rt.cur_color[3] = (obj_rt.base_color[3] * alpha_mult).clamp(0.0, 1.0);
+                if just_started {
+                    if let EftObjectKind::Particle(spec) =
+                        &inst.effect.objects[st.task.object_index].kind
+                    {
+                        obj_rt.particle_emission.apply_task(
+                            *decress,
+                            *incress,
+                            *time,
+                            spec.max_prt as usize,
+                        );
+                    }
+                }
             }
             EftTaskKind::Wobble { fps, range } => {
                 if !just_started && active_window && *range > 0.0 {
@@ -2997,15 +3001,19 @@ fn update_emitter(
     }
     rt.particles.retain(|p| p.age < p.life);
 
-    if !rt.visible {
+    if !rt.visible || !rt.particle_emission.is_emitting() {
         return;
     }
 
     rt.emit_accum += dt;
     let gap = spec.emit_gap.max(0.03);
-    let max_prt = (spec.max_prt as usize).min(48);
-    while rt.emit_accum >= gap && rt.particles.len() < max_prt {
-        rt.emit_accum -= gap;
+    if rt.emit_accum >= gap {
+        rt.emit_accum = 0.0;
+        let max_prt = rt
+            .particle_emission
+            .emission_limit(spec.max_prt as usize, dt)
+            .min(spec.max_prt as usize)
+            .min(48);
         for _ in 0..spec.prt_emit.clamp(1, 6) {
             if rt.particles.len() >= max_prt {
                 break;
@@ -3399,6 +3407,7 @@ mod tests {
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -3432,6 +3441,7 @@ mod tests {
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 2,
                 rump_accum: 0.0,
@@ -3465,6 +3475,7 @@ mod tests {
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 3,
                 rump_accum: 0.0,
@@ -3525,7 +3536,7 @@ mod tests {
     }
 
     #[test]
-    fn eft_player_evaluates_change_color_and_decress_tasks() {
+    fn eft_billboard_decress_does_not_override_change_color_alpha() {
         use fileformats::pal4::eft::EftBillboard;
         let effect = Rc::new(EftEffect {
             camera_start: 0.0,
@@ -3608,6 +3619,7 @@ mod tests {
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -3633,7 +3645,7 @@ mod tests {
         assert_eq!(sprites.len(), 1);
         assert!((sprites[0].rgba[0] - 128.0 / 255.0).abs() < 1e-3);
         assert!((sprites[0].rgba[2] - 1.0).abs() < 1e-3);
-        assert!((sprites[0].rgba[3] - 0.5).abs() < 1e-3);
+        assert_eq!(sprites[0].rgba[3], 1.0);
     }
 
     #[test]
@@ -3698,6 +3710,7 @@ mod tests {
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -3813,6 +3826,7 @@ mod tests {
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -3973,6 +3987,7 @@ mod tests {
                 quad_capacity: 0,
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -4095,6 +4110,7 @@ mod tests {
                 quad_capacity: 0,
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -4296,6 +4312,7 @@ mod tests {
                 quad_capacity: 0,
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -4346,6 +4363,7 @@ mod tests {
                 quad_capacity: 0,
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
+                particle_emission: ParticleEmissionControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -5213,6 +5231,90 @@ mod tests {
         instance.objects[0].base_color = rgba_u8_to_f32(color);
         instance.objects[0].cur_color = rgba_u8_to_f32(color);
         player
+    }
+
+    #[test]
+    fn eft_decrease_dispatches_once_and_outlives_task_completion_without_fading() {
+        let mut player = particle_color_task_player(false);
+        let instance = &mut player.active[0];
+        instance.duration = 10.0;
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.tasks[0].wait_time = 0.0;
+        effect.tasks[0].expect_time = 0.125;
+        effect.tasks[0].kind = EftTaskKind::Decress {
+            decress: true,
+            incress: false,
+            time: 1.0,
+        };
+        let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+            unreachable!()
+        };
+        spec.max_prt = 4;
+        spec.color_gradual = false;
+        spec.alpha_auto_gradual = false;
+        player.update(0.0);
+        for expected_limit in [3, 2, 1, 0] {
+            player.update(0.25);
+            let instance = &player.active[0];
+            assert!(instance.task_clocks[0].finished_at.is_some());
+            assert_eq!(
+                instance.objects[0].particle_emission.current_limit(4),
+                expected_limit,
+            );
+            assert_eq!(
+                instance.objects[0].cur_color,
+                rgba_u8_to_f32([51, 102, 153, 204]),
+            );
+        }
+        assert_eq!(player.active[0].objects[0].particles.len(), 2);
+        assert!(
+            player
+                .collect_sprites()
+                .iter()
+                .all(|p| p.rgba.map(|v| (v * 255.0).round() as u8) == [51, 102, 153, 204]),
+        );
+        restart_instance(&mut player.active[0]);
+        let object = &player.active[0].objects[0];
+        assert!(object.particles.is_empty());
+        assert!(object.particle_emission.is_emitting());
+        assert_eq!(object.particle_emission.current_limit(4), 4);
+    }
+
+    #[test]
+    fn eft_particle_emission_discards_overshoot_instead_of_catching_up_bursts() {
+        let mut player = particle_color_task_player(false);
+        Rc::make_mut(&mut player.active[0].effect).tasks[0].wait_time = 10.0;
+        player.active[0].duration = 10.0;
+        player.update(0.625);
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
+        player.update(0.125);
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
+        player.update(0.125);
+        assert_eq!(player.active[0].objects[0].particles.len(), 2);
+    }
+
+    #[test]
+    fn eft_disabled_decrease_stops_new_particles_but_drains_existing_ones() {
+        let mut player = particle_color_task_player(false);
+        player.active[0].duration = 10.0;
+        let effect = Rc::make_mut(&mut player.active[0].effect);
+        effect.tasks[0].expect_time = 0.01;
+        effect.tasks[0].kind = EftTaskKind::Decress {
+            decress: false,
+            incress: false,
+            time: 0.0,
+        };
+        player.update(0.25);
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
+        player.update(0.25);
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
+        assert!(!player.active[0].objects[0].particle_emission.is_emitting());
+        player.update(1.75);
+        assert!(player.active[0].objects[0].particles.is_empty());
+        restart_instance(&mut player.active[0]);
+        player.active[0].objects[0].visible = true;
+        player.update(0.25);
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
     }
 
     #[test]

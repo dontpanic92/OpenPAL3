@@ -620,11 +620,18 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         },
         "PauseEffectTask" => EftTaskKind::PauseEffect,
         "RewindEffectTask" => EftTaskKind::RewindEffect,
-        "DecressTask" => EftTaskKind::Decress {
-            decress: prop_i32(node, "Attr_Task_Decress_Decress", 0) != 0,
-            incress: prop_i32(node, "Attr_Task_Decress_Incress", 0) != 0,
-            time: prop_f32(node, "Attr_Task_Decress_Time", 0.0).max(0.0),
-        },
+        "DecressTask" => {
+            let decress = prop_i32(node, "Attr_Task_Decress_Decress", 0) > 0;
+            EftTaskKind::Decress {
+                decress,
+                incress: decress && prop_i32(node, "Attr_Task_Decress_Incress", 0) > 0,
+                time: if decress {
+                    prop_f32(node, "Attr_Task_Decress_Time", 1.0)
+                } else {
+                    0.0
+                },
+            }
+        }
         "MessageTask" => EftTaskKind::Message {
             what: prop_str(node, "Attr_Task_Message_What"),
         },
@@ -1290,6 +1297,40 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn decode_decress_gates_increase_and_time_on_a_positive_decrease_flag() {
+        for (decrease, increase, time, expected) in [
+            (None, 1, Some(2.0), (false, false, 0.0)),
+            (Some(-1), 1, Some(2.0), (false, false, 0.0)),
+            (Some(0), 1, Some(2.0), (false, false, 0.0)),
+            (Some(1), -1, None, (true, false, 1.0)),
+            (Some(2), 1, Some(-2.0), (true, true, -2.0)),
+            (Some(1), 0, Some(0.0), (true, false, 0.0)),
+        ] {
+            let mut properties = vec![integer("Attr_Task_Decress_Incress", increase)];
+            if let Some(value) = decrease {
+                properties.push(integer("Attr_Task_Decress_Decress", value));
+            }
+            if let Some(value) = time {
+                properties.push(Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Task_Decress_Time".into(),
+                    value,
+                }));
+            }
+            let parameters = node("DecressTask", properties, vec![]);
+            let parsed = EftFile::read(&encode(&[parameters])).unwrap();
+            let EftTaskKind::Decress {
+                decress,
+                incress,
+                time,
+            } = decode_task(0, &parsed.root).kind
+            else {
+                panic!("expected decrease task");
+            };
+            assert_eq!((decress, incress, time), expected);
+        }
     }
 
     #[test]
