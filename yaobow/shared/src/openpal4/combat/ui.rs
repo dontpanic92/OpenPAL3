@@ -805,8 +805,8 @@ pub fn render_combat_hud(
                 .and_then(|hw| find_window_rect(hw, "StaticPanel", w, h))
                 .map(|r| (r.w, r.h))
                 .unwrap_or((132.0 * (w / 800.0), 44.0 * (h / 600.0)));
-            let est_w = (banner.chars().count() as f32 * 16.0).max(96.0);
-            let bw = base_bw.max(est_w + 40.0).min(w * 0.45);
+            let text_w = estimate_banner_text_width(banner, 18.0);
+            let bw = base_bw.max(text_w + 40.0).min(w * 0.45);
             let bh = base_bh.max(38.0);
             let bx = (w - bw) * 0.5;
             let by = 78.0 * (h / 600.0);
@@ -818,7 +818,7 @@ pub fn render_combat_hud(
                 ui.fill_rect(bx, by, bx + bw, by + bh, 0.06, 0.08, 0.14, 0.85);
                 ui.fill_rect(bx, by, bx + bw, by + 2.0, 0.85, 0.72, 0.32, 0.95);
             }
-            let tx = bx + ((bw - est_w.min(bw - 24.0)) * 0.5).max(12.0);
+            let tx = bx + ((bw - text_w.min(bw - 16.0)) * 0.5).max(8.0);
             let ty = by + (bh - 18.0) * 0.5;
             ui.text_at_size(tx, ty, 18.0, 0.984, 1.0, 0.847, 1.0, banner);
         }
@@ -831,11 +831,11 @@ pub fn render_combat_hud(
                 .as_ref()
                 .and_then(|l| l.hint_window.as_ref())
                 .and_then(|hw| find_window_rect(hw, "ImgFrame", w, h));
-            let est_w = (toast.chars().count() as f32 * 17.0).max(140.0);
+            let text_w = estimate_banner_text_width(toast, 18.0);
             let tw = frame_rect
                 .map(|r| r.w)
                 .unwrap_or(180.0 * sx)
-                .max(est_w + 56.0)
+                .max(text_w + 56.0)
                 .min(w * 0.55);
             let th = frame_rect.map(|r| r.h).unwrap_or(56.0 * sy).max(46.0);
             let tx0 = (w - tw) * 0.5;
@@ -857,7 +857,7 @@ pub fn render_combat_hud(
                 ui.fill_rect(tx0, ty0, tx0 + tw, ty0 + th, 0.08, 0.07, 0.04, 0.88);
                 ui.fill_rect(tx0, ty0, tx0 + tw, ty0 + 2.0, 0.95, 0.80, 0.32, 0.95);
             }
-            let text_x = tx0 + ((tw - est_w) * 0.5).max(16.0);
+            let text_x = tx0 + ((tw - text_w.min(tw - 24.0)) * 0.5).max(12.0);
             let text_y = ty0 + (th - 18.0) * 0.5;
             ui.text_at_size(text_x, text_y, 18.0, 0.984, 1.0, 0.847, 1.0, toast);
         }
@@ -1563,6 +1563,21 @@ fn render_enemy_strip(
         y += card_h + 6.0;
     }
     picked
+}
+
+/// Estimates rendered width for centered CJK/ASCII combat banner text so short
+/// names (e.g. `"冰咒"`) center accurately inside `Combathint2Window` /
+/// `CombathintWindow` (`HorzCentred`) rather than shifting left.
+fn estimate_banner_text_width(text: &str, font_size: f32) -> f32 {
+    text.chars()
+        .map(|ch| {
+            if ch.is_ascii() {
+                font_size * 0.55
+            } else {
+                font_size
+            }
+        })
+        .sum()
 }
 
 /// Maps a PAL4 combatant actor model ID (with role-slot fallback) to its
@@ -2444,8 +2459,10 @@ fn render_command_panel(
                 if !desc.is_empty() {
                     if !using_cegui {
                         ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.07, 0.12, 0.82);
+                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.90, 0.94, 0.98, 1.0, desc);
+                    } else {
+                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.10, 0.16, 0.24, 0.95, desc);
                     }
-                    ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.90, 0.94, 0.98, 1.0, desc);
                 }
             }
             if let Some(pi) = picked_idx {
@@ -2600,8 +2617,10 @@ fn render_command_panel(
                 if !desc.is_empty() {
                     if !using_cegui {
                         ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.06, 0.05, 0.10, 0.82);
+                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.96, 0.92, 0.86, 1.0, desc);
+                    } else {
+                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.10, 0.16, 0.24, 0.95, desc);
                     }
-                    ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.96, 0.92, 0.86, 1.0, desc);
                 }
             }
             if let Some(pi) = picked_idx {
@@ -2752,8 +2771,10 @@ fn render_command_panel(
                 if !desc.is_empty() {
                     if !using_cegui {
                         ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.08, 0.09, 0.82);
+                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.88, 0.96, 0.90, 1.0, desc);
+                    } else {
+                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.10, 0.16, 0.24, 0.95, desc);
                     }
-                    ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.88, 0.96, 0.90, 1.0, desc);
                 }
             }
             if let Some(pi) = picked_idx {
@@ -4197,7 +4218,7 @@ fn render_scrollable_list(
     if items.is_empty() {
         *scroll = 0;
         *selected = 0;
-        ui.text_at_small(x + 6.0, y + 14.0, 0.7, 0.72, 0.76, 1.0, empty_label);
+        ui.text_at_small(x + 6.0, y + 14.0, 0.12, 0.18, 0.26, 0.95, empty_label);
         return (None, None);
     }
     let row_h = 24.0;
@@ -4944,5 +4965,11 @@ mod tests {
             combat_bust_portrait_name("", Some(3)),
             Some("zhandouziying")
         );
+    }
+
+    #[test]
+    fn estimate_banner_text_width_preserves_short_cjk_centering() {
+        assert!((estimate_banner_text_width("冰咒", 18.0) - 36.0).abs() < 0.01);
+        assert!((estimate_banner_text_width("HP 50", 18.0) - (5.0 * 18.0 * 0.55)).abs() < 0.01);
     }
 }
