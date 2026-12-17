@@ -237,6 +237,9 @@ struct ActorVisual {
     lunge_duration: f32,
     action_recover_timer: f32,
     ranged_weapon: bool,
+    /// Native `Equip.EA_EF3` (`pal4_dump.exe` `0x529d44..0x529d70`): optional looping
+    /// weapon `.eft` aura (`(static_tag, script_name)`) played while alive in combat.
+    weapon_effect_eft: Option<(&'static str, String)>,
     dead: bool,
     fled: bool,
     /// Countdown (seconds) before hiding a defeated or fled enemy after its exit clip/EFT.
@@ -512,16 +515,37 @@ impl CombatPresentation {
             // `ArmatureComponent` in `loaders/dff.rs`).
             let mut ranged_weapon = model_name == "105" || c.physical_atk_range == 1;
             let mut weapon_entities = Vec::new();
+            let mut weapon_effect_eft: Option<(&'static str, String)> = None;
             if let Some(weapon_id) = c.equipped_weapon {
                 if let Some(equip) = sim.gameplay.equipment.get(&weapon_id) {
                     if equip.kind == EquipmentType::Zither {
                         ranged_weapon = true;
+                    }
+                    let rhand = sim
+                        .gameplay
+                        .equipment_rhand_models
+                        .get(&weapon_id)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    if let (Some(role_slot), Some(ef3)) =
+                        (c.role_slot, sim.gameplay.equipment_effects.get(&weapon_id))
+                    {
+                        const WEAPON_EF3_TAGS: [&str; 4] = [
+                            "weapon_ef3_0",
+                            "weapon_ef3_1",
+                            "weapon_ef3_2",
+                            "weapon_ef3_3",
+                        ];
+                        if let Some(&tag) = WEAPON_EF3_TAGS.get(role_slot) {
+                            weapon_effect_eft = Some((tag, ef3.clone()));
+                        }
                     }
                     weapon_entities = attach_weapon_to_actor(
                         &self.loader,
                         &entity,
                         equip.kind,
                         &equip.model,
+                        rhand,
                         &equip.texture,
                     );
                 }
@@ -539,6 +563,7 @@ impl CombatPresentation {
                         &entity,
                         kind,
                         default_model,
+                        "",
                         default_tex,
                     );
                 }
@@ -584,6 +609,7 @@ impl CombatPresentation {
                     lunge_duration: 0.45,
                     action_recover_timer: 0.0,
                     ranged_weapon,
+                    weapon_effect_eft,
                     dead: !c.alive(),
                     fled: c.fled,
                     death_hide_timer: 0.0,
@@ -1649,6 +1675,7 @@ impl CombatPresentation {
 
         self.update_3d_effects(dt);
         self.update_target_ring();
+        self.update_weapon_effects();
 
         if let Some((_, ref mut rem)) = self.action_banner {
             *rem -= dt;
@@ -1917,6 +1944,42 @@ impl CombatPresentation {
                     .scale_local(&Vec3::new(pulse, 1.0, pulse));
                 *ring.transform().borrow_mut() = tf;
                 ring.set_visible(true);
+            }
+        }
+    }
+
+    /// Keeps each live actor's native `Equip.EA_EF3` looping weapon `.eft`
+    /// (`cbActor::updateWeaponEffects`, `pal4_dump.exe` `0x529d44..0x529d70`)
+    /// anchored to the actor and stops it cleanly when the actor dies or flees.
+    fn update_weapon_effects(&mut self) {
+        let updates: Vec<(&'static str, String, bool, Vec3, Vec3)> = self
+            .actors
+            .values()
+            .filter_map(|actor| {
+                let (tag, ef3) = actor.weapon_effect_eft.as_ref()?;
+                let active = !actor.dead && !actor.fled && actor.entity.visible();
+                let pos = actor.entity.transform().borrow().position();
+                let anchor = Vec3::new(pos.x, pos.y + 90.0, pos.z);
+                Some((*tag, ef3.clone(), active, anchor, actor.facing_target))
+            })
+            .collect();
+
+        for (tag, ef3, active, anchor, facing_target) in updates {
+            if !active {
+                self.eft_player.stop_tag(tag);
+                continue;
+            }
+            if self.eft_player.has_tag(tag) {
+                self.eft_player.update_tag_anchor(tag, anchor);
+            } else {
+                let _ = self.eft_player.play_looping_tagged(
+                    tag,
+                    &ef3,
+                    anchor,
+                    facing_target,
+                    &self.scene,
+                    &self.loader,
+                );
             }
         }
     }
@@ -2524,6 +2587,14 @@ fn normalize3(v: Vec3) -> Vec3 {
 }
 
 /// Attaches the equipped weapon DFF model(s) to the actor's native RenderWare bone hooks
+fn weapon_model_for_hook<'a>(model: &'a str, rhand_model: &'a str, hook_name: &str) -> &'a str {
+    if hook_name.eq_ignore_ascii_case("hook_RHWeapon") && !rhand_model.is_empty() {
+        rhand_model
+    } else {
+        model
+    }
+}
+
 /// (`hook_LHWeapon` for Swords on 101/102/106/107, `hook_RHWeapon` for Zither/Konghou on 105,
 /// and both `hook_LHWeapon` + `hook_RHWeapon` for DualSwords on 103/104).
 fn attach_weapon_to_actor(
@@ -2531,10 +2602,11 @@ fn attach_weapon_to_actor(
     actor: &ComRc<IEntity>,
     weapon_kind: EquipmentType,
     model: &str,
+    rhand_model: &str,
     texture: &str,
 ) -> Vec<ComRc<IEntity>> {
     let mut attached_entities = Vec::new();
-    if model.is_empty() {
+    if model.is_empty() && rhand_model.is_empty() {
         return attached_entities;
     }
     let hooks: &[&str] = match weapon_kind {
@@ -2546,7 +2618,11 @@ fn attach_weapon_to_actor(
         let Some(hook_entity) = find_named_child(actor, hook_name) else {
             continue;
         };
-        if let Some(weapon_entity) = load_weapon_entity(loader, model, texture, hook_name) {
+        let hook_model = weapon_model_for_hook(model, rhand_model, hook_name);
+        if hook_model.is_empty() {
+            continue;
+        }
+        if let Some(weapon_entity) = load_weapon_entity(loader, hook_model, texture, hook_name) {
             hook_entity.attach(weapon_entity.clone());
             attached_entities.push(weapon_entity);
             if weapon_kind != EquipmentType::DualSwords {
@@ -3021,6 +3097,19 @@ fn native_default_unarmed_weapon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weapon_model_for_hook_prefers_rhand_override_on_right_hook() {
+        assert_eq!(
+            weapon_model_for_hook("WL01", "WL01R", "hook_LHWeapon"),
+            "WL01"
+        );
+        assert_eq!(
+            weapon_model_for_hook("WL01", "WL01R", "hook_RHWeapon"),
+            "WL01R"
+        );
+        assert_eq!(weapon_model_for_hook("WL01", "", "hook_RHWeapon"), "WL01");
+    }
 
     #[test]
     fn native_default_unarmed_weapons_match_pal4_dump() {

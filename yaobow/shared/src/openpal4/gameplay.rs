@@ -283,6 +283,12 @@ pub struct GameplayCatalog {
     pub roles: BTreeMap<usize, RoleDefinition>,
     pub levels: HashMap<(usize, i32), LevelDefinition>,
     pub equipment: BTreeMap<i32, EquipmentDefinition>,
+    /// Native `Equip.EA_RHAND` (`pal4_dump.exe` `0x4d1b84`, `0x539ae5`): optional right-hand
+    /// weapon model override for dual-wield / split-hand weapons.
+    pub equipment_rhand_models: BTreeMap<i32, String>,
+    /// Native `Equip.EA_EF3` (`pal4_dump.exe` `0x4d1bb9`, `0x529d44..0x529d70`): optional
+    /// looping weapon `.eft` script name played on the weapon in combat.
+    pub equipment_effects: BTreeMap<i32, String>,
     pub properties: BTreeMap<i32, PropertyDefinition>,
     pub skills: BTreeMap<i32, SkillDefinition>,
     pub magics: BTreeMap<i32, MagicDefinition>,
@@ -653,6 +659,15 @@ impl GameplayCatalog {
                 ling_info: row.text("EA_LING_INFO").unwrap_or_default(),
                 stats: row.stats()?,
             };
+            let rhand = row.text("EA_RHAND").unwrap_or_default();
+            if !rhand.trim().is_empty() {
+                self.equipment_rhand_models
+                    .insert(id, rhand.trim().to_string());
+            }
+            let ef3 = row.text("EA_EF3").unwrap_or_default();
+            if !ef3.trim().is_empty() {
+                self.equipment_effects.insert(id, ef3.trim().to_string());
+            }
             ensure!(
                 self.equipment.insert(id, equipment).is_none(),
                 "duplicate equipment {id}"
