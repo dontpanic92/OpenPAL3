@@ -2007,7 +2007,7 @@ impl BattleSimulation {
             let Some(tgt) = self.combatant(tid).cloned() else {
                 continue;
             };
-            if tgt.has_status(StatusKind::Conceal) {
+            if tgt.fled || tgt.has_status(StatusKind::Conceal) {
                 continue;
             }
             if offensive && tid == caster_id {
@@ -2179,7 +2179,7 @@ impl BattleSimulation {
             let Some(tgt) = self.combatant(tid) else {
                 continue;
             };
-            if tgt.has_status(StatusKind::Conceal) {
+            if tgt.fled || tgt.has_status(StatusKind::Conceal) {
                 continue;
             }
             self.wake_sleep_if_enemy(actor_id, tid);
@@ -6148,6 +6148,93 @@ mod tests {
                 target: CombatTarget::Single(enemy_id),
             }),
             "Repeat stunt succeeds when live money and item stock are sufficient"
+        );
+    }
+
+    #[test]
+    fn resolve_magic_and_item_skip_fled_targets() {
+        use crate::openpal4::gameplay::{MagicDefinition, PropertyDefinition, SkillDefinition};
+
+        let mut gp = GameplayCatalog::default();
+        gp.magics.insert(
+            7001,
+            MagicDefinition {
+                id: 7001,
+                name: "TestBolt".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 9101,
+                consumed_mp: 10,
+                target: 2,
+                ai_cmd_type: 1,
+            },
+        );
+        gp.properties.insert(
+            3005,
+            PropertyDefinition {
+                id: 3005,
+                name: "TestBomb".to_string(),
+                description: String::new(),
+                detail: String::new(),
+                category: 0,
+                ai_cmd_type: 1,
+                target: 2,
+                model: String::new(),
+                texture: String::new(),
+                usable_by: [true; 4],
+                usable_in_menu: false,
+                droppable: true,
+                price: 100,
+                skill_id: 9101,
+            },
+        );
+        gp.skills.insert(
+            9101,
+            SkillDefinition {
+                kind: 0,
+                trigger: 0,
+                status: 0,
+                mutex: 0,
+                duration: 0,
+                function: 9101,
+                parameters: [0.0, 50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+            },
+        );
+        let mut p0 = make_combatant(0, CombatSide::Player, 60, 500, 100);
+        p0.role_slot = Some(0);
+        p0.mp = 100;
+        let mut e1 = make_combatant(1, CombatSide::Enemy, 30, 200, 20);
+        e1.fled = true;
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, e1],
+            BattleConfig::default(),
+        );
+        let enemy_id = 1;
+
+        let mut events = Vec::new();
+        sim.resolve_magic(0, 7001, CombatTarget::Single(enemy_id), &mut events)
+            .unwrap();
+        assert_eq!(
+            sim.combatant(enemy_id).unwrap().hp,
+            200,
+            "resolve_magic must skip fled combatants"
+        );
+
+        events.clear();
+        sim.resolve_item(0, 3005, CombatTarget::Single(enemy_id), &mut events)
+            .unwrap();
+        assert_eq!(
+            sim.combatant(enemy_id).unwrap().hp,
+            200,
+            "resolve_item must skip fled combatants"
         );
     }
 }

@@ -234,7 +234,8 @@ struct ActorVisual {
     action_recover_timer: f32,
     ranged_weapon: bool,
     dead: bool,
-    /// Countdown (seconds) before hiding a defeated enemy corpse after its `Z04` death clip.
+    fled: bool,
+    /// Countdown (seconds) before hiding a defeated or fled enemy after its exit clip/EFT.
     death_hide_timer: f32,
 }
 
@@ -557,6 +558,7 @@ impl CombatPresentation {
                     action_recover_timer: 0.0,
                     ranged_weapon,
                     dead: !c.alive(),
+                    fled: c.fled,
                     death_hide_timer: 0.0,
                 },
             );
@@ -1063,14 +1065,21 @@ impl CombatPresentation {
                 CombatEvent::FleeAttempt { actor, succeeded } => {
                     self.play_actor_clip(*actor, "Z12", Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA12", "WA10"]);
-                    if *succeeded
-                        && self
+                    if *succeeded {
+                        if let Some(v) = self.actors.get_mut(actor) {
+                            if v.side == CombatSide::Enemy {
+                                v.fled = true;
+                                v.death_hide_timer = 1.0;
+                            }
+                        }
+                        if self
                             .actors
                             .get(actor)
                             .is_some_and(|v| v.side == CombatSide::Enemy)
-                    {
-                        // Original PAL4 `ae_fleed` (`0x53d470`) plays `EFF6.eft` when an enemy flees.
-                        self.play_authored_eft("EFF6", *actor, Some(*actor));
+                        {
+                            // Original PAL4 `ae_fleed` (`0x53d470`) plays `EFF6.eft` when an enemy flees.
+                            self.play_authored_eft("EFF6", *actor, Some(*actor));
+                        }
                     }
                     let msg = if *succeeded {
                         "逃跑成功!"
@@ -1349,7 +1358,7 @@ impl CombatPresentation {
 
             if actor.action_recover_timer > 0.0 {
                 actor.action_recover_timer -= dt;
-                if actor.action_recover_timer <= 0.0 && !actor.dead {
+                if actor.action_recover_timer <= 0.0 && !actor.dead && !actor.fled {
                     actor.restore_base_model();
                     if let Some(ref ctrl) = actor.anim {
                         ctrl.play_default();
@@ -1359,7 +1368,10 @@ impl CombatPresentation {
 
             if actor.death_hide_timer > 0.0 {
                 actor.death_hide_timer -= dt;
-                if actor.death_hide_timer <= 0.0 && actor.dead && actor.side == CombatSide::Enemy {
+                if actor.death_hide_timer <= 0.0
+                    && (actor.dead || actor.fled)
+                    && actor.side == CombatSide::Enemy
+                {
                     actor.entity.set_visible(false);
                 }
             }
