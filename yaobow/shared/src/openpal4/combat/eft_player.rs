@@ -2999,9 +2999,73 @@ fn update_emitter(
         return;
     }
 
-    // Advance existing particles.
-    for p in &mut rt.particles {
-        p.age += dt;
+    if !draining && rt.particle_emission.is_emitting() {
+        let elapsed = rt.emit_accum as f64 + dt as f64;
+        rt.emit_accum = elapsed as f32;
+        let gap = spec.emit_gap.max(0.03);
+        if elapsed >= gap as f64 {
+            rt.emit_accum = 0.0;
+            let max_prt = rt
+                .particle_emission
+                .emission_limit(spec.max_prt as usize, dt)
+                .min(spec.max_prt as usize)
+                .min(48);
+            for _ in 0..spec.prt_emit.clamp(1, 6) {
+                if rt.particles.len() >= max_prt {
+                    break;
+                }
+                let rx = next_rand_signed(&mut rt.emit_seed);
+                let ry = next_rand_signed(&mut rt.emit_seed);
+                let rz = next_rand_signed(&mut rt.emit_seed);
+                let dir = rotate_y(
+                    Vec3::new(
+                        spec.init_dir[0] + rx * 0.35,
+                        spec.init_dir[1] + ry * 0.35,
+                        spec.init_dir[2] + rz * 0.35,
+                    ),
+                    yaw_rad,
+                );
+                let vel = Vec3::new(
+                    dir.x * spec.init_vel,
+                    dir.y * spec.init_vel,
+                    dir.z * spec.init_vel,
+                );
+                rt.particles.push(LiveParticle {
+                    cur_rgba: Some(
+                        if rt.particle_color.total
+                            || rt.particle_color.ramp_disabled
+                            || !spec.color_gradual
+                        {
+                            rt.cur_color
+                        } else {
+                            rgba_u8_to_f32(spec.start_color)
+                        },
+                    ),
+                    pos: Vec3::new(
+                        world_pos.x + rx * 6.0,
+                        world_pos.y + ry.abs() * 6.0,
+                        world_pos.z + rz * 6.0,
+                    ),
+                    vel,
+                    age: 0.0,
+                    life: spec.prt_life.clamp(0.15, 3.0),
+                    start_size: spec.start_size[0].max(spec.start_size[1]).clamp(4.0, 48.0),
+                    end_size: spec.end_size[0].max(spec.end_size[1]).clamp(2.0, 64.0),
+                    start_rgba: rgba_u8_to_f32(spec.start_color),
+                    end_rgba: rgba_u8_to_f32(spec.end_color),
+                    additive: spec.alpha_blend,
+                });
+            }
+        }
+    }
+
+    // Native emits before aging, including the new particles in this full tick.
+    rt.particles.retain_mut(|p| {
+        let age = p.age as f64 + dt as f64;
+        p.age = age as f32;
+        if age >= p.life as f64 {
+            return false;
+        }
         if rt.particle_color.total {
             p.cur_rgba = Some(rt.cur_color);
         } else if spec.color_gradual && !rt.particle_color.ramp_disabled {
@@ -3016,69 +3080,8 @@ fn update_emitter(
         p.pos.x += p.vel.x * dt;
         p.pos.y += p.vel.y * dt;
         p.pos.z += p.vel.z * dt;
-    }
-    rt.particles.retain(|p| p.age < p.life);
-
-    if draining || !rt.particle_emission.is_emitting() {
-        return;
-    }
-
-    rt.emit_accum += dt;
-    let gap = spec.emit_gap.max(0.03);
-    if rt.emit_accum >= gap {
-        rt.emit_accum = 0.0;
-        let max_prt = rt
-            .particle_emission
-            .emission_limit(spec.max_prt as usize, dt)
-            .min(spec.max_prt as usize)
-            .min(48);
-        for _ in 0..spec.prt_emit.clamp(1, 6) {
-            if rt.particles.len() >= max_prt {
-                break;
-            }
-            let rx = next_rand_signed(&mut rt.emit_seed);
-            let ry = next_rand_signed(&mut rt.emit_seed);
-            let rz = next_rand_signed(&mut rt.emit_seed);
-            let dir = rotate_y(
-                Vec3::new(
-                    spec.init_dir[0] + rx * 0.35,
-                    spec.init_dir[1] + ry * 0.35,
-                    spec.init_dir[2] + rz * 0.35,
-                ),
-                yaw_rad,
-            );
-            let vel = Vec3::new(
-                dir.x * spec.init_vel,
-                dir.y * spec.init_vel,
-                dir.z * spec.init_vel,
-            );
-            rt.particles.push(LiveParticle {
-                cur_rgba: Some(
-                    if rt.particle_color.total
-                        || rt.particle_color.ramp_disabled
-                        || !spec.color_gradual
-                    {
-                        rt.cur_color
-                    } else {
-                        rgba_u8_to_f32(spec.start_color)
-                    },
-                ),
-                pos: Vec3::new(
-                    world_pos.x + rx * 6.0,
-                    world_pos.y + ry.abs() * 6.0,
-                    world_pos.z + rz * 6.0,
-                ),
-                vel,
-                age: 0.0,
-                life: spec.prt_life.clamp(0.15, 3.0),
-                start_size: spec.start_size[0].max(spec.start_size[1]).clamp(4.0, 48.0),
-                end_size: spec.end_size[0].max(spec.end_size[1]).clamp(2.0, 64.0),
-                start_rgba: rgba_u8_to_f32(spec.start_color),
-                end_rgba: rgba_u8_to_f32(spec.end_color),
-                additive: spec.alpha_blend,
-            });
-        }
-    }
+        true
+    });
 }
 
 fn particle_rgba(p: &LiveParticle, alpha_auto_gradual: bool) -> [f32; 4] {
@@ -4549,7 +4552,7 @@ mod tests {
         let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
         assert_eq!(child.drain.as_ref().unwrap().duration, 1.75);
         assert!(child.objects[0].visible);
-        assert_eq!(child.objects[0].particles[0].age, 0.25);
+        assert_eq!(child.objects[0].particles[0].age, 0.5);
         assert_eq!(player.collect_sprites().len(), count);
         player.update(0.125);
         assert_eq!(player.collect_sprites().len(), count);
@@ -4561,7 +4564,7 @@ mod tests {
                 .objects[0]
                 .particles[0]
                 .age,
-            0.375,
+            0.625,
         );
         player.update(0.125);
         assert!(!player.active[0].objects[0].sub_playing);
@@ -5168,23 +5171,23 @@ mod tests {
                 assert_eq!(
                     color.map(|v| (v * 255.0).round() as u8),
                     if total {
-                        [51, 102, 153, if auto_alpha { 178 } else { 204 }]
+                        [51, 102, 153, if auto_alpha { 153 } else { 204 }]
                     } else {
-                        [223, 0, 32, if auto_alpha { 223 } else { 255 }]
+                        [191, 0, 64, if auto_alpha { 191 } else { 255 }]
                     },
                 );
                 player.update(0.25);
                 let expected = if total {
                     [
+                        [102, 77, 179, if auto_alpha { 95 } else { 153 }],
                         [102, 77, 179, if auto_alpha { 114 } else { 153 }],
                         [102, 77, 179, if auto_alpha { 133 } else { 153 }],
-                        [102, 77, 179, 153],
                     ]
                 } else {
                     [
+                        [191, 0, 64, if auto_alpha { 159 } else { 255 }],
                         [223, 0, 32, if auto_alpha { 191 } else { 255 }],
-                        [255, 0, 0, if auto_alpha { 223 } else { 255 }],
-                        [102, 77, 179, 153],
+                        [102, 77, 179, if auto_alpha { 133 } else { 153 }],
                     ]
                 };
                 let sprites = player.collect_sprites();
@@ -5202,7 +5205,7 @@ mod tests {
                     player.collect_sprites()[0]
                         .rgba
                         .map(|v| (v * 255.0).round() as u8),
-                    [191, 0, 64, if auto_alpha { 191 } else { 255 }],
+                    [159, 0, 96, if auto_alpha { 159 } else { 255 }],
                 );
             }
         }
@@ -5226,9 +5229,9 @@ mod tests {
                 assert_eq!(
                     rgba.map(|v| (v * 255.0).round() as u8),
                     if gradual {
-                        [191, 0, 64, if auto_alpha { 191 } else { 255 }]
+                        [159, 0, 96, if auto_alpha { 159 } else { 255 }]
                     } else {
-                        [51, 102, 153, if auto_alpha { 153 } else { 204 }]
+                        [51, 102, 153, if auto_alpha { 127 } else { 204 }]
                     },
                 );
             }
@@ -5306,7 +5309,7 @@ mod tests {
             let object = &player.active[0].objects[0];
             assert_eq!(object.particles.len(), 1);
             let particle = &object.particles[0];
-            assert_eq!(particle.age, 0.0);
+            assert_eq!(particle.age, 0.25);
             assert_eq!(
                 [particle.pos.x, particle.pos.y, particle.pos.z],
                 [position.x, position.y, position.z]
@@ -5323,7 +5326,7 @@ mod tests {
         assert!(quad.visible());
         assert_eq!(player.collect_sprites().len(), 2);
         let object = &player.active[0].objects[0];
-        assert_eq!(object.particles[0].age, 0.25);
+        assert_eq!(object.particles[0].age, 0.5);
         assert_eq!(object.particles[0].cur_rgba, Some([0.0, 1.0, 0.0, 1.0]));
         assert_eq!(object.particle_emission.current_limit(16), 12);
     }
@@ -5356,10 +5359,72 @@ mod tests {
             let object = &player.active[0].objects[0];
             assert_eq!(object.visible, visible);
             assert_eq!(object.particles.len(), 1);
-            assert_eq!(object.particles[0].age, if visible { 0.5 } else { 0.0 });
+            assert_eq!(object.particles[0].age, if visible { 0.75 } else { 0.25 });
             assert!(object.particle_emission.is_emitting());
             assert_eq!(player.collect_sprites().len(), usize::from(visible));
         }
+    }
+
+    #[test]
+    fn eft_particles_age_on_birth_and_full_emitters_wait_for_the_next_tick_to_refill() {
+        let mut player = particle_color_task_player(false);
+        player.active[0].duration = 10.0;
+        let effect = Rc::make_mut(&mut player.active[0].effect);
+        effect.tasks[0].wait_time = 10.0;
+        let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+            unreachable!()
+        };
+        spec.max_prt = 1;
+        spec.prt_life = 0.5;
+        restart_instance(&mut player.active[0]);
+        player.active[0].objects[0].visible = true;
+        player.update(0.0);
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
+        player.update(0.5);
+        assert!(player.active[0].objects[0].particles.is_empty());
+        player.update(0.25);
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
+        assert_eq!(player.active[0].objects[0].particles[0].age, 0.25);
+        assert_eq!(
+            player.collect_sprites()[0]
+                .rgba
+                .map(|v| (v * 255.0).round() as u8),
+            [128, 0, 128, 255],
+        );
+        restart_instance(&mut player.active[0]);
+        player.active[0].objects[0].visible = true;
+        player.update(0.5);
+        assert!(player.active[0].objects[0].particles.is_empty());
+    }
+
+    #[test]
+    fn eft_particle_clock_comparisons_use_unrounded_sums_not_stored_floats() {
+        let mut player = particle_color_task_player(false);
+        player.active[0].duration = 10.0;
+        let effect = Rc::make_mut(&mut player.active[0].effect);
+        effect.tasks[0].wait_time = 10.0;
+        let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+            unreachable!()
+        };
+        spec.emit_gap = 1.0;
+        spec.prt_life = 1.0;
+        spec.max_prt = 1;
+        let previous = f32::from_bits(1.0_f32.to_bits() - 1);
+        let dt = f32::EPSILON / 4.0;
+        player.active[0].objects[0].emit_accum = previous;
+        player.update(dt);
+        assert!(player.active[0].objects[0].particles.is_empty());
+        assert_eq!(player.active[0].objects[0].emit_accum, 1.0);
+        player.update(0.0);
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
+        let object = &mut player.active[0].objects[0];
+        object.particles[0].age = previous;
+        object.particle_emission.apply_task(false, false, 0.0, 1);
+        player.update(dt);
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
+        assert_eq!(player.active[0].objects[0].particles[0].age, 1.0);
+        player.update(0.0);
+        assert!(player.active[0].objects[0].particles.is_empty());
     }
 
     #[test]

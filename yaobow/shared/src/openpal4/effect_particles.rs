@@ -595,7 +595,7 @@ impl ParticleRuntime {
     }
 
     pub fn update(&mut self, dt: f32, owner_world: &Mat44) {
-        if !self.visible || !dt.is_finite() || dt <= 0. {
+        if !self.visible || !dt.is_finite() || dt < 0. {
             return;
         }
         let ltm = Mat44::multiplied(owner_world, &self.definition.local_matrix());
@@ -607,11 +607,28 @@ impl ParticleRuntime {
             Vec3::new(0., 0., 0.)
         };
 
+        if self.emission.is_emitting() {
+            let elapsed = self.emit_accum as f64 + dt as f64;
+            self.emit_accum = elapsed as f32;
+            if elapsed >= self.emit_next as f64 {
+                self.emit_accum = 0.;
+                self.emit_next = self.definition.emit_gap;
+                let limit = self.emission.emission_limit(self.definition.max_prt, dt);
+                let burst = self.next_emit_count();
+                let spawn_count = burst.min(limit.saturating_sub(self.particles.len()));
+                for _ in 0..spawn_count {
+                    let particle = self.init_particle(&ltm);
+                    self.particles.push(particle);
+                }
+            }
+        }
+
         let mut index = 0;
         while index < self.particles.len() {
             let particle = &mut self.particles[index];
-            particle.age += dt;
-            if particle.age >= particle.life {
+            let age = particle.age as f64 + dt as f64;
+            particle.age = age as f32;
+            if age >= particle.life as f64 {
                 self.particles.swap_remove(index);
                 continue;
             }
@@ -648,21 +665,6 @@ impl ParticleRuntime {
                     particle.start_size[axis] + particle.size_rate[axis] * particle.age;
             }
             index += 1;
-        }
-
-        if self.emission.is_emitting() {
-            self.emit_accum += dt;
-            if self.emit_accum >= self.emit_next {
-                self.emit_accum = 0.;
-                self.emit_next = self.definition.emit_gap;
-                let limit = self.emission.emission_limit(self.definition.max_prt, dt);
-                let burst = self.next_emit_count();
-                let spawn_count = burst.min(limit.saturating_sub(self.particles.len()));
-                for _ in 0..spawn_count {
-                    let particle = self.init_particle(&ltm);
-                    self.particles.push(particle);
-                }
-            }
         }
     }
 
@@ -1148,7 +1150,7 @@ mod tests {
         assert!(runtime.particles().is_empty());
 
         runtime.show();
-        runtime.update(0.1, &identity);
+        runtime.update(0., &identity);
         assert_eq!(runtime.particles().len(), 50);
 
         // Cuboid Size_x=2 -> X in [-1,1], Size_y=30 -> Z in [-15,15], Size_z=6 -> Y in [-3,3].
@@ -1184,7 +1186,7 @@ mod tests {
         let mut grav_rt =
             ParticleRuntime::new(ParticleDefinition::from_node(&grav_node).unwrap(), 7);
         grav_rt.show();
-        grav_rt.update(0.01, &identity);
+        grav_rt.update(0., &identity);
         let initial_r = grav_rt.particles()[0].pos.x.abs();
         assert!(initial_r > 0.1);
         grav_rt.update(0.2, &identity);
@@ -1257,6 +1259,55 @@ mod tests {
     }
 
     #[test]
+    fn particles_age_on_birth_and_full_emitters_do_not_refill_until_a_later_tick() {
+        let mut node = fixture();
+        set_prop(&mut node, "Attr_Prt_MaxPrt", 1.);
+        set_prop(&mut node, "Attr_Prt_PrtEmit", 1.);
+        set_prop(&mut node, "Attr_Prt_EmitGap", 0.25);
+        set_prop(&mut node, "Attr_Prt_PrtLife", 0.5);
+        let mut runtime = ParticleRuntime::new(ParticleDefinition::from_node(&node).unwrap(), 1);
+        let identity = Mat44::new_identity();
+        runtime.show();
+        runtime.update(0., &identity);
+        assert_eq!(runtime.particles().len(), 1);
+        runtime.update(0.5, &identity);
+        assert!(runtime.particles().is_empty());
+        runtime.update(0.25, &identity);
+        assert_eq!(runtime.particles().len(), 1);
+        assert_eq!(runtime.particles()[0].age, 0.25);
+        runtime.reset();
+        runtime.update(0.5, &identity);
+        assert!(runtime.particles().is_empty());
+    }
+
+    #[test]
+    fn particle_clock_comparisons_use_unrounded_sums_not_stored_floats() {
+        let mut node = fixture();
+        set_prop(&mut node, "Attr_Prt_MaxPrt", 1.);
+        set_prop(&mut node, "Attr_Prt_PrtEmit", 1.);
+        set_prop(&mut node, "Attr_Prt_EmitGap", 1.);
+        set_prop(&mut node, "Attr_Prt_PrtLife", 1.);
+        let mut runtime = ParticleRuntime::new(ParticleDefinition::from_node(&node).unwrap(), 1);
+        let identity = Mat44::new_identity();
+        let previous = f32::from_bits(1.0_f32.to_bits() - 1);
+        let dt = f32::EPSILON / 4.;
+        runtime.show();
+        runtime.emit_accum = previous;
+        runtime.update(dt, &identity);
+        assert!(runtime.particles().is_empty());
+        assert_eq!(runtime.emit_accum, 1.);
+        runtime.update(0., &identity);
+        assert_eq!(runtime.particles().len(), 1);
+        runtime.particles[0].age = previous;
+        runtime.emission.apply_task(false, false, 0., 1);
+        runtime.update(dt, &identity);
+        assert_eq!(runtime.particles().len(), 1);
+        assert_eq!(runtime.particles()[0].age, 1.);
+        runtime.update(0., &identity);
+        assert!(runtime.particles().is_empty());
+    }
+
+    #[test]
     fn billboard_mesh_builds_camera_aligned_rotated_quads() {
         let mut node = fixture();
         set_prop(&mut node, "Attr_Prt_PrtEmit", 1.);
@@ -1269,7 +1320,7 @@ mod tests {
         set_prop(&mut node, "Attr_Prt_StartSize_y", 6.);
         let mut rt = ParticleRuntime::new(ParticleDefinition::from_node(&node).unwrap(), 1);
         rt.show();
-        rt.update(0.01, &Mat44::new_identity());
+        rt.update(0., &Mat44::new_identity());
         let (vb, indices) = rt.build_billboard_mesh(Vec3::new(1., 0., 0.), Vec3::new(0., 1., 0.));
         assert_eq!(vb.count(), 4);
         assert_eq!(indices, vec![0, 1, 2, 1, 3, 2]);
@@ -1325,7 +1376,7 @@ mod tests {
         let mut rt = ParticleRuntime::new(def, 42);
         rt.show();
         let identity = Mat44::new_identity();
-        rt.update(0.1, &identity);
+        rt.update(0., &identity);
         assert_eq!(rt.particles().len(), 40);
         // Cylinder annular spawn: radius in [60, 100], y in [-10, 10].
         for p in rt.particles() {

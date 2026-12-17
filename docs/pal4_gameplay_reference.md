@@ -8552,3 +8552,55 @@ first zero-delta update while delayed `P_01` remains hidden.
 These are native-informed fixes with original-asset regressions, not a
 running-original visual comparison or full simulation parity. No parity
 todo is closed.
+
+### EFT particle emission-before-aging and unrounded clock comparisons
+
+The owned original's emitter update `0x6447c0` calls emission dispatcher
+`0x645330` at `0x6447f3`, then simulation `0x645100` at `0x6447fc`,
+then render-data update `0x645360`. Emission is not deferred until after
+the current particles have aged. This has observable consequences:
+
+- New particles receive the current update's full delta before drawing,
+  including movement, color/size updates and expiration.
+- A newly emitted particle whose life is no greater than that delta
+  expires in its birth update and never reaches drawing.
+- A full emitter cannot emit into slots whose particles will expire
+  later in the same update. Those slots become available to a subsequent
+  emission tick, not to an additional burst in the current update.
+- Emission/count-cap updates still precede simulation when the emitter
+  is full; decrease does not cull the old live particles.
+
+Both native emission variants (`0x645e58..0x645e7a` and
+`0x646208..0x64622a`) add double delta to the float emission accumulator,
+store the float result with non-popping `fst`, and compare the retained
+unrounded sum against the next float interval. Particle age update
+`0x645148..0x64516e` does the same before testing age against life.
+Equality triggers emission or expiration, respectively. A sum slightly
+below the threshold can round up in stored state without triggering the
+comparison until the next update, even if that next delta is zero.
+
+Combat and the bounded world dust emitter now emit before simulation and
+compare wider sums while retaining float clock storage. World dust also
+accepts zero-delta updates so a due initial burst or stored boundary state
+can be processed without advancing time; negative/nonfinite deltas remain
+rejected. Combat removes expired particles before their movement/color
+updates. Existing color/drain expectations now include birth-frame age;
+spawn-geometry tests use zero-delta initialization to isolate geometry
+from the newly correct birth-frame simulation.
+
+Validation passes 167 combat, object-blend, world-particle and dust-task
+tests, including owned original effect/model playback, plus five combat
+E2E tests, the game build and targeted format/whitespace checks. Four new tests
+cover combat/world full-cap retirement, delayed refill, birth-frame aging
+and immediate expiration, plus emission/age sums just below a threshold
+whose stored float rounds up. Existing color, visibility, reset and
+smooth-stop tests pass with their phase-dependent expectations updated.
+
+This fixes phase order and the demonstrated comparison boundaries,
+not the complete original particle simulation. Native process-global RNG,
+gap/burst/lifetime/color randomization, sparse-slot reuse and draw order,
+combat particle/burst ceilings, force/transform adapters, star modes,
+full reset bookkeeping and running-original comparison remain open.
+The host still supplies float delta; this is not a claim of arbitrary
+x87 extended-precision or original engine-clock bit identity.
+No parity todo is closed.
