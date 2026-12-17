@@ -486,7 +486,7 @@ impl CombatPresentation {
             // Attach equipped weapon DFF model(s) to the actor's native RenderWare
             // hand bone hooks (`hook_LHWeapon`, `hook_RHWeapon` — mirrored per-frame by
             // `ArmatureComponent` in `loaders/dff.rs`).
-            let mut ranged_weapon = model_name == "105";
+            let mut ranged_weapon = model_name == "105" || c.physical_atk_range == 1;
             let mut weapon_entities = Vec::new();
             if let Some(weapon_id) = c.equipped_weapon {
                 if let Some(equip) = sim.gameplay.equipment.get(&weapon_id) {
