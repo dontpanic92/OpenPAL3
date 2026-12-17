@@ -688,7 +688,9 @@ pub fn render_combat_hud(
         }
     }
 
-    // World-space floating enemy name / HP / status labels projected above each alive enemy's head.
+    // World-space floating `PanelMonsterInfo` labels (`pal4_dump.exe` `0x54c5c0..0x54cc4b`):
+    // - Monsters: name + inline status icons (no enemy HP bar or numeric HP).
+    // - Allies during `SelectTarget`: `cur_hp/max_hp` in `#FFF8C0` above the hovered role.
     if !ending {
         let (label_hover, label_click) = render_world_enemy_labels(
             ui,
@@ -703,6 +705,7 @@ pub fn render_combat_hud(
             my,
             clicked,
             selecting_enemy,
+            ally_pick_spec.is_some(),
             hovered_target,
         );
         if label_hover.is_some() && ally_pick_spec.is_none() {
@@ -1248,8 +1251,49 @@ fn render_atb_bar(
     }
 }
 
-/// Renders world-space floating name, HP bar, and native status icons projected
-/// directly above each alive enemy's head in the 3D arena. Returns `(hovered_id, clicked_id)`.
+/// Native `CombatMainWindow` `PanelMonsterInfo` content (`pal4_dump.exe` `0x54c5c0..0x54cc4b`):
+/// - Monster (`[actor+0x324] == 2`, `0x54c6b0..0x54c887`): name + `<br/>` + active status icons
+///   (original PAL4 intentionally hides monster HP).
+/// - Player role (`[actor+0x324] == 1`, `0x54c90a..0x54c9e0`) during `SelectTarget`:
+///   `<colour red=255 green=248 blue=192>%d/%d</colour>` (`cur_hp/max_hp`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PanelMonsterInfoContent {
+    Monster {
+        title: String,
+        status_sprites: Vec<&'static str>,
+    },
+    AllyHp(String),
+}
+
+fn panel_monster_info_content(
+    c: &Combatant,
+    selecting_ally: bool,
+) -> Option<PanelMonsterInfoContent> {
+    match c.side {
+        CombatSide::Enemy => {
+            let status_sprites = c
+                .statuses
+                .iter()
+                .filter_map(status_icon_sprite)
+                .take(6)
+                .collect();
+            Some(PanelMonsterInfoContent::Monster {
+                title: c.name.clone(),
+                status_sprites,
+            })
+        }
+        CombatSide::Player if selecting_ally => Some(PanelMonsterInfoContent::AllyHp(format!(
+            "{}/{}",
+            c.hp.max(0),
+            c.stats.max_hp.max(1)
+        ))),
+        CombatSide::Player => None,
+    }
+}
+
+/// Renders world-space floating `PanelMonsterInfo` projected above hovered/targeted
+/// enemies (name + status icons, no HP) and hovered allies during ally target selection
+/// (`cur_hp/max_hp` in `#FFF8C0`). Returns `(hovered_id, clicked_id)`.
 #[allow(clippy::too_many_arguments)]
 fn render_world_enemy_labels(
     ui: &ComRc<IUiHost>,
@@ -1264,12 +1308,12 @@ fn render_world_enemy_labels(
     my: f32,
     clicked: bool,
     target_mode: bool,
+    selecting_ally: bool,
     ray_hovered: Option<CombatantId>,
 ) -> (Option<CombatantId>, Option<CombatantId>) {
     let mut hovered_id = None;
     let mut clicked_id = None;
     let label_w = 132.0_f32;
-    let label_h = 46.0_f32;
 
     for c in sim
         .combatants
@@ -1285,6 +1329,8 @@ fn render_world_enemy_labels(
         if cx < 40.0 || cx > w - 250.0 || cy < 52.0 || cy > h - 145.0 {
             continue;
         }
+        let has_statuses = !c.statuses.is_empty();
+        let label_h = if has_statuses { 44.0_f32 } else { 28.0_f32 };
         let x0 = cx - label_w * 0.5;
         let y0 = cy - label_h;
         let x1 = x0 + label_w;
@@ -1299,7 +1345,8 @@ fn render_world_enemy_labels(
         }
 
         // Original PAL4 (`CombatMainWindow.xml` `PanelMonsterInfo` / `guaiwuxuantingkuang1..8`
-        // + `guaiwuxuantingkuan9`): enemy hover info panel appears on hover or target selection.
+        // + `guaiwuxuantingkuan9`, `0x54c6b0..0x54c887`): shows monster name + inline status icons
+        // with NO monster HP bar or numeric HP.
         if is_highlighted || target_mode {
             if let Some(ch) = chrome {
                 ch.draw_nine_slice(ui, x0, y0, x1, y1, "guaiwuxuantingkuang", 11.0, 9.0);
@@ -1311,58 +1358,77 @@ fn render_world_enemy_labels(
                 ui.text_at_size(cx - 6.0, y0 - 16.0, 14.0, 1.0, 0.88, 0.28, 1.0, "▼");
             }
 
-            // Enemy name + boss star (`EditMonsterInfo` NormalTextColour = #FBFFD8).
-            let title = if c.is_boss {
-                format!("★{}", c.name)
-            } else {
-                c.name.clone()
-            };
-            ui.text_at_small(x0 + 10.0, y0 + 7.0, 0.984, 1.0, 0.847, 1.0, &title);
+            if let Some(PanelMonsterInfoContent::Monster {
+                title,
+                status_sprites,
+            }) = panel_monster_info_content(c, false)
+            {
+                // `EditMonsterInfo` NormalTextColour = #FBFFD8.
+                ui.text_at_small(x0 + 10.0, y0 + 7.0, 0.984, 1.0, 0.847, 1.0, &title);
 
-            // Compact HP bar + numeric readout inside `PanelMonsterInfo`.
-            let hp_pct = (c.hp as f32 / c.stats.max_hp.max(1) as f32).clamp(0.0, 1.0);
-            let bx0 = x0 + 10.0;
-            let bx1 = x1 - 10.0;
-            let by0 = y0 + 25.0;
-            let by1 = y0 + 31.0;
-            ui.fill_rect(bx0, by0, bx1, by1, 0.16, 0.06, 0.08, 0.95);
-            ui.fill_rect(
-                bx0,
-                by0,
-                bx0 + (bx1 - bx0) * hp_pct,
-                by1,
-                0.88,
-                0.22,
-                0.22,
-                0.98,
-            );
-            ui.text_at_size(
-                bx0,
-                by1 + 2.0,
-                11.0,
-                0.94,
-                0.96,
-                0.82,
-                0.95,
-                &format!("精 {}/{}", c.hp.max(0), c.stats.max_hp.max(1)),
-            );
-        }
-
-        // Native status icons (`kuang_0.imageset`) floating just below the nameplate.
-        if !c.statuses.is_empty() {
-            let mut sx = x0 + 2.0;
-            let sy = y1 + 2.0;
-            for st in c.statuses.iter().take(5) {
-                let drawn =
-                    status_icons
-                        .zip(status_icon_sprite(st))
-                        .is_some_and(|(atlas, sprite)| {
+                // Inline status icons (`kuang_0.imageset`) on the second line inside `PanelMonsterInfo`.
+                if !status_sprites.is_empty() {
+                    let mut sx = x0 + 10.0;
+                    let sy = y0 + 25.0;
+                    for sprite in status_sprites {
+                        let drawn = status_icons.is_some_and(|atlas| {
                             atlas.draw(ui, sprite, sx, sy, sx + 14.0, sy + 14.0)
                         });
-                if !drawn {
-                    ui.fill_rect(sx, sy, sx + 14.0, sy + 14.0, 0.45, 0.25, 0.65, 0.85);
+                        if !drawn {
+                            ui.fill_rect(sx, sy, sx + 14.0, sy + 14.0, 0.45, 0.25, 0.65, 0.85);
+                        }
+                        sx += 16.0;
+                    }
                 }
-                sx += 15.0;
+            }
+        }
+    }
+
+    // Original PAL4 (`0x54c90a..0x54c9e0`): when hovering a player role during ally
+    // target selection, display `PanelMonsterInfo` above the role with `cur_hp/max_hp`
+    // in `#FFF8C0` (`red=255 green=248 blue=192`).
+    if selecting_ally {
+        if let Some(cid) = ray_hovered {
+            if let Some(c) = sim.combatant(cid) {
+                if let Some(PanelMonsterInfoContent::AllyHp(hp_text)) =
+                    panel_monster_info_content(c, true)
+                {
+                    if let Some((nx, ny)) = pres.actor_screen_pos(c.id, 86.0, aspect) {
+                        let cx = nx * w;
+                        let cy = ny * h;
+                        if cx >= 40.0 && cx <= w - 40.0 && cy >= 52.0 && cy <= h - 145.0 {
+                            let pw = 96.0_f32;
+                            let ph = 28.0_f32;
+                            let x0 = cx - pw * 0.5;
+                            let y0 = cy - ph;
+                            let x1 = x0 + pw;
+                            let y1 = cy;
+                            if let Some(ch) = chrome {
+                                ch.draw_nine_slice(
+                                    ui,
+                                    x0,
+                                    y0,
+                                    x1,
+                                    y1,
+                                    "guaiwuxuantingkuang",
+                                    11.0,
+                                    9.0,
+                                );
+                            } else {
+                                ui.fill_rect(x0, y0, x1, y1, 0.05, 0.06, 0.11, 0.84);
+                            }
+                            ui.text_at_small(
+                                x0 + 12.0,
+                                y0 + 7.0,
+                                1.0,
+                                248.0 / 255.0,
+                                192.0 / 255.0,
+                                1.0,
+                                &hp_text,
+                            );
+                        }
+                    }
+                }
             }
         }
     }
@@ -4697,6 +4763,69 @@ mod tests {
         assert_eq!(
             target_pick_candidates(&sim2, PendingTargetAction::Magic(102)),
             vec![0]
+        );
+    }
+
+    #[test]
+    fn panel_monster_info_matches_pal4_dump() {
+        let mut monster = Combatant {
+            id: 10,
+            side: CombatSide::Enemy,
+            slot: 0,
+            role_slot: None,
+            monster_id: Some(2001),
+            name: "山猪".to_string(),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 0,
+            stats: super::super::state::CombatantStats {
+                max_hp: 250,
+                max_mp: 40,
+                ..Default::default()
+            },
+            hp: 123,
+            mp: 40,
+            rage: 0,
+            atb_progress: 0.0,
+            defending: false,
+            fled: false,
+            action_count: 0,
+            pending_extra_attacks: 0,
+            statuses: vec![ActiveStatus {
+                kind: StatusKind::FirePoison,
+                remaining_turns: 3,
+                ..Default::default()
+            }],
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            physical_atk_target: 0,
+            physical_atk_range: 0,
+            experience_reward: 0,
+            atk_added_rage: 0,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+        // Monster hover (`0x54c6b0..0x54c887`): name + status icons only, no HP readout.
+        assert_eq!(
+            panel_monster_info_content(&monster, false),
+            Some(PanelMonsterInfoContent::Monster {
+                title: "山猪".to_string(),
+                status_sprites: vec!["huo"],
+            })
+        );
+
+        // Player role (`0x54c90a..0x54c9e0`): hidden outside ally target selection,
+        // and shows `cur_hp/max_hp` when selecting an ally target.
+        monster.side = CombatSide::Player;
+        assert_eq!(panel_monster_info_content(&monster, false), None);
+        assert_eq!(
+            panel_monster_info_content(&monster, true),
+            Some(PanelMonsterInfoContent::AllyHp("123/250".to_string()))
         );
     }
 }
