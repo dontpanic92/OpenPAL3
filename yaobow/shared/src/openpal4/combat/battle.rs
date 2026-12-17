@@ -2251,6 +2251,52 @@ impl BattleSimulation {
         );
     }
 
+    /// Intercepts death when `EAST_F == 1` (`pal4_dump.exe` `cbActor::setStateE(3)` at
+    /// `0x52ea80..0x52eaf0`): clears `EAST_F` (stat code `44`) and removes Skill `7432`
+    /// (`0x1d08`), restores HP to `effective_max_hp()`, and records `PrizeCategory::Revive`
+    /// (`0x573e00` -> `0x573e30(9, 1)`) for Player actors. Returns `true` if death was
+    /// intercepted (actor remains alive with ATB and other buffs intact).
+    pub(super) fn try_auto_revive(
+        &mut self,
+        target_id: CombatantId,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
+        let Some(tgt) = self.combatant_mut(target_id) else {
+            return false;
+        };
+        if !tgt.has_auto_revive() {
+            return false;
+        }
+        let side = tgt.side;
+        let mut removed_kinds = Vec::new();
+        tgt.statuses.retain(|s| {
+            let remove =
+                s.skill_id == 7432 || s.mutex_id == 44 || s.stat_deltas.contains_key("EAST_44");
+            if remove {
+                removed_kinds.push(s.kind);
+            }
+            !remove
+        });
+        let max_hp = tgt.effective_max_hp();
+        let delta = max_hp - tgt.hp;
+        tgt.hp = max_hp;
+        for kind in removed_kinds {
+            events.push(CombatEvent::StatusExpired {
+                target: target_id,
+                kind,
+            });
+        }
+        events.push(CombatEvent::HpChanged {
+            target: target_id,
+            delta,
+            new_hp: max_hp,
+        });
+        if side == CombatSide::Player {
+            self.prize_tracker.record(PrizeCategory::Revive);
+        }
+        true
+    }
+
     pub(crate) fn apply_damage(
         &mut self,
         target_id: CombatantId,
@@ -2271,6 +2317,9 @@ impl BattleSimulation {
             new_hp,
         });
         if was_alive && new_hp <= 0 {
+            if self.try_auto_revive(target_id, events) {
+                return false;
+            }
             if side == CombatSide::Enemy {
                 self.prize_tracker.record(PrizeCategory::MonsterDead);
                 self.last_hit_actor = attacker_id;
@@ -6235,6 +6284,123 @@ mod tests {
             sim.combatant(enemy_id).unwrap().hp,
             200,
             "resolve_item must skip fled combatants"
+        );
+    }
+
+    #[test]
+    fn east_f_auto_revive_intercepts_death_and_restores_full_hp() {
+        use super::super::state::ActiveStatus;
+
+        let mut p0 = make_combatant(0, CombatSide::Player, 60, 500, 100);
+        p0.role_slot = Some(0);
+        p0.atb_progress = 0.75;
+        let mut auto_revive_deltas = std::collections::BTreeMap::new();
+        auto_revive_deltas.insert("EAST_44".to_string(), 1.0);
+        p0.statuses.push(ActiveStatus {
+            skill_id: 7432,
+            mutex_id: 44,
+            kind: StatusKind::StatMod,
+            remaining_turns: 3,
+            stat_deltas: auto_revive_deltas,
+            ..ActiveStatus::default()
+        });
+        p0.statuses.push(ActiveStatus {
+            skill_id: 7001,
+            mutex_id: 1,
+            kind: StatusKind::StatMod,
+            remaining_turns: 2,
+            ..ActiveStatus::default()
+        });
+
+        let mut e1 = make_combatant(1, CombatSide::Enemy, 30, 300, 40);
+        let mut enemy_revive_deltas = std::collections::BTreeMap::new();
+        enemy_revive_deltas.insert("EAST_44".to_string(), 1.0);
+        e1.statuses.push(ActiveStatus {
+            skill_id: 7432,
+            mutex_id: 44,
+            kind: StatusKind::StatMod,
+            remaining_turns: 3,
+            stat_deltas: enemy_revive_deltas,
+            ..ActiveStatus::default()
+        });
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, e1],
+            BattleConfig::default(),
+        );
+
+        // 1. Player takes lethal damage with EAST_F == 1 (`pal4_dump.exe` `0x52ea80..0x52eaf0`):
+        //    death is intercepted, HP restores to max_hp, ATB and unrelated buffs stay intact,
+        //    EAST_F / skill 7432 is consumed, and PrizeCategory::Revive (`0x573e00`) is recorded.
+        let mut events = Vec::new();
+        let died = sim.apply_damage(0, 9999, Some(1), &mut events);
+        assert!(!died, "EAST_F == 1 must intercept death");
+        let p0 = sim.combatant(0).unwrap();
+        assert_eq!(p0.hp, 500, "EAST_F auto-revive must restore full max_hp");
+        assert!(
+            (p0.atb_progress - 0.75).abs() < 1e-6,
+            "intercepted death must preserve ATB progress"
+        );
+        assert!(
+            !p0.has_auto_revive(),
+            "EAST_F must be cleared after trigger"
+        );
+        assert!(
+            p0.statuses.iter().any(|s| s.skill_id == 7001),
+            "unrelated timed buffs must not be stripped when death is intercepted"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 0, .. })),
+            "must not emit CombatantDefeated on intercepted death"
+        );
+        assert_eq!(
+            sim.prize_tracker
+                .counts
+                .get(&PrizeCategory::Revive)
+                .copied()
+                .unwrap_or(0),
+            1,
+            "Player EAST_F auto-revive must record PrizeCategory::Revive (0x573e00)"
+        );
+        assert_eq!(
+            sim.prize_tracker
+                .counts
+                .get(&PrizeCategory::RoleDead)
+                .copied()
+                .unwrap_or(0),
+            0
+        );
+
+        // 2. Enemy EAST_F == 1 also intercepts death and restores full HP, without recording Player Revive.
+        events.clear();
+        let enemy_died = sim.apply_damage(1, 9999, Some(0), &mut events);
+        assert!(!enemy_died);
+        assert_eq!(sim.combatant(1).unwrap().hp, 300);
+        assert_eq!(
+            sim.prize_tracker
+                .counts
+                .get(&PrizeCategory::Revive)
+                .copied()
+                .unwrap_or(0),
+            1
+        );
+
+        // 3. Second lethal hit on Player after EAST_F was consumed kills normally.
+        events.clear();
+        let died_second = sim.apply_damage(0, 9999, Some(1), &mut events);
+        assert!(died_second, "lethal hit without EAST_F must kill normally");
+        assert_eq!(sim.combatant(0).unwrap().hp, 0);
+        assert_eq!(
+            sim.prize_tracker
+                .counts
+                .get(&PrizeCategory::RoleDead)
+                .copied()
+                .unwrap_or(0),
+            1
         );
     }
 }

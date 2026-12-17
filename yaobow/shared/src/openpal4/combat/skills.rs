@@ -260,13 +260,19 @@ fn execute_single_skill(
                             } else {
                                 amount.round() as i32
                             };
+                            let mut hit_zero = false;
                             if let Some(t) = sim.combatant_mut(tid) {
+                                let was_alive = t.alive();
                                 let applied = t.apply_hp_delta(delta);
+                                hit_zero = was_alive && t.hp <= 0;
                                 events.push(CombatEvent::HpChanged {
                                     target: tid,
                                     delta: applied,
                                     new_hp: t.hp,
                                 });
+                            }
+                            if hit_zero {
+                                sim.try_auto_revive(tid, events);
                             }
                             instant_applied = true;
                         }

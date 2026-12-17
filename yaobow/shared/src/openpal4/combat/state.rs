@@ -602,6 +602,16 @@ impl Combatant {
         self.rage = (self.rage + delta).clamp(0, 100);
     }
 
+    /// Whether the combatant currently holds `EAST_F == 1` (stat code `44`, e.g. Skill `7432`
+    /// auto-revive / 续命, `pal4_dump.exe` `0x584560` -> `cbActor::vtable[+0xb0]() == 1`).
+    pub fn has_auto_revive(&self) -> bool {
+        self.statuses
+            .iter()
+            .rev()
+            .find_map(|s| s.stat_deltas.get("EAST_44").copied())
+            .is_some_and(|v| v.round() as i32 == 1)
+    }
+
     pub fn apply_hp_delta(&mut self, delta: i32) -> i32 {
         let before = self.hp;
         // Original `pal4_dump.exe` five-element poison decorators on `setAttr(7)` (HP):
@@ -628,10 +638,14 @@ impl Combatant {
         // `cbActor::onDie` (`0x0052db50..0x0052dc93`): dying clears all active timed statuses
         // (`[ebp + 0x344]`, preserving everlasting `remaining_turns < 0` passive buffs) and
         // clears defending/action flags (`[ebp + 0x340] = 0`).
+        // When `EAST_F == 1` (`0x52ea80..0x52eaf0`), `setStateE(3)` intercepts death before
+        // `onDie`, so skip death cleanup here and let `try_auto_revive` restore full HP.
         if before > 0 && self.hp == 0 {
-            self.atb_progress = 0.0;
-            self.defending = false;
-            self.statuses.retain(|s| s.remaining_turns < 0);
+            if !self.has_auto_revive() {
+                self.atb_progress = 0.0;
+                self.defending = false;
+                self.statuses.retain(|s| s.remaining_turns < 0);
+            }
         } else if before == 0 && self.hp > 0 {
             self.atb_progress = 0.0;
         }
