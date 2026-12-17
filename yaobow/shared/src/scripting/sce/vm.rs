@@ -35,11 +35,14 @@ pub struct SceVm {
 }
 
 impl SceVm {
+    pub fn has_active_script(&self) -> bool {
+        self.state.context().is_running() || !self.active_commands.is_empty()
+    }
+
     pub fn is_busy(&self) -> bool {
         self.state.global_state().story_battle().suspended()
             || !self.state.global_state().adv_input_enabled()
-            || self.state.context().is_running()
-            || !self.active_commands.is_empty()
+            || self.has_active_script()
     }
 
     pub fn new(

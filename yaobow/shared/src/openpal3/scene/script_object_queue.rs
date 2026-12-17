@@ -38,6 +38,15 @@ impl ScriptObjectQueue {
         self.tasks.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.tasks.len()
+    }
+
+    /// Native 423880 destructor cancellation: drops all queued records without emitting events.
+    pub fn clear(&mut self) {
+        self.tasks.clear();
+    }
+
     /// Native 42ebe0 drains immediate records, but even a zero-length wait stops it.
     pub fn drain(&mut self, mut apply: impl FnMut(ScriptObjectEvent) -> Result<()>) -> Result<()> {
         while let Some(task) = self.tasks.front() {

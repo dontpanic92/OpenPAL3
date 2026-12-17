@@ -104,6 +104,14 @@ fn native_initial_fixture(
     case: &serde_json::Value,
     scene: (&str, &str),
 ) -> (Vec<ScnNode>, ScriptInitialNavigation) {
+    native_initial_fixture_with_global_switch(case, scene, None)
+}
+
+fn native_initial_fixture_with_global_switch(
+    case: &serde_json::Value,
+    scene: (&str, &str),
+    global_switch_state: Option<bool>,
+) -> (Vec<ScnNode>, ScriptInitialNavigation) {
     let rectangle = |v: &serde_json::Value| std::array::from_fn(|i| v[i].as_i64().unwrap() as i32);
     let mut nodes = vec![];
     let mut models = vec![];
@@ -168,7 +176,14 @@ fn native_initial_fixture(
                 .collect(),
         })
         .collect();
-    let snapshot = ScriptInitialNavigation::new(&nodes, &models, layers, scene).unwrap();
+    let snapshot = ScriptInitialNavigation::new_with_global_switch(
+        &nodes,
+        &models,
+        layers,
+        scene,
+        global_switch_state,
+    )
+    .unwrap();
     (nodes, snapshot)
 }
 
@@ -236,7 +251,7 @@ fn initial_navigation_matches_original_cached_model_grids() {
 #[test]
 #[ignore = "requires PAL3_SCRIPT_OBJECT_GRID_ORACLE from local original queued footprint histories"]
 fn queued_navigation_matches_original_shaped_grid_histories() {
-    use super::super::{ScriptObjectEvent, ScriptObjectQueue, ScriptObjectTask};
+    use super::super::{ScriptObjectQueue, ScriptObjectTask};
     use radiance::math::Vec3;
 
     let native: serde_json::Value = serde_json::from_slice(
@@ -249,22 +264,15 @@ fn queued_navigation_matches_original_shaped_grid_histories() {
             case["scene"][1].as_str().unwrap(),
         );
         let (nodes, initial) = native_initial_fixture(&case["initial"], scene);
-        // Test-only mutable composition, not a live-scene snapshot mutation API.
-        let ScriptInitialNavigation {
-            mut grids,
-            clearances,
-            mut objects,
-        } = initial;
+        let mut mutable = initial.to_mutable();
         let slot = case["slot"].as_u64().unwrap() as usize;
         let node = &nodes[slot];
         let layer = node.nav_layer as u8 as usize;
-        let origin = &case["initial"]["layers"][layer]["origin"];
-        let origin = (
-            origin[0].as_f64().unwrap() as f32,
-            origin[1].as_f64().unwrap() as f32,
-        );
         if case["overlay"] == true {
-            grids[layer].write_rectangle(&mut [0, 0, 7, 7], 1);
+            mutable
+                .grid_mut(layer)
+                .unwrap()
+                .write_rectangle(&mut [0, 0, 7, 7], 1);
         }
         let mut queue = ScriptObjectQueue::default();
         let float = |value: &serde_json::Value| f32::from_bits(value.as_u64().unwrap() as u32);
@@ -297,32 +305,8 @@ fn queued_navigation_matches_original_shaped_grid_histories() {
                 yaw = float(&pose["yaw"]);
                 roll = float(&pose["roll"]);
             }
-            let mut apply = |event| -> Result<()> {
-                let object = objects[slot].as_mut().unwrap();
-                match event {
-                    ScriptObjectEvent::PassState(value) => object.predicate.pass_state = value != 0,
-                    ScriptObjectEvent::Activity(value) => object.predicate.active = value != 0,
-                    ScriptObjectEvent::Footprint(remove) => {
-                        if !node.name.eq_ignore_ascii_case("g01.cvd")
-                            && !(object.model_kind == 4 && node.name == "+4")
-                        {
-                            let mut footprint = object
-                                .model_box
-                                .as_ref()
-                                .unwrap()
-                                .at_pose(node, position, yaw, roll)?
-                                .footprint(node, object.model_kind, origin, 12., scene)?
-                                .unwrap();
-                            footprint.publish(
-                                &mut grids[layer],
-                                if remove == 0 { slot as u8 } else { 255 },
-                            )?;
-                            object.footprint = Some(footprint);
-                        }
-                    }
-                }
-                Ok(())
-            };
+            let mut apply =
+                |event| mutable.apply_object_event_at_pose(slot, node, position, yaw, roll, event);
             if frame["delta"].is_null() {
                 queue.drain(&mut apply).unwrap();
             } else {
@@ -330,7 +314,7 @@ fn queued_navigation_matches_original_shaped_grid_histories() {
                     .advance_wait(float(&frame["delta"]), &mut apply)
                     .unwrap();
             }
-            let object = objects[slot].as_ref().unwrap();
+            let object = mutable.object(slot).unwrap();
             assert_eq!(
                 frame["active"].as_u64().unwrap() != 0,
                 object.predicate.active
@@ -354,16 +338,13 @@ fn queued_navigation_matches_original_shaped_grid_histories() {
                 for z in 0..8 {
                     for x in 0..8 {
                         let index = (z * 8 + x) as usize;
-                        let owner = grids[layer].object_at((x, z));
+                        let owner = mutable.grid(layer).unwrap().object_at((x, z));
                         assert_eq!(
                             frame["grids"][layer][index],
                             owner.unwrap_or(255),
                             "case {case_index}, frame {frame_index}, layer {layer}, ({x},{z})"
                         );
-                        let cell = ScriptPathCell::from_object(
-                            clearances[layer][index],
-                            owner.map(|slot| objects[slot as usize].as_ref().unwrap().predicate),
-                        );
+                        let cell = mutable.cell(layer, x, z).unwrap();
                         assert_eq!(
                             frame["walkable"][layer][index], cell.walkable,
                             "case {case_index}, frame {frame_index}, layer {layer}, ({x},{z}) passability"
@@ -403,22 +384,20 @@ fn position_only_restoration_preserves_original_grids_and_predicates() {
                 plan.position.z.to_bits()
             ])
         );
-        let ScriptInitialNavigation {
-            grids,
-            clearances,
-            mut objects,
-        } = initial;
-        objects[slot].as_mut().unwrap().predicate = plan.object;
+        let mut mutable = initial.to_mutable();
+        mutable.apply_position_restoration(slot, &plan).unwrap();
+        let pos_bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        assert_eq!(
+            pos_bits(mutable.object(slot).unwrap().position),
+            pos_bits(plan.position)
+        );
         for layer in 0..2 {
             for z in 0..8 {
                 for x in 0..8 {
                     let index = (z * 8 + x) as usize;
-                    let owner = grids[layer].object_at((x, z));
+                    let owner = mutable.grid(layer).unwrap().object_at((x, z));
                     assert_eq!(case["grids"][layer][index], owner.unwrap_or(255));
-                    let cell = ScriptPathCell::from_object(
-                        clearances[layer][index],
-                        owner.map(|slot| objects[slot as usize].as_ref().unwrap().predicate),
-                    );
+                    let cell = mutable.cell(layer, x, z).unwrap();
                     assert_eq!(
                         case["walkable"][layer][index], cell.walkable,
                         "case {case_index}, layer {layer}, ({x},{z})"
@@ -455,10 +434,18 @@ fn restored_navigation_matches_original_shaped_grids() {
             case["state"][0x1c].as_u64().unwrap() as u8,
         )
         .unwrap();
+        let mut mutable = initial.to_mutable();
+        mutable.apply_restoration(slot, &restored, &plan).unwrap();
+        assert_eq!(
+            case["position"],
+            serde_json::json!(position_bits(mutable.object(slot).unwrap().position))
+        );
+        assert_eq!(case["yaw"], mutable.object(slot).unwrap().yaw.to_bits());
         let ScriptInitialNavigation {
             mut grids,
             clearances,
             mut objects,
+            ..
         } = initial;
         objects[slot].as_mut().unwrap().predicate = plan.object;
         let layer = restored.nav_layer as u8 as usize;
@@ -512,6 +499,11 @@ fn restored_navigation_matches_original_shaped_grids() {
                     let index = (z * 8 + x) as usize;
                     let owner = grids[layer].object_at((x, z));
                     assert_eq!(case["grids"][layer][index], owner.unwrap_or(255));
+                    assert_eq!(
+                        mutable.grid(layer).unwrap().object_at((x, z)),
+                        owner,
+                        "mutable grid mismatch case {case_index}, layer {layer}, ({x},{z})"
+                    );
                     let cell = ScriptPathCell::from_object(
                         clearances[layer][index],
                         owner.map(|slot| objects[slot as usize].as_ref().unwrap().predicate),
@@ -519,6 +511,11 @@ fn restored_navigation_matches_original_shaped_grids() {
                     assert_eq!(
                         case["walkable"][layer][index], cell.walkable,
                         "case {case_index}, layer {layer}, ({x},{z}) passability"
+                    );
+                    assert_eq!(
+                        mutable.cell(layer, x, z).unwrap().walkable,
+                        cell.walkable,
+                        "mutable walkable mismatch case {case_index}, layer {layer}, ({x},{z})"
                     );
                 }
             }
@@ -699,6 +696,14 @@ fn restoration_layer_matches_original_shaped_grids() {
             },
         )
         .unwrap();
+        let mut mutable = state.to_mutable();
+        mutable
+            .apply_layer_restoration(slot, &current, &plan)
+            .unwrap();
+        assert_eq!(
+            case["position"],
+            serde_json::json!(position_bits(mutable.object(slot).unwrap().position))
+        );
         let frames = case["footprints"].as_array().unwrap();
         if let Some(transfer) = &plan.transfer {
             assert_eq!(samples, 1);
@@ -974,6 +979,29 @@ fn restoration_switch_matches_original_grids_and_saved_link_order() {
                 continue;
             }
             let plan = plan.unwrap();
+            let mut mutable = state.to_mutable();
+            let linked_arg = linked.map(|obj| (obj.source_ordinal as usize, obj.node));
+            mutable
+                .apply_switch_navigation(22, &restored, linked_arg, &plan)
+                .unwrap();
+            assert_eq!(
+                case["final"]["22"]["position"],
+                serde_json::json!(position_bits(mutable.object(22).unwrap().position))
+            );
+            assert_eq!(
+                case["final"]["22"]["layer"],
+                mutable.object(22).unwrap().layer
+            );
+            if plan.linked.is_some() {
+                assert_eq!(
+                    case["final"]["7"]["position"],
+                    serde_json::json!(position_bits(mutable.object(7).unwrap().position))
+                );
+                assert_eq!(
+                    case["final"]["7"]["layer"],
+                    mutable.object(7).unwrap().layer
+                );
+            }
             assert_eq!(queries, case["lookups"].as_array().map_or(0, |v| v.len()));
             let frames = case["footprints"].as_array().unwrap();
             assert_eq!(plan.rasters.len(), frames.len());
@@ -1219,7 +1247,7 @@ fn initial_registration_sequence_matches_original_layers_and_writes() {
                 if case["source_records"] == true {
                     ScriptPathRegistration::initial_for_node(&node).unwrap()
                 } else {
-                    ScriptPathRegistration::initial_with_flags(&node, node.w24 as u8).unwrap()
+                    ScriptPathRegistration::initial_with_flags(&node, node.w24 as u8, None).unwrap()
                 }
             })
             .collect();
@@ -1438,7 +1466,7 @@ fn object_navigation_occupancy_matches_original() {
         node.switch_state = case["switched"].as_u64().unwrap() as u8;
         node.ladder_nav_coord1.0 = case["substate"].as_u64().unwrap() as i32;
         node.ladder_nav_coord2.1 = case["parameter"].as_u64().unwrap() as i32;
-        let plan = ScriptPathRegistration::initial_with_flags(&node, node.w24 as u8).unwrap();
+        let plan = ScriptPathRegistration::initial_with_flags(&node, node.w24 as u8, None).unwrap();
         assert_eq!(plan.object.pass_state, case["pass_state"] != 0, "{case}");
         assert_eq!(
             plan.model_footprint,
@@ -1540,6 +1568,831 @@ fn path_object_overrides_preserve_raw_cost_and_distinguish_activity_and_substate
     object.active = false;
     assert!(ScriptPathCell::from_object(2, Some(object)).walkable);
     assert!(!ScriptPathCell::from_object(0, None).walkable);
+}
+
+#[test]
+fn mutable_navigation_position_only_restoration_preserves_grids_and_rejects_atomically() {
+    let mut node = crate::openpal3::scene::mechanism_tests::node(33, 33, u16::MAX);
+    node.position = Vec3::new(36., 0., 36.);
+    node.active = 1;
+    node.nav_layer = 0;
+    let model = ScriptLoadedModel {
+        kind: 2,
+        bounds: Some(ScriptPathBox {
+            transform: radiance::math::Mat44::new_identity(),
+            size: Vec3::new(12., 12., 12.),
+        }),
+    };
+    let layers = vec![
+        ScriptInitialLayer {
+            width: 8,
+            height: 8,
+            origin: (0., 0.),
+            clearances: vec![2; 64],
+        },
+        ScriptInitialLayer {
+            width: 8,
+            height: 8,
+            origin: (0., 0.),
+            clearances: vec![2; 64],
+        },
+    ];
+    let initial =
+        ScriptInitialNavigation::new(&[node.clone()], &[Some(model)], layers, ("m01", "1"))
+            .unwrap();
+    let snapshot_grid = |nav: &ScriptMutableNavigation, layer: usize| -> Vec<Option<u8>> {
+        let grid = nav.grid(layer).unwrap();
+        (0..8)
+            .flat_map(|z| (0..8).map(move |x| grid.object_at((x, z))))
+            .collect()
+    };
+    let mut mutable = initial.to_mutable();
+    let before_layer0 = snapshot_grid(&mutable, 0);
+    assert!(before_layer0.iter().any(|owner| *owner == Some(0)));
+    let before_footprint = mutable.object(0).unwrap().footprint.clone();
+
+    let mut restored = node.clone();
+    restored.position = Vec3::new(72., 14., 84.);
+    restored.active = 1;
+    restored.w24 = 0; // pass_state = false
+    restored.nav_layer = 1; // changed low-layer still does not re-rasterize
+    let plan = ScriptPathPositionRestoration::new(&node, &restored).unwrap();
+    mutable.apply_position_restoration(0, &plan).unwrap();
+
+    let after_layer0 = snapshot_grid(&mutable, 0);
+    let after_layer1 = snapshot_grid(&mutable, 1);
+    assert_eq!(before_layer0, after_layer0);
+    assert!(after_layer1.iter().all(|owner| owner.is_none()));
+    assert_eq!(mutable.object(0).unwrap().footprint, before_footprint);
+    assert_eq!(mutable.object(0).unwrap().layer, 0);
+    let pos_bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+    assert_eq!(
+        pos_bits(mutable.object(0).unwrap().position),
+        pos_bits(restored.position)
+    );
+    assert!(!mutable.object(0).unwrap().predicate.pass_state);
+    // Live cell query reflects updated predicate on the retained footprint cell.
+    let occupied = (0..8)
+        .flat_map(|z| (0..8).map(move |x| (x, z)))
+        .find(|&(x, z)| mutable.grid(0).unwrap().object_at((x, z)) == Some(0))
+        .unwrap();
+    assert!(!mutable.cell(0, occupied.0, occupied.1).unwrap().walkable);
+    // Initial snapshot remains completely frozen.
+    assert!(initial.cell(0, occupied.0, occupied.1).unwrap().walkable);
+
+    // Atomic rejection on invalid slot / non-finite position leaves state unchanged.
+    assert!(mutable.apply_position_restoration(1, &plan).is_err());
+    let mut bad_plan = ScriptPathPositionRestoration::new(&node, &restored).unwrap();
+    bad_plan.position.y = f32::NAN;
+    assert!(mutable.apply_position_restoration(0, &bad_plan).is_err());
+    assert_eq!(
+        pos_bits(mutable.object(0).unwrap().position),
+        pos_bits(restored.position)
+    );
+}
+
+#[test]
+fn mutable_navigation_two_raster_layer_switch_and_events_apply_atomically() {
+    let mut type5 = crate::openpal3::scene::mechanism_tests::node(5, 5, u16::MAX);
+    type5.position = Vec3::new(12., 0., 12.);
+    type5.active = 1;
+    let mut type40 = crate::openpal3::scene::mechanism_tests::node(40, 40, u16::MAX);
+    type40.position = Vec3::new(60., 0., 24.);
+    type40.active = 1;
+    type40.ladder_nav_coord2 = (5, 2);
+    let model = ScriptLoadedModel {
+        kind: 2,
+        bounds: Some(ScriptPathBox {
+            transform: radiance::math::Mat44::new_identity(),
+            size: Vec3::new(12., 12., 12.),
+        }),
+    };
+    let layers = vec![
+        ScriptInitialLayer {
+            width: 8,
+            height: 8,
+            origin: (0., 0.),
+            clearances: vec![0; 64],
+        },
+        ScriptInitialLayer {
+            width: 8,
+            height: 8,
+            origin: (0., 0.),
+            clearances: vec![2; 64],
+        },
+    ];
+    let initial = ScriptInitialNavigation::new(
+        &[type5.clone(), type40.clone()],
+        &[Some(model.clone()), Some(model)],
+        layers,
+        ("m01", "1"),
+    )
+    .unwrap();
+    let mut mutable = initial.to_mutable();
+
+    // Type5 two-raster move from (12,12) to (12,72).
+    let mut restored5 = type5.clone();
+    restored5.position = Vec3::new(12., 0., 72.);
+    restored5.w24 = 0; // pass_state = false
+    let plan5 = ScriptPathRestoration::new(&type5, &restored5, type5.position, 0).unwrap();
+    mutable.apply_restoration(0, &restored5, &plan5).unwrap();
+    let pos_bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+    assert_eq!(
+        pos_bits(mutable.object(0).unwrap().position),
+        pos_bits(restored5.position)
+    );
+    assert_ne!(mutable.grid(0).unwrap().object_at((1, 1)), Some(0));
+    assert_eq!(mutable.grid(0).unwrap().object_at((1, 6)), Some(0));
+    assert!(!mutable.cell(0, 1, 6).unwrap().walkable);
+
+    // Type40 cross-layer transfer from layer 0 to layer 1.
+    let mut restored40 = type40.clone();
+    restored40.nav_layer = 1;
+    let plan40 = ScriptPathLayerRestoration::new(
+        &type40,
+        &restored40,
+        ScriptPathRestorePose {
+            position: type40.position,
+            yaw: type40.rotation,
+        },
+        0.,
+        |layer, _| {
+            assert_eq!(layer, 1);
+            Ok(10.)
+        },
+    )
+    .unwrap();
+    mutable
+        .apply_layer_restoration(1, &type40, &plan40)
+        .unwrap();
+    assert_eq!(mutable.object(1).unwrap().layer, 1);
+    assert_ne!(mutable.grid(0).unwrap().object_at((5, 2)), Some(1));
+    assert_eq!(mutable.grid(1).unwrap().object_at((5, 2)), Some(1));
+
+    // Queued PassState / Activity events update live walkability; Footprint fails closed.
+    mutable
+        .apply_object_event(0, ScriptObjectEvent::PassState(1))
+        .unwrap();
+    assert!(mutable.cell(0, 1, 6).unwrap().walkable);
+    mutable
+        .apply_object_event(0, ScriptObjectEvent::Activity(0))
+        .unwrap();
+    assert!(!mutable.object(0).unwrap().predicate.active);
+    assert!(
+        mutable
+            .apply_object_event(0, ScriptObjectEvent::Footprint(1))
+            .is_err()
+    );
+}
+
+#[test]
+fn mutable_navigation_restore_saved_records_enforces_matching_exclusions_order_and_kind_gate() {
+    let mut node5 = crate::openpal3::scene::mechanism_tests::node(102, 5, u16::MAX);
+    node5.position = Vec3::new(12., 0., 12.);
+    node5.active = 0; // inactive first duplicate
+    let mut node7 = crate::openpal3::scene::mechanism_tests::node(102, 7, u16::MAX);
+    node7.position = Vec3::new(48., 0., 12.);
+    node7.active = 1;
+    let mut node33 = crate::openpal3::scene::mechanism_tests::node(200, 33, u16::MAX);
+    node33.position = Vec3::new(24., 0., 48.);
+    node33.active = 1;
+    let model = ScriptLoadedModel {
+        kind: 2,
+        bounds: Some(ScriptPathBox {
+            transform: radiance::math::Mat44::new_identity(),
+            size: Vec3::new(12., 12., 12.),
+        }),
+    };
+    let layers = vec![ScriptInitialLayer {
+        width: 8,
+        height: 8,
+        origin: (0., 0.),
+        clearances: vec![2; 64],
+    }];
+    let nodes = [node5.clone(), node7.clone(), node33.clone()];
+    let initial = ScriptInitialNavigation::new(
+        &nodes,
+        &[Some(model.clone()), Some(model.clone()), Some(model)],
+        layers,
+        ("Fixture", "X"),
+    )
+    .unwrap();
+    let mut mutable = initial.to_mutable();
+
+    // Non-matching scene returns empty and preserves exclusions.
+    let mut saved33 = node33.clone();
+    saved33.position = Vec3::new(60., 7., 60.);
+    let mut exclusions = vec![358];
+    let skipped = mutable
+        .restore_saved_records(
+            ("other", "x"),
+            &nodes,
+            &[ScriptSavedRecord {
+                node: &saved33,
+                work_state: 0,
+            }],
+            &mut exclusions,
+        )
+        .unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(exclusions, vec![358]);
+
+    // Case-insensitive match; wide exclusion 358 != 102; unknown ID 99 skipped; exclusions cleared.
+    let mut unknown = node33.clone();
+    unknown.index = 99;
+    let mut saved5 = node5.clone();
+    saved5.position = Vec3::new(12., 0., 72.);
+    saved5.active = 1;
+    let applied = mutable
+        .restore_saved_records(
+            ("fixture", "x"),
+            &nodes,
+            &[
+                ScriptSavedRecord {
+                    node: &unknown,
+                    work_state: 0,
+                },
+                ScriptSavedRecord {
+                    node: &saved5,
+                    work_state: 0,
+                },
+                ScriptSavedRecord {
+                    node: &saved33,
+                    work_state: 0,
+                },
+            ],
+            &mut exclusions,
+        )
+        .unwrap();
+    assert_eq!(applied, vec![0, 2]);
+    assert!(exclusions.is_empty());
+
+    // Exact exclusion 102 skips slot 0 and clears exclusions on return.
+    exclusions.push(102);
+    let skipped = mutable
+        .restore_saved_records(
+            ("fixture", "x"),
+            &nodes,
+            &[ScriptSavedRecord {
+                node: &saved5,
+                work_state: 0,
+            }],
+            &mut exclusions,
+        )
+        .unwrap();
+    assert!(skipped.is_empty());
+    assert!(exclusions.is_empty());
+
+    // Duplicate ID resolves FIRST matching source (slot 0, kind 5) and rejects changed kind 7.
+    let saved_changed_kind = node7.clone();
+    assert!(
+        mutable
+            .restore_saved_records(
+                ("fixture", "x"),
+                &nodes,
+                &[ScriptSavedRecord {
+                    node: &saved_changed_kind,
+                    work_state: 0,
+                }],
+                &mut exclusions,
+            )
+            .is_err()
+    );
+}
+
+#[test]
+#[ignore = "requires PAL3_SCRIPT_OBJECT_RESTORE_CALLER_ORACLE from original 538d60 restore caller"]
+fn caller_restoration_matches_original_scene_matching_exclusions_and_grids() {
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_RESTORE_CALLER_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let pos_bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+    for (case_index, case) in native["cases"].as_array().unwrap().iter().enumerate() {
+        let scenario = case["scenario"].as_str().unwrap();
+        let (nodes, initial) = native_initial_fixture(&case["initial"], ("fixture", "x"));
+        let mut mutable = initial.to_mutable();
+        let decoded: Vec<(ScnNode, u8)> = case["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let bytes: Vec<u8> = r["source"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_u64().unwrap() as u8)
+                    .collect();
+                let work = r["state"][0x1c].as_u64().unwrap() as u8;
+                (
+                    crate::openpal3::loaders::scn_loader::read_script_node_fixture(&bytes),
+                    work,
+                )
+            })
+            .collect();
+        let records: Vec<_> = decoded
+            .iter()
+            .map(|(node, work_state)| ScriptSavedRecord {
+                node,
+                work_state: *work_state,
+            })
+            .collect();
+        let mut exclusions: Vec<u32> = case["skips"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as u32)
+            .collect();
+        let scene_key = if scenario == "case_insensitive_scene" {
+            ("FIXTURE", "X")
+        } else {
+            ("fixture", "x")
+        };
+        let result = mutable.restore_saved_records(scene_key, &nodes, &records, &mut exclusions);
+        if scenario == "first_duplicate_inactive_source_id" {
+            assert!(
+                result.is_err(),
+                "changed-kind duplicate source must be rejected"
+            );
+            continue;
+        }
+        let applied = result.unwrap();
+        assert!(exclusions.is_empty(), "case {case_index} ({scenario})");
+        let expected_calls: Vec<usize> = case["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as usize)
+            .collect();
+        assert_eq!(applied, expected_calls, "case {case_index} ({scenario})");
+        for (slot_key, expected_pos) in case["positions"].as_object().unwrap() {
+            let slot: usize = slot_key.parse().unwrap();
+            assert_eq!(
+                serde_json::json!(pos_bits(mutable.object(slot).unwrap().position)),
+                *expected_pos,
+                "case {case_index} ({scenario}) slot {slot}"
+            );
+        }
+        for layer in 0..2 {
+            for z in 0..8 {
+                for x in 0..8 {
+                    let index = (z * 8 + x) as usize;
+                    let owner = mutable.grid(layer).unwrap().object_at((x, z));
+                    assert_eq!(
+                        case["grids"][layer][index],
+                        owner.unwrap_or(255),
+                        "case {case_index} ({scenario}) layer {layer} ({x},{z})"
+                    );
+                    let cell = mutable.cell(layer, x, z).unwrap();
+                    assert_eq!(
+                        case["walkable"][layer][index], cell.walkable,
+                        "case {case_index} ({scenario}) layer {layer} ({x},{z}) walkable"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn mutable_navigation_type37_model_switch_type23_fanout_and_direct_restore() {
+    use super::super::ScriptObjectEvent;
+
+    assert_eq!(
+        ScriptMutableNavigation::type37_variant_name("bridge.pol", 1),
+        "bridge.pol"
+    );
+    assert_eq!(
+        ScriptMutableNavigation::type37_variant_name("bridge.pol", 0),
+        "bridg2.pol"
+    );
+    assert_eq!(
+        ScriptMutableNavigation::type37_variant_name("gate.cvd", 0),
+        "gat2.pol"
+    );
+
+    let mut active37 = crate::openpal3::scene::mechanism_tests::node(37, 37, u16::MAX);
+    active37.name = "bridge.pol".to_string();
+    active37.position = Vec3::new(24., 0., 24.);
+    active37.active = 1;
+    let mut inactive37 = crate::openpal3::scene::mechanism_tests::node(38, 37, u16::MAX);
+    inactive37.name = "gate.cvd".to_string();
+    inactive37.position = Vec3::new(72., 0., 72.);
+    inactive37.active = 0;
+
+    let small_box = ScriptPathBox {
+        transform: radiance::math::Mat44::new_identity(),
+        size: Vec3::new(12., 12., 12.),
+    };
+    let wide_box = ScriptPathBox {
+        transform: radiance::math::Mat44::new_identity(),
+        size: Vec3::new(36., 12., 36.),
+    };
+    let layers = vec![ScriptInitialLayer {
+        width: 8,
+        height: 8,
+        origin: (0., 0.),
+        clearances: vec![0; 64],
+    }];
+    let nodes = vec![active37.clone(), inactive37.clone()];
+    let initial = ScriptInitialNavigation::new_with_global_switch(
+        &nodes,
+        &[
+            Some(ScriptLoadedModel {
+                kind: 2,
+                bounds: Some(small_box.clone()),
+            }),
+            Some(ScriptLoadedModel {
+                kind: 3,
+                bounds: Some(small_box.clone()),
+            }),
+        ],
+        layers,
+        ("fixture", "x"),
+        Some(false),
+    )
+    .unwrap();
+    let mut mutable = initial.to_mutable();
+
+    // Direct type37 restore updates metadata only without touching grids or model.
+    let grid_before: Vec<_> = (0..8)
+        .flat_map(|z| (0..8).map(move |x| (x, z)))
+        .map(|p| mutable.grid(0).unwrap().object_at(p))
+        .collect();
+    let mut saved37 = active37.clone();
+    saved37.w24 = 1 << 8;
+    let mut exclusions = Vec::new();
+    let applied = mutable
+        .restore_saved_records(
+            ("fixture", "x"),
+            &nodes,
+            &[ScriptSavedRecord {
+                node: &saved37,
+                work_state: 0,
+            }],
+            &mut exclusions,
+        )
+        .unwrap();
+    assert_eq!(applied, vec![0]);
+    assert!(mutable.object(0).unwrap().predicate.pass_state);
+    let grid_after: Vec<_> = (0..8)
+        .flat_map(|z| (0..8).map(move |x| (x, z)))
+        .map(|p| mutable.grid(0).unwrap().object_at(p))
+        .collect();
+    assert_eq!(grid_before, grid_after);
+
+    // Type23 global switch fans out to BOTH active and inactive type37 slots, preserving `active`.
+    let switched = mutable
+        .apply_type23_global_switch(&nodes, 0, |_slot, _node, _enabled| {
+            Ok((wide_box.clone(), 2))
+        })
+        .unwrap();
+    assert_eq!(switched, vec![0, 1]);
+    assert!(mutable.object(0).unwrap().predicate.pass_state);
+    assert!(mutable.object(0).unwrap().predicate.active);
+    assert!(mutable.object(1).unwrap().predicate.pass_state);
+    assert!(!mutable.object(1).unwrap().predicate.active);
+    // Active type37 with pass_state=true overrides clearance 0 to walkable.
+    assert!(mutable.cell(0, 2, 2).unwrap().walkable);
+    // Inactive type37 keeps clearance 0 unwalkable even with pass_state=true.
+    assert!(!mutable.cell(0, 6, 6).unwrap().walkable);
+
+    // Pose-aware queued Footprint event erases at live pose; pose-less event still fails closed.
+    assert!(
+        mutable
+            .apply_object_event(0, ScriptObjectEvent::Footprint(1))
+            .is_err()
+    );
+    mutable
+        .apply_object_event_at_pose(
+            0,
+            &nodes[0],
+            nodes[0].position,
+            nodes[0].rotation,
+            0.,
+            ScriptObjectEvent::Footprint(1),
+        )
+        .unwrap();
+    assert_eq!(mutable.grid(0).unwrap().object_at((2, 2)), None);
+}
+
+#[test]
+#[ignore = "requires PAL3_SCRIPT_OBJECT_MODEL_SWITCH_ORACLE from original type37/type23 model switch"]
+fn model_switch_and_type23_restore_match_original_grids_and_walkability() {
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_MODEL_SWITCH_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let decode_box = |bytes: &[serde_json::Value]| -> ScriptPathBox {
+        let raw: Vec<u8> = bytes.iter().map(|v| v.as_u64().unwrap() as u8).collect();
+        let f = |i: usize| f32::from_le_bytes(raw[i * 4..(i + 1) * 4].try_into().unwrap());
+        let mut transform = radiance::math::Mat44::new_zero();
+        for col in 0..4 {
+            for row in 0..4 {
+                transform[row][col] = f(col * 4 + row);
+            }
+        }
+        ScriptPathBox {
+            transform,
+            size: Vec3::new(f(16), f(17), f(18)),
+        }
+    };
+
+    let cases = native["cases"].as_array().unwrap();
+    let mut last_shifted: Option<(Vec<ScnNode>, ScriptMutableNavigation, ScriptPathBox)> = None;
+    for (case_index, case) in cases.iter().enumerate() {
+        let (nodes, initial) = native_initial_fixture_with_global_switch(
+            &case["initial"],
+            ("fixture", "x"),
+            Some(false),
+        );
+        let mut mutable = initial.to_mutable();
+        let old_kind = case["old_kind"].as_u64().unwrap() as u32;
+        let enabled = case["enabled"].as_u64().unwrap() as u8;
+        let success = case["success"].as_u64().unwrap() != 0;
+        let new_box = decode_box(case["new_box"].as_array().unwrap());
+        let new_kind = if success { 2 } else { 0 };
+        {
+            let obj = mutable.object_mut(42).unwrap();
+            obj.model_kind = old_kind;
+            obj.predicate.pass_state = true; // native 0x7f
+        }
+        let expected_name = ScriptMutableNavigation::type37_variant_name(&nodes[42].name, enabled);
+        assert_eq!(
+            format!("x\\{expected_name}"),
+            case["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["kind"] == "replace")
+                .unwrap()["name"]
+                .as_str()
+                .unwrap()
+        );
+        let result =
+            mutable.apply_type37_model_switch(42, &nodes[42], enabled, new_box.clone(), new_kind);
+        if !success {
+            // Native 429db0 leaves the stack OBB uninitialized when model_kind == 0;
+            // ScriptMutableNavigation fails closed without mutating grids or model state.
+            assert!(result.is_err(), "case {case_index} failed load must reject");
+            continue;
+        }
+        result.unwrap();
+        assert_eq!(
+            mutable.object(42).unwrap().model_kind,
+            case["final_kind"].as_u64().unwrap() as u32,
+            "case {case_index} final_kind"
+        );
+        assert_eq!(
+            mutable.object(42).unwrap().predicate.pass_state,
+            case["final_pass"].as_u64().unwrap() != 0,
+            "case {case_index} final_pass"
+        );
+        for layer in 0..2 {
+            for z in 0..8 {
+                for x in 0..8 {
+                    let index = (z * 8 + x) as usize;
+                    let owner = mutable.grid(layer).unwrap().object_at((x, z));
+                    assert_eq!(
+                        case["grids"][layer][index],
+                        owner.unwrap_or(255),
+                        "case {case_index} layer {layer} ({x},{z})"
+                    );
+                    let cell = mutable.cell(layer, x, z).unwrap();
+                    assert_eq!(
+                        case["walkable"][layer][index], cell.walkable,
+                        "case {case_index} layer {layer} ({x},{z}) walkable"
+                    );
+                }
+            }
+        }
+        if case["shifted"] == true {
+            last_shifted = Some((nodes, mutable, new_box));
+        }
+    }
+
+    // Six type23 global restore fanouts + four direct type37 restores on the final shifted state.
+    let (mut nodes, mut mutable, new_box) = last_shifted.unwrap();
+    nodes[45].node_type = 37;
+    nodes[45].name = "gate.cvd".to_string();
+    nodes[45].active = 0;
+    {
+        let second = mutable.object_mut(45).unwrap();
+        second.predicate.kind = 37;
+        second.predicate.active = false;
+    }
+    for (i, g) in native["global_restores"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let switched = g["switched"].as_u64().unwrap() as u8;
+        let expected = g["global_state"].as_u64().unwrap() as u8;
+        let slots = mutable
+            .apply_type23_global_switch(&nodes, switched, |_slot, node, enabled| {
+                assert_eq!(enabled, expected);
+                let name = ScriptMutableNavigation::type37_variant_name(&node.name, enabled);
+                let kind = if name.ends_with(".cvd") { 3 } else { 2 };
+                Ok((new_box.clone(), kind))
+            })
+            .unwrap();
+        assert_eq!(slots, vec![42, 45], "global_restore {i}");
+        assert_eq!(
+            mutable.object(42).unwrap().predicate.pass_state,
+            expected != 0
+        );
+        assert_eq!(
+            mutable.object(45).unwrap().predicate.pass_state,
+            expected != 0
+        );
+        assert!(!mutable.object(45).unwrap().predicate.active);
+        for layer in 0..2 {
+            for z in 0..8 {
+                for x in 0..8 {
+                    let index = (z * 8 + x) as usize;
+                    let owner = mutable.grid(layer).unwrap().object_at((x, z));
+                    assert_eq!(
+                        g["grids"][layer][index],
+                        owner.unwrap_or(255),
+                        "global_restore {i} layer {layer} ({x},{z})"
+                    );
+                }
+            }
+        }
+    }
+
+    for (i, r) in native["direct_restores"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let mut saved = nodes[42].clone();
+        saved.w24 = 127 << 8;
+        mutable.apply_type37_direct_restoration(42, &saved).unwrap();
+        assert!(mutable.object(42).unwrap().predicate.pass_state);
+        for layer in 0..2 {
+            for z in 0..8 {
+                for x in 0..8 {
+                    let index = (z * 8 + x) as usize;
+                    let owner = mutable.grid(layer).unwrap().object_at((x, z));
+                    assert_eq!(
+                        r["grids"][layer][index],
+                        owner.unwrap_or(255),
+                        "direct_restore {i} layer {layer} ({x},{z})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn mutable_navigation_destructor_and_live_visibility_path_search() {
+    use super::super::{ScriptObjectQueue, ScriptObjectTask};
+
+    // Blocking type1 object at the center of an 8x8 clearance-2 room.
+    let mut blocker = crate::openpal3::scene::mechanism_tests::node(1, 1, u16::MAX);
+    blocker.position = Vec3::new(42., 0., 42.);
+    blocker.active = 1;
+    let model = ScriptLoadedModel {
+        kind: 2,
+        bounds: Some(ScriptPathBox {
+            transform: radiance::math::Mat44::new_identity(),
+            size: Vec3::new(12., 12., 36.),
+        }),
+    };
+    let layers = vec![ScriptInitialLayer {
+        width: 8,
+        height: 8,
+        origin: (0., 0.),
+        clearances: vec![2; 64],
+    }];
+    let initial =
+        ScriptInitialNavigation::new(&[blocker], &[Some(model)], layers, ("fixture", "x")).unwrap();
+    let mut mutable = initial.to_mutable();
+
+    // Active blocker obstructs direct line of sight across (1,3) -> (6,3), but path routes around it.
+    assert!(!mutable.line_visible(0, (1, 3), (6, 3)));
+    let routed = mutable.find_path(0, (1, 3), (6, 3)).unwrap().unwrap();
+    assert!(routed.iter().any(|&(_, z)| z != 3));
+
+    let grid_before: Vec<_> = (0..8)
+        .flat_map(|z| (0..8).map(move |x| (x, z)))
+        .map(|p| mutable.grid(0).unwrap().object_at(p))
+        .collect();
+    let mut queue = ScriptObjectQueue::default();
+    queue
+        .push(ScriptObjectTask::Wait {
+            duration: 1.,
+            elapsed: 0.,
+        })
+        .unwrap();
+    queue.push(ScriptObjectTask::PassState(1)).unwrap();
+    assert_eq!(queue.len(), 2);
+
+    // Native 423880 destructor clears the queue and resets inline metadata without touching grid bytes.
+    mutable.destroy_object(0, Some(&mut queue)).unwrap();
+    assert!(queue.is_empty());
+    let destroyed = mutable.object(0).unwrap();
+    assert_eq!(destroyed.model_kind, 0);
+    assert!(!destroyed.predicate.active);
+    assert_eq!(destroyed.predicate.kind, 0);
+    assert!(destroyed.model_box.is_some());
+    let grid_after: Vec<_> = (0..8)
+        .flat_map(|z| (0..8).map(move |x| (x, z)))
+        .map(|p| mutable.grid(0).unwrap().object_at(p))
+        .collect();
+    assert_eq!(grid_before, grid_after);
+
+    // Retained grid stamps now resolve through raw terrain, restoring direct line of sight & straight path.
+    assert!(mutable.line_visible(0, (1, 3), (6, 3)));
+    let direct = mutable.find_path(0, (1, 3), (6, 3)).unwrap().unwrap();
+    assert!(direct.iter().all(|&(_, z)| z == 3));
+}
+
+#[test]
+#[ignore = "requires PAL3_SCRIPT_OBJECT_DESTRUCTOR_ORACLE and PAL3_SCRIPT_INITIAL_GRID_ORACLE from original 423880 destructor"]
+fn destructor_preserves_grids_clears_queues_and_recovers_raw_terrain() {
+    use super::super::{ScriptObjectQueue, ScriptObjectTask};
+
+    let destr: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_DESTRUCTOR_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let init: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_SCRIPT_INITIAL_GRID_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for (case_index, case) in destr["cases"].as_array().unwrap().iter().enumerate() {
+        let (nodes, initial) = native_initial_fixture(&init["cases"][2], ("fixture", "x"));
+        let mut mutable = initial.to_mutable();
+        let slot = case["slot"].as_u64().unwrap() as usize;
+        let count = case["count"].as_u64().unwrap() as usize;
+        let layer = nodes[slot].nav_layer as u8 as usize;
+        mutable
+            .grid_mut(layer)
+            .unwrap()
+            .write_rectangle(&mut [0, 0, 7, 7], slot as u8);
+        let mut queue = ScriptObjectQueue::default();
+        if count > 0 {
+            queue
+                .push(ScriptObjectTask::Wait {
+                    duration: 1.,
+                    elapsed: 0.,
+                })
+                .unwrap();
+            for index in 1..count {
+                queue
+                    .push(ScriptObjectTask::PassState((index & 1) as u32))
+                    .unwrap();
+            }
+        }
+        assert_eq!(queue.len(), count);
+        for l in 0..2 {
+            for z in 0..8 {
+                for x in 0..8 {
+                    let index = (z * 8 + x) as usize;
+                    let owner = mutable.grid(l).unwrap().object_at((x, z));
+                    assert_eq!(
+                        case["before"]["grids"][l][index],
+                        owner.unwrap_or(255),
+                        "case {case_index} before grid layer {l} ({x},{z})"
+                    );
+                    assert_eq!(
+                        case["before"]["walkable"][l][index],
+                        mutable.cell(l, x, z).unwrap().walkable,
+                        "case {case_index} before walkable layer {l} ({x},{z})"
+                    );
+                }
+            }
+        }
+        mutable.destroy_object(slot, Some(&mut queue)).unwrap();
+        assert_eq!(queue.len(), 0, "case {case_index} queue cleared");
+        let after = mutable.object(slot).unwrap();
+        assert_eq!(after.model_kind, 0);
+        assert!(!after.predicate.active);
+        assert_eq!(after.predicate.kind, 0);
+        for l in 0..2 {
+            for z in 0..8 {
+                for x in 0..8 {
+                    let index = (z * 8 + x) as usize;
+                    let owner = mutable.grid(l).unwrap().object_at((x, z));
+                    assert_eq!(
+                        case["after"]["grids"][l][index],
+                        owner.unwrap_or(255),
+                        "case {case_index} after grid layer {l} ({x},{z})"
+                    );
+                    assert_eq!(
+                        case["after"]["walkable"][l][index],
+                        mutable.cell(l, x, z).unwrap().walkable,
+                        "case {case_index} after walkable layer {l} ({x},{z})"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

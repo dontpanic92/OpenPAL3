@@ -49,9 +49,10 @@ pub use script_movement::{
 };
 pub use script_object_queue::{ScriptObjectEvent, ScriptObjectQueue, ScriptObjectTask};
 pub use script_path::{
-    ScriptInitialNavigation, ScriptInitialObject, ScriptPathCell, ScriptPathLayerRestoration,
-    ScriptPathLayerTransfer, ScriptPathObject, ScriptPathOccupancy, ScriptPathPositionRestoration,
-    ScriptPathRegistration, ScriptPathRestoration, ScriptPathRestorePose, find_script_path,
+    ScriptInitialNavigation, ScriptInitialObject, ScriptMutableNavigation, ScriptMutableObject,
+    ScriptPathCell, ScriptPathLayerRestoration, ScriptPathLayerTransfer, ScriptPathObject,
+    ScriptPathOccupancy, ScriptPathPositionRestoration, ScriptPathRegistration,
+    ScriptPathRestoration, ScriptPathRestorePose, ScriptSavedRecord, find_script_path,
     script_line_visible,
 };
 pub use script_route::{

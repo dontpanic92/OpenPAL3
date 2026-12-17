@@ -298,7 +298,7 @@ impl RoleController {
         let transform = self.entity.transform();
         let transform = transform.borrow();
         let matrix = transform.matrix();
-        [matrix[0][2], matrix[1][2], matrix[2][2]]
+        [-matrix[0][2], -matrix[1][2], -matrix[2][2]]
     }
 
     pub fn animation_bounds(&self, name: &str) -> Option<(Vec3, Vec3)> {
@@ -313,6 +313,18 @@ impl RoleController {
 
     pub fn active_animation_name(&self) -> String {
         self.active_anim_name.borrow().clone()
+    }
+
+    /// Native PAL3/PAL3A role action index for `EncounterContact::player_action` (`0x417420`).
+    pub(crate) fn native_action_index(&self) -> i32 {
+        match self.active_anim_name.borrow().to_ascii_lowercase().as_str() {
+            "c01" => 0,
+            "c02" => 1,
+            "c03" => 2,
+            "c15" => 3,
+            "c04" => 4,
+            _ => 0,
+        }
     }
 
     /// Actor-local transform for unreflected POL attachment geometry.
@@ -778,6 +790,32 @@ impl RoleController {
             .borrow_mut()
             .set_position(&pose.logical);
         self.script_pose.set(Some(pose));
+    }
+
+    pub(super) fn script_logical_height(&self) -> Option<f32> {
+        self.script_pose.get().map(|pose| pose.logical.y)
+    }
+
+    pub fn sync_external_position(&self, position: Vec3) {
+        if self.script_pose.get().is_none() {
+            return;
+        }
+        if self.place_script_position(position).is_none() {
+            self.sync_carried_position(position);
+        }
+    }
+
+    pub(super) fn sync_carried_position(&self, position: Vec3) {
+        if self.script_pose.get().is_none() {
+            return;
+        }
+        let physical = Vec3::new(position.x, 0., position.z);
+        self.set_script_pose(ScriptMotionPose {
+            physical,
+            ground: position,
+            logical: position,
+            previous: physical,
+        });
     }
 
     pub(crate) fn place_script_grid(&self, cell: (i32, i32)) -> Option<Vec3> {

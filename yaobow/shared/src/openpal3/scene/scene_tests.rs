@@ -864,6 +864,11 @@ fn monster_ai_chases_returns_home_and_pauses_on_input_lock() {
             .borrow_mut()
             .set_position(&Vec3::new(0., 0., 60.));
 
+        // Step 0: Locked RoleInput (<= 0) pauses a patrolling monster even inside proximity bubble.
+        scene.step_monsters(0.1, player_entity, 0);
+        assert_eq!(monster.monster_ai().unwrap().1, MonsterAiState::Paused);
+        monster.set_monster_ai_state(MonsterAiState::Patrol);
+
         // Step 1: Patrol -> Chase via MonsterAcquisition.
         scene.step_monsters(0.1, player_entity, 1);
         assert_eq!(monster.monster_ai().unwrap().1, MonsterAiState::Chase);
@@ -1005,18 +1010,21 @@ fn world_encounter_poll_detects_contact_respects_blockers_and_retires_owner() {
         monster
             .transform()
             .borrow_mut()
-            .set_position(&Vec3::new(0., 0., 0.));
+            .set_position(&Vec3::new(0., 0., 0.))
+            .look_at(&Vec3::new(0., 0., 100.));
         player
             .transform()
             .borrow_mut()
-            .set_position(&Vec3::new(0., 0., -100.));
+            .set_position(&Vec3::new(0., 0., -100.))
+            .look_at(&Vec3::new(0., 0., 100.));
         assert!(scene.poll_world_encounter(player, 1, 0).is_none());
 
         // Within combined default contact radii (12 + 12 = 24), distance = 15 >= 12.
         player
             .transform()
             .borrow_mut()
-            .set_position(&Vec3::new(0., 0., -15.));
+            .set_position(&Vec3::new(0., 0., -15.))
+            .look_at(&Vec3::new(0., 0., 100.));
 
         // Blocked by RoleInput counter <= 0 or active script wait.
         assert!(scene.poll_world_encounter(player, 0, 0).is_none());
@@ -1042,5 +1050,220 @@ fn world_encounter_poll_detects_contact_respects_blockers_and_retires_owner() {
         });
         assert!(!monster_rc.inner::<RoleController>().is_active());
         assert!(scene.poll_world_encounter(player, 1, 0).is_none());
+    }
+}
+
+#[test]
+fn world_encounter_poll_uses_live_script_logical_height_for_vertical_gate() {
+    use crate::openpal3::scene::ScriptMotionPose;
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (scene, instances) = fixture(game);
+        let (other_monster, _) = &instances[0];
+        let (monster, monster_rc) = &instances[1];
+        let (player, player_rc) = &instances[2];
+
+        other_monster
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(500., 0., 0.));
+
+        let monster_pos = Vec3::new(0., 0., 0.);
+        let elevated_player = Vec3::new(0., 80., -15.);
+        monster_rc
+            .inner::<RoleController>()
+            .set_script_pose(ScriptMotionPose {
+                physical: monster_pos,
+                ground: monster_pos,
+                logical: Vec3::new(0., 1., 0.),
+                previous: monster_pos,
+            });
+        player_rc
+            .inner::<RoleController>()
+            .set_script_pose(ScriptMotionPose {
+                physical: elevated_player,
+                ground: elevated_player,
+                logical: elevated_player,
+                previous: elevated_player,
+            });
+
+        // Despite flat NAV height = 0, live script_pose logical.y difference (79 > 30) blocks contact.
+        assert!(
+            scene.poll_world_encounter(player, 1, 0).is_none(),
+            "vertical logical height mismatch must block encounter contact ({})",
+            game.config_key()
+        );
+
+        // Once both actors share the same elevated logical height, contact succeeds.
+        let matching_monster = Vec3::new(0., 80., 0.);
+        monster_rc
+            .inner::<RoleController>()
+            .set_script_pose(ScriptMotionPose {
+                physical: matching_monster,
+                ground: matching_monster,
+                logical: matching_monster,
+                previous: matching_monster,
+            });
+        assert!(
+            scene.poll_world_encounter(player, 1, 0).is_some(),
+            "matching elevated logical heights must admit encounter contact ({})",
+            game.config_key()
+        );
+
+        // External player movement to a different elevation must refresh script_pose instead of leaving stale logical.y.
+        let lowered_player = Vec3::new(0., 0., -15.);
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&lowered_player);
+        player_rc
+            .inner::<RoleController>()
+            .sync_external_position(lowered_player);
+        assert!(
+            scene.poll_world_encounter(player, 1, 0).is_none(),
+            "sync_external_position must refresh stale script_pose height and block mismatched contact ({})",
+            game.config_key()
+        );
+        let _ = monster;
+    }
+}
+
+#[test]
+fn encounter_approach_follows_look_at_forward_for_enemies_behind() {
+    use crate::openpal3::combat::encounters::EncounterApproach;
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (scene, instances) = fixture(game);
+        let (monster, _) = &instances[0];
+        let (other_monster, _) = &instances[1];
+        let (player, _) = &instances[2];
+
+        other_monster
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(500., 0., 0.));
+
+        // EnemiesBehind: monster at (0,0,0) facing +Z approaches player at (0,0,15) also facing +Z.
+        monster
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 0.))
+            .look_at(&Vec3::new(0., 0., 100.));
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 15.))
+            .look_at(&Vec3::new(0., 0., 100.));
+        let trigger = scene
+            .poll_world_encounter(player, 1, 0)
+            .expect("expected contact from behind player");
+        assert_eq!(
+            trigger.approach,
+            EncounterApproach::EnemiesBehind,
+            "monster facing +Z behind player facing +Z must yield EnemiesBehind ({})",
+            game.config_key()
+        );
+    }
+}
+
+#[test]
+fn repel_flees_away_from_player_and_returns_home_past_sight_threshold() {
+    use crate::openpal3::{
+        scene::role_controller::{MonsterAiConfig, MonsterAiState},
+        states::persistent_state::EncounterHelpers,
+    };
+
+    let (scene, instances) = fixture(crate::GameType::PAL3);
+    let (other_monster, _) = &instances[0];
+    let (monster, monster_rc) = &instances[1];
+    let (player, _) = &instances[2];
+
+    other_monster
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(500., 0., 0.));
+    monster
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 0., 50.));
+    player
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 0., 0.));
+
+    let ctrl = monster_rc.inner::<RoleController>();
+    ctrl.set_monster_ai(MonsterAiConfig {
+        home: [0., 50.],
+        return_radius: 400.,
+        sight_radius: 100.,
+        walk_speed: 80.,
+        chase_speed: 120.,
+    });
+    ctrl.set_monster_ai_state(MonsterAiState::Chase);
+
+    let helpers = EncounterHelpers {
+        repel: true,
+        ..Default::default()
+    };
+
+    // Within sight_radius * 1.4 (140): monster must run AWAY from player (+Z), not stand idle.
+    scene.step_monsters_with_helpers(0.5, player, 1, helpers);
+    let pos_after_flee = monster.transform().borrow().position();
+    assert!(
+        pos_after_flee.z > 50. + 50.,
+        "repel should flee away from player (+Z), got z={}",
+        pos_after_flee.z
+    );
+    assert_eq!(ctrl.monster_ai().unwrap().1, MonsterAiState::Chase);
+
+    // Once distance exceeds sight_radius * 1.4 (140), monster transitions to ReturnHome.
+    scene.step_monsters_with_helpers(0.5, player, 1, helpers);
+    scene.step_monsters_with_helpers(0.016, player, 1, helpers);
+    assert_eq!(ctrl.monster_ai().unwrap().1, MonsterAiState::ReturnHome);
+}
+
+#[test]
+fn world_encounter_poll_blocks_when_player_plays_native_action_c04() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (scene, instances) = fixture(game);
+        let (other_monster, _) = &instances[0];
+        let (monster, _) = &instances[1];
+        let (player, player_rc) = &instances[2];
+
+        other_monster
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(500., 0., 0.));
+        monster
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 0.));
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., -15.));
+
+        let player_ctrl = player_rc.inner::<RoleController>();
+        let dummy_clip = player_ctrl.active_animation();
+
+        // Playing `c04` maps to native `player_action == 4` and blocks world encounters.
+        player_ctrl.play_anim_mesh(
+            "c04".into(),
+            dummy_clip.clone(),
+            RoleAnimationRepeatMode::Repeat(1),
+        );
+        assert_eq!(player_ctrl.native_action_index(), 4);
+        assert!(
+            scene.poll_world_encounter(player, 1, 0).is_none(),
+            "world encounter must be blocked while player plays c04 ({})",
+            game.app_name()
+        );
+
+        // Returning to `c01` (`player_action == 0`) restores normal encounter admission.
+        player_ctrl.play_anim_mesh("c01".into(), dummy_clip, RoleAnimationRepeatMode::Loop);
+        assert_eq!(player_ctrl.native_action_index(), 0);
+        assert!(
+            scene.poll_world_encounter(player, 1, 0).is_some(),
+            "world encounter should resume once player returns to c01 ({})",
+            game.app_name()
+        );
     }
 }

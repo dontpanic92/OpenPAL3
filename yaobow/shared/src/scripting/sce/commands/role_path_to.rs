@@ -87,6 +87,9 @@ impl SceCommand for SceCommandRolePathTo {
             .borrow_mut()
             .look_at(&look_at)
             .set_position(&new_position);
+        role_controller
+            .inner::<RoleController>()
+            .sync_external_position(new_position);
 
         if completed {
             role_controller.inner::<RoleController>().idle();

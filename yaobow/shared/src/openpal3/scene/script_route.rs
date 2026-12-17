@@ -112,6 +112,10 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 }
 
 impl ScriptRoute {
+    pub fn points(&self) -> &[Vec3] {
+        &self.points
+    }
+
     pub fn new(points: &[Vec3]) -> Result<Self> {
         ensure!(
             (2..=256).contains(&points.len()) && points.iter().copied().all(finite),

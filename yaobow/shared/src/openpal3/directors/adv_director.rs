@@ -627,6 +627,9 @@ impl AdventureDirectorProps {
                 .borrow_mut()
                 .look_at(&look_at)
                 .set_position(&target_position);
+            role_controller
+                .inner::<RoleController>()
+                .sync_external_position(target_position);
 
             self.sce_vm
                 .global_state_mut()
@@ -796,15 +799,6 @@ impl AdventureDirectorProps {
         );
         self.move_role(self.scene_manager.clone(), delta_sec, &moving_direction);
 
-        // Advance ambient NPC patrols (non-scripted townsfolk walking their
-        // authored loop). Scripted roles are untouched.
-        {
-            let scene_rc = self.scene_manager.scn_scene().unwrap();
-            scene_rc
-                .inner::<crate::openpal3::scene::ScnScene>()
-                .step_patrols(delta_sec);
-        }
-
         if self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3 {
             self.sce_vm
                 .global_state_mut()
@@ -817,6 +811,30 @@ impl AdventureDirectorProps {
             .global_state()
             .persistent_state()
             .encounter_helpers();
+        let monsters_active = self.sce_vm.global_state().story_battle().trial_enabled()
+            && !self.sce_vm.global_state().story_battle().suspended()
+            && self.sce_vm.state().asset_mgr().game().is_pal3_family();
+        let role_input_counter = self.sce_vm.global_state().role_input_counter();
+        if monsters_active
+            && let Some(player) = self
+                .scene_manager
+                .get_resolved_role(self.sce_vm.state(), -1)
+            && let Some(scene_rc) = self.scene_manager.scn_scene()
+        {
+            scene_rc
+                .inner::<crate::openpal3::scene::ScnScene>()
+                .step_monsters_with_helpers(delta_sec, &player, role_input_counter, helpers);
+        }
+
+        // Advance ambient NPC patrols and patrolling monsters after monster AI state
+        // transitions (so locked-input Patrol -> Paused prevents a 1-frame patrol step).
+        {
+            let scene_rc = self.scene_manager.scn_scene().unwrap();
+            scene_rc
+                .inner::<crate::openpal3::scene::ScnScene>()
+                .step_patrols(delta_sec);
+        }
+
         if helpers.sight
             && self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3
             && let Some(scene) = self.scene_manager.scene()
@@ -868,19 +886,14 @@ impl AdventureDirectorProps {
             }
         }
 
-        if self.sce_vm.global_state().story_battle().trial_enabled()
-            && !self.sce_vm.global_state().story_battle().suspended()
-            && self.sce_vm.state().asset_mgr().game().is_pal3_family()
-        {
+        if monsters_active {
             let trigger = self
                 .scene_manager
                 .get_resolved_role(self.sce_vm.state(), -1)
                 .and_then(|player| {
                     let scene_rc = self.scene_manager.scn_scene()?;
                     let scn = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
-                    let role_input_counter = self.sce_vm.global_state().role_input_counter();
-                    scn.step_monsters_with_helpers(delta_sec, &player, role_input_counter, helpers);
-                    let script_blocking = i32::from(self.sce_vm.state().context().is_running());
+                    let script_blocking = i32::from(self.sce_vm.has_active_script());
                     scn.poll_world_encounter(&player, role_input_counter, script_blocking)
                 });
             if let Some(trigger) = trigger {

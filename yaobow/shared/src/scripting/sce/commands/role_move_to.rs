@@ -71,6 +71,9 @@ impl SceCommand for SceCommandRoleMoveTo {
             .borrow_mut()
             .look_at(&Vec3::new(to.x, position.y, to.z))
             .set_position(&new_position);
+        role_controller
+            .inner::<RoleController>()
+            .sync_external_position(new_position);
 
         if completed {
             role_controller.inner::<RoleController>().idle();

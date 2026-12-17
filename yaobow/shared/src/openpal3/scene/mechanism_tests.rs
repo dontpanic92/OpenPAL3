@@ -6285,6 +6285,980 @@ fn initial_navigation_snapshot_is_enabled_for_pal3a() {
     let scene = scene_with_nav(vec![], "m17", gate_nav(), crate::GameType::PAL3A);
     scene.load_objects_for_test();
     assert!(scene.script_initial_navigation().is_ok());
+    assert!(scene.script_mutable_navigation().is_ok());
+}
+
+#[test]
+fn live_mutable_navigation_tracks_mechanism_activity_restoration_and_destruction() {
+    use crate::openpal3::loaders::nav_loader::{NavMap, NavMapPoint};
+    use crate::openpal3::scene::{ScriptObjectQueue, ScriptObjectTask, ScriptSavedRecord};
+    use radiance::comdef::IComponentImpl;
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let folder =
+        std::env::temp_dir().join(format!("yaobow-live-nav-{}-{unique}", std::process::id()));
+    let model_folder = folder.join("scene/m17/7");
+    std::fs::create_dir_all(&model_folder).unwrap();
+    std::fs::write(
+        model_folder.join("_wall.pol"),
+        pol_bounds_fixture([0., 0., 0., 12., 12., 36.]),
+    )
+    .unwrap();
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(&folder, None)),
+            game,
+        ));
+        let mut wall = node(91, 11, u16::MAX);
+        wall.name = "_wall.pol".into();
+        wall.position = Vec3::new(36., 0., 12.);
+        wall.active = 1;
+        wall.ladder_nav_coord1.0 = 0;
+
+        let mut gate = node(92, 5, u16::MAX);
+        gate.name = "_wall.pol".into();
+        gate.position = Vec3::new(36., 0., 0.);
+        gate.active = 1;
+        gate.path_waypoints = vec![Vec3::new(36., 0., 0.), Vec3::new(36., 0., 48.)];
+
+        let scene = ScnScene::new(
+            CoreScene::create(),
+            &assets,
+            "m17",
+            "7",
+            ScnFile {
+                cpk_name: "m17".into(),
+                scn_name: "7".into(),
+                scn_base_name: "7".into(),
+                scene_type: 0,
+                is_night: false,
+                skybox_id: 0,
+                roles: vec![],
+                nodes: vec![gate.clone(), wall.clone()],
+            },
+            NavFile {
+                version: 1,
+                unknown2: vec![],
+                maps: vec![NavMap {
+                    layer_triggers: None,
+                    min_coord: Vec3::new(0., 0., 0.),
+                    max_coord: Vec3::new(96., 0., 96.),
+                    width: 8,
+                    height: 8,
+                    map: (0..8)
+                        .map(|z| {
+                            (0..8)
+                                .map(|x| NavMapPoint {
+                                    height: 0.,
+                                    distance_to_border: if x == 3 && z >= 4 { 0 } else { 2 },
+                                })
+                                .collect()
+                        })
+                        .collect(),
+                }],
+            },
+        );
+
+        // Fail closed before object loading finishes.
+        assert!(scene.script_mutable_navigation().is_err());
+        scene.load_objects_for_test();
+
+        // Active wall blocks line of sight across row z=2 and forces detour.
+        assert!(!scene.script_live_cell(0, 3, 2).unwrap().unwrap().walkable);
+        assert!(!scene.script_live_line_visible(0, (1, 2), (6, 2)).unwrap());
+        let detour = scene
+            .script_live_find_path(0, (1, 2), (6, 2))
+            .unwrap()
+            .unwrap();
+        assert!(detour.iter().any(|&(_, z)| z != 2));
+
+        // Deactivating the mechanism unblocks live navigation while preserving historical snapshot.
+        scene.set_mechanism_active(91, false);
+        assert!(scene.script_live_cell(0, 3, 2).unwrap().unwrap().walkable);
+        assert!(scene.script_live_line_visible(0, (1, 2), (6, 2)).unwrap());
+        assert!(
+            !scene
+                .script_initial_navigation()
+                .unwrap()
+                .cell(0, 3, 2)
+                .unwrap()
+                .walkable
+        );
+
+        // Saved record restoration on slot 0 (type5, work_state=1, pass_state=1) bridges the chasm at (3,5).
+        assert!(!scene.script_live_cell(0, 3, 5).unwrap().unwrap().walkable);
+        assert!(!scene.script_live_line_visible(0, (1, 5), (6, 5)).unwrap());
+        let mut saved = gate.clone();
+        saved.active = 1;
+        saved.w24 = 1 << 8;
+        saved.position = Vec3::new(36., 0., 48.);
+        let mut exclusions = Vec::new();
+        let restored = scene
+            .restore_script_navigation_records(
+                ("m17", "7"),
+                &[ScriptSavedRecord {
+                    node: &saved,
+                    work_state: 1,
+                }],
+                &mut exclusions,
+            )
+            .unwrap();
+        assert_eq!(restored, vec![0]);
+        assert!(scene.script_live_cell(0, 3, 5).unwrap().unwrap().walkable);
+        assert!(scene.script_live_line_visible(0, (1, 5), (6, 5)).unwrap());
+
+        // Native 423880 destruction on slot 0 clears queue and reverts (3,5) to raw-terrain chasm.
+        let mut queue = ScriptObjectQueue::default();
+        queue
+            .push(ScriptObjectTask::Wait {
+                duration: 1.,
+                elapsed: 0.,
+            })
+            .unwrap();
+        scene.destroy_script_object(0, Some(&mut queue)).unwrap();
+        assert!(queue.is_empty());
+        assert!(!scene.script_live_cell(0, 3, 5).unwrap().unwrap().walkable);
+        assert!(!scene.script_live_line_visible(0, (1, 5), (6, 5)).unwrap());
+
+        // Unloading clears live mutable navigation.
+        scene.on_unloading();
+        assert!(scene.script_mutable_navigation().is_err());
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn scene_follow_planner_tracks_live_mutations_ground_heights_and_unload() {
+    use crate::openpal3::loaders::nav_loader::{NavMap, NavMapPoint};
+    use crate::openpal3::scene::{ScriptFollowPath, ScriptSavedRecord};
+    use radiance::comdef::IComponentImpl;
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let folder = std::env::temp_dir().join(format!(
+        "yaobow-follow-planner-{}-{unique}",
+        std::process::id()
+    ));
+    let model_folder = folder.join("scene/m17/7");
+    std::fs::create_dir_all(&model_folder).unwrap();
+    std::fs::write(
+        model_folder.join("_wall.pol"),
+        pol_bounds_fixture([0., 0., 0., 12., 12., 36.]),
+    )
+    .unwrap();
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(&folder, None)),
+            game,
+        ));
+        let mut wall = node(91, 11, u16::MAX);
+        wall.name = "_wall.pol".into();
+        wall.position = Vec3::new(36., 0., 12.);
+        wall.active = 1;
+        wall.ladder_nav_coord1.0 = 0;
+
+        let mut bridge = node(92, 5, u16::MAX);
+        bridge.name = "_wall.pol".into();
+        bridge.position = Vec3::new(36., 0., 0.);
+        bridge.active = 1;
+        bridge.path_waypoints = vec![Vec3::new(36., 0., 0.), Vec3::new(36., 0., 48.)];
+
+        let scene = ScnScene::new(
+            CoreScene::create(),
+            &assets,
+            "m17",
+            "7",
+            ScnFile {
+                cpk_name: "m17".into(),
+                scn_name: "7".into(),
+                scn_base_name: "7".into(),
+                scene_type: 0,
+                is_night: false,
+                skybox_id: 0,
+                roles: vec![],
+                nodes: vec![bridge.clone(), wall.clone()],
+            },
+            NavFile {
+                version: 1,
+                unknown2: vec![],
+                maps: vec![NavMap {
+                    layer_triggers: None,
+                    min_coord: Vec3::new(0., 0., 0.),
+                    max_coord: Vec3::new(96., 0., 96.),
+                    width: 8,
+                    height: 8,
+                    map: (0..8)
+                        .map(|z| {
+                            (0..8)
+                                .map(|x| NavMapPoint {
+                                    height: 7.5,
+                                    distance_to_border: if x == 3 && z >= 4 { 0 } else { 2 },
+                                })
+                                .collect()
+                        })
+                        .collect(),
+                }],
+            },
+        );
+
+        assert!(scene.script_follow_planner().is_err());
+        scene.load_objects_for_test();
+        let planner = scene.script_follow_planner().unwrap();
+
+        let start = Vec3::new(18., 0., 30.);
+        let target = Vec3::new(78., 0., 30.);
+        assert!(!planner.visible(start, target, 0));
+        match planner.rebuild(start, target, 0).unwrap() {
+            ScriptFollowPath::Route(route) => {
+                assert!(route.points().iter().all(|p| p.y == 7.5));
+                assert!(route.points().iter().any(|p| (p.z - 30.).abs() > 1.));
+            }
+            other => panic!("expected detour route, got {other:?}"),
+        }
+
+        // Native near check (< 144.0).
+        assert!(matches!(
+            planner
+                .rebuild(Vec3::new(18., 0., 30.), Vec3::new(20., 0., 30.), 0)
+                .unwrap(),
+            ScriptFollowPath::Near
+        ));
+
+        // Live mechanism deactivation updates the retained planner handle immediately.
+        scene.set_mechanism_active(91, false);
+        assert!(planner.visible(start, target, 0));
+        match planner.rebuild(start, target, 0).unwrap() {
+            ScriptFollowPath::Route(route) => {
+                assert!(route.points().iter().all(|p| (p.z - 30.).abs() < 1e-3));
+            }
+            other => panic!("expected direct route after unblock, got {other:?}"),
+        }
+
+        // Live bridge restoration makes chasm row z=5 visible through the same planner handle.
+        let chasm_start = Vec3::new(18., 0., 66.);
+        let chasm_end = Vec3::new(78., 0., 66.);
+        assert!(!planner.visible(chasm_start, chasm_end, 0));
+        let mut saved = bridge.clone();
+        saved.active = 1;
+        saved.w24 = 1 << 8;
+        saved.position = Vec3::new(36., 0., 48.);
+        let mut exclusions = Vec::new();
+        scene
+            .restore_script_navigation_records(
+                ("m17", "7"),
+                &[ScriptSavedRecord {
+                    node: &saved,
+                    work_state: 1,
+                }],
+                &mut exclusions,
+            )
+            .unwrap();
+        assert!(planner.visible(chasm_start, chasm_end, 0));
+
+        // Scene unload causes retained planner to fail closed.
+        scene.on_unloading();
+        assert!(!planner.visible(start, target, 0));
+        assert!(planner.rebuild(start, target, 0).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn role_controller_follow_integrates_with_scene_planner_live_mutations_and_unload() {
+    use super::RoleController;
+    use super::script_movement::ScriptMotionPose;
+    use radiance::comdef::IComponentImpl;
+    let folder =
+        std::env::temp_dir().join(format!("openpal3-role-scene-follow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let model_folder = folder.join("scene/m17/7");
+    std::fs::create_dir_all(&model_folder).unwrap();
+    std::fs::write(
+        model_folder.join("_wall.pol"),
+        pol_bounds_fixture([0., 0., 0., 12., 12., 36.]),
+    )
+    .unwrap();
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut wall = node(91, 11, u16::MAX);
+        wall.name = "_wall.pol".into();
+        wall.position = Vec3::new(36., 0., 12.);
+        wall.active = 1;
+        wall.ladder_nav_coord1.0 = 0;
+
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(&folder, None)),
+            game,
+        ));
+        let scene = ScnScene::new(
+            CoreScene::create(),
+            &assets,
+            "m17",
+            "7",
+            ScnFile {
+                cpk_name: "m17".into(),
+                scn_name: "7".into(),
+                scn_base_name: "7".into(),
+                scene_type: 0,
+                is_night: false,
+                skybox_id: 0,
+                roles: vec![],
+                nodes: vec![wall],
+            },
+            NavFile {
+                version: 1,
+                unknown2: vec![],
+                maps: vec![NavMap {
+                    layer_triggers: None,
+                    min_coord: Vec3::new(0., 0., 0.),
+                    max_coord: Vec3::new(96., 0., 96.),
+                    width: 8,
+                    height: 8,
+                    map: vec![
+                        vec![
+                            NavMapPoint {
+                                height: 7.5,
+                                distance_to_border: 2,
+                            };
+                            8
+                        ];
+                        8
+                    ],
+                }],
+            },
+        );
+        scene.load_objects_for_test();
+
+        let entity = CoreEntity::create("ROLE_0".into(), true);
+        let (rc, _) =
+            super::role_controller::actor_animation_tests::fixture_for_game(entity.clone(), game);
+        let role = rc.inner::<RoleController>();
+        role.set_script_height_navigation(scene.nav_rc());
+        role.set_active(true);
+        let start = Vec3::new(18., 7.5, 30.);
+        role.set_script_pose(ScriptMotionPose {
+            physical: start,
+            ground: start,
+            logical: Vec3::new(start.x, start.y + 1., start.z),
+            previous: start,
+        });
+
+        let target = Vec3::new(78., 7.5, 30.);
+        let planner = scene.script_follow_planner().unwrap();
+        role.start_script_follow(target, 0, true, [80., 800.], planner.clone())
+            .unwrap();
+        // Stepping the role moves it along the live detour route around the blocking wall.
+        for _ in 0..8 {
+            role.on_updating(0.05);
+        }
+        let moved = entity.transform().borrow().position();
+        assert!(
+            (moved.x - start.x).abs() > 0.5 || (moved.z - start.z).abs() > 0.5,
+            "role should advance along live SceneScriptFollowPlanner route ({})",
+            game.config_key()
+        );
+        assert!(
+            (moved.y - 8.5).abs() < 1e-3,
+            "role logical Y should stay grounded at NavMap height 7.5 + 1.0, got {} ({})",
+            moved.y,
+            game.config_key()
+        );
+
+        // Removing the wall live lets a forced follow refresh replan directly across z=30.
+        scene.set_mechanism_active(91, false);
+        role.start_script_follow(target, 0, true, [80., 800.], planner.clone())
+            .unwrap();
+        role.on_updating(0.05);
+
+        // After scene unload, follow requests against the retained planner fail closed.
+        scene.on_unloading();
+        assert!(
+            role.start_script_follow(target, 0, true, [80., 800.], planner)
+                .is_err()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn monster_acquisition_visibility_respects_live_mutable_navigation_walls() {
+    use super::{MonsterAiConfig, MonsterAiState, RoleController};
+    use crate::openpal3::loaders::scn_loader::ScnRole;
+    let folder = std::env::temp_dir().join(format!("openpal3-monster-los-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let model_folder = folder.join("scene/m17/7");
+    std::fs::create_dir_all(&model_folder).unwrap();
+    std::fs::write(
+        model_folder.join("_wall.pol"),
+        pol_bounds_fixture([0., 0., 0., 48., 12., 12.]),
+    )
+    .unwrap();
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut wall = node(91, 11, u16::MAX);
+        wall.name = "_wall.pol".into();
+        wall.position = Vec3::new(12., 0., 84.);
+        wall.active = 1;
+        wall.ladder_nav_coord1.0 = 0;
+
+        let monster_role = ScnRole {
+            index: 1,
+            b1: 2,
+            name: "test".into(),
+            w42: 0,
+            facing: 0.,
+            nav_layer: 0,
+            position_x: 30.,
+            position_z: 18.,
+            flag_0x54: 1,
+            dw58: 0,
+            sce_proc_id: 0,
+            dw60: 0,
+            action_name: "c01".into(),
+            dw74: 1001,
+            dw78: 0,
+            dw7c: 0,
+            path_mode: 1,
+            waypoint_count: 0,
+            patrol_path: vec![],
+            dw148: 0,
+            dw14c: 0,
+            move_speed: 0,
+            dw154: vec![],
+        };
+
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(&folder, None)),
+            game,
+        ));
+        let scene = ScnScene::new(
+            CoreScene::create(),
+            &assets,
+            "m17",
+            "7",
+            ScnFile {
+                cpk_name: "m17".into(),
+                scn_name: "7".into(),
+                scn_base_name: "7".into(),
+                scene_type: 0,
+                is_night: false,
+                skybox_id: 0,
+                roles: vec![monster_role],
+                nodes: vec![wall],
+            },
+            NavFile {
+                version: 1,
+                unknown2: vec![],
+                maps: vec![NavMap {
+                    layer_triggers: None,
+                    min_coord: Vec3::new(0., 0., 0.),
+                    max_coord: Vec3::new(96., 0., 240.),
+                    width: 8,
+                    height: 20,
+                    map: vec![
+                        vec![
+                            NavMapPoint {
+                                height: 0.,
+                                distance_to_border: 2,
+                            };
+                            8
+                        ];
+                        20
+                    ],
+                }],
+            },
+        );
+        scene.load_objects_for_test();
+
+        let player_entity = CoreEntity::create("ROLE_0".into(), true);
+        let (player_rc, _) = super::role_controller::actor_animation_tests::fixture_for_game(
+            player_entity.clone(),
+            game,
+        );
+        player_entity.add_component(
+            crate::openpal3::comdef::IRoleController::uuid(),
+            player_rc
+                .query_interface::<radiance::comdef::IComponent>()
+                .unwrap(),
+        );
+        player_rc.inner::<RoleController>().set_active(true);
+        player_entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(30., 0., 162.));
+
+        let monster_entity = CoreEntity::create("MONSTER_1".into(), true);
+        let (monster_rc, _) = super::role_controller::actor_animation_tests::fixture_for_game(
+            monster_entity.clone(),
+            game,
+        );
+        monster_entity.add_component(
+            crate::openpal3::comdef::IRoleController::uuid(),
+            monster_rc
+                .query_interface::<radiance::comdef::IComponent>()
+                .unwrap(),
+        );
+        let monster = monster_rc.inner::<RoleController>();
+        monster.set_active(true);
+        monster.set_script_height_navigation(scene.nav_rc());
+        monster_entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(30., 0., 18.))
+            .look_at(&Vec3::new(30., 0., 162.));
+        monster.set_monster_ai(MonsterAiConfig {
+            home: [30., 18.],
+            sight_radius: 300.,
+            return_radius: 500.,
+            walk_speed: 60.,
+            chase_speed: 120.,
+        });
+        scene.register_source_role_for_test(0, monster_entity.clone());
+
+        // Wall at z=84 blocks sight between monster (z=18) and player (z=162, dist=144 >= 120).
+        scene.step_monsters(0.05, &player_entity, 1);
+        assert_eq!(
+            monster.monster_ai().unwrap().1,
+            MonsterAiState::Patrol,
+            "active kind=11 wall must block monster sight ({})",
+            game.config_key()
+        );
+
+        // Removing the wall live still does NOT acquire while the monster faces away (-Z).
+        scene.set_mechanism_active(91, false);
+        monster_entity
+            .transform()
+            .borrow_mut()
+            .look_at(&Vec3::new(30., 0., -100.));
+        scene.step_monsters(0.05, &player_entity, 1);
+        assert_eq!(
+            monster.monster_ai().unwrap().1,
+            MonsterAiState::Patrol,
+            "monster facing away (-Z) must not acquire player at +Z ({})",
+            game.config_key()
+        );
+
+        // Turning the monster back toward the player (+Z) unblocks sight -> Patrol -> Chase.
+        monster_entity
+            .transform()
+            .borrow_mut()
+            .look_at(&Vec3::new(30., 0., 162.));
+        scene.step_monsters(0.05, &player_entity, 1);
+        assert_eq!(
+            monster.monster_ai().unwrap().1,
+            MonsterAiState::Chase,
+            "deactivating wall and facing player must unblock monster sight ({})",
+            game.config_key()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn restore_mechanisms_syncs_live_mutable_navigation_and_follow_planner() {
+    let folder = std::env::temp_dir().join(format!(
+        "openpal3_restore_mech_live_nav_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    let model_folder = folder.join("scene/m17/7");
+    std::fs::create_dir_all(&model_folder).unwrap();
+    std::fs::write(
+        model_folder.join("_wall.pol"),
+        pol_bounds_fixture([0., 0., 0., 48., 12., 12.]),
+    )
+    .unwrap();
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut wall = node(91, 11, u16::MAX);
+        wall.name = "_wall.pol".into();
+        wall.position = Vec3::new(12., 0., 84.);
+        wall.active = 1;
+        wall.ladder_nav_coord1.0 = 0;
+
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(&folder, None)),
+            game,
+        ));
+        let make_scene = || {
+            let s = ScnScene::new(
+                CoreScene::create(),
+                &assets,
+                "m17",
+                "7",
+                ScnFile {
+                    cpk_name: "m17".into(),
+                    scn_name: "7".into(),
+                    scn_base_name: "7".into(),
+                    scene_type: 0,
+                    is_night: false,
+                    skybox_id: 0,
+                    roles: vec![],
+                    nodes: vec![wall.clone()],
+                },
+                NavFile {
+                    version: 1,
+                    unknown2: vec![],
+                    maps: vec![NavMap {
+                        layer_triggers: None,
+                        min_coord: Vec3::new(0., 0., 0.),
+                        max_coord: Vec3::new(96., 0., 240.),
+                        width: 8,
+                        height: 20,
+                        map: vec![
+                            vec![
+                                NavMapPoint {
+                                    height: 0.,
+                                    distance_to_border: 2,
+                                };
+                                8
+                            ];
+                            20
+                        ],
+                    }],
+                },
+            );
+            s.load_objects_for_test();
+            s
+        };
+
+        let scene = make_scene();
+        assert!(
+            !scene.script_live_line_visible(0, (2, 1), (2, 13)).unwrap(),
+            "active wall must block initial live LOS ({})",
+            game.config_key()
+        );
+
+        scene.set_mechanism_active(91, false);
+        scene.get_root_object(91).unwrap().set_visible(false);
+        assert!(
+            scene.script_live_line_visible(0, (2, 1), (2, 13)).unwrap(),
+            "deactivating wall must unblock live LOS ({})",
+            game.config_key()
+        );
+
+        let mut saved = PersistentState::new("OpenPAL3".into());
+        scene.snapshot_mechanisms(&mut saved);
+
+        // Restoring an empty state resets live mutable navigation back to initial active wall.
+        let empty = PersistentState::new("OpenPAL3".into());
+        scene.restore_mechanisms(&empty);
+        assert!(
+            !scene.script_live_line_visible(0, (2, 1), (2, 13)).unwrap(),
+            "restoring empty state must reset live mutable navigation ({})",
+            game.config_key()
+        );
+
+        // Restoring the saved inactive-wall state onto a freshly loaded scene unblocks live LOS.
+        let reloaded = make_scene();
+        assert!(
+            !reloaded
+                .script_live_line_visible(0, (2, 1), (2, 13))
+                .unwrap()
+        );
+        reloaded.restore_mechanisms(&saved);
+        assert!(
+            reloaded
+                .script_live_line_visible(0, (2, 1), (2, 13))
+                .unwrap(),
+            "restore_mechanisms must sync inactive wall into live mutable navigation ({})",
+            game.config_key()
+        );
+        let planner = reloaded.script_follow_planner().unwrap();
+        assert!(
+            planner.visible(Vec3::new(30., 0., 18.), Vec3::new(30., 0., 162.), 0),
+            "follow planner must see unblocked LOS after restore_mechanisms ({})",
+            game.config_key()
+        );
+        let super::ScriptFollowPath::Route(route) = planner
+            .rebuild(Vec3::new(30., 0., 18.), Vec3::new(30., 0., 162.), 0)
+            .unwrap()
+        else {
+            panic!(
+                "restored inactive wall must rebuild a direct follow route ({})",
+                game.config_key()
+            );
+        };
+        assert!(
+            route.points().iter().all(|p| (p.x - 30.).abs() < 1e-3),
+            "restored inactive wall must yield direct straight follow route without detour ({})",
+            game.config_key()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn world_encounter_poll_respects_live_mechanism_node_wait_state() {
+    let folder = std::env::temp_dir().join(format!(
+        "openpal3_encounter_node_wait_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut bridge = node(10, 22, u16::MAX);
+        bridge.position = Vec3::new(0., 0., 0.);
+        bridge.active = 1;
+        bridge.dw184 = vec![0, 50f32.to_bits()];
+
+        let monster_role = crate::openpal3::loaders::scn_loader::ScnRole {
+            index: 1,
+            b1: 2,
+            name: "test".into(),
+            w42: 0,
+            facing: 0.,
+            nav_layer: 0,
+            position_x: 0.,
+            position_z: 0.,
+            flag_0x54: 1,
+            dw58: 0,
+            sce_proc_id: 0,
+            dw60: 0,
+            action_name: "c01".into(),
+            dw74: 7301,
+            dw78: 0,
+            dw7c: 0,
+            path_mode: 1,
+            waypoint_count: 0,
+            patrol_path: vec![],
+            dw148: 0,
+            dw14c: 0,
+            move_speed: 0,
+            dw154: vec![],
+        };
+
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(&folder, None)),
+            game,
+        ));
+        let scene = ScnScene::new(
+            CoreScene::create(),
+            &assets,
+            "m17",
+            "7",
+            ScnFile {
+                cpk_name: "m17".into(),
+                scn_name: "7".into(),
+                scn_base_name: "7".into(),
+                scene_type: 0,
+                is_night: false,
+                skybox_id: 0,
+                roles: vec![monster_role],
+                nodes: vec![bridge],
+            },
+            NavFile {
+                version: 1,
+                unknown2: vec![],
+                maps: vec![NavMap {
+                    layer_triggers: None,
+                    min_coord: Vec3::new(-120., 0., -120.),
+                    max_coord: Vec3::new(120., 0., 120.),
+                    width: 20,
+                    height: 20,
+                    map: vec![
+                        vec![
+                            NavMapPoint {
+                                height: 0.,
+                                distance_to_border: 2,
+                            };
+                            20
+                        ];
+                        20
+                    ],
+                }],
+            },
+        );
+        scene.load_objects_for_test();
+
+        let player_entity = CoreEntity::create("ROLE_0".into(), true);
+        let (player_rc, _) = super::role_controller::actor_animation_tests::fixture_for_game(
+            player_entity.clone(),
+            game,
+        );
+        player_entity.add_component(
+            crate::openpal3::comdef::IRoleController::uuid(),
+            player_rc
+                .query_interface::<radiance::comdef::IComponent>()
+                .unwrap(),
+        );
+        player_rc
+            .inner::<super::role_controller::RoleController>()
+            .set_active(true);
+        player_entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., -15.));
+
+        let monster_entity = CoreEntity::create("MONSTER_1".into(), true);
+        let (monster_rc, _) = super::role_controller::actor_animation_tests::fixture_for_game(
+            monster_entity.clone(),
+            game,
+        );
+        monster_entity.add_component(
+            crate::openpal3::comdef::IRoleController::uuid(),
+            monster_rc
+                .query_interface::<radiance::comdef::IComponent>()
+                .unwrap(),
+        );
+        monster_rc
+            .inner::<super::role_controller::RoleController>()
+            .set_active(true);
+        monster_entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 0.));
+        scene.register_source_role_for_test(0, monster_entity.clone());
+
+        assert_eq!(scene.encounter_blocking_node_count(), 0);
+        assert!(
+            scene.poll_world_encounter(&player_entity, 1, 0).is_some(),
+            "idle mechanism must not block world encounter ({})",
+            game.config_key()
+        );
+
+        // Triggering the bridge puts it in motion (node_wait_state.state == 1), blocking encounters.
+        scene.trigger_mechanism(10);
+        assert_eq!(scene.encounter_blocking_node_count(), 1);
+        assert!(
+            scene.poll_world_encounter(&player_entity, 1, 0).is_none(),
+            "in-flight mechanism must block world encounter ({})",
+            game.config_key()
+        );
+
+        // Completing the bridge motion clears the wait blocker and unblocks encounters.
+        scene.update_mechanisms(10.);
+        assert_eq!(scene.encounter_blocking_node_count(), 0);
+        assert!(
+            scene.poll_world_encounter(&player_entity, 1, 0).is_some(),
+            "settled mechanism must unblock world encounter ({})",
+            game.config_key()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn update_mechanisms_syncs_live_mutable_navigation_when_mechanism_deactivates() {
+    let folder = std::env::temp_dir().join(format!(
+        "openpal3_update_mech_nav_sync_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    let model_folder = folder.join("scene/m09/1");
+    std::fs::create_dir_all(&model_folder).unwrap();
+    std::fs::write(
+        model_folder.join("_barrier.pol"),
+        pol_bounds_fixture([0., 0., 0., 120., 12., 12.]),
+    )
+    .unwrap();
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut pickup = node(41, 41, u16::MAX);
+        pickup.name = "_barrier.pol".into();
+        pickup.position = Vec3::new(0., 0., 48.);
+        pickup.active = 1;
+        pickup.ladder_nav_coord1.0 = 6601;
+        pickup.ladder_nav_coord2.0 = 25;
+
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(&folder, None)),
+            game,
+        ));
+        let core_scene = CoreScene::create();
+        let scene = ScnScene::new(
+            core_scene.clone(),
+            &assets,
+            "m09",
+            "1",
+            ScnFile {
+                cpk_name: "m09".into(),
+                scn_name: "1".into(),
+                scn_base_name: "1".into(),
+                scene_type: 0,
+                is_night: false,
+                skybox_id: 0,
+                roles: vec![],
+                nodes: vec![pickup],
+            },
+            NavFile {
+                version: 1,
+                unknown2: vec![],
+                maps: vec![NavMap {
+                    layer_triggers: None,
+                    min_coord: Vec3::new(0., 0., 0.),
+                    max_coord: Vec3::new(120., 0., 120.),
+                    width: 10,
+                    height: 10,
+                    map: vec![
+                        vec![
+                            NavMapPoint {
+                                height: 0.,
+                                distance_to_border: 2,
+                            };
+                            10
+                        ];
+                        10
+                    ],
+                }],
+            },
+        );
+        scene.load_objects_for_test();
+        let planner = scene.script_follow_planner().unwrap();
+        let start = Vec3::new(30., 0., 18.);
+        let goal = Vec3::new(30., 0., 90.);
+
+        assert!(
+            !scene.script_live_line_visible(0, (2, 1), (2, 7)).unwrap(),
+            "active kind-41 pickup must block live visibility ({})",
+            game.config_key()
+        );
+        assert!(
+            !planner.visible(start, goal, 0),
+            "follow planner must see active kind-41 pickup ({})",
+            game.config_key()
+        );
+
+        // Claiming the pickup in update_mechanisms flips mechanism.active to false.
+        let player = CoreEntity::create("ROLE_0".into(), true);
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 48.));
+        core_scene.add_entity(player.clone());
+        scene.set_mechanism_player(Some((player, 0)));
+        assert_eq!(
+            scene.interact_mechanism(0, &Vec3::new(0., 0., 48.)),
+            Some(None)
+        );
+        scene.update_mechanisms(0.);
+
+        assert!(
+            scene.script_live_line_visible(0, (2, 1), (2, 7)).unwrap(),
+            "claimed kind-41 pickup must clear live visibility blocker ({})",
+            game.config_key()
+        );
+        assert!(
+            planner.visible(start, goal, 0),
+            "follow planner must see cleared kind-41 pickup after update_mechanisms ({})",
+            game.config_key()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]
@@ -6985,6 +7959,85 @@ fn native_path_gate_terrain_tracks_activity_and_scene_restore() {
     restored.restore_mechanisms(&saved);
     assert_eq!(clearance(&restored), 2);
     assert_eq!(restored.nav().get(0, 2, 0).unwrap().distance_to_border, 5);
+}
+
+#[test]
+fn m09_group2_gate_syncs_live_mutable_navigation_across_active_restore_and_update() {
+    let corridor_nav = || NavFile {
+        version: 1,
+        maps: vec![NavMap {
+            layer_triggers: None,
+            min_coord: Vec3::new(0., 0., 0.),
+            max_coord: Vec3::new(48., 0., 12.),
+            width: 4,
+            height: 1,
+            map: vec![vec![
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 2,
+                },
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 0x0202,
+                },
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 0x0205,
+                },
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 2,
+                },
+            ]],
+        }],
+        unknown2: vec![],
+    };
+    let mut gate = node(31, 31, u16::MAX);
+    gate.ladder_nav_coord1.0 = -2;
+    let nodes = vec![gate];
+    let scene = scene_with_nav(nodes.clone(), "m09", corridor_nav(), crate::GameType::PAL3);
+    scene.load_objects_for_test();
+    let planner = scene.script_follow_planner().unwrap();
+    let live_clearance = |scene: &ScnScene| {
+        scene
+            .script_live_cell(0, 2, 0)
+            .unwrap()
+            .unwrap()
+            .clearance
+    };
+
+    // Initial m09 group-2 gate closes clearance to 0 in live mutable navigation.
+    assert_eq!(live_clearance(&scene), 0);
+    assert!(!scene.script_live_line_visible(0, (0, 0), (3, 0)).unwrap());
+    assert!(!planner.visible(Vec3::new(6., 0., 6.), Vec3::new(42., 0., 6.), 0));
+
+    // Deactivating / reactivating mechanism syncs live clearances and planner visibility.
+    scene.set_mechanism_active(31, false);
+    assert_eq!(live_clearance(&scene), 2);
+    assert!(scene.script_live_line_visible(0, (0, 0), (3, 0)).unwrap());
+    assert!(planner.visible(Vec3::new(6., 0., 6.), Vec3::new(42., 0., 6.), 0));
+
+    scene.set_mechanism_active(31, true);
+    assert_eq!(live_clearance(&scene), 0);
+    assert!(!scene.script_live_line_visible(0, (0, 0), (3, 0)).unwrap());
+
+    // Triggering and completing the gate in update_mechanisms unblocks live mutable navigation.
+    scene.trigger_mechanism(31);
+    scene.update_mechanisms(3.);
+    assert_eq!(live_clearance(&scene), 2);
+    assert!(scene.script_live_line_visible(0, (0, 0), (3, 0)).unwrap());
+    assert!(planner.visible(Vec3::new(6., 0., 6.), Vec3::new(42., 0., 6.), 0));
+
+    // Restoring saved inactive gate state syncs live mutable navigation on a fresh scene.
+    scene.set_mechanism_active(31, false);
+    let mut saved = PersistentState::new("OpenPAL3".into());
+    scene.snapshot_mechanisms(&mut saved);
+    let restored = scene_with_nav(nodes, "m09", corridor_nav(), crate::GameType::PAL3);
+    restored.load_objects_for_test();
+    assert_eq!(live_clearance(&restored), 0);
+    restored.restore_mechanisms(&saved);
+    assert_eq!(live_clearance(&restored), 2);
+    assert!(restored.script_live_line_visible(0, (0, 0), (3, 0)).unwrap());
 }
 
 #[test]

@@ -512,6 +512,14 @@ fn run_trials(native_ui: bool) {
                     .current
                     .mp
                     < initial_enemy_mp;
+                if native_ui && xue_trial && enemy_acted && max_rounds == i32::MAX {
+                    active
+                        .host
+                        .commands_mut_for_test()
+                        .battle_mut_for_test()
+                        .timeline_mut()
+                        .hold_actor(source, false);
+                }
                 if active.result.is_none()
                     && (outcome == BattleOutcome::Victory || xue_trial)
                     && max_rounds == i32::MAX
@@ -560,6 +568,20 @@ fn run_trials(native_ui: bool) {
                                 .battle_mut_for_test()
                                 .timeline_mut();
                             timeline.set_progress(open, 0, 0, false);
+                            timeline.hold_actor(open, true);
+                            active.host.cancel_selection();
+                        } else if xue_trial && max_rounds == i32::MAX && !enemy_acted {
+                            let timeline = active
+                                .host
+                                .commands_mut_for_test()
+                                .battle_mut_for_test()
+                                .timeline_mut();
+                            timeline.set_progress(
+                                open,
+                                crate::openpal3::combat::timeline::READY_THRESHOLD - 1,
+                                0,
+                                false,
+                            );
                             timeline.hold_actor(open, true);
                             active.host.cancel_selection();
                         } else if !active.host.select_defend() {

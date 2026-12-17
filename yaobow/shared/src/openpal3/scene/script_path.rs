@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use radiance::math::Vec3;
 use std::collections::HashMap;
 
-use super::{ScriptPathBox, ScriptPathFootprint};
+use super::{ScriptObjectEvent, ScriptPathBox, ScriptPathFootprint, ScriptSwitchNavigation};
 use crate::openpal3::loaders::scn_loader::ScnNode;
 
 type Coord = (i32, i32);
@@ -31,11 +31,23 @@ pub struct ScriptPathRegistration {
 
 impl ScriptPathRegistration {
     pub fn initial_for_node(node: &ScnNode) -> Result<Self> {
-        Self::initial_with_flags(node, node.script_flags())
+        Self::initial_with_flags(node, node.script_flags(), None)
     }
 
-    fn initial_with_flags(node: &ScnNode, runtime_flags: u8) -> Result<Self> {
-        let object = ScriptPathObject::initial_for_node(node)?;
+    pub fn initial_for_node_with_global_switch(
+        node: &ScnNode,
+        global_switch_state: Option<bool>,
+    ) -> Result<Self> {
+        Self::initial_with_flags(node, node.script_flags(), global_switch_state)
+    }
+
+    fn initial_with_flags(
+        node: &ScnNode,
+        runtime_flags: u8,
+        global_switch_state: Option<bool>,
+    ) -> Result<Self> {
+        let object =
+            ScriptPathObject::initial_for_node_with_global_switch(node, global_switch_state)?;
         let (model_footprint, handled) = match object.kind {
             _ if node.name == "+3" => (false, true),
             5 | 7 => (true, false),
@@ -49,7 +61,7 @@ impl ScriptPathRegistration {
             | 26
             | 29..=30
             | 33..=34
-            | 38
+            | 37..=38
             | 40..=42 => (true, true),
             25 => (object.substate == 0, true),
             28 => (object.substate == 1, true),
@@ -81,6 +93,13 @@ impl ScriptPathObject {
 
     /// Initial navigation metadata only; native actions can subsequently change pass-state.
     pub fn initial_for_node(node: &ScnNode) -> Result<Self> {
+        Self::initial_for_node_with_global_switch(node, None)
+    }
+
+    pub fn initial_for_node_with_global_switch(
+        node: &ScnNode,
+        global_switch_state: Option<bool>,
+    ) -> Result<Self> {
         let kind = node.node_type as u8;
         let substate = node.ladder_nav_coord1.0 as u32;
         let authored = node.w24 >> 8 != 0;
@@ -95,7 +114,9 @@ impl ScriptPathObject {
                 22 => node.ladder_nav_coord2.1 as u8 != 0,
                 25 if substate == 0 => false,
                 28 if substate == 1 => node.switch_state != 0,
-                37 => bail!("PAL3 type37 navigation initialization requires its model-state owner"),
+                37 => global_switch_state.context(
+                    "PAL3 type37 navigation initialization requires its model-state owner",
+                )?,
                 _ => authored,
             }
         };
@@ -325,9 +346,12 @@ pub(super) struct ScriptInitialLayer {
     pub clearances: Vec<u8>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ScriptInitialObject {
     pub predicate: ScriptPathObject,
+    pub layer: usize,
+    pub position: Vec3,
+    pub yaw: f32,
     pub model_kind: u32,
     pub model_box: Option<ScriptPathBox>,
     pub footprint: Option<ScriptPathFootprint>,
@@ -339,6 +363,8 @@ pub struct ScriptInitialObject {
 pub struct ScriptInitialNavigation {
     grids: Vec<ScriptPathOccupancy>,
     clearances: Vec<Vec<u8>>,
+    origins: Vec<(f32, f32)>,
+    scene: (String, String),
     objects: Vec<Option<ScriptInitialObject>>,
 }
 
@@ -348,6 +374,16 @@ impl ScriptInitialNavigation {
         models: &[Option<ScriptLoadedModel>],
         layers: Vec<ScriptInitialLayer>,
         scene: (&str, &str),
+    ) -> Result<Self> {
+        Self::new_with_global_switch(nodes, models, layers, scene, None)
+    }
+
+    pub(super) fn new_with_global_switch(
+        nodes: &[ScnNode],
+        models: &[Option<ScriptLoadedModel>],
+        layers: Vec<ScriptInitialLayer>,
+        scene: (&str, &str),
+        global_switch_state: Option<bool>,
     ) -> Result<Self> {
         ensure!(
             nodes.len() <= 255,
@@ -364,6 +400,7 @@ impl ScriptInitialNavigation {
         let mut objects: Vec<_> = (0..nodes.len()).map(|_| None).collect();
         let mut grids = Vec::with_capacity(layers.len());
         let mut clearances = Vec::with_capacity(layers.len());
+        let mut origins = Vec::with_capacity(layers.len());
         for (layer, input) in layers.into_iter().enumerate() {
             let mut grid = ScriptPathOccupancy::new(input.width, input.height)?;
             ensure!(
@@ -377,8 +414,11 @@ impl ScriptInitialNavigation {
                 let model = models[slot]
                     .as_ref()
                     .context("PAL3 object model loading is incomplete")?;
-                let plan = ScriptPathRegistration::initial_for_node(node)
-                    .with_context(|| format!("PAL3 initial object slot {slot}"))?;
+                let plan = ScriptPathRegistration::initial_for_node_with_global_switch(
+                    node,
+                    global_switch_state,
+                )
+                .with_context(|| format!("PAL3 initial object slot {slot}"))?;
                 ensure!(
                     !(plan.object.kind == 24 && node.ladder_nav_coord1.1 == 1),
                     "PAL3 inventory-owned type24 activity is unbound at slot {slot}"
@@ -410,6 +450,9 @@ impl ScriptInitialNavigation {
                 }
                 objects[slot] = Some(ScriptInitialObject {
                     predicate: plan.object,
+                    layer,
+                    position: node.position,
+                    yaw: node.rotation,
                     model_kind: model.kind,
                     model_box: model.bounds.clone(),
                     footprint,
@@ -418,10 +461,13 @@ impl ScriptInitialNavigation {
             }
             grids.push(grid);
             clearances.push(input.clearances);
+            origins.push(input.origin);
         }
         Ok(Self {
             grids,
             clearances,
+            origins,
+            scene: (scene.0.to_string(), scene.1.to_string()),
             objects,
         })
     }
@@ -441,9 +487,649 @@ impl ScriptInitialNavigation {
             .map(|slot| self.objects[slot as usize].as_ref().unwrap().predicate);
         Some(ScriptPathCell::from_object(clearance, object))
     }
+
+    pub fn to_mutable(&self) -> ScriptMutableNavigation {
+        ScriptMutableNavigation {
+            grids: self.grids.clone(),
+            clearances: self.clearances.clone(),
+            origins: self.origins.clone(),
+            scene: self.scene.clone(),
+            objects: self
+                .objects
+                .iter()
+                .map(|slot| {
+                    slot.as_ref().map(|obj| ScriptMutableObject {
+                        predicate: obj.predicate,
+                        layer: obj.layer,
+                        position: obj.position,
+                        yaw: obj.yaw,
+                        model_kind: obj.model_kind,
+                        model_box: obj.model_box.clone(),
+                        footprint: obj.footprint.clone(),
+                        trigger_rectangle: obj.trigger_rectangle,
+                    })
+                })
+                .collect(),
+        }
+    }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
+pub struct ScriptMutableObject {
+    pub predicate: ScriptPathObject,
+    pub layer: usize,
+    pub position: Vec3,
+    pub yaw: f32,
+    pub model_kind: u32,
+    pub model_box: Option<ScriptPathBox>,
+    pub footprint: Option<ScriptPathFootprint>,
+    pub trigger_rectangle: Option<[i32; 4]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ScriptSavedRecord<'a> {
+    pub node: &'a ScnNode,
+    pub work_state: u8,
+}
+
+/// Mutable source-ordinal navigation owner with atomic restoration transactions.
+#[derive(Clone, Debug)]
+pub struct ScriptMutableNavigation {
+    grids: Vec<ScriptPathOccupancy>,
+    clearances: Vec<Vec<u8>>,
+    origins: Vec<(f32, f32)>,
+    scene: (String, String),
+    objects: Vec<Option<ScriptMutableObject>>,
+}
+
+impl ScriptMutableNavigation {
+    pub fn object(&self, source_ordinal: usize) -> Option<&ScriptMutableObject> {
+        self.objects.get(source_ordinal)?.as_ref()
+    }
+
+    pub fn grid(&self, layer: usize) -> Option<&ScriptPathOccupancy> {
+        self.grids.get(layer)
+    }
+
+    #[cfg(test)]
+    pub(super) fn grid_mut(&mut self, layer: usize) -> Option<&mut ScriptPathOccupancy> {
+        self.grids.get_mut(layer)
+    }
+
+    pub fn origin(&self, layer: usize) -> Option<(f32, f32)> {
+        self.origins.get(layer).copied()
+    }
+
+    pub fn sync_layer_clearances(&mut self, layer: usize, clearances: &[u8]) {
+        if let Some(target) = self.clearances.get_mut(layer)
+            && target.len() == clearances.len()
+        {
+            target.copy_from_slice(clearances);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn object_mut(&mut self, source_ordinal: usize) -> Option<&mut ScriptMutableObject> {
+        self.objects.get_mut(source_ordinal)?.as_mut()
+    }
+
+    pub fn cell(&self, layer: usize, x: i32, z: i32) -> Option<ScriptPathCell> {
+        let grid = self.grids.get(layer)?;
+        if x < 0 || z < 0 || x as usize >= grid.width || z as usize >= grid.height {
+            return None;
+        }
+        let clearance = self.clearances[layer][z as usize * grid.width + x as usize];
+        let object = grid
+            .object_at((x, z))
+            .map(|slot| self.objects[slot as usize].as_ref().unwrap().predicate);
+        Some(ScriptPathCell::from_object(clearance, object))
+    }
+
+    /// Native 4215b0 grid visibility against live mutable occupancy and raw terrain.
+    pub fn line_visible(&self, layer: usize, start: Coord, end: Coord) -> bool {
+        script_line_visible(start, end, |coord| self.cell(layer, coord.0, coord.1))
+    }
+
+    /// Native 401560 grid search against live mutable occupancy and raw terrain.
+    pub fn find_path(&self, layer: usize, start: Coord, end: Coord) -> Result<Option<Vec<Coord>>> {
+        find_script_path(start, end, |coord| self.cell(layer, coord.0, coord.1))
+    }
+
+    /// Native 423880 embedded-object destructor: cancels queued tasks and resets inline
+    /// metadata (`model_kind = 0`, `active = false`, `kind = 0`) without rewriting grid
+    /// bytes or clearing cached box data; retained grid cells resolve through raw terrain.
+    pub fn destroy_object(
+        &mut self,
+        slot: usize,
+        queue: Option<&mut super::ScriptObjectQueue>,
+    ) -> Result<()> {
+        let object = self
+            .objects
+            .get_mut(slot)
+            .and_then(|entry| entry.as_mut())
+            .with_context(|| format!("Missing PAL3 mutable object slot {slot}"))?;
+        if let Some(queue) = queue {
+            queue.clear();
+        }
+        object.model_kind = 0;
+        object.predicate.active = false;
+        object.predicate.kind = 0;
+        Ok(())
+    }
+
+    /// Type33 non-raster restoration: copies saved metadata and physical XYZ while preserving
+    /// every occupancy grid cell, footprint, trigger rectangle, and layer assignment.
+    pub fn apply_position_restoration(
+        &mut self,
+        slot: usize,
+        plan: &ScriptPathPositionRestoration,
+    ) -> Result<()> {
+        let object = self
+            .objects
+            .get(slot)
+            .and_then(|entry| entry.as_ref())
+            .with_context(|| format!("Missing PAL3 mutable object slot {slot}"))?;
+        ensure!(
+            object.predicate.kind == 33 && plan.object.kind == 33,
+            "Unverified PAL3 position-only restoration kind at slot {slot}"
+        );
+        ensure!(
+            [plan.position.x, plan.position.y, plan.position.z]
+                .iter()
+                .all(|value| value.is_finite()),
+            "Invalid PAL3 restored position at slot {slot}"
+        );
+        let object = self.objects[slot].as_mut().unwrap();
+        object.predicate = plan.object;
+        object.position = plan.position;
+        Ok(())
+    }
+
+    /// Type5/7/34 two-raster restoration: atomically erases at `plan.erase`, publishes at
+    /// `plan.publish`, then commits `plan.object` and `plan.final_position`.
+    pub fn apply_restoration(
+        &mut self,
+        slot: usize,
+        restored: &ScnNode,
+        plan: &ScriptPathRestoration,
+    ) -> Result<()> {
+        ensure!(
+            slot < 255,
+            "PAL3 restoration slot {slot} exceeds verified range"
+        );
+        let object = self
+            .objects
+            .get(slot)
+            .and_then(|entry| entry.as_ref())
+            .with_context(|| format!("Missing PAL3 mutable object slot {slot}"))?;
+        ensure!(
+            object.predicate.kind == plan.object.kind && matches!(plan.object.kind, 5 | 7 | 34),
+            "Unverified PAL3 object restoration kind at slot {slot}"
+        );
+        let layer = restored.nav_layer as u8 as usize;
+        ensure!(
+            layer == object.layer && layer < self.grids.len(),
+            "Unverified PAL3 restoration layer {layer} at slot {slot}"
+        );
+        let origin = self.origins[layer];
+        let scene = (self.scene.0.as_str(), self.scene.1.as_str());
+        let local = object
+            .model_box
+            .as_ref()
+            .with_context(|| format!("Missing native PAL3 model cache at slot {slot}"))?;
+        let mut erase_fp = local
+            .at_pose(restored, plan.erase.position, plan.erase.yaw, 0.)?
+            .footprint(restored, object.model_kind, origin, 12., scene)?
+            .with_context(|| format!("Missing erase footprint at slot {slot}"))?;
+        let mut publish_fp = local
+            .at_pose(restored, plan.publish.position, plan.publish.yaw, 0.)?
+            .footprint(restored, object.model_kind, origin, 12., scene)?
+            .with_context(|| format!("Missing publish footprint at slot {slot}"))?;
+        erase_fp.publish(&mut self.grids[layer], u8::MAX)?;
+        publish_fp.publish(&mut self.grids[layer], slot as u8)?;
+        let object = self.objects[slot].as_mut().unwrap();
+        object.predicate = plan.object;
+        object.position = plan.final_position;
+        object.yaw = plan.publish.yaw;
+        object.footprint = Some(publish_fp);
+        Ok(())
+    }
+
+    /// Type40 cross-layer restoration: atomically erases on `source_layer`, publishes on
+    /// `destination_layer` using old SCN/cache, then commits saved metadata and final position.
+    pub fn apply_layer_restoration(
+        &mut self,
+        slot: usize,
+        current: &ScnNode,
+        plan: &ScriptPathLayerRestoration,
+    ) -> Result<()> {
+        ensure!(
+            slot < 255,
+            "PAL3 layer restoration slot {slot} exceeds verified range"
+        );
+        let object = self
+            .objects
+            .get(slot)
+            .and_then(|entry| entry.as_ref())
+            .with_context(|| format!("Missing PAL3 mutable object slot {slot}"))?;
+        ensure!(
+            object.predicate.kind == 40 && plan.object.kind == 40,
+            "Unverified PAL3 layer restoration kind at slot {slot}"
+        );
+        let scene = (self.scene.0.as_str(), self.scene.1.as_str());
+        let prepared = if let Some(transfer) = &plan.transfer {
+            ensure!(
+                transfer.source_layer < self.grids.len()
+                    && transfer.destination_layer < self.grids.len()
+                    && transfer.source_layer == object.layer,
+                "Unverified PAL3 layer transfer at slot {slot}"
+            );
+            let local = object
+                .model_box
+                .as_ref()
+                .with_context(|| format!("Missing native PAL3 model cache at slot {slot}"))?;
+            let erase_fp = local
+                .at_pose(current, transfer.erase.position, transfer.erase.yaw, 0.)?
+                .footprint(
+                    current,
+                    object.model_kind,
+                    self.origins[transfer.source_layer],
+                    12.,
+                    scene,
+                )?
+                .with_context(|| format!("Missing erase footprint at slot {slot}"))?;
+            let publish_fp = local
+                .at_pose(current, transfer.publish.position, transfer.publish.yaw, 0.)?
+                .footprint(
+                    current,
+                    object.model_kind,
+                    self.origins[transfer.destination_layer],
+                    12.,
+                    scene,
+                )?
+                .with_context(|| format!("Missing publish footprint at slot {slot}"))?;
+            Some((
+                transfer.source_layer,
+                transfer.destination_layer,
+                erase_fp,
+                publish_fp,
+            ))
+        } else {
+            None
+        };
+        if let Some((source_layer, destination_layer, mut erase_fp, mut publish_fp)) = prepared {
+            erase_fp.publish(&mut self.grids[source_layer], u8::MAX)?;
+            publish_fp.publish(&mut self.grids[destination_layer], slot as u8)?;
+            let object = self.objects[slot].as_mut().unwrap();
+            object.layer = destination_layer;
+            object.footprint = Some(publish_fp);
+        }
+        let object = self.objects[slot].as_mut().unwrap();
+        object.predicate = plan.object;
+        object.position = plan.final_position;
+        Ok(())
+    }
+
+    /// Type22 switch navigation: atomically replays rasters across coordinate/grid layers
+    /// and updates parent plus optional linked child metadata.
+    pub fn apply_switch_navigation(
+        &mut self,
+        parent_slot: usize,
+        parent_node: &ScnNode,
+        linked: Option<(usize, &ScnNode)>,
+        plan: &ScriptSwitchNavigation,
+    ) -> Result<()> {
+        let parent = self
+            .objects
+            .get(parent_slot)
+            .and_then(|entry| entry.as_ref())
+            .with_context(|| format!("Missing PAL3 mutable parent slot {parent_slot}"))?;
+        ensure!(
+            parent.predicate.kind == 22 && plan.object.kind == 22,
+            "Unverified PAL3 type22 switch kind at slot {parent_slot}"
+        );
+        ensure!(
+            plan.layer < self.grids.len(),
+            "Unverified PAL3 type22 target layer {}",
+            plan.layer
+        );
+        if let Some((linked_slot, _)) = linked {
+            ensure!(
+                self.objects
+                    .get(linked_slot)
+                    .and_then(|entry| entry.as_ref())
+                    .is_some(),
+                "Missing PAL3 mutable linked slot {linked_slot}"
+            );
+            if let Some(linked_plan) = &plan.linked {
+                ensure!(
+                    linked_plan.layer < self.grids.len(),
+                    "Unverified PAL3 linked target layer {}",
+                    linked_plan.layer
+                );
+            }
+        }
+        let scene = (self.scene.0.as_str(), self.scene.1.as_str());
+        let mut prepared = Vec::with_capacity(plan.rasters.len());
+        for raster in &plan.rasters {
+            let slot = raster.source_ordinal as usize;
+            ensure!(
+                raster.coordinate_layer < self.origins.len()
+                    && raster.grid_layer < self.grids.len(),
+                "Unverified PAL3 switch raster layers at slot {slot}"
+            );
+            let node = if slot == parent_slot {
+                parent_node
+            } else if let Some((linked_slot, linked_node)) = linked.filter(|(s, _)| *s == slot) {
+                let _ = linked_slot;
+                linked_node
+            } else {
+                bail!("Unmatched PAL3 switch raster slot {slot}");
+            };
+            let target = self
+                .objects
+                .get(slot)
+                .and_then(|entry| entry.as_ref())
+                .with_context(|| format!("Missing PAL3 mutable raster slot {slot}"))?;
+            let local = target
+                .model_box
+                .as_ref()
+                .with_context(|| format!("Missing native PAL3 model cache at slot {slot}"))?;
+            let footprint = local
+                .at_pose(node, raster.pose.position, raster.pose.yaw, 0.)?
+                .footprint(
+                    node,
+                    target.model_kind,
+                    self.origins[raster.coordinate_layer],
+                    12.,
+                    scene,
+                )?
+                .with_context(|| format!("Missing switch raster footprint at slot {slot}"))?;
+            let writer = if raster.remove { u8::MAX } else { slot as u8 };
+            prepared.push((raster.grid_layer, writer, slot, footprint));
+        }
+        for (grid_layer, writer, slot, mut footprint) in prepared {
+            footprint.publish(&mut self.grids[grid_layer], writer)?;
+            if writer != u8::MAX {
+                self.objects[slot].as_mut().unwrap().footprint = Some(footprint);
+            }
+        }
+        let parent = self.objects[parent_slot].as_mut().unwrap();
+        parent.predicate = plan.object;
+        parent.layer = plan.layer;
+        parent.position = plan.position;
+        if let (Some((linked_slot, _)), Some(linked_plan)) = (linked, &plan.linked) {
+            let child = self.objects[linked_slot].as_mut().unwrap();
+            child.layer = linked_plan.layer;
+            child.position = linked_plan.pose.position;
+            child.yaw = linked_plan.pose.yaw;
+        }
+        Ok(())
+    }
+
+    /// Derives the native 42c280 type37 variant filename (`bridge.pol` -> `bridg2.pol`,
+    /// `gate.cvd` -> `gat2.pol` when `enabled == 0`; original name when `enabled != 0`).
+    pub fn type37_variant_name(name: &str, enabled: u8) -> String {
+        if enabled != 0 {
+            return name.to_string();
+        }
+        let stem = name.split('.').next().unwrap_or(name);
+        let mut bytes = stem.as_bytes().to_vec();
+        if let Some(last) = bytes.last_mut() {
+            *last = b'2';
+        }
+        let mut out = String::from_utf8_lossy(&bytes).into_owned();
+        out.push_str(".pol");
+        out
+    }
+
+    /// Type37 model switch (`42c280`): atomically erases old footprint if `old_model_kind != 0`,
+    /// replaces `model_box`/`model_kind`, publishes new footprint, then updates `pass_state`.
+    pub fn apply_type37_model_switch(
+        &mut self,
+        slot: usize,
+        node: &ScnNode,
+        enabled: u8,
+        new_box: ScriptPathBox,
+        new_model_kind: u32,
+    ) -> Result<()> {
+        ensure!(
+            slot < 255,
+            "PAL3 type37 model switch slot {slot} exceeds verified range"
+        );
+        let object = self
+            .objects
+            .get(slot)
+            .and_then(|entry| entry.as_ref())
+            .with_context(|| format!("Missing PAL3 mutable object slot {slot}"))?;
+        ensure!(
+            object.predicate.kind == 37 && node.node_type as u8 == 37,
+            "Unverified PAL3 type37 model switch kind at slot {slot}"
+        );
+        // Native 429db0 returns without initializing the stack OBB when model_kind == 0,
+        // so failed model loads cannot safely rasterize a deterministic footprint.
+        ensure!(
+            matches!(new_model_kind, 2 | 3),
+            "Unverified PAL3 type37 replacement model kind {new_model_kind} at slot {slot}"
+        );
+        let layer = object.layer;
+        ensure!(
+            layer < self.grids.len(),
+            "Unverified PAL3 type37 model switch layer {layer} at slot {slot}"
+        );
+        let origin = self.origins[layer];
+        let scene = (self.scene.0.as_str(), self.scene.1.as_str());
+        let erase_fp = if object.model_kind != 0 {
+            let old_local = object
+                .model_box
+                .as_ref()
+                .with_context(|| format!("Missing native PAL3 model cache at slot {slot}"))?;
+            old_local
+                .at_pose(node, object.position, object.yaw, 0.)?
+                .footprint(node, object.model_kind, origin, 12., scene)?
+        } else {
+            None
+        };
+        let publish_fp = new_box
+            .at_pose(node, object.position, object.yaw, 0.)?
+            .footprint(node, new_model_kind, origin, 12., scene)?;
+        if let Some(mut erase_fp) = erase_fp {
+            erase_fp.publish(&mut self.grids[layer], u8::MAX)?;
+        }
+        if let Some(mut publish_fp) = publish_fp {
+            publish_fp.publish(&mut self.grids[layer], slot as u8)?;
+            self.objects[slot].as_mut().unwrap().footprint = Some(publish_fp);
+        }
+        let object = self.objects[slot].as_mut().unwrap();
+        object.model_box = Some(new_box);
+        object.model_kind = new_model_kind;
+        object.predicate.pass_state = enabled != 0;
+        Ok(())
+    }
+
+    /// Type23 global restore fanout (`42b5b0` -> `42c730`): converts `switched` to
+    /// `enabled = u8::from(switched == 0)` and switches all registered valid-layer type37
+    /// objects in source-ordinal order, including inactive ones (preserving `active`).
+    pub fn apply_type23_global_switch(
+        &mut self,
+        nodes: &[ScnNode],
+        switched: u8,
+        mut resolve_model: impl FnMut(usize, &ScnNode, u8) -> Result<(ScriptPathBox, u32)>,
+    ) -> Result<Vec<usize>> {
+        ensure!(
+            nodes.len() == self.objects.len(),
+            "PAL3 type23 global switch source node count mismatch"
+        );
+        let enabled = u8::from(switched == 0);
+        let mut switched_slots = Vec::new();
+        for slot in 0..self.objects.len() {
+            let Some(object) = self.objects[slot].as_ref() else {
+                continue;
+            };
+            if object.predicate.kind != 37 {
+                continue;
+            }
+            let (new_box, new_model_kind) = resolve_model(slot, &nodes[slot], enabled)?;
+            self.apply_type37_model_switch(slot, &nodes[slot], enabled, new_box, new_model_kind)?;
+            switched_slots.push(slot);
+        }
+        Ok(switched_slots)
+    }
+
+    /// Direct type37 restore (`42b5b0`): copies saved metadata without switching the model,
+    /// touching occupancy grids, or changing the global switch state.
+    pub fn apply_type37_direct_restoration(
+        &mut self,
+        slot: usize,
+        restored: &ScnNode,
+    ) -> Result<()> {
+        let object = self
+            .objects
+            .get_mut(slot)
+            .and_then(|entry| entry.as_mut())
+            .with_context(|| format!("Missing PAL3 mutable object slot {slot}"))?;
+        ensure!(
+            object.predicate.kind == 37 && restored.node_type as u8 == 37,
+            "Unverified PAL3 direct type37 restoration kind at slot {slot}"
+        );
+        object.predicate = ScriptPathObject::restored_for_node(restored);
+        Ok(())
+    }
+
+    pub fn apply_object_event(&mut self, slot: usize, event: ScriptObjectEvent) -> Result<()> {
+        let object = self
+            .objects
+            .get_mut(slot)
+            .and_then(|entry| entry.as_mut())
+            .with_context(|| format!("Missing PAL3 mutable object slot {slot}"))?;
+        match event {
+            ScriptObjectEvent::PassState(value) => object.predicate.pass_state = value != 0,
+            ScriptObjectEvent::Activity(value) => object.predicate.active = value != 0,
+            ScriptObjectEvent::Footprint(_) => {
+                bail!("PAL3 queued footprint redraw requires live model-pose ownership")
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a queued object event using an explicit live model pose `(position, yaw, roll)`.
+    pub fn apply_object_event_at_pose(
+        &mut self,
+        slot: usize,
+        node: &ScnNode,
+        position: Vec3,
+        yaw: f32,
+        roll: f32,
+        event: ScriptObjectEvent,
+    ) -> Result<()> {
+        match event {
+            ScriptObjectEvent::PassState(_) | ScriptObjectEvent::Activity(_) => {
+                self.apply_object_event(slot, event)
+            }
+            ScriptObjectEvent::Footprint(remove) => {
+                ensure!(
+                    slot < 255,
+                    "PAL3 queued footprint slot {slot} exceeds verified range"
+                );
+                let object = self
+                    .objects
+                    .get(slot)
+                    .and_then(|entry| entry.as_ref())
+                    .with_context(|| format!("Missing PAL3 mutable object slot {slot}"))?;
+                let layer = object.layer;
+                ensure!(
+                    layer < self.grids.len(),
+                    "Unverified PAL3 queued footprint layer {layer} at slot {slot}"
+                );
+                if node.name.eq_ignore_ascii_case("g01.cvd")
+                    || (object.model_kind == 4 && node.name == "+4")
+                {
+                    return Ok(());
+                }
+                let local = object
+                    .model_box
+                    .as_ref()
+                    .with_context(|| format!("Missing native PAL3 model cache at slot {slot}"))?;
+                let scene = (self.scene.0.as_str(), self.scene.1.as_str());
+                let footprint = local.at_pose(node, position, yaw, roll)?.footprint(
+                    node,
+                    object.model_kind,
+                    self.origins[layer],
+                    12.,
+                    scene,
+                )?;
+                if let Some(mut footprint) = footprint {
+                    footprint.publish(
+                        &mut self.grids[layer],
+                        if remove == 0 { slot as u8 } else { u8::MAX },
+                    )?;
+                    self.objects[slot].as_mut().unwrap().footprint = Some(footprint);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Native 538d60 matching-scene record dispatcher: case-insensitive scene match,
+    /// full-DWORD exclusion check cleared on matching return, first matching source ordinal
+    /// (even inactive), repeated saved IDs in order, and fail-closed changed-kind rejection.
+    pub fn restore_saved_records(
+        &mut self,
+        scene: (&str, &str),
+        nodes: &[ScnNode],
+        records: &[ScriptSavedRecord<'_>],
+        exclusions: &mut Vec<u32>,
+    ) -> Result<Vec<usize>> {
+        if !self.scene.0.eq_ignore_ascii_case(scene.0)
+            || !self.scene.1.eq_ignore_ascii_case(scene.1)
+        {
+            return Ok(Vec::new());
+        }
+        ensure!(
+            nodes.len() == self.objects.len(),
+            "PAL3 saved restoration source node count mismatch"
+        );
+        let mut applied = Vec::new();
+        for record in records {
+            let saved_id = u32::from(record.node.index as u8);
+            if exclusions.contains(&saved_id) {
+                continue;
+            }
+            let Some(slot) = nodes
+                .iter()
+                .position(|node| u32::from(node.index as u8) == saved_id)
+            else {
+                continue;
+            };
+            let current_position = self
+                .object(slot)
+                .with_context(|| format!("Missing PAL3 mutable object slot {slot}"))?
+                .position;
+            match record.node.node_type as u8 {
+                33 => {
+                    let plan = ScriptPathPositionRestoration::new(&nodes[slot], record.node)?;
+                    self.apply_position_restoration(slot, &plan)?;
+                }
+                5 | 7 | 34 => {
+                    let plan = ScriptPathRestoration::new(
+                        &nodes[slot],
+                        record.node,
+                        current_position,
+                        record.work_state,
+                    )?;
+                    self.apply_restoration(slot, record.node, &plan)?;
+                }
+                37 => self.apply_type37_direct_restoration(slot, record.node)?,
+                kind => bail!("Unverified PAL3 saved restoration kind {kind} at slot {slot}"),
+            }
+            applied.push(slot);
+        }
+        exclusions.clear();
+        Ok(applied)
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct ScriptPathOccupancy {
     width: usize,
     height: usize,

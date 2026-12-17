@@ -5,11 +5,14 @@ use super::{
         ActionPhase, Activation, ApproachInteraction, ChestPhase, ChestReward, Mechanism,
         SwitchInteraction, SwitchPhase, TransportPhase,
     },
-    script_footprint::script_box_size,
+    script_footprint::{ScriptPathBox, script_box_size},
+    script_movement::{ScriptFollowPath, ScriptFollowPlanner},
+    script_object_queue::{ScriptObjectEvent, ScriptObjectQueue},
     script_path::{
-        ScriptInitialLayer, ScriptInitialNavigation, ScriptLoadedModel, ScriptPathCell,
-        ScriptPathObject, script_polygon_contains,
+        ScriptInitialLayer, ScriptInitialNavigation, ScriptLoadedModel, ScriptMutableNavigation,
+        ScriptPathCell, ScriptPathObject, ScriptSavedRecord, script_polygon_contains,
     },
+    script_route::ScriptRoute,
 };
 use crate::openpal3::asset_manager::AssetManager;
 use crate::openpal3::comdef::IRoleController;
@@ -56,6 +59,7 @@ pub struct ScnScene {
     loading_cursor: Cell<Option<usize>>,
     script_object_models: RefCell<Vec<Option<ScriptLoadedModel>>>,
     script_initial_navigation: OnceCell<Result<ScriptInitialNavigation, String>>,
+    script_mutable_navigation: Rc<RefCell<Option<ScriptMutableNavigation>>>,
     source_role_entities: RefCell<Vec<Option<ComRc<IEntity>>>>,
     bee: OnceCell<Option<RefCell<super::bee::BeeGuide>>>,
     mouse: OnceCell<Option<RefCell<super::treasure_mouse::TreasureMouse>>>,
@@ -79,6 +83,7 @@ impl IComponentImpl for ScnScene {
 
     fn on_unloading(&self) {
         self.source_role_entities.borrow_mut().fill(None);
+        *self.script_mutable_navigation.borrow_mut() = None;
     }
 
     fn on_updating(&self, _delta_sec: f32) {}
@@ -137,6 +142,7 @@ impl ScnScene {
             loading_cursor: Cell::new(None),
             script_object_models: RefCell::new(script_object_models),
             script_initial_navigation: OnceCell::new(),
+            script_mutable_navigation: Rc::new(RefCell::new(None)),
             source_role_entities: RefCell::new(source_role_entities),
             bee: OnceCell::new(),
             mouse: OnceCell::new(),
@@ -155,7 +161,7 @@ impl ScnScene {
                     && (node.nav_layer as u8 as usize) < self.nav.layer_count()
             })
         {
-            self.nav.set_script_group_passable(2, false);
+            self.set_script_group_passable(2, false);
         }
     }
 
@@ -321,12 +327,20 @@ impl ScnScene {
         self.mechanism_sounds.borrow_mut().clear();
         self.nav.enabled_groups.borrow_mut().clear();
         self.nav.reset_script_clearances();
-        self.initialize_script_groups();
         self.nav.floors.borrow_mut().clear();
+        if let Some(Ok(initial)) = self.script_initial_navigation.get() {
+            let mut mutable = self.script_mutable_navigation.borrow_mut();
+            if mutable.is_some() {
+                *mutable = Some(initial.to_mutable());
+            }
+        }
+        self.initialize_script_groups();
         let saved = state.mechanism_states(self.name(), self.sub_name());
+        let mut restored_activity: Vec<(u16, bool)> = Vec::new();
         for mechanism in self.mechanisms.borrow_mut().iter_mut() {
             if let Some(state) = saved.and_then(|s| s.get(&mechanism.id)) {
                 mechanism.restore(state);
+                restored_activity.push((mechanism.id, mechanism.active));
             } else if mechanism.kind == 22 {
                 if let Some(node) = self.scn_file.nodes.iter().find(|n| n.index == mechanism.id) {
                     let link = &node.b14a;
@@ -339,6 +353,7 @@ impl ScnScene {
                             .is_some_and(|s| s.switched != 0)
                         {
                             mechanism.restore_raised();
+                            restored_activity.push((mechanism.id, mechanism.active));
                         }
                     }
                 }
@@ -349,9 +364,12 @@ impl ScnScene {
                 && self.name().eq_ignore_ascii_case("m09")
             {
                 self.nav.enabled_groups.borrow_mut().insert(2);
-                self.nav.set_script_group_passable(2, true);
+                self.set_script_group_passable(2, true);
             }
             self.apply_mechanism_pose(mechanism, mechanism.pose_at_end());
+        }
+        for (id, active) in restored_activity {
+            self.sync_script_navigation_activity(id, active);
         }
         if let Some(visibility) = state.object_visibility(self.name(), self.sub_name()) {
             for (&id, &visible) in visibility {
@@ -593,6 +611,26 @@ impl ScnScene {
         found.then_some((min, max))
     }
 
+    fn sync_script_navigation_activity(&self, id: u16, active: bool) {
+        if let Some(nav) = self.script_mutable_navigation.borrow_mut().as_mut() {
+            for (slot, node) in self.scn_file.nodes.iter().enumerate() {
+                if node.index == id {
+                    let _ =
+                        nav.apply_object_event(slot, ScriptObjectEvent::Activity(u8::from(active)));
+                }
+            }
+        }
+    }
+
+    fn set_script_group_passable(&self, group: i32, enabled: bool) {
+        self.nav.set_script_group_passable(group, enabled);
+        if let Some(nav) = self.script_mutable_navigation.borrow_mut().as_mut()
+            && let Some(clearances) = self.nav.script_clearances.borrow().first()
+        {
+            nav.sync_layer_clearances(0, clearances);
+        }
+    }
+
     pub fn set_mechanism_active(&self, id: u16, active: bool) {
         if let Some(mechanism) = self.mechanisms.borrow_mut().iter_mut().find(|m| m.id == id) {
             mechanism.set_active(active);
@@ -601,9 +639,10 @@ impl ScnScene {
                 && self.asset_mgr.game() == crate::GameType::PAL3
                 && self.name().eq_ignore_ascii_case("m09")
             {
-                self.nav.set_script_group_passable(2, !active);
+                self.set_script_group_passable(2, !active);
             }
         }
+        self.sync_script_navigation_activity(id, active);
     }
 
     pub fn trigger_mechanism(&self, id: u16) {
@@ -953,7 +992,9 @@ impl ScnScene {
         }
         let mut procs = self.take_mechanism_procs();
         let mut links = vec![];
+        let mut activity_changes: Vec<(u16, bool)> = vec![];
         for mechanism in self.mechanisms.borrow_mut().iter_mut() {
+            let was_active = mechanism.active;
             if mechanism.kind == 28 {
                 let ground = self
                     .nav
@@ -1018,6 +1059,9 @@ impl ScnScene {
             if matches!(mechanism.kind, 24 | 41) {
                 self.update_pickup(mechanism, delta_sec.max(0.));
                 self.apply_mechanism_pose(mechanism, false);
+                if mechanism.active != was_active {
+                    activity_changes.push((mechanism.id, mechanism.active));
+                }
                 continue;
             }
             if mechanism.kind == 26 {
@@ -1041,12 +1085,15 @@ impl ScnScene {
                 .unwrap_or(0.);
             let animating = mechanism.animation_time().is_some();
             let completed = mechanism.update(delta_sec, duration);
+            if mechanism.active != was_active {
+                activity_changes.push((mechanism.id, mechanism.active));
+            }
             if completed
                 && mechanism.kind == 31
                 && self.asset_mgr.game() == crate::GameType::PAL3
                 && self.name().eq_ignore_ascii_case("m09")
             {
-                self.nav.set_script_group_passable(2, true);
+                self.set_script_group_passable(2, true);
             }
             if mechanism.kind == 29 && animating && mechanism.state.animation_time.is_none() {
                 self.mechanism_sounds
@@ -1093,6 +1140,9 @@ impl ScnScene {
                     Self::carry_role(&player, mechanism.state.height, mechanism.layer);
                 }
             }
+        }
+        for (id, active) in activity_changes {
+            self.sync_script_navigation_activity(id, active);
         }
         self.sync_platform_objects();
         // Start links after releasing the state borrow; cycles advance at most once per tick.
@@ -1820,9 +1870,9 @@ impl ScnScene {
         position.y = height;
         transform.borrow_mut().set_position(&position);
         if let Some(controller) = RoleController::get_role_controller(player.clone()) {
-            controller
-                .inner::<RoleController>()
-                .set_nav_layer(layer as usize);
+            let rc = controller.inner::<RoleController>();
+            rc.set_nav_layer(layer as usize);
+            rc.sync_carried_position(position);
         }
     }
 
@@ -2029,6 +2079,16 @@ impl ScnScene {
 
     pub fn nav(&self) -> &Nav {
         &self.nav
+    }
+
+    #[cfg(test)]
+    pub(super) fn nav_rc(&self) -> Rc<Nav> {
+        self.nav.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn register_source_role_for_test(&self, ordinal: usize, entity: ComRc<IEntity>) {
+        self.source_role_entities.borrow_mut()[ordinal] = Some(entity);
     }
 
     pub fn nav_min_coord(&self, layer: usize) -> Vec3 {
@@ -2400,11 +2460,20 @@ impl ScnScene {
         let player_rc = RoleController::get_role_controller(player.clone())?;
         let player_ctrl = player_rc.inner::<RoleController>();
         let player_pos = player.transform().borrow().position();
+        let player_logical_height = player_ctrl.script_logical_height().unwrap_or_else(|| {
+            self.nav
+                .role_ground_height(player_ctrl.nav_layer(), &player_pos)
+                + 1.0
+        });
         let player_actor = ContactActor {
             position: [player_pos.x, player_pos.y, player_pos.z],
             forward: player_ctrl.forward_vector(),
             radius: player_ctrl.encounter_radius(),
-            logical_height: player_pos.y,
+            logical_height: if player_logical_height.is_finite() {
+                player_logical_height
+            } else {
+                player_pos.y
+            },
         };
         let node_blocking = self.encounter_blocking_node_count();
         let sources = self.source_role_entities.borrow();
@@ -2428,11 +2497,20 @@ impl ScnScene {
             };
             let enemy_ctrl = enemy_rc.inner::<RoleController>();
             let enemy_pos = enemy_entity.transform().borrow().position();
+            let enemy_logical_height = enemy_ctrl.script_logical_height().unwrap_or_else(|| {
+                self.nav
+                    .role_ground_height(enemy_ctrl.nav_layer(), &enemy_pos)
+                    + 1.0
+            });
             let enemy_actor = ContactActor {
                 position: [enemy_pos.x, enemy_pos.y, enemy_pos.z],
                 forward: enemy_ctrl.forward_vector(),
                 radius: enemy_ctrl.encounter_radius(),
-                logical_height: enemy_pos.y,
+                logical_height: if enemy_logical_height.is_finite() {
+                    enemy_logical_height
+                } else {
+                    enemy_pos.y
+                },
             };
             let owner_state = EncounterOwnerState {
                 presence: enemy_ctrl.presence(),
@@ -2442,7 +2520,7 @@ impl ScnScene {
                 player: Some(player_actor),
                 enemy_enabled: enemy_ctrl.is_active(),
                 role_input_counter,
-                player_action: 0,
+                player_action: player_ctrl.native_action_index(),
                 game_mode: 2,
                 blocking_counts: [node_blocking, script_blocking_count],
             };
@@ -2633,6 +2711,18 @@ impl ScnScene {
                 sight_radius: config.sight_radius,
             };
             let visible = || {
+                if let Ok(nav) = self.script_mutable_navigation()
+                    && let Some(origin) = nav.origin(layer)
+                {
+                    return nav.line_visible(
+                        layer,
+                        SceneScriptFollowPlanner::world_to_tile(origin, pos),
+                        SceneScriptFollowPlanner::world_to_tile(origin, player_pos),
+                    );
+                }
+                if layer >= self.nav.nav_file.maps.len() {
+                    return false;
+                }
                 let start = self.scene_coord_to_nav_coord(layer, &pos);
                 let end = self.scene_coord_to_nav_coord(layer, &player_pos);
                 super::script_path::script_line_visible(
@@ -2688,11 +2778,11 @@ impl ScnScene {
 
             match ai_state {
                 MonsterAiState::Patrol => {
-                    if acquisition.acquired(visible) {
-                        controller.set_monster_ai_state(MonsterAiState::Chase);
-                    } else if role_input_counter <= 0 {
+                    if role_input_counter <= 0 {
                         controller.idle();
                         controller.set_monster_ai_state(MonsterAiState::Paused);
+                    } else if acquisition.acquired(visible) {
+                        controller.set_monster_ai_state(MonsterAiState::Chase);
                     }
                 }
                 MonsterAiState::Chase => {
@@ -2709,7 +2799,26 @@ impl ScnScene {
                         if dist > config.sight_radius * 1.4 {
                             controller.set_monster_ai_state(MonsterAiState::ReturnHome);
                         } else {
-                            controller.idle();
+                            // Native PAL3 `0x41785c` + `0x413de3` (move mode 6, `-1.0f`):
+                            // Repel (`6404`) makes monsters run away from the player until
+                            // `dist > sight_radius * 1.4`.
+                            let speed = if config.chase_speed > f32::EPSILON {
+                                config.chase_speed
+                            } else {
+                                120.
+                            };
+                            let horiz = dx.hypot(dz);
+                            if horiz > f32::EPSILON {
+                                let step = speed * dt;
+                                let flee_target = Vec3::new(
+                                    pos.x + (dx / horiz) * (step + 10.0),
+                                    pos.y,
+                                    pos.z + (dz / horiz) * (step + 10.0),
+                                );
+                                move_toward(flee_target, speed, true);
+                            } else {
+                                controller.idle();
+                            }
                         }
                         continue;
                     }
@@ -2800,9 +2909,18 @@ impl ScnScene {
         self.finish_script_initial_navigation();
     }
 
+    fn script_navigation_scene_key(&self) -> (&str, &str) {
+        // Scene-name footprint exceptions belong to PAL3's maps, not PAL3A's.
+        if self.asset_mgr.game() == crate::GameType::PAL3 {
+            (self.cpk_name.as_str(), self.scn_name.as_str())
+        } else {
+            ("", "")
+        }
+    }
+
     fn finish_script_initial_navigation(&self) {
         if self.nav.native {
-            self.script_initial_navigation.get_or_init(|| {
+            let result = self.script_initial_navigation.get_or_init(|| {
                 let clearances = self.nav.script_clearances.borrow();
                 let nodes: Vec<_> = self
                     .scn_file
@@ -2827,20 +2945,20 @@ impl ScnScene {
                         clearances: costs.clone(),
                     })
                     .collect();
-                // Scene-name footprint exceptions belong to PAL3's maps, not PAL3A's.
-                let pal3_map = if self.asset_mgr.game() == crate::GameType::PAL3 {
-                    (self.cpk_name.as_str(), self.scn_name.as_str())
-                } else {
-                    ("", "")
-                };
                 ScriptInitialNavigation::new(
                     &nodes,
                     &self.script_object_models.borrow(),
                     layers,
-                    pal3_map,
+                    self.script_navigation_scene_key(),
                 )
                 .map_err(|error| format!("{error:#}"))
             });
+            if let Ok(initial) = result {
+                let mut mutable = self.script_mutable_navigation.borrow_mut();
+                if mutable.is_none() {
+                    *mutable = Some(initial.to_mutable());
+                }
+            }
         }
     }
 
@@ -2855,6 +2973,133 @@ impl ScnScene {
             .ok_or_else(|| anyhow::anyhow!("PAL3 objects have not finished loading"))?
             .as_ref()
             .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    pub fn script_mutable_navigation(
+        &self,
+    ) -> anyhow::Result<std::cell::Ref<'_, ScriptMutableNavigation>> {
+        let _ = self.script_initial_navigation()?;
+        let guard = self.script_mutable_navigation.borrow();
+        if guard.is_none() {
+            anyhow::bail!("PAL3 live mutable navigation has been unloaded");
+        }
+        Ok(std::cell::Ref::map(guard, |opt| opt.as_ref().unwrap()))
+    }
+
+    pub fn script_mutable_navigation_mut(
+        &self,
+    ) -> anyhow::Result<std::cell::RefMut<'_, ScriptMutableNavigation>> {
+        let _ = self.script_initial_navigation()?;
+        let guard = self.script_mutable_navigation.borrow_mut();
+        if guard.is_none() {
+            anyhow::bail!("PAL3 live mutable navigation has been unloaded");
+        }
+        Ok(std::cell::RefMut::map(guard, |opt| opt.as_mut().unwrap()))
+    }
+
+    pub fn script_live_cell(
+        &self,
+        layer: usize,
+        x: i32,
+        z: i32,
+    ) -> anyhow::Result<Option<ScriptPathCell>> {
+        Ok(self.script_mutable_navigation()?.cell(layer, x, z))
+    }
+
+    pub fn script_live_line_visible(
+        &self,
+        layer: usize,
+        start: (i32, i32),
+        end: (i32, i32),
+    ) -> anyhow::Result<bool> {
+        Ok(self
+            .script_mutable_navigation()?
+            .line_visible(layer, start, end))
+    }
+
+    pub fn script_live_find_path(
+        &self,
+        layer: usize,
+        start: (i32, i32),
+        end: (i32, i32),
+    ) -> anyhow::Result<Option<Vec<(i32, i32)>>> {
+        self.script_mutable_navigation()?
+            .find_path(layer, start, end)
+    }
+
+    pub fn restore_script_navigation_records(
+        &self,
+        record_scene: (&str, &str),
+        records: &[ScriptSavedRecord<'_>],
+        exclusions: &mut Vec<u32>,
+    ) -> anyhow::Result<Vec<usize>> {
+        if !self.cpk_name.eq_ignore_ascii_case(record_scene.0)
+            || !self.scn_name.eq_ignore_ascii_case(record_scene.1)
+        {
+            return Ok(Vec::new());
+        }
+        self.script_mutable_navigation_mut()?.restore_saved_records(
+            self.script_navigation_scene_key(),
+            &self.scn_file.nodes,
+            records,
+            exclusions,
+        )
+    }
+
+    pub fn set_script_object_active(&self, slot: usize, active: bool) -> anyhow::Result<()> {
+        self.script_mutable_navigation_mut()?
+            .apply_object_event(slot, ScriptObjectEvent::Activity(u8::from(active)))
+    }
+
+    pub fn destroy_script_object(
+        &self,
+        slot: usize,
+        queue: Option<&mut ScriptObjectQueue>,
+    ) -> anyhow::Result<()> {
+        self.script_mutable_navigation_mut()?
+            .destroy_object(slot, queue)
+    }
+
+    pub fn apply_type37_model_switch(
+        &self,
+        slot: usize,
+        enabled: u8,
+        new_box: ScriptPathBox,
+        new_model_kind: u32,
+    ) -> anyhow::Result<()> {
+        let node = self
+            .scn_file
+            .nodes
+            .get(slot)
+            .ok_or_else(|| anyhow::anyhow!("Missing PAL3 SCN source node at slot {slot}"))?;
+        self.script_mutable_navigation_mut()?
+            .apply_type37_model_switch(slot, node, enabled, new_box, new_model_kind)
+    }
+
+    pub fn apply_type23_global_switch(
+        &self,
+        switched: u8,
+        resolve_model: impl FnMut(usize, &ScnNode, u8) -> anyhow::Result<(ScriptPathBox, u32)>,
+    ) -> anyhow::Result<Vec<usize>> {
+        self.script_mutable_navigation_mut()?
+            .apply_type23_global_switch(&self.scn_file.nodes, switched, resolve_model)
+    }
+
+    pub fn apply_type37_direct_restoration(
+        &self,
+        slot: usize,
+        restored: &ScnNode,
+    ) -> anyhow::Result<()> {
+        self.script_mutable_navigation_mut()?
+            .apply_type37_direct_restoration(slot, restored)
+    }
+
+    pub fn script_follow_planner(&self) -> anyhow::Result<Rc<dyn ScriptFollowPlanner>> {
+        let _ = self.script_mutable_navigation()?;
+        Ok(Rc::new(SceneScriptFollowPlanner {
+            navigation: self.script_mutable_navigation.clone(),
+            nav: self.nav.clone(),
+        }))
     }
 
     fn load_background(&self) -> Option<ComRc<IEntity>> {
@@ -3720,6 +3965,102 @@ pub struct WorldEncounterTrigger {
 pub enum LadderTestResult {
     SceProc(u32),
     NewPosition((bool, Vec3)),
+}
+
+struct SceneScriptFollowPlanner {
+    navigation: Rc<RefCell<Option<ScriptMutableNavigation>>>,
+    nav: Rc<Nav>,
+}
+
+impl SceneScriptFollowPlanner {
+    fn world_to_tile(origin: (f32, f32), pos: Vec3) -> (i32, i32) {
+        (
+            ((pos.x - origin.0) / 12.).trunc() as i32,
+            ((pos.z - origin.1) / 12.).trunc() as i32,
+        )
+    }
+}
+
+impl ScriptFollowPlanner for SceneScriptFollowPlanner {
+    fn visible(&self, position: Vec3, target: Vec3, layer: u32) -> bool {
+        let guard = self.navigation.borrow();
+        let Some(nav) = guard.as_ref() else {
+            return false;
+        };
+        let layer = layer as usize;
+        let Some(origin) = nav.origin(layer) else {
+            return false;
+        };
+        if !position.x.is_finite()
+            || !position.z.is_finite()
+            || !target.x.is_finite()
+            || !target.z.is_finite()
+        {
+            return false;
+        }
+        nav.line_visible(
+            layer,
+            Self::world_to_tile(origin, position),
+            Self::world_to_tile(origin, target),
+        )
+    }
+
+    fn rebuild(
+        &self,
+        position: Vec3,
+        target: Vec3,
+        layer: u32,
+    ) -> anyhow::Result<ScriptFollowPath> {
+        let guard = self.navigation.borrow();
+        let nav = guard
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("PAL3 live mutable navigation is unavailable"))?;
+        let layer = layer as usize;
+        let origin = nav
+            .origin(layer)
+            .ok_or_else(|| anyhow::anyhow!("Unverified PAL3 navigation layer {layer}"))?;
+        anyhow::ensure!(
+            position.x.is_finite()
+                && position.y.is_finite()
+                && position.z.is_finite()
+                && target.x.is_finite()
+                && target.y.is_finite()
+                && target.z.is_finite(),
+            "Non-finite PAL3 follow coordinates"
+        );
+        let x = f64::from(target.x) - f64::from(position.x);
+        let z = f64::from(target.z) - f64::from(position.z);
+        if x * x + z * z + f64::from(position.y).powi(2) < 144. {
+            return Ok(ScriptFollowPath::Near);
+        }
+        let start = Self::world_to_tile(origin, position);
+        let end = Self::world_to_tile(origin, target);
+        let Some(path) = nav.find_path(layer, start, end)? else {
+            return Ok(ScriptFollowPath::Failed);
+        };
+        let map = self
+            .nav
+            .nav_file
+            .maps
+            .get(layer)
+            .ok_or_else(|| anyhow::anyhow!("Missing PAL3 NAV map for layer {layer}"))?;
+        let waypoints: Vec<Vec3> = path
+            .into_iter()
+            .map(|(tx, tz)| {
+                let height = map
+                    .map
+                    .get(tz as usize)
+                    .and_then(|row| row.get(tx as usize))
+                    .map_or(0., |point| point.height);
+                Vec3::new(
+                    origin.0 + tx as f32 * 12. + 6.,
+                    height,
+                    origin.1 + tz as f32 * 12. + 6.,
+                )
+            })
+            .collect();
+        Ok(ScriptFollowPath::Route(ScriptRoute::new(&waypoints)?))
+    }
 }
 
 #[cfg(test)]
