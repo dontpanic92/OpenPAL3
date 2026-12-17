@@ -2223,6 +2223,9 @@ fn render_command_panel(
                 .iter()
                 .filter_map(|&mid| {
                     let m = sim.gameplay.magics.get(&mid)?;
+                    if !is_combat_selectable_ai_cmd_type(m.ai_cmd_type) {
+                        return None;
+                    }
                     if hud.magic_element_filter.is_some_and(|ef| m.element != ef) {
                         return None;
                     }
@@ -2335,6 +2338,9 @@ fn render_command_panel(
                 .iter()
                 .filter_map(|&sid| {
                     let s = sim.gameplay.stunts.get(&sid)?;
+                    if !is_combat_selectable_ai_cmd_type(s.ai_cmd_type) {
+                        return None;
+                    }
                     let forbidden = sim.is_skill_forbidden(actor_id, sid);
                     let meta = sim.catalog.stunt_meta.get(&sid);
                     let has_money = meta.map_or(true, |m| {
@@ -3717,6 +3723,13 @@ fn target_pick_spec(
     }
 }
 
+/// Native `CombatMagicSelectWindow::refreshList` (`0x55203d`) and
+/// `CombatStuntSelectWindow::refreshList` (`0x553e1d`): skip entries whose
+/// `AI_CMD_TYPE` is `3` or `6` (non-combat / passive / field-only).
+fn is_combat_selectable_ai_cmd_type(ai_cmd_type: i32) -> bool {
+    !matches!(ai_cmd_type, 3 | 6)
+}
+
 fn combat_item_count(sim: &BattleSimulation, state: &Pal4PersistentState, pid: i32) -> i32 {
     let stolen: i32 = sim
         .stolen_items
@@ -4215,6 +4228,16 @@ mod tests {
         assert_eq!(resolve_combat_item_tab(Some(1), |c| c == 1 || c == 0), 1);
         // If the selected tab becomes empty, fall back to the first populated tab.
         assert_eq!(resolve_combat_item_tab(Some(1), |c| c == 0), 0);
+
+        // `CombatMagicSelectWindow` (`0x55203d`) & `CombatStuntSelectWindow` (`0x553e1d`):
+        // skip `AI_CMD_TYPE` 3 and 6.
+        assert!(is_combat_selectable_ai_cmd_type(0));
+        assert!(is_combat_selectable_ai_cmd_type(1));
+        assert!(is_combat_selectable_ai_cmd_type(2));
+        assert!(!is_combat_selectable_ai_cmd_type(3));
+        assert!(is_combat_selectable_ai_cmd_type(4));
+        assert!(is_combat_selectable_ai_cmd_type(5));
+        assert!(!is_combat_selectable_ai_cmd_type(6));
     }
 
     #[test]
