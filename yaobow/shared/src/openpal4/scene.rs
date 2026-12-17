@@ -135,6 +135,42 @@ pub fn can_join_chain_battle(
     (dx * dx + dz * dz).sqrt() <= chain_radius
 }
 
+/// Checks whether an `Idle` field monster is alerted when a nearby ally spots
+/// the player and enters `Chasing`, matching `pal4_dump.exe`
+/// `0x4333fe -> 0x433df0 -> 0x433e10..0x433f22 -> 0x432e90`:
+/// - `other` must currently be `FieldMonsterAiState::Idle` (`0x432e99..0x432ea5`
+///   early-returns if `Chasing (1)` or `Returning (2)`);
+/// - `other` must be visible, alive, un-suppressed, and off flee cooldown;
+/// - `other` must be within `FIELD_MONSTER_HEIGHT_TOLERANCE` vertically and
+///   within `source_alert_radius` (`[source->mst + 0x38]`) horizontally.
+#[allow(clippy::too_many_arguments)]
+pub fn can_propagate_alert(
+    other_ai_state: FieldMonsterAiState,
+    visible: bool,
+    defeated: bool,
+    pursuit_suppressed: bool,
+    flee_cooldown_sec: f32,
+    source_pos: Vec3,
+    other_pos: Vec3,
+    source_alert_radius: f32,
+) -> bool {
+    if other_ai_state != FieldMonsterAiState::Idle
+        || !visible
+        || defeated
+        || pursuit_suppressed
+        || flee_cooldown_sec > 0.0
+        || source_alert_radius <= 0.0
+    {
+        return false;
+    }
+    if (other_pos.y - source_pos.y).abs() > FIELD_MONSTER_HEIGHT_TOLERANCE {
+        return false;
+    }
+    let dx = other_pos.x - source_pos.x;
+    let dz = other_pos.z - source_pos.z;
+    (dx * dx + dz * dz).sqrt() <= source_alert_radius
+}
+
 /// Runtime state for one PAL4 field monster spawned from `mstInfo.mst`.
 pub struct FieldMonster {
     pub name: String,
@@ -1598,6 +1634,7 @@ impl Pal4Scene {
 
         let mut triggered_idx: Option<usize> = None;
         let mut triggered_advantage = super::combat::EncounterAdvantage::Normal;
+        let mut newly_alerted: Vec<(usize, Vec3, f32)> = Vec::new();
 
         for (idx, m) in self.field_monsters.iter_mut().enumerate() {
             if m.defeated || !m.entity.visible() {
@@ -1654,6 +1691,9 @@ impl Pal4Scene {
                 && in_sight
                 && dist_from_home <= leash
             {
+                if m.ai_state == FieldMonsterAiState::Idle {
+                    newly_alerted.push((idx, cur_pos, m.alert_radius));
+                }
                 m.ai_state = FieldMonsterAiState::Chasing;
                 m.patrol_target = None;
                 let step = (m.max_pursuit_speed * delta_sec).min(dist);
@@ -1743,6 +1783,34 @@ impl Pal4Scene {
                             .borrow_mut()
                             .set_position(&next)
                             .look_at(&Vec3::new(target.x, cur_pos.y, target.z));
+                    }
+                }
+            }
+        }
+
+        // One-hop alert propagation (`pal4_dump.exe` `0x4333fe -> 0x433df0 -> 0x432e90`):
+        // when a monster transitions `Idle -> Chasing`, alert nearby `Idle` monsters
+        // within its `alert_radius` (`mst+0x38`) so packs chase together and join
+        // chain battles.
+        if triggered_idx.is_none() && !newly_alerted.is_empty() {
+            for (src_idx, src_pos, src_alert_radius) in newly_alerted {
+                for (other_idx, other) in self.field_monsters.iter_mut().enumerate() {
+                    if other_idx == src_idx {
+                        continue;
+                    }
+                    let other_pos = other.entity.transform().borrow().position();
+                    if can_propagate_alert(
+                        other.ai_state,
+                        other.entity.visible(),
+                        other.defeated,
+                        other.pursuit_suppressed,
+                        other.flee_cooldown_sec,
+                        src_pos,
+                        other_pos,
+                        src_alert_radius,
+                    ) {
+                        other.ai_state = FieldMonsterAiState::Chasing;
+                        other.patrol_target = None;
                     }
                 }
             }
@@ -2587,6 +2655,87 @@ mod tests {
             true,
             primary,
             Vec3::new(250.0, 0.0, 0.0),
+            200.0,
+        ));
+    }
+
+    #[test]
+    fn alert_propagation_matches_pal4_dump() {
+        let src = Vec3::new(0.0, 0.0, 0.0);
+        let near = Vec3::new(150.0, 0.0, 0.0);
+
+        // Native `0x433df0 -> 0x432e90`: Idle allies within `source_alert_radius`
+        // and vertical tolerance transition to Chasing.
+        assert!(can_propagate_alert(
+            FieldMonsterAiState::Idle,
+            true,
+            false,
+            false,
+            0.0,
+            src,
+            near,
+            200.0,
+        ));
+        // Already Chasing (1) or Returning (2) allies are untouched (`0x432e99..0x432ea5`).
+        assert!(!can_propagate_alert(
+            FieldMonsterAiState::Chasing,
+            true,
+            false,
+            false,
+            0.0,
+            src,
+            near,
+            200.0,
+        ));
+        assert!(!can_propagate_alert(
+            FieldMonsterAiState::Returning,
+            true,
+            false,
+            false,
+            0.0,
+            src,
+            near,
+            200.0,
+        ));
+        // Outside `alert_radius`, outside height tolerance, suppressed, or on flee cooldown.
+        assert!(!can_propagate_alert(
+            FieldMonsterAiState::Idle,
+            true,
+            false,
+            false,
+            0.0,
+            src,
+            Vec3::new(250.0, 0.0, 0.0),
+            200.0,
+        ));
+        assert!(!can_propagate_alert(
+            FieldMonsterAiState::Idle,
+            true,
+            false,
+            false,
+            0.0,
+            src,
+            Vec3::new(50.0, 200.0, 0.0),
+            200.0,
+        ));
+        assert!(!can_propagate_alert(
+            FieldMonsterAiState::Idle,
+            true,
+            false,
+            true,
+            0.0,
+            src,
+            near,
+            200.0,
+        ));
+        assert!(!can_propagate_alert(
+            FieldMonsterAiState::Idle,
+            true,
+            false,
+            false,
+            1.5,
+            src,
+            near,
             200.0,
         ));
     }
