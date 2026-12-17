@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use common::store_ext::StoreExt2;
 use fileformats::pal4::database::{Database, Table, Value};
 use mini_fs::MiniFs;
@@ -299,7 +299,7 @@ pub struct CombatSkillVfx {
     pub bind1: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AiConfigDefinition {
     pub ai_type: i32,
     pub self_in_danger: f32,
@@ -317,7 +317,7 @@ pub struct AiConfigDefinition {
     pub bout_times: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AiPropertyDefinition {
     pub id: i32,
     pub ai_type: i32,

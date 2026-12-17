@@ -552,16 +552,10 @@ impl BattleSimulation {
                 break;
             }
 
-            // Enemy turn or auto-controlled player turn.
-            // Original PAL4 (`0x56ce20` Mad -> aiType 0x62, `0x56ce60` Disorder -> aiType 0x63,
-            // `cbActorAi::selectTarget` `0x56104c..0x5611ef`): both Mad and Disorder route through
-            // `cbActorAi::takeAction` using `AI_TYPE` 98/99 for both players and enemies.
-            let lose_control = is_mad || is_disordered;
-            let cmd = if side == CombatSide::Enemy || lose_control {
-                super::ai::choose_enemy_command(self, actor_id)
-            } else {
-                self.choose_default_command(actor_id, false)
-            };
+            // Enemy turn or auto-controlled player turn (`pal4_dump.exe` `onRoleReady` `0x57b500..0x57b5d7`:
+            // both `combatMgr::isAutoBattle()` (`auto_fight` / QuickCombat) and Mad/Disorder
+            // (`0x56ce20` -> aiType 98, `0x56ce60` -> aiType 99) dispatch through `cbActorAi::takeAction`).
+            let cmd = super::ai::choose_enemy_command(self, actor_id);
             if let Ok(mut step_events) = self.execute_command(actor_id, cmd) {
                 events.append(&mut step_events);
             }
@@ -759,37 +753,6 @@ impl BattleSimulation {
             }
         }
         all_events
-    }
-
-    fn choose_default_command(&mut self, actor_id: CombatantId, disordered: bool) -> CombatCommand {
-        let side = self
-            .combatant(actor_id)
-            .map(|c| c.side)
-            .unwrap_or(CombatSide::Enemy);
-        let candidates: Vec<CombatantId> = if disordered {
-            self.combatants
-                .iter()
-                .filter(|c| c.is_targetable() && c.id != actor_id)
-                .map(|c| c.id)
-                .collect()
-        } else {
-            let opp = match side {
-                CombatSide::Player => CombatSide::Enemy,
-                CombatSide::Enemy => CombatSide::Player,
-            };
-            self.combatants
-                .iter()
-                .filter(|c| c.side == opp && c.is_targetable())
-                .map(|c| c.id)
-                .collect()
-        };
-        if candidates.is_empty() {
-            return CombatCommand::Defend;
-        }
-        let idx = (self.rng.next_u32() as usize) % candidates.len();
-        CombatCommand::Attack {
-            target: candidates[idx],
-        }
     }
 
     fn execute_command(
@@ -5093,6 +5056,102 @@ mod tests {
         assert!(
             p0.equip_skills.contains(&17050),
             "non-stunt passive skills in member.skills must remain in equip_skills"
+        );
+    }
+
+    #[test]
+    fn auto_fight_routes_player_turns_through_cb_role_ai() {
+        use crate::openpal4::combat::catalog::{
+            AiConfigDefinition, AiPropertyDefinition, CombatMagicMeta,
+        };
+        use crate::openpal4::combat::skills::ESTT_USE;
+        use crate::openpal4::gameplay::MagicDefinition;
+
+        let mut gp = GameplayCatalog::default();
+        gp.skills.insert(
+            9101,
+            make_skill(
+                ESTT_USE,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -30.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        gp.magics.insert(
+            910,
+            MagicDefinition {
+                id: 910,
+                name: "AutoFire".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 1,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 9101,
+                consumed_mp: 5,
+                target: 2,      // Single Enemy
+                ai_cmd_type: 0, // AI_CMD_ATTACK
+            },
+        );
+
+        let mut catalog = CombatCatalog::default();
+        catalog.magic_meta.insert(
+            910,
+            CombatMagicMeta {
+                hit_extra: 10.0,
+                ..Default::default()
+            },
+        );
+        catalog.ai_configs.insert(
+            0,
+            AiConfigDefinition {
+                ai_type: 0,
+                ..Default::default()
+            },
+        );
+        catalog.ai_properties.insert(
+            (0, 5, 3), // (AI_TYPE=0, EATS_NORMAL=5, EAES_NORMAL=3)
+            AiPropertyDefinition {
+                ai_type: 0,
+                team_state: 5,
+                enemy_state: 3,
+                special_atk_rate: 1.0,
+                ..Default::default()
+            },
+        );
+
+        let mut p0 = make_combatant(0, CombatSide::Player, 100, 500, 50);
+        p0.mp = 50;
+        p0.stats.max_mp = 50;
+        p0.magics = vec![910];
+        p0.atb_progress = 1.0;
+
+        let mut e0 = make_combatant(1, CombatSide::Enemy, 10, 500, 20);
+        e0.atb_progress = 0.0;
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(catalog),
+            vec![p0, e0],
+            BattleConfig {
+                auto_fight: true,
+                ..BattleConfig::default()
+            },
+        );
+
+        let events = sim.tick(0.01);
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CombatEvent::MagicCast {
+                    caster: 0,
+                    magic_id: 910,
+                    ..
+                }
+            )),
+            "auto_fight player must dispatch through cbRoleAi (onRoleReady 0x57b500), got {events:?}"
         );
     }
 }
