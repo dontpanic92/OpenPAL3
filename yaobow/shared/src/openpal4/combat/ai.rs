@@ -111,11 +111,7 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
                                 "revive"
                             } else {
                                 acc += prop.skill_rate.max(0.0);
-                                if roll <= acc {
-                                    "assign"
-                                } else {
-                                    "normal"
-                                }
+                                if roll <= acc { "assign" } else { "normal" }
                             }
                         }
                     }
@@ -561,6 +557,7 @@ mod tests {
             stunts: Vec::new(),
             equip_skills: Vec::new(),
             equipped_weapon: None,
+            physical_atk_target: 0,
             physical_atk_range: 0,
             experience_reward: 0,
             atk_added_rage: 3,

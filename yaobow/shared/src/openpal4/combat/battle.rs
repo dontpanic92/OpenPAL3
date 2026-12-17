@@ -106,6 +106,7 @@ impl BattleSimulation {
                     .map(|r| r.stats.integer("CA_ADDITIONAL_RAGE"))
                     .unwrap_or(5);
             }
+            let physical_atk_target = role_def.map(|r| r.physical_atk_target).unwrap_or(0);
             let physical_atk_range = role_def.map(|r| r.physical_atk_range).unwrap_or(0);
             let hp = if member.hp > 0 {
                 member.hp.min(stats.max_hp)
@@ -178,6 +179,7 @@ impl BattleSimulation {
                     stunts,
                     equip_skills,
                     equipped_weapon: member.equipment.weapon,
+                    physical_atk_target,
                     physical_atk_range,
                     experience_reward: 0,
                     atk_added_rage: 0,
@@ -201,6 +203,7 @@ impl BattleSimulation {
                     stunts,
                     equip_skills,
                     equipped_weapon: member.equipment.weapon,
+                    physical_atk_target,
                     physical_atk_range,
                 });
             }
@@ -1007,11 +1010,11 @@ impl BattleSimulation {
     ) -> Result<()> {
         let (attacker_side, is_aoe) = self
             .combatant(attacker_id)
-            .map(|c| (c.side, c.physical_atk_range == 1))
+            .map(|c| (c.side, c.physical_atk_target == 1))
             .ok_or_else(|| anyhow::anyhow!("missing attacker {attacker_id}"))?;
 
         // `pal4_dump.exe` `0x00556fa8..0x00557065`:
-        // When `cbActor::vtable[+0x1a4]()` (`PHYSICAL_ATK_RANGE`) == 1 (e.g. Liu Mengli's
+        // When `cbActor::vtable[+0x1a4]()` (`PHYSICAL_ATK_TARGET(T)`) == 1 (e.g. Liu Mengli's
         // konghou or AoE monsters), iterate all alive targets on the target's team and
         // scale per-hit rage gain by `ConfigCombatParam[26]` (`aoe_rage_attenuation = 0.35`).
         if is_aoe {
@@ -1036,6 +1039,7 @@ impl BattleSimulation {
                     true,
                     true,
                     true,
+                    false,
                     events,
                 )?;
             }
@@ -1049,6 +1053,7 @@ impl BattleSimulation {
                 true,
                 true,
                 true,
+                false,
                 events,
             )
         }
@@ -1064,6 +1069,7 @@ impl BattleSimulation {
         allow_joint_attack: bool,
         allow_protect: bool,
         allow_counter: bool,
+        is_joint_attack: bool,
         events: &mut Vec<CombatEvent>,
     ) -> Result<()> {
         let attacker = self
@@ -1087,9 +1093,9 @@ impl BattleSimulation {
 
         // Protect (援护) check when an enemy attacks a low-HP player (`CheckProtect` `0x563360`,
         // `QuickAttack` `0x5645c1`). Counterattacks skip `CheckProtect` (`EndAttack` `0x5644ac`).
-        // `findProtector` (`0x562ed1`) also requires `attacker->vtable[+0x1a4]()` (`physical_atk_range`) == 0.
+        // `findProtector` (`0x562ed1`) also requires `attacker->vtable[+0x1a4]()` (`physical_atk_target`) == 0.
         let (effective_target_id, protected_by) = if allow_protect {
-            self.check_protect(attacker.side, attacker.physical_atk_range, target_id)
+            self.check_protect(attacker.side, attacker.physical_atk_target, target_id)
         } else {
             (target_id, None)
         };
@@ -1145,7 +1151,27 @@ impl BattleSimulation {
             return Ok(());
         }
 
-        // 2. Crit is rolled FIRST (`0x005570bf`): a Critical Hit bypasses both Block and Miss.
+        // 2. Protect interception (`0x005570aa`, `[esi+0x48] != 0`) unconditionally executes Block
+        // (`0x00557410`): protector takes 1 HP (`vtable[+0x54](7, -1)`), skipping crit/miss/rage/reflect/counter.
+        if protected_by.is_some() {
+            let _ = self.apply_damage(effective_target_id, 1, Some(attacker_id), events);
+            if target.side == CombatSide::Player {
+                self.prize_tracker.record(PrizeCategory::FendOff);
+            }
+            events.push(CombatEvent::AttackPerformed {
+                attacker: attacker_id,
+                target: effective_target_id,
+                protected_by,
+                hit: true,
+                blocked: true,
+                crit: false,
+                damage: 1,
+                reflect_damage: 0,
+            });
+            return Ok(());
+        }
+
+        // 3. Crit is rolled next (`0x005570bf`): a Critical Hit bypasses both Block and Miss.
         let is_crit = self.rng.chance(crit_rate(
             &self.catalog.formulas,
             attacker.effective_lucky(),
@@ -1157,10 +1183,11 @@ impl BattleSimulation {
         }
 
         if !is_crit {
-            // 3. Block is rolled SECOND (`0x005570ea`): Bound/Sleep targets cannot block (`0x005570fc` / `0x00557432`).
-            // On Block, target takes 1 HP (`0x0055743a`: `vtable[+0x54](7, -1)`).
-            let blocked =
-                !target.cannot_act() && self.rng.chance(block_rate(target.effective_fend_off()));
+            // 4. Block (`0x005570ea`): skipped on Joint Attack (`[esi+0x49] != 0`) and for Bound/Sleep
+            // targets (`0x005570fc` / `0x00557432`). On Block, target takes 1 HP (`0x0055743a`).
+            let blocked = !is_joint_attack
+                && !target.cannot_act()
+                && self.rng.chance(block_rate(target.effective_fend_off()));
             if blocked {
                 let _ = self.apply_damage(effective_target_id, 1, Some(attacker_id), events);
                 if target.side == CombatSide::Player {
@@ -1179,17 +1206,18 @@ impl BattleSimulation {
                 return Ok(());
             }
 
-            // 4. Hit/Miss is rolled THIRD (`0x00557126`).
-            let hit = roll_hit(
-                &self.catalog.formulas,
-                attacker.stats.level,
-                attacker.effective_speed(),
-                attacker.effective_additional_hitting(),
-                target.stats.level,
-                target.effective_speed(),
-                0.0,
-                &mut self.rng,
-            );
+            // 5. Hit/Miss (`0x00557126`): Joint Attack (`[esi+0x49] != 0`) always hits (`0x00557145`).
+            let hit = is_joint_attack
+                || roll_hit(
+                    &self.catalog.formulas,
+                    attacker.stats.level,
+                    attacker.effective_speed(),
+                    attacker.effective_additional_hitting(),
+                    target.stats.level,
+                    target.effective_speed(),
+                    0.0,
+                    &mut self.rng,
+                );
             if !hit {
                 if target.side == CombatSide::Player {
                     self.prize_tracker.record(PrizeCategory::Missed);
@@ -1213,6 +1241,7 @@ impl BattleSimulation {
             &attacker.damage_view(attacker.race_atk_mult_against(target.stats.race)),
             &target.damage_view(1.0),
             is_crit,
+            is_joint_attack,
             &mut self.rng,
         );
 
@@ -1256,18 +1285,20 @@ impl BattleSimulation {
             }
         }
         self.wake_sleep_if_enemy(attacker_id, effective_target_id);
-        // Reflect (`react[0]`) only applies if the target survived (`0x005571f8..0x00557226`).
-        let applied_reflect = if !target_died && dmg_out.reflect_damage > 0 {
-            self.apply_damage(
-                attacker_id,
-                dmg_out.reflect_damage,
-                Some(effective_target_id),
-                events,
-            );
-            dmg_out.reflect_damage
-        } else {
-            0
-        };
+        // Reflect (`react[0]`) only applies if the target survived AND the attacker is melee
+        // (`attacker->vtable[+0x1a8]() == 0`, `pal4_dump.exe` `0x005571f8..0x00557226`, `0x0055734b..0x00557376`).
+        let applied_reflect =
+            if !target_died && attacker.physical_atk_range == 0 && dmg_out.reflect_damage > 0 {
+                self.apply_damage(
+                    attacker_id,
+                    dmg_out.reflect_damage,
+                    Some(effective_target_id),
+                    events,
+                );
+                dmg_out.reflect_damage
+            } else {
+                0
+            };
 
         events.push(CombatEvent::AttackPerformed {
             attacker: attacker_id,
@@ -1314,11 +1345,12 @@ impl BattleSimulation {
             );
         }
 
-        // Joint attack (`合击`, `pal4_dump.exe` `0x0055786d..0x00557a75`, `QuickAttack` `0x005645b0..0x00564650`):
+        // Joint attack (`合击`, `pal4_dump.exe` `0x0055786d..0x00557a75`, `0x0054c2f8: push 1`):
         // Roll `param[15]` (`joint_atk_rate`) once, collect all eligible player allies
         // (`can_joint_attack_as_partner` && `atb_progress > param[16]`), and pick one at random.
         // The partner executes the full `cbAttackEffect` pipeline (`0x00556ef0`) with
-        // `allow_joint_attack = false` (`[edi+0x49] = 0`), `allow_counter = false`, and without resetting partner ATB.
+        // `is_joint_attack = true` (`[esi+0x49] = 1`, skipping Block/Miss/Defend),
+        // `allow_joint_attack = false`, `allow_counter = false`, and without resetting partner ATB.
         if allow_joint_attack && attacker.side == CombatSide::Player && !target_died {
             let threshold = self.catalog.formulas.joint_atk_atb_threshold();
             if self.rng.next_f32() <= self.catalog.formulas.joint_atk_rate() {
@@ -1346,6 +1378,7 @@ impl BattleSimulation {
                         false,
                         true,
                         false,
+                        true,
                         events,
                     )?;
                     let joint_damage: i32 = events[events_before..]
@@ -1389,6 +1422,7 @@ impl BattleSimulation {
                     allow_joint_attack,
                     false,
                     false,
+                    is_joint_attack,
                     events,
                 )?;
             }
@@ -1431,6 +1465,7 @@ impl BattleSimulation {
                     false,
                     false,
                     false,
+                    false,
                     events,
                 )?;
                 let counter_damage: i32 = events[events_before..]
@@ -1456,13 +1491,13 @@ impl BattleSimulation {
     fn check_protect(
         &mut self,
         attacker_side: CombatSide,
-        attacker_physical_atk_range: i32,
+        attacker_physical_atk_target: i32,
         target_id: CombatantId,
     ) -> (CombatantId, Option<CombatantId>) {
         // `pal4_dump.exe` `findProtector` (`0x562eb8..0x562ed9`):
         // attacker must be on opposite side, target must be Player (side == 1),
-        // and `attacker->vtable[+0x1a4]()` (`physical_atk_range`) must be 0 (single-target melee).
-        if attacker_side != CombatSide::Enemy || attacker_physical_atk_range != 0 {
+        // and `attacker->vtable[+0x1a4]()` (`physical_atk_target`) must be 0 (single-target).
+        if attacker_side != CombatSide::Enemy || attacker_physical_atk_target != 0 {
             return (target_id, None);
         }
         let Some(target) = self.combatant(target_id) else {
@@ -1608,6 +1643,7 @@ impl BattleSimulation {
             stunts: outgoing.stunts.clone(),
             equip_skills: outgoing.equip_skills.clone(),
             equipped_weapon: outgoing.equipped_weapon,
+            physical_atk_target: outgoing.physical_atk_target,
             physical_atk_range: outgoing.physical_atk_range,
         };
 
@@ -1622,6 +1658,7 @@ impl BattleSimulation {
         outgoing.stunts = incoming.stunts;
         outgoing.equip_skills = incoming.equip_skills;
         outgoing.equipped_weapon = incoming.equipped_weapon;
+        outgoing.physical_atk_target = incoming.physical_atk_target;
         outgoing.physical_atk_range = incoming.physical_atk_range;
         outgoing.statuses.clear();
         outgoing.defending = false;
@@ -2297,6 +2334,7 @@ mod tests {
             stunts: Vec::new(),
             equip_skills: Vec::new(),
             equipped_weapon: None,
+            physical_atk_target: 0,
             physical_atk_range: 0,
             experience_reward: 50,
             atk_added_rage: if side == CombatSide::Enemy { 3 } else { 0 },
@@ -3275,6 +3313,7 @@ mod tests {
         // AoE player (`physical_atk_range == 1`, e.g. Liu Mengli) vs 3 enemies:
         // Hits all 3 enemies, gains `(int)(5 * 0.35) = 1` rage per hit = 3 total, enemies gain 0.
         let mut mengli = make_combatant(0, CombatSide::Player, 50, 1000, 100);
+        mengli.physical_atk_target = 1;
         mengli.physical_atk_range = 1;
         mengli.stats.additional_hitting = 10.0;
         mengli.stats.additional_critical = -10.0;
@@ -3315,6 +3354,179 @@ mod tests {
         assert_eq!(sim_aoe.combatant(1).unwrap().rage, 0);
         assert_eq!(sim_aoe.combatant(2).unwrap().rage, 0);
         assert_eq!(sim_aoe.combatant(3).unwrap().rage, 0);
+    }
+
+    #[test]
+    fn protect_block_ranged_reflect_and_joint_attack_bypass_match_binary() {
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let catalog = Rc::new(CombatCatalog::default());
+
+        // 1. Protect interception (`0x005570aa` -> `0x00557410`):
+        // Unconditionally executes Block (-1 HP), skipping crit, full damage, rage,
+        // physical reflect, and counterattack.
+        let mut p0_low = make_combatant(0, CombatSide::Player, 30, 500, 20);
+        p0_low.hp = 50; // < 20% HP -> protect eligible
+        let mut p1_guard = make_combatant(1, CombatSide::Player, 30, 500, 20);
+        p1_guard.hp = 500;
+        p1_guard.stats.react[0] = 1.0;
+        p1_guard.stats.counterpunch_rate = 100.0;
+        let mut enemy = make_combatant(2, CombatSide::Enemy, 50, 500, 200);
+        enemy.stats.additional_critical = 10.0;
+        enemy.stats.lucky = 1000;
+        enemy.physical_atk_target = 0;
+        enemy.physical_atk_range = 0;
+
+        let mut prot_cfg = BattleConfig::default();
+        prot_cfg.favor = [10000; 4];
+        let mut sim_prot = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            vec![p0_low, p1_guard, enemy],
+            prot_cfg,
+        );
+        // Set enemy ATB ready and execute a direct enemy basic attack on p0_low.
+        let mut prot_events = Vec::new();
+        sim_prot
+            .resolve_basic_attack(2, 0, &mut prot_events)
+            .unwrap();
+        assert_eq!(
+            sim_prot.combatant(0).unwrap().hp,
+            50,
+            "original low-HP target must be untouched when protected"
+        );
+        assert_eq!(
+            sim_prot.combatant(1).unwrap().hp,
+            499,
+            "protector must take exactly 1 HP blocked damage (0x557410)"
+        );
+        assert_eq!(
+            sim_prot.combatant(2).unwrap().hp,
+            500,
+            "protect-blocked hit must skip physical reflect and counterattack"
+        );
+        assert_eq!(
+            sim_prot.combatant(1).unwrap().rage,
+            0,
+            "protect-blocked hit must not grant defender rage"
+        );
+        assert!(prot_events.iter().any(|e| matches!(
+            e,
+            CombatEvent::AttackPerformed {
+                attacker: 2,
+                target: 1,
+                protected_by: Some(1),
+                blocked: true,
+                crit: false,
+                damage: 1,
+                reflect_damage: 0,
+                ..
+            }
+        )));
+
+        // 2. Ranged basic attack (`physical_atk_range == 1`) skips physical reflect
+        // (`0x00557204` / `0x00557354`), while melee (`physical_atk_range == 0`) takes reflect.
+        let mut ranged_hero = make_combatant(0, CombatSide::Player, 40, 500, 100);
+        ranged_hero.physical_atk_target = 0;
+        ranged_hero.physical_atk_range = 1;
+        ranged_hero.stats.additional_hitting = 10.0;
+        let mut reflect_mob = make_combatant(1, CombatSide::Enemy, 30, 500, 20);
+        reflect_mob.stats.react[0] = 0.5;
+        reflect_mob.stats.fend_off = -10.0;
+
+        let mut sim_ranged = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            vec![ranged_hero.clone(), reflect_mob.clone()],
+            BattleConfig::default(),
+        );
+        sim_ranged.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let ranged_ev = sim_ranged
+            .submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        assert_eq!(
+            sim_ranged.combatant(0).unwrap().hp,
+            500,
+            "ranged basic attack (physical_atk_range == 1) must not take physical reflect"
+        );
+        assert!(ranged_ev.iter().any(|e| matches!(
+            e,
+            CombatEvent::AttackPerformed {
+                attacker: 0,
+                target: 1,
+                hit: true,
+                reflect_damage: 0,
+                ..
+            }
+        )));
+
+        let mut melee_hero = ranged_hero;
+        melee_hero.physical_atk_range = 0;
+        let mut sim_melee = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            vec![melee_hero, reflect_mob],
+            BattleConfig::default(),
+        );
+        sim_melee.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let melee_ev = sim_melee
+            .submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        assert!(
+            sim_melee.combatant(0).unwrap().hp < 500,
+            "melee basic attack (physical_atk_range == 0) must take physical reflect"
+        );
+        assert!(melee_ev.iter().any(|e| matches!(
+            e,
+            CombatEvent::AttackPerformed {
+                attacker: 0,
+                target: 1,
+                hit: true,
+                reflect_damage,
+                ..
+            } if *reflect_damage > 0
+        )));
+
+        // 3. Joint Attack (`flag3 = 1` at `0x0054c2f8`) skips Block (`0x5570ea`),
+        // skips Miss (`0x557145`), and bypasses Defend halving (`0x57c334`/`0x57c5c4`).
+        let mut partner = make_combatant(0, CombatSide::Player, 40, 500, 100);
+        partner.stats.additional_critical = -10.0;
+        partner.stats.additional_hitting = -10.0;
+        partner.stats.lucky = 0;
+        let mut target_def = make_combatant(1, CombatSide::Enemy, 30, 1000, 20);
+        target_def.stats.toughness = 0;
+        target_def.stats.fend_off = 10.0;
+        target_def.defending = true;
+
+        let mut sim_joint = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            vec![partner, target_def],
+            BattleConfig::default(),
+        );
+        let mut joint_ev = Vec::new();
+        sim_joint
+            .resolve_basic_attack_inner(0, 1, 1.0, false, false, false, false, true, &mut joint_ev)
+            .unwrap();
+        let (hit, blocked, dmg) = joint_ev
+            .iter()
+            .find_map(|e| match e {
+                CombatEvent::AttackPerformed {
+                    attacker: 0,
+                    target: 1,
+                    hit,
+                    blocked,
+                    damage,
+                    ..
+                } => Some((*hit, *blocked, *damage)),
+                _ => None,
+            })
+            .expect("joint attack must emit AttackPerformed");
+        assert!(hit && !blocked, "Joint Attack must bypass Block and Miss");
+        // Unhalved basic phys damage with phys=100, toughness=0 is ~95..105 (defend would halve to ~50).
+        assert!(
+            dmg >= 80,
+            "Joint Attack must bypass Defend halving (got damage={dmg})"
+        );
     }
 
     #[test]
@@ -4349,6 +4561,7 @@ mod tests {
             stunts: Vec::new(),
             equip_skills: Vec::new(),
             equipped_weapon: None,
+            physical_atk_target: 0,
             physical_atk_range: 0,
         });
 
@@ -4797,6 +5010,7 @@ mod tests {
                 id: 1001,
                 name: "云天河".to_string(),
                 model: "101".to_string(),
+                physical_atk_target: 0,
                 physical_atk_range: 0,
                 stats: role_stats.clone(),
             },

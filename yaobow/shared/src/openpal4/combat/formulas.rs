@@ -162,6 +162,7 @@ pub fn basic_physical_damage(
     attacker: &DamageActorView,
     target: &DamageActorView,
     is_crit: bool,
+    bypass_defend: bool,
     rng: &mut CombatRng,
 ) -> DamageOutput {
     let base = (attacker.physical as f32 * cfg.phys_atk_scale() - target.toughness as f32).max(0.0);
@@ -177,7 +178,8 @@ pub fn basic_physical_damage(
     let mut total = phys * (1.0 - target.extract[0]);
 
     // Defend (`0x0057cdd0` = 0.5) halves only the base physical component before `add_phys` & `add_elem`.
-    if target.defending && total > 0.0 {
+    // Joint Attack (`flag3 = true`, `0x0057c334` / `0x0057c5c4`) bypasses Defend halving.
+    if !bypass_defend && target.defending && total > 0.0 {
         total *= 0.5;
     }
 
@@ -371,7 +373,7 @@ mod tests {
 
         // Crit (`0x0057c4f0`): phys = 80 * 1.5 (crit_mult, NO phys_rand_range) = 120.
         // Defend halves ONLY phys -> 60. Then + add_phys (25) + add_elem (96) = 181.
-        let out = basic_physical_damage(&cfg, &attacker, &target, true, &mut rng);
+        let out = basic_physical_damage(&cfg, &attacker, &target, true, false, &mut rng);
         assert_eq!(out.target_damage, 181);
         assert_eq!(out.reflect_damage, 0);
     }

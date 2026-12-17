@@ -35,6 +35,9 @@ pub struct RoleDefinition {
     pub id: i32,
     pub name: String,
     pub model: String,
+    /// `PHYSICAL_ATK_TARGET` (`cbActor::vtable[+0x1a4]`): `0` = single target, `1` = AoE all enemies.
+    pub physical_atk_target: i32,
+    /// `PHYSICAL_ATK_RANGE` (`cbActor::vtable[+0x1a8]`): `0` = melee, `1` = ranged.
     pub physical_atk_range: i32,
     pub stats: CharacterStats,
 }
@@ -593,6 +596,7 @@ impl GameplayCatalog {
                 id,
                 name: row.text("RA_NAME")?,
                 model: row.text("RA_MODEL")?,
+                physical_atk_target: row.integer("PHYSICAL_ATK_TARGET")?,
                 physical_atk_range: row.integer("PHYSICAL_ATK_RANGE")?,
                 stats: row.stats()?,
             };

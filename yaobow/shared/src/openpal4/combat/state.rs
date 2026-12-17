@@ -252,8 +252,11 @@ pub struct Combatant {
     pub equip_skills: Vec<i32>,
     /// Equipped weapon `Equip.ID` (party members only) for 3D hand-bone attachment & ranged check.
     pub equipped_weapon: Option<i32>,
-    /// `PHYSICAL_ATK_RANGE`: `0` = single target, `1` = AoE all alive on target side
-    /// (`pal4_dump.exe` `0x00556fa8`: `cbActor::vtable[+0x1a4]`).
+    /// `PHYSICAL_ATK_TARGET(T)` (`pal4_dump.exe` `vtable[+0x1a4]`): `0` = single target,
+    /// `1` = AoE all alive on target side (`0x00556fad`, `0x00562ed1`).
+    pub physical_atk_target: i32,
+    /// `PHYSICAL_ATK_RANGE` (`pal4_dump.exe` `vtable[+0x1a8]`): `0` = melee (runs up to target,
+    /// takes physical reflect damage at `0x00557204`/`0x00557354`), `1` = ranged (no dash, no reflect).
     pub physical_atk_range: i32,
     pub experience_reward: i32,
     /// `MA_ATK_ADDED_RAGE`: rage granted to the **target** on basic-attack hit (`0x0052b9c0`).
@@ -303,6 +306,7 @@ impl Combatant {
             stunts: Vec::new(),
             equip_skills: Vec::new(),
             equipped_weapon: None,
+            physical_atk_target: def.physical_atk_target,
             physical_atk_range: def.physical_atk_range,
             experience_reward: def.experience,
             atk_added_rage: def.atk_added_rage,
@@ -667,6 +671,7 @@ pub struct ReserveMember {
     pub stunts: Vec<i32>,
     pub equip_skills: Vec<i32>,
     pub equipped_weapon: Option<i32>,
+    pub physical_atk_target: i32,
     pub physical_atk_range: i32,
 }
 

@@ -89,6 +89,7 @@ fn catalog() -> GameplayCatalog {
                 id: 1001 + slot as i32,
                 name: format!("role {slot}"),
                 model: String::new(),
+                physical_atk_target: 0,
                 physical_atk_range: 0,
                 stats: stats(90, 30, 18),
             },

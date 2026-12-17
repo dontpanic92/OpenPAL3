@@ -857,11 +857,7 @@ fn execute_single_skill(
             if skill.duration > 0 && skill.status > 0 {
                 let kind = status_kind_from_id(skill.status);
                 let ratio = if skill.trigger == ESTT_BOUT {
-                    if p[3] < 0.0 {
-                        p[3]
-                    } else {
-                        p[4]
-                    }
+                    if p[3] < 0.0 { p[3] } else { p[4] }
                 } else {
                     0.0
                 };
@@ -1653,6 +1649,7 @@ mod tests {
             stunts: Vec::new(),
             equip_skills: Vec::new(),
             equipped_weapon: None,
+            physical_atk_target: 0,
             physical_atk_range: 0,
             experience_reward: 50,
             atk_added_rage: 3,
@@ -1852,10 +1849,11 @@ mod tests {
         assert!(sim.combatant(1).unwrap().hp > 100);
         // Spec6 (ImmunePoison): 9105 poison is blocked.
         execute_skill_chain(&mut sim, 0, 5002, None, 0.0, &[1], &mut events, 0);
-        assert!(!sim
-            .combatant(1)
-            .unwrap()
-            .has_status(StatusKind::WaterPoison));
+        assert!(
+            !sim.combatant(1)
+                .unwrap()
+                .has_status(StatusKind::WaterPoison)
+        );
     }
 
     #[test]
@@ -2302,19 +2300,21 @@ mod tests {
         // 9131: removes BOTH 17007 (p[1]) and 17010 (p[4]) from target e0.
         execute_skill_chain(&mut sim, 0, 17046, None, 0.0, &[1], &mut events, 0);
         assert!(!sim.combatant(1).unwrap().has_status(StatusKind::FirePoison));
-        assert!(!sim
-            .combatant(1)
-            .unwrap()
-            .has_status(StatusKind::EarthPoison));
+        assert!(
+            !sim.combatant(1)
+                .unwrap()
+                .has_status(StatusKind::EarthPoison)
+        );
 
         // 9135: removes 7445 & 17049 from CASTER p0 even when targeted at e0.
         execute_skill_chain(&mut sim, 0, 17024, None, 0.0, &[1], &mut events, 0);
-        assert!(!sim
-            .combatant(0)
-            .unwrap()
-            .statuses
-            .iter()
-            .any(|s| s.skill_id == 7445 || s.skill_id == 17049));
+        assert!(
+            !sim.combatant(0)
+                .unwrap()
+                .statuses
+                .iter()
+                .any(|s| s.skill_id == 7445 || s.skill_id == 17049)
+        );
 
         // 9136: e_immune (mortal=1.0) resists 17047; e0 (mortal=0.0) gets instant-killed by 17100.
         execute_skill_chain(&mut sim, 0, 17047, None, 0.0, &[2], &mut events, 0);

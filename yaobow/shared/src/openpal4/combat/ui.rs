@@ -4447,6 +4447,7 @@ mod tests {
             stunts: Vec::new(),
             equip_skills: Vec::new(),
             equipped_weapon: None,
+            physical_atk_target: 0,
             physical_atk_range: 0,
             experience_reward: 0,
             atk_added_rage: 0,
