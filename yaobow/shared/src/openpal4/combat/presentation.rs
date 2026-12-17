@@ -2632,8 +2632,10 @@ impl CombatPresentation {
         }
     }
 
-    /// Plays the attacker's `SOUND_WOUNDED2` (index 1) on physical attack impact,
-    /// matching `pal4_dump.exe` `0x556f57` (`attacker->vtable[0x1c8](1)`) for both Roles and Monsters.
+    /// Plays the attacker's `SOUND_WOUNDED3` (index 2) on physical attack impact,
+    /// matching `pal4_dump.exe` `0x556f57` (`attacker->vtable[0x1c8](1)`):
+    /// `cbMonster::vtable[0x1c8]` (`0x530db6`) reads `+0x448` (`Monster+0xc8` = `SOUND_WOUNDED3`),
+    /// and `cbRole::vtable[0x1c8]` (`0x537cf6`) reads `+0x4d8` (`Role+0x80` = `SOUND_WOUNDED3`).
     fn play_attack_impact_sfx(
         &mut self,
         attacker: CombatantId,
@@ -2642,7 +2644,7 @@ impl CombatPresentation {
     ) {
         if let Some(c) = sim.combatant(attacker) {
             let role_id = c.role_slot.map(|s| 1001 + s as i32);
-            if let Some(sound) = catalog.combatant_wounded_sound(role_id, c.monster_id, 1) {
+            if let Some(sound) = catalog.combatant_wounded_sound(role_id, c.monster_id, 2) {
                 self.play_sfx_first(&[sound]);
                 return;
             }

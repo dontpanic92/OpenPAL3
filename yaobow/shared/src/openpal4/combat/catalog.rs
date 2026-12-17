@@ -623,8 +623,12 @@ impl CombatCatalog {
         Ok(())
     }
 
-    /// Returns the combatant's `SOUND_WOUNDED{index+1}` filename (`0` = hurt reaction `z04`
-    /// at `pal4_dump.exe` `0x56aaf1`, `1` = physical attack impact at `0x556f57`).
+    /// Returns the combatant's `SOUND_WOUNDED{index+1}` filename.
+    ///
+    /// Native `cbMonster::vtable[0x1c8]` (`0x530d70`) and `cbRole::vtable[0x1c8]` (`0x537cb0`)
+    /// map:
+    /// - `arg == 0` (hurt reaction `z04` at `0x56aaf1`) -> `SOUND_WOUNDED1` (`index = 0`, `+0x428`/`+0x4b8`)
+    /// - `arg == 1` (physical attack impact at `0x556f57`) -> `SOUND_WOUNDED3` (`index = 2`, `+0x448`/`+0x4d8`)
     pub fn combatant_wounded_sound(
         &self,
         role_id: Option<i32>,
