@@ -22,6 +22,27 @@ pub trait SceProcHooks {
     fn proc_end(&self, sce_name: &str, proc_id: u32, global_state: &mut GlobalState);
 }
 
+fn issue_commands(
+    mut next: impl FnMut() -> Option<(Box<dyn SceCommand>, bool, i32)>,
+) -> Vec<Box<dyn SceCommand>> {
+    let mut tasks = vec![];
+    while let Some((cmd, completed, run_mode)) = next() {
+        let blocks_script = cmd.blocks_script();
+        if !completed {
+            tasks.push(cmd);
+            if blocks_script {
+                break;
+            }
+        }
+        // Restoring mode 1 joins the preceding parallel batch even though
+        // ScriptRunMode itself completes immediately.
+        if run_mode == 1 && !tasks.is_empty() {
+            break;
+        }
+    }
+    tasks
+}
+
 pub struct SceVm {
     state: SceState,
     active_commands: Vec<Box<dyn SceCommand>>,
@@ -159,27 +180,13 @@ impl SceVm {
                 }
 
                 self.state.context_mut().set_active_instance(Some(id));
-                loop {
-                    let next_cmd = self.state.get_next_cmd_for_instance(id);
-                    match next_cmd {
-                        Some(mut cmd) => {
-                            cmd.initialize(self.scene_manager.clone(), &mut self.state);
-                            if !cmd.update(
-                                self.scene_manager.clone(),
-                                ui,
-                                &mut self.state,
-                                delta_sec,
-                            ) {
-                                let blocks_script = cmd.blocks_script();
-                                tasks.push(cmd);
-                                if blocks_script || self.state.run_mode() == 1 {
-                                    break;
-                                }
-                            }
-                        }
-                        None => break,
-                    }
-                }
+                tasks = issue_commands(|| {
+                    let mut cmd = self.state.get_next_cmd_for_instance(id)?;
+                    cmd.initialize(self.scene_manager.clone(), &mut self.state);
+                    let completed =
+                        cmd.update(self.scene_manager.clone(), ui, &mut self.state, delta_sec);
+                    Some((cmd, completed, self.state.run_mode()))
+                });
                 self.state.context_mut().set_active_instance(None);
                 self.state
                     .context_mut()
@@ -1919,6 +1926,71 @@ impl SceExecutionContext {
             for hook in &options.proc_hooks {
                 hook.proc_end(&self.sce_name, proc_id, global_state)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod command_issue_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    fn step(
+        cmd: impl SceCommand + 'static,
+        completed: bool,
+        run_mode: i32,
+    ) -> (Box<dyn SceCommand>, bool, i32) {
+        (Box::new(cmd), completed, run_mode)
+    }
+
+    #[test]
+    fn sequential_mode_joins_parallel_tasks_before_issuing_the_next_action() {
+        for parallel_mode in [0, 2] {
+            let mut steps = VecDeque::from([
+                step(
+                    SceCommandScriptRunMode::new(parallel_mode),
+                    true,
+                    parallel_mode,
+                ),
+                step(SceCommandIdle::new(1.), false, parallel_mode),
+                step(
+                    SceCommandRoleShowAction::new(0, "j05".into(), -2),
+                    false,
+                    parallel_mode,
+                ),
+                step(SceCommandScriptRunMode::new(1), true, 1),
+                step(SceCommandRoleEndAction::new(0), false, 1),
+            ]);
+            let tasks = issue_commands(|| steps.pop_front());
+            assert_eq!(tasks.len(), 2);
+            assert_eq!(steps.len(), 1);
+            let next_tasks = issue_commands(|| steps.pop_front());
+            assert_eq!(next_tasks.len(), 1);
+            assert!(steps.is_empty());
+        }
+    }
+
+    #[test]
+    fn sequential_mode_without_pending_tasks_runs_until_the_first_wait() {
+        let mut steps = VecDeque::from([
+            step(SceCommandScriptRunMode::new(1), true, 1),
+            step(SceCommandRoleShowAction::new(0, "idle".into(), -1), true, 1),
+            step(SceCommandIdle::new(1.), false, 1),
+            step(SceCommandRoleEndAction::new(0), false, 1),
+        ]);
+        assert_eq!(issue_commands(|| steps.pop_front()).len(), 1);
+        assert_eq!(steps.len(), 1);
+    }
+
+    #[test]
+    fn unfinished_script_barriers_stop_parallel_issuing_but_completed_ones_do_not() {
+        for completed in [false, true] {
+            let mut steps = VecDeque::from([
+                step(SceCommandCombatBoss::new(1, 0, 0, 0, 0, 0), completed, 2),
+                step(SceCommandIdle::new(1.), false, 2),
+            ]);
+            assert_eq!(issue_commands(|| steps.pop_front()).len(), 1);
+            assert_eq!(steps.len(), usize::from(!completed));
         }
     }
 }
