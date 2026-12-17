@@ -7930,12 +7930,51 @@ Clean-room disassembly of the owned `pal4_dump.exe` establishes:
   clearing the paused flag rather than resetting the playback clock.
 - `StopEffectTask::Start` (`0x00623de0`) immediately calls slot `+0x10`
   when `Smooth` is false. When true, it obtains a delay from slot `+0x14`;
-  update (`0x00623e30`) accumulates elapsed time and stops after that delay.
+  update (`0x00623e30`) accumulates elapsed time and stops at or beyond that
+  delay. Its completion getter (`0x00623dd0`) uses that stop-complete flag,
+  rather than the ordinary task's authored expected duration.
 
-Remaining gaps include smooth-stop timing, exact effect completion and loop
-boundaries (the implementation still estimates/clamps duration), full nested
-rotation and particle transforms, and original-game comparison of spell and
-stunt effects. The embedded-effect parity item remains open.
+The smooth-stop delay getter (`0x0060fdd0`) is not a passive duration query:
+it calls the object's main vtable slots `+0x30` / `+0x34`
+(`0x0060f650` / `0x0060f690`). The first recursively invokes `0x00629b60`.
+That routine destroys task playback through `0x005ec190`, clears task
+bindings, starts every loaded object's drain callback and returns their
+maximum tail duration. An already-draining child has no task playback left;
+a repeated query returns zero, not a fresh drain interval.
+
+The base duration getter `0x00605df0` returns **0.8 seconds** from
+`0x0084362c`. Standard billboard/strip/cylinder/sequence/thunder drain
+callbacks capture alpha divided by this duration; their update callbacks
+subtract that rate times delta, with integer alpha conversion and zero
+clamping (billboard: `0x00604a00`, `0x00605080`). Camera and sound drain
+callbacks stop their active operation immediately. Particle objects instead
+return `PrtLife + PrtLife_Bias` (`0x006108e0`); the reader at
+`0x00611ef0..0x00611f32` maps `Attr_Prt_PrtLife_Bias` to `+0x118` and
+`Attr_Prt_PrtLife` to `+0x114`. Dynamic strips return their lifetime
+(`0x0060d490`). Their drain flags suppress new emissions/samples without
+deleting existing tails.
+
+The combat player now cancels nested task evaluation on smooth stop, freezes
+task-driven transforms, fades quad-based geometry and retains existing
+particle/trail tails without new emissions. A parent's estimated duration
+cannot truncate a draining descendant. Immediate/repeated stops and replay
+clear or restore the corresponding state. `RewindEffectTask` is decoded and
+does not restart or resurrect an embedded child.
+
+An owned-asset scan found **301 smooth-stop tasks**, all targeting embedded
+`EffectObject`s, and no authored rewind tasks among the 499 EFT files.
+Regression tests cover cancellation of pending messages, retained/fading
+sprites, particle lifetime bias, parent-tail retention, immediate/repeated
+stop interruption and replay opacity. Combat unit/E2E checks, the complete
+EFT decode corpus and the game build pass. This milestone has no new
+original-game visual comparison.
+
+Remaining gaps include completion-driven scheduling of tasks waiting on a
+smooth stop (the runtime still precomputes task start times), precise
+natural completion and loop boundaries (duration is still estimated/clamped),
+particle lifetime randomization and rendering limits, clump-material opacity,
+full nested rotation/particle transforms, and original-game spell/stunt
+comparisons. The lifecycle and embedded-effect parity items remain open.
 
 
 

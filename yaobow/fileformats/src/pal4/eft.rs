@@ -76,6 +76,7 @@ pub struct EftParticle {
     pub prt_emit: i32,
     pub max_prt: i32,
     pub prt_life: f32,
+    pub prt_life_bias: f32,
     pub is_billboard: bool,
     pub alpha_blend: bool,
     /// Native `0x644330`: `Attr_Prt_AlphaBlend_off <= 0` → Additive, `> 0` → AlphaBlend.
@@ -259,6 +260,7 @@ pub enum EftTaskKind {
         smooth: bool,
     },
     PauseEffect,
+    RewindEffect,
     Decress {
         decress: bool,
         incress: bool,
@@ -398,6 +400,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             prt_emit: prop_i32(node, "Attr_Prt_PrtEmit", 1).max(1),
             max_prt: prop_i32(node, "Attr_Prt_MaxPrt", 16).clamp(1, 128),
             prt_life: prop_f32(node, "Attr_Prt_PrtLife", 1.0).max(0.05),
+            prt_life_bias: prop_f32(node, "Attr_Prt_PrtLife_Bias", 0.0),
             is_billboard: prop_i32(node, "Attr_Prt_Is_Billboard", 1) != 0,
             alpha_blend: prop_i32(node, "Attr_Prt_Use_AlphaBlend", 1) != 0,
             additive: prop_f32(
@@ -569,6 +572,7 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             smooth: prop_i32(node, "Attr_Task_StopEffect_Smooth", 0) != 0,
         },
         "PauseEffectTask" => EftTaskKind::PauseEffect,
+        "RewindEffectTask" => EftTaskKind::RewindEffect,
         "DecressTask" => EftTaskKind::Decress {
             decress: prop_i32(node, "Attr_Task_Decress_Decress", 0) != 0,
             incress: prop_i32(node, "Attr_Task_Decress_Incress", 0) != 0,
@@ -1029,6 +1033,65 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn decode_preserves_rewind_smooth_stop_and_particle_tail_parameters() {
+        let decoded = EftFile::read(&encode(&[node(
+            "Effect",
+            vec![],
+            vec![
+                node(
+                    "OxnList",
+                    vec![],
+                    vec![node(
+                        "RtkPrtStdAtomicObject",
+                        vec![
+                            Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                                name: "Attr_Prt_PrtLife".into(),
+                                value: 1.25,
+                            }),
+                            Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                                name: "Attr_Prt_PrtLife_Bias".into(),
+                                value: 0.5,
+                            }),
+                        ],
+                        vec![],
+                    )],
+                ),
+                node(
+                    "TaskList",
+                    vec![],
+                    vec![
+                        node("TASK", vec![integer("TaskId", 0)], vec![]),
+                        node("TASK", vec![integer("TaskId", 0)], vec![]),
+                    ],
+                ),
+                node(
+                    "TaskParamList",
+                    vec![],
+                    vec![
+                        node("RewindEffectTask", vec![], vec![]),
+                        node(
+                            "StopEffectTask",
+                            vec![integer("Attr_Task_StopEffect_Smooth", 1)],
+                            vec![],
+                        ),
+                    ],
+                ),
+            ],
+        )]))
+        .unwrap()
+        .decode();
+        assert!(matches!(decoded.tasks[0].kind, EftTaskKind::RewindEffect));
+        assert!(matches!(
+            decoded.tasks[1].kind,
+            EftTaskKind::StopEffect { smooth: true }
+        ));
+        let EftObjectKind::Particle(particle) = &decoded.objects[0].kind else {
+            panic!("expected particle");
+        };
+        assert_eq!(particle.prt_life + particle.prt_life_bias, 1.75);
     }
 
     #[test]

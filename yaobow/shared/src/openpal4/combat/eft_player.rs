@@ -24,6 +24,9 @@ use radiance::{
 
 use crate::openpal4::asset_loader::AssetLoader;
 
+// Native base-object tail duration at pal4_dump.exe 0x84362c (getter 0x605df0).
+const EFT_OBJECT_FADE_DURATION: f32 = 0.8;
+
 /// Active screen-projected particle or billboard sprite emitted by an `.eft` script.
 #[derive(Debug, Clone)]
 pub struct EftParticleSprite {
@@ -105,6 +108,13 @@ struct ActiveEftInstance {
     /// Set when an authored `MessageTask` with `Attr_Task_Message_What = "ENDACT"` fires,
     /// releasing the combat action lock while lingering trail particles finish playing.
     end_act_fired: bool,
+    drain: Option<EftDrain>,
+}
+
+struct EftDrain {
+    elapsed: f32,
+    duration: f32,
+    alpha_rates: Vec<f32>,
 }
 
 struct EftUpdateOutputs<'a> {
@@ -789,6 +799,7 @@ impl EftCombatPlayer {
             objects: runtimes,
             fired_tasks: vec![false; task_count],
             end_act_fired: false,
+            drain: None,
         }
     }
 
@@ -817,12 +828,18 @@ impl EftCombatPlayer {
                 .tasks
                 .iter()
                 .any(|t| matches!(t.kind, EftTaskKind::Track { looping: true, .. }));
-            if inst.looping {
-                if inst.duration > 0.0 && inst.age >= inst.duration {
+            if inst.drain.is_some() {
+                if drain_finished(inst) {
+                    finished_indices.push(inst_idx);
+                }
+            } else if inst.looping {
+                if inst.duration > 0.0 && inst.age >= inst.duration && !has_draining_children(inst)
+                {
                     inst.age %= inst.duration;
                     inst.fired_tasks.fill(false);
                 }
             } else if inst.age >= inst.duration
+                && !has_draining_children(inst)
                 && !(inst.non_blocking && (inst.duration <= 0.0 || has_looping_track))
             {
                 finished_indices.push(inst_idx);
@@ -953,8 +970,15 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
     hide_instance(inst);
     inst.age = 0.0;
     inst.end_act_fired = false;
+    inst.drain = None;
     inst.fired_tasks.fill(false);
     for obj in &mut inst.objects {
+        obj.cur_pos = obj.base_pos;
+        obj.cur_rot = obj.base_rot;
+        obj.cur_scale = obj.base_scale;
+        obj.cur_color = obj.base_color;
+        obj.cam_cur_pos = obj.cam_base_pos;
+        obj.cam_cur_look_at = obj.cam_base_look_at;
         obj.emit_accum = 0.0;
         obj.rump_accum = 0.0;
         obj.thunder_timer = 0.0;
@@ -962,6 +986,60 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
             restart_instance(sub);
         }
     }
+}
+
+fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
+    // Native 0x629b60 destroys task playback, then drains every loaded object.
+    if inst.drain.is_some() {
+        return 0.0;
+    }
+    let mut duration = 0.0_f32;
+    let mut alpha_rates = Vec::with_capacity(inst.objects.len());
+    for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
+        let tail = match &def.kind {
+            EftObjectKind::SubEffect(_) => {
+                if obj.sub_playing {
+                    obj.sub_instance
+                        .as_deref_mut()
+                        .map_or(0.0, begin_instance_drain)
+                } else {
+                    0.0
+                }
+            }
+            EftObjectKind::Particle(p) => (p.prt_life + p.prt_life_bias).max(0.0),
+            EftObjectKind::DynamicStrip(s) => s.life,
+            _ => EFT_OBJECT_FADE_DURATION,
+        };
+        duration = duration.max(tail);
+        alpha_rates.push(obj.cur_color[3] / EFT_OBJECT_FADE_DURATION);
+        if matches!(
+            def.kind,
+            EftObjectKind::Particle(_) | EftObjectKind::DynamicStrip(_)
+        ) {
+            obj.visible = false;
+        }
+        obj.camera_active = false;
+    }
+    inst.drain = Some(EftDrain {
+        elapsed: 0.0,
+        duration,
+        alpha_rates,
+    });
+    duration
+}
+
+fn drain_finished(inst: &ActiveEftInstance) -> bool {
+    inst.drain.as_ref().is_some_and(|d| d.elapsed >= d.duration)
+}
+
+fn has_draining_children(inst: &ActiveEftInstance) -> bool {
+    inst.objects.iter().any(|obj| {
+        obj.sub_playing
+            && obj
+                .sub_instance
+                .as_deref()
+                .is_some_and(|sub| sub.drain.is_some() || has_draining_children(sub))
+    })
 }
 
 fn instance_has_visible_geometry(inst: &ActiveEftInstance) -> bool {
@@ -1039,17 +1117,35 @@ fn update_instance(
     inst.age += dt;
     let t = inst.age;
     let scheduled = inst.effect.scheduled_tasks();
+    let draining = inst.drain.is_some();
+    if let Some(drain) = inst.drain.as_mut() {
+        drain.elapsed += dt;
+    }
 
     // Reset interpolated transforms to base before applying active tasks, and age
     // any existing `RumpShahdowTask` afterimages on non-Particle objects before
     // this frame spawns new ones.
     for (obj_idx, obj) in inst.objects.iter_mut().enumerate() {
-        obj.cur_pos = obj.base_pos;
-        obj.cur_rot = obj.base_rot;
-        obj.cur_scale = obj.base_scale;
-        obj.cur_color = obj.base_color;
-        obj.cam_cur_pos = obj.cam_base_pos;
-        obj.cam_cur_look_at = obj.cam_base_look_at;
+        if let Some(drain) = inst.drain.as_ref() {
+            if !matches!(
+                inst.effect.objects[obj_idx].kind,
+                EftObjectKind::Particle(_)
+                    | EftObjectKind::DynamicStrip(_)
+                    | EftObjectKind::SubEffect(_)
+            ) {
+                obj.cur_color[3] = ((obj.cur_color[3] - drain.alpha_rates[obj_idx] * dt) * 255.0)
+                    .max(0.0)
+                    .trunc()
+                    / 255.0;
+            }
+        } else {
+            obj.cur_pos = obj.base_pos;
+            obj.cur_rot = obj.base_rot;
+            obj.cur_scale = obj.base_scale;
+            obj.cur_color = obj.base_color;
+            obj.cam_cur_pos = obj.cam_base_pos;
+            obj.cam_cur_look_at = obj.cam_base_look_at;
+        }
         if !matches!(
             inst.effect.objects[obj_idx].kind,
             EftObjectKind::Particle(_)
@@ -1062,7 +1158,7 @@ fn update_instance(
         }
     }
 
-    for (task_idx, st) in scheduled.iter().enumerate() {
+    for (task_idx, st) in scheduled.iter().enumerate().filter(|_| !draining) {
         let Some(obj_rt) = inst.objects.get_mut(st.task.object_index) else {
             continue;
         };
@@ -1098,18 +1194,31 @@ fn update_instance(
             EftTaskKind::HideObj => {
                 obj_rt.visible = false;
             }
-            EftTaskKind::StopEffect { .. } => {
+            EftTaskKind::StopEffect { smooth } => {
                 if just_started {
-                    obj_rt.visible = false;
-                    obj_rt.sub_playing = false;
-                    if let Some(ref mut sub) = obj_rt.sub_instance {
-                        hide_instance(sub);
+                    if *smooth && obj_rt.sub_playing {
+                        if let Some(ref mut sub) = obj_rt.sub_instance {
+                            if begin_instance_drain(sub) <= 0.0 {
+                                hide_instance(sub);
+                                obj_rt.sub_playing = false;
+                            }
+                        }
+                    } else {
+                        obj_rt.visible = false;
+                        obj_rt.sub_playing = false;
+                        if let Some(ref mut sub) = obj_rt.sub_instance {
+                            hide_instance(sub);
+                        }
                     }
                 }
             }
             EftTaskKind::PauseEffect => {
                 // Native EffectObject::Pause (0x60fd60) skips a loaded child;
                 // its fallback also cannot pause an unloaded child (0x6298f0).
+            }
+            EftTaskKind::RewindEffect => {
+                // Native 0x60fd80 / 0x629c40 only clears the pause flag. The
+                // embedded Pause path cannot set it; do not restart playback.
             }
             EftTaskKind::StartCamera => {
                 obj_rt.camera_active = true;
@@ -1576,12 +1685,18 @@ fn update_instance(
                 sub.parent_scale = eff_scale;
                 sub.looping = obj_rt.sub_looping;
                 update_instance(sub, dt, cam_right, cam_up, out);
-                if sub.looping {
-                    if sub.duration > 0.0 && sub.age >= sub.duration {
+                if sub.drain.is_some() {
+                    if drain_finished(sub) {
+                        hide_instance(sub);
+                        obj_rt.sub_playing = false;
+                    }
+                } else if sub.looping {
+                    if sub.duration > 0.0 && sub.age >= sub.duration && !has_draining_children(sub)
+                    {
                         sub.age %= sub.duration;
                         sub.fired_tasks.fill(false);
                     }
-                } else if sub.age >= sub.duration {
+                } else if sub.age >= sub.duration && !has_draining_children(sub) {
                     hide_instance(sub);
                     obj_rt.sub_playing = false;
                 }
@@ -2938,6 +3053,7 @@ mod tests {
             age: 0.0,
             objects: runtimes,
             end_act_fired: false,
+            drain: None,
         });
 
         // Halfway through: camera interpolated to (0, 40, 100), WobbleTask active, particles spawned, sound queued.
@@ -3017,6 +3133,7 @@ mod tests {
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             end_act_fired: false,
+            drain: None,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -3103,6 +3220,7 @@ mod tests {
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             end_act_fired: false,
+            drain: None,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -3215,6 +3333,7 @@ mod tests {
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             end_act_fired: false,
+            drain: None,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -3279,6 +3398,7 @@ mod tests {
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             end_act_fired: false,
+            drain: None,
             objects: vec![],
         });
 
@@ -3369,6 +3489,7 @@ mod tests {
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             end_act_fired: false,
+            drain: None,
             objects: vec![EftObjectRuntime {
                 visible: true,
                 base_pos: Vec3::new(-5.0, 58.0, -74.0),
@@ -3479,6 +3600,7 @@ mod tests {
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             end_act_fired: false,
+            drain: None,
             objects: vec![EftObjectRuntime {
                 visible: true,
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3585,8 +3707,7 @@ mod tests {
         assert!(pts[12].y.abs() < 1e-3);
     }
 
-    #[test]
-    fn eft_player_evaluates_nested_sub_effect_play_pause_stop_and_scale() {
+    fn nested_sub_effect_player() -> EftCombatPlayer {
         use fileformats::pal4::eft::{EftBillboard, EftSubEffect};
 
         let child_effect = EftEffect {
@@ -3677,6 +3798,7 @@ mod tests {
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             end_act_fired: false,
+            drain: None,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 base_pos: Vec3::new(0.0, 10.0, 0.0),
@@ -3724,6 +3846,7 @@ mod tests {
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             end_act_fired: false,
+            drain: None,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 base_pos: Vec3::new(5.0, 0.0, 0.0),
@@ -3756,6 +3879,13 @@ mod tests {
                 sub_looping: false,
             }],
         });
+
+        player
+    }
+
+    #[test]
+    fn eft_player_evaluates_nested_sub_effect_play_pause_stop_and_scale() {
+        let mut player = nested_sub_effect_player();
 
         // PlayEffect fires at t=0 -> child billboard becomes visible, inherits anchor (10+5=15)
         // and parent scale (20 * 1.5 = 30).
@@ -3805,6 +3935,167 @@ mod tests {
 
         player.stop_tag("target_pick");
         assert!(player.collect_sprites().is_empty());
+    }
+
+    #[test]
+    fn eft_rewind_neither_restarts_active_children_nor_replays_stopped_children() {
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0];
+        let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
+        tasks[2].kind = EftTaskKind::RewindEffect;
+        tasks[4].kind = EftTaskKind::RewindEffect;
+        tasks[4].wait_time = 1.125;
+        player.update(0.25);
+        player.update(0.25);
+        let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
+        assert_eq!(child.age, 0.5);
+        assert_eq!(player.collect_sprites().len(), 1);
+        player.update(0.5);
+        player.update(0.125);
+        assert!(!player.active[0].objects[0].sub_playing);
+        assert!(player.collect_sprites().is_empty());
+    }
+
+    #[test]
+    fn eft_smooth_stop_cancels_child_tasks_fades_and_outlives_estimated_parent_duration() {
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0];
+        parent.duration = 0.6;
+        let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
+        tasks[3].kind = EftTaskKind::StopEffect { smooth: true };
+        tasks[3].wait_time = 0.5;
+        tasks[4].kind = EftTaskKind::RewindEffect;
+        tasks[4].wait_time = 0.75;
+        let child = parent.objects[0].sub_instance.as_deref_mut().unwrap();
+        Rc::make_mut(&mut child.effect).tasks.push(EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 0.625,
+            expect_time: 0.0,
+            kind: EftTaskKind::Message {
+                what: "cancelled".into(),
+            },
+        });
+        child.fired_tasks.push(false);
+
+        player.update(0.25);
+        assert_eq!(player.collect_sprites()[0].rgba[3], 1.0);
+        player.update(0.25);
+        let alpha = player.collect_sprites()[0].rgba[3];
+        assert!(alpha > 0.0 && alpha < 1.0);
+        player.update(0.125);
+        assert_eq!(player.active_count(), 1, "do not truncate draining tails");
+        assert!(player.collect_sprites()[0].rgba[3] < alpha);
+        player.update(0.375);
+        let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
+        assert_eq!(child.drain.as_ref().unwrap().elapsed, 0.75);
+        assert!(!child.fired_tasks[1]);
+        assert!(player.pending_messages.is_empty());
+        player.update(0.0625);
+        assert_eq!(player.active_count(), 0);
+        assert!(player.collect_sprites().is_empty());
+    }
+
+    #[test]
+    fn eft_smooth_stop_preserves_particle_tails_without_emitting_and_can_be_interrupted() {
+        use fileformats::pal4::eft::EftParticle;
+
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0];
+        let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
+        tasks[3].kind = EftTaskKind::StopEffect { smooth: true };
+        tasks[3].wait_time = 0.5;
+        tasks[4].kind = EftTaskKind::StopEffect { smooth: false };
+        tasks[4].wait_time = 0.75;
+        let child = parent.objects[0].sub_instance.as_deref_mut().unwrap();
+        Rc::make_mut(&mut child.effect).objects[0].kind = EftObjectKind::Particle(EftParticle {
+            prt_life: 1.25,
+            prt_life_bias: 0.5,
+            emit_gap: 0.125,
+            prt_emit: 1,
+            max_prt: 16,
+            ..Default::default()
+        });
+        player.update(0.25);
+        let count = player.collect_sprites().len();
+        assert!(count > 0);
+        player.update(0.25);
+        let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
+        assert_eq!(child.drain.as_ref().unwrap().duration, 1.75);
+        assert!(!child.objects[0].visible);
+        assert_eq!(player.collect_sprites().len(), count);
+        player.update(0.125);
+        assert_eq!(player.collect_sprites().len(), count);
+        player.update(0.125);
+        assert!(!player.active[0].objects[0].sub_playing);
+        assert!(player.collect_sprites().is_empty());
+    }
+
+    #[test]
+    fn eft_repeated_smooth_stop_does_not_restart_the_drain_and_replay_restores_opacity() {
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0];
+        let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
+        tasks[3].kind = EftTaskKind::StopEffect { smooth: true };
+        tasks[3].wait_time = 0.5;
+        tasks[4].kind = EftTaskKind::StopEffect { smooth: true };
+        tasks[4].wait_time = 0.75;
+        let mut replay = tasks[0].clone();
+        replay.wait_time = 1.0;
+        tasks.push(replay);
+        let mut stop = tasks[3].clone();
+        stop.wait_time = 1.0;
+        tasks.push(stop);
+        parent.fired_tasks.resize(tasks.len(), false);
+        player.update(0.25);
+        player.update(0.25);
+        assert_eq!(player.collect_sprites().len(), 1);
+        player.update(0.25);
+        assert!(!player.active[0].objects[0].sub_playing);
+        assert!(player.collect_sprites().is_empty());
+        player.update(0.25);
+        let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
+        assert_eq!(child.age, 0.25);
+        assert_eq!(child.drain.as_ref().unwrap().alpha_rates, vec![1.25]);
+        assert!(child.objects[0].cur_color[3] > 0.5);
+        // The same-scan stop cancels Show before the restarted child's first update.
+        assert!(!child.fired_tasks[0]);
+        assert!(player.collect_sprites().is_empty());
+    }
+
+    #[test]
+    fn eft_smooth_stop_recursively_preserves_dynamic_strip_tails_until_exact_deadline() {
+        let mut inner = nested_sub_effect_player().active.pop().unwrap();
+        Rc::make_mut(&mut inner.effect).tasks.truncate(1);
+        inner.fired_tasks.truncate(1);
+        inner.duration = 0.5;
+        let grandchild = inner.objects[0].sub_instance.as_deref_mut().unwrap();
+        Rc::make_mut(&mut grandchild.effect).objects[0].kind =
+            EftObjectKind::DynamicStrip(EftDynamicStrip {
+                life: 1.5,
+                ..Default::default()
+            });
+
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0];
+        parent.duration = 0.6;
+        let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
+        tasks[3].kind = EftTaskKind::StopEffect { smooth: true };
+        tasks[3].wait_time = 0.5;
+        parent.objects[0].sub_instance = Some(Box::new(inner));
+
+        player.update(0.25);
+        player.update(0.25);
+        let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
+        let grandchild = child.objects[0].sub_instance.as_ref().unwrap();
+        assert_eq!(child.drain.as_ref().unwrap().duration, 1.5);
+        assert!(!grandchild.objects[0].visible);
+        assert_eq!(grandchild.objects[0].trail.len(), 1);
+        assert_eq!(grandchild.objects[0].trail[0].1, 0.25);
+        player.update(0.5);
+        assert_eq!(player.active_count(), 1);
+        player.update(0.75);
+        assert_eq!(player.active_count(), 0);
     }
 
     #[test]
