@@ -406,6 +406,13 @@ impl ScriptStraightMotion {
         self.work.is_some() || self.back_step.is_some() || self.route.is_some()
     }
 
+    pub(super) fn final_target(&self) -> Option<Vec3> {
+        self.route
+            .as_ref()
+            .and_then(|route| route.points().last().copied())
+            .or_else(|| (self.work.is_some() || self.back_step.is_some()).then_some(self.follow.target))
+    }
+
     pub fn stop(&mut self) {
         self.retire();
         self.follow.stop();

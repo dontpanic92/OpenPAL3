@@ -31,6 +31,10 @@ impl RoleActionWait {
         self.issued = false;
     }
 
+    pub fn owner(&self) -> Option<&ComRc<IRoleController>> {
+        self.owner.as_ref()
+    }
+
     pub fn poll(&mut self) -> bool {
         let Some(owner) = self.owner.as_ref() else {
             return true;

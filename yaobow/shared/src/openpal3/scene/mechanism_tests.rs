@@ -8568,6 +8568,160 @@ fn step_monsters_uses_scene_follow_planner_to_chase_around_wall_and_cancel_on_pa
 }
 
 #[test]
+fn actor_owned_script_path_and_grid_movement_handles_detour_removal_same_cell_and_unload() {
+    use crate::openpal3::scene::script_movement::ScriptMotionPose;
+    use crate::openpal3::scene::RoleController;
+    use radiance::comdef::IComponent;
+
+    let wall_nav = || {
+        // 7x5 grid: wall at x=3 for z=0..=3, opening at (3, 4).
+        let mut map = vec![
+            vec![
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 2,
+                };
+                7
+            ];
+            5
+        ];
+        for row in map.iter_mut().take(4) {
+            row[3].distance_to_border = 0;
+        }
+        NavFile {
+            version: 1,
+            maps: vec![NavMap {
+                layer_triggers: None,
+                min_coord: Vec3::new(0., 0., 0.),
+                max_coord: Vec3::new(84., 0., 60.),
+                width: 7,
+                height: 5,
+                map,
+            }],
+            unknown2: vec![],
+        }
+    };
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let core_scene = CoreScene::create();
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(mini_fs::MiniFs::new(true)),
+            game,
+        ));
+        let scn = ScnScene::new(
+            core_scene,
+            &assets,
+            "m01",
+            "1",
+            ScnFile {
+                cpk_name: "m01".into(),
+                scn_name: "1".into(),
+                scn_base_name: "1".into(),
+                scene_type: 0,
+                is_night: false,
+                skybox_id: 0,
+                roles: vec![],
+                nodes: vec![],
+            },
+            wall_nav(),
+        );
+        scn.finish_script_initial_navigation_for_test();
+
+        let entity = CoreEntity::create("ROLE_5".into(), true);
+        let (rc, _) =
+            super::role_controller::actor_animation_tests::fixture_for_game(entity.clone(), game);
+        let comp = rc.query_interface::<IComponent>().unwrap();
+        let role = rc.inner::<RoleController>();
+        role.set_active(true);
+        role.set_nav_layer(0);
+        role.set_script_height_navigation(scn.nav_rc());
+        // Verify native 412710 speed/force selection across party, NPC override, and run mode.
+        role.set_script_movement_source(0xff, 25);
+        assert_eq!(role.script_speed_force(1), (100., 800.));
+        assert_eq!(role.script_speed_force(2), (200., 1200.));
+        role.set_script_movement_source(0, 25);
+        assert_eq!(role.script_speed_force(1), (25., 800.));
+        role.set_script_movement_source(0, 0);
+        assert_eq!(role.script_speed_force(1), (80., 800.));
+
+        let start = Vec3::new(18., 0., 18.);
+        role.set_script_pose(ScriptMotionPose {
+            physical: start,
+            ground: start,
+            logical: Vec3::new(start.x, 1., start.z),
+            previous: start,
+        });
+
+        // SCE 20 (RolePathTo): routes around wall through opening (3,4) to cell (5,1).
+        role.start_script_path_move(&scn, (5, 1), 1, false);
+        assert!(role.script_task_active());
+        let mut saw_detour_south = false;
+        let mut crossed_wall = false;
+        for _ in 0..80 {
+            comp.on_updating(0.05);
+            let pos = entity.transform().borrow().position();
+            if pos.z > 30. {
+                saw_detour_south = true;
+            }
+            if pos.x >= 36. && pos.x < 48. && pos.z < 48. {
+                crossed_wall = true;
+            }
+            if !role.script_task_active() {
+                break;
+            }
+        }
+        assert!(saw_detour_south, "RolePathTo should detour south around wall");
+        assert!(!crossed_wall, "RolePathTo must not cross blocked wall cells");
+        assert!(!role.script_task_active(), "RolePathTo should retire on arrival");
+        assert!(role.is_active(), "RolePathTo must leave actor active on arrival");
+
+        // SCE 214 (RoleMoveTo): same-cell preserves existing work; far cell moves directly.
+        role.start_script_back_step(15.);
+        assert!(role.script_task_active());
+        let pos = entity.transform().borrow().position();
+        let cur_cell = ((pos.x / 12.).trunc() as i32, (pos.z / 12.).trunc() as i32);
+        role.start_script_grid_move(scn.nav_origin(0).unwrap(), cur_cell, 0);
+        assert!(
+            role.script_task_active(),
+            "same-cell RoleMoveTo must preserve existing work"
+        );
+        role.stop_script_work();
+        role.start_script_grid_move(scn.nav_origin(0).unwrap(), (5, 4), 1);
+        assert!(role.script_task_active());
+        for _ in 0..40 {
+            comp.on_updating(0.05);
+            if !role.script_task_active() {
+                break;
+            }
+        }
+        assert!(!role.script_task_active(), "RoleMoveTo should retire on arrival");
+
+        // SCE 201 (RolePathOut): pending removal deactivates actor automatically on arrival.
+        role.start_script_path_move(&scn, (5, 1), 1, true);
+        assert!(role.script_task_active());
+        for _ in 0..40 {
+            comp.on_updating(0.05);
+            if !role.is_active() {
+                break;
+            }
+        }
+        assert!(
+            !role.is_active(),
+            "RolePathOut must deactivate actor when movement completes"
+        );
+
+        // Unload drops route and clears pending removal.
+        role.set_active(true);
+        role.start_script_path_move(&scn, (1, 1), 1, true);
+        assert!(role.script_task_active());
+        comp.on_unloading();
+        assert!(!role.is_active());
+        assert!(!role.script_task_active());
+    }
+}
+
+#[test]
 fn mechanism_gate_restores_easing_then_opens_only_m09_group_two_and_fires_link_once() {
     let mut gate = node(33, 31, 15);
     gate.ladder_nav_coord1.0 = -2;

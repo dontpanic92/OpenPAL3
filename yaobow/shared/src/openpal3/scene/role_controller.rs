@@ -138,6 +138,8 @@ pub struct RoleController {
     script_pose: Cell<Option<ScriptMotionPose>>,
     script_kind: Cell<u8>,
     script_walk_speed_override: Cell<u32>,
+    // Native role+4f8 pending deactivation set by SCE 201 (RolePathOut).
+    script_pending_removal: Cell<bool>,
     // Native [ecx + 0x4f4] (authored ScnRole::dw58); mode 3 skips non-presence restore.
     native_movement_mode: Cell<u32>,
 }
@@ -245,6 +247,7 @@ impl RoleController {
             script_pose: Cell::new(None),
             script_kind: Cell::new(0),
             script_walk_speed_override: Cell::new(0),
+            script_pending_removal: Cell::new(false),
             native_movement_mode: Cell::new(0),
         };
         if asset_mgr.game().is_pal3_family() {
@@ -726,6 +729,172 @@ impl RoleController {
             .request_route(route, speed, force);
     }
 
+    /// Native 412710 speed/force selector for PAL3/PAL3A script movement.
+    pub(crate) fn script_speed_force(&self, mode: i32) -> (f32, f32) {
+        if mode == 2 {
+            return (200., 1200.);
+        }
+        let speed = match self.script_kind.get() {
+            0xff => 100.,
+            2 => self
+                .monster_ai
+                .borrow()
+                .as_ref()
+                .map_or(80., |(cfg, _)| cfg.walk_speed),
+            _ => {
+                let override_speed = self.script_walk_speed_override.get();
+                if override_speed != 0 {
+                    override_speed as f32
+                } else {
+                    80.
+                }
+            }
+        };
+        (speed, 800.)
+    }
+
+    fn apply_script_locomotion_mode(&self, mode: i32, face_target: Option<Vec3>) {
+        if let Some(target) = face_target {
+            let pos = self.entity.transform().borrow().position();
+            let look_at = if mode == 3 {
+                Vec3::new(2. * pos.x - target.x, pos.y, 2. * pos.z - target.z)
+            } else {
+                Vec3::new(target.x, pos.y, target.z)
+            };
+            self.entity.transform().borrow_mut().look_at(&look_at);
+        }
+        let target_state = if mode == 2 {
+            RoleState::Running
+        } else {
+            RoleState::Walking
+        };
+        if !self.select_script_locomotion(mode) {
+            if mode == 2 {
+                self.run();
+            } else {
+                self.walk();
+            }
+        }
+        self.state.replace(target_state);
+    }
+
+    /// Native SCE 214 (`RoleMoveTo`): straight grid-target request preserving same-cell work.
+    pub(crate) fn start_script_grid_move(&self, origin: Vec3, cell: (i32, i32), flag: i32) {
+        let mode = match flag {
+            1 => 2,
+            2 => 3,
+            _ => 1,
+        };
+        let (speed, force) = self.script_speed_force(mode);
+        let logical = self.entity.transform().borrow().position();
+        let position = self.script_pose.get().map_or(logical, |pose| {
+            Vec3::new(logical.x, pose.physical.y, logical.z)
+        });
+        let target = {
+            let mut movement = self.script_movement.borrow_mut();
+            let motion = movement.get_or_insert_with(|| {
+                ScriptStraightMotion::new(ScriptVelocity {
+                    current: Vec3::new_zeros(),
+                    desired: Vec3::new_zeros(),
+                    acceleration: Vec3::new_zeros(),
+                })
+            });
+            let _ = motion.request_grid(position, origin, cell, speed, force);
+            motion.active().then(|| motion.final_target()).flatten()
+        };
+        if target.is_some() {
+            self.apply_script_locomotion_mode(mode, target);
+        }
+    }
+
+    /// Native SCE 20 (`RolePathTo`) / SCE 201 (`RolePathOut`): route request via live scene nav.
+    pub(crate) fn start_script_path_move(
+        &self,
+        scn: &super::ScnScene,
+        cell: (i32, i32),
+        flag: i32,
+        remove_on_finish: bool,
+    ) {
+        let mode = if remove_on_finish {
+            if flag == 1 { 2 } else { 1 }
+        } else {
+            match flag {
+                1 => 2,
+                2 => 3,
+                _ => 1,
+            }
+        };
+        self.script_pending_removal.set(remove_on_finish);
+        let (speed, force) = self.script_speed_force(mode);
+        let logical = self.entity.transform().borrow().position();
+        let position = self.script_pose.get().map_or(logical, |pose| {
+            Vec3::new(logical.x, pose.physical.y, logical.z)
+        });
+        let layer = self.nav_layer();
+        let route_result = scn.find_script_route(layer, position, cell);
+        let face_target = {
+            let mut movement = self.script_movement.borrow_mut();
+            let motion = movement.get_or_insert_with(|| {
+                ScriptStraightMotion::new(ScriptVelocity {
+                    current: Vec3::new_zeros(),
+                    desired: Vec3::new_zeros(),
+                    acceleration: Vec3::new_zeros(),
+                })
+            });
+            match route_result {
+                Ok(Some(route)) => {
+                    let first_step = route.points().get(1).copied().or_else(|| route.points().last().copied());
+                    motion.request_route(route, speed, force);
+                    first_step
+                }
+                Ok(None) => None,
+                Err(_) => {
+                    if let Some(origin) = scn.nav_origin(layer) {
+                        let _ = motion.request_grid(position, origin, cell, speed, force);
+                    }
+                    motion.active().then(|| motion.final_target()).flatten()
+                }
+            }
+        };
+        if face_target.is_some() {
+            self.apply_script_locomotion_mode(mode, face_target);
+        } else if remove_on_finish
+            && !self
+                .script_movement
+                .borrow()
+                .as_ref()
+                .is_some_and(|m| m.active())
+        {
+            self.script_pending_removal.set(false);
+            self.set_active(false);
+        }
+    }
+
+    pub(crate) fn fast_forward_script_movement(&self) {
+        let target = {
+            let mut movement = self.script_movement.borrow_mut();
+            let Some(motion) = movement.as_mut() else {
+                return;
+            };
+            let target = motion.final_target();
+            motion.stop();
+            target
+        };
+        if let Some(target) = target {
+            if self.place_script_position(target).is_none() {
+                self.entity.transform().borrow_mut().set_position(&target);
+            }
+        }
+        if self.script_pending_removal.replace(false) {
+            self.set_active(false);
+        } else if self.script_action.borrow().is_none() {
+            if !self.select_script_locomotion(0) {
+                self.idle();
+            }
+            self.state.replace(RoleState::Idle);
+        }
+    }
+
     /// Requires a verified scene planner; no SCE or monster caller is enabled here.
     pub fn start_script_follow(
         &self,
@@ -846,6 +1015,7 @@ impl RoleController {
 
     pub(crate) fn stop_script_work(&self) {
         self.cancel_script_movement();
+        self.script_pending_removal.set(false);
         if let Some(mut pose) = self.script_pose.get() {
             pose.previous = pose.physical;
             self.script_pose.set(Some(pose));
@@ -933,11 +1103,14 @@ impl RoleController {
         let follow_planner = self.script_follow_planner.borrow().clone();
         let mut candidate = None;
         let mut rolled_back;
+        let was_active;
+        let is_active;
         {
             let mut movement = self.script_movement.borrow_mut();
             let Some(movement) = movement.as_mut() else {
                 return;
             };
+            was_active = movement.active();
             rolled_back = movement.advance_with_follow_navigation(
                 &mut pose,
                 if self.script_kind.get() == 0xff {
@@ -970,6 +1143,7 @@ impl RoleController {
                     pose.logical = position;
                 }
             }
+            is_active = movement.active();
         }
         if native_pose.is_some() {
             self.set_script_pose(pose);
@@ -979,7 +1153,20 @@ impl RoleController {
                 .borrow_mut()
                 .set_position(&pose.logical);
         }
-        if rolled_back {
+        if was_active && !is_active {
+            if self.script_pending_removal.replace(false) {
+                self.set_active(false);
+            } else if rolled_back {
+                self.idle();
+            } else if self.script_action.borrow().is_none()
+                && matches!(self.state(), RoleState::Running | RoleState::Walking)
+            {
+                if !self.select_script_locomotion(0) {
+                    self.idle();
+                }
+                self.state.replace(RoleState::Idle);
+            }
+        } else if rolled_back {
             self.idle();
         }
     }
@@ -1302,6 +1489,7 @@ impl IComponentImpl for RoleController {
         if self.asset_mgr.game().is_pal3_family() {
             // Native 412680 drops the path/follow owner, not retained work/velocity.
             self.set_native_presence(0);
+            self.script_pending_removal.set(false);
             self.script_follow_planner.take();
             self.script_height_navigation.take();
             if let Some(movement) = self.script_movement.borrow_mut().as_mut() {

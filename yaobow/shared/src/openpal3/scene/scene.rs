@@ -3556,6 +3556,65 @@ impl ScnScene {
         }))
     }
 
+    pub(crate) fn nav_origin(&self, layer: usize) -> Option<Vec3> {
+        self.nav
+            .nav_file
+            .maps
+            .get(layer)
+            .map(|map| map.min_coord)
+    }
+
+    pub(crate) fn find_script_route(
+        &self,
+        layer: usize,
+        start: Vec3,
+        goal_cell: (i32, i32),
+    ) -> anyhow::Result<Option<super::script_route::ScriptRoute>> {
+        let guard = self.script_mutable_navigation()?;
+        let origin = guard
+            .origin(layer)
+            .ok_or_else(|| anyhow::anyhow!("Unverified PAL3 navigation layer {layer}"))?;
+        anyhow::ensure!(
+            start.x.is_finite() && start.z.is_finite(),
+            "Non-finite PAL3 route start coordinates"
+        );
+        let start_cell = (
+            ((start.x - origin.0) / 12.).trunc() as i32,
+            ((start.z - origin.1) / 12.).trunc() as i32,
+        );
+        if start_cell == goal_cell {
+            return Ok(None);
+        }
+        let Some(path) = guard.find_path(layer, start_cell, goal_cell)? else {
+            return Ok(None);
+        };
+        if path.len() < 2 {
+            return Ok(None);
+        }
+        let map = self
+            .nav
+            .nav_file
+            .maps
+            .get(layer)
+            .ok_or_else(|| anyhow::anyhow!("Missing PAL3 NAV map for layer {layer}"))?;
+        let waypoints: Vec<Vec3> = path
+            .into_iter()
+            .map(|(tx, tz)| {
+                let height = map
+                    .map
+                    .get(tz as usize)
+                    .and_then(|row| row.get(tx as usize))
+                    .map_or(0., |point| point.height);
+                Vec3::new(
+                    origin.0 + tx as f32 * 12. + 6.,
+                    height,
+                    origin.1 + tz as f32 * 12. + 6.,
+                )
+            })
+            .collect();
+        Ok(Some(super::script_route::ScriptRoute::new(&waypoints)?))
+    }
+
     fn load_background(&self) -> Option<ComRc<IEntity>> {
         // Native 0x41ffa3 loads <base>/<base>.cvd in addition to the POL,
         // always from the base folder (even when the POL has a night variant).

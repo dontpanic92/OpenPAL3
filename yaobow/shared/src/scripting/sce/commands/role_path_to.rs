@@ -1,5 +1,6 @@
+use super::role_show_action::RoleActionWait;
 use crate::openpal3::directors::SceneManagerExtensions;
-use crate::openpal3::scene::RoleController;
+use crate::openpal3::scene::{RoleController, ScnScene};
 use crate::scripting::sce::{SceCommand, SceState};
 
 use crosscom::ComRc;
@@ -14,15 +15,30 @@ pub struct SceCommandRolePathTo {
     nav_x: f32,
     nav_z: f32,
     run: i32,
+    native: RoleActionWait,
 }
 
 impl SceCommand for SceCommandRolePathTo {
     fn initialize(&mut self, scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
-        let native = state.asset_mgr().game().is_pal3_family();
-        let _role = scene_manager.resolve_role_mut_do(state, self.role_id, |_e, r| {
-            if native {
-                r.cancel_script_movement();
+        if state.asset_mgr().game().is_pal3_family() {
+            if let Some(entity) = scene_manager.get_resolved_role(state, self.role_id) {
+                if let Some(owner) = RoleController::get_role_controller(entity) {
+                    // Native SCE 20 attaches the borrowed actor wait even when inactive or
+                    // the route request leaves work0; missing actors continue immediately.
+                    self.native.attach(owner.clone());
+                    if let Some(scn) = scene_manager.scn_scene() {
+                        owner.inner::<RoleController>().start_script_path_move(
+                            scn.inner::<ScnScene>(),
+                            (self.nav_x as i32, self.nav_z as i32),
+                            self.run,
+                            false,
+                        );
+                    }
+                }
             }
+            return;
+        }
+        let _role = scene_manager.resolve_role_mut_do(state, self.role_id, |_e, r| {
             if self.run == 1 {
                 r.run();
             } else {
@@ -38,6 +54,17 @@ impl SceCommand for SceCommandRolePathTo {
         state: &mut SceState,
         delta_sec: f32,
     ) -> bool {
+        if state.asset_mgr().game().is_pal3_family() {
+            if state.fast_forward() {
+                if let Some(owner) = self.native.owner() {
+                    owner
+                        .inner::<RoleController>()
+                        .fast_forward_script_movement();
+                }
+                return true;
+            }
+            return self.native.poll();
+        }
         const WALK_SPEED: f32 = 80.;
         const RUN_SPEED: f32 = 175.;
 
@@ -52,7 +79,7 @@ impl SceCommand for SceCommandRolePathTo {
         let to = {
             let nav_layer = role_controller.inner::<RoleController>().nav_layer();
             let scn = scene_manager.scn_scene().unwrap();
-            let s = scn.inner::<crate::openpal3::scene::ScnScene>();
+            let s = scn.inner::<ScnScene>();
             s.nav_coord_to_scene_coord(nav_layer, self.nav_x, self.nav_z)
         };
 
@@ -105,6 +132,7 @@ impl SceCommandRolePathTo {
             nav_x: nav_x as f32,
             nav_z: nav_z as f32,
             run,
+            native: RoleActionWait::default(),
         }
     }
 }
