@@ -1397,12 +1397,14 @@ impl BattlePresentationHost {
         {
             let source_pos = source_entity.transform().borrow().position();
             let target_pos = target_entity.transform().borrow().position();
-            let mut diff = radiance::math::Vec3::sub(&target_pos, &source_pos);
-            if diff.norm() > 0. {
-                diff.normalize();
+            let diff = radiance::math::Vec3::sub(
+                &super::movement::reflected(target_pos),
+                &super::movement::reflected(source_pos),
+            );
+            if super::movement::length(diff) >= f64::from(0.005f32) {
                 apply_heading(
                     &mut source_entity.transform().borrow_mut(),
-                    super::movement::heading(diff),
+                    super::movement::heading(super::movement::normalize(diff)),
                 );
             }
         }

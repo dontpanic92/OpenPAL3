@@ -31,7 +31,7 @@ pub(crate) fn enable_requested(state: &mut GlobalState) {
     if matches!(
         state.asset_mgr().game(),
         crate::GameType::PAL3 | crate::GameType::PAL3A
-    ) && std::env::var("YAOBOW_PAL3_COMBAT_TRIAL").as_deref() == Ok("1")
+    ) && std::env::var("YAOBOW_PAL3_COMBAT_TRIAL").as_deref() != Ok("0")
     {
         state.story_battle_mut().enable_trial();
     }

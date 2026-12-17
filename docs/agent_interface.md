@@ -516,8 +516,8 @@ unsupported graphics remain gated for both titles.
 
 ### Experimental PAL3 story combat
 
-`YAOBOW_PAL3_COMBAT_TRIAL=1` opts into the work-in-progress `CombatBoss`
-handoff. It is disabled by default. A **limited windowed story round trip**
+`YAOBOW_PAL3_COMBAT_TRIAL=0` opts out of PAL3/PAL3A combat (`CombatBoss`
+handoff and world encounters). Combat is enabled by default. A **limited windowed story round trip**
 has been validated using an isolated, overleveled checkpoint, not a natural
 walkthrough or balanced-playability test. B06 retains its native offensive AI
 and spells 207/215:

@@ -36,7 +36,7 @@ struct HudArtwork {
 /// and `CBDisplayChain` speech bubble display procedure (0x4fe290..0x4fe52f).
 pub(super) const DIALOG_BUBBLE_SIZE: [f32; 2] = [256., 128.];
 pub(super) const DIALOG_BUBBLE_OFFSET: [f32; 2] = [-184., -112.];
-pub(super) const DIALOG_BUBBLE_TEXT_INSET: [f32; 2] = [63., 5.];
+pub(super) const DIALOG_BUBBLE_TEXT_INSET: [f32; 2] = [5., 63.];
 pub(super) const DIALOG_BUBBLE_WRAP_WIDTH: f32 = 190.;
 pub(super) const DIALOG_BUBBLE_COLOR_RGB: [u8; 3] = [0x32, 0xff, 0xff];
 #[allow(dead_code)]

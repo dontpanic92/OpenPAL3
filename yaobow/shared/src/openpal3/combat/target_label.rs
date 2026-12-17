@@ -107,17 +107,33 @@ pub(super) fn position(
         (-f64::from(local[axis]) / f64::from(local[2]) * f64::from(projection[axis][axis])) as f32
     });
     let [width, height] = size.map(|v| v as i32);
+    let scale = (size[0] / 800.).min(size[1] / 600.).max(1.);
     let x = ((f64::from(ndc[0]) + 1.) * f64::from(width) * 0.5) as i32;
     let y = ((1. - f64::from(ndc[1])) * f64::from(height) * 0.5) as i32;
     let gbk = encoding::all::GBK.encode(text, EncoderTrap::Strict).ok()?;
-    let right = width.checked_sub(i32::try_from(gbk.len()).ok()?.checked_mul(10)?)?;
+    let char_half = (10. * scale).round() as i32;
+    let line_height = (20. * scale).round() as i32;
+    let right = width.checked_sub(i32::try_from(gbk.len()).ok()?.checked_mul(char_half)?)?;
     Some([
         if x < 0 { 0 } else { x.min(right) },
-        if y < 20 { 20 } else { y.min(height) },
+        if y < line_height {
+            line_height
+        } else {
+            y.min(height)
+        },
     ])
 }
 
+/// Native `TextPool::Render` (`PAL3 0x4df749..0x4df7cf`) draws type-1 combat
+/// labels with `ScaleX = 40 / screen_width`, `ScaleY = 40 / screen_height` in
+/// NDC (`[-1, +1]`), i.e. 20 px at 800×600 scaled with display resolution.
 pub(super) fn draw(ui: &imgui::Ui, text: &str, position: [i32; 2]) {
+    let [width, height] = ui.io().display_size;
+    let scale = (width / 800.).min(height / 600.);
+    if !scale.is_finite() || scale <= 0. {
+        return;
+    }
+    let font_size = (20. * scale).max(1.);
     let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
         .map(|font| ui.push_font(font));
     let mut x = position[0] as f32;
@@ -128,10 +144,10 @@ pub(super) fn draw(ui: &imgui::Ui, text: &str, position: [i32; 2]) {
             imgui::sys::ImDrawList_AddText_FontPtr(
                 imgui::sys::igGetBackgroundDrawList_Nil(),
                 imgui::sys::igGetFont(),
-                20.,
+                font_size,
                 imgui::sys::ImVec2 {
                     x,
-                    y: position[1] as f32 - 20.,
+                    y: position[1] as f32 - font_size,
                 },
                 u32::MAX,
                 glyph.as_ptr().cast(),
@@ -140,7 +156,11 @@ pub(super) fn draw(ui: &imgui::Ui, text: &str, position: [i32; 2]) {
                 std::ptr::null(),
             );
         }
-        x += if ch.is_ascii() { 10. } else { 20. };
+        x += if ch.is_ascii() {
+            10. * scale
+        } else {
+            20. * scale
+        };
     }
 }
 
@@ -320,6 +340,25 @@ mod tests {
         );
         assert_eq!(text(26, 100, false, false, None).as_deref(), Some("26/100"));
         assert_eq!(text(26, 100, true, false, None), None);
+    }
+
+    #[test]
+    fn position_clamps_scale_with_display_resolution() {
+        let mut camera = Camera::new();
+        super::super::camera::configure_projection(&mut camera, 1600. / 1200.).unwrap();
+        camera.transform_mut().set_position(&Vec3::new(0., 0., 10.));
+        // Anchor far top-right so both top and right clamps engage.
+        let pos = position(
+            &camera,
+            [1600., 1200.],
+            Vec3::new(500., 500., 0.),
+            0,
+            0.,
+            "100/100",
+        )
+        .unwrap();
+        // At 2x scale (1600x1200), 7 ASCII bytes occupy 7 * 20 = 140px and line height is 40px.
+        assert_eq!(pos, [1600 - 140, 40]);
     }
 
     #[test]

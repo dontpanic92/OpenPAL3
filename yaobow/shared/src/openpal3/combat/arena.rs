@@ -356,7 +356,6 @@ fn build_five_lineup_quad(
     let mut image = image::load_from_memory(&bytes)
         .or_else(|_| image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga))
         .ok()?
-        .flipv()
         .to_rgba8();
     // Radiance `BlendMode::Additive` uses (ONE, ONE); premultiply RGB by pixel_alpha / 255
     // once at load time, then modulate per-frame intensity via `color_override = [a, a, a, 255]`.
