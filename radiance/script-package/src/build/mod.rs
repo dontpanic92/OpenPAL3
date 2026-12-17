@@ -88,17 +88,14 @@ pub fn compile(input: &CompileInput, output: &Path) -> anyhow::Result<()> {
         if !seen.insert(module.module_path) {
             anyhow::bail!("duplicate canonical script module {:?}", module.module_path);
         }
-        println!("cargo:rerun-if-changed={}", module.source_path.display());
+        track_source(module.source_path);
         provider.add_module(
             module.module_path.to_string(),
             std::fs::read_to_string(module.source_path)?,
         );
     }
 
-    println!(
-        "cargo:rerun-if-changed={}",
-        input.root_source_path.display()
-    );
+    track_source(input.root_source_path);
     let root_source = std::fs::read_to_string(input.root_source_path)?;
     let module =
         p7::compile_module_with_provider(root_source, input.root_module_path, Box::new(provider))
@@ -113,6 +110,19 @@ pub fn compile(input: &CompileInput, output: &Path) -> anyhow::Result<()> {
     }
     std::fs::write(output, bytes)?;
     Ok(())
+}
+
+fn track_source(path: &Path) {
+    let out_dir = std::env::var_os("OUT_DIR").map(PathBuf::from);
+    if out_dir
+        .as_deref()
+        .is_some_and(|out_dir| path.starts_with(out_dir))
+    {
+        // Generated inputs are rewritten by the build script. Their underlying
+        // inputs must be tracked by the generator to avoid a feedback loop.
+        return;
+    }
+    println!("cargo:rerun-if-changed={}", path.display());
 }
 
 /// One extra file to inject into the ypk, typically a build-script-generated

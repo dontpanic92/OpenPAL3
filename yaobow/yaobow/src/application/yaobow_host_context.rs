@@ -129,7 +129,11 @@ impl IAppServiceImpl for YaobowAppService {
         let game = GameType::from_config_key(key)?;
         let path = self.config.borrow().asset_path_for(game).to_owned();
         match self.services.upgrade()?.launch(game, &path) {
-            Ok(director) => Some(director),
+            Ok(director) => {
+                self.app
+                    .set_title(&format!("{} - Project Yaobow", game.app_name()));
+                Some(director)
+            }
             Err(error) => {
                 log::error!("{error}");
                 None

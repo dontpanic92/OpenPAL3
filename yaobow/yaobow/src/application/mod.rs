@@ -346,6 +346,8 @@ impl YaobowApplicationLoader {
         let director = host_ctx.launch(game, &asset_path)?;
 
         scene_manager.set_director(director);
+        self.app
+            .set_title(&format!("{} - Project Yaobow", game.app_name()));
         Ok(())
     }
 
