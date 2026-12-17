@@ -8040,3 +8040,63 @@ non-completion and preservation of the host timeout. Prior pose/render tests
 explicitly perform a startup tick before measuring elapsed movement.
 Natural group retirement, loop restarts, ownership, rollback rendering and
 original-game visual comparisons remain open.
+
+#### Combat EFT Scale Task Phases (Partial Implementation)
+
+Further clean-room tracing of `pal4_dump.exe` establishes the Scale task's
+state machine independently of the still-approximate Position, Rotate and
+ChangeColor implementations:
+
+- Reader `0x00622470` maps `Attr_Task_Scale_Time_Bias` to `+0x74`,
+  `Attr_Time_Interval` to `+0x7c`, and `Attr_Time_Interval2` to `+0x88`.
+  The inheritance flag is `Attr_Inherit_Pre_Task`, not transform inheritance.
+- Start `0x00622660` captures the object's **current** scale in `+0x90..+0x98`.
+  Target mode computes `(destination - captured) / leg_duration`; velocity
+  mode uses the authored vector directly. Start itself does not move it.
+- Running Update `0x00622750` adds velocity times this tick's delta to the
+  object's current scale, allowing overlapping tasks to compose in list
+  order. Target mode clamps the movement delta to the remaining leg time.
+  Non-rollback velocity mode uses the full final tick, even when it
+  overshoots the ordinary task expectation. Negative expectations continue
+  moving until the owner stops the effect.
+- Rollback uses **one expectation per leg**, not a triangle compressed into
+  one expectation. At the outbound boundary it reverses velocity, snaps
+  target-mode scale to the destination and starts the first hold. At the
+  return boundary it restores the startup capture in both modes, selects
+  the next outbound duration/velocity and starts the second hold.
+- Hold clocks are tested **before** adding the frame delta. A frame crossing
+  the hold threshold remains wholly held; the following update resumes
+  motion with its full delta. Leg overshoot is discarded rather than carried
+  into a hold or another leg. At most one leg ends per running update.
+- Stop `0x006229f0` snaps target-mode scale to its authored destination;
+  velocity-mode Stop does not snap. Completed tasks no longer recompute an
+  old contribution over later tasks, and their resulting scale persists.
+
+Rollback duration is `Expect_Time + uniform(-Time_Bias, Time_Bias)`. Start
+and each completed return leg consume one original CRT `rand` draw; the
+return leg reuses the outbound duration. `0x006751e8` updates global state
+at `0x008c4190` by `state * 0x343fd + 0x269ec3` and returns
+`(state >> 16) & 0x7fff`; Scale divides the draw by 32767.
+
+The combat player now implements these scale phases and decodes all three
+timing properties. An owned-asset audit finds **3,413 Scale tasks** across
+the 499 EFT trees, **108** with rollback, one nonzero time bias, one nonzero
+first interval, and no nonzero second interval or Scale inheritance flag.
+The synthetic regressions additionally exercise both holds, randomized
+cycles, large-delta boundaries, zero-duration target completion, negative
+velocity expectations and sequential startup captures.
+
+This is not full original effect parity. The player currently owns an
+isolated CRT timing stream seeded at 1 and shares it between its active
+root/nested effects; original process-global seeding and interleaving with
+other consumers are not reproduced. Zero-duration target legs use zero
+velocity until the boundary/Stop snap rather than propagating division-by-zero
+values. Inherited scheduling parameters, other transform/color task phases,
+native owner/loop cleanup and original-game visual acceptance remain open.
+
+Validation for this slice passes 121 combat unit tests, five combat E2E
+tests, eight EFT decoder/corpus tests (all 499 original EFTs), and the game
+build. An isolated macOS live smoke test reached command selection after
+the intro, executed an attack against monster 2500 (HP 70 to 53), and
+returned to command selection without an action lock. This verifies local
+integration, not visual or behavioral equivalence to a running original.

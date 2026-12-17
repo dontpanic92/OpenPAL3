@@ -235,6 +235,9 @@ pub enum EftTaskKind {
     Scale {
         scale: [f32; 3],
         rollback: bool,
+        time_bias: f32,
+        interval: f32,
+        interval2: f32,
         /// Native `Attr_Task_Scale_Result > 0` (`pal4_dump.exe` `0x6224b0`, `0x6226dc..0x622722`):
         /// `true` (`1`) interpolates to `scale` as an absolute target scale;
         /// `false` (`0`) applies `scale` as scale velocity in units/sec.
@@ -550,6 +553,9 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         "ScaleTask" => EftTaskKind::Scale {
             scale: prop_vec3(node, "Attr_Task_Scale", [0.0; 3]),
             rollback: prop_i32(node, "Attr_Task_Scale_Rollback", 0) != 0,
+            time_bias: prop_f32(node, "Attr_Task_Scale_Time_Bias", 0.0),
+            interval: prop_f32(node, "Attr_Time_Interval", 0.0),
+            interval2: prop_f32(node, "Attr_Time_Interval2", 0.0),
             is_absolute_target: prop_i32(node, "Attr_Task_Scale_Result", 0) > 0,
         },
         "ChangeColorTask" => EftTaskKind::ChangeColor {
@@ -1092,6 +1098,44 @@ mod tests {
             panic!("expected particle");
         };
         assert_eq!(particle.prt_life + particle.prt_life_bias, 1.75);
+    }
+
+    #[test]
+    fn decode_preserves_scale_rollback_timing() {
+        let parameters = node(
+            "ScaleTask",
+            vec![
+                integer("Attr_Task_Scale_Result", 1),
+                integer("Attr_Task_Scale_Rollback", 1),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Task_Scale_Time_Bias".into(),
+                    value: 0.25,
+                }),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Time_Interval".into(),
+                    value: 0.5,
+                }),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Time_Interval2".into(),
+                    value: 0.75,
+                }),
+            ],
+            vec![],
+        );
+        let parsed = EftFile::read(&encode(&[parameters])).unwrap();
+        let EftTaskKind::Scale {
+            rollback,
+            time_bias,
+            interval,
+            interval2,
+            is_absolute_target,
+            ..
+        } = decode_task(0, &parsed.root).kind
+        else {
+            panic!("expected scale task");
+        };
+        assert!(rollback && is_absolute_target);
+        assert_eq!((time_bias, interval, interval2), (0.25, 0.5, 0.75));
     }
 
     #[test]
