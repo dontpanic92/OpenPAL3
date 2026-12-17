@@ -267,6 +267,8 @@ pub struct CombatPresentation {
     pending_amf_efts: Vec<PendingAmfEft>,
     target_ring: Option<ComRc<IEntity>>,
     highlighted_target: Option<CombatantId>,
+    /// Combatant currently owning the looping native `pick.eft` + `OM03.eft` target markers.
+    highlighted_eft_target: Option<CombatantId>,
     /// Active command-input party member driving `CA15..CA18` (`re_start_ui_control` `0x53cdf0`).
     ui_control_actor: Option<CombatantId>,
     pub eft_player: EftCombatPlayer,
@@ -340,6 +342,7 @@ impl CombatPresentation {
             pending_amf_efts: Vec::new(),
             target_ring: None,
             highlighted_target: None,
+            highlighted_eft_target: None,
             ui_control_actor: None,
             eft_player: EftCombatPlayer::new(),
             overview_cam_pos: overview_pos,
@@ -1817,26 +1820,68 @@ impl CombatPresentation {
         best.map(|(id, _)| id)
     }
 
-    fn update_target_ring(&self) {
-        let Some(ref ring) = self.target_ring else {
+    fn update_target_ring(&mut self) {
+        const TARGET_PICK_TAG: &str = "target_pick";
+        const TARGET_CURSOR_TAG: &str = "target_om03";
+
+        let target_info = self.highlighted_target.and_then(|target_id| {
+            let actor = self.actors.get(&target_id).filter(|a| !a.dead)?;
+            let pos = actor.entity.transform().borrow().position();
+            Some((target_id, pos, actor.facing_target))
+        });
+
+        let Some((target_id, pos, facing_target)) = target_info else {
+            if self.highlighted_eft_target.take().is_some() {
+                self.eft_player.stop_tag(TARGET_PICK_TAG);
+                self.eft_player.stop_tag(TARGET_CURSOR_TAG);
+            }
+            if let Some(ref ring) = self.target_ring {
+                ring.set_visible(false);
+            }
             return;
         };
-        let Some(target_id) = self.highlighted_target else {
-            ring.set_visible(false);
-            return;
-        };
-        let Some(actor) = self.actors.get(&target_id).filter(|a| !a.dead) else {
-            ring.set_visible(false);
-            return;
-        };
-        let pos = actor.entity.transform().borrow().position();
-        let pulse = 1.0 + 0.14 * (self.elapsed * 6.0).sin();
-        let mut tf = Transform::new();
-        tf.set_position(&Vec3::new(pos.x, pos.y + 2.0, pos.z))
-            .rotate_axis_angle_local(&Vec3::UP, self.elapsed * 2.2)
-            .scale_local(&Vec3::new(pulse, 1.0, pulse));
-        *ring.transform().borrow_mut() = tf;
-        ring.set_visible(true);
+
+        let cursor_pos = native_target_cursor_pos(pos, DEFAULT_ACTOR_HEAD_HEIGHT);
+        if self.highlighted_eft_target != Some(target_id) {
+            self.highlighted_eft_target = Some(target_id);
+            // Original PAL4 `cbActor::setHighlighted` (`pal4_dump.exe` `0x52b354` & `0x52b3fb`):
+            // plays looping `pick.eft` at target root and `OM03.eft` at `y + height + 20.0`.
+            let _ = self.eft_player.play_looping_tagged(
+                TARGET_PICK_TAG,
+                "pick",
+                pos,
+                facing_target,
+                &self.scene,
+                &self.loader,
+            );
+            let _ = self.eft_player.play_looping_tagged(
+                TARGET_CURSOR_TAG,
+                "OM03",
+                cursor_pos,
+                facing_target,
+                &self.scene,
+                &self.loader,
+            );
+        } else {
+            self.eft_player.update_tag_anchor(TARGET_PICK_TAG, pos);
+            self.eft_player
+                .update_tag_anchor(TARGET_CURSOR_TAG, cursor_pos);
+        }
+
+        // Fall back to procedural target ring only when native `pick.eft` could not be loaded.
+        if let Some(ref ring) = self.target_ring {
+            if self.eft_player.has_tag(TARGET_PICK_TAG) {
+                ring.set_visible(false);
+            } else {
+                let pulse = 1.0 + 0.14 * (self.elapsed * 6.0).sin();
+                let mut tf = Transform::new();
+                tf.set_position(&Vec3::new(pos.x, pos.y + 2.0, pos.z))
+                    .rotate_axis_angle_local(&Vec3::UP, self.elapsed * 2.2)
+                    .scale_local(&Vec3::new(pulse, 1.0, pulse));
+                *ring.transform().borrow_mut() = tf;
+                ring.set_visible(true);
+            }
+        }
     }
 
     fn trigger_lunge(&mut self, attacker: CombatantId, target: CombatantId) {
@@ -2854,9 +2899,36 @@ fn clip_allows_attack_fallback(clip: &str) -> bool {
     )
 }
 
+/// Default humanoid/combatant head height used when a model's exact bounding box
+/// height is unavailable.
+const DEFAULT_ACTOR_HEAD_HEIGHT: f32 = 115.0;
+
+/// Native PAL4 `OM03.eft` vertical clearance above target actor bbox top
+/// (`pal4_dump.exe` `0x52b3cb`, float constant at `0x842e54` = `20.0`).
+const TARGET_OM03_HEAD_OFFSET: f32 = 20.0;
+
+/// Computes the world position for the native PAL4 hovering target cursor (`OM03.eft`,
+/// `pal4_dump.exe` `0x52b3c0..0x52b3fb`): `(pos.x, pos.y + actor_height + 20.0, pos.z)`.
+fn native_target_cursor_pos(actor_pos: Vec3, actor_height: f32) -> Vec3 {
+    Vec3::new(
+        actor_pos.x,
+        actor_pos.y + actor_height + TARGET_OM03_HEAD_OFFSET,
+        actor_pos.z,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_target_cursor_pos_adds_height_and_20_offset() {
+        let pos = Vec3::new(10.0, 5.0, -30.0);
+        let cursor = native_target_cursor_pos(pos, 115.0);
+        assert_eq!(cursor.x, 10.0);
+        assert_eq!(cursor.y, 140.0);
+        assert_eq!(cursor.z, -30.0);
+    }
 
     #[test]
     fn native_clip_table_matches_pal4_dump() {

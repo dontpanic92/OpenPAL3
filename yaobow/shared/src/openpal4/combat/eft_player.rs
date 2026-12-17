@@ -88,6 +88,7 @@ struct EftObjectRuntime {
 struct ActiveEftInstance {
     tag: Option<&'static str>,
     non_blocking: bool,
+    looping: bool,
     effect: Rc<EftEffect>,
     anchor_pos: Vec3,
     target_pos: Vec3,
@@ -154,6 +155,7 @@ impl EftCombatPlayer {
             anchor_pos,
             target_pos,
             false,
+            false,
             scene,
             loader,
         )
@@ -180,9 +182,49 @@ impl EftCombatPlayer {
             anchor_pos,
             target_pos,
             non_blocking,
+            false,
             scene,
             loader,
         )
+    }
+
+    /// Plays a non-blocking, looping tagged `.eft` script (replacing any existing
+    /// instance with the same `tag`). Used for persistent UI/selection markers
+    /// such as `pick.eft` and `OM03.eft` (`pal4_dump.exe` `0x52b354` / `0x52b3fb`).
+    pub fn play_looping_tagged(
+        &mut self,
+        tag: &'static str,
+        effect_name: &str,
+        anchor_pos: Vec3,
+        target_pos: Vec3,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.stop_tag(tag);
+        self.play_internal(
+            Some(tag),
+            effect_name,
+            anchor_pos,
+            target_pos,
+            true,
+            true,
+            scene,
+            loader,
+        )
+    }
+
+    /// Updates the anchor position of all active instances matching `tag`.
+    pub fn update_tag_anchor(&mut self, tag: &'static str, anchor_pos: Vec3) {
+        for inst in &mut self.active {
+            if inst.tag == Some(tag) {
+                inst.anchor_pos = anchor_pos;
+            }
+        }
+    }
+
+    /// Returns `true` if at least one active instance has `tag`.
+    pub fn has_tag(&self, tag: &'static str) -> bool {
+        self.active.iter().any(|inst| inst.tag == Some(tag))
     }
 
     /// Stops and releases all active `.eft` instances matching `tag`
@@ -206,6 +248,7 @@ impl EftCombatPlayer {
         anchor_pos: Vec3,
         target_pos: Vec3,
         non_blocking: bool,
+        looping: bool,
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
@@ -472,6 +515,7 @@ impl EftCombatPlayer {
         self.active.push(ActiveEftInstance {
             tag,
             non_blocking,
+            looping,
             effect,
             anchor_pos,
             target_pos,
@@ -942,7 +986,12 @@ impl EftCombatPlayer {
                 .tasks
                 .iter()
                 .any(|t| matches!(t.kind, EftTaskKind::Track { looping: true, .. }));
-            if inst.age >= inst.duration
+            if inst.looping {
+                if inst.duration > 0.0 && inst.age >= inst.duration {
+                    inst.age %= inst.duration;
+                    inst.fired_tasks.fill(false);
+                }
+            } else if inst.age >= inst.duration
                 && !(inst.non_blocking && (inst.duration <= 0.0 || has_looping_track))
             {
                 finished_indices.push(inst_idx);
@@ -2254,6 +2303,7 @@ mod tests {
         player.active.push(ActiveEftInstance {
             tag: None,
             non_blocking: false,
+            looping: false,
             duration: effect.total_duration(),
             fired_tasks: vec![false; effect.tasks.len()],
             effect,
@@ -2332,6 +2382,7 @@ mod tests {
         player.active.push(ActiveEftInstance {
             tag: None,
             non_blocking: false,
+            looping: false,
             duration: 1.5,
             fired_tasks: vec![false; effect.tasks.len()],
             effect,
@@ -2413,6 +2464,7 @@ mod tests {
         player.active.push(ActiveEftInstance {
             tag: None,
             non_blocking: false,
+            looping: false,
             duration: 2.0,
             fired_tasks: vec![false; effect.tasks.len()],
             effect,
@@ -2520,6 +2572,7 @@ mod tests {
         player.active.push(ActiveEftInstance {
             tag: None,
             non_blocking: false,
+            looping: false,
             duration: 1.5,
             fired_tasks: vec![false; effect.tasks.len()],
             effect,
@@ -2564,6 +2617,47 @@ mod tests {
         assert!((pos.x - 50.0).abs() < 1e-3);
         assert!((pos.y - 10.0).abs() < 1e-3);
         assert!(!player.active[0].objects[0].particles.is_empty());
+    }
+
+    #[test]
+    fn looping_tagged_instance_wraps_tracks_anchor_and_stops_cleanly() {
+        let effect = Rc::new(EftEffect {
+            camera_start: 0.0,
+            distance_clip: 0.0,
+            objects: vec![],
+            tasks: vec![],
+            targets: vec![],
+        });
+        let mut player = EftCombatPlayer::new();
+        player.active.push(ActiveEftInstance {
+            tag: Some("target_pick"),
+            non_blocking: true,
+            looping: true,
+            duration: 1.0,
+            fired_tasks: vec![],
+            effect,
+            anchor_pos: Vec3::new(0.0, 0.0, 0.0),
+            target_pos: Vec3::new(0.0, 0.0, 10.0),
+            yaw_rad: 0.0,
+            age: 0.0,
+            end_act_fired: false,
+            objects: vec![],
+        });
+
+        assert!(player.has_tag("target_pick"));
+        assert!(!player.has_blocking_effect());
+        player.update(1.35);
+        assert!(player.has_tag("target_pick"));
+        assert!((player.active[0].age - 0.35).abs() < 1e-4);
+
+        player.update_tag_anchor("target_pick", Vec3::new(12.0, 3.0, -4.0));
+        assert_eq!(player.active[0].anchor_pos.x, 12.0);
+        assert_eq!(player.active[0].anchor_pos.y, 3.0);
+        assert_eq!(player.active[0].anchor_pos.z, -4.0);
+
+        player.stop_tag("target_pick");
+        assert!(!player.has_tag("target_pick"));
+        assert_eq!(player.active_count(), 0);
     }
 
     #[test]
