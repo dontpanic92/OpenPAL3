@@ -673,12 +673,17 @@ pub fn render_combat_hud(
         if let Some(ray_id) =
             pres.pick_actor_at_screen(mx / w, my / h, aspect, side_filter, alive_only)
         {
-            hovered_target = Some(ray_id);
-            if clicked
-                && (pick_spec.is_some()
-                    || (waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root))
-            {
-                picked_target = Some(ray_id);
+            let ray_valid = sim
+                .combatant(ray_id)
+                .is_some_and(|c| !c.fled && (c.side != CombatSide::Enemy || c.is_targetable()));
+            if ray_valid {
+                hovered_target = Some(ray_id);
+                if clicked
+                    && (pick_spec.is_some()
+                        || (waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root))
+                {
+                    picked_target = Some(ray_id);
+                }
             }
         }
     }
@@ -1269,7 +1274,7 @@ fn render_world_enemy_labels(
     for c in sim
         .combatants
         .iter()
-        .filter(|c| c.side == CombatSide::Enemy && c.alive())
+        .filter(|c| c.side == CombatSide::Enemy && c.is_targetable())
     {
         let Some((nx, ny)) = pres.actor_screen_pos(c.id, 82.0, aspect) else {
             continue;
@@ -1390,14 +1395,15 @@ fn render_enemy_strip(
         .iter()
         .filter(|c| c.side == CombatSide::Enemy && c.alive())
     {
+        let targetable = c.is_targetable();
         let hovered = mx >= x0 && mx <= x0 + card_w && my >= y && my <= y + card_h;
-        let bg = if target_mode && hovered {
+        let bg = if target_mode && targetable && hovered {
             (0.32, 0.14, 0.12, 0.92)
         } else {
             (0.08, 0.07, 0.11, 0.84)
         };
         ui.fill_rect(x0, y, x0 + card_w, y + card_h, bg.0, bg.1, bg.2, bg.3);
-        if target_mode {
+        if target_mode && targetable {
             let border_a = if hovered { 1.0 } else { 0.55 };
             ui.fill_rect(x0, y, x0 + card_w, y + 2.0, 1.0, 0.78, 0.25, border_a);
         }
@@ -1466,7 +1472,7 @@ fn render_enemy_strip(
         let hp_txt = format!("{}/{}", c.hp, c.stats.max_hp);
         ui.text_at_small(bx + 4.0, by - 2.0, 1.0, 1.0, 1.0, 0.95, &hp_txt);
 
-        if target_mode && hovered && clicked {
+        if target_mode && targetable && hovered && clicked {
             picked = Some(c.id);
         }
         y += card_h + 6.0;

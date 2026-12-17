@@ -440,6 +440,20 @@ impl CombatPresentation {
     fn spawn_side_actors(&mut self, sim: &BattleSimulation, side_filter: CombatSide) {
         const FALLBACK_ROLE_MODELS: [&str; 4] = ["101", "103", "106", "105"];
 
+        // Prune visuals for combatants no longer in `sim.combatants` (e.g. archived dead
+        // enemies replaced by reserve or summoned monsters).
+        let stale_ids: Vec<CombatantId> = self
+            .actors
+            .iter()
+            .filter(|&(&id, visual)| visual.side == side_filter && sim.combatant(id).is_none())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in stale_ids {
+            if let Some(visual) = self.actors.remove(&id) {
+                visual.entity.set_visible(false);
+            }
+        }
+
         for c in &sim.combatants {
             if c.side != side_filter || self.actors.contains_key(&c.id) {
                 continue;

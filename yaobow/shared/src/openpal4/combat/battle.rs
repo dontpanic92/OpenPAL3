@@ -662,18 +662,30 @@ impl BattleSimulation {
             match target {
                 CombatTarget::Single(tid) => {
                     if let Some(t) = self.combatant(tid) {
-                        if t.alive() || allow_dead {
+                        let valid = !t.fled
+                            && (t.alive() || allow_dead)
+                            && (t.side != CombatSide::Enemy || t.is_targetable());
+                        if valid {
                             return Some(CombatTarget::Single(tid));
                         }
                         let side = t.side;
                         let fallback = self
                             .combatants
                             .iter()
-                            .find(|c| c.side == side && c.alive())
+                            .find(|c| {
+                                c.side == side
+                                    && !c.fled
+                                    && c.alive()
+                                    && (side != CombatSide::Enemy || c.is_targetable())
+                            })
                             .map(|c| c.id)?;
                         return Some(CombatTarget::Single(fallback));
                     }
-                    let fallback = self.alive_ids(CombatSide::Enemy).into_iter().next()?;
+                    let fallback = self
+                        .combatants
+                        .iter()
+                        .find(|c| c.side == CombatSide::Enemy && c.is_targetable())
+                        .map(|c| c.id)?;
                     Some(CombatTarget::Single(fallback))
                 }
                 other => Some(other),
@@ -1232,7 +1244,13 @@ impl BattleSimulation {
                         CombatSide::Player => CombatSide::Enemy,
                         CombatSide::Enemy => CombatSide::Player,
                     });
-            let targets = self.alive_ids(target_side);
+            // `pal4_dump.exe` `0x557006`: AoE basic attack calls `0x5844e0` (`isNotConcealed`)
+            // before invoking `0x557080` (`resolve_basic_attack_inner`) for each target.
+            let targets: Vec<CombatantId> = self
+                .alive_ids(target_side)
+                .into_iter()
+                .filter(|&id| self.combatant(id).is_some_and(Combatant::is_targetable))
+                .collect();
             for tid in targets {
                 if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
                     break;
@@ -1283,7 +1301,7 @@ impl BattleSimulation {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("missing attacker {attacker_id}"))?;
 
-        // Re-target if chosen target is already dead.
+        // Re-target if chosen target is already dead. Prefer non-Concealed opponents.
         let target_id = if self.combatant(raw_target_id).is_some_and(Combatant::alive) {
             raw_target_id
         } else {
@@ -1291,7 +1309,11 @@ impl BattleSimulation {
                 CombatSide::Player => CombatSide::Enemy,
                 CombatSide::Enemy => CombatSide::Player,
             };
-            let Some(fallback) = self.alive_ids(opp).into_iter().next() else {
+            let Some(fallback) = self
+                .alive_ids(opp)
+                .into_iter()
+                .find(|&id| self.combatant(id).is_some_and(Combatant::is_targetable))
+            else {
                 return Ok(());
             };
             fallback
@@ -1723,7 +1745,8 @@ impl BattleSimulation {
         let target_wounded = hp_ratio > 0.20;
 
         // `pal4_dump.exe` `0x538938..0x538951` + `0x562f1a..0x562fc0`:
-        // Alive allies excluding `mindState` in {Dead(1), Sleep(4), Mad(5), Bound/Disorder(6)}.
+        // Alive allies excluding `Conceal` (`0x562f29` -> `0x5844e0`) and `mindState` in
+        // {Dead(1), Sleep(4), Mad(5), Bound/Disorder(6)}.
         // Collect all allies whose `tryProtect` roll passes, then pick one uniformly at random.
         let candidates: Vec<(CombatantId, usize)> = self
             .combatants
@@ -1732,6 +1755,7 @@ impl BattleSimulation {
                 c.side == CombatSide::Player
                     && c.id != target_id
                     && c.alive()
+                    && !c.has_status(StatusKind::Conceal)
                     && !c.cannot_act()
                     && !c.has_status(StatusKind::Mad)
                     && !c.has_status(StatusKind::Disorder)
@@ -5799,5 +5823,131 @@ mod tests {
             .unwrap();
         assert_eq!(new_slot4.monster_id, Some(4003));
         assert_eq!(new_slot4.atb_progress, 0.0);
+    }
+
+    #[test]
+    fn conceal_and_fled_rules_in_protect_aoe_attack_repeat_and_retarget() {
+        use crate::openpal4::combat::skills::ESTT_USE;
+        use crate::openpal4::combat::state::ActiveStatus;
+        use crate::openpal4::gameplay::MagicDefinition;
+
+        let mut gp = GameplayCatalog::default();
+        // Register a revive magic (skill 9100 -> revive) for testing Repeat against a fled ally.
+        gp.magics.insert(
+            9901,
+            MagicDefinition {
+                id: 9901,
+                name: "Revive".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 1,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 99010,
+                consumed_mp: 10,
+                target: 1, // Single Ally
+                ai_cmd_type: 5,
+            },
+        );
+        gp.skills
+            .insert(99010, make_skill(ESTT_USE, 9100, 0, 0, [0.0; 9]));
+        let gp = Rc::new(gp);
+        let catalog = Rc::new(CombatCatalog::default());
+
+        let mut p0 = make_combatant(0, CombatSide::Player, 30, 500, 80);
+        p0.hp = 50; // Critical HP (<= 20% of 500) -> Protect-eligible
+        let p1 = make_combatant(1, CombatSide::Player, 25, 500, 60);
+        let mut e2 = make_combatant(2, CombatSide::Enemy, 20, 500, 40);
+        e2.slot = 0;
+        e2.statuses.push(ActiveStatus {
+            skill_id: 17003,
+            status_id: 15,
+            mutex_id: 0,
+            kind: StatusKind::Conceal,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+        let mut e3 = make_combatant(3, CombatSide::Enemy, 20, 500, 40);
+        e3.slot = 1;
+
+        let mut config = BattleConfig::default();
+        config.favor = [1000, 1000, 1000, 1000];
+        let mut sim = BattleSimulation::from_combatants(gp, catalog, vec![p0, p1, e2, e3], config);
+
+        // 1) Concealed ally 1 must NOT Protect low-HP player 0 (`0x562f29` -> `0x5844e0`).
+        sim.combatant_mut(1).unwrap().statuses.push(ActiveStatus {
+            skill_id: 17003,
+            status_id: 15,
+            mutex_id: 0,
+            kind: StatusKind::Conceal,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+        let (eff_target, protector) = sim.check_protect(CombatSide::Enemy, 0, 0);
+        assert_eq!(eff_target, 0);
+        assert_eq!(
+            protector, None,
+            "Concealed ally must not step in to Protect (0x562f29)"
+        );
+        sim.combatant_mut(1).unwrap().statuses.clear();
+
+        // 2) AoE basic attack skips Concealed enemy 2 BEFORE calling resolve_basic_attack_inner
+        //    (`0x557006`), so only visible enemy 3 gets hit.
+        sim.combatant_mut(0).unwrap().physical_atk_target = 1;
+        let mut events = Vec::new();
+        sim.resolve_basic_attack(0, 2, &mut events).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::AttackPerformed { target: 2, .. })),
+            "AoE basic attack must skip Concealed enemy 2 before inner resolution (0x557006)"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::AttackPerformed { target: 3, .. })),
+            "AoE basic attack must still hit visible enemy 3"
+        );
+        sim.combatant_mut(0).unwrap().physical_atk_target = 0;
+
+        // 3) Repeat command retargets away from Concealed enemy 2 to visible enemy 3.
+        sim.last_commands
+            .insert(0, CombatCommand::Attack { target: 2 });
+        assert_eq!(
+            sim.build_repeat_command(0, |_| 0),
+            Some(CombatCommand::Attack { target: 3 }),
+            "Repeat must retarget away from Concealed enemy 2 to visible enemy 3"
+        );
+
+        // 4) Repeat revive magic must NOT target a fled ally.
+        sim.combatant_mut(1).unwrap().hp = 0;
+        sim.combatant_mut(1).unwrap().fled = true;
+        sim.last_commands.insert(
+            0,
+            CombatCommand::Magic {
+                magic_id: 9901,
+                target: CombatTarget::Single(1),
+            },
+        );
+        assert_eq!(
+            sim.build_repeat_command(0, |_| 0),
+            Some(CombatCommand::Magic {
+                magic_id: 9901,
+                target: CombatTarget::Single(0),
+            }),
+            "Repeat revive must not keep a fled ally as its single target"
+        );
+
+        // 5) Dead-target fallback in resolve_basic_attack_inner skips Concealed enemy 2.
+        sim.combatant_mut(3).unwrap().hp = 0;
+        let mut events = Vec::new();
+        sim.resolve_basic_attack(0, 3, &mut events).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::AttackPerformed { target: 2, .. })),
+            "dead-target fallback must not retarget onto Concealed enemy 2"
+        );
     }
 }
