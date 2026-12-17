@@ -13,9 +13,16 @@ pub(super) fn add_combat_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
         monster_id,
         monster_slot
     );
+    let slot = if (0..6).contains(&monster_slot) {
+        monster_slot as usize
+    } else {
+        // `pal4_dump.exe` (`0x574dae..0x574db5`): `slot < 0 || slot >= 6` is deferred to
+        // auto-slot pass 2 (sentinel `6`).
+        6
+    };
     vm.vm_context
         .session()
-        .add_staged_combat_monster(monster_id, monster_slot.max(0) as usize);
+        .add_staged_combat_monster(monster_id, slot);
     Pal4FunctionState::Completed
 }
 

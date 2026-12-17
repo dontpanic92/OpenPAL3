@@ -828,6 +828,13 @@ pub enum CombatEvent {
         total_waves: usize,
         enemy_count: usize,
     },
+    /// `pal4_dump.exe` (`0x57a510` -> `0x57a690`): an off-field reserve monster
+    /// (`[m + 0x33c] == 0`) immediately entered the freed slot `0..5` of a dead/fled monster.
+    ReserveEnemyEntered {
+        replaced_id: CombatantId,
+        spawned_id: CombatantId,
+        slot: usize,
+    },
     TurnReady {
         actor: CombatantId,
     },

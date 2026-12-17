@@ -16,12 +16,12 @@ use radiance::{
         IArmatureComponent, IArmatureComponentExt, IAudioSourceComponent, IComponent, IEntity,
         IEntityExt, IScene, ISceneExt, IStaticMeshComponent,
     },
-    components::audio::{sanitise_interval, AudioNodeConfig, AudioSourceComponent, PlaybackMode},
+    components::audio::{AudioNodeConfig, AudioSourceComponent, PlaybackMode, sanitise_interval},
     components::collision::{CollisionWorldComponent, TriggerVolumeComponent},
     input::InputEngine,
     math::{Mat44, Vec3},
     rendering::GradientYMaterialDef,
-    scene::{wrap_scene_camera, CoreEntity, CoreScene},
+    scene::{CoreEntity, CoreScene, wrap_scene_camera},
 };
 use radiance_scripting::services::InputService;
 
@@ -1757,14 +1757,16 @@ impl Pal4Scene {
         let chain_radius = self.field_monsters[primary_idx].chain_radius;
 
         let mut source_monster_names = vec![self.field_monsters[primary_idx].name.clone()];
-        let mut chain_waves: Vec<Vec<i32>> = Vec::new();
+        let mut chained_monsters: Vec<(i32, usize)> = Vec::new();
 
         // Pull nearby chasing non-scripted field monster groups within
         // `primary.chain_radius` (`mstInfo.mst` `+0x3c`, `pal4_dump.exe`
-        // `0x434020..0x434216`, requiring `[other + 0x6e0] == 1` chasing)
-        // into sequential chain-battle waves (`连战`).
+        // `0x434020..0x4344d7`, requiring `[other + 0x6e0] == 1` chasing)
+        // into the flat encounter monster queue (`[esi + 0x710]` -> `0x434875`).
+        // The first 6 occupy active slots `0..5`; monsters #7+ sit in reserve and
+        // immediately enter freed slots as active monsters die (`0x57a690`).
         for (idx, other) in self.field_monsters.iter_mut().enumerate() {
-            if idx == primary_idx || chain_waves.len() >= 3 {
+            if idx == primary_idx {
                 continue;
             }
             let pos = other.entity.transform().borrow().position();
@@ -1782,7 +1784,10 @@ impl Pal4Scene {
             ) {
                 other.ai_state = FieldMonsterAiState::Idle;
                 source_monster_names.push(other.name.clone());
-                chain_waves.push(other.monster_ids.iter().copied().take(6).collect());
+                chained_monsters.extend(assign_monster_formation_slots(
+                    &other.monster_ids,
+                    &other.monster_slots,
+                ));
             }
         }
 
@@ -1792,11 +1797,12 @@ impl Pal4Scene {
             .and_then(|c| c.resolve_combat_scene(&self.scene_name, floor))
             .map(str::to_string)
             .unwrap_or_else(|| self.scene_name.clone());
-        let monsters = assign_monster_formation_slots(&primary.monster_ids, &primary.monster_slots);
+        let mut monsters =
+            assign_monster_formation_slots(&primary.monster_ids, &primary.monster_slots);
+        monsters.extend(chained_monsters);
         let config = super::combat::BattleConfig {
             combat_scene,
             advantage: triggered_advantage,
-            chain_waves,
             ..super::combat::BattleConfig::default()
         };
 

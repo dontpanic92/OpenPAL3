@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use anyhow::{Result, bail, ensure};
@@ -35,6 +35,10 @@ pub struct BattleSimulation {
     next_combatant_id: CombatantId,
     /// Enemies defeated in earlier chain-battle waves (included in settlement).
     pub defeated_monsters: Vec<Combatant>,
+    /// Off-field reserve monsters (`pal4_dump.exe` `0x57a410` / `0x57a690`, `[m + 0x33c] == 0`):
+    /// overflow monsters (`#7+`) from chained encounters or `>6` `giAddCombatMonster` calls
+    /// that immediately enter a freed slot `0..5` whenever an active monster dies or flees.
+    pub reserve_enemies: VecDeque<i32>,
     pub combatants: Vec<Combatant>,
     pub reserve: Vec<ReserveMember>,
     pub prize_tracker: PrizeTracker,
@@ -239,7 +243,13 @@ impl BattleSimulation {
         let mut placed_monsters: Vec<(i32, usize)> =
             Vec::with_capacity(monsters.len().min(MAX_ENEMIES));
         let mut deferred_monsters: Vec<i32> = Vec::new();
-        for &(monster_id, req_slot) in monsters.iter().take(MAX_ENEMIES) {
+        let mut reserve_enemies: VecDeque<i32> = VecDeque::new();
+        // `pal4_dump.exe` (`0x574d60..0x574ee6` + `0x57a410`):
+        // Pass 1 places explicit `slot < 6` monsters into unoccupied slots;
+        // Pass 2 assigns deferred/auto (`>= 6` or colliding) monsters to the first free
+        // slot in `0..6`; any monster beyond the 6 active slots waits in `reserve_enemies`
+        // (`[m + 0x33c] == 0`) and enters immediately when an active monster dies (`0x57a690`).
+        for &(monster_id, req_slot) in monsters {
             if req_slot < MAX_ENEMIES && !used_slots[req_slot] {
                 used_slots[req_slot] = true;
                 placed_monsters.push((monster_id, req_slot));
@@ -251,6 +261,13 @@ impl BattleSimulation {
             if let Some(free_slot) = used_slots.iter().position(|&used| !used) {
                 used_slots[free_slot] = true;
                 placed_monsters.push((monster_id, free_slot));
+            } else {
+                if let Some(def) = catalog.monsters.get(&monster_id) {
+                    if def.is_boss {
+                        any_boss = true;
+                    }
+                    reserve_enemies.push_back(monster_id);
+                }
             }
         }
         for (monster_id, slot) in placed_monsters {
@@ -285,6 +302,7 @@ impl BattleSimulation {
             pending_waves,
             next_combatant_id: next_id,
             defeated_monsters: Vec::new(),
+            reserve_enemies,
             combatants,
             reserve,
             prize_tracker: PrizeTracker::default(),
@@ -408,6 +426,7 @@ impl BattleSimulation {
             pending_waves,
             next_combatant_id,
             defeated_monsters: Vec::new(),
+            reserve_enemies: VecDeque::new(),
             combatants,
             reserve: Vec::new(),
             prize_tracker: PrizeTracker::default(),
@@ -463,11 +482,12 @@ impl BattleSimulation {
             .combatants
             .iter()
             .any(|c| c.side == CombatSide::Player && c.alive());
+        let reserve_players_alive = self.reserve.iter().any(|r| r.hp > 0);
         let enemies_alive = self
             .combatants
             .iter()
             .any(|c| c.side == CombatSide::Enemy && c.alive());
-        if !players_alive {
+        if !players_alive && !reserve_players_alive {
             return BattleOutcome::Defeat;
         }
         // `giConfigCombatVipMonster`: defeating the designated VIP monster wins immediately
@@ -491,7 +511,7 @@ impl BattleSimulation {
                 return BattleOutcome::Victory;
             }
         }
-        if !enemies_alive {
+        if !enemies_alive && self.reserve_enemies.is_empty() {
             BattleOutcome::Victory
         } else {
             BattleOutcome::Ongoing
@@ -568,6 +588,7 @@ impl BattleSimulation {
                 if let Some(c) = self.combatant_mut(actor_id) {
                     c.atb_progress = 0.0;
                 }
+                self.process_reserve_replacements(&mut events);
                 let outcome = self.outcome();
                 if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
                     self.advance_chain_wave(&mut events);
@@ -785,13 +806,18 @@ impl BattleSimulation {
             for (enemy_id, hp) in remaining_enemies {
                 self.apply_damage(enemy_id, hp, attacker_id, &mut all_events);
             }
+            self.process_reserve_replacements(&mut all_events);
             let outcome = self.outcome();
             if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
                 self.advance_chain_wave(&mut all_events);
             } else if outcome != BattleOutcome::Ongoing {
                 self.phase = BattlePhase::Ended(outcome);
                 all_events.push(CombatEvent::BattleEnded { outcome });
-            } else {
+            } else if !self
+                .combatants
+                .iter()
+                .any(|c| c.side == CombatSide::Enemy && c.alive())
+            {
                 break;
             }
         }
@@ -876,6 +902,8 @@ impl BattleSimulation {
             c.atb_progress = if c.defending { 0.5 } else { 0.0 };
         }
 
+        self.process_reserve_replacements(&mut events);
+
         let outcome = self
             .check_round_limit_outcome(actor_id)
             .unwrap_or_else(|| self.outcome());
@@ -958,6 +986,129 @@ impl BattleSimulation {
                 if !quick {
                     self.active_dialogue = Some((trig.speaker.clone(), trig.text.clone()));
                     break;
+                }
+            }
+        }
+    }
+
+    /// `pal4_dump.exe` (`0x57a490..0x57a788`):
+    /// 1. When an active monster dies/flees (and the VIP monster isn't dead), immediately
+    ///    promote the next waiting reserve monster (`reserve_enemies`) into that exact freed
+    ///    slot `0..5` (`0x57a510` -> `0x57a690` -> `0x52cce0`).
+    /// 2. When all active front-line players are dead (`0x57a552..0x57a5c9`), automatically
+    ///    swap an alive reserve party member into slot `0` (`0x57a690`) instead of declaring
+    ///    immediate Defeat.
+    fn process_reserve_replacements(&mut self, events: &mut Vec<CombatEvent>) {
+        // VIP death wins immediately before enemy reserve replacement (`0x57a4ca..0x57a50b`).
+        let vip_dead = self.config.vip_monster_id.is_some_and(|vip_id| {
+            self.combatants
+                .iter()
+                .any(|c| c.side == CombatSide::Enemy && c.monster_id == Some(vip_id) && !c.alive())
+        });
+
+        if !vip_dead {
+            while !self.reserve_enemies.is_empty() {
+                let Some(dead_idx) = self
+                    .combatants
+                    .iter()
+                    .position(|c| c.side == CombatSide::Enemy && (!c.alive() || c.fled))
+                else {
+                    break;
+                };
+                let Some(next_monster_id) = self.reserve_enemies.pop_front() else {
+                    break;
+                };
+                let Some(def) = self.catalog.monsters.get(&next_monster_id).cloned() else {
+                    continue;
+                };
+                let dead = self.combatants.remove(dead_idx);
+                let freed_slot = dead.slot;
+                let replaced_id = dead.id;
+                if !dead.alive() && !dead.fled {
+                    self.defeated_monsters.push(dead);
+                }
+                if def.is_boss {
+                    self.config.allow_flee = false;
+                }
+                let spawned_id = self.next_combatant_id;
+                self.next_combatant_id += 1;
+                // `cbCombatActor::enterField` (`0x52cce0`) starts the incoming reserve monster at ATB 0.0.
+                let mut monster = Combatant::from_monster(spawned_id, freed_slot, &def, 0.0);
+                enroll_monster_passive_skills(&mut monster, &self.gameplay);
+                self.combatants.push(monster);
+                self.apply_everlasting_skills_for(spawned_id, events);
+                events.push(CombatEvent::ReserveEnemyEntered {
+                    replaced_id,
+                    spawned_id,
+                    slot: freed_slot,
+                });
+            }
+        }
+
+        // Player front-line wipe auto-swap (`0x57a552..0x57a5c9` -> `0x57a690`).
+        let any_active_player_alive = self
+            .combatants
+            .iter()
+            .any(|c| c.side == CombatSide::Player && c.alive());
+        if !any_active_player_alive {
+            if let Some(res_idx) = self.reserve.iter().position(|r| r.hp > 0) {
+                let target_idx = self
+                    .combatants
+                    .iter()
+                    .position(|c| c.side == CombatSide::Player && c.slot == 0)
+                    .or_else(|| {
+                        self.combatants
+                            .iter()
+                            .position(|c| c.side == CombatSide::Player)
+                    });
+                if let Some(active_idx) = target_idx {
+                    let incoming = self.reserve.remove(res_idx);
+                    let in_role = incoming.role_slot;
+                    let actor_id = self.combatants[active_idx].id;
+                    let outgoing = &mut self.combatants[active_idx];
+                    let slot = outgoing.slot;
+                    let out_role = outgoing.role_slot.unwrap_or(0);
+
+                    let moved_to_reserve = ReserveMember {
+                        role_slot: out_role,
+                        name: outgoing.name.clone(),
+                        model: outgoing.model.clone(),
+                        stats: outgoing.stats.clone(),
+                        hp: outgoing.hp,
+                        mp: outgoing.mp,
+                        rage: outgoing.rage,
+                        magics: outgoing.magics.clone(),
+                        stunts: outgoing.stunts.clone(),
+                        equip_skills: outgoing.equip_skills.clone(),
+                        equipped_weapon: outgoing.equipped_weapon,
+                        physical_atk_target: outgoing.physical_atk_target,
+                        physical_atk_range: outgoing.physical_atk_range,
+                    };
+
+                    outgoing.role_slot = Some(incoming.role_slot);
+                    outgoing.name = incoming.name;
+                    outgoing.model = incoming.model;
+                    outgoing.stats = incoming.stats;
+                    outgoing.hp = incoming.hp;
+                    outgoing.mp = incoming.mp;
+                    outgoing.rage = incoming.rage;
+                    outgoing.magics = incoming.magics;
+                    outgoing.stunts = incoming.stunts;
+                    outgoing.equip_skills = incoming.equip_skills;
+                    outgoing.equipped_weapon = incoming.equipped_weapon;
+                    outgoing.physical_atk_target = incoming.physical_atk_target;
+                    outgoing.physical_atk_range = incoming.physical_atk_range;
+                    outgoing.statuses.clear();
+                    outgoing.defending = false;
+                    outgoing.atb_progress = 0.0;
+
+                    self.reserve.push(moved_to_reserve);
+                    self.apply_everlasting_skills_for(actor_id, events);
+                    events.push(CombatEvent::MemberSwapped {
+                        slot,
+                        out_role,
+                        in_role,
+                    });
                 }
             }
         }
@@ -5321,5 +5472,187 @@ mod tests {
             .map(|c| c.slot)
             .collect();
         assert_eq!(player_slots, vec![0, 1]);
+    }
+
+    #[test]
+    fn reserve_enemy_immediately_replaces_dead_monster_in_freed_slot() {
+        use crate::openpal4::combat::catalog::MonsterDefinition;
+
+        let gp = Rc::new(GameplayCatalog::default());
+        let mut catalog = CombatCatalog::default();
+        for id in 2001..=2007 {
+            catalog.monsters.insert(
+                id,
+                MonsterDefinition {
+                    id,
+                    name: format!("Mob{id}"),
+                    level: 1,
+                    stats: {
+                        let mut s = crate::openpal4::gameplay::CharacterStats::default();
+                        s.integers.insert("CA_MAX_HP".to_string(), 10);
+                        s.integers.insert("CA_PHYSICS".to_string(), 5);
+                        s.integers.insert("CA_TOUGHNESS".to_string(), 0);
+                        s.integers.insert("CA_SPEED".to_string(), 10);
+                        s
+                    },
+                    ..Default::default()
+                },
+            );
+        }
+        let catalog = Rc::new(catalog);
+
+        let mut state = Pal4PersistentState::new("PAL4".to_string());
+        state.player_mut(0).in_team = true;
+        state.player_mut(0).hp = 500;
+
+        // 7 monsters: first 6 fill slots 0..5, 7th (2007) waits in `reserve_enemies`.
+        let entries: Vec<(i32, usize)> = (2001..=2007).map(|id| (id, 6)).collect();
+        let mut sim = BattleSimulation::from_party_and_monster_slots(
+            gp,
+            catalog,
+            &state,
+            &entries,
+            BattleConfig::default(),
+        )
+        .expect("7-monster battle should construct");
+
+        assert_eq!(
+            sim.combatants
+                .iter()
+                .filter(|c| c.side == CombatSide::Enemy)
+                .count(),
+            6
+        );
+        assert_eq!(sim.reserve_enemies.len(), 1);
+        assert_eq!(sim.reserve_enemies[0], 2007);
+
+        // Give player huge attack + guaranteed hit to one-shot enemy in slot 2 (monster 2003).
+        let player_id = sim
+            .combatants
+            .iter()
+            .find(|c| c.side == CombatSide::Player)
+            .unwrap()
+            .id;
+        {
+            let p = sim.combatant_mut(player_id).unwrap();
+            p.stats.physical = 500;
+            p.stats.additional_hitting = 10.0;
+        }
+        let slot2_enemy_id = sim
+            .combatants
+            .iter()
+            .find(|c| c.side == CombatSide::Enemy && c.slot == 2)
+            .unwrap()
+            .id;
+        sim.phase = BattlePhase::AwaitingPlayerCommand(player_id);
+        let events = sim
+            .submit_command(
+                player_id,
+                CombatCommand::Attack {
+                    target: slot2_enemy_id,
+                },
+            )
+            .expect("attack should succeed");
+
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CombatEvent::ReserveEnemyEntered {
+                    replaced_id,
+                    slot: 2,
+                    ..
+                } if *replaced_id == slot2_enemy_id
+            )),
+            "killing slot-2 enemy must immediately promote reserve monster 2007 into slot 2"
+        );
+        assert!(sim.reserve_enemies.is_empty());
+        assert_eq!(sim.defeated_monsters.len(), 1);
+        assert_eq!(sim.defeated_monsters[0].monster_id, Some(2003));
+        let new_slot2 = sim
+            .combatants
+            .iter()
+            .find(|c| c.side == CombatSide::Enemy && c.slot == 2)
+            .expect("slot 2 must be refilled by reserve monster");
+        assert_eq!(new_slot2.monster_id, Some(2007));
+        assert_eq!(new_slot2.atb_progress, 0.0);
+    }
+
+    #[test]
+    fn reserve_player_auto_enters_slot_zero_on_frontline_wipe() {
+        use crate::openpal4::combat::catalog::MonsterDefinition;
+
+        let gp = Rc::new(GameplayCatalog::default());
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            3001,
+            MonsterDefinition {
+                id: 3001,
+                name: "Boss".to_string(),
+                level: 10,
+                stats: {
+                    let mut s = crate::openpal4::gameplay::CharacterStats::default();
+                    s.integers.insert("CA_MAX_HP".to_string(), 1000);
+                    s.integers.insert("CA_PHYSICS".to_string(), 999);
+                    s.integers.insert("CA_SPEED".to_string(), 50);
+                    s
+                },
+                ..Default::default()
+            },
+        );
+        let catalog = Rc::new(catalog);
+
+        // 4 party members in team: slots 0, 1, 2 active, role 3 in reserve.
+        let mut state = Pal4PersistentState::new("PAL4".to_string());
+        for r in 0..4 {
+            state.player_mut(r).in_team = true;
+            state.player_mut(r).hp = 100;
+        }
+
+        let mut sim = BattleSimulation::from_party_and_monster_slots(
+            gp,
+            catalog,
+            &state,
+            &[(3001, 1)],
+            BattleConfig::default(),
+        )
+        .expect("4-member party battle should construct");
+        assert_eq!(sim.reserve.len(), 1);
+        assert_eq!(sim.reserve[0].role_slot, 3);
+
+        // Kill all 3 active front-liners (slots 0, 1, 2), then run reserve replacement.
+        for c in &mut sim.combatants {
+            if c.side == CombatSide::Player {
+                c.hp = 0;
+            }
+        }
+        assert_eq!(
+            sim.outcome(),
+            BattleOutcome::Ongoing,
+            "battle must not end in Defeat while an alive reserve party member remains"
+        );
+        let mut events = Vec::new();
+        sim.process_reserve_replacements(&mut events);
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CombatEvent::MemberSwapped {
+                    slot: 0,
+                    out_role: 0,
+                    in_role: 3
+                }
+            )),
+            "reserve role 3 must automatically enter slot 0 on front-line wipe (0x57a552..0x57a5c9)"
+        );
+        let slot0 = sim
+            .combatants
+            .iter()
+            .find(|c| c.side == CombatSide::Player && c.slot == 0)
+            .unwrap();
+        assert_eq!(slot0.role_slot, Some(3));
+        assert!(slot0.alive());
+
+        // Now kill the 4th member too -> Defeat.
+        sim.combatant_mut(slot0.id).unwrap().hp = 0;
+        assert_eq!(sim.outcome(), BattleOutcome::Defeat);
     }
 }

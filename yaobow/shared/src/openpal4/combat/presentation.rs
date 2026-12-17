@@ -602,6 +602,18 @@ impl CombatPresentation {
                         Some((format!("连战 Wave {}/{}", wave_index, total_waves), 2.0));
                     self.cam_focus_timer = 0.0;
                 }
+                CombatEvent::ReserveEnemyEntered {
+                    replaced_id,
+                    spawned_id,
+                    ..
+                } => {
+                    if let Some(old_actor) = self.actors.remove(replaced_id) {
+                        old_actor.entity.set_visible(false);
+                    }
+                    self.spawn_side_actors(sim, CombatSide::Enemy);
+                    // Original PAL4 `me_join_stage` (`0x53d3a0`) plays `EFF7.eft` when a reserve monster joins.
+                    self.play_authored_eft("EFF7", *spawned_id, Some(*spawned_id));
+                }
                 CombatEvent::AttackPerformed {
                     attacker,
                     target,
