@@ -2785,14 +2785,15 @@ impl CombatPresentation {
         if let Some((text, kind)) = cue.popup {
             self.push_popup(cue.target_id, text, kind, sim);
         }
-        if let Some((kind, rgba, dur)) = cue.vfx {
-            self.push_vfx(cue.target_id, kind, rgba, dur, sim);
-        }
-        if let Some((kind, y_off, dur)) = cue.effect_3d {
-            self.spawn_3d_effect(kind, cue.target_id, y_off, dur);
-        }
+        let mut played_authored = false;
         if let Some((ef, bind, caster)) = cue.authored_eft {
-            let _ = self.play_authored_eft_at_bind(&ef, &bind, caster, Some(cue.target_id));
+            played_authored =
+                self.play_authored_eft_at_bind(&ef, &bind, caster, Some(cue.target_id));
+        }
+        if !played_authored {
+            if let Some((kind, y_off, dur)) = cue.effect_3d {
+                self.spawn_3d_effect(kind, cue.target_id, y_off, dur);
+            }
         }
         if let Some(flash) = cue.screen_flash {
             self.screen_flash = Some(flash);

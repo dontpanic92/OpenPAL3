@@ -15,7 +15,7 @@ use super::{
         CeguiButtonState, CombatCeguiLayouts, ScreenRect, draw_layout_filtered, draw_named_widget,
         find_window_rect,
     },
-    presentation::{CombatPresentation, PopupKind, VfxKind},
+    presentation::{CombatPresentation, PopupKind},
     settlement::{BattleSettlement, CombatGrade},
     state::{
         ActiveStatus, BattleOutcome, BattlePhase, CombatCommand, CombatSide, CombatTarget,
@@ -3668,133 +3668,6 @@ fn render_vfx_bursts(ui: &ComRc<IUiHost>, pres: &CombatPresentation, w: f32, h: 
                 (b + 0.25).min(1.0),
                 alpha * if s.additive { 0.90 } else { 0.72 },
             );
-        }
-    }
-
-    for v in &pres.vfx_bursts {
-        let t = (v.age / v.lifetime.max(0.01)).clamp(0.0, 1.0);
-        let alpha = ((1.0 - t) * v.rgba[3]).clamp(0.0, 0.9);
-        if alpha <= 0.01 {
-            continue;
-        }
-        let cx = (v.norm_x * w).clamp(40.0, w - 40.0);
-        let cy = (v.norm_y * h).clamp(60.0, h - 140.0);
-        let (r, g, b) = (v.rgba[0], v.rgba[1], v.rgba[2]);
-        match v.kind {
-            VfxKind::SlashImpact => {
-                // Expanding cross slash + bright impact core.
-                let len = 18.0 + t * 44.0;
-                let thick = (4.0 * (1.0 - t)).max(1.5);
-                ui.fill_rect(cx - len, cy - thick, cx + len, cy + thick, r, g, b, alpha);
-                ui.fill_rect(cx - thick, cy - len, cx + thick, cy + len, r, g, b, alpha);
-                let core = 8.0 * (1.0 - t);
-                ui.fill_rect(
-                    cx - core,
-                    cy - core,
-                    cx + core,
-                    cy + core,
-                    1.0,
-                    1.0,
-                    1.0,
-                    alpha,
-                );
-            }
-            VfxKind::ElementalRing => {
-                // Expanding concentric elemental ring frame + cardinal flares.
-                let rad = 16.0 + t * 68.0;
-                let border = (3.5 * (1.0 - t * 0.6)).max(1.2);
-                ui.fill_rect(
-                    cx - rad,
-                    cy - rad,
-                    cx + rad,
-                    cy - rad + border,
-                    r,
-                    g,
-                    b,
-                    alpha,
-                );
-                ui.fill_rect(
-                    cx - rad,
-                    cy + rad - border,
-                    cx + rad,
-                    cy + rad,
-                    r,
-                    g,
-                    b,
-                    alpha,
-                );
-                ui.fill_rect(
-                    cx - rad,
-                    cy - rad,
-                    cx - rad + border,
-                    cy + rad,
-                    r,
-                    g,
-                    b,
-                    alpha,
-                );
-                ui.fill_rect(
-                    cx + rad - border,
-                    cy - rad,
-                    cx + rad,
-                    cy + rad,
-                    r,
-                    g,
-                    b,
-                    alpha,
-                );
-                let inner = rad * 0.55;
-                ui.fill_rect(
-                    cx - inner,
-                    cy - inner,
-                    cx + inner,
-                    cy + inner,
-                    r,
-                    g,
-                    b,
-                    alpha * 0.22,
-                );
-            }
-            VfxKind::HealPillar => {
-                // Rising vertical light pillar.
-                let half_w = 18.0 * (1.0 - t * 0.4);
-                let height = 36.0 + t * 70.0;
-                let top = cy - height * 0.7;
-                ui.fill_rect(
-                    cx - half_w,
-                    top,
-                    cx + half_w,
-                    cy + 18.0,
-                    r,
-                    g,
-                    b,
-                    alpha * 0.45,
-                );
-                ui.fill_rect(
-                    cx - half_w * 0.35,
-                    top,
-                    cx + half_w * 0.35,
-                    cy + 18.0,
-                    1.0,
-                    1.0,
-                    1.0,
-                    alpha * 0.55,
-                );
-            }
-            VfxKind::StatusPulse => {
-                // Pulsing aura halo around target.
-                let rad = 20.0 + t * 36.0;
-                ui.fill_rect(
-                    cx - rad,
-                    cy - rad * 0.5,
-                    cx + rad,
-                    cy + rad * 0.5,
-                    r,
-                    g,
-                    b,
-                    alpha * 0.35,
-                );
-            }
         }
     }
 }
