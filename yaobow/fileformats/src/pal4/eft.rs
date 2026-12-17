@@ -195,6 +195,9 @@ pub struct EftSubEffect {
     pub position: [f32; 3],
     pub rotate: [f32; 3],
     pub scale: [f32; 3],
+    /// Nested child `Effect` tree embedded inside `EffectObject`
+    /// (used by 291/499 PAL4 `.eft` scripts including `pick.eft`, `CA21..22`, `CA43..45`, `EFF*`).
+    pub effect: Option<Box<EftEffect>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -443,6 +446,9 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             position: prop_vec3(node, "Attr_EffectObject_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_EffectObject_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_EffectObject_Scale", [1.0; 3]),
+            effect: node
+                .get_child_by_name("Effect")
+                .map(|child| Box::new(decode_effect_node(child))),
         }),
         "StripObject" => EftObjectKind::Strip(EftStrip {
             texture: prop_str(node, "Attr_Strip_Texture"),
@@ -638,76 +644,79 @@ impl EftFile {
     /// Decodes the raw `Pal4Node` effect tree into a typed `EftEffect` with
     /// resolved `ObjectList`/`OxnList` bindings and parallel `TaskList`/`TaskParamList`.
     pub fn decode(&self) -> EftEffect {
-        let root = &self.root;
-        let camera_start = prop_f32(root, "CameraStart", 0.0);
-        let distance_clip = prop_f32(root, "DistanceClip", 0.0);
+        decode_effect_node(&self.root)
+    }
+}
 
-        let oxn_objects: Vec<EftObject> = root
-            .get_child_by_name("OxnList")
-            .map(|list| list.children.iter().map(|n| decode_oxn_object(n)).collect())
-            .unwrap_or_default();
+fn decode_effect_node(root: &Pal4Node) -> EftEffect {
+    let camera_start = prop_f32(root, "CameraStart", 0.0);
+    let distance_clip = prop_f32(root, "DistanceClip", 0.0);
 
-        // Bind ObjectList entries to OxnList by label (fallback to index).
-        let objects: Vec<EftObject> = if let Some(obj_list) = root.get_child_by_name("ObjectList") {
-            obj_list
-                .children
+    let oxn_objects: Vec<EftObject> = root
+        .get_child_by_name("OxnList")
+        .map(|list| list.children.iter().map(|n| decode_oxn_object(n)).collect())
+        .unwrap_or_default();
+
+    // Bind ObjectList entries to OxnList by label (fallback to index).
+    let objects: Vec<EftObject> = if let Some(obj_list) = root.get_child_by_name("ObjectList") {
+        obj_list
+            .children
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let obj_id = prop_str(entry, "ObjectId");
+                oxn_objects
+                    .iter()
+                    .find(|o| !obj_id.is_empty() && o.label.eq_ignore_ascii_case(&obj_id))
+                    .or_else(|| oxn_objects.get(idx))
+                    .cloned()
+                    .unwrap_or(EftObject {
+                        label: obj_id,
+                        kind: EftObjectKind::Other {
+                            class_name: "Unknown".to_string(),
+                            position: [0.0; 3],
+                        },
+                    })
+            })
+            .collect()
+    } else {
+        oxn_objects
+    };
+
+    let mut tasks = Vec::new();
+    if let (Some(task_list), Some(param_list)) = (
+        root.get_child_by_name("TaskList"),
+        root.get_child_by_name("TaskParamList"),
+    ) {
+        for (t_node, p_node) in task_list.children.iter().zip(param_list.children.iter()) {
+            let obj_idx = prop_i32(t_node, "TaskId", 0).max(0) as usize;
+            tasks.push(decode_task(obj_idx, p_node));
+        }
+    }
+
+    let targets = root
+        .get_child_by_name("TargetList")
+        .map(|list| {
+            list.children
                 .iter()
-                .enumerate()
-                .map(|(idx, entry)| {
-                    let obj_id = prop_str(entry, "ObjectId");
-                    oxn_objects
-                        .iter()
-                        .find(|o| !obj_id.is_empty() && o.label.eq_ignore_ascii_case(&obj_id))
-                        .or_else(|| oxn_objects.get(idx))
-                        .cloned()
-                        .unwrap_or(EftObject {
-                            label: obj_id,
-                            kind: EftObjectKind::Other {
-                                class_name: "Unknown".to_string(),
-                                position: [0.0; 3],
-                            },
-                        })
+                .map(|n| EftTarget {
+                    name: prop_str(n, "TargetName"),
+                    position: [
+                        prop_f32(n, "TargetPosX", 0.0),
+                        prop_f32(n, "TargetPosY", 0.0),
+                        prop_f32(n, "TargetPosZ", 0.0),
+                    ],
                 })
                 .collect()
-        } else {
-            oxn_objects
-        };
+        })
+        .unwrap_or_default();
 
-        let mut tasks = Vec::new();
-        if let (Some(task_list), Some(param_list)) = (
-            root.get_child_by_name("TaskList"),
-            root.get_child_by_name("TaskParamList"),
-        ) {
-            for (t_node, p_node) in task_list.children.iter().zip(param_list.children.iter()) {
-                let obj_idx = prop_i32(t_node, "TaskId", 0).max(0) as usize;
-                tasks.push(decode_task(obj_idx, p_node));
-            }
-        }
-
-        let targets = root
-            .get_child_by_name("TargetList")
-            .map(|list| {
-                list.children
-                    .iter()
-                    .map(|n| EftTarget {
-                        name: prop_str(n, "TargetName"),
-                        position: [
-                            prop_f32(n, "TargetPosX", 0.0),
-                            prop_f32(n, "TargetPosY", 0.0),
-                            prop_f32(n, "TargetPosZ", 0.0),
-                        ],
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        EftEffect {
-            camera_start,
-            distance_clip,
-            objects,
-            tasks,
-            targets,
-        }
+    EftEffect {
+        camera_start,
+        distance_clip,
+        objects,
+        tasks,
+        targets,
     }
 }
 
@@ -748,15 +757,31 @@ impl EftEffect {
         let max_t = self
             .scheduled_tasks()
             .into_iter()
-            .map(|s| s.end_time.max(s.start_time + 0.35))
+            .map(|s| {
+                let mut end = s.end_time.max(s.start_time + 0.35);
+                if matches!(s.task.kind, EftTaskKind::PlayEffect { .. })
+                    && s.task.expect_time <= 0.0
+                {
+                    if let Some(EftObjectKind::SubEffect(sub)) =
+                        self.objects.get(s.task.object_index).map(|o| &o.kind)
+                    {
+                        if let Some(ref child) = sub.effect {
+                            end = end.max(s.start_time + child.total_duration());
+                        }
+                    }
+                }
+                end
+            })
             .fold(0.0_f32, f32::max);
         max_t.clamp(0.5, 12.0)
     }
 
     pub fn has_camera(&self) -> bool {
-        self.objects
-            .iter()
-            .any(|o| matches!(o.kind, EftObjectKind::Camera(_)))
+        self.objects.iter().any(|o| match &o.kind {
+            EftObjectKind::Camera(_) => true,
+            EftObjectKind::SubEffect(sub) => sub.effect.as_deref().is_some_and(Self::has_camera),
+            _ => false,
+        })
     }
 }
 
@@ -956,6 +981,57 @@ mod tests {
     }
 
     #[test]
+    fn decode_follows_embedded_effect_objects_and_nested_cameras() {
+        let camera_effect = node(
+            "Effect",
+            vec![],
+            vec![node(
+                "OxnList",
+                vec![],
+                vec![node("CameraObject", vec![], vec![])],
+            )],
+        );
+        let inner_effect = node(
+            "Effect",
+            vec![],
+            vec![node(
+                "OxnList",
+                vec![],
+                vec![node("EffectObject", vec![], vec![camera_effect])],
+            )],
+        );
+        let bytes = encode(&[node(
+            "Effect",
+            vec![],
+            vec![node(
+                "OxnList",
+                vec![],
+                vec![
+                    node("EffectObject", vec![], vec![inner_effect]),
+                    node("EffectObject", vec![], vec![]),
+                ],
+            )],
+        )]);
+        let decoded = EftFile::read(&bytes).unwrap().decode();
+        assert!(decoded.has_camera());
+        let EftObjectKind::SubEffect(outer) = &decoded.objects[0].kind else {
+            panic!("expected embedded effect");
+        };
+        let child = outer.effect.as_ref().unwrap();
+        let EftObjectKind::SubEffect(inner) = &child.objects[0].kind else {
+            panic!("expected second-level embedded effect");
+        };
+        assert!(matches!(
+            inner.effect.as_ref().unwrap().objects[0].kind,
+            EftObjectKind::Camera(_)
+        ));
+        let EftObjectKind::SubEffect(empty) = &decoded.objects[1].kind else {
+            panic!("expected empty effect object");
+        };
+        assert!(empty.effect.is_none());
+    }
+
+    #[test]
     fn malformed_effects_reject_truncation_trailing_data_tags_counts_and_excessive_depth() {
         let valid = encode(&[node("Effect", vec![integer("Mode", 1)], vec![])]);
         EftFile::read(&valid).unwrap();
@@ -995,12 +1071,30 @@ mod tests {
     #[test]
     #[ignore = "requires extracted original Effect/script assets; set PAL4_ASSET_ROOT"]
     fn original_effect_corpus_and_h168_keep_complete_object_task_bindings() {
+        fn check_embedded_effects(node: &Pal4Node) -> usize {
+            let mut count = 0;
+            if node.name == "EffectObject" {
+                let EftObjectKind::SubEffect(sub) = decode_oxn_object(node).kind else {
+                    panic!("expected embedded effect");
+                };
+                assert!(sub.effect.is_some());
+                count += 1;
+            }
+            count
+                + node
+                    .children
+                    .iter()
+                    .map(|child| check_embedded_effects(child))
+                    .sum::<usize>()
+        }
+
         let directory = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata")
             .join("effect")
             .join("Effect")
             .join("script");
         let mut parsed = 0;
+        let mut embedded = 0;
         let mut h168 = None;
         for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
@@ -1013,12 +1107,17 @@ mod tests {
             let effect = EftFile::read(&std::fs::read(&path).unwrap())
                 .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
             assert_eq!(effect.root.name, "Effect");
+            let decoded = effect.decode();
+            assert!(decoded.total_duration().is_finite());
+            embedded += check_embedded_effects(&effect.root);
             if path.file_stem().unwrap().eq_ignore_ascii_case("H_168") {
                 h168 = Some(effect);
             }
             parsed += 1;
         }
         assert!(parsed > 0);
+        assert!(embedded > 0);
+        eprintln!("Decoded {parsed} EFT files containing {embedded} embedded effect objects");
         let h168 = h168.unwrap();
         let effect = &h168.root;
         let ids = &effect.get_child_by_name("ObjectList").unwrap().children;

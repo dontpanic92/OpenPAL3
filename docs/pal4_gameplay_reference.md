@@ -7907,6 +7907,36 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   Damage removes `max(1, (int)(max_hp * 0.01 * effHurt))` and clamps leader HP
   to `>= 1` (obstacles never kill the leader).
 
+#### Combat EFT Embedded Effects (Partial Implementation)
+
+The owned `Effect/script` assets embed a complete child `Effect` inside each
+`EffectObject`; `pick.eft` contains three child strips under `pick_1`.
+The decoder now preserves these trees and the combat renderer recursively
+instantiates them. Live target-pick checks show the ground ring moving with
+the selected enemy. This does **not** establish original-game visual parity.
+
+Clean-room disassembly of the owned `pal4_dump.exe` establishes:
+
+- `PlayEffectTask::Start` (`0x0061f010`) queries the object's playback
+  interface and invokes slot `+4`. `EffectObject::Play` (`0x0060fc90`)
+  rejects an already-active object before changing its loop flag.
+- `PauseEffectTask::Start` (`0x0061ebe0`) invokes slot `+8`.
+  `EffectObject::Pause` (`0x0060fd60`) returns when the child runtime at
+  `child+8` is non-null; otherwise it calls `0x006298f0`, which itself
+  requires that runtime to be non-null. Consequently this path does not
+  pause an embedded effect. Do not infer pause behavior from the task name.
+- `RewindEffectTask::Start` (`0x00620370`) invokes slot `+0xc`.
+  `EffectObject`'s implementation (`0x0060fd80`) calls `0x00629c40`,
+  clearing the paused flag rather than resetting the playback clock.
+- `StopEffectTask::Start` (`0x00623de0`) immediately calls slot `+0x10`
+  when `Smooth` is false. When true, it obtains a delay from slot `+0x14`;
+  update (`0x00623e30`) accumulates elapsed time and stops after that delay.
+
+Remaining gaps include smooth-stop timing, exact effect completion and loop
+boundaries (the implementation still estimates/clamps duration), full nested
+rotation and particle transforms, and original-game comparison of spell and
+stunt effects. The embedded-effect parity item remains open.
+
 
 
 
