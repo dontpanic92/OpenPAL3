@@ -8293,6 +8293,281 @@ fn kind7_rotating_bridge_syncs_footprint_pose_to_live_mutable_navigation_across_
 }
 
 #[test]
+fn scene_owned_script_object_queues_step_on_update_clear_on_restore_and_cancel_on_destroy() {
+    use super::ScriptObjectTask;
+
+    let chasm_nav = || NavFile {
+        version: 1,
+        maps: vec![NavMap {
+            layer_triggers: None,
+            min_coord: Vec3::new(0., 0., 0.),
+            max_coord: Vec3::new(36., 0., 12.),
+            width: 3,
+            height: 1,
+            map: vec![vec![
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 2,
+                },
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 0,
+                },
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 2,
+                },
+            ]],
+        }],
+        unknown2: vec![],
+    };
+    let mut platform = node(22, 22, u16::MAX);
+    platform.position = Vec3::new(18., 0., 6.);
+    platform.active = 1;
+    let nodes = vec![platform];
+    let model = super::script_path::ScriptLoadedModel {
+        kind: 2,
+        bounds: Some(super::script_footprint::ScriptPathBox {
+            transform: radiance::math::Mat44::new_identity(),
+            size: Vec3::new(12., 10., 12.),
+        }),
+    };
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let scene = scene_with_nav(nodes.clone(), "m22", chasm_nav(), game);
+        scene.set_script_object_model_for_test(0, model.clone());
+        scene.finish_script_initial_navigation_for_test();
+
+        assert!(!scene.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        scene
+            .enqueue_script_object_task(
+                0,
+                ScriptObjectTask::Wait {
+                    duration: 1.0,
+                    elapsed: 0.0,
+                },
+            )
+            .unwrap();
+        scene
+            .enqueue_script_object_task(0, ScriptObjectTask::PassState(1))
+            .unwrap();
+        assert_eq!(scene.script_object_queue_len(0), Some(2));
+
+        // Advancing less than the wait duration keeps the chasm closed.
+        scene.update_mechanisms(0.5);
+        assert_eq!(scene.script_object_queue_len(0), Some(2));
+        assert!(!scene.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+
+        // Completing the wait drains PassState(1) and opens the chasm.
+        scene.update_mechanisms(0.5);
+        assert_eq!(scene.script_object_queue_len(0), Some(0));
+        assert!(scene.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+
+        // restore_mechanisms clears stale queued tasks so they do not fire after reload.
+        scene
+            .enqueue_script_object_task(
+                0,
+                ScriptObjectTask::Wait {
+                    duration: 0.5,
+                    elapsed: 0.0,
+                },
+            )
+            .unwrap();
+        scene
+            .enqueue_script_object_task(0, ScriptObjectTask::PassState(1))
+            .unwrap();
+        let saved = PersistentState::new("OpenPAL3".into());
+        scene.restore_mechanisms(&saved);
+        assert_eq!(scene.script_object_queue_len(0), Some(0));
+        scene.update_mechanisms(1.0);
+        assert!(!scene.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+
+        // destroy_script_object cancels pending owned queue entries and recovers raw terrain.
+        scene
+            .enqueue_script_object_task(0, ScriptObjectTask::PassState(1))
+            .unwrap();
+        scene.update_mechanisms(0.0);
+        assert!(scene.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        scene
+            .enqueue_script_object_task(
+                0,
+                ScriptObjectTask::Wait {
+                    duration: 1.0,
+                    elapsed: 0.0,
+                },
+            )
+            .unwrap();
+        scene
+            .enqueue_script_object_task(0, ScriptObjectTask::PassState(1))
+            .unwrap();
+        assert_eq!(scene.script_object_queue_len(0), Some(2));
+        scene.destroy_script_object(0, None).unwrap();
+        assert_eq!(scene.script_object_queue_len(0), Some(0));
+        assert!(!scene.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+    }
+}
+
+#[test]
+fn step_monsters_uses_scene_follow_planner_to_chase_around_wall_and_cancel_on_pause() {
+    use crate::openpal3::loaders::scn_loader::ScnRole;
+    use crate::openpal3::scene::script_movement::ScriptMotionPose;
+    use crate::openpal3::scene::{MonsterAiConfig, MonsterAiState, RoleController};
+    use crate::openpal3::states::persistent_state::EncounterHelpers;
+    use radiance::comdef::IComponent;
+
+    let wall_nav = || {
+        // 7x5 grid: wall at x=3 for z=0..=3, opening at (3, 4).
+        let mut map = vec![
+            vec![
+                NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 2,
+                };
+                7
+            ];
+            5
+        ];
+        for row in map.iter_mut().take(4) {
+            row[3].distance_to_border = 0;
+        }
+        NavFile {
+            version: 1,
+            maps: vec![NavMap {
+                layer_triggers: None,
+                min_coord: Vec3::new(0., 0., 0.),
+                max_coord: Vec3::new(84., 0., 60.),
+                width: 7,
+                height: 5,
+                map,
+            }],
+            unknown2: vec![],
+        }
+    };
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let monster_role = ScnRole {
+            index: 10,
+            b1: 2,
+            name: "test".into(),
+            w42: 0,
+            facing: 0.,
+            nav_layer: 0,
+            position_x: 18.,
+            position_z: 18.,
+            flag_0x54: 1,
+            dw58: 0,
+            sce_proc_id: 0,
+            dw60: 0,
+            action_name: "attack".into(),
+            dw74: 7301,
+            dw78: 0,
+            dw7c: 0,
+            path_mode: 1,
+            waypoint_count: 0,
+            patrol_path: vec![],
+            dw148: 0,
+            dw14c: 0,
+            move_speed: 0,
+            dw154: vec![],
+        };
+
+        let core_scene = CoreScene::create();
+        let player = CoreEntity::create("ROLE_0".into(), true);
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(66., 1., 18.));
+        core_scene.add_entity(player.clone());
+
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(mini_fs::MiniFs::new(true)),
+            game,
+        ));
+        let scn = ScnScene::new(
+            core_scene,
+            &assets,
+            "m01",
+            "1",
+            ScnFile {
+                cpk_name: "m01".into(),
+                scn_name: "1".into(),
+                scn_base_name: "1".into(),
+                scene_type: 0,
+                is_night: false,
+                skybox_id: 0,
+                roles: vec![monster_role],
+                nodes: vec![],
+            },
+            wall_nav(),
+        );
+        scn.finish_script_initial_navigation_for_test();
+
+        let monster = CoreEntity::create("ROLE_10".into(), true);
+        let (rc, _) =
+            super::role_controller::actor_animation_tests::fixture_for_game(monster.clone(), game);
+        monster.add_component(
+            crate::openpal3::comdef::IRoleController::uuid(),
+            rc.query_interface::<IComponent>().unwrap(),
+        );
+        let controller = rc.inner::<RoleController>();
+        controller.set_active(true);
+        controller.set_nav_layer(0);
+        controller.set_script_height_navigation(scn.nav_rc());
+        let start = Vec3::new(18., 0., 18.);
+        controller.set_script_pose(ScriptMotionPose {
+            physical: start,
+            ground: start,
+            logical: Vec3::new(start.x, start.y + 1., start.z),
+            previous: start,
+        });
+        controller.set_monster_ai(MonsterAiConfig {
+            home: [18., 18.],
+            return_radius: 400.,
+            sight_radius: 200.,
+            walk_speed: 80.,
+            chase_speed: 120.,
+        });
+        controller.set_monster_ai_state(MonsterAiState::Chase);
+        scn.register_source_role_for_test(0, monster.clone());
+
+        let helpers = EncounterHelpers::default();
+        let mut saw_detour_south = false;
+        let mut crossed_wall_cell = false;
+        for _ in 0..40 {
+            scn.step_monsters_with_helpers(0.05, &player, 1, helpers);
+            rc.query_interface::<IComponent>().unwrap().on_updating(0.05);
+            let pos = monster.transform().borrow().position();
+            if pos.z > 30. {
+                saw_detour_south = true;
+            }
+            if pos.x >= 36. && pos.x < 48. && pos.z < 48. {
+                crossed_wall_cell = true;
+            }
+        }
+        assert!(
+            saw_detour_south,
+            "monster should detour south toward opening (3,4) via SceneScriptFollowPlanner"
+        );
+        assert!(
+            !crossed_wall_cell,
+            "monster must not walk straight through blocked wall cells at x=3, z<4"
+        );
+
+        // Pausing input cancels follow movement and transitions to Paused.
+        scn.step_monsters_with_helpers(0.05, &player, 0, helpers);
+        assert_eq!(controller.monster_ai().unwrap().1, MonsterAiState::Paused);
+        let paused_pos = monster.transform().borrow().position();
+        rc.query_interface::<IComponent>().unwrap().on_updating(0.05);
+        let after_pause = monster.transform().borrow().position();
+        assert!(
+            Vec3::sub(&after_pause, &paused_pos).norm2() < 1e-6,
+            "paused monster must not keep moving after cancel_script_movement"
+        );
+    }
+}
+
+#[test]
 fn mechanism_gate_restores_easing_then_opens_only_m09_group_two_and_fires_link_once() {
     let mut gate = node(33, 31, 15);
     gate.ladder_nav_coord1.0 = -2;

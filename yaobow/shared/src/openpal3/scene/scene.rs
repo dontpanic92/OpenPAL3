@@ -7,7 +7,7 @@ use super::{
     },
     script_footprint::{ScriptPathBox, script_box_size},
     script_movement::{ScriptFollowPath, ScriptFollowPlanner},
-    script_object_queue::{ScriptObjectEvent, ScriptObjectQueue},
+    script_object_queue::{ScriptObjectEvent, ScriptObjectQueue, ScriptObjectTask},
     script_path::{
         ScriptInitialLayer, ScriptInitialNavigation, ScriptLoadedModel, ScriptMutableNavigation,
         ScriptPathCell, ScriptPathObject, ScriptSavedRecord, script_polygon_contains,
@@ -58,6 +58,7 @@ pub struct ScnScene {
     hazard_bounds: RefCell<BTreeMap<u16, (Vec3, Vec3)>>,
     loading_cursor: Cell<Option<usize>>,
     script_object_models: RefCell<Vec<Option<ScriptLoadedModel>>>,
+    script_object_queues: RefCell<Vec<ScriptObjectQueue>>,
     type37_global_switch: Cell<Option<bool>>,
     script_initial_navigation: OnceCell<Result<ScriptInitialNavigation, String>>,
     script_mutable_navigation: Rc<RefCell<Option<ScriptMutableNavigation>>>,
@@ -84,6 +85,9 @@ impl IComponentImpl for ScnScene {
 
     fn on_unloading(&self) {
         self.source_role_entities.borrow_mut().fill(None);
+        for queue in self.script_object_queues.borrow_mut().iter_mut() {
+            queue.clear();
+        }
         *self.script_mutable_navigation.borrow_mut() = None;
     }
 
@@ -141,6 +145,11 @@ impl ScnScene {
             mechanism_sounds: RefCell::new(vec![]),
             hazard_bounds: RefCell::new(BTreeMap::new()),
             loading_cursor: Cell::new(None),
+            script_object_queues: RefCell::new(
+                (0..script_object_models.len())
+                    .map(|_| ScriptObjectQueue::default())
+                    .collect(),
+            ),
             script_object_models: RefCell::new(script_object_models),
             type37_global_switch: Cell::new(None),
             script_initial_navigation: OnceCell::new(),
@@ -336,6 +345,9 @@ impl ScnScene {
         let prev_global_switch = self.type37_global_switch.get();
         if let Some(enabled) = state.type37_global_switch() {
             self.type37_global_switch.set(Some(enabled));
+        }
+        for queue in self.script_object_queues.borrow_mut().iter_mut() {
+            queue.clear();
         }
         if let Some(Ok(initial)) = self.script_initial_navigation.get() {
             let mut mutable = self.script_mutable_navigation.borrow_mut();
@@ -1447,6 +1459,9 @@ impl ScnScene {
                 }
             }
             self.trigger_mechanism(target);
+        }
+        if delta_sec.is_finite() {
+            let _ = self.step_script_object_queues(delta_sec.max(0.));
         }
         procs.extend(self.take_mechanism_procs());
         procs
@@ -3088,11 +3103,13 @@ impl ScnScene {
                 }
                 MonsterAiState::Chase => {
                     if role_input_counter <= 0 {
+                        controller.cancel_script_movement();
                         controller.idle();
                         controller.set_monster_ai_state(MonsterAiState::Paused);
                         continue;
                     }
                     if helpers.repel {
+                        controller.cancel_script_movement();
                         let dx = pos.x - player_pos.x;
                         let dy = pos.y - player_pos.y;
                         let dz = pos.z - player_pos.z;
@@ -3128,17 +3145,41 @@ impl ScnScene {
                     } else {
                         120.
                     };
-                    move_toward(player_pos, speed, true);
+                    let mut planned = false;
+                    if let Ok(planner) = self.script_follow_planner() {
+                        if layer != player_layer {
+                            controller.cancel_script_movement();
+                            controller.set_monster_ai_state(MonsterAiState::ReturnHome);
+                            continue;
+                        }
+                        if controller
+                            .start_script_follow(
+                                player_pos,
+                                player_layer as u32,
+                                false,
+                                [speed, speed * 10.0],
+                                planner,
+                            )
+                            .is_ok()
+                        {
+                            planned = true;
+                        }
+                    }
+                    if !planned {
+                        move_toward(player_pos, speed, true);
+                    }
                     let after = entity.transform().borrow().position();
                     let home_dx = after.x - config.home[0];
                     let home_dz = after.z - config.home[1];
                     let home_dist = (home_dx * home_dx + home_dz * home_dz).sqrt();
                     if config.return_radius > 0. && home_dist > config.return_radius {
+                        controller.cancel_script_movement();
                         controller.set_monster_ai_state(MonsterAiState::ReturnHome);
                     }
                 }
                 MonsterAiState::ReturnHome => {
                     if role_input_counter <= 0 {
+                        controller.cancel_script_movement();
                         controller.idle();
                         controller.set_monster_ai_state(MonsterAiState::Paused);
                         continue;
@@ -3153,7 +3194,27 @@ impl ScnScene {
                     } else {
                         80.
                     };
-                    if move_toward(home_target, speed, false) {
+                    if (home_target.x - pos.x).hypot(home_target.z - pos.z) <= (speed * dt).max(1.0)
+                    {
+                        controller.cancel_script_movement();
+                        controller.set_monster_ai_state(MonsterAiState::Patrol);
+                        continue;
+                    }
+                    let mut planned = false;
+                    if let Ok(planner) = self.script_follow_planner()
+                        && controller
+                            .start_script_follow(
+                                home_target,
+                                layer as u32,
+                                false,
+                                [speed, speed * 10.0],
+                                planner,
+                            )
+                            .is_ok()
+                    {
+                        planned = true;
+                    }
+                    if !planned && move_toward(home_target, speed, false) {
                         controller.set_monster_ai_state(MonsterAiState::Patrol);
                     }
                 }
@@ -3367,13 +3428,82 @@ impl ScnScene {
             .apply_object_event(slot, ScriptObjectEvent::Activity(u8::from(active)))
     }
 
+    pub fn enqueue_script_object_task(
+        &self,
+        slot: usize,
+        task: ScriptObjectTask,
+    ) -> anyhow::Result<()> {
+        let mut queues = self.script_object_queues.borrow_mut();
+        let queue = queues
+            .get_mut(slot)
+            .ok_or_else(|| anyhow::anyhow!("Missing PAL3 script object queue at slot {slot}"))?;
+        queue.push(task)
+    }
+
+    pub fn script_object_queue_len(&self, slot: usize) -> Option<usize> {
+        self.script_object_queues
+            .borrow()
+            .get(slot)
+            .map(ScriptObjectQueue::len)
+    }
+
+    fn script_object_pose(&self, slot: usize) -> Option<(Vec3, f32, f32)> {
+        let node = self.scn_file.nodes.get(slot)?;
+        if let Some(pose) = self
+            .mechanisms
+            .borrow()
+            .iter()
+            .find(|m| m.id == node.index)
+            .and_then(|m| self.mechanism_script_pose(m))
+        {
+            return Some((pose.0, pose.1, 0.));
+        }
+        Some((node.position, node.rotation, 0.))
+    }
+
+    pub fn step_script_object_queues(&self, delta_sec: f32) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            delta_sec.is_finite() && delta_sec >= 0.,
+            "Unverified PAL3 object queue delta"
+        );
+        let mut queues = self.script_object_queues.borrow_mut();
+        if queues.iter().all(ScriptObjectQueue::is_empty) {
+            return Ok(());
+        }
+        let mut nav = self.script_mutable_navigation_mut()?;
+        for (slot, queue) in queues.iter_mut().enumerate() {
+            if queue.is_empty() {
+                continue;
+            }
+            let node = &self.scn_file.nodes[slot];
+            let (position, yaw, roll) = self
+                .script_object_pose(slot)
+                .unwrap_or((node.position, node.rotation, 0.));
+            queue.drain(|event| {
+                nav.apply_object_event_at_pose(slot, node, position, yaw, roll, event)
+            })?;
+            if !queue.is_empty() {
+                queue.advance_wait(delta_sec, |event| {
+                    nav.apply_object_event_at_pose(slot, node, position, yaw, roll, event)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn destroy_script_object(
         &self,
         slot: usize,
         queue: Option<&mut ScriptObjectQueue>,
     ) -> anyhow::Result<()> {
-        self.script_mutable_navigation_mut()?
-            .destroy_object(slot, queue)
+        let mut queues = self.script_object_queues.borrow_mut();
+        let owned = queues.get_mut(slot);
+        let mut nav = self.script_mutable_navigation_mut()?;
+        nav.destroy_object(slot, owned)?;
+        if let Some(external) = queue {
+            external.clear();
+        }
+        Ok(())
     }
 
     pub fn set_type37_global_switch(&self, enabled: Option<bool>) {
