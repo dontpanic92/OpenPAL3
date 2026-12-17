@@ -252,7 +252,12 @@ pub enum EftTaskKind {
     },
     ChangeColor {
         end_rgba: [u8; 4],
+        alpha_only: bool,
+        total: bool,
         rollback: bool,
+        time_bias: f32,
+        interval: f32,
+        interval2: f32,
     },
     Revolute {
         angle: [f32; 3],
@@ -571,8 +576,15 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             is_absolute_target: prop_i32(node, "Attr_Task_Scale_Result", 0) > 0,
         },
         "ChangeColorTask" => EftTaskKind::ChangeColor {
-            end_rgba: prop_rgba(node, "Attr_Task_ChangeColor_End", [255, 255, 255, 255]),
-            rollback: prop_i32(node, "Attr_Task_ChangeColor_Rollback", 0) != 0,
+            end_rgba: ["Red", "Green", "Blue", "Alpha"].map(|channel| {
+                prop_i32(node, &format!("Attr_Task_ChangeColor_End_{channel}"), 0) as u8
+            }),
+            alpha_only: prop_i32(node, "Attr_Task_ChangeColor_Alpha", 0) > 0,
+            total: prop_i32(node, "Attr_Task_ChangeColor_Total", 0) > 0,
+            rollback: prop_i32(node, "Attr_Task_ChangeColor_Rollback", 0) > 0,
+            time_bias: prop_f32(node, "Attr_Task_ChangeColor_Time_Bias", 0.0),
+            interval: prop_f32(node, "Attr_Time_Interval", 0.0),
+            interval2: prop_f32(node, "Attr_Time_Interval2", 0.0),
         },
         "RevoluteTask" => EftTaskKind::Revolute {
             angle: prop_vec3(node, "Attr_Task_Revolute_Angle", [0.0; 3]),
@@ -1198,6 +1210,69 @@ mod tests {
         assert_eq!(angle, [0.0, 500.0, 0.0]);
         assert_eq!(end_velocity, [0.0, 1000.0, 0.0]);
         assert_eq!((time_bias, interval, interval2), (0.25, 2.0, 1.0));
+    }
+
+    #[test]
+    fn decode_preserves_color_modes_timing_and_native_byte_wrapping() {
+        let parameters = node(
+            "ChangeColorTask",
+            vec![
+                integer("Attr_Task_ChangeColor_End_Red", -1),
+                integer("Attr_Task_ChangeColor_End_Blue", 257),
+                integer("Attr_Task_ChangeColor_End_Alpha", -2),
+                integer("Attr_Task_ChangeColor_Alpha", 1),
+                integer("Attr_Task_ChangeColor_Total", 1),
+                integer("Attr_Task_ChangeColor_Rollback", 1),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Task_ChangeColor_Time_Bias".into(),
+                    value: 0.25,
+                }),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Time_Interval".into(),
+                    value: 0.5,
+                }),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Time_Interval2".into(),
+                    value: 0.75,
+                }),
+            ],
+            vec![],
+        );
+        let parsed = EftFile::read(&encode(&[parameters])).unwrap();
+        let EftTaskKind::ChangeColor {
+            end_rgba,
+            alpha_only,
+            total,
+            rollback,
+            time_bias,
+            interval,
+            interval2,
+        } = decode_task(0, &parsed.root).kind
+        else {
+            panic!("expected color task");
+        };
+        assert_eq!(end_rgba, [255, 0, 1, 254]);
+        assert!(alpha_only && total && rollback);
+        assert_eq!((time_bias, interval, interval2), (0.25, 0.5, 0.75));
+        let negative_flags = node(
+            "ChangeColorTask",
+            vec![
+                integer("Attr_Task_ChangeColor_Alpha", -1),
+                integer("Attr_Task_ChangeColor_Total", -1),
+                integer("Attr_Task_ChangeColor_Rollback", -1),
+            ],
+            vec![],
+        );
+        assert!(matches!(
+            decode_task(0, &negative_flags).kind,
+            EftTaskKind::ChangeColor {
+                end_rgba: [0, 0, 0, 0],
+                alpha_only: false,
+                total: false,
+                rollback: false,
+                ..
+            }
+        ));
     }
 
     #[test]

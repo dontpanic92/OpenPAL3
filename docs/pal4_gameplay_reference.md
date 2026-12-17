@@ -8171,3 +8171,66 @@ Validation passes 125 combat unit tests, five combat E2E tests, nine EFT
 decoder/corpus tests (all 499 original EFTs), the game build and targeted
 format/whitespace checks. No new running-original visual comparison was
 performed for this slice.
+
+### EFT ChangeColor captures, repeated phases and byte writes (partial implementation)
+
+The owned original reader `0x0061c080` stores the Alpha-only and Total flags
+at `+0x88/+0x89`, the normalized target at `+0x58..+0x64`, rollback at
+`+0x90`, time bias at `+0x9c`, and the two holds at `+0xa4/+0xb0`.
+All three flags require a positive integer. Missing end channels default
+to zero; authored integers are masked to their low byte, not clamped.
+
+Start `0x0061c350` passes Total to the object's color interface and reads
+its current byte RGBA. It captures those bytes normalized by `1/255`.
+Alpha-only copies the captured RGB into the effective target: it preserves
+startup RGB, not RGB subsequently written by another task. The task keeps
+its own float accumulator and computes `(effective_target - capture) /
+duration`; it does not feed displayed, byte-rounded colors back into its
+integration. Rollback chooses a duration using the CRT draw at
+`0x0061c453`; the return leg reuses that duration.
+
+Update `0x0061c510` accumulates all four channels and writes
+`truncate(value * 255 + 0.5)` narrowed to a byte. The conversion explicitly
+selects truncation for a 32-bit x87 `FISTP`
+(`0x0061c66f..0x0061c719`); wrapping is distinct from saturation. Invalid
+masked conversions produce `0x80000000`, whose low byte is zero.
+Ordinary transitions use the full final delta before completion Stop.
+Rollback clamps movement to the remaining full leg and discards overshoot:
+the outbound boundary snaps the accumulator and display to the effective
+target and negates velocity; the return boundary restores the capture,
+draws the next duration at `0x0061ca65`, and rebuilds velocity. Holds are
+prechecked, so a threshold-crossing frame remains entirely held. Each
+running update can finish at most one leg.
+
+Completion Stop `0x0061cae0` writes the effective target. Cancellation
+through task-group destruction is not completion Stop and must not apply
+that snap. The combat player now retains current colors between frames,
+stores separate four-channel task accumulators, implements these phases
+and byte writes, and restores authored colors on explicit restart. As with
+Scale/Rotate, zero-duration tasks avoid deliberate division-by-zero/NaN
+propagation; ordinary completion still snaps on its running tick.
+
+The 499 original EFT trees contain **4,710 ChangeColor tasks**:
+**3,383** Alpha-only, **629** rollback and **23** Total. There are **652**
+nonzero authored time biases, including **485** rollback tasks; first
+holds are nonzero on ten tasks and second holds on four. Two expectations
+are zero; none is negative. All four end channels are present and within
+byte range in this corpus.
+
+This is not color-rendering parity. The native billboard Total setter
+`0x0040f890` is a no-op; its getter `0x006056b0` and setter
+`0x006056f0` access material byte RGBA. Total/material semantics on other
+objects still need tracing. The current combat renderer does not propagate
+runtime color into clump materials or particle emission colors; decoding
+Total does not implement those adapters. Native Decress/Incress composition
+also remains unverified. These concrete gaps are tracked separately in
+`p119-eft-native-color-adapters`, alongside the existing rollback, lifecycle
+and shared-process-RNG work.
+
+Regressions cover alpha-only current-color capture, persisted results and
+restart, accumulation without quantization feedback, byte rounding/wrap,
+invalid conversions, zero-duration completion, randomized repeated legs
+and both prechecked holds. Validation passes 128 combat unit tests, five
+combat E2E tests, ten EFT decoder/corpus tests (all 499 original EFTs), the
+game build and targeted format/whitespace checks. No new running-original
+visual comparison was performed; no parity todo is closed by this slice.

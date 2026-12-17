@@ -117,6 +117,7 @@ struct EftTaskClock {
     finished_at: Option<f32>,
     stop_delay: Option<f32>,
     vector: Option<EftVectorTaskState>,
+    color: Option<EftColorTaskState>,
 }
 
 #[derive(Clone, Copy)]
@@ -303,6 +304,137 @@ fn task_leg_duration(expect_time: f32, bias: f32, seed: &mut u32) -> f32 {
     *seed = seed.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
     let random = (*seed >> 16) & 0x7fff;
     random as f32 * (bias - -bias) * (1.0 / 32767.0) - bias + expect_time
+}
+
+#[derive(Clone, Copy)]
+struct EftColorTaskState {
+    start: [f32; 4],
+    target: [f32; 4],
+    value: [f32; 4],
+    velocity: [f32; 4],
+    duration: f32,
+    elapsed: f32,
+    returning: bool,
+    interval_elapsed: Option<f32>,
+}
+
+impl EftColorTaskState {
+    fn new(task: &fileformats::pal4::eft::EftTask, current: [f32; 4], seed: &mut u32) -> Self {
+        let EftTaskKind::ChangeColor {
+            end_rgba,
+            alpha_only,
+            rollback,
+            time_bias,
+            ..
+        } = task.kind
+        else {
+            unreachable!()
+        };
+        let start = quantize_eft_color(current);
+        let mut target = end_rgba.map(|c| c as f32 * (1.0 / 255.0));
+        if alpha_only {
+            target[..3].copy_from_slice(&start[..3]);
+        }
+        let mut state = Self {
+            start,
+            target,
+            value: start,
+            velocity: [0.0; 4],
+            duration: if rollback {
+                task_leg_duration(task.expect_time, time_bias, seed)
+            } else {
+                task.expect_time
+            },
+            elapsed: 0.0,
+            returning: false,
+            interval_elapsed: None,
+        };
+        state.set_velocity();
+        state
+    }
+
+    fn set_velocity(&mut self) {
+        for i in 0..4 {
+            self.velocity[i] = if self.duration != 0.0 {
+                (self.target[i] - self.start[i]) / self.duration
+            } else {
+                0.0
+            };
+        }
+    }
+
+    fn update(
+        &mut self,
+        task: &fileformats::pal4::eft::EftTask,
+        current: &mut [f32; 4],
+        dt: f32,
+        seed: &mut u32,
+    ) {
+        let EftTaskKind::ChangeColor {
+            rollback,
+            time_bias,
+            interval,
+            interval2,
+            ..
+        } = task.kind
+        else {
+            unreachable!()
+        };
+        if let Some(elapsed) = self.interval_elapsed.as_mut() {
+            if *elapsed < if self.returning { interval } else { interval2 } {
+                *elapsed += dt;
+                return;
+            }
+            self.interval_elapsed = None;
+        }
+        let step = if rollback {
+            let next = self.elapsed + dt;
+            if next >= self.duration {
+                let remaining = self.duration - self.elapsed;
+                self.elapsed = self.duration;
+                remaining
+            } else {
+                self.elapsed = next;
+                dt
+            }
+        } else {
+            dt
+        };
+        for i in 0..4 {
+            self.value[i] += self.velocity[i] * step;
+        }
+        *current = quantize_eft_color(self.value);
+        if rollback && self.elapsed >= self.duration {
+            self.elapsed = 0.0;
+            self.returning = !self.returning;
+            if self.returning {
+                self.value = self.target;
+                for v in &mut self.velocity {
+                    *v = -*v;
+                }
+            } else {
+                self.value = self.start;
+                self.duration = task_leg_duration(task.expect_time, time_bias, seed);
+                self.set_velocity();
+            }
+            *current = quantize_eft_color(self.value);
+            self.interval_elapsed = Some(0.0);
+        }
+    }
+}
+
+fn quantize_eft_color(color: [f32; 4]) -> [f32; 4] {
+    // Native writes low bytes of trunc(value * 255 + 0.5), not clamped floats.
+    color.map(|c| {
+        let integer = (c * 255.0 + 0.5).trunc();
+        let byte = if integer >= i32::MIN as f32 && integer < 2147483648.0 {
+            integer as i32 as u8
+        } else {
+            // Masked x87 FISTP invalid conversion produces 0x80000000.
+            0
+        };
+        byte as f32 * (1.0 / 255.0)
+    })
 }
 
 struct EftDrain {
@@ -1361,7 +1493,6 @@ fn update_instance(
             }
         } else {
             obj.cur_pos = obj.base_pos;
-            obj.cur_color = obj.base_color;
             obj.cam_cur_pos = obj.cam_base_pos;
             obj.cam_cur_look_at = obj.cam_base_look_at;
         }
@@ -1604,16 +1735,20 @@ fn update_instance(
                     obj_rt.cam_cur_look_at.z + rel.x * s + rel.z * c,
                 );
             }
-            EftTaskKind::ChangeColor { end_rgba, rollback } => {
-                let k = if *rollback {
-                    1.0 - (2.0 * progress - 1.0).abs()
-                } else {
-                    progress
-                };
-                let dst = rgba_u8_to_f32(*end_rgba);
-                for ch in 0..4 {
-                    obj_rt.cur_color[ch] =
-                        obj_rt.base_color[ch] + (dst[ch] - obj_rt.base_color[ch]) * k;
+            EftTaskKind::ChangeColor { .. } => {
+                if just_started {
+                    clock.color = Some(EftColorTaskState::new(
+                        st.task,
+                        obj_rt.cur_color,
+                        out.task_random_seed,
+                    ));
+                } else if active_window {
+                    if let Some(state) = clock.color.as_mut() {
+                        state.update(st.task, &mut obj_rt.cur_color, dt, out.task_random_seed);
+                        if just_completed {
+                            obj_rt.cur_color = quantize_eft_color(state.target);
+                        }
+                    }
                 }
             }
             EftTaskKind::Decress {
@@ -3317,7 +3452,12 @@ mod tests {
                     expect_time: 1.0,
                     kind: EftTaskKind::ChangeColor {
                         end_rgba: [0, 0, 255, 255],
+                        alpha_only: false,
+                        total: false,
                         rollback: false,
+                        time_bias: 0.0,
+                        interval: 0.0,
+                        interval2: 0.0,
                     },
                 },
                 EftTask {
@@ -3387,7 +3527,7 @@ mod tests {
         player.update(0.5);
         let sprites = player.collect_sprites();
         assert_eq!(sprites.len(), 1);
-        assert!((sprites[0].rgba[0] - 0.5).abs() < 1e-3);
+        assert!((sprites[0].rgba[0] - 128.0 / 255.0).abs() < 1e-3);
         assert!((sprites[0].rgba[2] - 1.0).abs() < 1e-3);
         assert!((sprites[0].rgba[3] - 0.5).abs() < 1e-3);
     }
@@ -4741,6 +4881,111 @@ mod tests {
         Rc::make_mut(&mut player.active[0].effect).tasks[0].kind = kind;
         player.active[0].objects[0].base_rot = Vec3::new(0.0, 10.0, 0.0);
         player.active[0].objects[0].cur_rot = Vec3::new(0.0, 10.0, 0.0);
+        player
+    }
+
+    #[test]
+    fn eft_color_alpha_only_captures_current_rgb_and_persists_after_completion() {
+        let mut player = color_task_player(true, false, 1.0, 0.0, 0.0, 0.0);
+        player.active[0].objects[0].cur_color = rgba_u8_to_f32([51, 102, 153, 204]);
+        player.update(0.0);
+        assert_task_color(&player, [51, 102, 153, 204]);
+        player.update(0.25);
+        assert_task_color(&player, [51, 102, 153, 153]);
+        player.update(0.75);
+        assert_task_color(&player, [51, 102, 153, 0]);
+        player.update(0.5);
+        assert_task_color(&player, [51, 102, 153, 0]);
+        restart_instance(&mut player.active[0]);
+        assert_task_color(&player, [255; 4]);
+        assert!(player.active[0].task_clocks[0].color.is_none());
+    }
+
+    #[test]
+    fn eft_color_accumulates_before_byte_rounding_and_wraps_unbounded_values() {
+        let mut player = color_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        player.active[0].objects[0].cur_color = [0.0; 4];
+        player.update(0.0);
+        for expected in [0, 0, 1] {
+            player.update(1.0 / 1024.0);
+            assert_task_color(&player, [expected, 0, expected, 0]);
+        }
+
+        let mut player = color_task_player(true, false, -1.0, 0.0, 0.0, 0.0);
+        player.update(0.0);
+        player.update(0.5);
+        assert_task_color(&player, [255, 255, 255, 127]);
+        assert!(player.active[0].task_clocks[0].finished_at.is_none());
+
+        let mut player = color_task_player(true, false, -1e-38, 0.0, 0.0, 0.0);
+        player.update(0.0);
+        player.update(1.0);
+        assert_task_color(&player, [255, 255, 255, 0]);
+
+        let mut player = color_task_player(false, false, 0.0, 0.0, 0.0, 0.0);
+        player.update(0.0);
+        assert_task_color(&player, [255; 4]);
+        player.update(0.0);
+        assert_task_color(&player, [255, 0, 255, 0]);
+    }
+
+    #[test]
+    fn eft_color_rollback_reuses_randomized_leg_duration_and_holds_both_endpoints() {
+        let mut player = color_task_player(false, true, 1.0, 0.25, 0.5, 0.25);
+        player.active[0].objects[0].cur_color = rgba_u8_to_f32([0, 128, 255, 255]);
+        player.update(0.0);
+        let duration = player.active[0].task_clocks[0].color.unwrap().duration;
+        let seed = player.task_random_seed;
+        assert!((duration - (0.75 + 0.5 * (41.0 / 32767.0))).abs() < 1e-6);
+        player.update(duration * 0.5);
+        assert_task_color(&player, [128, 64, 255, 128]);
+        player.update(duration * 0.75);
+        assert_task_color(&player, [255, 0, 255, 0]);
+        assert_eq!(player.task_random_seed, seed);
+        player.update(0.75);
+        assert_task_color(&player, [255, 0, 255, 0]);
+        player.update(duration * 0.5);
+        assert_task_color(&player, [128, 64, 255, 128]);
+        player.update(duration);
+        assert_task_color(&player, [0, 128, 255, 255]);
+        assert_ne!(player.task_random_seed, seed);
+        let next_duration = player.active[0].task_clocks[0].color.unwrap().duration;
+        player.update(0.25);
+        assert_task_color(&player, [0, 128, 255, 255]);
+        player.update(next_duration * 0.5);
+        assert_task_color(&player, [128, 64, 255, 128]);
+        assert!(player.active[0].task_clocks[0].finished_at.is_none());
+    }
+
+    fn assert_task_color(player: &EftCombatPlayer, expected: [u8; 4]) {
+        for (i, expected) in expected.into_iter().enumerate() {
+            let actual = player.active[0].objects[0].cur_color[i];
+            assert!(
+                (actual - expected as f32 / 255.0).abs() < 1e-6,
+                "channel {i}: expected {expected}, got {}",
+                actual * 255.0,
+            );
+        }
+    }
+
+    fn color_task_player(
+        alpha_only: bool,
+        rollback: bool,
+        expect_time: f32,
+        time_bias: f32,
+        interval: f32,
+        interval2: f32,
+    ) -> EftCombatPlayer {
+        let mut player = scale_task_player(false, false, expect_time, 0.0, 0.0, 0.0);
+        Rc::make_mut(&mut player.active[0].effect).tasks[0].kind = EftTaskKind::ChangeColor {
+            end_rgba: [255, 0, 255, 0],
+            alpha_only,
+            total: false,
+            rollback,
+            time_bias,
+            interval,
+            interval2,
+        };
         player
     }
 
