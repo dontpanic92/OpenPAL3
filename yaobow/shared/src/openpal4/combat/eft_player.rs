@@ -86,7 +86,7 @@ struct EftObjectRuntime {
 }
 
 struct ActiveEftInstance {
-    tag: Option<&'static str>,
+    tag: Option<String>,
     non_blocking: bool,
     looping: bool,
     effect: Rc<EftEffect>,
@@ -289,7 +289,7 @@ impl EftCombatPlayer {
     /// orbit cameras and `CA47` victory orbit).
     pub fn play_camera(
         &mut self,
-        tag: &'static str,
+        tag: &str,
         effect_name: &str,
         anchor_pos: Vec3,
         target_pos: Vec3,
@@ -312,10 +312,11 @@ impl EftCombatPlayer {
 
     /// Plays a non-blocking, looping tagged `.eft` script (replacing any existing
     /// instance with the same `tag`). Used for persistent UI/selection markers
-    /// such as `pick.eft` and `OM03.eft` (`pal4_dump.exe` `0x52b354` / `0x52b3fb`).
+    /// such as `pick.eft` and `OM03.eft` (`pal4_dump.exe` `0x52b354` / `0x52b3fb`)
+    /// and per-actor status/weapon auras (`0x52e450`, `0x529d44`).
     pub fn play_looping_tagged(
         &mut self,
-        tag: &'static str,
+        tag: &str,
         effect_name: &str,
         anchor_pos: Vec3,
         target_pos: Vec3,
@@ -336,9 +337,9 @@ impl EftCombatPlayer {
     }
 
     /// Updates the anchor position of all active instances matching `tag`.
-    pub fn update_tag_anchor(&mut self, tag: &'static str, anchor_pos: Vec3) {
+    pub fn update_tag_anchor(&mut self, tag: &str, anchor_pos: Vec3) {
         for inst in &mut self.active {
-            if inst.tag == Some(tag) {
+            if inst.tag.as_deref() == Some(tag) {
                 inst.anchor_pos = anchor_pos;
             }
         }
@@ -397,16 +398,18 @@ impl EftCombatPlayer {
     }
 
     /// Returns `true` if at least one active instance has `tag`.
-    pub fn has_tag(&self, tag: &'static str) -> bool {
-        self.active.iter().any(|inst| inst.tag == Some(tag))
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.active
+            .iter()
+            .any(|inst| inst.tag.as_deref() == Some(tag))
     }
 
     /// Stops and releases all active `.eft` instances matching `tag`
     /// (e.g. `re_close_ui_control` `0x53d050` stopping `CA15..CA18`).
-    pub fn stop_tag(&mut self, tag: &'static str) {
+    pub fn stop_tag(&mut self, tag: &str) {
         let mut i = 0;
         while i < self.active.len() {
-            if self.active[i].tag == Some(tag) {
+            if self.active[i].tag.as_deref() == Some(tag) {
                 let inst = self.active.remove(i);
                 self.release_instance(inst);
             } else {
@@ -417,7 +420,7 @@ impl EftCombatPlayer {
 
     fn play_internal(
         &mut self,
-        tag: Option<&'static str>,
+        tag: Option<&str>,
         effect_name: &str,
         anchor_pos: Vec3,
         target_pos: Vec3,
@@ -687,7 +690,7 @@ impl EftCombatPlayer {
         let duration = effect.total_duration();
         let task_count = effect.tasks.len();
         self.active.push(ActiveEftInstance {
-            tag,
+            tag: tag.map(str::to_string),
             non_blocking,
             looping,
             effect,
@@ -2943,7 +2946,7 @@ mod tests {
         });
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
-            tag: Some("target_pick"),
+            tag: Some("target_pick".to_string()),
             non_blocking: true,
             looping: true,
             duration: 1.0,

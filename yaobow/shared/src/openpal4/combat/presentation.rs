@@ -265,7 +265,74 @@ impl ActorVisual {
 struct PendingAmfEft {
     delay_sec: f32,
     effect_name: String,
+    bind: String,
     caster: CombatantId,
+}
+
+/// Native PAL4 bind-point resolution mode (`cbActor::playEffectAtBind`,
+/// `pal4_dump.exe` `0x52dff0..0x52e2d7`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EffectBindKind<'a> {
+    /// `"hook_area"` or empty (`0x52e069`): actor base world position.
+    ActorBase,
+    /// `"hook_ef_pos"` (`0x52e0ef..0x52e116`): `(x, 2.0, z)`.
+    FixedHeightTwo,
+    /// Any named RenderWare skeleton bone hook (`hook_ef_chest`, `hook_ef_head`,
+    /// `hook_ef_bottom`, `hook_ef_lhand`, `hook_ef_rhand`, etc., `0x52e1d1`).
+    BoneHook(&'a str),
+}
+
+fn resolve_bind_kind(bind: &str) -> EffectBindKind<'_> {
+    let trimmed = bind.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("hook_area") {
+        EffectBindKind::ActorBase
+    } else if trimmed.eq_ignore_ascii_case("hook_ef_pos") {
+        EffectBindKind::FixedHeightTwo
+    } else {
+        EffectBindKind::BoneHook(trimmed)
+    }
+}
+
+/// Native PAL4 boss innate combat auras (`pal4_dump.exe` `0x531e17..0x532c0f`,
+/// switch on `monster_id - 2592` via index table `0x532c00` and jump table `0x532be0`).
+fn boss_innate_auras(monster_id: i32) -> &'static [(&'static str, &'static str)] {
+    match monster_id {
+        2592 => &[("EFF20", "hook_ef_lhand"), ("EFF20", "hook_ef_rhand")],
+        2598 => &[("H_B20", "hook_ef_bottom")],
+        2599 => &[("H_B21", "hook_ef_bottom")],
+        2603 => &[("EFF21", "hook_ef_lhand"), ("EFF21", "hook_ef_rhand")],
+        2604 => &[("EFF22", "hook_ef_lhand"), ("EFF22", "hook_ef_rhand")],
+        2605 => &[("EFF23", "hook_ef_lhand"), ("EFF23", "hook_ef_rhand")],
+        2606 => &[("EFF24", "hook_ef_lhand"), ("EFF24", "hook_ef_rhand")],
+        _ => &[],
+    }
+}
+
+fn status_eft_tag(actor_id: CombatantId, skill_id: i32) -> String {
+    format!("status_{actor_id}_{skill_id}")
+}
+
+/// Computes the set of active looping status `.eft` attachments (`Skill.EF`, `Skill.BIND`)
+/// for all alive, non-fled combatants (`cbActor::addStateEffect` `0x52e450`).
+fn desired_status_efts<'a>(
+    sim: &BattleSimulation,
+    catalog: &'a CombatCatalog,
+) -> HashMap<(CombatantId, i32), (&'a str, &'a str)> {
+    let mut out = HashMap::new();
+    for c in &sim.combatants {
+        if !c.alive() || c.fled {
+            continue;
+        }
+        for s in &c.statuses {
+            if let Some(vfx) = catalog.skill_vfx.get(&s.skill_id) {
+                let ef = vfx.ef.trim();
+                if !ef.is_empty() {
+                    out.insert((c.id, s.skill_id), (ef, vfx.bind.trim()));
+                }
+            }
+        }
+    }
+    out
 }
 
 pub struct CombatPresentation {
@@ -273,6 +340,9 @@ pub struct CombatPresentation {
     loader: Rc<AssetLoader>,
     audio_engine: Rc<dyn AudioEngine>,
     actors: HashMap<CombatantId, ActorVisual>,
+    /// Active per-actor looping status `.eft` map (`cbActor` `[esi+0x344]`,
+    /// `pal4_dump.exe` `0x52e450` / `0x52e5f0`): `(actor_id, skill_id) -> bind_hook`.
+    active_status_efts: HashMap<(CombatantId, i32), String>,
     effects_3d: Vec<Active3DEffect>,
     pending_amf_efts: Vec<PendingAmfEft>,
     target_ring: Option<ComRc<IEntity>>,
@@ -348,6 +418,7 @@ impl CombatPresentation {
             loader,
             audio_engine,
             actors: HashMap::new(),
+            active_status_efts: HashMap::new(),
             effects_3d: Vec::new(),
             pending_amf_efts: Vec::new(),
             target_ring: None,
@@ -638,18 +709,11 @@ impl CombatPresentation {
                 },
             );
 
-            // Original PAL4 (`pal4_dump.exe` 0x52ce48) attaches EFF20..EFF24 on specific monsters.
+            // Original PAL4 (`pal4_dump.exe` `0x531e17..0x532c0f`) attaches EFF20..EFF24
+            // to `hook_ef_lhand` + `hook_ef_rhand` and `H_B20`/`H_B21` to `hook_ef_bottom`.
             if let Some(mid) = c.monster_id {
-                let special_eft = match mid {
-                    2592 => Some("EFF20"),
-                    2603 => Some("EFF21"),
-                    2604 => Some("EFF22"),
-                    2605 => Some("EFF23"),
-                    2606 => Some("EFF24"),
-                    _ => None,
-                };
-                if let Some(eft_name) = special_eft {
-                    self.play_authored_eft(eft_name, c.id, Some(c.id));
+                for &(eft_name, bind) in boss_innate_auras(mid) {
+                    let _ = self.play_authored_eft_at_bind(eft_name, bind, c.id, Some(c.id));
                 }
             }
         }
@@ -662,7 +726,7 @@ impl CombatPresentation {
         catalog: &CombatCatalog,
     ) {
         let mut last_spell_caster: Option<CombatantId> = None;
-        let mut last_spell_target_ef: Option<String> = None;
+        let mut last_spell_target_ef: Option<(String, String)> = None;
         let mut last_cure_item_used = false;
         for (ev_idx, ev) in events.iter().enumerate() {
             match ev {
@@ -931,7 +995,8 @@ impl CombatPresentation {
                             played_eft = self.play_authored_eft(&meta.effect, *caster, None);
                         }
                         if !meta.target_ef.is_empty() {
-                            last_spell_target_ef = Some(meta.target_ef.clone());
+                            last_spell_target_ef =
+                                Some((meta.target_ef.clone(), meta.target_bind.clone()));
                         }
                     }
                     if let Some(skill_id) = sim
@@ -943,11 +1008,12 @@ impl CombatPresentation {
                     {
                         if let Some(vfx) = catalog.skill_vfx.get(&skill_id) {
                             if !played_eft && !vfx.ef.is_empty() {
-                                played_eft = self.play_authored_eft(&vfx.ef, *caster, None);
+                                played_eft = self
+                                    .play_authored_eft_at_bind(&vfx.ef, &vfx.bind, *caster, None);
                             }
                             if !vfx.ef1.is_empty() {
                                 // Secondary attached cast effect (`cbProcMsgTask` `0x55625e` / `cbAttachCast`).
-                                self.schedule_amf_ef1(&vfx.ef1, *caster);
+                                self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *caster);
                             }
                         }
                     }
@@ -1033,17 +1099,19 @@ impl CombatPresentation {
                             played_eft = self.play_authored_eft(&meta.effect, *caster, None);
                         }
                         if !meta.target_ef.is_empty() {
-                            last_spell_target_ef = Some(meta.target_ef.clone());
+                            last_spell_target_ef =
+                                Some((meta.target_ef.clone(), meta.target_bind.clone()));
                         }
                     }
                     if stunt_skill_id > 0 {
                         if let Some(vfx) = catalog.skill_vfx.get(&stunt_skill_id) {
                             if !played_eft && !vfx.ef.is_empty() {
-                                played_eft = self.play_authored_eft(&vfx.ef, *caster, None);
+                                played_eft = self
+                                    .play_authored_eft_at_bind(&vfx.ef, &vfx.bind, *caster, None);
                             }
                             if !vfx.ef1.is_empty() {
                                 // Secondary attached cast effect (`cbProcMsgTask` `0x55625e` / `cbAttachCast`).
-                                self.schedule_amf_ef1(&vfx.ef1, *caster);
+                                self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *caster);
                             }
                         }
                     }
@@ -1091,20 +1159,25 @@ impl CombatPresentation {
                             if let Some(vfx) = catalog.skill_vfx.get(&p.skill_id) {
                                 if !vfx.ef.is_empty() {
                                     last_spell_caster = Some(*actor);
-                                    last_spell_target_ef = Some(vfx.ef.clone());
+                                    last_spell_target_ef = Some((vfx.ef.clone(), vfx.bind.clone()));
                                 }
                                 if !vfx.ef1.is_empty() {
-                                    self.schedule_amf_ef1(&vfx.ef1, *actor);
+                                    self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *actor);
                                 }
                             }
                         }
                     }
                 }
                 CombatEvent::HpChanged { target, delta, .. } => {
-                    if let (Some(caster), Some(target_ef)) =
+                    if let (Some(caster), Some((target_ef, target_bind))) =
                         (last_spell_caster, &last_spell_target_ef)
                     {
-                        let _ = self.play_authored_eft(target_ef, caster, Some(*target));
+                        let _ = self.play_authored_eft_at_bind(
+                            target_ef,
+                            target_bind,
+                            caster,
+                            Some(*target),
+                        );
                     }
                     if *delta > 0 {
                         let revived = self.actors.get_mut(target).is_some_and(|a| {
@@ -1450,6 +1523,7 @@ impl CombatPresentation {
                 _ => {}
             }
         }
+        self.sync_status_effects(sim, catalog);
     }
 
     /// Plays the original PAL4 level-up celebration (`EFF17.eft` + `WA17.wav`,
@@ -1636,14 +1710,14 @@ impl CombatPresentation {
         self.pending_amf_efts.retain_mut(|p| {
             p.delay_sec -= dt;
             if p.delay_sec <= 0.0 {
-                ready_amf_efts.push((p.effect_name.clone(), p.caster));
+                ready_amf_efts.push((p.effect_name.clone(), p.bind.clone(), p.caster));
                 false
             } else {
                 true
             }
         });
-        for (effect_name, caster) in ready_amf_efts {
-            let _ = self.play_authored_eft(&effect_name, caster, None);
+        for (effect_name, bind, caster) in ready_amf_efts {
+            let _ = self.play_authored_eft_at_bind(&effect_name, &bind, caster, None);
         }
 
         let cam_right = normalize3(cross3(cam_fwd, Vec3::UP));
@@ -1744,6 +1818,7 @@ impl CombatPresentation {
         self.update_3d_effects(dt);
         self.update_target_ring();
         self.update_weapon_effects();
+        self.update_status_effect_anchors();
 
         if let Some((_, ref mut rem)) = self.action_banner {
             *rem -= dt;
@@ -1771,7 +1846,7 @@ impl CombatPresentation {
     /// Schedules a secondary `EF1` effect at the caster's active animation `.amf`
     /// `ef1` event timestamp (`cbProcMsgTask` `0x55625e`), or plays it immediately
     /// when the clip's `.amf` has no positive `ef1` tick.
-    fn schedule_amf_ef1(&mut self, effect_name: &str, caster: CombatantId) {
+    fn schedule_amf_ef1(&mut self, effect_name: &str, bind: &str, caster: CombatantId) {
         let delay = self
             .actors
             .get(&caster)
@@ -1788,10 +1863,30 @@ impl CombatPresentation {
             self.pending_amf_efts.push(PendingAmfEft {
                 delay_sec: delay,
                 effect_name: effect_name.to_string(),
+                bind: bind.to_string(),
                 caster,
             });
         } else {
-            let _ = self.play_authored_eft(effect_name, caster, None);
+            let _ = self.play_authored_eft_at_bind(effect_name, bind, caster, None);
+        }
+    }
+
+    /// Resolves a native PAL4 bind hook (`cbActor::playEffectAtBind`, `0x52dff0..0x52e2d7`)
+    /// on `id` into a 3D world position.
+    fn resolve_bind_pos(&self, id: CombatantId, bind: &str) -> Option<Vec3> {
+        let actor = self.actors.get(&id)?;
+        match resolve_bind_kind(bind) {
+            EffectBindKind::ActorBase => Some(actor.home_pos),
+            EffectBindKind::FixedHeightTwo => {
+                Some(Vec3::new(actor.home_pos.x, 2.0, actor.home_pos.z))
+            }
+            EffectBindKind::BoneHook(hook) => {
+                if let Some(node) = find_named_child(&actor.entity, hook) {
+                    Some(node.world_transform().position())
+                } else {
+                    Some(actor.home_pos)
+                }
+            }
         }
     }
 
@@ -1801,17 +1896,40 @@ impl CombatPresentation {
         caster: CombatantId,
         target: Option<CombatantId>,
     ) -> bool {
-        let Some(anchor_pos) = self.actors.get(&caster).map(|a| a.home_pos) else {
-            return false;
+        self.play_authored_eft_at_bind(effect_name, "", caster, target)
+    }
+
+    fn play_authored_eft_at_bind(
+        &mut self,
+        effect_name: &str,
+        bind: &str,
+        caster: CombatantId,
+        target: Option<CombatantId>,
+    ) -> bool {
+        let (anchor_pos, target_pos) = if let Some(t) = target {
+            if !bind.trim().is_empty() {
+                let Some(bind_pos) = self.resolve_bind_pos(t, bind) else {
+                    return false;
+                };
+                (bind_pos, bind_pos)
+            } else {
+                let Some(c_pos) = self.actors.get(&caster).map(|a| a.home_pos) else {
+                    return false;
+                };
+                let t_pos = self.actors.get(&t).map(|a| a.home_pos).unwrap_or(c_pos);
+                (c_pos, t_pos)
+            }
+        } else {
+            let Some(c_pos) = self.resolve_bind_pos(caster, bind) else {
+                return false;
+            };
+            let facing = self
+                .actors
+                .get(&caster)
+                .map(|a| a.facing_target)
+                .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+            (c_pos, facing)
         };
-        let target_pos = target
-            .and_then(|t| self.actors.get(&t).map(|a| a.home_pos))
-            .unwrap_or_else(|| {
-                self.actors
-                    .get(&caster)
-                    .map(|a| a.facing_target)
-                    .unwrap_or(Vec3::new(0.0, 0.0, 0.0))
-            });
         self.eft_player.play(
             effect_name,
             anchor_pos,
@@ -2048,6 +2166,70 @@ impl CombatPresentation {
                     &self.scene,
                     &self.loader,
                 );
+            }
+        }
+    }
+
+    /// Synchronizes per-actor looping status `.eft` attachments against live
+    /// `Combatant::statuses` (`cbActor::onAddState`/`addStateEffect` `0x52c2d0 -> 0x52e450`
+    /// and `onRemoveState`/`removeStateEffect` `0x52c320 -> 0x52e5f0`).
+    fn sync_status_effects(&mut self, sim: &BattleSimulation, catalog: &CombatCatalog) {
+        let desired = desired_status_efts(sim, catalog);
+
+        let stale: Vec<(CombatantId, i32)> = self
+            .active_status_efts
+            .keys()
+            .copied()
+            .filter(|k| !desired.contains_key(k))
+            .collect();
+        for (actor_id, skill_id) in stale {
+            self.active_status_efts.remove(&(actor_id, skill_id));
+            let tag = status_eft_tag(actor_id, skill_id);
+            self.eft_player.stop_tag(&tag);
+        }
+
+        for ((actor_id, skill_id), (ef, bind)) in desired {
+            if self.active_status_efts.contains_key(&(actor_id, skill_id)) {
+                continue;
+            }
+            let Some(anchor) = self.resolve_bind_pos(actor_id, bind) else {
+                continue;
+            };
+            let tag = status_eft_tag(actor_id, skill_id);
+            let _ = self.eft_player.play_looping_tagged(
+                &tag,
+                ef,
+                anchor,
+                anchor,
+                &self.scene,
+                &self.loader,
+            );
+            self.active_status_efts
+                .insert((actor_id, skill_id), bind.to_string());
+        }
+    }
+
+    /// Keeps active status `.eft` anchors synced to their owning actors' bind hooks
+    /// and clears effects if an actor dies or flees.
+    fn update_status_effect_anchors(&mut self) {
+        let entries: Vec<(CombatantId, i32, String)> = self
+            .active_status_efts
+            .iter()
+            .map(|(&(id, skill_id), bind)| (id, skill_id, bind.clone()))
+            .collect();
+        for (actor_id, skill_id, bind) in entries {
+            let active = self
+                .actors
+                .get(&actor_id)
+                .is_some_and(|a| !a.dead && !a.fled && a.entity.visible());
+            let tag = status_eft_tag(actor_id, skill_id);
+            if !active {
+                self.active_status_efts.remove(&(actor_id, skill_id));
+                self.eft_player.stop_tag(&tag);
+                continue;
+            }
+            if let Some(anchor) = self.resolve_bind_pos(actor_id, &bind) {
+                self.eft_player.update_tag_anchor(&tag, anchor);
             }
         }
     }
@@ -3261,6 +3443,92 @@ mod tests {
         // Same-side targets always cast in place (`cmp ecx, eax; jz 0x569095`).
         assert_eq!(stunt_movement_mode(1, true), StuntMovementMode::InPlace);
         assert_eq!(stunt_movement_mode(2, true), StuntMovementMode::InPlace);
+    }
+
+    #[test]
+    fn resolve_bind_kind_matches_pal4_dump() {
+        assert_eq!(resolve_bind_kind(""), EffectBindKind::ActorBase);
+        assert_eq!(resolve_bind_kind("hook_area"), EffectBindKind::ActorBase);
+        assert_eq!(
+            resolve_bind_kind("hook_ef_pos"),
+            EffectBindKind::FixedHeightTwo
+        );
+        assert_eq!(
+            resolve_bind_kind("hook_ef_chest"),
+            EffectBindKind::BoneHook("hook_ef_chest")
+        );
+        assert_eq!(
+            resolve_bind_kind("hook_ef_bottom"),
+            EffectBindKind::BoneHook("hook_ef_bottom")
+        );
+    }
+
+    #[test]
+    fn boss_innate_auras_match_pal4_dump() {
+        assert_eq!(
+            boss_innate_auras(2592),
+            &[("EFF20", "hook_ef_lhand"), ("EFF20", "hook_ef_rhand")]
+        );
+        assert_eq!(boss_innate_auras(2598), &[("H_B20", "hook_ef_bottom")]);
+        assert_eq!(boss_innate_auras(2599), &[("H_B21", "hook_ef_bottom")]);
+        assert_eq!(
+            boss_innate_auras(2606),
+            &[("EFF24", "hook_ef_lhand"), ("EFF24", "hook_ef_rhand")]
+        );
+        assert!(boss_innate_auras(2600).is_empty());
+    }
+
+    #[test]
+    fn desired_status_efts_tracks_alive_statuses_and_drops_dead_or_fled() {
+        use super::super::catalog::{CombatSkillVfx, MonsterDefinition};
+        use super::super::state::{ActiveStatus, BattleConfig, Combatant, StatusKind};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let mut catalog = CombatCatalog::default();
+        catalog.skill_vfx.insert(
+            17001,
+            CombatSkillVfx {
+                id: 17001,
+                ef: "EFF_POISON".to_string(),
+                bind: "hook_ef_head".to_string(),
+                ef1: String::new(),
+                bind1: String::new(),
+            },
+        );
+        let def = MonsterDefinition::default();
+        let mut alive = Combatant::from_monster(1, 0, &def, 0.0);
+        alive.hp = 100;
+        alive.stats.max_hp = 100;
+        alive.statuses.push(ActiveStatus {
+            skill_id: 17001,
+            status_id: 2,
+            mutex_id: 0,
+            kind: StatusKind::FirePoison,
+            remaining_turns: 3,
+            ..ActiveStatus::default()
+        });
+        let mut dead = alive.clone();
+        dead.id = 2;
+        dead.hp = 0;
+        let mut fled = alive.clone();
+        fled.id = 3;
+        fled.fled = true;
+
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(catalog.clone()),
+            vec![alive, dead, fled],
+            BattleConfig::default(),
+        );
+        let desired = desired_status_efts(&sim, &catalog);
+        assert_eq!(desired.len(), 1);
+        assert_eq!(
+            desired.get(&(1, 17001)),
+            Some(&("EFF_POISON", "hook_ef_head"))
+        );
+        assert!(!desired.contains_key(&(2, 17001)));
+        assert!(!desired.contains_key(&(3, 17001)));
+        assert_eq!(status_eft_tag(1, 17001), "status_1_17001");
     }
 
     #[test]
