@@ -312,6 +312,28 @@ fn status_eft_tag(actor_id: CombatantId, skill_id: i32) -> String {
     format!("status_{actor_id}_{skill_id}")
 }
 
+fn boss_aura_tag(actor_id: CombatantId, idx: usize) -> String {
+    format!("boss_aura_{actor_id}_{idx}")
+}
+
+fn desired_boss_auras(
+    sim: &BattleSimulation,
+) -> HashMap<(CombatantId, usize), (&'static str, &'static str)> {
+    let mut out = HashMap::new();
+    for c in &sim.combatants {
+        if !c.alive() || c.fled {
+            continue;
+        }
+        let Some(mid) = c.monster_id else {
+            continue;
+        };
+        for (idx, &(ef, bind)) in boss_innate_auras(mid).iter().enumerate() {
+            out.insert((c.id, idx), (ef, bind));
+        }
+    }
+    out
+}
+
 /// Computes the set of active looping status `.eft` attachments (`Skill.EF`, `Skill.BIND`)
 /// for all alive, non-fled combatants (`cbActor::addStateEffect` `0x52e450`).
 fn desired_status_efts<'a>(
@@ -343,6 +365,10 @@ pub struct CombatPresentation {
     /// Active per-actor looping status `.eft` map (`cbActor` `[esi+0x344]`,
     /// `pal4_dump.exe` `0x52e450` / `0x52e5f0`): `(actor_id, skill_id) -> bind_hook`.
     active_status_efts: HashMap<(CombatantId, i32), String>,
+    /// Active per-boss innate looping aura `.eft` map (`cbCombatMonster` `[ebp+0x36c]`/`[ebp+0x374]`,
+    /// `pal4_dump.exe` `0x52cd93`, `0x531d6d`, stopped on death at `0x52dc4c`):
+    /// `(actor_id, aura_idx) -> bind_hook`.
+    active_boss_auras: HashMap<(CombatantId, usize), &'static str>,
     effects_3d: Vec<Active3DEffect>,
     pending_amf_efts: Vec<PendingAmfEft>,
     target_ring: Option<ComRc<IEntity>>,
@@ -419,6 +445,7 @@ impl CombatPresentation {
             audio_engine,
             actors: HashMap::new(),
             active_status_efts: HashMap::new(),
+            active_boss_auras: HashMap::new(),
             effects_3d: Vec::new(),
             pending_amf_efts: Vec::new(),
             target_ring: None,
@@ -709,11 +736,25 @@ impl CombatPresentation {
                 },
             );
 
-            // Original PAL4 (`pal4_dump.exe` `0x531e17..0x532c0f`) attaches EFF20..EFF24
-            // to `hook_ef_lhand` + `hook_ef_rhand` and `H_B20`/`H_B21` to `hook_ef_bottom`.
-            if let Some(mid) = c.monster_id {
-                for &(eft_name, bind) in boss_innate_auras(mid) {
-                    let _ = self.play_authored_eft_at_bind(eft_name, bind, c.id, Some(c.id));
+            // Original PAL4 (`pal4_dump.exe` `0x52cd93`, `0x531e17..0x532c0f`) attaches
+            // looping EFF20..EFF24 to `hook_ef_lhand` + `hook_ef_rhand` and `H_B20`/`H_B21`
+            // to `hook_ef_bottom`, tracking the bone every frame and stopping on death (`0x52dc4c`).
+            if c.alive() && !c.fled {
+                if let Some(mid) = c.monster_id {
+                    for (idx, &(eft_name, bind)) in boss_innate_auras(mid).iter().enumerate() {
+                        if let Some(anchor) = self.resolve_bind_pos(c.id, bind) {
+                            let tag = boss_aura_tag(c.id, idx);
+                            let _ = self.eft_player.play_looping_tagged(
+                                &tag,
+                                eft_name,
+                                anchor,
+                                anchor,
+                                &self.scene,
+                                &self.loader,
+                            );
+                            self.active_boss_auras.insert((c.id, idx), bind);
+                        }
+                    }
                 }
             }
         }
@@ -1540,6 +1581,7 @@ impl CombatPresentation {
             }
         }
         self.sync_status_effects(sim, catalog);
+        self.sync_boss_auras(sim);
     }
 
     /// Plays the original PAL4 level-up celebration (`EFF17.eft` + `WA17.wav`,
@@ -1835,6 +1877,7 @@ impl CombatPresentation {
         self.update_target_ring();
         self.update_weapon_effects();
         self.update_status_effect_anchors();
+        self.update_boss_aura_anchors();
 
         if let Some((_, ref mut rem)) = self.action_banner {
             *rem -= dt;
@@ -2245,6 +2288,62 @@ impl CombatPresentation {
                 continue;
             }
             if let Some(anchor) = self.resolve_bind_pos(actor_id, &bind) {
+                self.eft_player.update_tag_anchor(&tag, anchor);
+            }
+        }
+    }
+
+    fn sync_boss_auras(&mut self, sim: &BattleSimulation) {
+        let desired = desired_boss_auras(sim);
+        let stale: Vec<(CombatantId, usize)> = self
+            .active_boss_auras
+            .keys()
+            .copied()
+            .filter(|k| !desired.contains_key(k))
+            .collect();
+        for (actor_id, idx) in stale {
+            self.active_boss_auras.remove(&(actor_id, idx));
+            let tag = boss_aura_tag(actor_id, idx);
+            self.eft_player.stop_tag(&tag);
+        }
+        for ((actor_id, idx), (ef, bind)) in desired {
+            if self.active_boss_auras.contains_key(&(actor_id, idx)) {
+                continue;
+            }
+            let Some(anchor) = self.resolve_bind_pos(actor_id, bind) else {
+                continue;
+            };
+            let tag = boss_aura_tag(actor_id, idx);
+            let _ = self.eft_player.play_looping_tagged(
+                &tag,
+                ef,
+                anchor,
+                anchor,
+                &self.scene,
+                &self.loader,
+            );
+            self.active_boss_auras.insert((actor_id, idx), bind);
+        }
+    }
+
+    fn update_boss_aura_anchors(&mut self) {
+        let entries: Vec<(CombatantId, usize, &'static str)> = self
+            .active_boss_auras
+            .iter()
+            .map(|(&(id, idx), &bind)| (id, idx, bind))
+            .collect();
+        for (actor_id, idx, bind) in entries {
+            let active = self
+                .actors
+                .get(&actor_id)
+                .is_some_and(|a| !a.dead && !a.fled && a.entity.visible());
+            let tag = boss_aura_tag(actor_id, idx);
+            if !active {
+                self.active_boss_auras.remove(&(actor_id, idx));
+                self.eft_player.stop_tag(&tag);
+                continue;
+            }
+            if let Some(anchor) = self.resolve_bind_pos(actor_id, bind) {
                 self.eft_player.update_tag_anchor(&tag, anchor);
             }
         }
@@ -3492,6 +3591,32 @@ mod tests {
             &[("EFF24", "hook_ef_lhand"), ("EFF24", "hook_ef_rhand")]
         );
         assert!(boss_innate_auras(2600).is_empty());
+
+        use super::super::catalog::MonsterDefinition;
+        use super::super::state::{BattleConfig, Combatant};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let boss = Combatant::from_monster(
+            1,
+            0,
+            &MonsterDefinition {
+                id: 2592,
+                name: "Boss".into(),
+                ..Default::default()
+            },
+            0.0,
+        );
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![boss],
+            BattleConfig::default(),
+        );
+        let desired = desired_boss_auras(&sim);
+        assert_eq!(desired.get(&(1, 0)), Some(&("EFF20", "hook_ef_lhand")));
+        assert_eq!(desired.get(&(1, 1)), Some(&("EFF20", "hook_ef_rhand")));
+        sim.combatants[0].hp = 0;
+        assert!(desired_boss_auras(&sim).is_empty());
     }
 
     #[test]
