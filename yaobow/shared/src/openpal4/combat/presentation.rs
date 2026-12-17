@@ -768,7 +768,9 @@ impl CombatPresentation {
     ) {
         let mut last_spell_caster: Option<CombatantId> = None;
         let mut last_spell_target_ef: Option<(String, String)> = None;
-        let mut last_cure_item_used = false;
+        let mut last_offensive_item_caster: Option<CombatantId> = None;
+        let mut last_offensive_item_target_ef: Option<(&'static str, &'static str)> = None;
+        let mut last_offensive_item_hit_targets: Vec<CombatantId> = Vec::new();
         for (ev_idx, ev) in events.iter().enumerate() {
             match ev {
                 CombatEvent::WaveStarted {
@@ -1169,39 +1171,38 @@ impl CombatPresentation {
                     self.cam_shake_intensity = 10.0;
                 }
                 CombatEvent::ItemUsed { actor, item_id } => {
-                    // `Z09` = throw attackable item (`category == 1`), `Z08` = use cure/aux item.
-                    // Original PAL4 plays `EFF15.eft` for thrown/offensive items (`CastPropertyActionTask`
-                    // 0x55e257) and `EFF14.eft` on the caster for cure/aux items (`UsePropertyTask` 0x55c6b1).
-                    let is_throw = sim
+                    // Native `cbUsePropertyCommand::buildTasks` (`pal4_dump.exe` `0x569b20..0x569d78`):
+                    // branches on `Property.TARGET` (`2` single enemy / `4` all enemies vs ally/support),
+                    // NOT `Property.TYPE` (`category`), and then on `Property.PA_ATK_TYPE` (`+0x9c`).
+                    let target_type = sim
                         .gameplay
                         .properties
                         .get(item_id)
-                        .is_some_and(|p| p.category == 1);
-                    last_cure_item_used = !is_throw;
-                    let item_clip = if is_throw { "Z09" } else { "Z08" };
-                    self.play_actor_clip(*actor, item_clip, Pal4ActorAnimationConfig::OneTime);
+                        .map(|p| p.target)
+                        .unwrap_or(0);
+                    let atk_type = catalog
+                        .property_vfx
+                        .get(item_id)
+                        .map(|v| v.atk_type)
+                        .unwrap_or(0);
+                    let pres = item_action_presentation(target_type, atk_type);
+                    self.play_actor_clip(*actor, pres.clip, Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA09", "WA10"]);
-                    let (eft_name, eft_bind) = if is_throw {
-                        // `CastPropertyActionTask` (`0x55e2c0`): `EFF15` on `hook_area`.
-                        ("EFF15", "hook_area")
-                    } else {
-                        // `UsePropertyTask` (`0x55c69a`): `EFF14` on `hook_ef_chest`.
-                        ("EFF14", "hook_ef_chest")
-                    };
-                    if !self.play_authored_eft_at_bind(eft_name, eft_bind, *actor, None) {
-                        self.push_vfx(
-                            *actor,
-                            VfxKind::HealPillar,
-                            [0.35, 0.95, 0.62, 0.85],
-                            0.60,
-                            sim,
-                        );
+                    if let Some((eft_name, eft_bind)) = pres.caster_eft {
+                        let _ = self.play_authored_eft_at_bind(eft_name, eft_bind, *actor, None);
                     }
-                    self.spawn_3d_effect(Effect3DKind::HealDome, *actor, 4.0, 0.90);
+                    last_offensive_item_hit_targets.clear();
+                    if pres.enemy_target_eft.is_some() {
+                        last_offensive_item_caster = Some(*actor);
+                        last_offensive_item_target_ef = pres.enemy_target_eft;
+                    } else {
+                        last_offensive_item_caster = None;
+                        last_offensive_item_target_ef = None;
+                    }
                     if let Some(p) = sim.gameplay.properties.get(item_id) {
                         self.action_banner = Some((p.name.clone(), 1.0));
-                        // Native `cbThrowPropertyActionTask` / `cbPropertyActionTask`: play the
-                        // item's attached `Skill.EF` authored `.eft` on targets (and `EF1` if any).
+                        // Native `UsePropertyTask::exec` (`0x55c5a0`): plays the item's attached
+                        // `Skill.EF` authored `.eft` on targets (and `EF1` if any).
                         if p.skill_id > 0 {
                             if let Some(vfx) = catalog.skill_vfx.get(&p.skill_id) {
                                 if !vfx.ef.is_empty() {
@@ -1226,6 +1227,23 @@ impl CombatPresentation {
                             Some(*target),
                         );
                     }
+                    if let (Some(caster), Some((item_ef, item_bind))) =
+                        (last_offensive_item_caster, last_offensive_item_target_ef)
+                    {
+                        // `UsePropertyTask::exec` (`0x55c656..0x55c66a`): plays `EFF14` on
+                        // `hook_ef_chest` only when caster and target are on opposite sides.
+                        let same_side = sim.combatant(caster).map(|c| c.side)
+                            == sim.combatant(*target).map(|t| t.side);
+                        if !same_side && !last_offensive_item_hit_targets.contains(target) {
+                            last_offensive_item_hit_targets.push(*target);
+                            let _ = self.play_authored_eft_at_bind(
+                                item_ef,
+                                item_bind,
+                                caster,
+                                Some(*target),
+                            );
+                        }
+                    }
                     if *delta > 0 {
                         let revived = self.actors.get_mut(target).is_some_and(|a| {
                             if a.dead {
@@ -1246,15 +1264,6 @@ impl CombatPresentation {
                                 *target,
                                 idle_clip,
                                 Pal4ActorAnimationConfig::Looping,
-                            );
-                        }
-                        if last_cure_item_used {
-                            // Original PAL4 `PropertyActionTask` (`0x55d462`) plays `EFF13.eft` on `hook_ef_pos`.
-                            self.play_authored_eft_at_bind(
-                                "EFF13",
-                                "hook_ef_pos",
-                                *target,
-                                Some(*target),
                             );
                         }
                         self.push_popup(*target, format!("+{}", delta), PopupKind::Heal, sim);
@@ -1307,18 +1316,25 @@ impl CombatPresentation {
                 }
                 CombatEvent::MpChanged { target, delta, .. } => {
                     if *delta > 0 {
-                        if last_cure_item_used {
-                            self.play_authored_eft_at_bind(
-                                "EFF13",
-                                "hook_ef_pos",
-                                *target,
-                                Some(*target),
-                            );
-                        }
                         self.push_popup(*target, format!("+{}", delta), PopupKind::MpHeal, sim);
                     }
                 }
                 CombatEvent::StatusApplied { target, kind, .. } => {
+                    if let (Some(caster), Some((item_ef, item_bind))) =
+                        (last_offensive_item_caster, last_offensive_item_target_ef)
+                    {
+                        let same_side = sim.combatant(caster).map(|c| c.side)
+                            == sim.combatant(*target).map(|t| t.side);
+                        if !same_side && !last_offensive_item_hit_targets.contains(target) {
+                            last_offensive_item_hit_targets.push(*target);
+                            let _ = self.play_authored_eft_at_bind(
+                                item_ef,
+                                item_bind,
+                                caster,
+                                Some(*target),
+                            );
+                        }
+                    }
                     self.play_sfx_first(&["WA13", "WA06"]);
                     self.push_vfx(
                         *target,
@@ -3005,6 +3021,45 @@ fn stunt_movement_mode(act_type: i32, same_side: bool) -> StuntMovementMode {
     }
 }
 
+/// Native PAL4 combat item presentation rules from `cbUsePropertyCommand::buildTasks`
+/// (`pal4_dump.exe` `0x569b20..0x569d78`), `PropertyActionTask` (`0x55c9b0`),
+/// `ThrowPropertyActionTask` (`0x55d462`), `CastPropertyActionTask` (`0x55e256`), and
+/// `UsePropertyTask::exec` (`0x55c656..0x55c873`):
+/// - Support / ally items (`TARGET != 2 && TARGET != 4`): play `Z08`; no `EFF13`/`EFF14`/`EFF15`
+///   (only the attached `Skill.EF`/`EF1`).
+/// - Offensive items (`TARGET == 2 || TARGET == 4`): play `Z09`:
+///   - `PA_ATK_TYPE == 0` (`ThrowPropertyActionTask`): `EFF13` on caster's `hook_ef_pos`, then
+///     `EFF14` on enemy target(s)' `hook_ef_chest`.
+///   - `PA_ATK_TYPE != 0` (`CastPropertyActionTask`): `EFF15` on caster's `hook_area`, then
+///     `EFF14` on enemy target(s)' `hook_ef_chest`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ItemActionPresentation {
+    clip: &'static str,
+    caster_eft: Option<(&'static str, &'static str)>,
+    enemy_target_eft: Option<(&'static str, &'static str)>,
+}
+
+fn item_action_presentation(target: i32, atk_type: i32) -> ItemActionPresentation {
+    let offensive = matches!(target, 2 | 4);
+    if !offensive {
+        return ItemActionPresentation {
+            clip: "Z08",
+            caster_eft: None,
+            enemy_target_eft: None,
+        };
+    }
+    let caster_eft = if atk_type == 0 {
+        Some(("EFF13", "hook_ef_pos"))
+    } else {
+        Some(("EFF15", "hook_area"))
+    };
+    ItemActionPresentation {
+        clip: "Z09",
+        caster_eft,
+        enemy_target_eft: Some(("EFF14", "hook_ef_chest")),
+    }
+}
+
 /// Attaches the equipped weapon DFF model(s) to the actor's native RenderWare bone hooks.
 fn weapon_model_for_hook<'a>(
     model: &'a str,
@@ -3559,6 +3614,45 @@ mod tests {
         // Same-side targets always cast in place (`cmp ecx, eax; jz 0x569095`).
         assert_eq!(stunt_movement_mode(1, true), StuntMovementMode::InPlace);
         assert_eq!(stunt_movement_mode(2, true), StuntMovementMode::InPlace);
+    }
+
+    #[test]
+    fn item_action_presentation_matches_pal4_dump() {
+        // Support / ally items (TARGET 0/1/3): Z08, no EFF13/EFF14/EFF15.
+        for target in [0, 1, 3] {
+            for atk_type in [0, 1] {
+                assert_eq!(
+                    item_action_presentation(target, atk_type),
+                    ItemActionPresentation {
+                        clip: "Z08",
+                        caster_eft: None,
+                        enemy_target_eft: None,
+                    }
+                );
+            }
+        }
+        // Offensive thrown items (TARGET 2/4, PA_ATK_TYPE == 0): Z09, EFF13 on caster hook_ef_pos,
+        // EFF14 on enemy hook_ef_chest.
+        for target in [2, 4] {
+            assert_eq!(
+                item_action_presentation(target, 0),
+                ItemActionPresentation {
+                    clip: "Z09",
+                    caster_eft: Some(("EFF13", "hook_ef_pos")),
+                    enemy_target_eft: Some(("EFF14", "hook_ef_chest")),
+                }
+            );
+            // Offensive cast items (TARGET 2/4, PA_ATK_TYPE != 0): Z09, EFF15 on caster hook_area,
+            // EFF14 on enemy hook_ef_chest.
+            assert_eq!(
+                item_action_presentation(target, 1),
+                ItemActionPresentation {
+                    clip: "Z09",
+                    caster_eft: Some(("EFF15", "hook_area")),
+                    enemy_target_eft: Some(("EFF14", "hook_ef_chest")),
+                }
+            );
+        }
     }
 
     #[test]

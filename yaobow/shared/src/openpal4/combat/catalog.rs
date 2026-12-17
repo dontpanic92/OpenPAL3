@@ -299,6 +299,19 @@ pub struct CombatSkillVfx {
     pub bind1: String,
 }
 
+/// Combat presentation metadata from `Pal4db.db::Property`:
+/// - `PA_ATK_TYPE` (`Property+0x9c`, `pal4_dump.exe` `0x569c7b`): `0` = `ThrowPropertyActionTask`
+///   (`EFF13` on caster `hook_ef_pos` + projectile), non-zero = `CastPropertyActionTask`
+///   (`EFF15` on caster `hook_area` + `PA_ATK_DELAY` before `UsePropertyTask`).
+/// - `PA_ATK_DELAY` (`Property+0xa4`, `0x55e393`).
+/// - `PA_ATTACHED_EFFECT` (`Property+0x70`).
+#[derive(Debug, Clone, Default)]
+pub struct CombatPropertyVfx {
+    pub atk_type: i32,
+    pub atk_delay: f32,
+    pub attached_effect: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AiConfigDefinition {
     pub ai_type: i32,
@@ -355,6 +368,7 @@ pub struct CombatCatalog {
     pub magic_meta: BTreeMap<i32, CombatMagicMeta>,
     pub stunt_meta: BTreeMap<i32, CombatStuntMeta>,
     pub skill_vfx: BTreeMap<i32, CombatSkillVfx>,
+    pub property_vfx: BTreeMap<i32, CombatPropertyVfx>,
     pub ai_configs: BTreeMap<i32, AiConfigDefinition>,
     /// Keyed by `(ai_type, team_state, enemy_state)`.
     pub ai_properties: HashMap<(i32, i32, i32), AiPropertyDefinition>,
@@ -471,14 +485,22 @@ impl CombatCatalog {
         };
         for values in &table.rows {
             let row = Row { table, values };
+            let item_id = row.integer("ID")?;
             let prize_level = row.integer("PRIZE_LEVEL").unwrap_or(0);
             if prize_level > 0 {
-                let item_id = row.integer("ID")?;
                 self.prize_properties
                     .entry(prize_level)
                     .or_default()
                     .push(item_id);
             }
+            self.property_vfx.insert(
+                item_id,
+                CombatPropertyVfx {
+                    atk_type: row.integer("PA_ATK_TYPE").unwrap_or(0),
+                    atk_delay: row.float("PA_ATK_DELAY").unwrap_or(0.0),
+                    attached_effect: row.text("PA_ATTACHED_EFFECT").unwrap_or_default(),
+                },
+            );
         }
         Ok(())
     }
@@ -895,6 +917,10 @@ mod tests {
         assert_eq!(catalog.magic_meta.len(), 143);
         assert_eq!(catalog.stunt_meta.len(), 218);
         assert_eq!(catalog.skill_vfx.len(), 700);
+        assert!(
+            !catalog.property_vfx.is_empty(),
+            "expected Property VFX entries from Pal4db.db"
+        );
         assert_eq!(catalog.ai_configs.len(), 31);
         assert_eq!(catalog.ai_properties.len(), 992);
         assert_eq!(catalog.drop_properties.len(), 6);
