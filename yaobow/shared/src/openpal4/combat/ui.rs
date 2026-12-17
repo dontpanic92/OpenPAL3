@@ -1565,6 +1565,40 @@ fn render_enemy_strip(
     picked
 }
 
+/// Maps a PAL4 combatant actor model ID (with role-slot fallback) to its
+/// `zhandou*` bust portrait sprite name in `zhandoukuang_0.imageset`.
+///
+/// PAL4 protagonist actor model IDs (`scene.rs`, `pal4_dump.exe` `0x8b05c0..0x8b0620`):
+/// - `101` / `102`: Yun Tianhe (default / Qionghua costume)
+/// - `103` / `104`: Han Lingsha (default / second costume)
+/// - `106` / `107`: Liu Mengli (default / second costume)
+/// - `105`: Murong Ziying
+fn combat_bust_portrait_name(model: &str, role_slot: Option<usize>) -> Option<&'static str> {
+    if model.starts_with("102") {
+        Some("zhandoutianhe2")
+    } else if model.starts_with("101") {
+        Some("zhandoutianhe")
+    } else if model.starts_with("104") {
+        Some("zhandoulinsha2")
+    } else if model.starts_with("103") {
+        Some("zhandoulinsha")
+    } else if model.starts_with("107") {
+        Some("zhandoumengli2")
+    } else if model.starts_with("106") {
+        Some("zhandoumengli")
+    } else if model.starts_with("105") {
+        Some("zhandouziying")
+    } else {
+        match role_slot {
+            Some(0) => Some("zhandoutianhe"),
+            Some(1) => Some("zhandoulinsha"),
+            Some(2) => Some("zhandoumengli"),
+            Some(3) => Some("zhandouziying"),
+            _ => None,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_party_cards(
     ui: &ComRc<IUiHost>,
@@ -1646,30 +1680,7 @@ fn render_party_cards(
             // outfits (`102` Qionghua Tianhe, `104` second Lingsha, `107` second Mengli), not
             // injured portraits.
             if let Some(ir) = find_window_rect(role_layout, &role_img_name, w, h) {
-                let model = c.model.as_str();
-                let bust_name = if model.starts_with("102") {
-                    Some("zhandoutianhe2")
-                } else if model.starts_with("101") {
-                    Some("zhandoutianhe")
-                } else if model.starts_with("104") {
-                    Some("zhandoulinsha2")
-                } else if model.starts_with("103") {
-                    Some("zhandoulinsha")
-                } else if model.starts_with("107") {
-                    Some("zhandoumengli2")
-                } else if model.starts_with("105") {
-                    Some("zhandoumengli")
-                } else if model.starts_with("106") {
-                    Some("zhandouziying")
-                } else {
-                    match c.role_slot {
-                        Some(0) => Some("zhandoutianhe"),
-                        Some(1) => Some("zhandoulinsha"),
-                        Some(2) => Some("zhandoumengli"),
-                        Some(3) => Some("zhandouziying"),
-                        _ => None,
-                    }
-                };
+                let bust_name = combat_bust_portrait_name(c.model.as_str(), c.role_slot);
                 // Scale bust width in the same 800x600 -> (w, h) horizontal space as
                 // `zhangdoukuang` (`touxiangkuang`, width 119/198 of `ImageRole{slot}`) so
                 // the portrait centers cleanly inside the cyan ring on 16:9 as well as 4:3.
@@ -2426,7 +2437,7 @@ fn render_command_panel(
                 "没有符合条件的仙术",
             );
             let desc_idx = hovered_idx.or_else(|| {
-                (!entries.is_empty()).then_some(hud.submenu_selected.min(entries.len() - 1))
+                (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
             if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
                 let desc = &entries[hi].4;
@@ -2582,7 +2593,7 @@ fn render_command_panel(
                 "没有可用特技",
             );
             let desc_idx = hovered_idx.or_else(|| {
-                (!entries.is_empty()).then_some(hud.submenu_selected.min(entries.len() - 1))
+                (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
             if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
                 let desc = &entries[hi].4;
@@ -2734,7 +2745,7 @@ fn render_command_panel(
                 "没有可用战斗物品",
             );
             let desc_idx = hovered_idx.or_else(|| {
-                (!entries.is_empty()).then_some(hud.submenu_selected.min(entries.len() - 1))
+                (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
             if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
                 let desc = &entries[hi].4;
@@ -4891,6 +4902,47 @@ mod tests {
         assert_eq!(
             panel_monster_info_content(&monster, true),
             Some(PanelMonsterInfoContent::AllyHp("123/250".to_string()))
+        );
+    }
+
+    #[test]
+    fn combat_bust_portrait_name_matches_pal4_actor_models() {
+        assert_eq!(
+            combat_bust_portrait_name("101", Some(0)),
+            Some("zhandoutianhe")
+        );
+        assert_eq!(
+            combat_bust_portrait_name("102", Some(0)),
+            Some("zhandoutianhe2")
+        );
+        assert_eq!(
+            combat_bust_portrait_name("103", Some(1)),
+            Some("zhandoulinsha")
+        );
+        assert_eq!(
+            combat_bust_portrait_name("104", Some(1)),
+            Some("zhandoulinsha2")
+        );
+        // PAL4: Mengli is 106/107 (role 2), Ziying is 105 (role 3).
+        assert_eq!(
+            combat_bust_portrait_name("106", Some(2)),
+            Some("zhandoumengli")
+        );
+        assert_eq!(
+            combat_bust_portrait_name("107", Some(2)),
+            Some("zhandoumengli2")
+        );
+        assert_eq!(
+            combat_bust_portrait_name("105", Some(3)),
+            Some("zhandouziying")
+        );
+        assert_eq!(
+            combat_bust_portrait_name("", Some(2)),
+            Some("zhandoumengli")
+        );
+        assert_eq!(
+            combat_bust_portrait_name("", Some(3)),
+            Some("zhandouziying")
         );
     }
 }

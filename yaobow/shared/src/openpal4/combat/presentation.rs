@@ -747,7 +747,8 @@ impl CombatPresentation {
             // Attach equipped weapon DFF model(s) to the actor's native RenderWare
             // hand bone hooks (`hook_LHWeapon`, `hook_RHWeapon` — mirrored per-frame by
             // `ArmatureComponent` in `loaders/dff.rs`).
-            let mut ranged_weapon = model_name == "105" || c.physical_atk_range == 1;
+            let mut ranged_weapon =
+                model_name == "106" || model_name == "107" || c.physical_atk_range == 1;
             let mut weapon_entities = Vec::new();
             let mut weapon_effect_eft: Option<(&'static str, String)> = None;
             let mut weapon_trail_ef1: Option<String> = None;
