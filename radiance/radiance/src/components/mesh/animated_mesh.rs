@@ -32,6 +32,7 @@ pub struct AnimatedMeshComponent {
     rendered_time: Cell<f32>,
     playback_paused: Cell<bool>,
     playback_rate: Cell<f32>,
+    playback_reversed: Cell<bool>,
 }
 
 #[derive(PartialEq, Copy, Clone)]
@@ -70,6 +71,7 @@ impl AnimatedMeshComponent {
             rendered_time: Cell::new(0.),
             playback_paused: Cell::new(false),
             playback_rate: Cell::new(1.),
+            playback_reversed: Cell::new(false),
             props: RefCell::new(AnimatedMeshComponentProps {
                 morph_targets: vec![],
                 model_bounds: None,
@@ -208,6 +210,20 @@ impl AnimatedMeshComponent {
         }
         self.playback_rate.set(rate);
         true
+    }
+
+    pub fn set_playback_reversed(&self, reversed: bool) {
+        if self.playback_reversed.replace(reversed) == reversed {
+            return;
+        }
+        if let Some(length) = self.morph_animation_length() {
+            let mut props = self.props_mut();
+            if reversed && props.last_time <= 0. {
+                props.last_time = length;
+            } else if !reversed && props.last_time >= length {
+                props.last_time = 0.;
+            }
+        }
     }
 
     pub fn restore_rendering(&self) {
@@ -550,6 +566,22 @@ impl IComponentImpl for AnimatedMeshComponent {
         }
 
         if anim_state == MorphAnimationState::Playing {
+            if self.playback_reversed.get() {
+                let length = self.morph_animation_length().unwrap();
+                let next = last_time - delta_sec * self.playback_rate.get();
+                self.props_mut().last_time = if next <= 0. {
+                    if self.props().loop_playback {
+                        (length + next).rem_euclid(length)
+                    } else {
+                        0.
+                    }
+                } else {
+                    next
+                };
+                let rendered = self.props().last_time;
+                self.render(rendered);
+                return;
+            }
             if self.is_to_end() {
                 let length = self.morph_animation_length().unwrap();
                 if self.props().loop_playback {

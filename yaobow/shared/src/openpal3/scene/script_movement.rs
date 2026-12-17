@@ -413,6 +413,18 @@ impl ScriptStraightMotion {
             .or_else(|| (self.work.is_some() || self.back_step.is_some()).then_some(self.follow.target))
     }
 
+    pub(super) fn final_direction(&self) -> Option<Vec3> {
+        if let Some(route) = self.route.as_ref() {
+            return route
+                .points()
+                .windows(2)
+                .last()
+                .map(|segment| Vec3::sub(&segment[1], &segment[0]));
+        }
+        self.work
+            .map(|start| Vec3::sub(&self.follow.target, &start))
+    }
+
     pub fn stop(&mut self) {
         self.retire();
         self.follow.stop();

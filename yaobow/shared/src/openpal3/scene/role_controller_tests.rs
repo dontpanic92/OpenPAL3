@@ -1040,6 +1040,72 @@ fn script_locomotion_keeps_held_actions_and_new_clips_paused() {
 }
 
 #[test]
+fn backward_locomotion_uses_dedicated_clip_then_walk_fallback() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        for (model, dedicated_clip, walk_clip) in [("test", "z0", "z4"), ("101", "c15", "c02")] {
+            let entity = CoreEntity::create("backward locomotion".into(), true);
+            let (controller, idle) = fixture_for_game(entity.clone(), game);
+            let role = controller.inner::<RoleController>();
+            *role.model_name.borrow_mut() = model.to_string();
+            role.set_script_movement_source(1, 0);
+            let walk = clock_clip(entity.clone());
+            role.animations.insert(walk_clip.into(), walk.clone());
+            for dedicated in [false, true] {
+                role.play_anim_mesh_internal(
+                    "attack".into(),
+                    idle.clone(),
+                    RoleAnimationRepeatMode::Loop,
+                    true,
+                );
+                if dedicated {
+                    let backward = clock_clip(entity.clone());
+                    role.animations.insert(dedicated_clip.into(), backward);
+                } else {
+                    role.animations.remove(dedicated_clip);
+                }
+
+                assert!(role.select_script_locomotion(3));
+                assert_eq!(
+                    role.active_animation_name(),
+                    if dedicated { dedicated_clip } else { walk_clip }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn script_back_step_starts_reversed_walk_without_changing_facing() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let entity = CoreEntity::create("back step animation".into(), true);
+        let (controller, _) = fixture_for_game(entity.clone(), game);
+        let role = controller.inner::<RoleController>();
+        role.set_script_movement_source(1, 0);
+        let walking = clock_clip(entity);
+        role.animations.insert("z4".into(), walking.clone());
+        let facing = role.forward_vector();
+        assert_eq!(role.active_animation_name(), "attack");
+        let idle_playback = role.playback_id();
+        let state = role.state();
+
+        role.start_script_back_step(20.);
+
+        assert_eq!(role.active_animation_name(), "z4");
+        assert_ne!(role.playback_id(), idle_playback);
+        assert_eq!(role.state(), RoleState::Walking);
+        assert_ne!(role.state(), state);
+        assert_eq!(role.forward_vector(), facing);
+        let component = walking.inner::<AnimatedMeshComponent>();
+        component.on_updating(0.125);
+        component.on_updating(0.);
+        assert_eq!(role.attachment_transform("clock").unwrap()[0][3], 0.875);
+        component.on_updating(1.);
+        component.on_updating(0.);
+        assert_eq!(role.attachment_transform("clock").unwrap()[0][3], 0.875);
+    }
+}
+
+#[test]
 fn script_stop_selects_native_default_once_and_missing_preferred_uses_cached_fallback() {
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
         for name in ["z0", "z1"] {
@@ -1163,7 +1229,7 @@ fn pal3_role_active_preserves_clip_clock_and_queued_movement() {
         assert_eq!(role.playback_id(), playback);
         assert_eq!(
             role.attachment_transform("clock").unwrap()[0][3],
-            time + 0.125
+            time - 0.125
         );
         assert_eq!(
             role.entity.transform().borrow().position().z,
@@ -1176,7 +1242,7 @@ fn pal3_role_active_preserves_clip_clock_and_queued_movement() {
         component.on_updating(10.);
         assert_eq!(
             role.attachment_transform("clock").unwrap()[0][3],
-            time + 0.125
+            time - 0.125
         );
         role.set_active(true);
         component.on_updating(0.125);

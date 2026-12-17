@@ -5143,6 +5143,10 @@ above. Native forward is sampled before every frame and supplied to the host.
 
 `RoleController::start_script_route` now installs that work into the runtime
 owner; its normal tick publishes central physical/ground/logical/candidate pose.
+SCE20/201/214 locomotion also publishes visual facing from accepted movement,
+including corners and native mode3's reversed facing, without treating the
+route-retirement endpoint snap as a facing change. SCE208 backsteps preserve
+the actor's forward yaw while playing the forward-walk clip in reverse.
 Accepting trajectories and final snaps replay for both PAL3 and PAL3A, including
 raw velocity/desired/acceleration and borrowed-task readiness. Portable controls
 also retain held-action ownership, pause work during a playing action and clear

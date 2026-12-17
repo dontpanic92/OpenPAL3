@@ -8703,9 +8703,30 @@ fn actor_owned_script_path_and_grid_movement_handles_detour_removal_same_cell_an
         assert!(role.script_task_active());
         let mut saw_detour_south = false;
         let mut crossed_wall = false;
+        let mut previous_forward: Option<[f32; 3]> = None;
         for _ in 0..80 {
+            let before = entity.transform().borrow().position();
             comp.on_updating(0.05);
             let pos = entity.transform().borrow().position();
+            let forward = role.forward_vector();
+            let traveled = Vec3::sub(&pos, &before);
+            if let Some(previous) = previous_forward {
+                let continuity = forward[0] * previous[0] + forward[2] * previous[2];
+                assert!(
+                    continuity > 0.0,
+                    "RolePathTo facing must not flip left and right at {pos:?} after {traveled:?}: {previous:?}, {forward:?}"
+                );
+            }
+            if role.script_task_active()
+                && traveled.x * traveled.x + traveled.z * traveled.z > 0.0001
+            {
+                let alignment = traveled.x * forward[0] + traveled.z * forward[2];
+                assert!(
+                    alignment > -0.1,
+                    "RolePathTo route forward must not oppose movement at {pos:?}: {traveled:?}, {forward:?}"
+                );
+            }
+            previous_forward = Some(forward);
             if pos.z > 30. {
                 saw_detour_south = true;
             }
@@ -8742,10 +8763,32 @@ fn actor_owned_script_path_and_grid_movement_handles_detour_removal_same_cell_an
         }
         assert!(!role.script_task_active(), "RoleMoveTo should retire on arrival");
 
+        // Mode 3 is the native backward-walking mode; movement must advance
+        // while the model continues to face opposite the velocity.
+        role.start_script_grid_move(scn.nav_origin(0).unwrap(), (1, 1), 2);
+        for _ in 0..80 {
+            let before = entity.transform().borrow().position();
+            comp.on_updating(0.05);
+            let pos = entity.transform().borrow().position();
+            let traveled = Vec3::sub(&pos, &before);
+            if traveled.x * traveled.x + traveled.z * traveled.z > 0.0001 {
+                let forward = role.forward_vector();
+                let alignment = traveled.x * forward[0] + traveled.z * forward[2];
+                assert!(
+                    alignment < 0.,
+                    "mode 3 must face opposite its actual movement: {traveled:?}, {forward:?}"
+                );
+            }
+            if !role.script_task_active() {
+                break;
+            }
+        }
+        assert!(!role.script_task_active(), "backward RoleMoveTo should retire");
+
         // SCE 201 (RolePathOut): pending removal deactivates actor automatically on arrival.
         role.start_script_path_move(&scn, (5, 1), 1, true);
         assert!(role.script_task_active());
-        for _ in 0..40 {
+        for _ in 0..80 {
             comp.on_updating(0.05);
             if !role.is_active() {
                 break;

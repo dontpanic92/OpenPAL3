@@ -133,6 +133,8 @@ pub struct RoleController {
     // Native role+500 survives RoleStop independently of the current clip.
     script_held: Cell<bool>,
     script_movement: RefCell<Option<ScriptStraightMotion>>,
+    // `Some(false)` faces movement; `Some(true)` is native locomotion mode 3.
+    script_facing_reversed: Cell<Option<bool>>,
     script_follow_planner: RefCell<Option<Rc<dyn ScriptFollowPlanner>>>,
     script_height_navigation: RefCell<Option<Rc<Nav>>>,
     script_pose: Cell<Option<ScriptMotionPose>>,
@@ -242,6 +244,7 @@ impl RoleController {
             script_action: RefCell::new(None),
             script_held: Cell::new(false),
             script_movement: RefCell::new(None),
+            script_facing_reversed: Cell::new(None),
             script_follow_planner: RefCell::new(None),
             script_height_navigation: RefCell::new(None),
             script_pose: Cell::new(None),
@@ -689,6 +692,7 @@ impl RoleController {
     }
 
     pub(crate) fn start_script_back_step(&self, distance: f32) {
+        self.script_facing_reversed.set(None);
         let transform = self.entity.transform();
         let transform = transform.borrow();
         let matrix = transform.matrix();
@@ -707,6 +711,15 @@ impl RoleController {
                 })
             })
             .request_back_step(position, direction, distance);
+        if self.script_action.borrow().is_none() {
+            if !self.select_script_locomotion(1) {
+                self.walk();
+            }
+            self.active_anim()
+                .inner::<AnimatedMeshComponent>()
+                .set_playback_reversed(true);
+            self.state.replace(RoleState::Walking);
+        }
     }
 
     pub(crate) fn cancel_script_movement(&self) {
@@ -717,6 +730,7 @@ impl RoleController {
 
     /// Installs ordinary work2; path requests and monster replanning are external.
     pub fn start_script_route(&self, route: ScriptRoute, speed: f32, force: f32) {
+        self.script_facing_reversed.set(None);
         self.script_movement
             .borrow_mut()
             .get_or_insert_with(|| {
@@ -762,6 +776,7 @@ impl RoleController {
                 Vec3::new(target.x, pos.y, target.z)
             };
             self.entity.transform().borrow_mut().look_at(&look_at);
+            self.script_facing_reversed.set(Some(mode == 3));
         }
         let target_state = if mode == 2 {
             RoleState::Running
@@ -843,7 +858,11 @@ impl RoleController {
             });
             match route_result {
                 Ok(Some(route)) => {
-                    let first_step = route.points().get(1).copied().or_else(|| route.points().last().copied());
+                    let first_step = route
+                        .points()
+                        .get(1)
+                        .copied()
+                        .or_else(|| route.points().last().copied());
                     motion.request_route(route, speed, force);
                     first_step
                 }
@@ -871,20 +890,25 @@ impl RoleController {
     }
 
     pub(crate) fn fast_forward_script_movement(&self) {
-        let target = {
+        let (target, direction) = {
             let mut movement = self.script_movement.borrow_mut();
             let Some(motion) = movement.as_mut() else {
                 return;
             };
             let target = motion.final_target();
+            let direction = motion.final_direction();
             motion.stop();
-            target
+            (target, direction)
         };
         if let Some(target) = target {
             if self.place_script_position(target).is_none() {
                 self.entity.transform().borrow_mut().set_position(&target);
             }
         }
+        if let Some(direction) = direction {
+            self.face_script_movement(direction);
+        }
+        self.script_facing_reversed.set(None);
         if self.script_pending_removal.replace(false) {
             self.set_active(false);
         } else if self.script_action.borrow().is_none() {
@@ -904,6 +928,7 @@ impl RoleController {
         settings: [f32; 2],
         planner: Rc<dyn ScriptFollowPlanner>,
     ) -> anyhow::Result<()> {
+        self.script_facing_reversed.set(None);
         let pose = self
             .script_pose
             .get()
@@ -1015,6 +1040,7 @@ impl RoleController {
 
     pub(crate) fn stop_script_work(&self) {
         self.cancel_script_movement();
+        self.script_facing_reversed.set(None);
         self.script_pending_removal.set(false);
         if let Some(mut pose) = self.script_pose.get() {
             pose.previous = pose.physical;
@@ -1028,14 +1054,27 @@ impl RoleController {
     }
 
     pub(crate) fn select_script_locomotion(&self, mode: i32) -> bool {
-        let (preferred, fallback, rate) = super::script_movement::locomotion_animation(
-            &self.model_name(),
-            self.script_kind.get(),
-            mode,
-        );
+        let model = self.model_name();
+        let kind = self.script_kind.get();
+        let (preferred, fallback, rate) =
+            super::script_movement::locomotion_animation(&model, kind, mode);
+        let (backward_preferred, backward_fallback, _) =
+            super::script_movement::locomotion_animation(&model, kind, 1);
+        let mut names = Vec::with_capacity(4);
+        if mode == 3 {
+            names.extend(preferred);
+            names.push(fallback);
+            names.extend(backward_preferred.filter(|name| *name != fallback));
+            if backward_fallback != fallback {
+                names.push(backward_fallback);
+            }
+        } else {
+            names.extend(preferred);
+            names.push(fallback);
+        }
         let state = self.state();
         let mut selected = false;
-        for name in preferred.into_iter().chain(std::iter::once(fallback)) {
+        for name in names {
             if self.active_animation_name() == name {
                 selected = true;
                 break;
@@ -1060,6 +1099,7 @@ impl RoleController {
         }
         let animation = self.active_animation();
         let component = animation.inner::<AnimatedMeshComponent>();
+        component.set_playback_reversed(false);
         component.set_playback_rate(rate);
         if selected {
             let action = self.script_action.borrow();
@@ -1080,7 +1120,7 @@ impl RoleController {
             let transform = self.entity.transform();
             let transform = transform.borrow();
             let matrix = transform.matrix();
-            Vec3::new(matrix[0][2], matrix[1][2], matrix[2][2])
+            Vec3::new(-matrix[0][2], -matrix[1][2], -matrix[2][2])
         };
         let logical = self.entity.transform().borrow().position();
         let native_pose = self.script_pose.get();
@@ -1090,6 +1130,7 @@ impl RoleController {
             logical,
             previous: logical,
         });
+        let previous_physical = pose.physical;
         pose.physical.x = logical.x;
         pose.physical.z = logical.z;
         pose.logical = logical;
@@ -1153,7 +1194,11 @@ impl RoleController {
                 .borrow_mut()
                 .set_position(&pose.logical);
         }
+        if is_active {
+            self.face_script_movement(Vec3::sub(&pose.physical, &previous_physical));
+        }
         if was_active && !is_active {
+            self.script_facing_reversed.set(None);
             if self.script_pending_removal.replace(false) {
                 self.set_active(false);
             } else if rolled_back {
@@ -1169,6 +1214,26 @@ impl RoleController {
         } else if rolled_back {
             self.idle();
         }
+    }
+
+    fn face_script_movement(&self, movement: Vec3) {
+        let Some(reversed) = self.script_facing_reversed.get() else {
+            return;
+        };
+        let horizontal = Vec3::new(movement.x, 0., movement.z);
+        if horizontal.norm2() <= 0.000001 {
+            return;
+        }
+        let position = self.entity.transform().borrow().position();
+        let facing = if reversed {
+            Vec3::scalar_mul(-1., &horizontal)
+        } else {
+            horizontal
+        };
+        self.entity
+            .transform()
+            .borrow_mut()
+            .look_at(&Vec3::add(&position, &facing));
     }
 
     fn clear_script_action(&self) {
@@ -1246,21 +1311,18 @@ impl RoleController {
         repeat_mode: RoleAnimationRepeatMode,
         preserve_script_action: bool,
     ) -> bool {
-        if !anim
-            .inner::<AnimatedMeshComponent>()
-            .set_alpha_override(self.model_alpha.get())
-            || !anim
-                .inner::<AnimatedMeshComponent>()
-                .set_tint_override(self.model_tint.get())
+        let component = anim.inner::<AnimatedMeshComponent>();
+        if !component.set_alpha_override(self.model_alpha.get())
+            || !component.set_tint_override(self.model_tint.get())
         {
             return false;
         }
+        component.set_playback_reversed(false);
         if !preserve_script_action {
             self.clear_script_action();
         }
         if self.asset_mgr.game().is_pal3_family() {
-            anim.inner::<AnimatedMeshComponent>()
-                .set_playback_paused(!self.is_active());
+            component.set_playback_paused(!self.is_active());
         }
         self.animations.insert(anim_name.clone(), anim.clone());
         *self.active_anim_name.borrow_mut() = anim_name;
