@@ -235,6 +235,9 @@ struct ActorVisual {
     lunge_scale: f32,
     lunge_timer: f32,
     lunge_duration: f32,
+    /// True for `Stunt.ACTTYPE == 2` (`TranslateActorTask`, `pal4_dump.exe` `0x568fd7..0x569095`,
+    /// `0x569780..0x5697f6`): instant blink to target and back instead of smooth run interpolation.
+    lunge_instant: bool,
     action_recover_timer: f32,
     ranged_weapon: bool,
     /// Native `Equip.EA_EF3` (`pal4_dump.exe` `0x529d44..0x529d70`): optional looping
@@ -527,6 +530,12 @@ impl CombatPresentation {
                     if equip.kind == EquipmentType::Zither {
                         ranged_weapon = true;
                     }
+                    let lhand = sim
+                        .gameplay
+                        .equipment_lhand_models
+                        .get(&weapon_id)
+                        .map(String::as_str)
+                        .unwrap_or("");
                     let rhand = sim
                         .gameplay
                         .equipment_rhand_models
@@ -553,6 +562,7 @@ impl CombatPresentation {
                         &entity,
                         equip.kind,
                         &equip.model,
+                        lhand,
                         rhand,
                         &equip.texture,
                     );
@@ -571,6 +581,7 @@ impl CombatPresentation {
                         &entity,
                         kind,
                         default_model,
+                        "",
                         "",
                         default_tex,
                     );
@@ -615,6 +626,7 @@ impl CombatPresentation {
                     lunge_scale: 0.55,
                     lunge_timer: 0.0,
                     lunge_duration: 0.45,
+                    lunge_instant: false,
                     action_recover_timer: 0.0,
                     ranged_weapon,
                     weapon_effect_eft,
@@ -652,7 +664,7 @@ impl CombatPresentation {
         let mut last_spell_caster: Option<CombatantId> = None;
         let mut last_spell_target_ef: Option<String> = None;
         let mut last_cure_item_used = false;
-        for ev in events {
+        for (ev_idx, ev) in events.iter().enumerate() {
             match ev {
                 CombatEvent::WaveStarted {
                     wave_index,
@@ -961,6 +973,48 @@ impl CombatPresentation {
                         .map(|s| s.animation.as_str())
                         .filter(|s| !s.is_empty())
                         .unwrap_or("Z07");
+                    let act_type = catalog
+                        .stunt_meta
+                        .get(stunt_id)
+                        .map(|s| s.act_type)
+                        .unwrap_or(0);
+                    // Native `StuntPipeline` (`pal4_dump.exe` `0x568f63..0x569095`,
+                    // `0x5696a3..0x5697f6`): `ACTTYPE == 1` schedules `RunTask` to cross-side
+                    // target and back; `ACTTYPE == 2` schedules `TranslateActorTask` blink to
+                    // cross-side target and back; `0` stays in place.
+                    let primary_target = events[ev_idx + 1..]
+                        .iter()
+                        .take_while(|next| {
+                            !matches!(
+                                next,
+                                CombatEvent::AttackPerformed { .. }
+                                    | CombatEvent::MagicCast { .. }
+                                    | CombatEvent::StuntUsed { .. }
+                                    | CombatEvent::ItemUsed { .. }
+                            )
+                        })
+                        .find_map(|next| match next {
+                            CombatEvent::HpChanged { target, .. }
+                            | CombatEvent::MpChanged { target, .. }
+                            | CombatEvent::StatusApplied { target, .. } => Some(*target),
+                            _ => None,
+                        });
+                    if let Some(target_id) = primary_target {
+                        let same_side = self
+                            .actors
+                            .get(caster)
+                            .zip(self.actors.get(&target_id))
+                            .is_some_and(|(a, b)| a.side == b.side);
+                        match stunt_movement_mode(act_type, same_side) {
+                            StuntMovementMode::RunToTarget => {
+                                self.trigger_lunge(*caster, target_id);
+                            }
+                            StuntMovementMode::TranslateToTarget => {
+                                self.trigger_translate_lunge(*caster, target_id);
+                            }
+                            StuntMovementMode::InPlace => {}
+                        }
+                    }
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_cinematic_shot(CinematicShot::StuntDramatic, *caster, None, 1.35);
                     self.push_vfx(
@@ -1456,8 +1510,11 @@ impl CombatPresentation {
             if let Some(target_pos) = actor.lunge_target {
                 actor.lunge_timer += dt;
                 let t = (actor.lunge_timer / actor.lunge_duration).clamp(0.0, 1.0);
-                // Smooth out-and-back triangle curve peaking at t = 0.35.
-                let k = if t < 0.35 {
+                // Smooth out-and-back triangle curve for `RunTask`, or instant hold at target
+                // for `TranslateActorTask` (`Stunt.ACTTYPE == 2`, `0x568fd7..0x5697f6`).
+                let k = if actor.lunge_instant {
+                    if t < 1.0 { 1.0 } else { 0.0 }
+                } else if t < 0.35 {
                     t / 0.35
                 } else {
                     1.0 - ((t - 0.35) / 0.65)
@@ -1474,6 +1531,7 @@ impl CombatPresentation {
                 );
                 if t >= 1.0 {
                     actor.lunge_target = None;
+                    actor.lunge_instant = false;
                     actor.turned_back = false;
                     orient_actor_toward(
                         &mut actor.entity.transform().borrow_mut(),
@@ -1995,6 +2053,20 @@ impl CombatPresentation {
     }
 
     fn trigger_lunge(&mut self, attacker: CombatantId, target: CombatantId) {
+        self.trigger_lunge_with_mode(attacker, target, false, 0.45);
+    }
+
+    fn trigger_translate_lunge(&mut self, attacker: CombatantId, target: CombatantId) {
+        self.trigger_lunge_with_mode(attacker, target, true, 0.70);
+    }
+
+    fn trigger_lunge_with_mode(
+        &mut self,
+        attacker: CombatantId,
+        target: CombatantId,
+        instant: bool,
+        duration: f32,
+    ) {
         let Some(target_pos) = self.actors.get(&target).map(|a| a.home_pos) else {
             return;
         };
@@ -2003,7 +2075,8 @@ impl CombatPresentation {
             a.lunge_target = Some(target_pos);
             a.lunge_scale = 0.55;
             a.lunge_timer = 0.0;
-            a.lunge_duration = 0.45;
+            a.lunge_duration = duration;
+            a.lunge_instant = instant;
             if let Some(hef) = a.weapon_trail_ef1.as_ref().or(a.weapon_trail_ef2.as_ref()) {
                 let swing_origin = Vec3::new(
                     a.home_pos.x + (target_pos.x - a.home_pos.x) * 0.55,
@@ -2036,6 +2109,7 @@ impl CombatPresentation {
             a.lunge_scale = 1.0;
             a.lunge_timer = 0.0;
             a.lunge_duration = 0.65;
+            a.lunge_instant = false;
         }
     }
 
@@ -2614,9 +2688,35 @@ fn normalize3(v: Vec3) -> Vec3 {
     }
 }
 
-/// Attaches the equipped weapon DFF model(s) to the actor's native RenderWare bone hooks
-fn weapon_model_for_hook<'a>(model: &'a str, rhand_model: &'a str, hook_name: &str) -> &'a str {
-    if hook_name.eq_ignore_ascii_case("hook_RHWeapon") && !rhand_model.is_empty() {
+/// Native `Stunt.ACTTYPE` movement mode (`pal4_dump.exe` `0x568f63..0x569095`, `0x5696a3..0x5697f6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StuntMovementMode {
+    InPlace,
+    RunToTarget,
+    TranslateToTarget,
+}
+
+fn stunt_movement_mode(act_type: i32, same_side: bool) -> StuntMovementMode {
+    if same_side {
+        return StuntMovementMode::InPlace;
+    }
+    match act_type {
+        1 => StuntMovementMode::RunToTarget,
+        2 => StuntMovementMode::TranslateToTarget,
+        _ => StuntMovementMode::InPlace,
+    }
+}
+
+/// Attaches the equipped weapon DFF model(s) to the actor's native RenderWare bone hooks.
+fn weapon_model_for_hook<'a>(
+    model: &'a str,
+    lhand_model: &'a str,
+    rhand_model: &'a str,
+    hook_name: &str,
+) -> &'a str {
+    if hook_name.eq_ignore_ascii_case("hook_LHWeapon") && !lhand_model.is_empty() {
+        lhand_model
+    } else if hook_name.eq_ignore_ascii_case("hook_RHWeapon") && !rhand_model.is_empty() {
         rhand_model
     } else {
         model
@@ -2630,11 +2730,12 @@ fn attach_weapon_to_actor(
     actor: &ComRc<IEntity>,
     weapon_kind: EquipmentType,
     model: &str,
+    lhand_model: &str,
     rhand_model: &str,
     texture: &str,
 ) -> Vec<ComRc<IEntity>> {
     let mut attached_entities = Vec::new();
-    if model.is_empty() && rhand_model.is_empty() {
+    if model.is_empty() && lhand_model.is_empty() && rhand_model.is_empty() {
         return attached_entities;
     }
     let hooks: &[&str] = match weapon_kind {
@@ -2646,7 +2747,7 @@ fn attach_weapon_to_actor(
         let Some(hook_entity) = find_named_child(actor, hook_name) else {
             continue;
         };
-        let hook_model = weapon_model_for_hook(model, rhand_model, hook_name);
+        let hook_model = weapon_model_for_hook(model, lhand_model, rhand_model, hook_name);
         if hook_model.is_empty() {
             continue;
         }
@@ -3127,16 +3228,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn weapon_model_for_hook_prefers_rhand_override_on_right_hook() {
+    fn weapon_model_for_hook_prefers_hand_overrides() {
         assert_eq!(
-            weapon_model_for_hook("WL01", "WL01R", "hook_LHWeapon"),
+            weapon_model_for_hook("WL01", "WL01L", "WL01R", "hook_LHWeapon"),
+            "WL01L"
+        );
+        assert_eq!(
+            weapon_model_for_hook("WL01", "", "WL01R", "hook_LHWeapon"),
             "WL01"
         );
         assert_eq!(
-            weapon_model_for_hook("WL01", "WL01R", "hook_RHWeapon"),
+            weapon_model_for_hook("WL01", "WL01L", "WL01R", "hook_RHWeapon"),
             "WL01R"
         );
-        assert_eq!(weapon_model_for_hook("WL01", "", "hook_RHWeapon"), "WL01");
+        assert_eq!(
+            weapon_model_for_hook("WL01", "WL01L", "", "hook_RHWeapon"),
+            "WL01"
+        );
+    }
+
+    #[test]
+    fn stunt_movement_mode_matches_pal4_dump() {
+        assert_eq!(stunt_movement_mode(0, false), StuntMovementMode::InPlace);
+        assert_eq!(
+            stunt_movement_mode(1, false),
+            StuntMovementMode::RunToTarget
+        );
+        assert_eq!(
+            stunt_movement_mode(2, false),
+            StuntMovementMode::TranslateToTarget
+        );
+        // Same-side targets always cast in place (`cmp ecx, eax; jz 0x569095`).
+        assert_eq!(stunt_movement_mode(1, true), StuntMovementMode::InPlace);
+        assert_eq!(stunt_movement_mode(2, true), StuntMovementMode::InPlace);
     }
 
     #[test]

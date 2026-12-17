@@ -283,6 +283,9 @@ pub struct GameplayCatalog {
     pub roles: BTreeMap<usize, RoleDefinition>,
     pub levels: HashMap<(usize, i32), LevelDefinition>,
     pub equipment: BTreeMap<i32, EquipmentDefinition>,
+    /// Native `Equip.EA_LHAND` (`pal4_dump.exe` `0x4d1b4f`, `0x539a33`): optional left-hand
+    /// weapon model override for dual-wield / split-hand weapons.
+    pub equipment_lhand_models: BTreeMap<i32, String>,
     /// Native `Equip.EA_RHAND` (`pal4_dump.exe` `0x4d1b84`, `0x539ae5`): optional right-hand
     /// weapon model override for dual-wield / split-hand weapons.
     pub equipment_rhand_models: BTreeMap<i32, String>,
@@ -663,6 +666,11 @@ impl GameplayCatalog {
                 ling_info: row.text("EA_LING_INFO").unwrap_or_default(),
                 stats: row.stats()?,
             };
+            let lhand = row.text("EA_LHAND").unwrap_or_default();
+            if !lhand.trim().is_empty() {
+                self.equipment_lhand_models
+                    .insert(id, lhand.trim().to_string());
+            }
             let rhand = row.text("EA_RHAND").unwrap_or_default();
             if !rhand.trim().is_empty() {
                 self.equipment_rhand_models
