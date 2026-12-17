@@ -190,7 +190,7 @@ pub(super) fn draw_notice_text(
     origin: [f32; 2],
     scale: f32,
 ) {
-    let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::SMALL)
+    let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
         .map(|font| ui.push_font(font));
     for glyph in notice_glyphs(text, rect) {
         let mut buffer = [0; 4];
@@ -199,10 +199,10 @@ pub(super) fn draw_notice_text(
             imgui::sys::ImDrawList_AddText_FontPtr(
                 imgui::sys::igGetBackgroundDrawList_Nil(),
                 imgui::sys::igGetFont(),
-                12. * scale,
+                20. * scale,
                 imgui::sys::ImVec2 {
                     x: origin[0] + glyph.position[0] * scale,
-                    y: origin[1] + (glyph.position[1] - 12.) * scale,
+                    y: origin[1] + (glyph.position[1] - 20.) * scale,
                 },
                 u32::MAX,
                 text.as_ptr().cast(),
@@ -219,37 +219,62 @@ pub(super) struct Glyph {
     pub position: [f32; 2],
 }
 
-/// Native 0x541210: font0 is 12px, padding8, flag2 is left alignment.
-/// Coordinates are the native glyph baseline, not proportional font advances.
+/// Native `UIStatic::Render` (`PAL3 0x442a9f`) -> `UIDrawText` (`0x541160`) ->
+/// `0x541210`: reward and gain notice panels call `SetFont(1)` (font slot 2 =
+/// 20px) and `SetText(text, 1)` (align 1 = horizontally and vertically centered
+/// inside the 8px-padded rect). Coordinates are the native glyph baseline.
 pub(super) fn notice_glyphs(text: &str, rect: [i32; 4]) -> Vec<Glyph> {
+    const FONT_SIZE: i32 = 20;
+    const HALF_SIZE: i32 = FONT_SIZE / 2;
+    const PADDING: i32 = 8;
+
+    let left = rect[0] + PADDING;
+    let top = rect[1] + PADDING;
+    let right = rect[2] - PADDING;
+    let bottom = rect[3] - PADDING;
+
+    let gbk_bytes = text
+        .chars()
+        .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+        .sum::<i32>();
+    let text_width = (gbk_bytes * FONT_SIZE) / 2;
+    let offset_x = ((right - text_width) - left) / 2;
+    let offset_y = ((bottom - top) - FONT_SIZE) / 2;
+
     let mut glyphs = Vec::new();
     let mut chars = text.chars();
-    let (mut x, mut y) = (0, 12);
+    let mut col_bytes = 0;
+    let mut line_y = FONT_SIZE;
     while let Some(ch) = chars.next() {
         if ch == '\\' {
             match chars.next() {
                 Some('n') => {
-                    x = 0;
-                    y += 12;
+                    col_bytes = 0;
+                    line_y += FONT_SIZE;
                 }
-                Some('t') => x = (x / 6 + 8) / 8 * 8 * 6,
+                Some('t') => col_bytes = (col_bytes + 8) / 8 * 8,
                 _ => {}
             }
             continue;
         }
-        let advance = if ch.is_ascii() { 6 } else { 12 };
-        if rect[0] + 8 + x + advance > rect[2] - 8 {
-            x = 0;
-            y += 12;
+        let char_bytes = if ch.is_ascii() { 1 } else { 2 };
+        let advance = char_bytes * HALF_SIZE;
+        let mut glyph_x = left + offset_x + (col_bytes * FONT_SIZE) / 2;
+        if glyph_x + advance > right {
+            col_bytes = 0;
+            line_y += FONT_SIZE;
+            // Native 0x5413b4 drops offset_x when wrapping to the next line.
+            glyph_x = left;
         }
-        if rect[1] + 8 + y > rect[3] - 8 {
+        let glyph_y = top + line_y + offset_y;
+        if glyph_y > bottom {
             break;
         }
         glyphs.push(Glyph {
             ch,
-            position: [(rect[0] + 8 + x) as f32, (rect[1] + 8 + y) as f32],
+            position: [glyph_x as f32, glyph_y as f32],
         });
-        x += advance;
+        col_bytes += char_bytes;
     }
     glyphs
 }
@@ -292,6 +317,28 @@ mod tests {
             assert!(RewardNotice::new(reward, &labels, &data, 0.).is_err());
         }
         assert!(RewardLabels::parse("getitem $wrong&\nMoney $Gold&").is_err());
+    }
+
+    #[test]
+    fn notice_glyphs_use_native_20px_centered_layout() {
+        let glyphs = notice_glyphs("得到 3 文钱", [221, 255, 579, 345]);
+        let positions: Vec<(char, [f32; 2])> =
+            glyphs.into_iter().map(|g| (g.ch, g.position)).collect();
+        // Padded rect [229, 263, 571, 337], 11 GBK bytes => width 110px,
+        // offset_x = ((571 - 110) - 229) / 2 = 116 => start x = 345,
+        // offset_y = ((337 - 263) - 20) / 2 = 27 => baseline y = 263 + 20 + 27 = 310.
+        assert_eq!(
+            positions,
+            vec![
+                ('得', [345., 310.]),
+                ('到', [365., 310.]),
+                (' ', [385., 310.]),
+                ('3', [395., 310.]),
+                (' ', [405., 310.]),
+                ('文', [415., 310.]),
+                ('钱', [435., 310.]),
+            ]
+        );
     }
 
     #[test]
