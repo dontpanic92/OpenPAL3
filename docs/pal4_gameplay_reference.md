@@ -8234,3 +8234,66 @@ and both prechecked holds. Validation passes 128 combat unit tests, five
 combat E2E tests, ten EFT decoder/corpus tests (all 499 original EFTs), the
 game build and targeted format/whitespace checks. No new running-original
 visual comparison was performed; no parity todo is closed by this slice.
+
+### EFT particle color adapter and independent alpha fading (partial implementation)
+
+The particle object's constructor installs color-interface vtable
+`0x0084b77c` at object `+0x2c`. Its backing emitter is at object `+0x5c`.
+The methods establish behavior more specific than multiplying a particle
+by the latest task tint:
+
+- SetTotal `0x00613860` stores the flag at emitter `+3`.
+- Get `0x00613880` returns rounded byte RGBA from the emitter's constant
+  float color at `+0xd4..+0xe0`, not a live particle's animated color.
+- Set `0x006139a0` clears the emitter's color-gradual flag at `+0x13c`
+  and writes the supplied byte RGBA normalized by `1/255`.
+
+The existing-particle update `0x00645260..0x006452dc` first checks Total.
+When set, every live particle receives the emitter's constant color.
+Otherwise, color-gradual updates the particle's stored color from its
+own lifetime ramp. When both are disabled, the particle's current float
+color is left unchanged: an ordinary color-task write therefore freezes
+existing particles at their previous ramp colors, rather than tinting
+them or allowing their ramps to continue.
+
+The spawn path `0x00646d2e..0x00647008` also checks Total and color-gradual.
+With Total set or the ramp disabled, newly emitted particles copy the
+constant emitter color at `0x00646fe7`; otherwise they use their authored
+start/end color ramp. SetTotal takes effect on the startup tick, before
+the color task's first running write. The combat player now keeps both
+per-emitter controls and per-particle current colors, so these distinctions
+survive subsequent task updates and completion.
+
+The original loader reads independent `Attr_Prt_Color_*`,
+`Attr_Prt_ColorGradual` and `Attr_Prt_Alpha_AutoGradual` properties.
+Constant RGBA defaults to white; missing ramp channels default to zero.
+Both gradual flags default to one and require a positive integer.
+The loader's constant color normalization is at
+`0x006121aa..0x00612226`, color-gradual selection at
+`0x00612390..0x006123d2`, and automatic-alpha selection at
+`0x00611dd2..0x00611e11`. The decoder now preserves those fields and the
+low-byte conversion of authored particle channels.
+
+Automatic alpha is a separate render-time operation. The native renderer
+computes `1 - age/life` at `0x0064592f..0x00645958`, rounds the current
+float RGBA to bytes, then optionally multiplies the alpha byte by that
+factor and truncates it (`0x00645a78..0x00645ac8`). Disabling the color
+ramp does not disable this fade. Both the depth-tested particle mesh and
+the projected sprite path now share that color calculation, replacing
+their synthetic `1 - 0.4 * age/life` fade for native particle objects.
+Legacy RumpShahdow afterimages retain their previous behavior.
+
+Regressions exercise constant/ramp colors with automatic alpha enabled
+and disabled, startup Total behavior, freezing versus replacing existing
+particle colors, new-particle colors after task writes, independent
+render-time fading, and reset on explicit restart. Validation passes
+130 combat unit tests, five combat E2E tests, eleven EFT decoder/corpus
+tests covering all 499 original EFTs, the game build and targeted
+format/whitespace checks.
+
+This supersedes only the particle propagation gap in the previous slice.
+Clump/material and other object adapters, Decress/Incress composition,
+start/end color bias draws, general particle simulation and original-game
+visual acceptance remain open. Particle lifetimes, emission caps,
+distributions and RNG are still bounded approximations; this is not
+particle or combat parity, and no parity todo is closed.

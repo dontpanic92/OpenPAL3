@@ -69,6 +69,9 @@ pub struct EftParticle {
     pub end_size: [f32; 2],
     pub start_color: [u8; 4],
     pub end_color: [u8; 4],
+    pub color_rgba: [u8; 4],
+    pub color_gradual: bool,
+    pub alpha_auto_gradual: bool,
     pub init_vel: f32,
     pub init_dir: [f32; 3],
     pub force: [f32; 3],
@@ -363,6 +366,17 @@ fn prop_rgba(node: &Pal4Node, prefix: &str, default: [u8; 4]) -> [u8; 4] {
     ]
 }
 
+fn prop_rgba_bytes(node: &Pal4Node, prefix: &str, default: [u8; 4]) -> [u8; 4] {
+    let channels = ["Red", "Green", "Blue", "Alpha"];
+    std::array::from_fn(|i| {
+        prop_i32(
+            node,
+            &format!("{prefix}_{}", channels[i]),
+            default[i] as i32,
+        ) as u8
+    })
+}
+
 fn decode_oxn_object(node: &Pal4Node) -> EftObject {
     let class_name = node
         .name
@@ -406,8 +420,11 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
                     prop_f32(node, "Attr_PrtSize_y", 8.0),
                 ),
             ],
-            start_color: prop_rgba(node, "Attr_Prt_StartCol", [255, 255, 255, 255]),
-            end_color: prop_rgba(node, "Attr_Prt_EndCol", [255, 255, 255, 0]),
+            start_color: prop_rgba_bytes(node, "Attr_Prt_StartCol", [0; 4]),
+            end_color: prop_rgba_bytes(node, "Attr_Prt_EndCol", [0; 4]),
+            color_rgba: prop_rgba_bytes(node, "Attr_Prt_Color", [255; 4]),
+            color_gradual: prop_i32(node, "Attr_Prt_ColorGradual", 1) > 0,
+            alpha_auto_gradual: prop_i32(node, "Attr_Prt_Alpha_AutoGradual", 1) > 0,
             init_vel: prop_f32(node, "Attr_Prt_InitVel", 0.0),
             init_dir: prop_vec3(node, "Attr_Prt_InitDir", [0.0, 1.0, 0.0]),
             force: prop_vec3(node, "Attr_Prt_Force", [0.0; 3]),
@@ -576,9 +593,7 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             is_absolute_target: prop_i32(node, "Attr_Task_Scale_Result", 0) > 0,
         },
         "ChangeColorTask" => EftTaskKind::ChangeColor {
-            end_rgba: ["Red", "Green", "Blue", "Alpha"].map(|channel| {
-                prop_i32(node, &format!("Attr_Task_ChangeColor_End_{channel}"), 0) as u8
-            }),
+            end_rgba: prop_rgba_bytes(node, "Attr_Task_ChangeColor_End", [0; 4]),
             alpha_only: prop_i32(node, "Attr_Task_ChangeColor_Alpha", 0) > 0,
             total: prop_i32(node, "Attr_Task_ChangeColor_Total", 0) > 0,
             rollback: prop_i32(node, "Attr_Task_ChangeColor_Rollback", 0) > 0,
@@ -1273,6 +1288,36 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn decode_particle_constant_color_and_independent_gradual_flags() {
+        let object = node(
+            "RtkPrtStdAtomicObject",
+            vec![
+                integer("Attr_Prt_Color_Red", -1),
+                integer("Attr_Prt_Color_Blue", 257),
+                integer("Attr_Prt_StartCol_Red", 256),
+                integer("Attr_Prt_EndCol_Alpha", -1),
+                integer("Attr_Prt_ColorGradual", 0),
+                integer("Attr_Prt_Alpha_AutoGradual", -1),
+            ],
+            vec![],
+        );
+        let EftObjectKind::Particle(particle) = decode_oxn_object(&object).kind else {
+            panic!("expected particle");
+        };
+        assert_eq!(particle.color_rgba, [255, 255, 1, 255]);
+        assert_eq!(particle.start_color, [0; 4]);
+        assert_eq!(particle.end_color, [0, 0, 0, 255]);
+        assert!(!particle.color_gradual && !particle.alpha_auto_gradual);
+        let EftObjectKind::Particle(defaults) =
+            decode_oxn_object(&node("RtkPrtStdAtomicObject", vec![], vec![])).kind
+        else {
+            panic!("expected particle");
+        };
+        assert_eq!(defaults.color_rgba, [255; 4]);
+        assert!(defaults.color_gradual && defaults.alpha_auto_gradual);
     }
 
     #[test]

@@ -52,7 +52,15 @@ struct LiveParticle {
     end_size: f32,
     start_rgba: [f32; 4],
     end_rgba: [f32; 4],
+    /// Native color before render-time alpha; None keeps legacy afterimage fading.
+    cur_rgba: Option<[f32; 4]>,
     additive: bool,
+}
+
+#[derive(Default)]
+struct EftParticleColorControl {
+    total: bool,
+    ramp_disabled: bool,
 }
 
 struct EftObjectRuntime {
@@ -70,6 +78,7 @@ struct EftObjectRuntime {
     cur_scale: Vec3,
     base_color: [f32; 4],
     cur_color: [f32; 4],
+    particle_color: EftParticleColorControl,
     emit_accum: f32,
     emit_seed: u32,
     rump_accum: f32,
@@ -369,7 +378,7 @@ impl EftColorTaskState {
         current: &mut [f32; 4],
         dt: f32,
         seed: &mut u32,
-    ) {
+    ) -> bool {
         let EftTaskKind::ChangeColor {
             rollback,
             time_bias,
@@ -383,7 +392,7 @@ impl EftColorTaskState {
         if let Some(elapsed) = self.interval_elapsed.as_mut() {
             if *elapsed < if self.returning { interval } else { interval2 } {
                 *elapsed += dt;
-                return;
+                return false;
             }
             self.interval_elapsed = None;
         }
@@ -420,6 +429,7 @@ impl EftColorTaskState {
             *current = quantize_eft_color(self.value);
             self.interval_elapsed = Some(0.0);
         }
+        true
     }
 }
 
@@ -1042,6 +1052,7 @@ impl EftCombatPlayer {
                 _ => (None, 0),
             };
             let base_color = match &obj.kind {
+                EftObjectKind::Particle(p) => rgba_u8_to_f32(p.color_rgba),
                 EftObjectKind::Billboard(b) => rgba_u8_to_f32(b.color_rgba),
                 EftObjectKind::Strip(s) => rgba_u8_to_f32(s.color_rgba),
                 EftObjectKind::DynamicStrip(ds) => rgba_u8_to_f32(ds.color_rgba),
@@ -1093,6 +1104,7 @@ impl EftCombatPlayer {
                 cur_scale: base_scale,
                 base_color,
                 cur_color: base_color,
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
                 rump_accum: 0.0,
@@ -1311,6 +1323,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         obj.cur_rot = obj.base_rot;
         obj.cur_scale = obj.base_scale;
         obj.cur_color = obj.base_color;
+        obj.particle_color = EftParticleColorControl::default();
         obj.cam_cur_pos = obj.cam_base_pos;
         obj.cam_cur_look_at = obj.cam_base_look_at;
         obj.emit_accum = 0.0;
@@ -1422,12 +1435,10 @@ fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleS
             out.push(EftParticleSprite {
                 world_pos: p.pos,
                 size: p.start_size + (p.end_size - p.start_size) * k,
-                rgba: [
-                    p.start_rgba[0] + (p.end_rgba[0] - p.start_rgba[0]) * k,
-                    p.start_rgba[1] + (p.end_rgba[1] - p.start_rgba[1]) * k,
-                    p.start_rgba[2] + (p.end_rgba[2] - p.start_rgba[2]) * k,
-                    (p.start_rgba[3] + (p.end_rgba[3] - p.start_rgba[3]) * k) * (1.0 - k * 0.4),
-                ],
+                rgba: particle_rgba(
+                    p,
+                    matches!(&inst.effect.objects[obj_idx].kind, EftObjectKind::Particle(spec) if spec.alpha_auto_gradual),
+                ),
                 additive: p.additive,
             });
         }
@@ -1735,8 +1746,14 @@ fn update_instance(
                     obj_rt.cam_cur_look_at.z + rel.x * s + rel.z * c,
                 );
             }
-            EftTaskKind::ChangeColor { .. } => {
+            EftTaskKind::ChangeColor { total, .. } => {
                 if just_started {
+                    if matches!(
+                        inst.effect.objects[task.object_index].kind,
+                        EftObjectKind::Particle(_)
+                    ) {
+                        obj_rt.particle_color.total = *total;
+                    }
                     clock.color = Some(EftColorTaskState::new(
                         st.task,
                         obj_rt.cur_color,
@@ -1744,9 +1761,13 @@ fn update_instance(
                     ));
                 } else if active_window {
                     if let Some(state) = clock.color.as_mut() {
-                        state.update(st.task, &mut obj_rt.cur_color, dt, out.task_random_seed);
+                        let written =
+                            state.update(st.task, &mut obj_rt.cur_color, dt, out.task_random_seed);
                         if just_completed {
                             obj_rt.cur_color = quantize_eft_color(state.target);
+                        }
+                        if written || just_completed {
+                            obj_rt.particle_color.ramp_disabled = true;
                         }
                     }
                 }
@@ -1838,6 +1859,7 @@ fn update_instance(
                         let world_pos =
                             transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cur_pos);
                         obj_rt.particles.push(LiveParticle {
+                            cur_rgba: None,
                             pos: world_pos,
                             vel: Vec3::new(0.0, 0.0, 0.0),
                             age: 0.0,
@@ -1906,6 +1928,7 @@ fn update_instance(
                     obj_rt.quad_capacity,
                     cam_right,
                     cam_up,
+                    p.alpha_auto_gradual,
                 );
             }
         } else if let EftObjectKind::Billboard(b) = &def.kind {
@@ -2251,6 +2274,7 @@ fn update_particle_quad_mesh(
     capacity: usize,
     cam_right: Vec3,
     cam_up: Vec3,
+    alpha_auto_gradual: bool,
 ) {
     if particles.is_empty() {
         entity.set_visible(false);
@@ -2268,12 +2292,7 @@ fn update_particle_quad_mesh(
         for (i, p) in particles.iter().take(n).enumerate() {
             let k = (p.age / p.life).clamp(0.0, 1.0);
             let half = (p.start_size + (p.end_size - p.start_size) * k) * 0.5;
-            let rgba = [
-                p.start_rgba[0] + (p.end_rgba[0] - p.start_rgba[0]) * k,
-                p.start_rgba[1] + (p.end_rgba[1] - p.start_rgba[1]) * k,
-                p.start_rgba[2] + (p.end_rgba[2] - p.start_rgba[2]) * k,
-                (p.start_rgba[3] + (p.end_rgba[3] - p.start_rgba[3]) * k) * (1.0 - k * 0.4),
-            ];
+            let rgba = particle_rgba(p, alpha_auto_gradual);
             write_quad_vertices(
                 &mut vb,
                 i,
@@ -2921,6 +2940,14 @@ fn update_emitter(
     // Advance existing particles.
     for p in &mut rt.particles {
         p.age += dt;
+        if rt.particle_color.total {
+            p.cur_rgba = Some(rt.cur_color);
+        } else if spec.color_gradual && !rt.particle_color.ramp_disabled {
+            let k = (p.age / p.life).clamp(0.0, 1.0);
+            p.cur_rgba = Some(std::array::from_fn(|i| {
+                p.start_rgba[i] + (p.end_rgba[i] - p.start_rgba[i]) * k
+            }));
+        }
         p.vel.x += spec.force[0] * dt;
         p.vel.y += spec.force[1] * dt;
         p.vel.z += spec.force[2] * dt;
@@ -2960,6 +2987,16 @@ fn update_emitter(
                 dir.z * spec.init_vel,
             );
             rt.particles.push(LiveParticle {
+                cur_rgba: Some(
+                    if rt.particle_color.total
+                        || rt.particle_color.ramp_disabled
+                        || !spec.color_gradual
+                    {
+                        rt.cur_color
+                    } else {
+                        rgba_u8_to_f32(spec.start_color)
+                    },
+                ),
                 pos: Vec3::new(
                     world_pos.x + rx * 6.0,
                     world_pos.y + ry.abs() * 6.0,
@@ -2975,6 +3012,22 @@ fn update_emitter(
                 additive: spec.alpha_blend,
             });
         }
+    }
+}
+
+fn particle_rgba(p: &LiveParticle, alpha_auto_gradual: bool) -> [f32; 4] {
+    let k = (p.age / p.life).clamp(0.0, 1.0);
+    if let Some(color) = p.cur_rgba {
+        let mut rgba = quantize_eft_color(color);
+        if alpha_auto_gradual {
+            rgba[3] = ((rgba[3] * 255.0).round() * (1.0 - k)).trunc() / 255.0;
+        }
+        rgba
+    } else {
+        let mut rgba =
+            std::array::from_fn(|i| p.start_rgba[i] + (p.end_rgba[i] - p.start_rgba[i]) * k);
+        rgba[3] *= 1.0 - k * 0.4;
+        rgba
     }
 }
 
@@ -3210,6 +3263,9 @@ mod tests {
                         end_size: [20.0, 20.0],
                         start_color: [255, 128, 0, 255],
                         end_color: [255, 0, 0, 0],
+                        color_rgba: [255; 4],
+                        color_gradual: true,
+                        alpha_auto_gradual: true,
                         init_vel: 15.0,
                         init_dir: [0.0, 1.0, 0.0],
                         emit_gap: 0.05,
@@ -3301,6 +3357,7 @@ mod tests {
                 cur_scale: Vec3::new(1.0, 1.0, 1.0),
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -3332,6 +3389,7 @@ mod tests {
                 cur_scale: Vec3::new(1.0, 1.0, 1.0),
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 2,
                 rump_accum: 0.0,
@@ -3363,6 +3421,7 @@ mod tests {
                 cur_scale: Vec3::new(1.0, 1.0, 1.0),
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 3,
                 rump_accum: 0.0,
@@ -3504,6 +3563,7 @@ mod tests {
                 cur_scale: Vec3::new(1.0, 1.0, 1.0),
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -3592,6 +3652,7 @@ mod tests {
                 cur_scale: Vec3::new(1.0, 1.0, 1.0),
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -3705,6 +3766,7 @@ mod tests {
                 cur_scale: Vec3::new(1.0, 1.0, 1.0),
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 cur_color: [1.0, 1.0, 1.0, 1.0],
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -3863,6 +3925,7 @@ mod tests {
                 quad_entity: None,
                 quad_capacity: 0,
                 particles: vec![],
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -3983,6 +4046,7 @@ mod tests {
                 quad_entity: None,
                 quad_capacity: 0,
                 particles: vec![],
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -4182,6 +4246,7 @@ mod tests {
                 quad_entity: None,
                 quad_capacity: 0,
                 particles: vec![],
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -4230,6 +4295,7 @@ mod tests {
                 quad_entity: None,
                 quad_capacity: 0,
                 particles: vec![],
+                particle_color: EftParticleColorControl::default(),
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -4986,6 +5052,116 @@ mod tests {
             interval,
             interval2,
         };
+        player
+    }
+
+    #[test]
+    fn eft_particle_color_total_updates_existing_particles_otherwise_freezes_their_ramp() {
+        for total in [false, true] {
+            for auto_alpha in [false, true] {
+                let mut player = particle_color_task_player(total);
+                let effect = Rc::make_mut(&mut player.active[0].effect);
+                let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                    unreachable!()
+                };
+                spec.alpha_auto_gradual = auto_alpha;
+                player.update(0.25);
+                player.update(0.25);
+                let color = player.collect_sprites()[0].rgba;
+                assert_eq!(
+                    color.map(|v| (v * 255.0).round() as u8),
+                    if total {
+                        [51, 102, 153, if auto_alpha { 178 } else { 204 }]
+                    } else {
+                        [223, 0, 32, if auto_alpha { 223 } else { 255 }]
+                    },
+                );
+                player.update(0.25);
+                let expected = if total {
+                    [
+                        [102, 77, 179, if auto_alpha { 114 } else { 153 }],
+                        [102, 77, 179, if auto_alpha { 133 } else { 153 }],
+                        [102, 77, 179, 153],
+                    ]
+                } else {
+                    [
+                        [223, 0, 32, if auto_alpha { 191 } else { 255 }],
+                        [255, 0, 0, if auto_alpha { 223 } else { 255 }],
+                        [102, 77, 179, 153],
+                    ]
+                };
+                let sprites = player.collect_sprites();
+                assert_eq!(sprites.len(), 3);
+                for (sprite, expected) in sprites.iter().zip(expected) {
+                    assert_eq!(sprite.rgba.map(|v| (v * 255.0).round() as u8), expected);
+                }
+
+                restart_instance(&mut player.active[0]);
+                Rc::make_mut(&mut player.active[0].effect).tasks[0].wait_time = 10.0;
+                player.active[0].objects[0].visible = true;
+                player.update(0.25);
+                player.update(0.5);
+                assert_eq!(
+                    player.collect_sprites()[0]
+                        .rgba
+                        .map(|v| (v * 255.0).round() as u8),
+                    [191, 0, 64, if auto_alpha { 191 } else { 255 }],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn eft_particle_authored_constant_and_gradual_colors_have_independent_alpha_fade() {
+        for gradual in [false, true] {
+            for auto_alpha in [false, true] {
+                let mut player = particle_color_task_player(false);
+                let effect = Rc::make_mut(&mut player.active[0].effect);
+                effect.tasks[0].wait_time = 10.0;
+                let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                    unreachable!()
+                };
+                spec.color_gradual = gradual;
+                spec.alpha_auto_gradual = auto_alpha;
+                player.update(0.25);
+                player.update(0.5);
+                let rgba = player.collect_sprites()[0].rgba;
+                assert_eq!(
+                    rgba.map(|v| (v * 255.0).round() as u8),
+                    if gradual {
+                        [191, 0, 64, if auto_alpha { 191 } else { 255 }]
+                    } else {
+                        [51, 102, 153, if auto_alpha { 153 } else { 204 }]
+                    },
+                );
+            }
+        }
+    }
+
+    fn particle_color_task_player(total: bool) -> EftCombatPlayer {
+        let mut player = color_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.tasks[0].wait_time = 0.5;
+        if let EftTaskKind::ChangeColor { total: flag, .. } = &mut effect.tasks[0].kind {
+            *flag = total;
+        }
+        let color = [51, 102, 153, 204];
+        effect.objects[0].kind = EftObjectKind::Particle(EftParticle {
+            color_rgba: color,
+            color_gradual: true,
+            start_color: [255, 0, 0, 255],
+            end_color: [0, 0, 255, 255],
+            emit_gap: 0.25,
+            prt_life: 2.0,
+            prt_emit: 1,
+            max_prt: 16,
+            ..Default::default()
+        });
+        instance.objects[0].sub_instance = None;
+        instance.objects[0].visible = true;
+        instance.objects[0].base_color = rgba_u8_to_f32(color);
+        instance.objects[0].cur_color = rgba_u8_to_f32(color);
         player
     }
 
