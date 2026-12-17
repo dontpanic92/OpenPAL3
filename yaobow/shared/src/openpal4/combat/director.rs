@@ -31,10 +31,10 @@ use crate::openpal4::{
 };
 
 use super::{
-    presentation::CombatPresentation,
-    ui::{render_combat_hud, CombatHudState, CombatUiAction},
     BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation, CombatCommand, CombatEvent,
     CombatSide, CombatantId,
+    presentation::CombatPresentation,
+    ui::{CombatHudState, CombatUiAction, render_combat_hud},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,18 +422,26 @@ impl Pal4BattleDirector {
                 if let Some(actor_id) = waiting {
                     // `pal4_dump.exe` `0x541500..0x5418ff`: arrow keys cycle the selected target.
                     if target_prev || target_next {
-                        let enemies = self.sim.borrow().alive_ids(CombatSide::Enemy);
-                        if !enemies.is_empty() {
+                        let candidates = {
+                            let sim = self.sim.borrow();
+                            match self.hud.borrow().submenu {
+                                super::ui::CommandSubmenu::SelectTarget(pending) => {
+                                    super::ui::target_pick_candidates(&sim, pending)
+                                }
+                                _ => sim.alive_ids(CombatSide::Enemy),
+                            }
+                        };
+                        if !candidates.is_empty() {
                             let cur = self.selected_target.get();
                             let idx = cur
-                                .and_then(|id| enemies.iter().position(|&e| e == id))
+                                .and_then(|id| candidates.iter().position(|&e| e == id))
                                 .unwrap_or(0);
                             let next_idx = if target_prev {
-                                (idx + enemies.len() - 1) % enemies.len()
+                                (idx + candidates.len() - 1) % candidates.len()
                             } else {
-                                (idx + 1) % enemies.len()
+                                (idx + 1) % candidates.len()
                             };
-                            self.selected_target.set(Some(enemies[next_idx]));
+                            self.selected_target.set(Some(candidates[next_idx]));
                         }
                         return;
                     }
@@ -524,7 +532,26 @@ impl Pal4BattleDirector {
                     } else if key_6 || flee {
                         self.submit_command(actor_id, CombatCommand::Flee);
                     } else if confirm {
-                        if let Some(target) = self.active_target() {
+                        let pending_sel = match self.hud.borrow().submenu {
+                            super::ui::CommandSubmenu::SelectTarget(pending) => Some(pending),
+                            _ => None,
+                        };
+                        if let Some(pending) = pending_sel {
+                            let candidates =
+                                super::ui::target_pick_candidates(&self.sim.borrow(), pending);
+                            let target = self
+                                .selected_target
+                                .get()
+                                .filter(|id| candidates.contains(id))
+                                .or_else(|| candidates.first().copied());
+                            if let Some(target) = target {
+                                let cmd = super::ui::build_targeted_command(pending, target);
+                                self.submit_command(actor_id, cmd);
+                                self.hud
+                                    .borrow_mut()
+                                    .set_submenu(super::ui::CommandSubmenu::Root);
+                            }
+                        } else if let Some(target) = self.active_target() {
                             self.submit_command(actor_id, CombatCommand::Attack { target });
                         }
                     }

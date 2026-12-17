@@ -1093,7 +1093,10 @@ pub fn render_combat_hud(
     action
 }
 
-fn build_targeted_command(pending: PendingTargetAction, target_id: CombatantId) -> CombatCommand {
+pub(super) fn build_targeted_command(
+    pending: PendingTargetAction,
+    target_id: CombatantId,
+) -> CombatCommand {
     match pending {
         PendingTargetAction::Attack => CombatCommand::Attack { target: target_id },
         PendingTargetAction::Magic(magic_id) => CombatCommand::Magic {
@@ -3712,6 +3715,18 @@ struct TargetPickSpec {
     alive_only: bool,
 }
 
+pub(super) fn target_pick_candidates(
+    sim: &BattleSimulation,
+    pending: PendingTargetAction,
+) -> Vec<CombatantId> {
+    let spec = target_pick_spec(pending, &sim.gameplay);
+    sim.combatants
+        .iter()
+        .filter(|c| c.side == spec.side && !c.fled && (!spec.alive_only || c.alive()))
+        .map(|c| c.id)
+        .collect()
+}
+
 fn target_pick_spec(
     pending: PendingTargetAction,
     gameplay: &crate::openpal4::gameplay::GameplayCatalog,
@@ -4509,5 +4524,134 @@ mod tests {
         // Dead overrides Poison and Critical HP -> pure black (0, 0, 0, 1).
         c.hp = 0;
         assert_eq!(role_portrait_tint(&c, true), [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn target_pick_candidates_and_build_command_cover_allies_revive_and_enemies() {
+        use super::super::catalog::CombatCatalog;
+        use super::super::state::{BattleConfig, CombatantStats};
+        use crate::openpal4::gameplay::{GameplayCatalog, MagicDefinition};
+        use std::rc::Rc;
+
+        let mut gp = GameplayCatalog::default();
+        gp.magics.insert(
+            101,
+            MagicDefinition {
+                id: 101,
+                name: "Heal".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 0,
+                consumed_mp: 0,
+                target: 1,      // Single Ally
+                ai_cmd_type: 2, // Cure (alive_only = true)
+            },
+        );
+        gp.magics.insert(
+            102,
+            MagicDefinition {
+                id: 102,
+                name: "Revive".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 0,
+                consumed_mp: 0,
+                target: 1,      // Single Ally
+                ai_cmd_type: 5, // Revive (alive_only = false)
+            },
+        );
+
+        let mk = |id: CombatantId, side: CombatSide, hp: i32| Combatant {
+            id,
+            side,
+            slot: id as usize,
+            role_slot: (side == CombatSide::Player).then_some(id as usize),
+            monster_id: (side == CombatSide::Enemy).then_some(1000 + id as i32),
+            name: format!("C{id}"),
+            model: "101".to_string(),
+            is_boss: false,
+            ai_type: 0,
+            stats: CombatantStats {
+                max_hp: 100,
+                max_mp: 50,
+                ..Default::default()
+            },
+            hp,
+            mp: 50,
+            rage: 0,
+            atb_progress: 0.0,
+            defending: false,
+            fled: false,
+            action_count: 0,
+            pending_extra_attacks: 0,
+            statuses: Vec::new(),
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            physical_atk_target: 0,
+            physical_atk_range: 0,
+            experience_reward: 0,
+            atk_added_rage: 0,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![
+                mk(0, CombatSide::Player, 100),
+                mk(1, CombatSide::Player, 0), // dead ally
+                mk(2, CombatSide::Enemy, 100),
+                mk(3, CombatSide::Enemy, 0), // dead enemy
+            ],
+            BattleConfig::default(),
+        );
+
+        assert_eq!(
+            target_pick_candidates(&sim, PendingTargetAction::Attack),
+            vec![2]
+        );
+        assert_eq!(
+            target_pick_candidates(&sim, PendingTargetAction::Magic(101)),
+            vec![0]
+        );
+        assert_eq!(
+            target_pick_candidates(&sim, PendingTargetAction::Magic(102)),
+            vec![0, 1]
+        );
+        assert_eq!(
+            build_targeted_command(PendingTargetAction::Magic(102), 1),
+            CombatCommand::Magic {
+                magic_id: 102,
+                target: CombatTarget::Single(1),
+            }
+        );
+        assert_eq!(
+            build_targeted_command(PendingTargetAction::Stunt(301), 2),
+            CombatCommand::Stunt {
+                stunt_id: 301,
+                target: CombatTarget::Single(2),
+            }
+        );
+        assert_eq!(
+            build_targeted_command(PendingTargetAction::Item(201), 1),
+            CombatCommand::Item {
+                item_id: 201,
+                target: CombatTarget::Single(1),
+            }
+        );
     }
 }

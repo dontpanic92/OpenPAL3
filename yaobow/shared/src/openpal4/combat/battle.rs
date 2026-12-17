@@ -59,12 +59,17 @@ impl BattleSimulation {
         catalog: Rc<CombatCatalog>,
         state: &Pal4PersistentState,
         monster_ids: &[i32],
-        config: BattleConfig,
+        mut config: BattleConfig,
     ) -> Result<Self> {
         ensure!(
             !monster_ids.is_empty(),
             "cannot start combat with 0 monsters"
         );
+        // Native `giPlayerForbidenSkill` is stored on persistent role state and applies to
+        // every combat (both scripted `giStartCombat` and world encounters).
+        config
+            .forbidden_skills
+            .extend(state.forbidden_skills().iter().copied());
         let rng = CombatRng::new(config.rng_seed);
         let mut combatants = Vec::new();
         let mut reserve = Vec::new();
@@ -5152,6 +5157,57 @@ mod tests {
                 }
             )),
             "auto_fight player must dispatch through cbRoleAi (onRoleReady 0x57b500), got {events:?}"
+        );
+    }
+
+    #[test]
+    fn from_party_and_monsters_merges_persistent_forbidden_skills() {
+        use crate::openpal4::combat::catalog::MonsterDefinition;
+        use crate::openpal4::gameplay::StuntDefinition;
+        use crate::openpal4::states::persistent_state::Pal4PersistentState;
+
+        let mut gp = GameplayCatalog::default();
+        gp.stunts.insert(
+            901,
+            StuntDefinition {
+                id: 901,
+                name: "ForbiddenStunt".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [1, 0, 0, 0],
+                consumed_rage: 0,
+                ai_cmd_type: 0,
+                target: 2,
+            },
+        );
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            1001,
+            MonsterDefinition {
+                id: 1001,
+                name: "Slime".to_string(),
+                ..Default::default()
+            },
+        );
+
+        let mut state = Pal4PersistentState::new("PAL4".to_string());
+        state.player_mut(0).in_team = true;
+        state.player_mut(0).level = 10;
+        state.set_player_forbidden_skill(0, 901, true);
+
+        // Pass BattleConfig::default() (empty forbidden_skills, like world encounters).
+        let sim = BattleSimulation::from_party_and_monsters(
+            Rc::new(gp),
+            Rc::new(catalog),
+            &state,
+            &[1001],
+            BattleConfig::default(),
+        )
+        .expect("sim should construct");
+
+        assert!(
+            sim.is_skill_forbidden(0, 901),
+            "persistent giPlayerForbidenSkill must apply even when BattleConfig::forbidden_skills is empty"
         );
     }
 }
