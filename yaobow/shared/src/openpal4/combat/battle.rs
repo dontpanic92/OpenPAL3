@@ -59,12 +59,31 @@ impl BattleSimulation {
         catalog: Rc<CombatCatalog>,
         state: &Pal4PersistentState,
         monster_ids: &[i32],
+        config: BattleConfig,
+    ) -> Result<Self> {
+        let slots: Vec<(i32, usize)> = monster_ids
+            .iter()
+            .enumerate()
+            .map(|(slot, &id)| (id, slot))
+            .collect();
+        Self::from_party_and_monster_slots(gameplay, catalog, state, &slots, config)
+    }
+
+    /// Builds a battle preserving explicit `(monster_id, slot_0_to_5)` formation
+    /// slots (`pal4_dump.exe` `0x574d6f..0x574fa7`):
+    /// - When only 1 party member is in the team, places them in center slot `1`
+    ///   (`0x574f92..0x574f9a`).
+    /// - First places monsters whose requested `slot < 6` is free into that exact
+    ///   slot, then assigns remaining/auto (`>= 6` or colliding) monsters to the
+    ///   first free slot in `0..6` (`0x574d6f..0x574ed8`).
+    pub fn from_party_and_monster_slots(
+        gameplay: Rc<GameplayCatalog>,
+        catalog: Rc<CombatCatalog>,
+        state: &Pal4PersistentState,
+        monsters: &[(i32, usize)],
         mut config: BattleConfig,
     ) -> Result<Self> {
-        ensure!(
-            !monster_ids.is_empty(),
-            "cannot start combat with 0 monsters"
-        );
+        ensure!(!monsters.is_empty(), "cannot start combat with 0 monsters");
         // Native `giPlayerForbidenSkill` is stored on persistent role state and applies to
         // every combat (both scripted `giStartCombat` and world encounters).
         config
@@ -81,6 +100,7 @@ impl BattleSimulation {
         if ordered_roles.is_empty() {
             ordered_roles.push(0);
         }
+        let solo_party = ordered_roles.len() == 1;
 
         for (idx, role_slot) in ordered_roles.into_iter().enumerate() {
             let member = state.player(role_slot).cloned().unwrap_or_default();
@@ -163,7 +183,7 @@ impl BattleSimulation {
                 combatants.push(Combatant {
                     id: next_id,
                     side: CombatSide::Player,
-                    slot: idx,
+                    slot: if solo_party { 1 } else { idx },
                     role_slot: Some(role_slot),
                     monster_id: None,
                     name,
@@ -215,7 +235,25 @@ impl BattleSimulation {
         }
 
         let mut any_boss = false;
-        for (slot, &monster_id) in monster_ids.iter().take(MAX_ENEMIES).enumerate() {
+        let mut used_slots = [false; MAX_ENEMIES];
+        let mut placed_monsters: Vec<(i32, usize)> =
+            Vec::with_capacity(monsters.len().min(MAX_ENEMIES));
+        let mut deferred_monsters: Vec<i32> = Vec::new();
+        for &(monster_id, req_slot) in monsters.iter().take(MAX_ENEMIES) {
+            if req_slot < MAX_ENEMIES && !used_slots[req_slot] {
+                used_slots[req_slot] = true;
+                placed_monsters.push((monster_id, req_slot));
+            } else {
+                deferred_monsters.push(monster_id);
+            }
+        }
+        for monster_id in deferred_monsters {
+            if let Some(free_slot) = used_slots.iter().position(|&used| !used) {
+                used_slots[free_slot] = true;
+                placed_monsters.push((monster_id, free_slot));
+            }
+        }
+        for (monster_id, slot) in placed_monsters {
             let def = catalog
                 .monsters
                 .get(&monster_id)
@@ -5209,5 +5247,79 @@ mod tests {
             sim.is_skill_forbidden(0, 901),
             "persistent giPlayerForbidenSkill must apply even when BattleConfig::forbidden_skills is empty"
         );
+    }
+
+    #[test]
+    fn formation_slots_center_solo_player_and_preserve_monster_slots() {
+        use crate::openpal4::combat::catalog::MonsterDefinition;
+        use crate::openpal4::states::persistent_state::Pal4PersistentState;
+
+        let mut catalog = CombatCatalog::default();
+        for id in [1001, 1002, 1003] {
+            catalog.monsters.insert(
+                id,
+                MonsterDefinition {
+                    id,
+                    name: format!("M{id}"),
+                    ..Default::default()
+                },
+            );
+        }
+        let catalog = Rc::new(catalog);
+        let gp = Rc::new(GameplayCatalog::default());
+
+        // Solo party member -> center formation slot 1 (`0x574f92..0x574f9a`).
+        let mut solo_state = Pal4PersistentState::new("PAL4".to_string());
+        solo_state.player_mut(0).in_team = true;
+        let sim_solo = BattleSimulation::from_party_and_monster_slots(
+            gp.clone(),
+            catalog.clone(),
+            &solo_state,
+            &[(1001, 4), (1002, 1), (1003, 6)],
+            BattleConfig::default(),
+        )
+        .expect("solo sim should construct");
+
+        let p0 = sim_solo
+            .combatants
+            .iter()
+            .find(|c| c.side == CombatSide::Player)
+            .unwrap();
+        assert_eq!(
+            p0.slot, 1,
+            "solo party member must spawn in center formation slot 1"
+        );
+
+        let enemy_slots: Vec<(i32, usize)> = sim_solo
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Enemy)
+            .map(|c| (c.monster_id.unwrap(), c.slot))
+            .collect();
+        assert_eq!(
+            enemy_slots,
+            vec![(1001, 4), (1002, 1), (1003, 0)],
+            "explicit slots (4, 1) must be preserved and auto slot (>=6) must fill first free slot (0)"
+        );
+
+        // Multi-member party -> sequential formation slots 0, 1.
+        let mut duo_state = Pal4PersistentState::new("PAL4".to_string());
+        duo_state.player_mut(0).in_team = true;
+        duo_state.player_mut(1).in_team = true;
+        let sim_duo = BattleSimulation::from_party_and_monster_slots(
+            gp,
+            catalog,
+            &duo_state,
+            &[(1001, 1)],
+            BattleConfig::default(),
+        )
+        .expect("duo sim should construct");
+        let player_slots: Vec<usize> = sim_duo
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Player)
+            .map(|c| c.slot)
+            .collect();
+        assert_eq!(player_slots, vec![0, 1]);
     }
 }

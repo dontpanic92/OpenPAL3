@@ -100,22 +100,22 @@ impl Pal4BattleDirector {
         if let Some(seed) = request.seed {
             config.rng_seed = seed;
         }
-        let mut monster_ids: Vec<i32> = request.monsters.iter().map(|&(id, _)| id).collect();
-        if monster_ids.is_empty() {
+        let mut monsters = request.monsters;
+        if monsters.is_empty() {
             // Fallback to first monster in catalog if script called giStartCombat without monsters.
             if let Some(&first_id) = catalog.monsters.keys().next() {
-                monster_ids.push(first_id);
+                monsters.push((first_id, 1));
             } else {
-                monster_ids.push(1);
+                monsters.push((1, 1));
             }
         }
         let sim = {
             let sess = session.borrow();
-            BattleSimulation::from_party_and_monsters(
+            BattleSimulation::from_party_and_monster_slots(
                 gameplay,
                 catalog,
                 sess.state(),
-                &monster_ids,
+                &monsters,
                 config,
             )
             .expect("Pal4BattleDirector: failed to construct BattleSimulation")
