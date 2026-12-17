@@ -440,6 +440,10 @@ pub struct CombatHudState {
     pub submenu: CommandSubmenu,
     pub last_turn_actor: Option<CombatantId>,
     pub submenu_scroll: usize,
+    pub submenu_selected: usize,
+    pub submenu_nav_delta: i32,
+    pub submenu_tab_delta: i32,
+    pub submenu_confirm: bool,
     pub magic_element_filter: Option<usize>,
     pub item_category_filter: Option<i32>,
     pub portraits: Option<CombatPortraitAtlas>,
@@ -539,6 +543,10 @@ impl CombatHudState {
         if self.submenu != next {
             self.submenu = next;
             self.submenu_scroll = 0;
+            self.submenu_selected = 0;
+            self.submenu_nav_delta = 0;
+            self.submenu_tab_delta = 0;
+            self.submenu_confirm = false;
         }
     }
 }
@@ -2038,6 +2046,12 @@ fn render_command_panel(
     let x0 = 16.0;
     let panel_w = 212.0;
 
+    // Right-click cancels any open combat submenu back to the root action console.
+    if hud.submenu != CommandSubmenu::Root && ui.mouse_clicked(1) {
+        hud.set_submenu(CommandSubmenu::Root);
+        return None;
+    }
+
     match hud.submenu {
         CommandSubmenu::Root => {
             // Native CEGUI CombatActionConsoleWindow.xml radial 6-button console when loaded.
@@ -2309,7 +2323,17 @@ fn render_command_panel(
                     })
                 })
             };
-            let active_elem = resolve_combat_magic_tab(hud.magic_element_filter, has_magic_in_elem);
+            let mut active_elem =
+                resolve_combat_magic_tab(hud.magic_element_filter, has_magic_in_elem);
+            let tab_delta = std::mem::take(&mut hud.submenu_tab_delta);
+            if tab_delta != 0 {
+                let next = cycle_combat_magic_tab(active_elem, tab_delta, has_magic_in_elem);
+                if next != active_elem {
+                    active_elem = next;
+                    hud.submenu_scroll = 0;
+                    hud.submenu_selected = 0;
+                }
+            }
             hud.magic_element_filter = Some(active_elem);
             let magic_layout = hud.layouts.as_ref().and_then(|l| l.magic_select.as_ref());
             let (list_rect, desc_rect, using_cegui) = if let Some(ml) = magic_layout {
@@ -2420,6 +2444,8 @@ fn render_command_panel(
                 .iter()
                 .map(|(_, lbl, ok, _, _)| (lbl.as_str(), *ok))
                 .collect();
+            let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
+            let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
             let (picked_idx, hovered_idx) = render_scrollable_list(
                 ui,
                 list_rect.x,
@@ -2428,12 +2454,18 @@ fn render_command_panel(
                 list_rect.h.max(56.0),
                 &row_labels,
                 &mut hud.submenu_scroll,
+                &mut hud.submenu_selected,
+                nav_delta,
+                kb_confirm,
                 mx,
                 my,
                 clicked,
                 "没有符合条件的仙术",
             );
-            if let (Some(dr), Some(hi)) = (desc_rect, hovered_idx) {
+            let desc_idx = hovered_idx.or_else(|| {
+                (!entries.is_empty()).then_some(hud.submenu_selected.min(entries.len() - 1))
+            });
+            if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
                 let desc = &entries[hi].4;
                 if !desc.is_empty() {
                     if !using_cegui {
@@ -2567,6 +2599,9 @@ fn render_command_panel(
                 .iter()
                 .map(|(_, lbl, ok, _, _)| (lbl.as_str(), *ok))
                 .collect();
+            hud.submenu_tab_delta = 0;
+            let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
+            let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
             let (picked_idx, hovered_idx) = render_scrollable_list(
                 ui,
                 list_rect.x,
@@ -2575,12 +2610,18 @@ fn render_command_panel(
                 list_rect.h.max(56.0),
                 &row_labels,
                 &mut hud.submenu_scroll,
+                &mut hud.submenu_selected,
+                nav_delta,
+                kb_confirm,
                 mx,
                 my,
                 clicked,
                 "没有可用特技",
             );
-            if let (Some(dr), Some(hi)) = (desc_rect, hovered_idx) {
+            let desc_idx = hovered_idx.or_else(|| {
+                (!entries.is_empty()).then_some(hud.submenu_selected.min(entries.len() - 1))
+            });
+            if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
                 let desc = &entries[hi].4;
                 if !desc.is_empty() {
                     if !using_cegui {
@@ -2620,7 +2661,16 @@ fn render_command_panel(
                         && combat_item_count(sim, state, pid) > 0
                 })
             };
-            let active_cat = resolve_combat_item_tab(hud.item_category_filter, tab_has_items);
+            let mut active_cat = resolve_combat_item_tab(hud.item_category_filter, tab_has_items);
+            let tab_delta = std::mem::take(&mut hud.submenu_tab_delta);
+            if tab_delta != 0 {
+                let next = cycle_combat_item_tab(active_cat, tab_delta, tab_has_items);
+                if next != active_cat {
+                    active_cat = next;
+                    hud.submenu_scroll = 0;
+                    hud.submenu_selected = 0;
+                }
+            }
             hud.item_category_filter = Some(active_cat);
 
             let (list_rect, desc_rect, using_cegui) = if let Some(pl) = prop_layout {
@@ -2702,6 +2752,8 @@ fn render_command_panel(
                 .iter()
                 .map(|(_, lbl, ok, _, _)| (lbl.as_str(), *ok))
                 .collect();
+            let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
+            let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
             let (picked_idx, hovered_idx) = render_scrollable_list(
                 ui,
                 list_rect.x,
@@ -2710,12 +2762,18 @@ fn render_command_panel(
                 list_rect.h.max(56.0),
                 &row_labels,
                 &mut hud.submenu_scroll,
+                &mut hud.submenu_selected,
+                nav_delta,
+                kb_confirm,
                 mx,
                 my,
                 clicked,
                 "没有可用战斗物品",
             );
-            if let (Some(dr), Some(hi)) = (desc_rect, hovered_idx) {
+            let desc_idx = hovered_idx.or_else(|| {
+                (!entries.is_empty()).then_some(hud.submenu_selected.min(entries.len() - 1))
+            });
+            if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
                 let desc = &entries[hi].4;
                 if !desc.is_empty() {
                     if !using_cegui {
@@ -3925,6 +3983,25 @@ fn resolve_combat_magic_tab(current: Option<usize>, has_magic: impl Fn(usize) ->
     (0..5).find(|&e| has_magic(e)).unwrap_or(0)
 }
 
+/// Native `CombatMagicSelectWindow::onKeyDown` (`pal4_dump.exe` `0x552940..0x552979`):
+/// Left (`delta < 0`, `0x553720`) / Right (`delta > 0`, `0x552660`) cycles through
+/// populated element tabs `0..5` (Water/Fire/Thunder/Air/Earth), wrapping around.
+fn cycle_combat_magic_tab(current: usize, delta: i32, has_magic: impl Fn(usize) -> bool) -> usize {
+    if delta == 0 {
+        return current.min(4);
+    }
+    let step: isize = if delta > 0 { 1 } else { -1 };
+    let mut idx = (current.min(4)) as isize;
+    for _ in 0..5 {
+        idx = (idx + step).rem_euclid(5);
+        let cand = idx as usize;
+        if has_magic(cand) {
+            return cand;
+        }
+    }
+    current.min(4)
+}
+
 /// Native `CombatMagicSelectWindow::refreshList` (`0x55203d`) and
 /// `CombatStuntSelectWindow::refreshList` (`0x553e1d`): skip entries whose
 /// `AI_CMD_TYPE` is `3` or `6` (non-combat / passive / field-only).
@@ -3960,6 +4037,61 @@ fn resolve_combat_item_tab<F: Fn(i32) -> bool>(current: Option<i32>, has_items: 
         }
     }
     TABS.into_iter().find(|&c| has_items(c)).unwrap_or(0)
+}
+
+/// Native `CombatPropertySelectWindow::onKeyDown` (`pal4_dump.exe` `0x5537a1..0x5537d3`):
+/// Left (`delta < 0`, `0x553720`) / Right (`delta > 0`, `0x5536e0`) cycles through
+/// populated item tabs in native order `[Cure(0), Auxiliary(2), Attackable(1)]`.
+fn cycle_combat_item_tab<F: Fn(i32) -> bool>(current: i32, delta: i32, has_items: F) -> i32 {
+    const TABS: [i32; 3] = [0, 2, 1];
+    let pos = TABS.iter().position(|&c| c == current).unwrap_or(0) as isize;
+    if delta == 0 {
+        return TABS[pos as usize];
+    }
+    let step: isize = if delta > 0 { 1 } else { -1 };
+    let mut idx = pos;
+    for _ in 0..TABS.len() {
+        idx = (idx + step).rem_euclid(TABS.len() as isize);
+        let cand = TABS[idx as usize];
+        if has_items(cand) {
+            return cand;
+        }
+    }
+    TABS[pos as usize]
+}
+
+/// Advances keyboard list selection by `delta` (`Up`/`Down` in `0x552980`, `0x5537da`, `0x554659`)
+/// and keeps `*scroll` tracking `*selected` within the visible viewport.
+fn step_submenu_selection(
+    selected: &mut usize,
+    scroll: &mut usize,
+    len: usize,
+    visible: usize,
+    delta: i32,
+) {
+    if len == 0 {
+        *selected = 0;
+        *scroll = 0;
+        return;
+    }
+    if *selected >= len {
+        *selected = len - 1;
+    }
+    if delta > 0 {
+        *selected = (*selected + 1) % len;
+    } else if delta < 0 {
+        *selected = (*selected + len - 1) % len;
+    }
+    let vis = visible.max(1);
+    let max_scroll = len.saturating_sub(vis);
+    if *selected < *scroll {
+        *scroll = *selected;
+    } else if *selected >= *scroll + vis {
+        *scroll = (*selected + 1).saturating_sub(vis);
+    }
+    if *scroll > max_scroll {
+        *scroll = max_scroll;
+    }
 }
 
 /// Native `CombatPropertySelectWindow::refreshList` (`0x552fa5..0x55301f`):
@@ -4194,8 +4326,8 @@ fn grade_sprite_name(grade: CombatGrade) -> (&'static str, &'static str) {
     }
 }
 
-/// Scrollable submenu list with mouse-wheel support, scrollbar thumb, and ▲/▼ buttons.
-/// Returns `(clicked_index, hovered_index)`.
+/// Scrollable submenu list with mouse-wheel support, keyboard Up/Down/Enter selection,
+/// scrollbar thumb, and ▲/▼ buttons. Returns `(clicked_or_confirmed_index, hovered_index)`.
 #[allow(clippy::too_many_arguments)]
 fn render_scrollable_list(
     ui: &ComRc<IUiHost>,
@@ -4205,6 +4337,9 @@ fn render_scrollable_list(
     h: f32,
     items: &[(&str, bool)],
     scroll: &mut usize,
+    selected: &mut usize,
+    nav_delta: i32,
+    kb_confirm: bool,
     mx: f32,
     my: f32,
     clicked: bool,
@@ -4212,6 +4347,7 @@ fn render_scrollable_list(
 ) -> (Option<usize>, Option<usize>) {
     if items.is_empty() {
         *scroll = 0;
+        *selected = 0;
         ui.text_at_small(x + 6.0, y + 14.0, 0.7, 0.72, 0.76, 1.0, empty_label);
         return (None, None);
     }
@@ -4222,6 +4358,7 @@ fn render_scrollable_list(
     if *scroll > max_scroll {
         *scroll = max_scroll;
     }
+    step_submenu_selection(selected, scroll, items.len(), visible, nav_delta);
 
     // Mouse-wheel scrolling when pointer is over the list region.
     let over_list = mx >= x && mx <= x + w && my >= y && my <= y + h;
@@ -4247,12 +4384,27 @@ fn render_scrollable_list(
         let is_hov = mx >= x && mx <= x + item_w && my >= ry && my <= ry + row_h;
         if is_hov {
             hovered = Some(idx);
+            *selected = idx;
         }
+        let is_selected = *selected == idx;
         if draw_button(
-            ui, x, ry, item_w, row_h, label, mx, my, clicked, enabled, false,
+            ui,
+            x,
+            ry,
+            item_w,
+            row_h,
+            label,
+            mx,
+            my,
+            clicked,
+            enabled,
+            is_selected,
         ) {
             picked = Some(idx);
         }
+    }
+    if picked.is_none() && kb_confirm && items.get(*selected).is_some_and(|&(_, ok)| ok) {
+        picked = Some(*selected);
     }
 
     if need_bar {
@@ -4525,6 +4677,22 @@ mod tests {
         assert_eq!(resolve_combat_magic_tab(Some(4), |e| e == 2 || e == 4), 4);
         assert_eq!(resolve_combat_magic_tab(Some(3), |e| e == 2 || e == 4), 2);
         assert_eq!(resolve_combat_magic_tab(None, |_| false), 0);
+
+        // Native Left/Right tab cycling (`0x552940`/`0x5537a1`) skips empty tabs & wraps.
+        assert_eq!(cycle_combat_magic_tab(2, 1, |e| e == 2 || e == 4), 4);
+        assert_eq!(cycle_combat_magic_tab(4, 1, |e| e == 2 || e == 4), 2);
+        assert_eq!(cycle_combat_magic_tab(2, -1, |e| e == 2 || e == 4), 4);
+        assert_eq!(cycle_combat_item_tab(0, 1, |c| c == 0 || c == 1), 1);
+        assert_eq!(cycle_combat_item_tab(1, 1, |c| c == 0 || c == 1), 0);
+        assert_eq!(cycle_combat_item_tab(0, -1, |c| c == 0 || c == 2), 2);
+
+        // Native Up/Down list cursor (`0x552980`/`0x5537da`/`0x554659`) tracks viewport scroll.
+        let mut sel = 0usize;
+        let mut scroll = 0usize;
+        step_submenu_selection(&mut sel, &mut scroll, 6, 3, -1);
+        assert_eq!((sel, scroll), (5, 3));
+        step_submenu_selection(&mut sel, &mut scroll, 6, 3, 1);
+        assert_eq!((sel, scroll), (0, 0));
     }
 
     #[test]

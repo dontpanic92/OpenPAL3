@@ -369,10 +369,12 @@ impl Pal4BattleDirector {
         let key_f1 = input.get_key_state(Key::F1).pressed();
         let key_f2 = input.get_key_state(Key::F2).pressed();
         let key_f3 = input.get_key_state(Key::F3).pressed();
-        let target_prev =
-            input.get_key_state(Key::Left).pressed() || input.get_key_state(Key::Up).pressed();
-        let target_next =
-            input.get_key_state(Key::Right).pressed() || input.get_key_state(Key::Down).pressed();
+        let key_left = input.get_key_state(Key::Left).pressed();
+        let key_right = input.get_key_state(Key::Right).pressed();
+        let key_up = input.get_key_state(Key::Up).pressed();
+        let key_down = input.get_key_state(Key::Down).pressed();
+        let target_prev = key_left || key_up;
+        let target_next = key_right || key_down;
         let defend = input.get_key_state(Key::D).pressed();
         let flee = input.get_key_state(Key::F).pressed();
         let auto_toggle = input.get_key_state(Key::A).pressed();
@@ -420,6 +422,44 @@ impl Pal4BattleDirector {
                     }
                 };
                 if let Some(actor_id) = waiting {
+                    if cancel {
+                        self.hud
+                            .borrow_mut()
+                            .set_submenu(super::ui::CommandSubmenu::Root);
+                        return;
+                    }
+                    // `pal4_dump.exe` `CombatMagicSelectWindow` (`0x552920`),
+                    // `CombatPropertySelectWindow` (`0x553780`), and `CombatStuntSelectWindow`
+                    // (`0x554640`): Left/Right switch tabs, Up/Down move list cursor, Enter confirms.
+                    let in_list_submenu = matches!(
+                        self.hud.borrow().submenu,
+                        super::ui::CommandSubmenu::Magic
+                            | super::ui::CommandSubmenu::Item
+                            | super::ui::CommandSubmenu::Stunt
+                    );
+                    if in_list_submenu {
+                        let mut hud = self.hud.borrow_mut();
+                        if key_left {
+                            hud.submenu_tab_delta = -1;
+                            return;
+                        }
+                        if key_right {
+                            hud.submenu_tab_delta = 1;
+                            return;
+                        }
+                        if key_up {
+                            hud.submenu_nav_delta = -1;
+                            return;
+                        }
+                        if key_down {
+                            hud.submenu_nav_delta = 1;
+                            return;
+                        }
+                        if confirm {
+                            hud.submenu_confirm = true;
+                            return;
+                        }
+                    }
                     // `pal4_dump.exe` `0x541500..0x5418ff`: arrow keys cycle the selected target.
                     if target_prev || target_next {
                         let candidates = {
@@ -443,12 +483,6 @@ impl Pal4BattleDirector {
                             };
                             self.selected_target.set(Some(candidates[next_idx]));
                         }
-                        return;
-                    }
-                    if cancel {
-                        self.hud
-                            .borrow_mut()
-                            .set_submenu(super::ui::CommandSubmenu::Root);
                         return;
                     }
                     // `pal4_dump.exe` `0x5419c1..0x541b83`: F1/F2/F3 swap active party slots 0/1/2.
