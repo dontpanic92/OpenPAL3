@@ -487,9 +487,12 @@ impl Pal4BattleDirector {
                     if key_r {
                         let repeat_cmd = {
                             let sess = self.session.borrow();
-                            self.sim.borrow().build_repeat_command(actor_id, |id| {
-                                sess.state().equipment_count(id)
-                            })
+                            let state = sess.state();
+                            self.sim.borrow().build_repeat_command(
+                                actor_id,
+                                |id| state.equipment_count(id),
+                                state.money(),
+                            )
                         };
                         if let Some(cmd) = repeat_cmd {
                             self.submit_command(actor_id, cmd);

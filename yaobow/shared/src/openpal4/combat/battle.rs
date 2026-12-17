@@ -50,8 +50,9 @@ pub struct BattleSimulation {
     pub consumed_money: i32,
     /// Active mid-battle scripted dialogue pausing ATB until dismissed (`speaker`, `text`).
     pub active_dialogue: Option<(String, String)>,
-    /// Per-actor last executed non-swap player command (`pal4_dump.exe` `0x539ea0` / `0x57bab0` `R` key).
-    pub last_commands: HashMap<CombatantId, CombatCommand>,
+    /// Per-role (`role_slot`, matching `pal4_dump.exe` `0x539ea0` `[cbRole + 0x524]`) last
+    /// executed non-swap player command (`0x57bab0` `R` key).
+    pub last_commands: HashMap<usize, CombatCommand>,
     pub rng: CombatRng,
 }
 
@@ -640,24 +641,53 @@ impl BattleSimulation {
         );
         let events = self.execute_command(actor_id, command.clone())?;
         if !matches!(command, CombatCommand::Swap { .. }) {
-            self.last_commands.insert(actor_id, command);
+            if let Some(actor) = self.combatant(actor_id) {
+                let key = actor.role_slot.unwrap_or(actor.id as usize);
+                self.last_commands.insert(key, command);
+            }
         }
         Ok(events)
     }
 
+    /// Remaining inventory count for `item_id` during the current battle
+    /// (`base_count + stolen - consumed`).
+    pub fn live_item_count(&self, base_count: i32, item_id: i32) -> i32 {
+        let stolen: i32 = self
+            .stolen_items
+            .iter()
+            .filter(|(id, _)| *id == item_id)
+            .map(|(_, c)| *c)
+            .sum();
+        let consumed: i32 = self
+            .consumed_items
+            .iter()
+            .filter(|(id, _)| *id == item_id)
+            .map(|(_, c)| *c)
+            .sum();
+        base_count + stolen - consumed
+    }
+
+    /// Remaining party money during the current battle (`base_money + stolen - consumed`).
+    pub fn live_money(&self, base_money: i32) -> i32 {
+        base_money + self.stolen_money - self.consumed_money
+    }
+
     /// Rebuilds the actor's last non-swap command for the `R` (Repeat) hotkey
-    /// (`pal4_dump.exe` `0x57bab0` -> `0x539ea0`), re-validating resource costs,
-    /// status restrictions, and dead single targets.
+    /// (`pal4_dump.exe` `0x57bab0` -> `0x539ea0`), re-validating resource costs
+    /// (including live consumed/stolen items and money), status restrictions,
+    /// and dead/concealed/fled single targets.
     pub fn build_repeat_command(
         &self,
         actor_id: CombatantId,
-        item_count: impl Fn(i32) -> i32,
+        base_item_count: impl Fn(i32) -> i32,
+        base_money: i32,
     ) -> Option<CombatCommand> {
         let actor = self.combatant(actor_id)?;
         if !actor.alive() || actor.side != CombatSide::Player {
             return None;
         }
-        let prev = self.last_commands.get(&actor_id)?.clone();
+        let key = actor.role_slot.unwrap_or(actor.id as usize);
+        let prev = self.last_commands.get(&key)?.clone();
         let retarget = |target: CombatTarget, allow_dead: bool| -> Option<CombatTarget> {
             match target {
                 CombatTarget::Single(tid) => {
@@ -721,6 +751,20 @@ impl BattleSimulation {
                 if actor.rage < stunt.consumed_rage {
                     return None;
                 }
+                if let Some(meta) = self.catalog.stunt_meta.get(&stunt_id) {
+                    if meta.consumed_money > 0 && self.live_money(base_money) < meta.consumed_money
+                    {
+                        return None;
+                    }
+                    for &(item_id, count) in &meta.consumed_items {
+                        if item_id > 0
+                            && count > 0
+                            && self.live_item_count(base_item_count(item_id), item_id) < count
+                        {
+                            return None;
+                        }
+                    }
+                }
                 let is_revive = self
                     .catalog
                     .stunt_meta
@@ -730,7 +774,9 @@ impl BattleSimulation {
                 Some(CombatCommand::Stunt { stunt_id, target })
             }
             CombatCommand::Item { item_id, target } => {
-                if !actor.can_use_item() || item_count(item_id) <= 0 {
+                if !actor.can_use_item()
+                    || self.live_item_count(base_item_count(item_id), item_id) <= 0
+                {
                     return None;
                 }
                 let is_revive = self
@@ -4876,7 +4922,7 @@ mod tests {
             BattleConfig::default(),
         );
         sim.phase = BattlePhase::AwaitingPlayerCommand(0);
-        assert!(sim.build_repeat_command(0, |_| 0).is_none());
+        assert!(sim.build_repeat_command(0, |_| 0, 0).is_none());
 
         // Cast magic on enemy 1 (consumes 20 MP -> 5 MP left).
         sim.submit_command(
@@ -4888,13 +4934,13 @@ mod tests {
         )
         .unwrap();
         // Not enough MP left (5 < 20) -> repeat returns None (`0x57baf8`).
-        assert!(sim.build_repeat_command(0, |_| 0).is_none());
+        assert!(sim.build_repeat_command(0, |_| 0, 0).is_none());
 
         // Restore MP and kill enemy 1 -> repeat automatically re-targets alive enemy 2.
         sim.combatant_mut(0).unwrap().mp = 50;
         sim.combatant_mut(1).unwrap().hp = 0;
         assert_eq!(
-            sim.build_repeat_command(0, |_| 0),
+            sim.build_repeat_command(0, |_| 0, 0),
             Some(CombatCommand::Magic {
                 magic_id: 7001,
                 target: CombatTarget::Single(2),
@@ -5915,7 +5961,7 @@ mod tests {
         sim.last_commands
             .insert(0, CombatCommand::Attack { target: 2 });
         assert_eq!(
-            sim.build_repeat_command(0, |_| 0),
+            sim.build_repeat_command(0, |_| 0, 0),
             Some(CombatCommand::Attack { target: 3 }),
             "Repeat must retarget away from Concealed enemy 2 to visible enemy 3"
         );
@@ -5931,7 +5977,7 @@ mod tests {
             },
         );
         assert_eq!(
-            sim.build_repeat_command(0, |_| 0),
+            sim.build_repeat_command(0, |_| 0, 0),
             Some(CombatCommand::Magic {
                 magic_id: 9901,
                 target: CombatTarget::Single(0),
@@ -5948,6 +5994,160 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, CombatEvent::AttackPerformed { target: 2, .. })),
             "dead-target fallback must not retarget onto Concealed enemy 2"
+        );
+    }
+
+    #[test]
+    fn repeat_is_per_role_across_swap_and_validates_live_item_and_money_costs() {
+        use crate::openpal4::combat::catalog::CombatStuntMeta;
+        use crate::openpal4::gameplay::StuntDefinition;
+
+        let mut gp = GameplayCatalog::default();
+        gp.stunts.insert(
+            8801,
+            StuntDefinition {
+                id: 8801,
+                name: "MoneyItemStunt".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [0; 4],
+                consumed_rage: 10,
+                ai_cmd_type: 0,
+                target: 2,
+            },
+        );
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            4001,
+            crate::openpal4::combat::catalog::MonsterDefinition {
+                id: 4001,
+                name: "TestMob".to_string(),
+                level: 1,
+                stats: {
+                    let mut s = crate::openpal4::gameplay::CharacterStats::default();
+                    s.integers.insert("CA_MAX_HP".to_string(), 500);
+                    s.integers.insert("CA_PHYSICS".to_string(), 10);
+                    s.integers.insert("CA_SPEED".to_string(), 20);
+                    s
+                },
+                ..Default::default()
+            },
+        );
+        catalog.stunt_meta.insert(
+            8801,
+            CombatStuntMeta {
+                attached_skill: 0,
+                consumed_money: 500,
+                consumed_items: [(3010, 2), (0, 0), (0, 0), (0, 0), (0, 0)],
+                ..Default::default()
+            },
+        );
+
+        let mut state = Pal4PersistentState::new("PAL4".to_string());
+        for slot in 0..4 {
+            state.player_mut(slot).in_team = true;
+            state.player_mut(slot).hp = 500;
+        }
+        let mut sim = BattleSimulation::from_party_and_monsters(
+            Rc::new(gp),
+            Rc::new(catalog),
+            &state,
+            &[4001],
+            BattleConfig::default(),
+        )
+        .unwrap();
+        let enemy_id = sim.alive_ids(CombatSide::Enemy)[0];
+
+        // Role 0 (actor_id 0) executes an Attack, then swaps with reserve role 3.
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        sim.submit_command(0, CombatCommand::Attack { target: enemy_id })
+            .unwrap();
+        assert_eq!(
+            sim.build_repeat_command(0, |_| 0, 0),
+            Some(CombatCommand::Attack { target: enemy_id })
+        );
+
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        sim.submit_command(
+            0,
+            CombatCommand::Swap {
+                out_actor: Some(0),
+                reserve_role_slot: 3,
+            },
+        )
+        .unwrap();
+        // Incoming role 3 (reusing actor_id 0) has no last command yet (`0x539ea0`).
+        assert_eq!(
+            sim.build_repeat_command(0, |_| 0, 0),
+            None,
+            "swapping in reserve role 3 must not inherit outgoing role 0's last_commands"
+        );
+        // Swapping role 0 back restores role 0's own last command.
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        sim.submit_command(
+            0,
+            CombatCommand::Swap {
+                out_actor: Some(0),
+                reserve_role_slot: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            sim.build_repeat_command(0, |_| 0, 0),
+            Some(CombatCommand::Attack { target: enemy_id })
+        );
+
+        // Live item stock check: base count 1, consumed 1 -> live count 0 -> Repeat blocked.
+        sim.last_commands.insert(
+            0,
+            CombatCommand::Item {
+                item_id: 3001,
+                target: CombatTarget::Single(0),
+            },
+        );
+        sim.consumed_items.push((3001, 1));
+        assert_eq!(
+            sim.build_repeat_command(0, |id| if id == 3001 { 1 } else { 0 }, 0),
+            None,
+            "Repeat must deduct sim.consumed_items from base_item_count"
+        );
+        sim.stolen_items.push((3001, 1));
+        assert_eq!(
+            sim.build_repeat_command(0, |id| if id == 3001 { 1 } else { 0 }, 0),
+            Some(CombatCommand::Item {
+                item_id: 3001,
+                target: CombatTarget::Single(0),
+            }),
+            "Repeat must include sim.stolen_items in live item count"
+        );
+
+        // Live stunt money & item cost check.
+        sim.combatant_mut(0).unwrap().rage = 50;
+        sim.last_commands.insert(
+            0,
+            CombatCommand::Stunt {
+                stunt_id: 8801,
+                target: CombatTarget::Single(enemy_id),
+            },
+        );
+        sim.consumed_money = 600;
+        assert_eq!(
+            sim.build_repeat_command(0, |id| if id == 3010 { 2 } else { 0 }, 1000),
+            None,
+            "Repeat stunt must fail when live_money (1000 - 600 = 400) < consumed_money (500)"
+        );
+        assert_eq!(
+            sim.build_repeat_command(0, |id| if id == 3010 { 1 } else { 0 }, 2000),
+            None,
+            "Repeat stunt must fail when live item count (1) < consumed_items count (2)"
+        );
+        assert_eq!(
+            sim.build_repeat_command(0, |id| if id == 3010 { 2 } else { 0 }, 2000),
+            Some(CombatCommand::Stunt {
+                stunt_id: 8801,
+                target: CombatTarget::Single(enemy_id),
+            }),
+            "Repeat stunt succeeds when live money and item stock are sufficient"
         );
     }
 }
