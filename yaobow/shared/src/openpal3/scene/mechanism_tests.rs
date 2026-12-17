@@ -7147,6 +7147,51 @@ fn world_encounter_poll_respects_live_mechanism_node_wait_state() {
             "settled mechanism must unblock world encounter ({})",
             game.config_key()
         );
+
+        // Enqueuing a scene-owned script object queue task (+368) blocks via NodeWaitState.
+        scene
+            .enqueue_script_object_task(
+                0,
+                super::script_object_queue::ScriptObjectTask::Wait {
+                    duration: 1.0,
+                    elapsed: 0.0,
+                },
+            )
+            .unwrap();
+        let ws = scene.node_wait_state(10).unwrap();
+        assert_eq!(ws.pending, 1);
+        assert!(!ws.complete());
+        assert_eq!(scene.encounter_blocking_node_count(), 1);
+
+        // EncounterWaitRegistry: node-only clear preserves script wait; explicit prune unblocks.
+        let mut waits = crate::openpal3::combat::encounters::EncounterWaitRegistry::new();
+        waits.add_node(10);
+        waits.add_script(crate::scripting::sce::vm::ScriptInstanceId(7));
+        assert!(
+            scene
+                .poll_world_encounter_with_blockers(&player_entity, 1, waits.blocking_counts())
+                .is_none(),
+            "registry node + script waits must block encounter ({})",
+            game.config_key()
+        );
+        waits.clear_nodes();
+        assert_eq!(waits.blocking_counts(), [0, 1]);
+        assert!(
+            scene
+                .poll_world_encounter_with_blockers(&player_entity, 1, waits.blocking_counts())
+                .is_none(),
+            "clear_nodes (53d1d0) must preserve tracked script waits ({})",
+            game.config_key()
+        );
+        waits.prune(|_| false, |id| scene.node_wait_state(id));
+        assert_eq!(waits.blocking_counts(), [0, 0]);
+        assert!(
+            scene
+                .poll_world_encounter_with_blockers(&player_entity, 1, waits.blocking_counts())
+                .is_some(),
+            "pruned registry must unblock encounter ({})",
+            game.config_key()
+        );
     }
     let _ = std::fs::remove_dir_all(&folder);
 }

@@ -2748,14 +2748,66 @@ impl ScnScene {
         ))
     }
 
-    /// Number of active scene mechanisms currently blocking world-encounter
+    /// Native `0x42c1c0` `NodeWaitState` for a scene node, combining owned
+    /// mechanism state (`+50`) with the scene-owned script object queue length (`+368`).
+    pub fn node_wait_state(
+        &self,
+        node_id: u16,
+    ) -> Option<crate::openpal3::combat::encounters::NodeWaitState> {
+        let queue_pending = self
+            .scn_file
+            .nodes
+            .iter()
+            .position(|n| n.index == node_id)
+            .and_then(|slot| self.script_object_queue_len(slot))
+            .unwrap_or(0) as i32;
+        if let Some(m) = self.mechanisms.borrow().iter().find(|m| m.id == node_id) {
+            let mut state = m.node_wait_state();
+            state.pending = state.pending.saturating_add(queue_pending);
+            return Some(state);
+        }
+        let node = self.scn_file.nodes.iter().find(|n| n.index == node_id)?;
+        Some(crate::openpal3::combat::encounters::NodeWaitState {
+            active: true,
+            kind: node.node_type,
+            state: 0,
+            pending: queue_pending,
+        })
+    }
+
+    /// Node IDs currently incomplete under native `0x42c1c0` `NodeWaitState`.
+    pub fn blocking_node_ids(&self) -> Vec<u16> {
+        let mut ids = Vec::new();
+        for m in self.mechanisms.borrow().iter() {
+            if self
+                .node_wait_state(m.id)
+                .is_some_and(|state| !state.complete())
+            {
+                ids.push(m.id);
+            }
+        }
+        let queues = self.script_object_queues.borrow();
+        for (slot, queue) in queues.iter().enumerate() {
+            if queue.is_empty() {
+                continue;
+            }
+            if let Some(node) = self.scn_file.nodes.get(slot) {
+                if !ids.contains(&node.index)
+                    && self
+                        .node_wait_state(node.index)
+                        .is_some_and(|state| !state.complete())
+                {
+                    ids.push(node.index);
+                }
+            }
+        }
+        ids
+    }
+
+    /// Number of active scene nodes currently blocking world-encounter
     /// contact via native `0x42c1c0` `NodeWaitState`.
     pub fn encounter_blocking_node_count(&self) -> i32 {
-        self.mechanisms
-            .borrow()
-            .iter()
-            .filter(|m| !m.node_wait_state().complete())
-            .count() as i32
+        self.blocking_node_ids().len() as i32
     }
 
     /// Evaluate all loaded world-monster roles (`b1 == 2`) against the
@@ -2766,6 +2818,22 @@ impl ScnScene {
         player: &ComRc<IEntity>,
         role_input_counter: i32,
         script_blocking_count: i32,
+    ) -> Option<WorldEncounterTrigger> {
+        let node_blocking = self.encounter_blocking_node_count();
+        self.poll_world_encounter_with_blockers(
+            player,
+            role_input_counter,
+            [node_blocking, script_blocking_count],
+        )
+    }
+
+    /// Same as `poll_world_encounter`, taking explicit native `53d2d0`
+    /// `[node_waits, script_waits]` blocker counts from `EncounterWaitRegistry`.
+    pub fn poll_world_encounter_with_blockers(
+        &self,
+        player: &ComRc<IEntity>,
+        role_input_counter: i32,
+        blocking_counts: [i32; 2],
     ) -> Option<WorldEncounterTrigger> {
         use crate::openpal3::combat::encounters::{
             ContactActor, EncounterContact, EncounterOwnerState,
@@ -2791,7 +2859,6 @@ impl ScnScene {
                 player_pos.y
             },
         };
-        let node_blocking = self.encounter_blocking_node_count();
         let sources = self.source_role_entities.borrow();
         for (source_ordinal, role) in self.scn_file.roles.iter().enumerate() {
             if role.b1 != 2 {
@@ -2838,7 +2905,7 @@ impl ScnScene {
                 role_input_counter,
                 player_action: player_ctrl.native_action_index(),
                 game_mode: 2,
-                blocking_counts: [node_blocking, script_blocking_count],
+                blocking_counts,
             };
             if let Some(approach) = owner_state.approach(contact) {
                 let owner = EncounterRoleOwner::new(enemy_rc);

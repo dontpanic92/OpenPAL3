@@ -1356,35 +1356,74 @@ impl RoleController {
         self.model_name.borrow().clone()
     }
 
-    pub fn switch_idle_model(&self, model: &str) -> bool {
-        if self.state() != RoleState::Idle {
-            return false;
-        }
+    /// Native PAL3 `0x436b40` -> `0x536d20` -> `0x412710` -> `0x412940` model handoff.
+    /// Reloads the actor model archive for `model`, refreshes the current state's clip
+    /// (loop mode 2, playback rate 1.0, clearing hold/action completion flags), and
+    /// preserves active/inactive visibility and locomotion state.
+    pub fn switch_model(&self, model: &str) -> bool {
+        let current_state = self.state();
+        let (preferred_clip, preferred_state) = match current_state {
+            RoleState::Idle => (self.idle_anim_name.clone(), RoleState::Idle),
+            RoleState::Walking => (self.walking_anim_name.clone(), RoleState::Walking),
+            RoleState::Running => (self.running_anim_name.clone(), RoleState::Running),
+            RoleState::PlayingAnimation
+            | RoleState::AnimationHolding
+            | RoleState::AnimationFinished => (
+                self.active_anim_name.borrow().clone(),
+                RoleState::PlayingAnimation,
+            ),
+        };
         let previous = self.entity.get_rendering_component();
-        let Some(animation) =
+        let (loaded_clip, next_state, animation) = if let Some(anim) =
             self.asset_mgr
-                .load_role_anim(self.entity.clone(), model, &self.idle_anim_name)
-        else {
+                .load_role_anim(self.entity.clone(), model, &preferred_clip)
+        {
+            (preferred_clip, preferred_state, anim)
+        } else if preferred_clip != self.idle_anim_name {
+            let Some(anim) =
+                self.asset_mgr
+                    .load_role_anim(self.entity.clone(), model, &self.idle_anim_name)
+            else {
+                self.entity.set_rendering_component(previous);
+                return false;
+            };
+            (self.idle_anim_name.clone(), RoleState::Idle, anim)
+        } else {
             self.entity.set_rendering_component(previous);
             return false;
         };
+
         if !self.play_anim_mesh_internal(
-            self.idle_anim_name.clone(),
-            animation,
+            loaded_clip.clone(),
+            animation.clone(),
             RoleAnimationRepeatMode::Loop,
             false,
         ) {
             self.entity.set_rendering_component(previous);
             return false;
         }
-        self.animations
-            .retain(|name, _| name == &self.idle_anim_name);
+        // Native 0x412940 for '1' models: rate = 1.0 and clear action hold/completion flags.
+        animation
+            .inner::<AnimatedMeshComponent>()
+            .set_playback_rate(1.0);
+        self.script_held.set(false);
+        self.animations.retain(|name, _| name == &loaded_clip);
         *self.model_name.borrow_mut() = model.to_string();
-        self.state.replace(RoleState::Idle);
+        self.state.replace(next_state);
+        if next_state == RoleState::Idle {
+            self.cancel_script_movement();
+        }
         if !self.is_active() {
             self.entity.set_rendering_component(None);
         }
         true
+    }
+
+    pub fn switch_idle_model(&self, model: &str) -> bool {
+        if self.state() != RoleState::Idle {
+            return false;
+        }
+        self.switch_model(model)
     }
 
     pub fn switch_nav_layer(&self) -> usize {

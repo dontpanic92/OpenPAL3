@@ -6,7 +6,10 @@ use std::{
 use crate::{
     openpal3::{
         asset_manager::AssetManager,
-        combat::trial::{self, StoryBattleTrial},
+        combat::{
+            encounters::EncounterWaitRegistry,
+            trial::{self, StoryBattleTrial},
+        },
         directors::SceneManagerExtensions,
         loaders::stats::StatsData,
         scene::{LadderTestResult, RoleController},
@@ -163,6 +166,8 @@ impl AdventureDirector {
                 layer_switch_triggered: false,
                 hazard_cooldown: 0.,
                 pending_load: None,
+                encounter_waits: EncounterWaitRegistry::new(),
+                tracked_scene_key: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -252,6 +257,8 @@ impl AdventureDirector {
                 layer_switch_triggered: false,
                 hazard_cooldown: 0.,
                 pending_load: show_loading.then_some(SaveLoadPhase::Paint),
+                encounter_waits: EncounterWaitRegistry::new(),
+                tracked_scene_key: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -483,6 +490,8 @@ struct AdventureDirectorProps {
     layer_switch_triggered: bool,
     hazard_cooldown: f32,
     pending_load: Option<SaveLoadPhase>,
+    encounter_waits: EncounterWaitRegistry,
+    tracked_scene_key: Option<(String, String)>,
     /// Agent-server bridge. `None` when the embedded HTTP listener
     /// is not running; `Some(_)` gates pause/step + provides the
     /// synthetic-input overlay backing `/v1/input/*`.
@@ -905,8 +914,37 @@ impl AdventureDirectorProps {
                 .and_then(|player| {
                     let scene_rc = self.scene_manager.scn_scene()?;
                     let scn = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
-                    let script_blocking = i32::from(self.sce_vm.has_active_script());
-                    scn.poll_world_encounter(&player, role_input_counter, script_blocking)
+                    let scene_key = (scn.name().to_owned(), scn.sub_name().to_owned());
+                    if self.tracked_scene_key.as_ref() != Some(&scene_key) {
+                        // Native 53d1d0: scene transition clears node waits ONLY,
+                        // leaving tracked registered-script waits untouched until prune.
+                        self.encounter_waits.clear_nodes();
+                        self.tracked_scene_key = Some(scene_key);
+                    }
+                    if self.sce_vm.uses_registered_instances() {
+                        for id in self.sce_vm.tracked_instance_ids() {
+                            if !self.encounter_waits.script_waits().contains(&id) {
+                                self.encounter_waits.add_script(id);
+                            }
+                        }
+                        for node_id in scn.blocking_node_ids() {
+                            if !self.encounter_waits.node_waits().contains(&node_id) {
+                                self.encounter_waits.add_node(node_id);
+                            }
+                        }
+                        self.encounter_waits.prune(
+                            |id| self.sce_vm.is_instance_alive(id),
+                            |node_id| scn.node_wait_state(node_id),
+                        );
+                        scn.poll_world_encounter_with_blockers(
+                            &player,
+                            role_input_counter,
+                            self.encounter_waits.blocking_counts(),
+                        )
+                    } else {
+                        let script_blocking = i32::from(self.sce_vm.has_active_script());
+                        scn.poll_world_encounter(&player, role_input_counter, script_blocking)
+                    }
                 });
             if let Some(trigger) = trigger {
                 let count = if helpers.extreme_sight {

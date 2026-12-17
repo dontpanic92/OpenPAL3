@@ -69,6 +69,64 @@ impl NodeWaitState {
     }
 }
 
+/// Native PAL3 encounter wait-owner registry (`53d1a0` append, `53d1d0` node-only clear,
+/// `53d1e0` explicit prune preserving order & duplicates, `53d2d0` non-pruning count read).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct EncounterWaitRegistry {
+    node_waits: Vec<u16>,
+    script_waits: Vec<crate::scripting::sce::vm::ScriptInstanceId>,
+}
+
+impl EncounterWaitRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Native `53d1a0` node append (non-deduplicating).
+    pub fn add_node(&mut self, node_id: u16) {
+        self.node_waits.push(node_id);
+    }
+
+    /// Native `53d1a0` script append (non-deduplicating).
+    pub fn add_script(&mut self, instance_id: crate::scripting::sce::vm::ScriptInstanceId) {
+        self.script_waits.push(instance_id);
+    }
+
+    /// Native `53d1d0`: clears the node wait list ONLY; script waits persist until explicit prune.
+    pub fn clear_nodes(&mut self) {
+        self.node_waits.clear();
+    }
+
+    /// Native `53d1e0`: prunes absent script handles first, then completed nodes (`42c1c0`),
+    /// preserving survivor order and duplicates.
+    pub fn prune<FS, FN>(&mut self, mut is_script_alive: FS, mut node_state: FN)
+    where
+        FS: FnMut(crate::scripting::sce::vm::ScriptInstanceId) -> bool,
+        FN: FnMut(u16) -> Option<NodeWaitState>,
+    {
+        self.script_waits.retain(|id| is_script_alive(*id));
+        self.node_waits
+            .retain(|node_id| node_state(*node_id).is_some_and(|state| !state.complete()));
+    }
+
+    /// Native `53d2d0`: reads `[node_waits, script_waits]` counts without implicit pruning.
+    pub fn blocking_counts(&self) -> [i32; 2] {
+        [self.node_waits.len() as i32, self.script_waits.len() as i32]
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.node_waits.is_empty() && self.script_waits.is_empty()
+    }
+
+    pub fn node_waits(&self) -> &[u16] {
+        &self.node_waits
+    }
+
+    pub fn script_waits(&self) -> &[crate::scripting::sce::vm::ScriptInstanceId] {
+        &self.script_waits
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ContactActor {
     pub position: [f32; 3],
@@ -680,6 +738,69 @@ mod tests {
         contact.enemy.radius = 30.0;
         contact.enemy.position[0] = f32::NAN;
         assert_eq!(contact.approach(), None);
+    }
+
+    #[test]
+    fn encounter_wait_registry_preserves_duplicates_order_selective_clear_and_explicit_prune() {
+        use crate::scripting::sce::vm::ScriptInstanceId;
+
+        let mut waits = EncounterWaitRegistry::new();
+        assert!(waits.is_idle());
+        assert_eq!(waits.blocking_counts(), [0, 0]);
+
+        // 53d1a0: append without deduplicating.
+        waits.add_node(10);
+        waits.add_node(20);
+        waits.add_node(10);
+        waits.add_script(ScriptInstanceId(1));
+        waits.add_script(ScriptInstanceId(2));
+        waits.add_script(ScriptInstanceId(1));
+        assert_eq!(waits.blocking_counts(), [3, 3]);
+        assert!(!waits.is_idle());
+
+        // 53d2d0 does not prune implicitly even after an instance dies or a node completes.
+        assert_eq!(waits.blocking_counts(), [3, 3]);
+
+        // 53d1e0: explicit prune removes dead scripts and completed nodes,
+        // preserving survivor order and duplicates.
+        waits.prune(
+            |id| id == ScriptInstanceId(1),
+            |node_id| match node_id {
+                10 => Some(NodeWaitState {
+                    active: true,
+                    kind: 22,
+                    state: 1,
+                    pending: 0,
+                }),
+                20 => Some(NodeWaitState {
+                    active: true,
+                    kind: 22,
+                    state: 2,
+                    pending: 0,
+                }),
+                _ => None,
+            },
+        );
+        assert_eq!(waits.node_waits(), &[10, 10]);
+        assert_eq!(
+            waits.script_waits(),
+            &[ScriptInstanceId(1), ScriptInstanceId(1)]
+        );
+        assert_eq!(waits.blocking_counts(), [2, 2]);
+
+        // 53d1d0: clear_nodes clears ONLY the node list; script waits persist.
+        waits.clear_nodes();
+        assert!(waits.node_waits().is_empty());
+        assert_eq!(
+            waits.script_waits(),
+            &[ScriptInstanceId(1), ScriptInstanceId(1)]
+        );
+        assert_eq!(waits.blocking_counts(), [0, 2]);
+
+        // Pruning after script destruction empties the registry.
+        waits.prune(|_| false, |_| None);
+        assert!(waits.is_idle());
+        assert_eq!(waits.blocking_counts(), [0, 0]);
     }
 
     #[test]

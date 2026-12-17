@@ -204,15 +204,20 @@ impl SceState {
         let ext = HashMap::<String, Box<dyn Any>>::new();
         let menu_state = global_state.menu_state();
 
+        let mut context = SceExecutionContext::new(
+            sce,
+            sce_name,
+            options,
+            asset_mgr.game().is_pal3_family(),
+        );
+        if asset_mgr.game() == crate::GameType::PAL3 {
+            context.enable_registered_instances();
+        }
+
         Self {
             asset_mgr: asset_mgr.clone(),
             global_state,
-            context: SceExecutionContext::new(
-                sce,
-                sce_name,
-                options,
-                asset_mgr.game().is_pal3_family(),
-            ),
+            context,
             run_mode: 1,
             curtain: 1.,
             fades,
@@ -333,6 +338,14 @@ impl SceState {
 
     pub fn get_next_cmd(&mut self) -> Option<Box<dyn SceCommand>> {
         self.context.get_next_cmd(&mut self.global_state)
+    }
+
+    pub(super) fn get_next_cmd_for_instance(
+        &mut self,
+        id: vm::ScriptInstanceId,
+    ) -> Option<Box<dyn SceCommand>> {
+        self.context
+            .get_next_cmd_for_instance(id, &mut self.global_state)
     }
 
     pub fn call_proc(&mut self, proc_id: u32) {

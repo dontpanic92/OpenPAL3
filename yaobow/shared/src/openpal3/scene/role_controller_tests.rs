@@ -3061,6 +3061,33 @@ fn shipped_ghost_form_reloads_clips_and_unblocks_the_authored_hold_action() {
     assert!(!role.is_active());
     assert!(entity.get_rendering_component().is_none());
     assert!(role.prepare_anim("j05"));
+
+    // Non-idle native 0x436b40 -> 0x412710 -> 0x412940 model handoffs:
+    role.set_active(true);
+    role.walk();
+    assert_eq!(role.state(), RoleState::Walking);
+    assert!(role.switch_model("105"));
+    assert_eq!(role.model_name(), "105");
+    assert_eq!(role.state(), RoleState::Walking);
+    assert_eq!(role.active_animation_name(), "c02");
+
+    role.run();
+    assert_eq!(role.state(), RoleState::Running);
+    assert!(role.switch_model("106"));
+    assert_eq!(role.model_name(), "106");
+    assert_eq!(role.state(), RoleState::Running);
+    assert_eq!(role.active_animation_name(), "c03");
+
+    // Non-idle action present only on 106 (j05) falls back cleanly to idle (c01) on 105,
+    // clearing any held action latch (native role+5a5/5a4 = 0).
+    assert!(role.try_play_anim("j05", RoleAnimationRepeatMode::Hold));
+    assert!(role.switch_model("105"));
+    assert_eq!(role.model_name(), "105");
+    assert_eq!(role.state(), RoleState::Idle);
+    assert_eq!(role.active_animation_name(), "c01");
+    assert!(!role.switch_model("missing-model"));
+    assert_eq!(role.model_name(), "105");
+
     entity.unload();
 }
 

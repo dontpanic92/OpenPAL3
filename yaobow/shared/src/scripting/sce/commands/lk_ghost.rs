@@ -30,11 +30,11 @@ impl SceCommand for SceCommandLkGhost {
         }
         let model = if self.ghost == 0 { "105" } else { "106" };
         if !scenes
-            .resolve_role_do(state, 2, |_, role| role.switch_idle_model(model))
+            .resolve_role_do(state, 2, |_, role| role.switch_model(model))
             .unwrap_or(false)
         {
             self.error = Some(format!(
-                "Cannot switch Long Kui to model {model}. Only idle model handoffs are supported."
+                "Cannot switch Long Kui to model {model}: model archive failed to load."
             ));
         }
     }

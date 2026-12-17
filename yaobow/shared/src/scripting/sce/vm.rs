@@ -39,6 +39,22 @@ impl SceVm {
         self.state.context().is_running() || !self.active_commands.is_empty()
     }
 
+    pub fn has_tracked_script(&self) -> bool {
+        self.state.context().has_tracked_script()
+    }
+
+    pub fn is_instance_alive(&self, id: ScriptInstanceId) -> bool {
+        self.state.context().is_instance_alive(id)
+    }
+
+    pub fn tracked_instance_ids(&self) -> Vec<ScriptInstanceId> {
+        self.state.context().tracked_instance_ids()
+    }
+
+    pub fn uses_registered_instances(&self) -> bool {
+        self.state.context().uses_registered_instances()
+    }
+
     pub fn is_busy(&self) -> bool {
         self.state.global_state().story_battle().suspended()
             || !self.state.global_state().adv_input_enabled()
@@ -95,6 +111,89 @@ impl SceVm {
         }
 
         let ui = self.ui.ui();
+        if self.state.context().registered_instances_enabled() {
+            if !self.active_commands.is_empty() {
+                let state = &mut self.state;
+                self.active_commands.retain_mut(|cmd| {
+                    !cmd.update(self.scene_manager.clone(), ui, state, delta_sec)
+                });
+            }
+            if !self.state.context().is_running() {
+                if self.active_commands.is_empty() {
+                    self.state.global_state_mut().set_adv_input_enabled(true);
+                    self.state
+                        .render_status(delta_sec, self.scene_manager.clone());
+                }
+                return None;
+            }
+            // Native 4323c0 snapshots the active registry at frame entry so children
+            // spawned via Call16 first tick on the next frame in insertion order.
+            let snapshot = self.state.context().snapshot_instance_ids();
+            for id in snapshot {
+                let Some(mut tasks) = self.state.context_mut().take_instance_tasks(id) else {
+                    continue;
+                };
+                if !tasks.is_empty() {
+                    self.state.context_mut().set_active_instance(Some(id));
+                    if let Some(index) = tasks.iter().position(|cmd| cmd.blocks_script()) {
+                        if tasks[index].update(
+                            self.scene_manager.clone(),
+                            ui,
+                            &mut self.state,
+                            delta_sec,
+                        ) {
+                            tasks.remove(index);
+                        }
+                    } else {
+                        let state = &mut self.state;
+                        tasks.retain_mut(|cmd| {
+                            !cmd.update(self.scene_manager.clone(), ui, state, delta_sec)
+                        });
+                    }
+                    self.state.context_mut().set_active_instance(None);
+                    self.state
+                        .context_mut()
+                        .restore_instance_tasks(id, tasks);
+                    // Native 4322c0 resumes bytecode on the tick after the last task retires.
+                    continue;
+                }
+
+                self.state.context_mut().set_active_instance(Some(id));
+                loop {
+                    let next_cmd = self.state.get_next_cmd_for_instance(id);
+                    match next_cmd {
+                        Some(mut cmd) => {
+                            cmd.initialize(self.scene_manager.clone(), &mut self.state);
+                            if !cmd.update(
+                                self.scene_manager.clone(),
+                                ui,
+                                &mut self.state,
+                                delta_sec,
+                            ) {
+                                let blocks_script = cmd.blocks_script();
+                                tasks.push(cmd);
+                                if blocks_script || self.state.run_mode() == 1 {
+                                    break;
+                                }
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                self.state.context_mut().set_active_instance(None);
+                self.state
+                    .context_mut()
+                    .restore_instance_tasks(id, tasks);
+            }
+
+            if !self.state.context().is_running() && self.active_commands.is_empty() {
+                self.state.global_state_mut().set_adv_input_enabled(true);
+                self.state
+                    .render_status(delta_sec, self.scene_manager.clone());
+            }
+            return None;
+        }
+
         if self.active_commands.len() == 0 {
             loop {
                 match self.state.get_next_cmd() {
@@ -202,6 +301,10 @@ impl SceVm {
 
     pub fn is_loading(&self) -> bool {
         self.active_commands.iter().any(|cmd| cmd.loads_scene())
+            || self
+                .state
+                .context()
+                .any_instance_task(|cmd| cmd.loads_scene())
     }
 
     pub fn state_mut(&mut self) -> &mut SceState {
@@ -1450,12 +1553,26 @@ mod mechanism_tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScriptInstanceId(pub u64);
+
+struct SceInstance {
+    id: ScriptInstanceId,
+    context: SceProcContext,
+    tasks: Vec<Box<dyn SceCommand>>,
+    tracked: bool,
+}
+
 pub struct SceExecutionContext {
     sce: Rc<SceFile>,
     sce_name: String,
     proc_stack: Vec<SceProcContext>,
     options: Option<SceExecutionOptions>,
     native_pal3: bool,
+    registered_instances_enabled: bool,
+    next_instance_id: u64,
+    instances: Vec<SceInstance>,
+    active_instance: Option<ScriptInstanceId>,
 }
 
 impl SceExecutionContext {
@@ -1471,7 +1588,19 @@ impl SceExecutionContext {
             proc_stack: vec![],
             options,
             native_pal3,
+            registered_instances_enabled: false,
+            next_instance_id: 1,
+            instances: vec![],
+            active_instance: None,
         }
+    }
+
+    pub(crate) fn enable_registered_instances(&mut self) {
+        self.registered_instances_enabled = true;
+    }
+
+    pub(crate) fn registered_instances_enabled(&self) -> bool {
+        self.registered_instances_enabled
     }
 
     pub fn set_sce(&mut self, sce: Rc<SceFile>, sce_name: String) {
@@ -1498,7 +1627,157 @@ impl SceExecutionContext {
             .map(|header| header.id)
     }
 
+    pub fn spawn_instance(
+        &mut self,
+        proc_id: u32,
+        tracked: bool,
+        global_state: &mut GlobalState,
+    ) -> Option<ScriptInstanceId> {
+        if !self.has_proc(proc_id) {
+            return None;
+        }
+        let mut context = SceProcContext::new_from_id(self.sce.clone(), proc_id);
+        if self.native_pal3 {
+            context.enable_native_pal3();
+        }
+        let id = ScriptInstanceId(self.next_instance_id);
+        self.next_instance_id += 1;
+        self.instances.push(SceInstance {
+            id,
+            context,
+            tasks: vec![],
+            tracked,
+        });
+        self.proc_begin(proc_id, global_state);
+        Some(id)
+    }
+
+    pub fn spawn_instance_by_name(
+        &mut self,
+        proc_name: &str,
+        tracked: bool,
+        global_state: &mut GlobalState,
+    ) -> Option<ScriptInstanceId> {
+        let proc_id = self.proc_id_by_name(proc_name)?;
+        self.spawn_instance(proc_id, tracked, global_state)
+    }
+
+    pub fn is_instance_alive(&self, id: ScriptInstanceId) -> bool {
+        self.instances.iter().any(|inst| inst.id == id)
+    }
+
+    pub fn has_tracked_script(&self) -> bool {
+        if self.registered_instances_enabled {
+            self.instances.iter().any(|inst| inst.tracked)
+        } else {
+            !self.proc_stack.is_empty()
+        }
+    }
+
+    pub fn tracked_instance_ids(&self) -> Vec<ScriptInstanceId> {
+        self.instances
+            .iter()
+            .filter(|inst| inst.tracked)
+            .map(|inst| inst.id)
+            .collect()
+    }
+
+    pub fn uses_registered_instances(&self) -> bool {
+        self.registered_instances_enabled
+    }
+
+    pub fn reset_instances(&mut self) {
+        self.instances.clear();
+        self.active_instance = None;
+    }
+
+    pub(super) fn snapshot_instance_ids(&self) -> Vec<ScriptInstanceId> {
+        self.instances.iter().map(|inst| inst.id).collect()
+    }
+
+    pub(super) fn set_active_instance(&mut self, id: Option<ScriptInstanceId>) {
+        self.active_instance = id;
+    }
+
+    pub(super) fn take_instance_tasks(
+        &mut self,
+        id: ScriptInstanceId,
+    ) -> Option<Vec<Box<dyn SceCommand>>> {
+        let inst = self.instances.iter_mut().find(|inst| inst.id == id)?;
+        Some(std::mem::take(&mut inst.tasks))
+    }
+
+    pub(super) fn restore_instance_tasks(
+        &mut self,
+        id: ScriptInstanceId,
+        tasks: Vec<Box<dyn SceCommand>>,
+    ) {
+        if let Some(inst) = self.instances.iter_mut().find(|inst| inst.id == id) {
+            inst.tasks = tasks;
+        }
+    }
+
+    pub(super) fn any_instance_task(&self, predicate: impl Fn(&dyn SceCommand) -> bool) -> bool {
+        self.instances
+            .iter()
+            .any(|inst| inst.tasks.iter().any(|cmd| predicate(cmd.as_ref())))
+    }
+
+    pub(super) fn get_next_cmd_for_instance(
+        &mut self,
+        id: ScriptInstanceId,
+        global_state: &mut GlobalState,
+    ) -> Option<Box<dyn SceCommand>> {
+        let index = self.instances.iter().position(|inst| inst.id == id)?;
+        if self.instances[index].context.proc_completed() {
+            let proc_id = self.instances[index].context.proc_id;
+            debug!("Sce proc {} (instance {:?}) completed", proc_id, id);
+            self.instances.remove(index);
+            self.proc_end(proc_id, global_state);
+            return None;
+        }
+        self.instances[index].context.get_next_cmd()
+    }
+
+    fn active_proc_context(&self) -> Option<&SceProcContext> {
+        if self.registered_instances_enabled {
+            if let Some(id) = self.active_instance {
+                self.instances
+                    .iter()
+                    .find(|inst| inst.id == id)
+                    .map(|inst| &inst.context)
+            } else {
+                self.instances.last().map(|inst| &inst.context)
+            }
+        } else {
+            self.proc_stack.last()
+        }
+    }
+
+    fn active_proc_context_mut(&mut self) -> Option<&mut SceProcContext> {
+        if self.registered_instances_enabled {
+            if let Some(id) = self.active_instance {
+                self.instances
+                    .iter_mut()
+                    .find(|inst| inst.id == id)
+                    .map(|inst| &mut inst.context)
+            } else {
+                self.instances.last_mut().map(|inst| &mut inst.context)
+            }
+        } else {
+            self.proc_stack.last_mut()
+        }
+    }
+
     pub fn call_proc(&mut self, proc_id: u32, global_state: &mut GlobalState) {
+        if self.registered_instances_enabled {
+            let tracked = self
+                .active_instance
+                .and_then(|id| self.instances.iter().find(|inst| inst.id == id))
+                .map_or(true, |parent| parent.tracked);
+            self.spawn_instance(proc_id, tracked, global_state);
+            return;
+        }
         let mut context = SceProcContext::new_from_id(self.sce.clone(), proc_id);
         if self.native_pal3 {
             context.enable_native_pal3();
@@ -1508,6 +1787,10 @@ impl SceExecutionContext {
     }
 
     pub fn try_call_proc_by_name(&mut self, proc_name: &str, global_state: &mut GlobalState) {
+        if self.registered_instances_enabled {
+            self.spawn_instance_by_name(proc_name, true, global_state);
+            return;
+        }
         let context = SceProcContext::new_from_name(self.sce.clone(), proc_name);
         if let Some(mut c) = context {
             if self.native_pal3 {
@@ -1519,42 +1802,46 @@ impl SceExecutionContext {
     }
 
     pub fn jump_to(&mut self, addr: u32) {
-        self.proc_stack.last_mut().unwrap().jump_to(addr);
+        self.active_proc_context_mut().unwrap().jump_to(addr);
     }
 
     pub fn set_local(&mut self, var: i16, value: i32) {
-        self.proc_stack.last_mut().unwrap().set_local(var, value);
+        self.active_proc_context_mut().unwrap().set_local(var, value);
     }
 
     pub(super) fn run_mode(&self) -> i32 {
-        self.proc_stack
-            .last()
+        self.active_proc_context()
             .map(|context| i32::from(context.run_mode))
             .unwrap_or(1)
     }
 
     pub(super) fn set_run_mode(&mut self, value: i32) {
-        if let Some(context) = self.proc_stack.last_mut() {
+        if let Some(context) = self.active_proc_context_mut() {
             context.run_mode = value as u8;
         }
     }
 
     pub fn get_local(&self, var: i16) -> Option<i32> {
-        self.proc_stack.last().unwrap().get_local(var)
+        self.active_proc_context().unwrap().get_local(var)
     }
 
     pub fn current_proc_context_mut(&mut self) -> &mut SceProcContext {
-        self.proc_stack.last_mut().unwrap()
+        self.active_proc_context_mut().unwrap()
     }
 
     pub(super) fn try_current_proc_context_mut(&mut self) -> Option<&mut SceProcContext> {
-        self.proc_stack.last_mut()
+        self.active_proc_context_mut()
     }
 
-    /// Whether any SCE procedure is currently executing (the proc stack is
-    /// non-empty). Read by the agent server for `/v1/state.script_running`.
+    /// Whether any SCE procedure is currently executing (the proc stack or
+    /// registered PAL3 instance list is non-empty). Read by the agent server
+    /// for `/v1/state.script_running`.
     pub fn is_running(&self) -> bool {
-        !self.proc_stack.is_empty()
+        if self.registered_instances_enabled {
+            !self.instances.is_empty()
+        } else {
+            !self.proc_stack.is_empty()
+        }
     }
 
     /// Canonical module for future calls (e.g. `"q01"`, `"init"`).
@@ -1563,18 +1850,19 @@ impl SceExecutionContext {
         &self.sce_name
     }
 
-    /// Numeric id of the proc on top of the call stack, when one is
-    /// running. Used by the agent server snapshot to surface the
+    /// Numeric id of the proc on top of the call stack (or active PAL3 instance),
+    /// when one is running. Used by the agent server snapshot to surface the
     /// "currently executing script function" the same way PAL4's
     /// `current_script_fn` does for AngelScript.
     pub fn current_proc_id(&self) -> Option<u32> {
-        self.proc_stack.last().map(|p| p.proc_id())
+        self.active_proc_context().map(|p| p.proc_id())
     }
 
-    /// Name of the proc on top of the call stack, when one is running.
-    /// Resolved against the procedure's retained `SceFile`, even after a reload.
+    /// Name of the proc on top of the call stack (or active PAL3 instance), when
+    /// one is running. Resolved against the procedure's retained `SceFile`, even
+    /// after a reload.
     pub fn current_proc_name(&self) -> Option<String> {
-        let context = self.proc_stack.last()?;
+        let context = self.active_proc_context()?;
         context
             .sce
             .proc_headers
@@ -1780,5 +2068,175 @@ mod module_lifetime_tests {
             context.proc_stack.pop();
             assert_eq!(context.current_proc_name(), None);
         }
+    }
+
+    #[test]
+    fn registered_instances_enforce_call16_frame_snapshot_tracking_generation_ids_and_reload() {
+        use std::sync::{Arc, Mutex};
+
+        struct TraceHooks(Arc<Mutex<Vec<String>>>);
+        impl SceProcHooks for TraceHooks {
+            fn proc_begin(&self, sce_name: &str, proc_id: u32, _global_state: &mut GlobalState) {
+                self.0.lock().unwrap().push(format!("begin:{sce_name}:{proc_id}"));
+            }
+            fn proc_end(&self, sce_name: &str, proc_id: u32, _global_state: &mut GlobalState) {
+                self.0.lock().unwrap().push(format!("end:{sce_name}:{proc_id}"));
+            }
+        }
+
+        let make_proc = |id: u32, name: &str, inst: Vec<u8>| SceProc {
+            id,
+            name: name.into(),
+            local_vars: vec![],
+            inst,
+        };
+        let encode_call = |proc_id: u32| {
+            let mut b = vec![16, 0, 0, 0];
+            b.extend_from_slice(&proc_id.to_le_bytes());
+            b
+        };
+        let encode_run_mode = |mode: i32| {
+            let mut b = vec![2, 0, 0, 0];
+            b.extend_from_slice(&mode.to_le_bytes());
+            b
+        };
+
+        // Parent (100) calls child A (200) and child B (201), then finishes on frame 1.
+        let mut parent_inst = encode_call(200);
+        parent_inst.extend_from_slice(&encode_call(201));
+        let sce = Rc::new(SceFile {
+            proc_num: 3,
+            proc_headers: vec![
+                SceProcHeader { id: 100, offset: 0, name: "parent".into() },
+                SceProcHeader { id: 200, offset: 0, name: "child_a".into() },
+                SceProcHeader { id: 201, offset: 0, name: "child_b".into() },
+            ],
+            procs: HashMap::from([
+                (100, make_proc(100, "parent", parent_inst)),
+                (200, make_proc(200, "child_a", encode_run_mode(0))),
+                (201, make_proc(201, "child_b", encode_run_mode(1))),
+            ]),
+        });
+
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        let mut context = SceExecutionContext::new(
+            sce,
+            "m01".into(),
+            Some(SceExecutionOptions {
+                proc_hooks: vec![Box::new(TraceHooks(trace.clone()))],
+            }),
+            true,
+        );
+        context.enable_registered_instances();
+
+        struct TestAudio;
+        struct TestSource;
+        impl radiance::audio::AudioEngine for TestAudio {
+            fn create_source(&self) -> Box<dyn radiance::audio::AudioMemorySource> {
+                Box::new(TestSource)
+            }
+            fn create_custom_decoder_source(
+                &self,
+            ) -> Box<dyn radiance::audio::AudioCustomDecoderSource> {
+                unimplemented!()
+            }
+        }
+        impl radiance::audio::AudioSource for TestSource {
+            fn update(&mut self) {}
+            fn play(&mut self, _: bool) {}
+            fn restart(&mut self) {}
+            fn pause(&mut self) {}
+            fn resume(&mut self) {}
+            fn stop(&mut self) {}
+            fn state(&self) -> radiance::audio::AudioSourceState {
+                radiance::audio::AudioSourceState::Stopped
+            }
+        }
+        impl radiance::audio::AudioMemorySource for TestSource {
+            fn set_data(&mut self, _: Vec<u8>, _: radiance::audio::Codec) {}
+        }
+
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp_dir = TempDir(std::env::temp_dir().join(format!(
+            "openpal3_sce_vm_test_{}",
+            std::process::id()
+        )));
+        std::fs::create_dir_all(&temp_dir.0).unwrap();
+        std::fs::write(temp_dir.0.join("music.txt"), b"").unwrap();
+        let vfs = mini_fs::MiniFs::new(true).mount(
+            "/basedata/basedata/datascript",
+            mini_fs::LocalFs::new(&temp_dir.0),
+        );
+        let asset_mgr = Rc::new(AssetManager::new_for_game(
+            Rc::new(crate::openpal3::scene::mechanism_tests::UnusedFactory),
+            Rc::new(vfs),
+            crate::GameType::PAL3,
+        ));
+        let mut gs = GlobalState::new(
+            asset_mgr,
+            Rc::new(TestAudio),
+            Rc::new(RefCell::new(
+                crate::openpal3::states::persistent_state::PersistentState::new("OpenPAL3".into()),
+            )),
+        );
+
+        // Spawn tracked parent (id 1) and untracked root (id 2).
+        let parent_id = context.spawn_instance(100, true, &mut gs).unwrap();
+        let untracked_id = context.spawn_instance(200, false, &mut gs).unwrap();
+        assert_eq!(parent_id, ScriptInstanceId(1));
+        assert_eq!(untracked_id, ScriptInstanceId(2));
+        assert_eq!(context.tracked_instance_ids(), vec![ScriptInstanceId(1)]);
+
+        // Frame 1 snapshot contains only [1, 2]; children spawned by parent will NOT tick yet.
+        let snapshot1 = context.snapshot_instance_ids();
+        assert_eq!(snapshot1, vec![ScriptInstanceId(1), ScriptInstanceId(2)]);
+
+        context.set_active_instance(Some(parent_id));
+        let cmd1 = context.get_next_cmd_for_instance(parent_id, &mut gs).unwrap();
+        assert_eq!(cmd1.debug(), "SceCommandCall { proc_id: 200 }");
+        context.call_proc(200, &mut gs);
+        let cmd2 = context.get_next_cmd_for_instance(parent_id, &mut gs).unwrap();
+        assert_eq!(cmd2.debug(), "SceCommandCall { proc_id: 201 }");
+        context.call_proc(201, &mut gs);
+        // Parent finishes on the same frame!
+        assert!(context.get_next_cmd_for_instance(parent_id, &mut gs).is_none());
+        context.set_active_instance(None);
+
+        assert!(!context.is_instance_alive(parent_id));
+        // Children inherit parent's tracked=true in insertion order with monotonic IDs 3, 4.
+        assert_eq!(
+            context.tracked_instance_ids(),
+            vec![ScriptInstanceId(3), ScriptInstanceId(4)]
+        );
+        assert!(context.is_instance_alive(ScriptInstanceId(3)));
+        assert!(context.is_instance_alive(ScriptInstanceId(4)));
+
+        // Reloading module with empty table does not cancel live children; missing Call returns None.
+        context.set_sce(
+            Rc::new(SceFile {
+                proc_num: 0,
+                proc_headers: vec![],
+                procs: HashMap::new(),
+            }),
+            "m02".into(),
+        );
+        assert!(context.spawn_instance(200, true, &mut gs).is_none());
+        assert!(context.is_instance_alive(ScriptInstanceId(3)));
+
+        // Frame 2 snapshot has [2, 3, 4] in stable insertion order.
+        assert_eq!(
+            context.snapshot_instance_ids(),
+            vec![ScriptInstanceId(2), ScriptInstanceId(3), ScriptInstanceId(4)]
+        );
+        // Reset clears instances without reusing generation IDs.
+        context.reset_instances();
+        assert!(!context.is_running());
+        assert!(!context.has_tracked_script());
+        assert!(!context.is_instance_alive(ScriptInstanceId(3)));
     }
 }
