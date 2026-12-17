@@ -699,7 +699,11 @@ impl IDirectorImpl for Pal4BattleDirector {
 
         let ending = self.phase.get() == BattleDirectorPhase::Ending;
         if let Some(ref mut pres) = *self.presentation.borrow_mut() {
-            let waiting_ui_actor = if ending || pres.is_action_busy() {
+            let in_target_select = matches!(
+                self.hud.borrow().submenu,
+                super::ui::CommandSubmenu::SelectTarget(_)
+            );
+            let waiting_ui_actor = if ending || pres.is_action_busy() || in_target_select {
                 None
             } else {
                 let sim = self.sim.borrow();

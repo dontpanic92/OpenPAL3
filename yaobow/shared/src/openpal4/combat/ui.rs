@@ -741,8 +741,10 @@ pub fn render_combat_hud(
     }
 
     // Original PAL4 has no top-right enemy card stack (which would overlap the command flower);
-    // only fall back to `render_enemy_strip` if no alive enemy has a valid 3D projection.
+    // only fall back to `render_enemy_strip` during target selection if no alive enemy projects
+    // on screen (never while `CA43.eft` is intentionally facing the active hero).
     if !ending
+        && selecting_enemy
         && sim
             .alive_ids(CombatSide::Enemy)
             .iter()
@@ -2835,28 +2837,30 @@ fn render_command_panel(
                 (CombatSide::Player, false) => "请选择复活目标 (队友)",
                 (CombatSide::Player, true) => "请选择我方目标",
             };
+            let panel_w = 220.0;
             let panel_h = 74.0;
-            let y0 = h - panel_h - 14.0;
+            let px = (w - panel_w - 24.0).max(x0);
+            let py = (h * 0.52).clamp(90.0, (h - 150.0 - panel_h).max(90.0));
             if let Some(ch) = hud.chrome.as_ref() {
                 ch.draw_nine_slice(
                     ui,
-                    x0,
-                    y0,
-                    x0 + 230.0,
-                    y0 + panel_h,
+                    px,
+                    py,
+                    px + panel_w,
+                    py + panel_h,
                     "zhandoukuanggold",
                     45.0,
                     25.0,
                 );
             } else {
-                ui.fill_rect(x0, y0, x0 + 230.0, y0 + panel_h, 0.12, 0.10, 0.06, 0.92);
-                ui.fill_rect(x0, y0, x0 + 230.0, y0 + 2.0, 1.0, 0.82, 0.25, 1.0);
+                ui.fill_rect(px, py, px + panel_w, py + panel_h, 0.12, 0.10, 0.06, 0.92);
+                ui.fill_rect(px, py, px + panel_w, py + 2.0, 1.0, 0.82, 0.25, 1.0);
             }
-            ui.text_at_small(x0 + 16.0, y0 + 14.0, 1.0, 0.92, 0.65, 1.0, prompt);
+            ui.text_at_small(px + 16.0, py + 14.0, 1.0, 0.92, 0.65, 1.0, prompt);
             if draw_button(
                 ui,
-                x0 + 10.0,
-                y0 + 36.0,
+                px + 14.0,
+                py + 36.0,
                 96.0,
                 26.0,
                 "取消",
