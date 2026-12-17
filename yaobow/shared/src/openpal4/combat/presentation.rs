@@ -141,8 +141,23 @@ pub enum PopupKind {
     Heal,
     MpHeal,
     Miss,
+    Immune,
+    Counter,
     Status,
     Banner,
+}
+
+/// Maps combat floating popup kinds to their native `zi_0.imageset` (`zi0.png`, 86×54)
+/// calligraphy sprite name (`pal4_dump.exe` `cbCombatEventListener`:
+/// `ae_attack_missed` `0x53f649` -> `luokong`, `ae_immunity_state_a/b` `0x53f89f` -> `mianyi`,
+/// `ae_react_attack` `0x53fedf` -> `fangji`).
+pub fn zi0_popup_sprite(kind: PopupKind) -> Option<&'static str> {
+    match kind {
+        PopupKind::Miss => Some("luokong"),
+        PopupKind::Immune => Some("mianyi"),
+        PopupKind::Counter => Some("fangji"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -868,7 +883,8 @@ impl CombatPresentation {
                             native_reaction_clip(false, false),
                             Pal4ActorAnimationConfig::OneTime,
                         );
-                        self.push_popup(effective_target, "MISS".to_string(), PopupKind::Miss, sim);
+                        // Native `ae_attack_missed` (`pal4_dump.exe` `0x53f649`): `zi0/luokong`.
+                        self.push_popup(effective_target, "落空".to_string(), PopupKind::Miss, sim);
                     } else {
                         // Native `FendOff` (`0x5682fb`) plays `Z05` on block; `WoundedTask` (`0x56ab6e`) plays `Z04`.
                         let react_clip = native_reaction_clip(true, *blocked);
@@ -999,7 +1015,10 @@ impl CombatPresentation {
                         0.38,
                         sim,
                     );
-                    self.push_popup(*target, format!("反击 -{}", damage), PopupKind::Damage, sim);
+                    // Native `ae_react_attack` (`pal4_dump.exe` `0x53fedf`): `zi0/fangji` on the
+                    // counter-attacker, and bitmap damage number on the struck target.
+                    self.push_popup(*attacker, "反击".to_string(), PopupKind::Counter, sim);
+                    self.push_popup(*target, format!("-{}", damage), PopupKind::Damage, sim);
                 }
                 CombatEvent::MagicCast {
                     caster, magic_id, ..
@@ -1349,6 +1368,10 @@ impl CombatPresentation {
                         PopupKind::Status,
                         sim,
                     );
+                }
+                CombatEvent::ImmunityTriggered { target } => {
+                    // Native `ae_immunity_state_a/b` (`pal4_dump.exe` `0x53f89f`): `zi0/mianyi`.
+                    self.push_popup(*target, "免疫".to_string(), PopupKind::Immune, sim);
                 }
                 CombatEvent::DefendStarted { actor } => {
                     // Native `FendOff` (`pal4_dump.exe` `0x5682fb`): `Z05`.
@@ -3946,6 +3969,15 @@ mod tests {
             "enemy local +Z should point toward +Z (party), got {}",
             enemy_fwd_z
         );
+    }
+
+    #[test]
+    fn zi0_floating_sprites_match_pal4_dump_event_handlers() {
+        assert_eq!(zi0_popup_sprite(PopupKind::Miss), Some("luokong"));
+        assert_eq!(zi0_popup_sprite(PopupKind::Immune), Some("mianyi"));
+        assert_eq!(zi0_popup_sprite(PopupKind::Counter), Some("fangji"));
+        assert_eq!(zi0_popup_sprite(PopupKind::Damage), None);
+        assert_eq!(zi0_popup_sprite(PopupKind::Heal), None);
     }
 
     #[test]

@@ -233,10 +233,15 @@ fn execute_single_skill(
                     continue;
                 }
                 if kind.is_poison() && tgt_snap.has_status(StatusKind::ImmunePoison) {
+                    events.push(CombatEvent::ImmunityTriggered { target: tid });
                     continue;
                 }
-                let eff_prob =
-                    (prob * (1.0 - immunity_for_status(&tgt_snap, kind))).clamp(0.0, 1.0);
+                let imm = immunity_for_status(&tgt_snap, kind);
+                if imm >= 1.0 {
+                    events.push(CombatEvent::ImmunityTriggered { target: tid });
+                    continue;
+                }
+                let eff_prob = (prob * (1.0 - imm)).clamp(0.0, 1.0);
                 if !sim.rng.chance(eff_prob) {
                     continue;
                 }
@@ -373,9 +378,15 @@ fn execute_single_skill(
                     continue;
                 }
                 if kind.is_poison() && tgt_snap.has_status(StatusKind::ImmunePoison) {
+                    events.push(CombatEvent::ImmunityTriggered { target: tid });
                     continue;
                 }
-                let eff_prob = (1.0 - immunity_for_status(&tgt_snap, kind)).clamp(0.0, 1.0);
+                let imm = immunity_for_status(&tgt_snap, kind);
+                if imm >= 1.0 {
+                    events.push(CombatEvent::ImmunityTriggered { target: tid });
+                    continue;
+                }
+                let eff_prob = (1.0 - imm).clamp(0.0, 1.0);
                 if !sim.rng.chance(eff_prob) {
                     continue;
                 }
@@ -724,6 +735,7 @@ fn execute_single_skill(
                     continue;
                 }
                 if tgt.has_status(StatusKind::ImmuneMagic) {
+                    events.push(CombatEvent::ImmunityTriggered { target: tid });
                     continue;
                 }
                 let out = magic_damage(
@@ -799,6 +811,7 @@ fn execute_single_skill(
                     continue;
                 }
                 if tgt.has_status(StatusKind::ImmunePhysical) {
+                    events.push(CombatEvent::ImmunityTriggered { target: tid });
                     continue;
                 }
                 let out = skill_physical_damage(
@@ -1203,6 +1216,9 @@ fn execute_single_skill(
                 };
                 let is_equal = (val.abs() - expected).abs() < 1e-4;
                 let child = if is_equal { on_equal } else { on_not_equal };
+                if is_equal && on_equal == 0 && ((58..=68).contains(&attr_id) || attr_id == 77) {
+                    events.push(CombatEvent::ImmunityTriggered { target: tid });
+                }
                 if child > 0 {
                     execute_skill_chain(
                         sim,
@@ -2306,9 +2322,16 @@ mod tests {
                 .any(|s| s.skill_id == 7445 || s.skill_id == 17049)
         );
 
-        // 9136: e_immune (mortal=1.0) resists 17047; e0 (mortal=0.0) gets instant-killed by 17100.
+        // 9136: e_immune (mortal=1.0) resists 17047 and emits ImmunityTriggered; e0 (mortal=0.0) gets instant-killed by 17100.
+        events.clear();
         execute_skill_chain(&mut sim, 0, 17047, None, 0.0, &[2], &mut events, 0);
         assert!(sim.combatant(2).unwrap().alive());
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::ImmunityTriggered { target: 2 })),
+            "mortal immunity resistance must emit ImmunityTriggered for zi0/mianyi"
+        );
         execute_skill_chain(&mut sim, 0, 17047, None, 0.0, &[1], &mut events, 0);
         assert!(!sim.combatant(1).unwrap().alive());
     }

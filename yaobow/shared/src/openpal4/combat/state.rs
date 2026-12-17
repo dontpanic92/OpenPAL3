@@ -906,6 +906,11 @@ pub enum CombatEvent {
         target: CombatantId,
         kind: StatusKind,
     },
+    /// Native `ae_immunity_state_a` / `ae_immunity_state_b` (`pal4_dump.exe` `0x53f810`):
+    /// target resisted physical/magic/status/mortal effect via immunity -> `zi0/mianyi`.
+    ImmunityTriggered {
+        target: CombatantId,
+    },
     DefendStarted {
         actor: CombatantId,
     },

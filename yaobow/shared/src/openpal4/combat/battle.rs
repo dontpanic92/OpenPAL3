@@ -1417,6 +1417,9 @@ impl BattleSimulation {
         // Physical attack resolution (`pal4_dump.exe` `0x00557080..0x005574a9`):
         // 1. Physical immunity (`canReceivePhysical(0)`) short-circuits with 0 damage.
         if target.has_status(StatusKind::ImmunePhysical) {
+            events.push(CombatEvent::ImmunityTriggered {
+                target: effective_target_id,
+            });
             events.push(CombatEvent::AttackPerformed {
                 attacker: attacker_id,
                 target: effective_target_id,

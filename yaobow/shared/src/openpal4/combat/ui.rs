@@ -908,6 +908,8 @@ pub fn render_combat_hud(
             PopupKind::Heal => (0.35, 1.0, 0.45, 22.0),
             PopupKind::MpHeal => (0.35, 0.72, 1.0, 22.0),
             PopupKind::Miss => (0.8, 0.82, 0.88, 18.0),
+            PopupKind::Immune => (0.72, 0.86, 1.0, 20.0),
+            PopupKind::Counter => (1.0, 0.76, 0.28, 20.0),
             PopupKind::Status => (0.55, 0.82, 1.0, 17.0),
             PopupKind::Banner => (1.0, 0.95, 0.75, 22.0),
         };
@@ -918,6 +920,21 @@ pub fn render_combat_hud(
             .unwrap_or_else(|| (p.norm_x * w, p.norm_y * h - p.age * 32.0));
         let px = base_x.clamp(20.0, w - 120.0);
         let py = base_y.clamp(60.0, h - 160.0);
+
+        // Native `zi_0.imageset` floating calligraphy sprites (`pal4_dump.exe` `0x53f649`
+        // `luokong`, `0x53f89f` `mianyi`, `0x53fedf` `fangji`; 86×54 at 800×600).
+        if let Some(sprite_name) = super::presentation::zi0_popup_sprite(p.kind)
+            && let Some(zi0) = hud.defeat_banner.as_ref()
+        {
+            let scale = (h / 600.0).clamp(0.85, 1.4);
+            let sw = 86.0 * scale;
+            let sh = 54.0 * scale;
+            let sx = (px - sw * 0.25).clamp(8.0, w - sw - 8.0);
+            let sy = (py - sh * 0.35).clamp(40.0, h - sh - 120.0);
+            if zi0.draw(ui, sprite_name, sx, sy, sx + sw, sy + sh) {
+                continue;
+            }
+        }
 
         // Select native PAL4 bitmap digit font (`MonsterHpDec`, `RoleHpDec`, `HpInc`, `MpInc`).
         let bitmap_atlas = match p.kind {
