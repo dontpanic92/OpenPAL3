@@ -277,6 +277,71 @@ struct Active3DEffect {
     active: bool,
 }
 
+/// Native PAL4 `RunTask` movement speed (`pal4_dump.exe` `[0x842e8c] = 360.0`,
+/// `[0x846754] = 1.0 / 360.0`, `RunTask::begin` `0x559b60..0x559bdf`).
+const RUN_TASK_SPEED: f32 = 360.0;
+/// Native PAL4 `RunTask` looping clip (`pal4_dump.exe` `[0x8b77b8] = "z02"` via `0x8f7404`).
+const RUN_TASK_CLIP: &str = "Z02";
+
+/// Computes native `RunTask` travel duration (`distance / 360.0`, `0x559bb3`).
+fn compute_run_task_duration(from: Vec3, to: Vec3) -> f32 {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    let dz = to.z - from.z;
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    if dist <= 1.0 {
+        0.0
+    } else {
+        (dist / RUN_TASK_SPEED).max(0.08)
+    }
+}
+
+/// Computes the melee strike stand-off position along `home -> target`.
+fn compute_melee_attack_pos(home: Vec3, target: Vec3, scale: f32) -> Vec3 {
+    Vec3::new(
+        home.x + (target.x - home.x) * scale,
+        home.y,
+        home.z + (target.z - home.z) * scale,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LungePhase {
+    RunOut,
+    ActionHold,
+    RunBack,
+}
+
+struct ActorLunge {
+    phase: LungePhase,
+    attack_pos: Vec3,
+    target_pos: Vec3,
+    instant: bool,
+    /// Action clip played on arrival at `attack_pos` (`"Z03"`, stunt clip, or `"Z05"` for protect).
+    action_clip: String,
+    /// Optional weapon blade-trail `.hef` played on entering `ActionHold`.
+    weapon_trail: Option<String>,
+    phase_elapsed: f32,
+    run_duration: f32,
+    hold_duration: f32,
+}
+
+struct PendingHitCue {
+    /// Fallback countdown (seconds) before firing.
+    delay_sec: f32,
+    /// When true, also fires immediately when an active `.eft` emits `MessageTask` `"ATK"`
+    /// (`cbMagicActionTask` `0x5592d6` / `cbStuntActionTask` `0x55bd66`).
+    wait_for_eft_atk: bool,
+    target_id: CombatantId,
+    react_clip: Option<&'static str>,
+    popup: Option<(String, PopupKind)>,
+    vfx: Option<(VfxKind, [f32; 4], f32)>,
+    effect_3d: Option<(Effect3DKind, f32, f32)>,
+    authored_eft: Option<(String, String, CombatantId)>,
+    screen_flash: Option<([f32; 4], f32)>,
+    sfx_candidates: Vec<String>,
+}
+
 struct ActorVisual {
     side: CombatSide,
     model_name: String,
@@ -297,13 +362,9 @@ struct ActorVisual {
     /// SneakAttack (enemies) or EnemyAmbush (party) so the ambushed side spawns
     /// facing 180° away until their first idle recovery (`0x539045..0x5390dc`).
     turned_back: bool,
-    lunge_target: Option<Vec3>,
-    lunge_scale: f32,
-    lunge_timer: f32,
-    lunge_duration: f32,
-    /// True for `Stunt.ACTTYPE == 2` (`TranslateActorTask`, `pal4_dump.exe` `0x568fd7..0x569095`,
-    /// `0x569780..0x5697f6`): instant blink to target and back instead of smooth run interpolation.
-    lunge_instant: bool,
+    /// Active 3-phase `RunTask(Z02) -> ActionHold(Z03/stunt) -> RunBack(Z02)` sequence
+    /// (or `TranslateActorTask` blink for `Stunt.ACTTYPE == 2`).
+    lunge: Option<ActorLunge>,
     action_recover_timer: f32,
     ranged_weapon: bool,
     /// Native `Equip.EA_EF3` (`pal4_dump.exe` `0x529d44..0x529d70`): optional looping
@@ -437,6 +498,7 @@ pub struct CombatPresentation {
     active_boss_auras: HashMap<(CombatantId, usize), &'static str>,
     effects_3d: Vec<Active3DEffect>,
     pending_amf_efts: Vec<PendingAmfEft>,
+    pending_hit_cues: Vec<PendingHitCue>,
     target_ring: Option<ComRc<IEntity>>,
     highlighted_target: Option<CombatantId>,
     /// Combatant currently owning the looping native `pick.eft` + `OM03.eft` target markers.
@@ -514,6 +576,7 @@ impl CombatPresentation {
             active_boss_auras: HashMap::new(),
             effects_3d: Vec::new(),
             pending_amf_efts: Vec::new(),
+            pending_hit_cues: Vec::new(),
             target_ring: None,
             highlighted_target: None,
             highlighted_eft_target: None,
@@ -786,11 +849,7 @@ impl CombatPresentation {
                     home_pos,
                     facing_target,
                     turned_back,
-                    lunge_target: None,
-                    lunge_scale: 0.55,
-                    lunge_timer: 0.0,
-                    lunge_duration: 0.45,
-                    lunge_instant: false,
+                    lunge: None,
                     action_recover_timer: 0.0,
                     ranged_weapon,
                     weapon_effect_eft,
@@ -834,6 +893,8 @@ impl CombatPresentation {
     ) {
         let mut last_spell_caster: Option<CombatantId> = None;
         let mut last_spell_target_ef: Option<(String, String)> = None;
+        let mut last_action_hit_delay: f32 = 0.0;
+        let mut last_action_wait_eft_atk: bool = false;
         let mut last_offensive_item_caster: Option<CombatantId> = None;
         let mut last_offensive_item_target_ef: Option<(&'static str, &'static str)> = None;
         let mut last_offensive_item_hit_targets: Vec<CombatantId> = Vec::new();
@@ -893,8 +954,6 @@ impl CombatPresentation {
                     let effective_target = protected_by.unwrap_or(*target);
                     if let Some(protector) = *protected_by {
                         self.trigger_protect_dash(protector, *target);
-                        // Native `FendOff` (`pal4_dump.exe` `0x5682fb`): `Z05`.
-                        self.play_actor_clip(protector, "Z05", Pal4ActorAnimationConfig::OneTime);
                         // Native `ae_protect_action` (`pal4_dump.exe` `0x53f6a0..0x53f703`):
                         // hides `CombathintWindow` and displays `Combathint2Window` with
                         // `GameString[313]` (`0x139`, "援护") at `(0.5, 0.15)` for `2.0s`.
@@ -916,9 +975,11 @@ impl CombatPresentation {
                             );
                         }
                     }
+                    // Native `RunTask` (`0x559b60`: `Z02` at 360 u/s) -> `AttackActionTask`
+                    // (`0x5574fc`: `Z03` + `.amf` `"atk"` cue) -> `RunTask` return (`Z02`).
                     let is_ranged = self.actors.get(attacker).is_some_and(|a| a.ranged_weapon);
-                    if is_ranged {
-                        // Ranged konghou / bow attack stays at formation position and launches a projectile.
+                    let run_out_dur = if is_ranged {
+                        self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
                         self.spawn_3d_effect_between(
                             Effect3DKind::SpellOrb,
                             *attacker,
@@ -927,50 +988,45 @@ impl CombatPresentation {
                             24.0,
                             0.38,
                         );
+                        0.0
                     } else {
-                        self.trigger_lunge(*attacker, effective_target);
-                    }
-                    // Native physical attack (`pal4_dump.exe` `0x5319f0`, `0x563da0`) always uses `Z03`.
-                    self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
-                    self.focus_camera_on(*attacker, Some(effective_target), 0.9);
-                    self.play_attack_impact_sfx(*attacker, sim, catalog);
+                        self.trigger_lunge(*attacker, effective_target, "Z03")
+                    };
+                    let atk_tick = self.amf_atk_tick(*attacker, "Z03").unwrap_or(0.26);
+                    let hit_delay = run_out_dur + atk_tick;
+                    self.focus_camera_on(
+                        *attacker,
+                        Some(effective_target),
+                        (hit_delay + 0.65).max(0.9),
+                    );
 
+                    let mut sfx = Vec::new();
+                    if let Some(s) = self.resolve_attack_impact_sfx(*attacker, sim, catalog) {
+                        sfx.push(s);
+                    }
                     if !hit {
-                        // Native `MissTask` (`pal4_dump.exe` `0x5686bf`) plays `Z06` on the evader.
-                        self.play_actor_clip(
-                            effective_target,
-                            native_reaction_clip(false, false),
-                            Pal4ActorAnimationConfig::OneTime,
-                        );
-                        // Native `ae_attack_missed` (`pal4_dump.exe` `0x53f649`): `zi0/luokong`.
-                        self.push_popup(effective_target, "落空".to_string(), PopupKind::Miss, sim);
+                        // Native `MissTask` (`0x5686bf`: `Z06`) & `ae_attack_missed` (`0x53f649`: `zi0/luokong`).
+                        self.pending_hit_cues.push(PendingHitCue {
+                            delay_sec: hit_delay,
+                            wait_for_eft_atk: false,
+                            target_id: effective_target,
+                            react_clip: Some(native_reaction_clip(false, false)),
+                            popup: Some(("落空".to_string(), PopupKind::Miss)),
+                            vfx: None,
+                            effect_3d: None,
+                            authored_eft: None,
+                            screen_flash: None,
+                            sfx_candidates: sfx,
+                        });
                     } else {
-                        // Native `FendOff` (`0x5682fb`) plays `Z05` on block; `WoundedTask` (`0x56ab6e`) plays `Z04`.
-                        let react_clip = native_reaction_clip(true, *blocked);
-                        self.play_actor_clip(
-                            effective_target,
-                            react_clip,
-                            Pal4ActorAnimationConfig::OneTime,
-                        );
-                        self.play_wounded_sfx(effective_target, sim, catalog);
+                        if let Some(w) = self.resolve_wounded_sfx(effective_target, sim, catalog) {
+                            sfx.push(w);
+                        }
                         let slash_rgba = if *crit {
                             [1.0, 0.85, 0.25, 0.95]
                         } else {
                             [1.0, 0.95, 0.85, 0.85]
                         };
-                        self.push_vfx(
-                            effective_target,
-                            VfxKind::SlashImpact,
-                            slash_rgba,
-                            0.38,
-                            sim,
-                        );
-                        self.spawn_3d_effect(
-                            Effect3DKind::ImpactRing,
-                            effective_target,
-                            36.0,
-                            0.45,
-                        );
                         let label = if *crit {
                             format!("暴击 -{}", damage)
                         } else if *blocked {
@@ -978,32 +1034,37 @@ impl CombatPresentation {
                         } else {
                             format!("-{}", damage)
                         };
-                        self.push_popup(
-                            effective_target,
-                            label,
-                            if *crit {
-                                PopupKind::Crit
-                            } else {
-                                PopupKind::Damage
-                            },
-                            sim,
-                        );
-                        if *crit {
-                            // Original PAL4 `ae_critical_attack` (`0x53d300`) plays `EFF3.eft`.
-                            self.play_authored_eft(
-                                "EFF3",
-                                effective_target,
-                                Some(effective_target),
-                            );
-                            self.screen_flash = Some(([1.0, 0.85, 0.35, 0.28], 0.18));
+                        let authored_eft = if *crit {
+                            Some(("EFF3".to_string(), String::new(), effective_target))
                         } else if *blocked {
-                            // Original PAL4 `ae_fend_offed` (`0x53d230`) plays `EFF4.eft`.
-                            self.play_authored_eft(
-                                "EFF4",
-                                effective_target,
-                                Some(effective_target),
-                            );
-                        }
+                            Some(("EFF4".to_string(), String::new(), effective_target))
+                        } else {
+                            None
+                        };
+                        let screen_flash = if *crit {
+                            Some(([1.0, 0.85, 0.35, 0.28], 0.18))
+                        } else {
+                            None
+                        };
+                        self.pending_hit_cues.push(PendingHitCue {
+                            delay_sec: hit_delay,
+                            wait_for_eft_atk: false,
+                            target_id: effective_target,
+                            react_clip: Some(native_reaction_clip(true, *blocked)),
+                            popup: Some((
+                                label,
+                                if *crit {
+                                    PopupKind::Crit
+                                } else {
+                                    PopupKind::Damage
+                                },
+                            )),
+                            vfx: Some((VfxKind::SlashImpact, slash_rgba, 0.38)),
+                            effect_3d: Some((Effect3DKind::ImpactRing, 36.0, 0.45)),
+                            authored_eft,
+                            screen_flash,
+                            sfx_candidates: sfx,
+                        });
                     }
                 }
                 CombatEvent::TurnReady { .. } => {
@@ -1032,20 +1093,12 @@ impl CombatPresentation {
                     target,
                     damage,
                 } => {
-                    self.trigger_lunge(*leader, *target);
-                    self.trigger_lunge(*partner, *target);
-                    self.play_actor_clip(*leader, "Z03", Pal4ActorAnimationConfig::OneTime);
-                    self.play_actor_clip(*partner, "Z03", Pal4ActorAnimationConfig::OneTime);
+                    let run_a = self.trigger_lunge(*leader, *target, "Z03");
+                    let run_b = self.trigger_lunge(*partner, *target, "Z03");
+                    let atk_tick = self.amf_atk_tick(*leader, "Z03").unwrap_or(0.26);
+                    let hit_delay = run_a.max(run_b) + atk_tick;
                     self.play_sfx_first(&["WE060", "WB015", "WA07", "WA01"]);
-                    self.push_vfx(
-                        *target,
-                        VfxKind::ElementalRing,
-                        [1.0, 0.78, 0.24, 0.95],
-                        0.65,
-                        sim,
-                    );
                     self.spawn_3d_effect(Effect3DKind::MagicCircle, *leader, 2.0, 0.95);
-                    self.spawn_3d_effect(Effect3DKind::ImpactRing, *target, 38.0, 0.65);
                     self.focus_cinematic_shot(
                         CinematicShot::JointAttack,
                         *leader,
@@ -1053,8 +1106,22 @@ impl CombatPresentation {
                         1.1,
                     );
                     self.joint_attack_hint_timer = 1.2;
-                    self.push_popup(*target, format!("合击 -{}", damage), PopupKind::Crit, sim);
-                    self.screen_flash = Some(([1.0, 0.75, 0.25, 0.25], 0.2));
+                    let mut sfx = Vec::new();
+                    if let Some(w) = self.resolve_wounded_sfx(*target, sim, catalog) {
+                        sfx.push(w);
+                    }
+                    self.pending_hit_cues.push(PendingHitCue {
+                        delay_sec: hit_delay,
+                        wait_for_eft_atk: false,
+                        target_id: *target,
+                        react_clip: Some(native_reaction_clip(true, false)),
+                        popup: Some((format!("合击 -{}", damage), PopupKind::Crit)),
+                        vfx: Some((VfxKind::ElementalRing, [1.0, 0.78, 0.24, 0.95], 0.65)),
+                        effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.65)),
+                        authored_eft: None,
+                        screen_flash: Some(([1.0, 0.75, 0.25, 0.25], 0.2)),
+                        sfx_candidates: sfx,
+                    });
                     self.cam_shake_timer = 0.28;
                     self.cam_shake_intensity = 9.0;
                 }
@@ -1063,21 +1130,36 @@ impl CombatPresentation {
                     target,
                     damage,
                 } => {
-                    self.trigger_lunge(*attacker, *target);
-                    self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
-                    self.play_attack_impact_sfx(*attacker, sim, catalog);
-                    self.play_wounded_sfx(*target, sim, catalog);
-                    self.push_vfx(
-                        *target,
-                        VfxKind::SlashImpact,
-                        [1.0, 0.82, 0.45, 0.88],
-                        0.38,
-                        sim,
-                    );
+                    let is_ranged = self.actors.get(attacker).is_some_and(|a| a.ranged_weapon);
+                    let run_out = if is_ranged {
+                        self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
+                        0.0
+                    } else {
+                        self.trigger_lunge(*attacker, *target, "Z03")
+                    };
+                    let hit_delay = run_out + self.amf_atk_tick(*attacker, "Z03").unwrap_or(0.26);
                     // Native `ae_react_attack` (`pal4_dump.exe` `0x53fedf`): `zi0/fangji` on the
-                    // counter-attacker, and bitmap damage number on the struck target.
+                    // counter-attacker, and bitmap damage number on the struck target at hit beat.
                     self.push_popup(*attacker, "反击".to_string(), PopupKind::Counter, sim);
-                    self.push_popup(*target, format!("-{}", damage), PopupKind::Damage, sim);
+                    let mut sfx = Vec::new();
+                    if let Some(s) = self.resolve_attack_impact_sfx(*attacker, sim, catalog) {
+                        sfx.push(s);
+                    }
+                    if let Some(w) = self.resolve_wounded_sfx(*target, sim, catalog) {
+                        sfx.push(w);
+                    }
+                    self.pending_hit_cues.push(PendingHitCue {
+                        delay_sec: hit_delay,
+                        wait_for_eft_atk: false,
+                        target_id: *target,
+                        react_clip: Some(native_reaction_clip(true, false)),
+                        popup: Some((format!("-{}", damage), PopupKind::Damage)),
+                        vfx: Some((VfxKind::SlashImpact, [1.0, 0.82, 0.45, 0.88], 0.38)),
+                        effect_3d: None,
+                        authored_eft: None,
+                        screen_flash: None,
+                        sfx_candidates: sfx,
+                    });
                 }
                 CombatEvent::MagicCast {
                     caster, magic_id, ..
@@ -1144,6 +1226,10 @@ impl CombatPresentation {
                         self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.15);
                     }
                     last_spell_caster = Some(*caster);
+                    last_action_hit_delay = self
+                        .amf_atk_tick(*caster, clip)
+                        .unwrap_or(if played_eft { 0.55 } else { 0.28 });
+                    last_action_wait_eft_atk = played_eft;
                     if let Some(m) = sim.gameplay.magics.get(magic_id) {
                         // Native `ae_cast_magic` (`pal4_dump.exe` `0x53f900..0x53f959`):
                         // hides `CombathintWindow` and shows `Combathint2Window` for `2.0s`.
@@ -1188,6 +1274,8 @@ impl CombatPresentation {
                             | CombatEvent::StatusApplied { target, .. } => Some(*target),
                             _ => None,
                         });
+                    let mut stunt_run_out = 0.0f32;
+                    let mut clip_played_by_lunge = false;
                     if let Some(target_id) = primary_target {
                         let same_side = self
                             .actors
@@ -1196,15 +1284,19 @@ impl CombatPresentation {
                             .is_some_and(|(a, b)| a.side == b.side);
                         match stunt_movement_mode(act_type, same_side) {
                             StuntMovementMode::RunToTarget => {
-                                self.trigger_lunge(*caster, target_id);
+                                stunt_run_out = self.trigger_lunge(*caster, target_id, clip);
+                                clip_played_by_lunge = true;
                             }
                             StuntMovementMode::TranslateToTarget => {
-                                self.trigger_translate_lunge(*caster, target_id);
+                                self.trigger_translate_lunge(*caster, target_id, clip);
+                                clip_played_by_lunge = true;
                             }
                             StuntMovementMode::InPlace => {}
                         }
                     }
-                    self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
+                    if !clip_played_by_lunge {
+                        self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
+                    }
                     self.focus_cinematic_shot(CinematicShot::StuntDramatic, *caster, None, 1.35);
                     self.push_vfx(
                         *caster,
@@ -1243,6 +1335,13 @@ impl CombatPresentation {
                         self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.25);
                     }
                     last_spell_caster = Some(*caster);
+                    last_action_hit_delay = stunt_run_out
+                        + self.amf_atk_tick(*caster, clip).unwrap_or(if played_eft {
+                            0.55
+                        } else {
+                            0.30
+                        });
+                    last_action_wait_eft_atk = played_eft;
                     if let Some(s) = sim.gameplay.stunts.get(stunt_id) {
                         // Native `ae_stunt` (`pal4_dump.exe` `0x53f9e0..0x53fa39`):
                         // hides `CombathintWindow` and shows `Combathint2Window` for `2.0s`.
@@ -1360,28 +1459,18 @@ impl CombatPresentation {
                         );
                         self.spawn_3d_effect(Effect3DKind::HealDome, *target, 4.0, 0.90);
                     } else if *delta < 0 {
-                        // Damage from AttackPerformed already spawned a popup; only add
-                        // here for non-physical skill/poison ticks when no popup exists
-                        // this frame for the same target.
+                        // Damage from AttackPerformed/JointAttack/CounterAttack already queued a
+                        // hit cue; only add here for spell/stunt/item/poison damage when no
+                        // immediate popup or pending hit cue already exists for this target.
                         let already = self
                             .popups
                             .iter()
-                            .any(|p| p.target_id == Some(*target) && p.age < 0.05);
+                            .any(|p| p.target_id == Some(*target) && p.age < 0.05)
+                            || self
+                                .pending_hit_cues
+                                .iter()
+                                .any(|c| c.target_id == *target && c.popup.is_some());
                         if !already {
-                            let hurt_clip = self.hurt_clip_for(*target);
-                            self.play_actor_clip(
-                                *target,
-                                hurt_clip,
-                                Pal4ActorAnimationConfig::OneTime,
-                            );
-                            self.push_popup(*target, format!("{}", delta), PopupKind::Damage, sim);
-                            self.push_vfx(
-                                *target,
-                                VfxKind::SlashImpact,
-                                [1.0, 0.38, 0.28, 0.85],
-                                0.42,
-                                sim,
-                            );
                             if let Some(caster) = last_spell_caster {
                                 if caster != *target {
                                     self.spawn_3d_effect_between(
@@ -1394,7 +1483,49 @@ impl CombatPresentation {
                                     );
                                 }
                             }
-                            self.spawn_3d_effect(Effect3DKind::ImpactRing, *target, 38.0, 0.58);
+                            let mut sfx = Vec::new();
+                            if let Some(w) = self.resolve_wounded_sfx(*target, sim, catalog) {
+                                sfx.push(w);
+                            }
+                            if last_action_hit_delay > 0.0 || last_action_wait_eft_atk {
+                                self.pending_hit_cues.push(PendingHitCue {
+                                    delay_sec: last_action_hit_delay,
+                                    wait_for_eft_atk: last_action_wait_eft_atk,
+                                    target_id: *target,
+                                    react_clip: Some(self.hurt_clip_for(*target)),
+                                    popup: Some((format!("{}", delta), PopupKind::Damage)),
+                                    vfx: Some((
+                                        VfxKind::SlashImpact,
+                                        [1.0, 0.38, 0.28, 0.85],
+                                        0.42,
+                                    )),
+                                    effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.58)),
+                                    authored_eft: None,
+                                    screen_flash: None,
+                                    sfx_candidates: sfx,
+                                });
+                            } else {
+                                let hurt_clip = self.hurt_clip_for(*target);
+                                self.play_actor_clip(
+                                    *target,
+                                    hurt_clip,
+                                    Pal4ActorAnimationConfig::OneTime,
+                                );
+                                self.push_popup(
+                                    *target,
+                                    format!("{}", delta),
+                                    PopupKind::Damage,
+                                    sim,
+                                );
+                                self.push_vfx(
+                                    *target,
+                                    VfxKind::SlashImpact,
+                                    [1.0, 0.38, 0.28, 0.85],
+                                    0.42,
+                                    sim,
+                                );
+                                self.spawn_3d_effect(Effect3DKind::ImpactRing, *target, 38.0, 0.58);
+                            }
                         }
                     }
                 }
@@ -1757,6 +1888,7 @@ impl CombatPresentation {
     pub fn is_action_busy(&self) -> bool {
         if self.entry_fade > 0.05
             || self.final_hit_timer > 0.0
+            || !self.pending_hit_cues.is_empty()
             || self.eft_player.has_blocking_effect()
         {
             return true;
@@ -1764,9 +1896,9 @@ impl CombatPresentation {
         if self.effects_3d.iter().any(|e| e.active) {
             return true;
         }
-        self.actors.values().any(|a| {
-            a.lunge_target.is_some() || a.action_recover_timer > 0.0 || a.death_hide_timer > 0.0
-        })
+        self.actors
+            .values()
+            .any(|a| a.lunge.is_some() || a.action_recover_timer > 0.0 || a.death_hide_timer > 0.0)
     }
 
     pub fn update(&mut self, delta_sec: f32, ending: bool, sim: &BattleSimulation) {
@@ -1793,40 +1925,109 @@ impl CombatPresentation {
             self.cam_shake_timer = (self.cam_shake_timer - raw_dt).max(0.0);
         }
 
-        // Advance actor lunge & idle recovery.
+        // Advance 3-phase `RunTask(Z02) -> ActionHold(Z03/stunt) -> RunBack(Z02)` movement
+        // (`pal4_dump.exe` `0x559b60..0x559c92`) & idle recovery.
         let mut cleared_turned_back_side: Option<CombatSide> = None;
+        let mut pending_lunge_clips: Vec<(CombatantId, String, Pal4ActorAnimationConfig)> =
+            Vec::new();
+        let mut pending_weapon_trails: Vec<(String, Vec3, Vec3)> = Vec::new();
         for (&actor_id, actor) in &mut self.actors {
-            if let Some(target_pos) = actor.lunge_target {
-                actor.lunge_timer += dt;
-                let t = (actor.lunge_timer / actor.lunge_duration).clamp(0.0, 1.0);
-                // Smooth out-and-back triangle curve for `RunTask`, or instant hold at target
-                // for `TranslateActorTask` (`Stunt.ACTTYPE == 2`, `0x568fd7..0x5697f6`).
-                let k = if actor.lunge_instant {
-                    if t < 1.0 { 1.0 } else { 0.0 }
-                } else if t < 0.35 {
-                    t / 0.35
-                } else {
-                    1.0 - ((t - 0.35) / 0.65)
-                };
-                let pos = Vec3::new(
-                    actor.home_pos.x + (target_pos.x - actor.home_pos.x) * k * actor.lunge_scale,
-                    actor.home_pos.y,
-                    actor.home_pos.z + (target_pos.z - actor.home_pos.z) * k * actor.lunge_scale,
-                );
-                orient_actor_toward(
-                    &mut actor.entity.transform().borrow_mut(),
-                    pos,
-                    actor.facing_target,
-                );
-                if t >= 1.0 {
-                    actor.lunge_target = None;
-                    actor.lunge_instant = false;
-                    actor.turned_back = false;
-                    orient_actor_toward(
-                        &mut actor.entity.transform().borrow_mut(),
-                        actor.home_pos,
-                        actor.facing_target,
-                    );
+            if let Some(mut lunge) = actor.lunge.take() {
+                lunge.phase_elapsed += dt;
+                match lunge.phase {
+                    LungePhase::RunOut => {
+                        let t = if lunge.run_duration <= 0.001 {
+                            1.0
+                        } else {
+                            (lunge.phase_elapsed / lunge.run_duration).clamp(0.0, 1.0)
+                        };
+                        let pos = lerp_vec3(actor.home_pos, lunge.attack_pos, t);
+                        orient_actor_toward(
+                            &mut actor.entity.transform().borrow_mut(),
+                            pos,
+                            lunge.target_pos,
+                        );
+                        if t >= 1.0 {
+                            lunge.phase = LungePhase::ActionHold;
+                            lunge.phase_elapsed = 0.0;
+                            if !lunge.action_clip.is_empty() {
+                                pending_lunge_clips.push((
+                                    actor_id,
+                                    lunge.action_clip.clone(),
+                                    Pal4ActorAnimationConfig::OneTime,
+                                ));
+                            }
+                            if let Some(hef) = lunge.weapon_trail.take() {
+                                pending_weapon_trails.push((
+                                    hef,
+                                    lunge.attack_pos,
+                                    lunge.target_pos,
+                                ));
+                            }
+                        }
+                        actor.lunge = Some(lunge);
+                    }
+                    LungePhase::ActionHold => {
+                        orient_actor_toward(
+                            &mut actor.entity.transform().borrow_mut(),
+                            lunge.attack_pos,
+                            lunge.target_pos,
+                        );
+                        if lunge.phase_elapsed >= lunge.hold_duration {
+                            if lunge.instant || lunge.run_duration <= 0.001 {
+                                actor.turned_back = false;
+                                orient_actor_toward(
+                                    &mut actor.entity.transform().borrow_mut(),
+                                    actor.home_pos,
+                                    actor.facing_target,
+                                );
+                                // `lunge` stays `None`; idle recovery below restores `Z01`/`Z10`/`Z11`.
+                            } else {
+                                lunge.phase = LungePhase::RunBack;
+                                lunge.phase_elapsed = 0.0;
+                                pending_lunge_clips.push((
+                                    actor_id,
+                                    RUN_TASK_CLIP.to_string(),
+                                    Pal4ActorAnimationConfig::Looping,
+                                ));
+                                actor.lunge = Some(lunge);
+                            }
+                        } else {
+                            actor.lunge = Some(lunge);
+                        }
+                    }
+                    LungePhase::RunBack => {
+                        let t = if lunge.run_duration <= 0.001 {
+                            1.0
+                        } else {
+                            (lunge.phase_elapsed / lunge.run_duration).clamp(0.0, 1.0)
+                        };
+                        let pos = lerp_vec3(lunge.attack_pos, actor.home_pos, t);
+                        if t >= 1.0 {
+                            actor.turned_back = false;
+                            orient_actor_toward(
+                                &mut actor.entity.transform().borrow_mut(),
+                                actor.home_pos,
+                                actor.facing_target,
+                            );
+                            let desired_idle = sim
+                                .combatant(actor_id)
+                                .map(native_idle_clip_for)
+                                .unwrap_or("Z01");
+                            pending_lunge_clips.push((
+                                actor_id,
+                                desired_idle.to_string(),
+                                Pal4ActorAnimationConfig::Looping,
+                            ));
+                        } else {
+                            orient_actor_toward(
+                                &mut actor.entity.transform().borrow_mut(),
+                                pos,
+                                actor.home_pos,
+                            );
+                            actor.lunge = Some(lunge);
+                        }
+                    }
                 }
             }
 
@@ -1914,6 +2115,20 @@ impl CombatPresentation {
             }
         }
 
+        // Apply phase-transition clips & weapon trails queued by `ActorLunge` above.
+        for (actor_id, clip, cfg) in pending_lunge_clips {
+            self.play_actor_clip(actor_id, &clip, cfg);
+        }
+        for (hef, origin, target_pos) in pending_weapon_trails {
+            let _ = self.eft_player.play_weapon_trail(
+                &hef,
+                origin,
+                target_pos,
+                &self.scene,
+                &self.loader,
+            );
+        }
+
         // Advance authored .eft timelines, 3D billboard quads, sound cues, camera track, and WobbleTask quake.
         let cam_fwd = normalize3(Vec3::new(
             self.cam_target.x - self.cam_pos.x,
@@ -1948,13 +2163,40 @@ impl CombatPresentation {
         }
         let eft_messages: Vec<(String, Vec3)> =
             self.eft_player.pending_messages.drain(..).collect();
+        let mut eft_atk_fired = false;
         for (what, _target_pos) in eft_messages {
             if what.eq_ignore_ascii_case("ATK") {
-                // Authored `.eft` `MessageTask` `"ATK"` beat: trigger impact camera punch
-                // synced to each authored hit frame.
+                // Authored `.eft` `MessageTask` `"ATK"` beat (`0x5592d6`/`0x55bd66`):
+                // trigger impact camera punch and flush all waiting hit cues on this frame.
+                eft_atk_fired = true;
                 self.cam_shake_timer = self.cam_shake_timer.max(0.14);
                 self.cam_shake_intensity = self.cam_shake_intensity.max(3.5);
             }
+        }
+        // Advance pending hit cues and fire any whose countdown elapsed or whose `.eft` `"ATK"` fired.
+        let mut ready_hit_cues = Vec::new();
+        self.pending_hit_cues.retain_mut(|cue| {
+            cue.delay_sec -= dt;
+            if cue.delay_sec <= 0.0 || (eft_atk_fired && cue.wait_for_eft_atk) {
+                ready_hit_cues.push(PendingHitCue {
+                    delay_sec: 0.0,
+                    wait_for_eft_atk: false,
+                    target_id: cue.target_id,
+                    react_clip: cue.react_clip,
+                    popup: cue.popup.take(),
+                    vfx: cue.vfx.take(),
+                    effect_3d: cue.effect_3d.take(),
+                    authored_eft: cue.authored_eft.take(),
+                    screen_flash: cue.screen_flash.take(),
+                    sfx_candidates: std::mem::take(&mut cue.sfx_candidates),
+                });
+                false
+            } else {
+                true
+            }
+        });
+        for cue in ready_hit_cues {
+            self.fire_hit_cue(cue, sim);
         }
 
         // Camera update: authored `.eft` `CameraObject` tracks (`CA1..CA5` intro, `CA15..CA18`
@@ -2506,12 +2748,66 @@ impl CombatPresentation {
         }
     }
 
-    fn trigger_lunge(&mut self, attacker: CombatantId, target: CombatantId) {
-        self.trigger_lunge_with_mode(attacker, target, false, 0.45);
+    /// Reads the first `"atk*"` animation event timestamp from `<model>/<clip>.amf`
+    /// (`pal4_dump.exe` `AttackActionTask::procMsg` `0x5574b0..0x557518`: checks `a`,`t`,`k`).
+    fn amf_atk_tick(&self, actor_id: CombatantId, clip: &str) -> Option<f32> {
+        let model = &self.actors.get(&actor_id)?.model_name;
+        self.loader
+            .load_amf(model, clip)
+            .into_iter()
+            .find(|ev| {
+                let b = ev.name.as_bytes();
+                b.len() >= 3
+                    && b[0].eq_ignore_ascii_case(&b'a')
+                    && b[1].eq_ignore_ascii_case(&b't')
+                    && b[2].eq_ignore_ascii_case(&b'k')
+            })
+            .map(|ev| ev.tick.max(0.0))
     }
 
-    fn trigger_translate_lunge(&mut self, attacker: CombatantId, target: CombatantId) {
-        self.trigger_lunge_with_mode(attacker, target, true, 0.70);
+    fn fire_hit_cue(&mut self, cue: PendingHitCue, sim: &BattleSimulation) {
+        for sfx in &cue.sfx_candidates {
+            self.play_sfx_first(&[sfx.as_str()]);
+        }
+        if let Some(clip) = cue.react_clip {
+            self.play_actor_clip(cue.target_id, clip, Pal4ActorAnimationConfig::OneTime);
+        }
+        if let Some((text, kind)) = cue.popup {
+            self.push_popup(cue.target_id, text, kind, sim);
+        }
+        if let Some((kind, rgba, dur)) = cue.vfx {
+            self.push_vfx(cue.target_id, kind, rgba, dur, sim);
+        }
+        if let Some((kind, y_off, dur)) = cue.effect_3d {
+            self.spawn_3d_effect(kind, cue.target_id, y_off, dur);
+        }
+        if let Some((ef, bind, caster)) = cue.authored_eft {
+            let _ = self.play_authored_eft_at_bind(&ef, &bind, caster, Some(cue.target_id));
+        }
+        if let Some(flash) = cue.screen_flash {
+            self.screen_flash = Some(flash);
+        }
+    }
+
+    /// Starts native 3-phase `RunTask(Z02 at 360 u/s) -> ActionHold(clip) -> RunBack(Z02)`
+    /// (`pal4_dump.exe` `0x559b60..0x559c92`) and returns the `RunOut` travel duration.
+    fn trigger_lunge(
+        &mut self,
+        attacker: CombatantId,
+        target: CombatantId,
+        action_clip: &str,
+    ) -> f32 {
+        self.trigger_lunge_with_mode(attacker, target, false, action_clip, 0.58, 0.55)
+    }
+
+    /// Starts `TranslateActorTask` instant blink (`Stunt.ACTTYPE == 2`, `0x568fd7..0x5697f6`).
+    fn trigger_translate_lunge(
+        &mut self,
+        attacker: CombatantId,
+        target: CombatantId,
+        action_clip: &str,
+    ) {
+        self.trigger_lunge_with_mode(attacker, target, true, action_clip, 0.72, 0.55);
     }
 
     fn trigger_lunge_with_mode(
@@ -2519,51 +2815,122 @@ impl CombatPresentation {
         attacker: CombatantId,
         target: CombatantId,
         instant: bool,
-        duration: f32,
-    ) {
+        action_clip: &str,
+        hold_duration: f32,
+        scale: f32,
+    ) -> f32 {
         let Some(target_pos) = self.actors.get(&target).map(|a| a.home_pos) else {
-            return;
+            return 0.0;
         };
-        let mut trail_info: Option<(String, Vec3)> = None;
-        if let Some(a) = self.actors.get_mut(&attacker) {
-            a.lunge_target = Some(target_pos);
-            a.lunge_scale = 0.55;
-            a.lunge_timer = 0.0;
-            a.lunge_duration = duration;
-            a.lunge_instant = instant;
-            if let Some(hef) = a.weapon_trail_ef1.as_ref().or(a.weapon_trail_ef2.as_ref()) {
-                let swing_origin = Vec3::new(
-                    a.home_pos.x + (target_pos.x - a.home_pos.x) * 0.55,
-                    a.home_pos.y,
-                    a.home_pos.z + (target_pos.z - a.home_pos.z) * 0.55,
+        let (run_dur, start_clip, start_cfg, immediate_trail) = {
+            let Some(a) = self.actors.get_mut(&attacker) else {
+                return 0.0;
+            };
+            let attack_pos = compute_melee_attack_pos(a.home_pos, target_pos, scale);
+            let run_dur = if instant {
+                0.0
+            } else {
+                compute_run_task_duration(a.home_pos, attack_pos)
+            };
+            let trail = a
+                .weapon_trail_ef1
+                .as_ref()
+                .or(a.weapon_trail_ef2.as_ref())
+                .cloned();
+            if run_dur <= 0.001 {
+                orient_actor_toward(
+                    &mut a.entity.transform().borrow_mut(),
+                    attack_pos,
+                    target_pos,
                 );
-                trail_info = Some((hef.clone(), swing_origin));
+                a.lunge = Some(ActorLunge {
+                    phase: LungePhase::ActionHold,
+                    attack_pos,
+                    target_pos,
+                    instant,
+                    action_clip: action_clip.to_string(),
+                    weapon_trail: None,
+                    phase_elapsed: 0.0,
+                    run_duration: 0.0,
+                    hold_duration,
+                });
+                (
+                    0.0,
+                    action_clip.to_string(),
+                    Pal4ActorAnimationConfig::OneTime,
+                    trail.map(|hef| (hef, attack_pos, target_pos)),
+                )
+            } else {
+                orient_actor_toward(
+                    &mut a.entity.transform().borrow_mut(),
+                    a.home_pos,
+                    attack_pos,
+                );
+                a.lunge = Some(ActorLunge {
+                    phase: LungePhase::RunOut,
+                    attack_pos,
+                    target_pos,
+                    instant: false,
+                    action_clip: action_clip.to_string(),
+                    weapon_trail: trail,
+                    phase_elapsed: 0.0,
+                    run_duration: run_dur,
+                    hold_duration,
+                });
+                (
+                    run_dur,
+                    RUN_TASK_CLIP.to_string(),
+                    Pal4ActorAnimationConfig::Looping,
+                    None,
+                )
             }
+        };
+        if !start_clip.is_empty() {
+            self.play_actor_clip(attacker, &start_clip, start_cfg);
         }
-        if let Some((hef, swing_origin)) = trail_info {
-            let _ = self.eft_player.play_weapon_trail(
-                &hef,
-                swing_origin,
-                target_pos,
-                &self.scene,
-                &self.loader,
-            );
+        if let Some((hef, origin, tpos)) = immediate_trail {
+            let _ =
+                self.eft_player
+                    .play_weapon_trail(&hef, origin, tpos, &self.scene, &self.loader);
         }
+        run_dur
     }
 
-    /// Physical Protect dash: the intercepting ally sprints directly in front of the
-    /// protected ally (32 units toward the enemy side) to absorb the blow.
+    /// Physical Protect dash: the intercepting ally sprints (`Z02` at 360 u/s) directly in
+    /// front of the protected ally (32 units toward the enemy side), holds `Z05` during the
+    /// blow, and runs back (`Z02`).
     fn trigger_protect_dash(&mut self, protector: CombatantId, protected: CombatantId) {
         let Some(protected_pos) = self.actors.get(&protected).map(|a| a.home_pos) else {
             return;
         };
         let intercept_pos = Vec3::new(protected_pos.x, protected_pos.y, protected_pos.z - 32.0);
-        if let Some(a) = self.actors.get_mut(&protector) {
-            a.lunge_target = Some(intercept_pos);
-            a.lunge_scale = 1.0;
-            a.lunge_timer = 0.0;
-            a.lunge_duration = 0.65;
-            a.lunge_instant = false;
+        let run_dur = {
+            let Some(a) = self.actors.get_mut(&protector) else {
+                return;
+            };
+            let run_dur = compute_run_task_duration(a.home_pos, intercept_pos);
+            let face_target = a.facing_target;
+            a.lunge = Some(ActorLunge {
+                phase: if run_dur > 0.001 {
+                    LungePhase::RunOut
+                } else {
+                    LungePhase::ActionHold
+                },
+                attack_pos: intercept_pos,
+                target_pos: face_target,
+                instant: false,
+                action_clip: "Z05".to_string(),
+                weapon_trail: None,
+                phase_elapsed: 0.0,
+                run_duration: run_dur,
+                hold_duration: 0.65,
+            });
+            run_dur
+        };
+        if run_dur > 0.001 {
+            self.play_actor_clip(protector, RUN_TASK_CLIP, Pal4ActorAnimationConfig::Looping);
+        } else {
+            self.play_actor_clip(protector, "Z05", Pal4ActorAnimationConfig::OneTime);
         }
     }
 
@@ -2759,38 +3126,36 @@ impl CombatPresentation {
 
     /// Plays the combatant's `SOUND_WOUNDED1` (index 0) on hurt reaction (`z04`),
     /// matching `pal4_dump.exe` `0x56aaf1` (`target->vtable[0x1c8](0)`) for both Roles and Monsters.
-    fn play_wounded_sfx(
-        &mut self,
+    fn resolve_wounded_sfx(
+        &self,
         target: CombatantId,
         sim: &BattleSimulation,
         catalog: &CombatCatalog,
-    ) {
-        if let Some(c) = sim.combatant(target) {
-            let role_id = c.role_slot.map(|s| 1001 + s as i32);
-            if let Some(sound) = catalog.combatant_wounded_sound(role_id, c.monster_id, 0) {
-                self.play_sfx_first(&[sound]);
-            }
-        }
+    ) -> Option<String> {
+        let c = sim.combatant(target)?;
+        let role_id = c.role_slot.map(|s| 1001 + s as i32);
+        catalog
+            .combatant_wounded_sound(role_id, c.monster_id, 0)
+            .map(str::to_string)
     }
 
-    /// Plays the attacker's `SOUND_WOUNDED3` (index 2) on physical attack impact,
+    /// Resolves the attacker's `SOUND_WOUNDED3` (index 2) on physical attack impact,
     /// matching `pal4_dump.exe` `0x556f57` (`attacker->vtable[0x1c8](1)`):
     /// `cbMonster::vtable[0x1c8]` (`0x530db6`) reads `+0x448` (`Monster+0xc8` = `SOUND_WOUNDED3`),
     /// and `cbRole::vtable[0x1c8]` (`0x537cf6`) reads `+0x4d8` (`Role+0x80` = `SOUND_WOUNDED3`).
-    fn play_attack_impact_sfx(
-        &mut self,
+    fn resolve_attack_impact_sfx(
+        &self,
         attacker: CombatantId,
         sim: &BattleSimulation,
         catalog: &CombatCatalog,
-    ) {
+    ) -> Option<String> {
         if let Some(c) = sim.combatant(attacker) {
             let role_id = c.role_slot.map(|s| 1001 + s as i32);
             if let Some(sound) = catalog.combatant_wounded_sound(role_id, c.monster_id, 2) {
-                self.play_sfx_first(&[sound]);
-                return;
+                return Some(sound.to_string());
             }
         }
-        self.play_sfx_first(&["WF011"]);
+        Some("WF011".to_string())
     }
 
     /// Plays original PAL4 settlement window open sound (`WA18.wav`, `pal4_dump.exe` `0x005426fd`).
@@ -3814,6 +4179,25 @@ mod tests {
             resolve_bind_kind("hook_ef_bottom"),
             EffectBindKind::BoneHook("hook_ef_bottom")
         );
+    }
+
+    #[test]
+    fn run_task_duration_and_melee_standoff_match_pal4_dump() {
+        // `pal4_dump.exe` `RunTask` (`0x559bb3`): speed = 360.0 (`[0x842e8c]`), clip = `"Z02"` (`[0x8b77b8]`).
+        assert_eq!(RUN_TASK_SPEED, 360.0);
+        assert_eq!(RUN_TASK_CLIP, "Z02");
+        let dur = compute_run_task_duration(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 180.0));
+        assert!((dur - 0.5).abs() < 1e-5);
+        assert_eq!(
+            compute_run_task_duration(Vec3::new(10.0, 0.0, 10.0), Vec3::new(10.5, 0.0, 10.0)),
+            0.0
+        );
+        let pos = compute_melee_attack_pos(
+            Vec3::new(0.0, 0.0, 100.0),
+            Vec3::new(0.0, 0.0, -100.0),
+            0.55,
+        );
+        assert!((pos.z - (-10.0)).abs() < 1e-5);
     }
 
     #[test]
