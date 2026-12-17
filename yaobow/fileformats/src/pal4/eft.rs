@@ -725,16 +725,18 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
 }
 
 impl EftEffect {
-    /// Computes `(start_time, end_time)` for every task using PAL4's task
-    /// scheduling rules (`wait_mode == 1` waits after predecessor completion on
-    /// the same object; `wait_mode == 2` waits from effect start).
+    /// Estimates nominal task boundaries without frame quantization or
+    /// class-specific completion. Mode 1 follows the previous task in list
+    /// order, regardless of its object; runtime playback must wait for actual
+    /// completion and apply the native strict predecessor-relative boundary.
     pub fn scheduled_tasks(&self) -> Vec<ScheduledEftTask<'_>> {
-        let mut last_end_by_obj = vec![0.0_f32; self.objects.len().max(1)];
+        let mut previous_end = 0.0_f32;
         let mut result = Vec::with_capacity(self.tasks.len());
         for task in &self.tasks {
-            let slot = task.object_index.min(last_end_by_obj.len() - 1);
             let start = if task.wait_mode == 1 {
-                last_end_by_obj[slot] + task.wait_time
+                previous_end + task.wait_time
+            } else if task.wait_mode == 3 {
+                0.0
             } else {
                 task.wait_time
             };
@@ -744,9 +746,7 @@ impl EftEffect {
                 0.0
             };
             let end = start + dur;
-            if end > last_end_by_obj[slot] {
-                last_end_by_obj[slot] = end;
-            }
+            previous_end = end;
             result.push(ScheduledEftTask {
                 start_time: start,
                 end_time: end,
@@ -1345,5 +1345,38 @@ mod tests {
         // wait_mode == 1 waits 0.25s after predecessor (end=2.5) -> start=2.75
         assert!((sched[1].start_time - 2.75).abs() < 1e-5);
         assert!((sched[2].start_time - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn nominal_boundaries_follow_list_predecessor_not_object_or_longest_task() {
+        let task = |object_index, wait_mode, wait_time, expect_time| EftTask {
+            object_index,
+            wait_mode,
+            wait_time,
+            expect_time,
+            kind: EftTaskKind::ShowObj,
+        };
+        let effect = EftEffect {
+            objects: vec![
+                EftObject {
+                    label: "first".into(),
+                    kind: EftObjectKind::Camera(EftCamera::default()),
+                },
+                EftObject {
+                    label: "second".into(),
+                    kind: EftObjectKind::Camera(EftCamera::default()),
+                },
+            ],
+            tasks: vec![
+                task(0, 2, 0.0, 10.0),
+                task(1, 2, 0.25, 0.5),
+                task(0, 1, 0.25, 0.0),
+                task(1, 3, 100.0, 0.0),
+            ],
+            ..Default::default()
+        };
+        let scheduled = effect.scheduled_tasks();
+        assert_eq!(scheduled[2].start_time, 1.0);
+        assert_eq!(scheduled[3].start_time, 0.0);
     }
 }

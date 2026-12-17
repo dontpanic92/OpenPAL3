@@ -7969,13 +7969,74 @@ stop interruption and replay opacity. Combat unit/E2E checks, the complete
 EFT decode corpus and the game build pass. This milestone has no new
 original-game visual comparison.
 
-Remaining gaps include completion-driven scheduling of tasks waiting on a
-smooth stop (the runtime still precomputes task start times), precise
-natural completion and loop boundaries (duration is still estimated/clamped),
+Remaining gaps include precise natural completion and loop boundaries
+(instance duration is still estimated/clamped), native combat ownership,
+rollback cycles and inherited task parameters (see below),
 particle lifetime randomization and rendering limits, clump-material opacity,
 full nested rotation/particle transforms, and original-game spell/stunt
 comparisons. The lifecycle and embedded-effect parity items remain open.
 
+#### Combat EFT Runtime Task Clocks (Partial Implementation)
 
+Clean-room tracing of `pal4_dump.exe` corrects the former assumption that
+mode-1 EFT tasks depend on the last task for the same object. The loader
+`0x00628ec0` appends every generated task to the single group at effect
+`+8` (`0x00629037`, `0x0062926e`). Append `0x005ec010` links the immediately
+previous list entry through task `+0x30`, independently of the object index.
+An earlier overlapping task on the same object is not that predecessor.
 
+Readiness `0x005ebea0` and group update `0x005ec0b0` establish:
 
+- Mode 1 with a predecessor requires its completed state 4 and
+  `(waiting_clock - predecessor_finished_at) > authored_wait`; equality
+  is not ready. With no predecessor it uses `clock >= wait`.
+- Mode 2 starts at `clock >= wait`, independently of earlier tasks.
+  Mode 3 starts immediately, ignoring the authored wait.
+- Waiting tasks advance their clocks and may call Start. They do not also
+  receive a running Update that tick. Even a zero-expectation task needs
+  a later running update before its ordinary completion test can succeed.
+- Running tasks advance their own elapsed time, call Update, test completion,
+  record the actual group-clock finish time and call Stop. Group cleanup is
+  recognized on a later scan, not at the last task's startup.
+- Ordinary completion `0x005ebef0` rejects negative expected durations.
+  Smooth-stop completion `0x00623dd0` instead uses its stop-complete flag:
+  the drain starts in Start, but the task's delay clock begins advancing
+  only in subsequent running updates.
+
+The combat player now keeps per-task running/finish clocks rather than
+evaluating the nominal decoder schedule every frame. Mode-1 messages and
+other tasks follow actual predecessor completion, including smooth stops;
+independent mode-2 tasks remain independent. One-shot visibility, camera,
+sound and playback commands run on Start, not repeatedly after completion.
+Wobble's running callback is separate from startup. Finite pending tasks
+prevent the old estimated instance cutoff from truncating their schedule.
+The decoder's schedule helper remains only a nominal estimate and now also
+uses the list predecessor rather than per-object maximum ends.
+
+The native transform/color predicates `0x00622650`, `0x00625db0`,
+`0x006209e0`, `0x0061c330` reject completion while their rollback flags are
+set. Their readers also load per-leg time bias and two interval properties;
+scale update `0x00622750` repeatedly reverses direction and holds between
+legs. The runtime clocks now preserve the non-completing predicate, but the
+existing rendered rollback interpolation is still approximate. Exact
+randomized legs, intervals, inherited parameters (`0x0063f170`), capture of
+current pose/color at startup and class-specific Stop snaps require further
+work; they are tracked separately rather than claimed as solved here.
+
+An owned-asset audit finds **219 root effects** containing negative
+expectations or rollback tasks without a root `ENDACT`, including `CA1`.
+Native task non-completion alone must not become an indefinite combat lock:
+combat/scene owners can stop these instances independently. Until those
+ownership contracts and nested message handling are verified, instances
+containing such tasks deliberately retain the pre-existing estimated host
+timeout/loop policy. Their task clocks still do not falsely complete or
+release dependent tasks before that timeout. This fallback is not native
+retirement parity.
+
+Focused regressions cover cross-object predecessors, overlapping absolute
+tasks, strict/equal boundaries, immediate mode 3, startup versus running,
+zero/negative expectations, actual smooth-stop completion, rollback
+non-completion and preservation of the host timeout. Prior pose/render tests
+explicitly perform a startup tick before measuring elapsed movement.
+Natural group retirement, loop restarts, ownership, rollback rendering and
+original-game visual comparisons remain open.

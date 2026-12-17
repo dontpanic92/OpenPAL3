@@ -10,7 +10,7 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal4::eft::{
     EftDynamicStrip, EftEffect, EftObjectKind, EftParticle, EftSequenceAnim, EftStrip, EftTarget,
-    EftTaskKind, EftThunder,
+    EftTaskKind, EftThunder, ScheduledEftTask,
 };
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
@@ -104,11 +104,18 @@ struct ActiveEftInstance {
     age: f32,
     duration: f32,
     objects: Vec<EftObjectRuntime>,
-    fired_tasks: Vec<bool>,
+    task_clocks: Vec<EftTaskClock>,
     /// Set when an authored `MessageTask` with `Attr_Task_Message_What = "ENDACT"` fires,
     /// releasing the combat action lock while lingering trail particles finish playing.
     end_act_fired: bool,
     drain: Option<EftDrain>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct EftTaskClock {
+    elapsed: Option<f32>,
+    finished_at: Option<f32>,
+    stop_delay: Option<f32>,
 }
 
 struct EftDrain {
@@ -797,7 +804,7 @@ impl EftCombatPlayer {
             age: 0.0,
             duration,
             objects: runtimes,
-            fired_tasks: vec![false; task_count],
+            task_clocks: vec![EftTaskClock::default(); task_count],
             end_act_fired: false,
             drain: None,
         }
@@ -833,12 +840,16 @@ impl EftCombatPlayer {
                     finished_indices.push(inst_idx);
                 }
             } else if inst.looping {
-                if inst.duration > 0.0 && inst.age >= inst.duration && !has_draining_children(inst)
+                if inst.duration > 0.0
+                    && inst.age >= inst.duration
+                    && tasks_allow_retirement(inst)
+                    && !has_draining_children(inst)
                 {
                     inst.age %= inst.duration;
-                    inst.fired_tasks.fill(false);
+                    inst.task_clocks.fill(EftTaskClock::default());
                 }
             } else if inst.age >= inst.duration
+                && tasks_allow_retirement(inst)
                 && !has_draining_children(inst)
                 && !(inst.non_blocking && (inst.duration <= 0.0 || has_looping_track))
             {
@@ -971,7 +982,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
     inst.age = 0.0;
     inst.end_act_fired = false;
     inst.drain = None;
-    inst.fired_tasks.fill(false);
+    inst.task_clocks.fill(EftTaskClock::default());
     for obj in &mut inst.objects {
         obj.cur_pos = obj.base_pos;
         obj.cur_rot = obj.base_rot;
@@ -1030,6 +1041,26 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
 
 fn drain_finished(inst: &ActiveEftInstance) -> bool {
     inst.drain.as_ref().is_some_and(|d| d.elapsed >= d.duration)
+}
+
+fn task_runs_until_stopped(task: &fileformats::pal4::eft::EftTask) -> bool {
+    task.expect_time < 0.0 && !matches!(task.kind, EftTaskKind::StopEffect { smooth: true })
+        || matches!(
+            task.kind,
+            EftTaskKind::Position { rollback: true, .. }
+                | EftTaskKind::Rotate { rollback: true, .. }
+                | EftTaskKind::Scale { rollback: true, .. }
+                | EftTaskKind::ChangeColor { rollback: true, .. }
+        )
+}
+
+fn tasks_allow_retirement(inst: &ActiveEftInstance) -> bool {
+    // Keep the host's existing lifetime fallback for owner-managed indefinite
+    // effects (e.g. CA1), until native combat ownership/cleanup is implemented.
+    inst.task_clocks
+        .iter()
+        .all(|clock| clock.finished_at.is_some())
+        || inst.effect.tasks.iter().any(task_runs_until_stopped)
 }
 
 fn has_draining_children(inst: &ActiveEftInstance) -> bool {
@@ -1116,7 +1147,6 @@ fn update_instance(
 ) {
     inst.age += dt;
     let t = inst.age;
-    let scheduled = inst.effect.scheduled_tasks();
     let draining = inst.drain.is_some();
     if let Some(drain) = inst.drain.as_mut() {
         drain.elapsed += dt;
@@ -1158,28 +1188,56 @@ fn update_instance(
         }
     }
 
-    for (task_idx, st) in scheduled.iter().enumerate().filter(|_| !draining) {
-        let Some(obj_rt) = inst.objects.get_mut(st.task.object_index) else {
+    for (task_idx, task) in inst.effect.tasks.iter().enumerate().filter(|_| !draining) {
+        let Some(obj_rt) = inst.objects.get_mut(task.object_index) else {
             continue;
         };
-        if t < st.start_time {
-            continue;
-        }
-
-        let just_started = !inst.fired_tasks[task_idx];
+        let previous_end = task_idx
+            .checked_sub(1)
+            .and_then(|i| inst.task_clocks[i].finished_at);
+        let clock = &mut inst.task_clocks[task_idx];
+        let just_started = clock.elapsed.is_none();
+        let mut just_completed = false;
         if just_started {
-            inst.fired_tasks[task_idx] = true;
+            let ready = match task.wait_mode {
+                1 if task_idx > 0 => {
+                    previous_end.is_some_and(|end| t as f64 - end as f64 > task.wait_time as f64)
+                }
+                1 | 2 => t >= task.wait_time,
+                3 => true,
+                _ => false,
+            };
+            if !ready {
+                continue;
+            }
+            clock.elapsed = Some(0.0);
+        } else if clock.finished_at.is_none() {
+            let elapsed = clock.elapsed.as_mut().unwrap();
+            *elapsed += dt;
+            let duration = clock.stop_delay.unwrap_or(task.expect_time);
+            if !task_runs_until_stopped(task) && duration >= 0.0 && *elapsed >= duration {
+                clock.finished_at = Some(t);
+                just_completed = true;
+            }
         }
-
-        let progress = if st.end_time > st.start_time {
-            ((t - st.start_time) / (st.end_time - st.start_time)).clamp(0.0, 1.0)
+        let elapsed = clock.elapsed.unwrap();
+        let active_window = clock.finished_at.is_none() || just_completed;
+        let st = ScheduledEftTask {
+            start_time: t - elapsed,
+            end_time: t - elapsed + task.expect_time.max(0.0),
+            task,
+        };
+        let progress = if task.expect_time > 0.0 {
+            (elapsed / task.expect_time).clamp(0.0, 1.0)
         } else {
             1.0
         };
 
         match &st.task.kind {
             EftTaskKind::ShowObj => {
-                obj_rt.visible = true;
+                if just_started {
+                    obj_rt.visible = true;
+                }
             }
             EftTaskKind::PlayEffect { looping } => {
                 if just_started && !obj_rt.sub_playing {
@@ -1192,23 +1250,26 @@ fn update_instance(
                 }
             }
             EftTaskKind::HideObj => {
-                obj_rt.visible = false;
+                if just_started {
+                    obj_rt.visible = false;
+                }
             }
             EftTaskKind::StopEffect { smooth } => {
-                if just_started {
-                    if *smooth && obj_rt.sub_playing {
-                        if let Some(ref mut sub) = obj_rt.sub_instance {
-                            if begin_instance_drain(sub) <= 0.0 {
-                                hide_instance(sub);
-                                obj_rt.sub_playing = false;
-                            }
-                        }
+                if *smooth && just_started {
+                    clock.stop_delay = Some(if obj_rt.sub_playing {
+                        obj_rt
+                            .sub_instance
+                            .as_deref_mut()
+                            .map_or(0.0, begin_instance_drain)
                     } else {
-                        obj_rt.visible = false;
-                        obj_rt.sub_playing = false;
-                        if let Some(ref mut sub) = obj_rt.sub_instance {
-                            hide_instance(sub);
-                        }
+                        0.0
+                    });
+                }
+                if (*smooth && just_completed) || (!*smooth && just_started) {
+                    obj_rt.visible = false;
+                    obj_rt.sub_playing = false;
+                    if let Some(ref mut sub) = obj_rt.sub_instance {
+                        hide_instance(sub);
                     }
                 }
             }
@@ -1221,10 +1282,14 @@ fn update_instance(
                 // embedded Pause path cannot set it; do not restart playback.
             }
             EftTaskKind::StartCamera => {
-                obj_rt.camera_active = true;
+                if just_started {
+                    obj_rt.camera_active = true;
+                }
             }
             EftTaskKind::StopCamera => {
-                obj_rt.camera_active = false;
+                if just_started {
+                    obj_rt.camera_active = false;
+                }
             }
             EftTaskKind::PlaySound3D { .. } => {
                 if just_started {
@@ -1428,8 +1493,7 @@ fn update_instance(
                 obj_rt.cur_color[3] = (obj_rt.base_color[3] * alpha_mult).clamp(0.0, 1.0);
             }
             EftTaskKind::Wobble { fps, range } => {
-                let active_window = st.end_time <= st.start_time || t <= st.end_time;
-                if active_window && *range > 0.0 {
+                if !just_started && active_window && *range > 0.0 {
                     let next = match *out.active_wobble {
                         Some((cur_r, cur_f)) if cur_r >= *range => (cur_r, cur_f),
                         _ => (*range, *fps),
@@ -1438,7 +1502,6 @@ fn update_instance(
                 }
             }
             EftTaskKind::SlowMotion { scale_time } => {
-                let active_window = st.end_time <= st.start_time || t <= st.end_time;
                 if active_window {
                     *out.active_time_scale = Some(*scale_time);
                 }
@@ -1485,7 +1548,6 @@ fn update_instance(
                 max_count,
                 ..
             } => {
-                let active_window = st.end_time <= st.start_time || t <= st.end_time;
                 if active_window && obj_rt.visible {
                     obj_rt.rump_accum += dt;
                     let step = (1.0 / (*fps).max(1.0)).max(0.016);
@@ -1685,18 +1747,20 @@ fn update_instance(
                 sub.parent_scale = eff_scale;
                 sub.looping = obj_rt.sub_looping;
                 update_instance(sub, dt, cam_right, cam_up, out);
-                if sub.drain.is_some() {
-                    if drain_finished(sub) {
-                        hide_instance(sub);
-                        obj_rt.sub_playing = false;
-                    }
-                } else if sub.looping {
-                    if sub.duration > 0.0 && sub.age >= sub.duration && !has_draining_children(sub)
+                if sub.drain.is_none() && sub.looping {
+                    if sub.duration > 0.0
+                        && sub.age >= sub.duration
+                        && tasks_allow_retirement(sub)
+                        && !has_draining_children(sub)
                     {
                         sub.age %= sub.duration;
-                        sub.fired_tasks.fill(false);
+                        sub.task_clocks.fill(EftTaskClock::default());
                     }
-                } else if sub.age >= sub.duration && !has_draining_children(sub) {
+                } else if sub.drain.is_none()
+                    && sub.age >= sub.duration
+                    && tasks_allow_retirement(sub)
+                    && !has_draining_children(sub)
+                {
                     hide_instance(sub);
                     obj_rt.sub_playing = false;
                 }
@@ -3044,7 +3108,7 @@ mod tests {
             non_blocking: false,
             looping: false,
             duration: effect.total_duration(),
-            fired_tasks: vec![false; effect.tasks.len()],
+            task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3057,17 +3121,25 @@ mod tests {
         });
 
         // Halfway through: camera interpolated to (0, 40, 100), WobbleTask active, particles spawned, sound queued.
+        player.update(0.0);
         player.update(0.5);
         let cam = player.active_camera.expect("camera track should be active");
         assert!((cam.eye.y - 40.0).abs() < 1e-3);
         assert!((cam.eye.z - 100.0).abs() < 1e-3);
-        assert_eq!(player.active_wobble, Some((8.5, 25.0)));
+        assert!(
+            player.active_wobble.is_none(),
+            "wobble startup does not also update"
+        );
         assert!(!player.collect_sprites().is_empty());
         assert_eq!(player.pending_sounds, vec!["WE221.wav".to_string()]);
 
-        // Past StopCameraTask and WobbleTask (t = 1.05): camera and wobble released.
+        // Completing movement does not start its mode-1 successor in the same scan.
         player.update(0.55);
+        assert!(player.active_camera.is_some());
+        assert_eq!(player.active_wobble, Some((8.5, 25.0)));
+        player.update(0.05);
         assert!(player.active_camera.is_none());
+        player.update(0.01);
         assert!(player.active_wobble.is_none());
     }
 
@@ -3125,7 +3197,7 @@ mod tests {
             non_blocking: false,
             looping: false,
             duration: 1.5,
-            fired_tasks: vec![false; effect.tasks.len()],
+            task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3167,6 +3239,7 @@ mod tests {
             }],
         });
 
+        player.update(0.0);
         player.update(0.5);
         let sprites = player.collect_sprites();
         assert_eq!(sprites.len(), 1);
@@ -3212,7 +3285,7 @@ mod tests {
             non_blocking: false,
             looping: false,
             duration: 2.0,
-            fired_tasks: vec![false; effect.tasks.len()],
+            task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(10.0, 0.0, 20.0),
@@ -3325,7 +3398,7 @@ mod tests {
             non_blocking: false,
             looping: false,
             duration: 1.5,
-            fired_tasks: vec![false; effect.tasks.len()],
+            task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3367,6 +3440,7 @@ mod tests {
             }],
         });
 
+        player.update(0.0);
         player.update(0.5);
         // Track halfway between (0,0,0) and (100,20,0) -> (50,10,0), plus RumpShadow ghosts spawned.
         let pos = player.active[0].objects[0].cur_pos;
@@ -3390,7 +3464,7 @@ mod tests {
             non_blocking: true,
             looping: true,
             duration: 1.0,
-            fired_tasks: vec![],
+            task_clocks: vec![],
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 10.0),
@@ -3481,7 +3555,7 @@ mod tests {
             non_blocking: true,
             looping: true,
             duration: 12.0,
-            fired_tasks: vec![false; effect.tasks.len()],
+            task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3525,6 +3599,7 @@ mod tests {
 
         // After 6.0s (halfway through 12s): Y must rise by +2.0 * 6.0 = +12.0 -> 70.0
         // (NOT plunge to floor level y=2.0), and X/Z must preserve RevoluteTask's orbit.
+        player.update(0.0);
         player.update(6.0);
         let cam = player.active_camera.expect("CA16 camera should be active");
         assert!(
@@ -3592,7 +3667,7 @@ mod tests {
             non_blocking: true,
             looping: false,
             duration: 4.0,
-            fired_tasks: vec![false; effect.tasks.len()],
+            task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3634,6 +3709,7 @@ mod tests {
             }],
         });
 
+        player.update(0.0);
         player.update(2.0);
         let obj = &player.active[0].objects[0];
         assert!(
@@ -3790,7 +3866,7 @@ mod tests {
             non_blocking: true,
             looping: false,
             duration: 2.0,
-            fired_tasks: vec![false; child_effect.tasks.len()],
+            task_clocks: vec![EftTaskClock::default(); child_effect.tasks.len()],
             effect: Rc::new(child_effect),
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3838,7 +3914,7 @@ mod tests {
             non_blocking: true,
             looping: false,
             duration: 2.0,
-            fired_tasks: vec![false; parent_effect.tasks.len()],
+            task_clocks: vec![EftTaskClock::default(); parent_effect.tasks.len()],
             effect: parent_effect,
             anchor_pos: Vec3::new(10.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3976,7 +4052,7 @@ mod tests {
                 what: "cancelled".into(),
             },
         });
-        child.fired_tasks.push(false);
+        child.task_clocks.push(EftTaskClock::default());
 
         player.update(0.25);
         assert_eq!(player.collect_sprites()[0].rgba[3], 1.0);
@@ -3989,9 +4065,15 @@ mod tests {
         player.update(0.375);
         let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
         assert_eq!(child.drain.as_ref().unwrap().elapsed, 0.75);
-        assert!(!child.fired_tasks[1]);
+        assert!(child.task_clocks[1].elapsed.is_none());
         assert!(player.pending_messages.is_empty());
         player.update(0.0625);
+        assert_eq!(
+            player.active_count(),
+            1,
+            "stop's own running clock starts after startup"
+        );
+        player.update(0.25);
         assert_eq!(player.active_count(), 0);
         assert!(player.collect_sprites().is_empty());
     }
@@ -4046,20 +4128,23 @@ mod tests {
         let mut stop = tasks[3].clone();
         stop.wait_time = 1.0;
         tasks.push(stop);
-        parent.fired_tasks.resize(tasks.len(), false);
+        parent
+            .task_clocks
+            .resize(tasks.len(), EftTaskClock::default());
         player.update(0.25);
         player.update(0.25);
         assert_eq!(player.collect_sprites().len(), 1);
         player.update(0.25);
-        assert!(!player.active[0].objects[0].sub_playing);
-        assert!(player.collect_sprites().is_empty());
+        assert!(player.active[0].objects[0].sub_playing);
+        let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
+        assert_eq!(child.drain.as_ref().unwrap().elapsed, 0.5);
         player.update(0.25);
         let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
         assert_eq!(child.age, 0.25);
         assert_eq!(child.drain.as_ref().unwrap().alpha_rates, vec![1.25]);
         assert!(child.objects[0].cur_color[3] > 0.5);
         // The same-scan stop cancels Show before the restarted child's first update.
-        assert!(!child.fired_tasks[0]);
+        assert!(child.task_clocks[0].elapsed.is_none());
         assert!(player.collect_sprites().is_empty());
     }
 
@@ -4067,7 +4152,7 @@ mod tests {
     fn eft_smooth_stop_recursively_preserves_dynamic_strip_tails_until_exact_deadline() {
         let mut inner = nested_sub_effect_player().active.pop().unwrap();
         Rc::make_mut(&mut inner.effect).tasks.truncate(1);
-        inner.fired_tasks.truncate(1);
+        inner.task_clocks.truncate(1);
         inner.duration = 0.5;
         let grandchild = inner.objects[0].sub_instance.as_deref_mut().unwrap();
         Rc::make_mut(&mut grandchild.effect).objects[0].kind =
@@ -4095,6 +4180,175 @@ mod tests {
         player.update(0.5);
         assert_eq!(player.active_count(), 1);
         player.update(0.75);
+        assert_eq!(player.active_count(), 1);
+        player.update(0.25);
+        assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    fn eft_waits_on_actual_smooth_stop_completion_but_absolute_tasks_remain_independent() {
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0];
+        parent.duration = 0.6;
+        let mut play = parent.effect.tasks[0].clone();
+        play.expect_time = 0.0;
+        Rc::make_mut(&mut parent.effect).tasks = vec![
+            play,
+            EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.5,
+                expect_time: 10.0,
+                kind: EftTaskKind::StopEffect { smooth: true },
+            },
+            EftTask {
+                object_index: 0,
+                wait_mode: 1,
+                wait_time: 0.25,
+                expect_time: 0.0,
+                kind: EftTaskKind::Message {
+                    what: "after-stop".into(),
+                },
+            },
+            EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.75,
+                expect_time: 0.0,
+                kind: EftTaskKind::Message {
+                    what: "absolute".into(),
+                },
+            },
+        ];
+        parent.task_clocks = vec![EftTaskClock::default(); 4];
+        player.update(0.25);
+        player.update(0.25);
+        assert_eq!(player.active[0].task_clocks[1].elapsed, Some(0.0));
+        player.update(0.25);
+        assert_eq!(player.pending_messages.len(), 1);
+        assert_eq!(player.pending_messages[0].0, "absolute");
+        player.update(0.25);
+        player.update(0.25);
+        assert!(player.active[0].objects[0].sub_playing);
+        player.update(0.0625);
+        assert!(!player.active[0].objects[0].sub_playing);
+        assert_eq!(player.active[0].task_clocks[1].finished_at, Some(1.3125));
+        player.update(0.25);
+        assert_eq!(player.pending_messages.len(), 1, "equality is not ready");
+        player.update(0.0625);
+        assert_eq!(player.pending_messages.len(), 2);
+        assert_eq!(player.pending_messages[1].0, "after-stop");
+        assert_eq!(
+            player.active_count(),
+            1,
+            "zero-duration tasks still need a running update"
+        );
+        player.update(0.125);
+        assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    fn eft_predecessor_is_the_previous_task_even_across_objects_and_overlapping_tasks() {
+        let mut player = nested_sub_effect_player();
+        let mut other = nested_sub_effect_player().active.pop().unwrap();
+        let parent = &mut player.active[0];
+        let effect = Rc::make_mut(&mut parent.effect);
+        effect.objects.push(other.effect.objects[0].clone());
+        parent.objects.push(other.objects.pop().unwrap());
+        let message = |object_index, wait_mode, wait_time, expect_time, what: &str| EftTask {
+            object_index,
+            wait_mode,
+            wait_time,
+            expect_time,
+            kind: EftTaskKind::Message { what: what.into() },
+        };
+        effect.tasks = vec![
+            message(0, 2, 0.0, 10.0, "long"),
+            message(1, 2, 0.25, 0.0, "short"),
+            message(0, 1, 0.25, 0.0, "dependent"),
+            message(1, 3, 100.0, 0.0, "immediate"),
+        ];
+        parent.task_clocks = vec![EftTaskClock::default(); 4];
+        parent.duration = 0.5;
+        player.update(0.25);
+        assert_eq!(
+            player
+                .pending_messages
+                .iter()
+                .map(|(what, _)| what.as_str())
+                .collect::<Vec<_>>(),
+            ["long", "short", "immediate"]
+        );
+        assert_eq!(player.active[0].task_clocks[1].elapsed, Some(0.0));
+        player.update(0.25);
+        assert_eq!(player.active[0].task_clocks[1].finished_at, Some(0.5));
+        player.update(0.25);
+        assert_eq!(player.pending_messages.len(), 3);
+        player.update(0.125);
+        assert_eq!(player.pending_messages[3].0, "dependent");
+        assert!(player.active[0].task_clocks[0].finished_at.is_none());
+    }
+
+    #[test]
+    fn eft_negative_expectation_stays_running_and_first_mode_one_uses_inclusive_wait() {
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0];
+        let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
+        tasks.truncate(2);
+        tasks[0].kind = EftTaskKind::Message {
+            what: "indefinite".into(),
+        };
+        tasks[0].wait_mode = 1;
+        tasks[0].wait_time = 0.5;
+        tasks[0].expect_time = -1.0;
+        tasks[1].kind = EftTaskKind::Message {
+            what: "blocked".into(),
+        };
+        tasks[1].wait_mode = 1;
+        tasks[1].wait_time = 0.0;
+        parent.task_clocks.truncate(2);
+        player.update(0.25);
+        assert!(player.pending_messages.is_empty());
+        player.update(0.25);
+        assert_eq!(player.pending_messages[0].0, "indefinite");
+        assert_eq!(player.active[0].task_clocks[0].elapsed, Some(0.0));
+        player.update(0.5);
+        assert_eq!(player.active_count(), 1);
+        assert_eq!(player.pending_messages.len(), 1);
+        assert!(player.active[0].task_clocks[1].elapsed.is_none());
+        player.update(1.0);
+        assert_eq!(
+            player.active_count(),
+            0,
+            "retain the host's legacy indefinite-effect timeout"
+        );
+        assert!(!player.has_blocking_effect());
+    }
+
+    #[test]
+    fn eft_rollback_completion_override_blocks_successors_until_cancelled() {
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0];
+        let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
+        tasks.truncate(2);
+        tasks[0].kind = EftTaskKind::Scale {
+            scale: [2.0; 3],
+            rollback: true,
+            is_absolute_target: true,
+        };
+        tasks[0].expect_time = 0.5;
+        tasks[1].kind = EftTaskKind::Message {
+            what: "blocked".into(),
+        };
+        tasks[1].wait_mode = 1;
+        tasks[1].wait_time = 0.0;
+        parent.task_clocks.truncate(2);
+        player.update(0.0);
+        player.update(0.75);
+        assert_eq!(player.active_count(), 1);
+        assert!(player.active[0].task_clocks[0].finished_at.is_none());
+        assert!(player.pending_messages.is_empty());
+        player.stop_tag("target_pick");
         assert_eq!(player.active_count(), 0);
     }
 
