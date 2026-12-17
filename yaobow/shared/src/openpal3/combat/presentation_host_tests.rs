@@ -3153,6 +3153,7 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
     drop(context);
     // This single-cast control supplies no input for another ready party source.
     host.time = host.commands.battle().timeline().time();
+    host.enable_trial_casting(&assets).unwrap();
     assert!(
         host.commands
             .battle_mut_for_test()
@@ -3809,6 +3810,7 @@ fn shipped_guard_retirement_defers_only_an_earlier_spell_cast() {
                         .with_party_magic(serde_json::from_value(value).unwrap()),
                 );
                 host.commands.set_running(true);
+                host.enable_trial_casting(&assets).unwrap();
                 host.queue_defend_command(other).unwrap();
                 host.advance(0.).unwrap();
                 assert!(host.guards[other].is_some());

@@ -1460,6 +1460,243 @@ mod tests {
         }
     }
 
+    #[test]
+    fn combat_validation_wins_losses_escape_modifiers_learning_and_file_save_reload() {
+        let data = test_data_with_combat_items(
+            &[RoleDefinition {
+                id: 706,
+                experience: 100,
+                money: 10,
+                reward_item: 42,
+                reward_item_count: 2,
+                ..Default::default()
+            }],
+            &[
+                MagicDefinition {
+                    id: 301,
+                    kind: 2,
+                    usable_by: [true; 5],
+                    elements: [true, false, false, false, false],
+                    proficiency_uses: [1, 2, 3],
+                    successor: 302,
+                    successor_rank: 2,
+                    learning_level: 1,
+                    ..Default::default()
+                },
+                MagicDefinition {
+                    id: 302,
+                    kind: 2,
+                    usable_by: [true; 5],
+                    elements: [true, false, false, false, false],
+                    ..Default::default()
+                },
+            ],
+            &[
+                ItemDefinition {
+                    id: 42,
+                    category: 1,
+                    ..Default::default()
+                },
+                ItemDefinition {
+                    id: 6603,
+                    category: 11,
+                    ..Default::default()
+                },
+            ],
+        );
+        let mut state = PersistentState::new("OpenPAL3".into());
+        state.add_money(200);
+        state.set_scene_name("q01".into(), "q01".into());
+        assert!(state.add_item(42, 3, &data));
+        state.set_five_wheel_charges([1, 2, 3, 4, 5]);
+        // Simulate mid-battle item consumption and spell-use progress carried into settlement.
+        assert!(state.remove_item(42, &data));
+        let mut magic = state.magic().clone();
+        assert!(magic.learn(0, 301, &data));
+        magic.record_spell_use(0, 301);
+
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(
+            1,
+            state.stats().attributes(0, &data).unwrap(),
+            Resources {
+                hp: 10,
+                qi: 3,
+                mp: 5,
+            },
+        ));
+        let mut enemy = PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 0,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        enemy.role_id = Some(706);
+        enemy.vitals.enabled = false;
+        enemy.death_credit = Some(DeathCredit {
+            source: 0,
+            time: 1.0,
+        });
+        actors[5] = Some(enemy);
+        let battle = BattleState::new(actors, Opening::PartyReady, 1, 123).with_party_magic(magic);
+
+        let mut lifecycle = StoryBattleLifecycle::default();
+        lifecycle
+            .configure(crate::openpal3::combat::lifecycle::BattleSettings {
+                max_rounds: 12,
+                game_over_enabled: true,
+                must_fail: false,
+            })
+            .unwrap();
+        let id = lifecycle.request([706, 0, 0, 0, 0, 0], true).unwrap();
+        lifecycle.begin(id).unwrap();
+        lifecycle
+            .finish_presentation(id, BattleOutcome::Victory)
+            .unwrap();
+        let plan = BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Victory, true)
+            .unwrap();
+        let action = lifecycle
+            .settle(id, || plan.commit(&mut state).map(|_| ()))
+            .unwrap();
+        assert_eq!(
+            action,
+            BattleReturn::ContinueStory {
+                restore_input: true
+            }
+        );
+        assert_eq!(lifecycle.take_return(id).unwrap(), Some(action));
+        assert_eq!(lifecycle.script_result(), Some(true));
+        // Battle modifiers must reset to default once the battle returns.
+        assert_eq!(
+            lifecycle.settings(),
+            crate::openpal3::combat::lifecycle::BattleSettings::default()
+        );
+        // 3 added - 1 consumed + 2 battle loot = 4
+        assert_eq!(state.inventory().quantity(42), 4);
+        assert_eq!(state.magic().progress(0, 301).map(|p| p.uses), Some(1));
+        assert!(state.magic().progress(0, 302).is_some());
+
+        // On-disk save_to_path -> load_from_path roundtrip preserves all settled combat state.
+        let save_path = std::env::temp_dir().join(format!(
+            "openpal3_combat_validation_{}.json",
+            std::process::id()
+        ));
+        state.save_to_path(&save_path).unwrap();
+        let mut reloaded = PersistentState::load_from_path(state.app_name(), &save_path).unwrap();
+        let _ = std::fs::remove_file(&save_path);
+        assert_eq!(reloaded.battle_fields(), state.battle_fields());
+        assert_eq!(reloaded.inventory().quantity(42), 4);
+        assert_eq!(reloaded.magic().progress(0, 301).map(|p| p.uses), Some(1));
+        assert!(reloaded.magic().progress(0, 302).is_some());
+        assert_eq!(reloaded.five_wheel_charges(), [1, 2, 3, 4, 5]);
+
+        // Escape (`BattleOutcome::Other`) after reload: build a fresh battle from `reloaded`'s
+        // post-reload level & attributes, carry back current vitals, 0 rewards,
+        // script_result = Some(false), and leave lifecycle ready for subsequent battles.
+        let mut flee_actors = std::array::from_fn(|_| None);
+        let reloaded_ch = reloaded.stats().character(0).unwrap();
+        flee_actors[0] = Some(PhysicalActor::new(
+            reloaded_ch.level(),
+            reloaded.stats().attributes(0, &data).unwrap(),
+            Resources {
+                hp: 15,
+                qi: 4,
+                mp: 6,
+            },
+        ));
+        let mut flee_enemy = PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        flee_enemy.role_id = Some(706);
+        flee_actors[5] = Some(flee_enemy);
+        let before_flee_money = reloaded.money();
+        let before_flee_exp = reloaded.stats().character(0).unwrap().experience();
+        let flee_battle = BattleState::new(flee_actors, Opening::PartyReady, 1, before_flee_money);
+        let flee_id = lifecycle.request([706, 0, 0, 0, 0, 0], true).unwrap();
+        lifecycle.begin(flee_id).unwrap();
+        lifecycle
+            .finish_presentation(flee_id, BattleOutcome::Other)
+            .unwrap();
+        let flee_plan =
+            BattleSettlement::prepare(&flee_battle, &reloaded, &data, BattleOutcome::Other, true)
+                .unwrap();
+        assert_eq!(flee_plan.report().money_gained, 0);
+        assert_eq!(flee_plan.report().pending_experience[0], 0);
+        assert!(flee_plan.report().items.is_empty());
+        let flee_action = lifecycle
+            .settle(flee_id, || flee_plan.commit(&mut reloaded).map(|_| ()))
+            .unwrap();
+        assert_eq!(
+            flee_action,
+            BattleReturn::ContinueStory {
+                restore_input: true
+            }
+        );
+        assert_eq!(lifecycle.take_return(flee_id).unwrap(), Some(flee_action));
+        // Native PAL3/PAL3A CBCR_FleeOK sets non-defeat script_result = Some(true).
+        assert_eq!(lifecycle.script_result(), Some(true));
+        assert_eq!(reloaded.stats().character(0).unwrap().current().hp, 15);
+        assert_eq!(reloaded.money(), before_flee_money);
+        assert_eq!(
+            reloaded.stats().character(0).unwrap().experience(),
+            before_flee_exp
+        );
+
+        // Story defeat (`game_over = false`) continues story without rewards; fatal defeat returns GameOver.
+        for (game_over, expected_return) in [
+            (
+                false,
+                BattleReturn::ContinueStory {
+                    restore_input: false,
+                },
+            ),
+            (true, BattleReturn::GameOver),
+        ] {
+            let mut loss_lifecycle = StoryBattleLifecycle::default();
+            loss_lifecycle
+                .configure(crate::openpal3::combat::lifecycle::BattleSettings {
+                    game_over_enabled: game_over,
+                    ..crate::openpal3::combat::lifecycle::BattleSettings::default()
+                })
+                .unwrap();
+            let loss_id = loss_lifecycle.request([706, 0, 0, 0, 0, 0], false).unwrap();
+            loss_lifecycle.begin(loss_id).unwrap();
+            loss_lifecycle
+                .finish_presentation(loss_id, BattleOutcome::Defeat)
+                .unwrap();
+            let loss_plan = BattleSettlement::prepare(
+                &flee_battle,
+                &reloaded,
+                &data,
+                BattleOutcome::Defeat,
+                true,
+            )
+            .unwrap();
+            let before_loss = reloaded.battle_fields();
+            let loss_action = loss_lifecycle
+                .settle(loss_id, || loss_plan.commit(&mut reloaded).map(|_| ()))
+                .unwrap();
+            assert_eq!(loss_action, expected_return);
+            assert_eq!(loss_lifecycle.script_result(), Some(false));
+            assert_eq!(reloaded.battle_fields(), before_loss);
+        }
+    }
+
     fn resources(value: &serde_json::Value) -> Resources {
         Resources {
             hp: value[0].as_i64().unwrap() as i32,
