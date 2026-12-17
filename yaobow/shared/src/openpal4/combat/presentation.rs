@@ -227,6 +227,10 @@ struct ActorVisual {
     )>,
     home_pos: Vec3,
     facing_target: Vec3,
+    /// Native `cbActor[+0x51c]` (`pal4_dump.exe` `0x539146`, `0x579a00`): set on
+    /// SneakAttack (enemies) or EnemyAmbush (party) so the ambushed side spawns
+    /// facing 180° away until their first idle recovery (`0x539045..0x5390dc`).
+    turned_back: bool,
     lunge_target: Option<Vec3>,
     lunge_scale: f32,
     lunge_timer: f32,
@@ -492,10 +496,12 @@ impl CombatPresentation {
                 continue;
             };
 
+            let turned_back =
+                self.elapsed == 0.0 && should_spawn_turned_back(c.side, sim.config.advantage);
             orient_actor_toward(
                 &mut entity.transform().borrow_mut(),
                 home_pos,
-                facing_target,
+                effective_facing_target(home_pos, facing_target, turned_back),
             );
 
             // Attach equipped weapon DFF model(s) to the actor's native RenderWare
@@ -551,6 +557,7 @@ impl CombatPresentation {
                     alt_model: None,
                     home_pos,
                     facing_target,
+                    turned_back,
                     lunge_target: None,
                     lunge_scale: 0.55,
                     lunge_timer: 0.0,
@@ -1368,6 +1375,7 @@ impl CombatPresentation {
         }
 
         // Advance actor lunge & idle recovery.
+        let mut cleared_turned_back_side: Option<CombatSide> = None;
         for (&actor_id, actor) in &mut self.actors {
             if let Some(target_pos) = actor.lunge_target {
                 actor.lunge_timer += dt;
@@ -1390,6 +1398,7 @@ impl CombatPresentation {
                 );
                 if t >= 1.0 {
                     actor.lunge_target = None;
+                    actor.turned_back = false;
                     orient_actor_toward(
                         &mut actor.entity.transform().borrow_mut(),
                         actor.home_pos,
@@ -1402,6 +1411,15 @@ impl CombatPresentation {
                 actor.action_recover_timer -= dt;
                 if actor.action_recover_timer <= 0.0 && !actor.dead && !actor.fled {
                     actor.restore_base_model();
+                    if actor.turned_back {
+                        actor.turned_back = false;
+                        cleared_turned_back_side = Some(actor.side);
+                        orient_actor_toward(
+                            &mut actor.entity.transform().borrow_mut(),
+                            actor.home_pos,
+                            actor.facing_target,
+                        );
+                    }
                     let desired_idle = sim
                         .combatant(actor_id)
                         .map(native_idle_clip_for)
@@ -1455,6 +1473,20 @@ impl CombatPresentation {
                     && actor.side == CombatSide::Enemy
                 {
                     actor.entity.set_visible(false);
+                }
+            }
+        }
+        // Native `cbActor::updateIdlePose` (`pal4_dump.exe` `0x539045..0x5390dc`):
+        // once a turned-back actor returns to idle, restore facing for idle allies on that side.
+        if let Some(side) = cleared_turned_back_side {
+            for actor in self.actors.values_mut() {
+                if actor.side == side && actor.turned_back && !actor.dead && !actor.fled {
+                    actor.turned_back = false;
+                    orient_actor_toward(
+                        &mut actor.entity.transform().borrow_mut(),
+                        actor.home_pos,
+                        actor.facing_target,
+                    );
                 }
             }
         }
@@ -2731,6 +2763,36 @@ fn status_label(kind: StatusKind) -> &'static str {
     }
 }
 
+/// Matches native `cbWorldManager` sneak/ambush turn-back (`pal4_dump.exe` `0x579a00..0x579aaf`):
+/// - `PlayerSneak` (`StartType == 1`): monsters spawn turned 180° away
+/// - `EnemyAmbush` (`StartType == 2`): party members spawn turned 180° away
+fn should_spawn_turned_back(side: CombatSide, advantage: super::state::EncounterAdvantage) -> bool {
+    matches!(
+        (side, advantage),
+        (
+            CombatSide::Enemy,
+            super::state::EncounterAdvantage::PlayerSneak
+        ) | (
+            CombatSide::Player,
+            super::state::EncounterAdvantage::EnemyAmbush
+        )
+    )
+}
+
+/// Returns `facing_target` when facing normally, or its 180° reflection across `home_pos`
+/// when `turned_back` is active (`pal4_dump.exe` `0x539110..0x539146`).
+fn effective_facing_target(home_pos: Vec3, facing_target: Vec3, turned_back: bool) -> Vec3 {
+    if turned_back {
+        Vec3::new(
+            2.0 * home_pos.x - facing_target.x,
+            facing_target.y,
+            2.0 * home_pos.z - facing_target.z,
+        )
+    } else {
+        facing_target
+    }
+}
+
 /// Matches native `cbActor::updateIdlePose` (`pal4_dump.exe` `0x538fd0..0x539045`) and
 /// `updateHpState` (`0x5845b0..0x584617`, `EAST_E == 2` at `hp / max_hp <= 0.20`):
 /// - Sleep (`EAST_B == 4`) or Bound (`EAST_B == 1`) -> `Z10`
@@ -2829,6 +2891,48 @@ mod tests {
         assert_eq!(native_idle_clip_for(&c), "Z10");
         c.hp = 100;
         assert_eq!(native_idle_clip_for(&c), "Z10");
+    }
+
+    #[test]
+    fn sneak_and_ambush_initial_facing_matches_pal4_dump() {
+        use super::super::state::EncounterAdvantage;
+
+        assert!(should_spawn_turned_back(
+            CombatSide::Enemy,
+            EncounterAdvantage::PlayerSneak
+        ));
+        assert!(!should_spawn_turned_back(
+            CombatSide::Player,
+            EncounterAdvantage::PlayerSneak
+        ));
+        assert!(should_spawn_turned_back(
+            CombatSide::Player,
+            EncounterAdvantage::EnemyAmbush
+        ));
+        assert!(!should_spawn_turned_back(
+            CombatSide::Enemy,
+            EncounterAdvantage::EnemyAmbush
+        ));
+        assert!(!should_spawn_turned_back(
+            CombatSide::Player,
+            EncounterAdvantage::Normal
+        ));
+        assert!(!should_spawn_turned_back(
+            CombatSide::Enemy,
+            EncounterAdvantage::Normal
+        ));
+
+        // Party at z = +135 facing enemy at z = -120; when ambushed (turned_back = true),
+        // local +Z must point away toward +Z instead of -Z.
+        let home = Vec3::new(0.0, 0.0, 135.0);
+        let foe = Vec3::new(0.0, 0.0, -120.0);
+        let mut tf = Transform::new();
+        orient_actor_toward(&mut tf, home, effective_facing_target(home, foe, true));
+        assert!(
+            tf.matrix()[2][2] > 0.99,
+            "ambushed party should face away (+Z), got {}",
+            tf.matrix()[2][2]
+        );
     }
 
     #[test]
