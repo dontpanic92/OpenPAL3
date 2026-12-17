@@ -25,8 +25,8 @@ use super::{
 };
 use crate::{
     loaders::{
-        dff::{create_entity_from_dff_chunks, DffLoaderConfig},
         Pal4TextureResolver, TextureResolver,
+        dff::{DffLoaderConfig, create_entity_from_dff_chunks},
     },
     openpal4::{
         actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
@@ -277,7 +277,7 @@ pub struct CombatPresentation {
     /// Dramatic slow-motion timer (`cbFinalHitTask`, `pal4_dump.exe` `0x55ab40`)
     /// triggered when the final surviving enemy takes the killing blow.
     final_hit_timer: f32,
-    elapsed: f32,
+    pub(crate) elapsed: f32,
     sfx_ring: Vec<Box<dyn AudioMemorySource>>,
     pub popups: Vec<CombatPopup>,
     pub vfx_bursts: Vec<CombatVfxBurst>,

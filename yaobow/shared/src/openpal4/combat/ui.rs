@@ -310,6 +310,38 @@ impl CombatChromeAtlas {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tinted(
+        &self,
+        ui: &ComRc<IUiHost>,
+        name: &str,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        rgba: [f32; 4],
+    ) -> bool {
+        let Some(&(u0, v0, u1, v1)) = self.uv_rects.get(name) else {
+            return false;
+        };
+        ui.image_rect_tinted(
+            self.com_id as i32,
+            x0,
+            y0,
+            x1,
+            y1,
+            u0,
+            v0,
+            u1,
+            v1,
+            rgba[0],
+            rgba[1],
+            rgba[2],
+            rgba[3],
+        );
+        true
+    }
+
     /// Draw a complete non-overlapping PAL4 CEGUI 9-slice panel (`{prefix}1`..`{prefix}9`:
     /// TL, T, TR, R, BR, B, BL, L, Center) filling `(x0, y0, x1, y1)` without double-alpha seams.
     fn draw_nine_slice(
@@ -924,6 +956,7 @@ pub fn render_combat_hud(
             clicked,
             waiting_actor,
             ally_pick_spec,
+            pres.elapsed,
             &mut swap_out_from_bar,
         ) {
             if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
@@ -1456,6 +1489,7 @@ fn render_party_cards(
     clicked: bool,
     active_actor: Option<CombatantId>,
     ally_pick_spec: Option<TargetPickSpec>,
+    elapsed: f32,
     swap_out_actor: &mut Option<CombatantId>,
 ) -> Option<CombatantId> {
     let players: Vec<_> = sim
@@ -1548,8 +1582,12 @@ fn render_party_cards(
                 // `zhangdoukuang` (`touxiangkuang`, width 119/198 of `ImageRole{slot}`) so
                 // the portrait centers cleanly inside the cyan ring on 16:9 as well as 4:3.
                 let bw = ir.w * (119.0 / 198.0);
+                // Native 0.5s timer (`pal4_dump.exe` `0x54ed56` + `0x5512c0..0x5515be`)
+                // toggles `[0x8f663c]` for Critical HP pulsing and tints for Dead / Poisons.
+                let pulse_phase = ((elapsed / 0.5).floor().max(0.0) as u64) % 2 == 1;
+                let tint = role_portrait_tint(c, pulse_phase);
                 let drew_bust = bust_name.zip(bust_portraits).is_some_and(|(name, atlas)| {
-                    atlas.draw(ui, name, ir.x, ir.y, ir.x + bw, ir.y + ir.h)
+                    atlas.draw_tinted(ui, name, ir.x, ir.y, ir.x + bw, ir.y + ir.h, tint)
                 });
                 if !drew_bust {
                     if let Some(atlas) = portraits {
@@ -3945,6 +3983,52 @@ fn status_icon_sprite(status: &ActiveStatus) -> Option<&'static str> {
     }
 }
 
+/// Native PAL4 role portrait tint (`pal4_dump.exe` `CombatMainWindow::updateRolePortraitTint`,
+/// `0x5512c0..0x5515be`, invoked on a 0.5s timer at `0x54ed56`):
+/// 1. Dead -> pure black `(0, 0, 0, 1)`.
+/// 2. Elemental poison (`Water`/`Fire`/`Thunder`/`Air`/`Earth`, checked via status kind and
+///    status icon `shui`/`huo`/`lei`/`fen`/`tu`) -> exact native RGB tint.
+/// 3. Critical HP (`hp / max_hp <= 0.20`, `hp_state == 2`) -> 0.5s pulse alternating between
+///    `(147, 145, 202)` and `(209, 206, 233)`.
+/// 4. Otherwise -> untinted white `(1, 1, 1, 1)`.
+fn role_portrait_tint(c: &Combatant, pulse_phase: bool) -> [f32; 4] {
+    if !c.alive() {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let poison_kind = c.statuses.iter().find_map(|st| match st.kind {
+        StatusKind::WaterPoison => Some(1),
+        StatusKind::FirePoison => Some(2),
+        StatusKind::ThunderPoison => Some(3),
+        StatusKind::AirPoison => Some(4),
+        StatusKind::EarthPoison => Some(5),
+        _ => match status_icon_sprite(st) {
+            Some("shui") => Some(1),
+            Some("huo") => Some(2),
+            Some("lei") => Some(3),
+            Some("fen") => Some(4),
+            Some("tu") => Some(5),
+            _ => None,
+        },
+    });
+    if let Some(poison) = poison_kind {
+        return match poison {
+            1 => [107.0 / 255.0, 145.0 / 255.0, 235.0 / 255.0, 1.0],
+            2 => [230.0 / 255.0, 130.0 / 255.0, 100.0 / 255.0, 1.0],
+            3 => [205.0 / 255.0, 150.0 / 255.0, 230.0 / 255.0, 1.0],
+            4 => [161.0 / 255.0, 210.0 / 255.0, 144.0 / 255.0, 1.0],
+            _ => [200.0 / 255.0, 144.0 / 255.0, 64.0 / 255.0, 1.0],
+        };
+    }
+    if c.stats.max_hp > 0 && (c.hp as f32 / c.stats.max_hp as f32) <= 0.20 {
+        return if pulse_phase {
+            [209.0 / 255.0, 206.0 / 255.0, 233.0 / 255.0, 1.0]
+        } else {
+            [147.0 / 255.0, 145.0 / 255.0, 202.0 / 255.0, 1.0]
+        };
+    }
+    [1.0, 1.0, 1.0, 1.0]
+}
+
 /// Native PAL4 victory grade stamp sprites in `zi_0.imageset`.
 fn grade_sprite_name(grade: CombatGrade) -> (&'static str, &'static str) {
     match grade {
@@ -4330,5 +4414,99 @@ mod tests {
             status_icon_sprite(&mk(0, StatusKind::ReflectMagic)),
             Some("jin")
         );
+    }
+
+    #[test]
+    fn role_portrait_tint_matches_binary_colors_and_priority() {
+        use super::super::state::CombatantStats;
+        let mut c = Combatant {
+            id: 0,
+            side: CombatSide::Player,
+            slot: 0,
+            role_slot: Some(0),
+            monster_id: None,
+            name: "云天河".to_string(),
+            model: "101".to_string(),
+            is_boss: false,
+            ai_type: 0,
+            stats: CombatantStats {
+                max_hp: 500,
+                max_mp: 100,
+                ..Default::default()
+            },
+            hp: 500,
+            mp: 100,
+            rage: 0,
+            atb_progress: 0.0,
+            defending: false,
+            fled: false,
+            action_count: 0,
+            pending_extra_attacks: 0,
+            statuses: Vec::new(),
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            physical_atk_range: 0,
+            experience_reward: 0,
+            atk_added_rage: 0,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+
+        // Normal full HP -> untinted white.
+        assert_eq!(role_portrait_tint(&c, false), [1.0, 1.0, 1.0, 1.0]);
+
+        // Wounded (30% > 20%) -> still untinted white.
+        c.hp = 150;
+        assert_eq!(role_portrait_tint(&c, false), [1.0, 1.0, 1.0, 1.0]);
+
+        // Critical HP (<= 20%) -> 0.5s pulse between (147,145,202) and (209,206,233).
+        c.hp = 100;
+        assert_eq!(
+            role_portrait_tint(&c, false),
+            [147.0 / 255.0, 145.0 / 255.0, 202.0 / 255.0, 1.0]
+        );
+        assert_eq!(
+            role_portrait_tint(&c, true),
+            [209.0 / 255.0, 206.0 / 255.0, 233.0 / 255.0, 1.0]
+        );
+
+        // Poison overrides Critical HP tint, matching all 5 native RGB values.
+        for (kind, expected) in [
+            (
+                StatusKind::WaterPoison,
+                [107.0 / 255.0, 145.0 / 255.0, 235.0 / 255.0, 1.0],
+            ),
+            (
+                StatusKind::FirePoison,
+                [230.0 / 255.0, 130.0 / 255.0, 100.0 / 255.0, 1.0],
+            ),
+            (
+                StatusKind::ThunderPoison,
+                [205.0 / 255.0, 150.0 / 255.0, 230.0 / 255.0, 1.0],
+            ),
+            (
+                StatusKind::AirPoison,
+                [161.0 / 255.0, 210.0 / 255.0, 144.0 / 255.0, 1.0],
+            ),
+            (
+                StatusKind::EarthPoison,
+                [200.0 / 255.0, 144.0 / 255.0, 64.0 / 255.0, 1.0],
+            ),
+        ] {
+            c.statuses = vec![ActiveStatus {
+                kind,
+                ..Default::default()
+            }];
+            assert_eq!(role_portrait_tint(&c, true), expected);
+        }
+
+        // Dead overrides Poison and Critical HP -> pure black (0, 0, 0, 1).
+        c.hp = 0;
+        assert_eq!(role_portrait_tint(&c, true), [0.0, 0.0, 0.0, 1.0]);
     }
 }
