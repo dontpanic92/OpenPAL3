@@ -829,12 +829,9 @@ pub fn render_combat_hud(
                 .min(w * 0.55);
             let th = frame_rect.map(|r| r.h).unwrap_or(56.0 * sy).max(46.0);
             let tx0 = (w - tw) * 0.5;
-            let base_y = frame_rect.map(|r| r.y).unwrap_or(100.0 * sy);
-            let ty0 = if pres.action_banner.is_some() {
-                (base_y + 26.0 * sy).max(126.0 * sy)
-            } else {
-                base_y
-            };
+            // Native `CombathintWindow` and `Combathint2Window` are mutually exclusive and both
+            // center at `(0.5, 0.15)` (`pal4_dump.exe` `0x53f6a0..0x540328`).
+            let ty0 = frame_rect.map(|r| r.y).unwrap_or(100.0 * sy);
             if let Some(ch) = hud.chrome.as_ref() {
                 ch.draw_nine_slice(
                     ui,

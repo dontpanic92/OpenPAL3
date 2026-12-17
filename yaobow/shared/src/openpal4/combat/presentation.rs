@@ -147,6 +147,57 @@ pub enum PopupKind {
     Banner,
 }
 
+/// Native duration (`0x40000000` = `2.0f`) passed to both `CombathintWindow::show` (`0x4ab5e0`)
+/// and `Combathint2Window::show` (`0x549f70`) across `cbCombatEventListener` (`0x53f6a0..0x540328`).
+pub const COMBAT_HINT_DURATION: f32 = 2.0;
+
+/// Looks up a native `Pal4db.db` `GameString` entry (`0x500690`) with an inline fallback for
+/// synthetic/headless tests that do not load `database.cpk`.
+pub(crate) fn combat_game_string(
+    game_strings: &std::collections::BTreeMap<i32, String>,
+    id: i32,
+    fallback: &str,
+) -> String {
+    game_strings
+        .get(&id)
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+/// Formats a `GameString` template containing a single `%d` placeholder (matching `0x401a10`
+/// in `pal4_dump.exe` `0x540154` for `GameString[194]` and `0x540258` for `GameString[267]`).
+pub(crate) fn format_combat_game_string_int(
+    game_strings: &std::collections::BTreeMap<i32, String>,
+    id: i32,
+    value: i32,
+    fallback: impl FnOnce(i32) -> String,
+) -> String {
+    if let Some(tpl) = game_strings.get(&id).filter(|s| !s.is_empty()) {
+        if tpl.contains("%d") {
+            return tpl.replacen("%d", &value.to_string(), 1);
+        }
+        return tpl.clone();
+    }
+    fallback(value)
+}
+
+/// Formats a `GameString` template containing `%s` and `%d` placeholders (matching `0x401a10`
+/// in `pal4_dump.exe` `0x53ffb8` for `GameString[251]`).
+pub(crate) fn format_combat_game_string_str_int(
+    game_strings: &std::collections::BTreeMap<i32, String>,
+    id: i32,
+    name: &str,
+    count: i32,
+    fallback: impl FnOnce(&str, i32) -> String,
+) -> String {
+    if let Some(tpl) = game_strings.get(&id).filter(|s| !s.is_empty()) {
+        let s = tpl.replacen("%s", name, 1);
+        return s.replacen("%d", &count.to_string(), 1);
+    }
+    fallback(name, count)
+}
+
 /// Maps combat floating popup kinds to their native `zi_0.imageset` (`zi0.png`, 86×54)
 /// calligraphy sprite name (`pal4_dump.exe` `cbCombatEventListener`:
 /// `ae_attack_missed` `0x53f649` -> `luokong`, `ae_immunity_state_a/b` `0x53f89f` -> `mianyi`,
@@ -811,8 +862,10 @@ impl CombatPresentation {
                     for eid in enemy_ids {
                         self.play_authored_eft("EFF7", eid, Some(eid));
                     }
-                    self.action_banner =
-                        Some((format!("连战 Wave {}/{}", wave_index, total_waves), 2.0));
+                    self.show_action_banner(
+                        format!("连战 Wave {}/{}", wave_index, total_waves),
+                        COMBAT_HINT_DURATION,
+                    );
                     self.cam_focus_timer = 0.0;
                 }
                 CombatEvent::ReserveEnemyEntered {
@@ -842,7 +895,13 @@ impl CombatPresentation {
                         self.trigger_protect_dash(protector, *target);
                         // Native `FendOff` (`pal4_dump.exe` `0x5682fb`): `Z05`.
                         self.play_actor_clip(protector, "Z05", Pal4ActorAnimationConfig::OneTime);
-                        self.push_popup(protector, "援护!".to_string(), PopupKind::Status, sim);
+                        // Native `ae_protect_action` (`pal4_dump.exe` `0x53f6a0..0x53f703`):
+                        // hides `CombathintWindow` and displays `Combathint2Window` with
+                        // `GameString[313]` (`0x139`, "援护") at `(0.5, 0.15)` for `2.0s`.
+                        self.show_action_banner(
+                            combat_game_string(&sim.gameplay.game_strings, 313, "援护"),
+                            COMBAT_HINT_DURATION,
+                        );
                         // Original PAL4 `ae_protect_action` (`0x53d080`) plays `CA46.eft`
                         // anchored on the protecting party member.
                         if let Some(anchor) = self.actors.get(&protector).map(|a| a.home_pos) {
@@ -1086,7 +1145,9 @@ impl CombatPresentation {
                     }
                     last_spell_caster = Some(*caster);
                     if let Some(m) = sim.gameplay.magics.get(magic_id) {
-                        self.action_banner = Some((m.name.clone(), 1.2));
+                        // Native `ae_cast_magic` (`pal4_dump.exe` `0x53f900..0x53f959`):
+                        // hides `CombathintWindow` and shows `Combathint2Window` for `2.0s`.
+                        self.show_action_banner(m.name.clone(), COMBAT_HINT_DURATION);
                     }
                     self.screen_flash = Some((flash_rgba, 0.25));
                     self.cam_shake_timer = 0.22;
@@ -1183,7 +1244,9 @@ impl CombatPresentation {
                     }
                     last_spell_caster = Some(*caster);
                     if let Some(s) = sim.gameplay.stunts.get(stunt_id) {
-                        self.action_banner = Some((s.name.clone(), 1.4));
+                        // Native `ae_stunt` (`pal4_dump.exe` `0x53f9e0..0x53fa39`):
+                        // hides `CombathintWindow` and shows `Combathint2Window` for `2.0s`.
+                        self.show_action_banner(s.name.clone(), COMBAT_HINT_DURATION);
                     }
                     self.screen_flash = Some(([1.0, 0.55, 0.2, 0.24], 0.26));
                     self.cam_shake_timer = 0.32;
@@ -1219,7 +1282,9 @@ impl CombatPresentation {
                         last_offensive_item_target_ef = None;
                     }
                     if let Some(p) = sim.gameplay.properties.get(item_id) {
-                        self.action_banner = Some((p.name.clone(), 1.0));
+                        // Native `ae_use_property` (`pal4_dump.exe` `0x53f970..0x53f9c9`):
+                        // hides `CombathintWindow` and shows `Combathint2Window` for `2.0s`.
+                        self.show_action_banner(p.name.clone(), COMBAT_HINT_DURATION);
                         // Native `UsePropertyTask::exec` (`0x55c5a0`): plays the item's attached
                         // `Skill.EF` authored `.eft` on targets (and `EF1` if any).
                         if p.skill_id > 0 {
@@ -1425,13 +1490,15 @@ impl CombatPresentation {
                             self.play_authored_eft("EFF6", *actor, Some(*actor));
                         }
                     }
+                    // Native `ae_fleeing` (`0x53f710`: `GameString[259]`) & `ae_flee_fail`
+                    // (`0x53f790`: `GameString[269]`): hide `Combathint2Window` and display
+                    // `CombathintWindow` at `(0.5, 0.15)` for `2.0s` (no floating status text).
                     let msg = if *succeeded {
-                        "逃跑成功!"
+                        combat_game_string(&sim.gameplay.game_strings, 259, "逃跑成功!")
                     } else {
-                        "逃跑失败"
+                        combat_game_string(&sim.gameplay.game_strings, 269, "逃跑失败")
                     };
-                    self.hint_toast = Some((msg.to_string(), 1.4));
-                    self.push_popup(*actor, msg.to_string(), PopupKind::Status, sim);
+                    self.show_hint_toast(msg, COMBAT_HINT_DURATION);
                 }
                 CombatEvent::MemberSwapped { slot, .. } => {
                     // Hide the replaced player actor and spawn the swapped-in party member.
@@ -1448,7 +1515,7 @@ impl CombatPresentation {
                         self.actors.remove(&id);
                     }
                     self.spawn_side_actors(sim, CombatSide::Player);
-                    self.hint_toast = Some(("换人!".to_string(), 1.2));
+                    self.show_hint_toast("换人!", 1.2);
                     self.play_sfx_first(&["WA09", "WA10"]);
                 }
                 CombatEvent::MonsterSummoned {
@@ -1474,20 +1541,46 @@ impl CombatPresentation {
                         );
                         self.spawn_3d_effect(Effect3DKind::MagicCircle, sid, 2.0, 1.0);
                     }
-                    self.hint_toast = Some(("召唤!".to_string(), 1.4));
+                    self.show_hint_toast("召唤!", 1.4);
                     self.play_sfx_first(&["WE050", "WA05", "WA06"]);
                 }
                 CombatEvent::StealResult {
-                    target,
                     item_id,
                     money,
                     succeeded,
                     ..
                 } => {
-                    let msg = if !*succeeded {
-                        "偷窃失败".to_string()
+                    // Native `cbCombatEventListener` (`pal4_dump.exe` `0x53ff40..0x540328`):
+                    //   - item gained (`0x53ff40`): `GameString[251]` (`0xfb`) + `WA06.WAV`
+                    //   - money gained (`0x5400e0`): `GameString[194]` (`0xc2`) + `WA06.WAV`
+                    //   - money lost (`0x54021a`): `GameString[267]` (`0x10b`)
+                    //   - steal failed (`0x5402c0`): `GameString[268]` (`0x10c`)
+                    // All hide `Combathint2Window` and show `CombathintWindow` for `2.0s`.
+                    let (msg, play_gain_sfx) = if !*succeeded {
+                        (
+                            combat_game_string(&sim.gameplay.game_strings, 268, "偷窃失败"),
+                            false,
+                        )
                     } else if *money > 0 {
-                        format!("偷窃 +{}文", money)
+                        (
+                            format_combat_game_string_int(
+                                &sim.gameplay.game_strings,
+                                194,
+                                *money,
+                                |v| format!("获得 {} 文", v),
+                            ),
+                            true,
+                        )
+                    } else if *money < 0 {
+                        (
+                            format_combat_game_string_int(
+                                &sim.gameplay.game_strings,
+                                267,
+                                -*money,
+                                |v| format!("失去 {} 文", v),
+                            ),
+                            false,
+                        )
                     } else if let Some(id) = item_id {
                         let name = sim
                             .gameplay
@@ -1495,12 +1588,23 @@ impl CombatPresentation {
                             .get(id)
                             .map(|p| p.name.as_str())
                             .unwrap_or("物品");
-                        format!("偷窃 {}", name)
+                        (
+                            format_combat_game_string_str_int(
+                                &sim.gameplay.game_strings,
+                                251,
+                                name,
+                                1,
+                                |n, c| format!("获得 {} ×{}", n, c),
+                            ),
+                            true,
+                        )
                     } else {
-                        "偷窃成功!".to_string()
+                        ("偷窃成功!".to_string(), true)
                     };
-                    self.hint_toast = Some((msg.clone(), 1.6));
-                    self.push_popup(*target, msg, PopupKind::Status, sim);
+                    self.show_hint_toast(msg, COMBAT_HINT_DURATION);
+                    if play_gain_sfx {
+                        self.play_sfx_first(&["WA06"]);
+                    }
                 }
                 CombatEvent::CombatantDefeated { id, .. } => {
                     let mut was_player = false;
@@ -1613,7 +1717,7 @@ impl CombatPresentation {
                         super::state::BattleOutcome::Ongoing => ("", 0.0),
                     };
                     if !banner.is_empty() {
-                        self.action_banner = Some((banner.to_string(), duration));
+                        self.show_action_banner(banner, duration);
                     }
                 }
                 _ => {}
@@ -1621,6 +1725,20 @@ impl CombatPresentation {
         }
         self.sync_status_effects(sim, catalog);
         self.sync_boss_auras(sim);
+    }
+
+    /// Shows `Combathint2Window` (`action_banner`) and hides `CombathintWindow` (`hint_toast`),
+    /// matching `pal4_dump.exe` (`0x4ab8e0` before `0x549f70` in `0x53f6a0/0x53f900/0x53f970/0x53f9e0`).
+    pub fn show_action_banner(&mut self, text: impl Into<String>, duration: f32) {
+        self.hint_toast = None;
+        self.action_banner = Some((text.into(), duration));
+    }
+
+    /// Shows `CombathintWindow` (`hint_toast`) and hides `Combathint2Window` (`action_banner`),
+    /// matching `pal4_dump.exe` (`0x54a2c0` before `0x4ab5e0` in `0x53f710/0x53f790/0x53ff40/0x5400e0/0x5402c0`).
+    pub fn show_hint_toast(&mut self, text: impl Into<String>, duration: f32) {
+        self.action_banner = None;
+        self.hint_toast = Some((text.into(), duration));
     }
 
     /// Plays the original PAL4 level-up celebration (`EFF17.eft` + `WA17.wav`,
@@ -3978,6 +4096,47 @@ mod tests {
         assert_eq!(zi0_popup_sprite(PopupKind::Counter), Some("fangji"));
         assert_eq!(zi0_popup_sprite(PopupKind::Damage), None);
         assert_eq!(zi0_popup_sprite(PopupKind::Heal), None);
+    }
+
+    #[test]
+    fn combat_hint_game_strings_and_duration_match_pal4_dump() {
+        assert_eq!(COMBAT_HINT_DURATION, 2.0);
+        let mut gs = std::collections::BTreeMap::new();
+        gs.insert(194, "得到%d文钱".to_string());
+        gs.insert(251, "得到%s %d个".to_string());
+        gs.insert(259, "怪物逃跑了！".to_string());
+        gs.insert(267, "失去%d文钱".to_string());
+        gs.insert(268, "偷窃失败！".to_string());
+        gs.insert(269, "逃跑失败！".to_string());
+        gs.insert(313, "援护".to_string());
+
+        assert_eq!(
+            format_combat_game_string_int(&gs, 194, 350, |v| format!("获得 {} 文", v)),
+            "得到350文钱"
+        );
+        assert_eq!(
+            format_combat_game_string_str_int(&gs, 251, "止血草", 1, |n, c| format!(
+                "获得 {} ×{}",
+                n, c
+            )),
+            "得到止血草 1个"
+        );
+        assert_eq!(
+            format_combat_game_string_int(&gs, 267, 100, |v| format!("失去 {} 文", v)),
+            "失去100文钱"
+        );
+        assert_eq!(combat_game_string(&gs, 259, "逃跑成功!"), "怪物逃跑了！");
+        assert_eq!(combat_game_string(&gs, 268, "偷窃失败"), "偷窃失败！");
+        assert_eq!(combat_game_string(&gs, 269, "逃跑失败"), "逃跑失败！");
+        assert_eq!(combat_game_string(&gs, 313, "援护"), "援护");
+
+        // Empty map falls back cleanly for headless/synthetic tests.
+        let empty = std::collections::BTreeMap::new();
+        assert_eq!(
+            format_combat_game_string_int(&empty, 194, 50, |v| format!("获得 {} 文", v)),
+            "获得 50 文"
+        );
+        assert_eq!(combat_game_string(&empty, 313, "援护"), "援护");
     }
 
     #[test]
