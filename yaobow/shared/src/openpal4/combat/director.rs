@@ -382,7 +382,14 @@ impl Pal4BattleDirector {
         drop(input);
 
         match self.phase.get() {
-            BattleDirectorPhase::Ending | BattleDirectorPhase::GameOverScreen => {
+            BattleDirectorPhase::Ending => {
+                // Keep `CombatEndingWindow` visible long enough for the staged
+                // score/grade/loot reveal (`WA46 -> WA44 -> WA45`) before accepting confirm.
+                if confirm && self.ending_timer.get() >= 0.75 {
+                    self.dismiss_ending();
+                }
+            }
+            BattleDirectorPhase::GameOverScreen => {
                 if confirm {
                     self.dismiss_ending();
                 }
@@ -746,6 +753,9 @@ impl IDirectorImpl for Pal4BattleDirector {
                     if outcome == BattleOutcome::Fled {
                         self.phase.set(BattleDirectorPhase::Done);
                     } else {
+                        if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+                            pres.on_battle_ending(outcome, &self.sim.borrow());
+                        }
                         self.play_ending_music(outcome);
                         self.ending_timer.set(0.0);
                         self.ending_sfx_stage.set(0);
@@ -887,7 +897,11 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 CombatUiAction::ToggleAuto => self.toggle_auto_fight(),
                 CombatUiAction::RunQuickCombat => self.run_quick_combat(),
                 CombatUiAction::DismissDialogue => self.sim.borrow_mut().dismiss_dialogue(),
-                CombatUiAction::DismissEnding => self.dismiss_ending(),
+                CombatUiAction::DismissEnding => {
+                    if self.ending_timer.get() >= 0.75 {
+                        self.dismiss_ending();
+                    }
+                }
             }
         }
     }

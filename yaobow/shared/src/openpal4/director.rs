@@ -1103,6 +1103,13 @@ impl IDirectorImpl for OpenPAL4Director {
         let pending_battle = self.vm.borrow().vm_context.session().take_pending_battle();
         if let Some(request) = pending_battle {
             self.transition_handoff.set(true);
+            // Hide exploration HUD (minimap + portrait) immediately so it cannot bleed
+            // through on the first frame of combat before the next UI tick.
+            if let Some((state, _)) = self.game_menu.borrow().as_ref() {
+                state
+                    .inner::<super::menu_state::Pal4MenuState>()
+                    .set_available(false);
+            }
             // Pause pre-combat adventure BGM so it never overlaps combat music
             // and can resume cleanly on battle exit (`pal4_dump.exe` `0x0050f792`).
             self.vm.borrow_mut().vm_context_mut().pause_bgm();

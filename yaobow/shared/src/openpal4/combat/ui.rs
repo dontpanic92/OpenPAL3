@@ -1053,52 +1053,13 @@ pub fn render_combat_hud(
     }
 
     // 6. Command Panel (driven by CombatActionConsoleWindow.xml + Combat*SelectWindow.xml)
-    if !ending {
-        if let Some(actor_id) = waiting_actor {
-            if action.is_none() {
-                action = render_command_panel(ui, sim, state, actor_id, w, h, mx, my, clicked, hud);
-            }
-        } else {
-            // Compact status pill showing Auto/Quick controls beside `CombatMainWindow.xml`'s
-            // top-left `guai × N` monster counter so it never overlaps native HUD widgets.
-            let px = (104.0 * (w / 800.0)).max(108.0);
-            let py = 10.0;
-            let auto_label = if sim.config.auto_fight {
-                "自动: 开 [A]"
-            } else {
-                "自动: 关 [A]"
-            };
-            if draw_button(
-                ui,
-                px,
-                py,
-                108.0,
-                26.0,
-                auto_label,
-                mx,
-                my,
-                clicked,
-                true,
-                sim.config.auto_fight,
-            ) {
-                action = Some(CombatUiAction::ToggleAuto);
-            }
-            if draw_button(
-                ui,
-                px + 114.0,
-                py,
-                96.0,
-                26.0,
-                "速战 [Q]",
-                mx,
-                my,
-                clicked,
-                sim.can_quick_combat(),
-                false,
-            ) {
-                action = Some(CombatUiAction::RunQuickCombat);
-            }
-        }
+    // Original PAL4 has no on-screen Auto/Quick buttons in `CombatMainWindow.xml`; Auto (`A`),
+    // Quick (`Q`), and Repeat (`R`) are keyboard hotkeys handled by `Pal4BattleDirector`.
+    if !ending
+        && let Some(actor_id) = waiting_actor
+        && action.is_none()
+    {
+        action = render_command_panel(ui, sim, state, actor_id, w, h, mx, my, clicked, hud);
     }
 
     // 6.4 Native Quick Combat overlay (`quickCombat.xml`: `PanelCombat` `kuang0:xiaoyouxikuang`

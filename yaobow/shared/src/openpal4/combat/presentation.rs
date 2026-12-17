@@ -1789,66 +1789,12 @@ impl CombatPresentation {
                 }
                 CombatEvent::BattleEnded { outcome } => {
                     self.sync_ui_control_camera(None);
-                    if *outcome == super::state::BattleOutcome::Victory {
-                        // Original PAL4 `combat_over` (`0x53cda0`, result == 1) plays `CA47.eft`
-                        // (12-point orbital `TrackTask` around the celebrating party).
-                        let _ = self.eft_player.play_camera(
-                            "victory",
-                            VICTORY_CAMERA_EFT,
-                            Vec3::new(0.0, 0.0, 0.0),
-                            Vec3::new(0.0, 0.0, 0.0),
-                            true,
-                            &self.scene,
-                            &self.loader,
-                        );
-                        let survivors: Vec<CombatantId> = sim
-                            .combatants
-                            .iter()
-                            .filter(|c| c.side == CombatSide::Player && c.alive())
-                            .map(|c| c.id)
-                            .collect();
-                        // Original PAL4 `WinAction::build` (`0x5655e0..0x565850`) rolls 50/50
-                        // between `Z14` and `Z15` for each surviving party member.
-                        for (idx, cid) in survivors.into_iter().enumerate() {
-                            if let Some(v) = self.actors.get_mut(&cid) {
-                                if let Some(ref ctrl) = v.anim {
-                                    let prefer_z15 =
-                                        ((self.elapsed * 1000.0) as usize + idx) % 2 == 1;
-                                    let (primary, fallback) = if prefer_z15 {
-                                        ("Z15", "Z14")
-                                    } else {
-                                        ("Z14", "Z15")
-                                    };
-                                    let win_clip = if self
-                                        .loader
-                                        .load_animation(&v.model_name, primary)
-                                        .is_ok()
-                                    {
-                                        primary
-                                    } else {
-                                        fallback
-                                    };
-                                    if self.loader.load_animation(&v.model_name, win_clip).is_ok() {
-                                        ctrl.play_action(
-                                            win_clip,
-                                            Pal4ActorAnimationConfig::PauseOnHold,
-                                        );
-                                        v.action_recover_timer = 0.0;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Original PAL4 (`0x579ff0..0x57a135`) displays `zhangdoushibai` ("战斗失败")
-                    // for 4.0s on defeat before closing the combat system.
-                    let (banner, duration) = match outcome {
-                        super::state::BattleOutcome::Victory => ("战斗胜利!", 3.0),
-                        super::state::BattleOutcome::Defeat => ("战斗失败", 4.0),
-                        super::state::BattleOutcome::Fled => ("成功撤退", 3.0),
-                        super::state::BattleOutcome::Ongoing => ("", 0.0),
-                    };
-                    if !banner.is_empty() {
-                        self.show_action_banner(banner, duration);
+                    // Victory/Defeat presentation (`CA47.eft`, `Z14`/`Z15`, ending banner) is
+                    // deferred to `on_battle_ending()` once the killing-blow animation and
+                    // `cbFinalHitTask` slow-motion finish (`!is_action_busy()`). Fled skips
+                    // `BattleDirectorPhase::Ending`, so show its banner immediately.
+                    if *outcome == super::state::BattleOutcome::Fled {
+                        self.show_action_banner("成功撤退", 3.0);
                     }
                 }
                 _ => {}
@@ -1856,6 +1802,70 @@ impl CombatPresentation {
         }
         self.sync_status_effects(sim, catalog);
         self.sync_boss_auras(sim);
+    }
+
+    /// Triggers post-combat victory/defeat presentation once the final action and
+    /// `cbFinalHitTask` have completed and the director enters `BattleDirectorPhase::Ending`.
+    pub fn on_battle_ending(
+        &mut self,
+        outcome: super::state::BattleOutcome,
+        sim: &BattleSimulation,
+    ) {
+        self.sync_ui_control_camera(None);
+        if outcome == super::state::BattleOutcome::Victory {
+            // Original PAL4 `combat_over` (`0x53cda0`, result == 1) plays `CA47.eft`
+            // (12-point orbital `TrackTask` around the celebrating party).
+            let _ = self.eft_player.play_camera(
+                "victory",
+                VICTORY_CAMERA_EFT,
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 0.0),
+                true,
+                &self.scene,
+                &self.loader,
+            );
+            let survivors: Vec<CombatantId> = sim
+                .combatants
+                .iter()
+                .filter(|c| c.side == CombatSide::Player && c.alive())
+                .map(|c| c.id)
+                .collect();
+            // Original PAL4 `WinAction::build` (`0x5655e0..0x565850`) rolls 50/50
+            // between `Z14` and `Z15` for each surviving party member.
+            for (idx, cid) in survivors.into_iter().enumerate() {
+                if let Some(v) = self.actors.get_mut(&cid) {
+                    if let Some(ref ctrl) = v.anim {
+                        let prefer_z15 = ((self.elapsed * 1000.0) as usize + idx) % 2 == 1;
+                        let (primary, fallback) = if prefer_z15 {
+                            ("Z15", "Z14")
+                        } else {
+                            ("Z14", "Z15")
+                        };
+                        let win_clip = if self.loader.load_animation(&v.model_name, primary).is_ok()
+                        {
+                            primary
+                        } else {
+                            fallback
+                        };
+                        if self.loader.load_animation(&v.model_name, win_clip).is_ok() {
+                            ctrl.play_action(win_clip, Pal4ActorAnimationConfig::PauseOnHold);
+                            v.action_recover_timer = 0.0;
+                        }
+                    }
+                }
+            }
+        }
+        // Original PAL4 (`0x579ff0..0x57a135`) displays `zhangdoushibai` ("战斗失败")
+        // for 4.0s on defeat before closing the combat system.
+        let (banner, duration) = match outcome {
+            super::state::BattleOutcome::Victory => ("战斗胜利!", 3.0),
+            super::state::BattleOutcome::Defeat => ("战斗失败", 4.0),
+            super::state::BattleOutcome::Fled => ("成功撤退", 3.0),
+            super::state::BattleOutcome::Ongoing => ("", 0.0),
+        };
+        if !banner.is_empty() {
+            self.show_action_banner(banner, duration);
+        }
     }
 
     /// Shows `Combathint2Window` (`action_banner`) and hides `CombathintWindow` (`hint_toast`),
