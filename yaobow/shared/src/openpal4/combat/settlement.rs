@@ -117,11 +117,13 @@ impl BattleSettlement {
         }
 
         // Record end-of-battle evaluation bonuses (matches `pal4_dump.exe` 0x573be0..0x573d65).
+        // `0x573c23..0x573d15` iterates `cbRoleManager` (active + reserve party members).
         let all_players_alive = sim
             .combatants
             .iter()
             .filter(|c| c.side == CombatSide::Player)
-            .all(|c| c.alive());
+            .all(|c| c.alive())
+            && sim.reserve.iter().all(|r| r.hp > 0);
         if all_players_alive {
             sim.prize_tracker.record(PrizeCategory::AllSurvive);
         }
@@ -145,12 +147,17 @@ impl BattleSettlement {
         sim.prize_tracker
             .record_n(PrizeCategory::Unattacked, unattacked_slots);
 
-        // `0x573c52..0x573c70`: `EST_HP_IN_MAX` for each active player ending at full HP.
-        let full_hp_players = sim
+        // `0x573c52..0x573c70`: `EST_HP_IN_MAX` for each party role (active + reserve) at full HP.
+        let full_hp_players = (sim
             .combatants
             .iter()
             .filter(|c| c.side == CombatSide::Player && c.alive() && c.hp >= c.stats.max_hp)
-            .count() as u32;
+            .count()
+            + sim
+                .reserve
+                .iter()
+                .filter(|r| r.hp > 0 && r.hp >= r.stats.max_hp)
+                .count()) as u32;
         sim.prize_tracker
             .record_n(PrizeCategory::HpInMax, full_hp_players);
 
@@ -1586,5 +1593,117 @@ mod tests {
             Some(&6)
         );
         assert_eq!(s2.score, 67);
+    }
+
+    #[test]
+    fn settlement_all_survive_and_hp_in_max_include_reserve_party_members() {
+        use super::super::state::ReserveMember;
+
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let catalog = Rc::new(CombatCatalog::default());
+
+        let p0 = Combatant {
+            id: 0,
+            side: CombatSide::Player,
+            slot: 0,
+            role_slot: Some(0),
+            monster_id: None,
+            name: "云天河".to_string(),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 0,
+            stats: CombatantStats {
+                max_hp: 400,
+                ..Default::default()
+            },
+            hp: 400,
+            mp: 100,
+            rage: 0,
+            atb_progress: 0.0,
+            defending: false,
+            fled: false,
+            action_count: 0,
+            pending_extra_attacks: 0,
+            statuses: Vec::new(),
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            physical_atk_target: 0,
+            physical_atk_range: 0,
+            experience_reward: 0,
+            atk_added_rage: 0,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+        let mut e0 = p0.clone();
+        e0.id = 1;
+        e0.side = CombatSide::Enemy;
+        e0.role_slot = None;
+        e0.hp = 0; // already defeated
+
+        let mk_reserve = |hp: i32| ReserveMember {
+            role_slot: 3,
+            name: "Reserve3".to_string(),
+            model: String::new(),
+            stats: CombatantStats {
+                max_hp: 300,
+                ..Default::default()
+            },
+            hp,
+            mp: 50,
+            rage: 0,
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            physical_atk_target: 0,
+            physical_atk_range: 0,
+        };
+
+        // Alive full-HP reserve member counts toward HpInMax and preserves AllSurvive.
+        let mut sim_alive = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            vec![p0.clone(), e0.clone()],
+            BattleConfig::default(),
+        );
+        sim_alive.reserve.push(mk_reserve(300));
+        let _ = BattleSettlement::compute(&mut sim_alive);
+        assert_eq!(
+            sim_alive
+                .prize_tracker
+                .counts
+                .get(&PrizeCategory::AllSurvive),
+            Some(&1)
+        );
+        assert_eq!(
+            sim_alive.prize_tracker.counts.get(&PrizeCategory::HpInMax),
+            Some(&2)
+        );
+
+        // Dead reserve member (e.g. swapped out while dead) suppresses AllSurvive and does not count for HpInMax.
+        let mut sim_dead = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            vec![p0, e0],
+            BattleConfig::default(),
+        );
+        sim_dead.reserve.push(mk_reserve(0));
+        let _ = BattleSettlement::compute(&mut sim_dead);
+        assert_eq!(
+            sim_dead
+                .prize_tracker
+                .counts
+                .get(&PrizeCategory::AllSurvive),
+            None
+        );
+        assert_eq!(
+            sim_dead.prize_tracker.counts.get(&PrizeCategory::HpInMax),
+            Some(&1)
+        );
     }
 }

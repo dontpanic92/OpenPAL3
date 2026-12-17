@@ -1114,6 +1114,55 @@ impl BattleSimulation {
         }
     }
 
+    /// Summon a monster via skill `9115` (`pal4_dump.exe` `0x57f700` -> `0x57a360` ->
+    /// `cbMonsterManager::addMonster(monster_id, slot=6, is_vip=0)` -> `0x57a410`).
+    ///
+    /// - Picks the first unoccupied slot in `0..MAX_ENEMIES` (never colliding with living
+    ///   enemies in higher slots when an earlier slot is dead).
+    /// - Archives any dead enemy occupying that freed slot so settlement preserves its
+    ///   EXP/money/drops while keeping one enemy per slot.
+    /// - Starts the summoned monster with ATB `0.0` (`enterField` `0x52cce0`) and advances
+    ///   `next_combatant_id`.
+    /// - If all `MAX_ENEMIES` slots are occupied by alive enemies, queues `monster_id` into
+    ///   `reserve_enemies` so it enters the battlefield as soon as a slot frees up.
+    pub(crate) fn summon_monster(
+        &mut self,
+        monster_id: i32,
+        events: &mut Vec<CombatEvent>,
+    ) -> Option<CombatantId> {
+        let def = self.catalog.monsters.get(&monster_id)?.clone();
+
+        let free_slot = (0..MAX_ENEMIES).find(|&slot| {
+            !self
+                .combatants
+                .iter()
+                .any(|c| c.side == CombatSide::Enemy && c.alive() && c.slot == slot)
+        });
+
+        let Some(slot) = free_slot else {
+            self.reserve_enemies.push_back(monster_id);
+            return None;
+        };
+
+        // Archive any dead enemy still occupying this slot so settlement keeps its rewards.
+        if let Some(dead_idx) = self
+            .combatants
+            .iter()
+            .position(|c| c.side == CombatSide::Enemy && !c.alive() && c.slot == slot)
+        {
+            let dead = self.combatants.remove(dead_idx);
+            self.defeated_monsters.push(dead);
+        }
+
+        let id = self.next_combatant_id;
+        self.next_combatant_id += 1;
+        let mut monster = Combatant::from_monster(id, slot, &def, 0.0);
+        enroll_monster_passive_skills(&mut monster, &self.gameplay);
+        self.combatants.push(monster);
+        self.apply_everlasting_skills_for(id, events);
+        Some(id)
+    }
+
     fn advance_chain_wave(&mut self, events: &mut Vec<CombatEvent>) {
         if self.pending_waves.is_empty() {
             return;
@@ -5654,5 +5703,101 @@ mod tests {
         // Now kill the 4th member too -> Defeat.
         sim.combatant_mut(slot0.id).unwrap().hp = 0;
         assert_eq!(sim.outcome(), BattleOutcome::Defeat);
+    }
+
+    #[test]
+    fn summon_monster_picks_first_free_slot_zero_atb_and_queues_overflow_to_reserve() {
+        use crate::openpal4::combat::catalog::MonsterDefinition;
+
+        let gp = Rc::new(GameplayCatalog::default());
+        let mut catalog = CombatCatalog::default();
+        for id in [4001, 4002, 4003] {
+            catalog.monsters.insert(
+                id,
+                MonsterDefinition {
+                    id,
+                    name: format!("SummonMob{id}"),
+                    level: 1,
+                    stats: {
+                        let mut s = crate::openpal4::gameplay::CharacterStats::default();
+                        s.integers.insert("CA_MAX_HP".to_string(), 100);
+                        s.integers.insert("CA_PHYSICS".to_string(), 10);
+                        s.integers.insert("CA_SPEED".to_string(), 20);
+                        s
+                    },
+                    ..Default::default()
+                },
+            );
+        }
+        let catalog = Rc::new(catalog);
+
+        let mut state = Pal4PersistentState::new("PAL4".to_string());
+        state.player_mut(0).in_team = true;
+        state.player_mut(0).hp = 500;
+
+        // Spawn 3 enemies in slots 0, 1, 2.
+        let mut sim = BattleSimulation::from_party_and_monster_slots(
+            gp,
+            catalog,
+            &state,
+            &[(4001, 0), (4001, 1), (4001, 2)],
+            BattleConfig::default(),
+        )
+        .expect("sim should construct");
+
+        // Kill slot 0 enemy while slots 1 and 2 remain alive.
+        let slot0_id = sim
+            .combatants
+            .iter()
+            .find(|c| c.side == CombatSide::Enemy && c.slot == 0)
+            .unwrap()
+            .id;
+        sim.combatant_mut(slot0_id).unwrap().hp = 0;
+
+        // Summoning 4002 must take the freed slot 0 (NOT collide with slot 2 == current_enemies),
+        // archive the dead slot-0 enemy in defeated_monsters, and start at ATB 0.0 (`0x52cce0`).
+        let mut events = Vec::new();
+        let summoned_id = sim
+            .summon_monster(4002, &mut events)
+            .expect("free slot 0 must accept summoned monster");
+        let summoned = sim.combatant(summoned_id).unwrap();
+        assert_eq!(summoned.slot, 0, "must pick first free slot (0)");
+        assert_eq!(
+            summoned.atb_progress, 0.0,
+            "summoned monster ATB must start at 0.0"
+        );
+        assert_eq!(sim.defeated_monsters.len(), 1);
+        assert_eq!(sim.defeated_monsters[0].id, slot0_id);
+
+        // Fill remaining 3 free slots (3, 4, 5), then summon one more (overflow #7).
+        for expected_slot in [3, 4, 5] {
+            let sid = sim.summon_monster(4002, &mut events).unwrap();
+            assert_eq!(sim.combatant(sid).unwrap().slot, expected_slot);
+        }
+        assert!(
+            sim.summon_monster(4003, &mut events).is_none(),
+            "7th monster must queue into reserve_enemies instead of dropping"
+        );
+        assert_eq!(sim.reserve_enemies.len(), 1);
+        assert_eq!(sim.reserve_enemies[0], 4003);
+
+        // Killing slot 4 enemy immediately promotes the queued summoned monster 4003 into slot 4.
+        let slot4_id = sim
+            .combatants
+            .iter()
+            .find(|c| c.side == CombatSide::Enemy && c.slot == 4)
+            .unwrap()
+            .id;
+        sim.combatant_mut(slot4_id).unwrap().hp = 0;
+        events.clear();
+        sim.process_reserve_replacements(&mut events);
+        assert!(sim.reserve_enemies.is_empty());
+        let new_slot4 = sim
+            .combatants
+            .iter()
+            .find(|c| c.side == CombatSide::Enemy && c.slot == 4)
+            .unwrap();
+        assert_eq!(new_slot4.monster_id, Some(4003));
+        assert_eq!(new_slot4.atb_progress, 0.0);
     }
 }

@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use crate::openpal4::gameplay::SkillDefinition;
 
-use super::battle::{BattleSimulation, MAX_ENEMIES};
+use super::battle::BattleSimulation;
 use super::catalog::PrizeCategory;
-use super::formulas::{initial_atb_progress, magic_damage, skill_physical_damage};
+use super::formulas::{magic_damage, skill_physical_damage};
 use super::state::{
     ActiveStatus, BattleOutcome, BattlePhase, CombatEvent, CombatSide, Combatant, CombatantId,
     StatusKind,
@@ -687,26 +687,10 @@ fn execute_single_skill(
                 if monster_id <= 0 || count == 0 {
                     continue;
                 }
-                let Some(def) = sim.catalog.monsters.get(&monster_id).cloned() else {
-                    continue;
-                };
                 for _ in 0..count {
-                    let current_enemies = sim
-                        .combatants
-                        .iter()
-                        .filter(|c| c.side == CombatSide::Enemy && c.alive())
-                        .count();
-                    if current_enemies >= MAX_ENEMIES {
-                        break;
+                    if let Some(spawned_id) = sim.summon_monster(monster_id, events) {
+                        spawned_ids.push(spawned_id);
                     }
-                    let next_id = sim.combatants.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-                    let init_atb = initial_atb_progress(&sim.catalog.formulas, &mut sim.rng);
-                    let mut monster =
-                        Combatant::from_monster(next_id, current_enemies, &def, init_atb);
-                    super::battle::enroll_monster_passive_skills(&mut monster, &sim.gameplay);
-                    sim.combatants.push(monster);
-                    sim.apply_everlasting_skills_for(next_id, events);
-                    spawned_ids.push(next_id);
                 }
             }
             if !spawned_ids.is_empty() {
