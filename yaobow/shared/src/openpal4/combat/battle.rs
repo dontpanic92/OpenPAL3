@@ -53,6 +53,9 @@ pub struct BattleSimulation {
     /// Per-role (`role_slot`, matching `pal4_dump.exe` `0x539ea0` `[cbRole + 0x524]`) last
     /// executed non-swap player command (`0x57bab0` `R` key).
     pub last_commands: HashMap<usize, CombatCommand>,
+    /// Active story plot value (`script_globals[0]`, matching native `[0x90af48]`),
+    /// used by `cbRole::equipWeapon` (`0x539beb`) for Yun Tianhe's `120300` sword split.
+    pub story_plot: i32,
     pub rng: CombatRng,
 }
 
@@ -315,6 +318,7 @@ impl BattleSimulation {
             consumed_money: 0,
             active_dialogue: None,
             last_commands: HashMap::new(),
+            story_plot: state.script_globals().first().copied().unwrap_or(0) as i32,
             rng,
         };
         let mut init_events = Vec::new();
@@ -439,6 +443,7 @@ impl BattleSimulation {
             consumed_money: 0,
             active_dialogue: None,
             last_commands: HashMap::new(),
+            story_plot: 0,
             rng,
         };
         let mut init_events = Vec::new();

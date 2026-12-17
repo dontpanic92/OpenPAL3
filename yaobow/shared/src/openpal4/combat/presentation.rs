@@ -525,6 +525,23 @@ impl CombatPresentation {
                         &equip.texture,
                     );
                 }
+            } else if let Some(role_slot) = c.role_slot {
+                // Native `cbRole::equipWeapon` (`pal4_dump.exe` `0x539b89..0x539d02`):
+                // unarmed party members attach their default role weapon model.
+                if let Some((kind, default_model, default_tex)) =
+                    native_default_unarmed_weapon(role_slot, &model_name, sim.story_plot)
+                {
+                    if kind == EquipmentType::Zither {
+                        ranged_weapon = true;
+                    }
+                    weapon_entities = attach_weapon_to_actor(
+                        &self.loader,
+                        &entity,
+                        kind,
+                        default_model,
+                        default_tex,
+                    );
+                }
             }
 
             // Ground every party member and monster on the arena floor with a soft
@@ -2973,9 +2990,66 @@ fn unproject_screen_point(
     )
 }
 
+/// Matches native `cbRole::equipWeapon` (`pal4_dump.exe` `0x539b89..0x539d02`)
+/// unarmed default weapon models + textures per party role slot (`0=Tianhe`,
+/// `1=Lingsha`, `2=Mengli`, `3=Ziying`), including Tianhe's `story_show < 120300`
+/// (`0x1d5ec`) `JQ02A`/`JQ02` vs `JQJA`/`JQJ1` split.
+fn native_default_unarmed_weapon(
+    role_slot: usize,
+    model_name: &str,
+    story_show: i32,
+) -> Option<(EquipmentType, &'static str, &'static str)> {
+    match role_slot {
+        0 => {
+            if model_name.eq_ignore_ascii_case("102") {
+                if story_show < 120_300 {
+                    Some((EquipmentType::Sword, "JQ02A", "JQ02"))
+                } else {
+                    Some((EquipmentType::Sword, "JQJA", "JQJ1"))
+                }
+            } else {
+                Some((EquipmentType::Sword, "WTA", ""))
+            }
+        }
+        1 => Some((EquipmentType::DualSwords, "WL01", "")),
+        2 => Some((EquipmentType::Zither, "WM01", "")),
+        3 => Some((EquipmentType::Sword, "WTA", "")),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_default_unarmed_weapons_match_pal4_dump() {
+        assert_eq!(
+            native_default_unarmed_weapon(0, "101", 0),
+            Some((EquipmentType::Sword, "WTA", ""))
+        );
+        assert_eq!(
+            native_default_unarmed_weapon(0, "102", 120_299),
+            Some((EquipmentType::Sword, "JQ02A", "JQ02"))
+        );
+        assert_eq!(
+            native_default_unarmed_weapon(0, "102", 120_300),
+            Some((EquipmentType::Sword, "JQJA", "JQJ1"))
+        );
+        assert_eq!(
+            native_default_unarmed_weapon(1, "103", 0),
+            Some((EquipmentType::DualSwords, "WL01", ""))
+        );
+        assert_eq!(
+            native_default_unarmed_weapon(2, "105", 0),
+            Some((EquipmentType::Zither, "WM01", ""))
+        );
+        assert_eq!(
+            native_default_unarmed_weapon(3, "106", 0),
+            Some((EquipmentType::Sword, "WTA", ""))
+        );
+        assert_eq!(native_default_unarmed_weapon(4, "107", 0), None);
+    }
 
     #[test]
     fn unproject_atb_ready_sparkle_matches_screen_projection() {
