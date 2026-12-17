@@ -2139,6 +2139,15 @@ fn render_command_panel(
             None
         }
         CommandSubmenu::Magic => {
+            let has_magic_in_elem = |elem: usize| -> bool {
+                actor.magics.iter().any(|&mid| {
+                    sim.gameplay.magics.get(&mid).is_some_and(|m| {
+                        is_combat_selectable_ai_cmd_type(m.ai_cmd_type) && m.element == elem
+                    })
+                })
+            };
+            let active_elem = resolve_combat_magic_tab(hud.magic_element_filter, has_magic_in_elem);
+            hud.magic_element_filter = Some(active_elem);
             let magic_layout = hud.layouts.as_ref().and_then(|l| l.magic_select.as_ref());
             let (list_rect, desc_rect, using_cegui) = if let Some(ml) = magic_layout {
                 draw_layout_filtered(ui, ml, w, h, |n| {
@@ -2155,7 +2164,8 @@ fn render_command_panel(
                         return None;
                     }
                 }
-                // Native 5-element filter tabs (`BtnWater`..`BtnEarth`).
+                // Native 5-element filter tabs (`BtnWater`..`BtnEarth`); empty tabs are disabled
+                // (`CombatMagicSelectWindow::setTab` at `0x552520`).
                 let elem_btns = [
                     ("BtnWater", 0usize),
                     ("BtnFire", 1),
@@ -2164,10 +2174,13 @@ fn render_command_panel(
                     ("BtnEarth", 4),
                 ];
                 for (btn_name, elem_idx) in elem_btns {
+                    let enabled = has_magic_in_elem(elem_idx);
                     let rect = find_window_rect(ml, btn_name, w, h);
-                    let hov = rect.is_some_and(|r| r.contains(mx, my));
-                    let active = hud.magic_element_filter == Some(elem_idx);
-                    let st = if active {
+                    let hov = enabled && rect.is_some_and(|r| r.contains(mx, my));
+                    let active = enabled && active_elem == elem_idx;
+                    let st = if !enabled {
+                        CeguiButtonState::Disabled
+                    } else if active {
                         CeguiButtonState::Pressed
                     } else if hov {
                         CeguiButtonState::Hover
@@ -2175,8 +2188,8 @@ fn render_command_panel(
                         CeguiButtonState::Normal
                     };
                     draw_named_widget(ui, ml, btn_name, w, h, st, 1.0);
-                    if hov && clicked {
-                        hud.magic_element_filter = if active { None } else { Some(elem_idx) };
+                    if hov && clicked && active_elem != elem_idx {
+                        hud.magic_element_filter = Some(elem_idx);
                         hud.submenu_scroll = 0;
                     }
                 }
@@ -2217,6 +2230,7 @@ fn render_command_panel(
                 }
                 (r, None, false)
             };
+            let active_elem = hud.magic_element_filter.unwrap_or(active_elem);
             let sealed = actor.has_status(StatusKind::Seal);
             let entries: Vec<(i32, String, bool, i32, String)> = actor
                 .magics
@@ -2226,7 +2240,7 @@ fn render_command_panel(
                     if !is_combat_selectable_ai_cmd_type(m.ai_cmd_type) {
                         return None;
                     }
-                    if hud.magic_element_filter.is_some_and(|ef| m.element != ef) {
+                    if m.element != active_elem {
                         return None;
                     }
                     let forbidden = sim.is_skill_forbidden(actor_id, mid);
@@ -3723,6 +3737,19 @@ fn target_pick_spec(
     }
 }
 
+/// Native `CombatMagicSelectWindow::show` (`0x551b1a..0x551b38`) and
+/// `setTab` (`0x552520..0x5525d9`): keep the current element tab if it has at
+/// least one combat-selectable spell, otherwise pick the first populated
+/// element tab in `0..5` (Water/Fire/Thunder/Air/Earth) order, defaulting to 0.
+fn resolve_combat_magic_tab(current: Option<usize>, has_magic: impl Fn(usize) -> bool) -> usize {
+    if let Some(elem) = current {
+        if elem < 5 && has_magic(elem) {
+            return elem;
+        }
+    }
+    (0..5).find(|&e| has_magic(e)).unwrap_or(0)
+}
+
 /// Native `CombatMagicSelectWindow::refreshList` (`0x55203d`) and
 /// `CombatStuntSelectWindow::refreshList` (`0x553e1d`): skip entries whose
 /// `AI_CMD_TYPE` is `3` or `6` (non-combat / passive / field-only).
@@ -4238,6 +4265,13 @@ mod tests {
         assert!(is_combat_selectable_ai_cmd_type(4));
         assert!(is_combat_selectable_ai_cmd_type(5));
         assert!(!is_combat_selectable_ai_cmd_type(6));
+
+        // `CombatMagicSelectWindow::show` (`0x551b1a`) & `setTab` (`0x552520`):
+        // always pick the first populated element tab in 0..5 order.
+        assert_eq!(resolve_combat_magic_tab(None, |e| e == 2 || e == 4), 2);
+        assert_eq!(resolve_combat_magic_tab(Some(4), |e| e == 2 || e == 4), 4);
+        assert_eq!(resolve_combat_magic_tab(Some(3), |e| e == 2 || e == 4), 2);
+        assert_eq!(resolve_combat_magic_tab(None, |_| false), 0);
     }
 
     #[test]
