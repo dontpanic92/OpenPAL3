@@ -773,13 +773,83 @@ impl AssetLoader {
         )?;
         scene.add_entity(entity);
 
-        let sky_path = format!("{}/{}_sky.dff", base_dir, stem);
-        if let Some(sky) = self.try_load_dff(sky_path, "combat_sky".to_string()) {
-            scene.add_entity(sky);
+        // Match `pal4_dump.exe` World::load (`0x65fa5e..0x65fb20`, invoked by
+        // `CombatWorld` at `0x5d366e`): in addition to the main `.bsp`, combat
+        // arenas ship optional `_clip.dff`, `_clipNA.dff`, `_sky.dff`, and
+        // `_water.dff` layers, each optionally paired with a sibling `.uva`
+        // UV-animation dictionary (e.g. `M02A_water.dff`/`M02A_water.uva`,
+        // `M19B_sky.dff`/`_sky.uva`, and 25+ `*_clipNA.dff` arenas).
+        // `_floor.dff` is collision-only (`0x518c6c`) and is intentionally not
+        // added as visible geometry.
+        for (suffix, obj_name) in COMBAT_WORLD_AUX_LAYERS {
+            self.attach_combat_world_layer(&scene, &base_dir, &stem, suffix, obj_name);
         }
 
         log::info!("Loaded PAL4 combat arena: {}/{}", base_dir, stem);
         Ok(scene)
+    }
+
+    fn attach_combat_world_layer(
+        &self,
+        scene: &ComRc<IScene>,
+        base_dir: &str,
+        stem: &str,
+        suffix: &str,
+        object_name: &str,
+    ) {
+        let dff_path = format!("{}/{}_{}.dff", base_dir, stem, suffix);
+        if !self.vfs.exists(&dff_path) {
+            return;
+        }
+        let uva_path = format!("{}/{}_{}.uva", base_dir, stem, suffix);
+        let uva = if self.vfs.exists(&uva_path) {
+            self.vfs
+                .read_to_end(&uva_path)
+                .ok()
+                .and_then(|data| match UvAnimDict::read_from_bytes(&data) {
+                    Ok(dict) => Some(dict),
+                    Err(e) => {
+                        log::warn!("load_combat_scene: failed to parse {}: {}", uva_path, e);
+                        None
+                    }
+                })
+        } else {
+            None
+        };
+        let force_unique_materials = uva.is_some();
+        let entity = match create_entity_from_dff_model(
+            &self.component_factory,
+            &self.vfs,
+            dff_path.clone(),
+            object_name.to_string(),
+            true,
+            &DffLoaderConfig {
+                texture_resolver: &self.texture_resolver,
+                keep_right_to_render_only: false,
+                force_unique_materials,
+                ignore_root_frame_translation: false,
+                bsp_lightmap_tint: None,
+                dynamic_lighting: false,
+                normal_maps: false,
+                fog_exempt: false,
+                foliage_resolver: None,
+            },
+        ) {
+            Ok(e) => e,
+            Err(e) => {
+                log::warn!("load_combat_scene: failed to load {}: {:#}", dff_path, e);
+                return;
+            }
+        };
+        scene.add_entity(entity.clone());
+        if let Some(dict) = uva {
+            log::debug!(
+                "load_combat_scene: attached {} UV animation(s) from {}",
+                dict.animations.len(),
+                uva_path
+            );
+            crate::openpal4::uv_anim::attach_uv_anim(&entity, &dict);
+        }
     }
 
     /// Load a PAL4 3D effect DFF clump from `/gamedata/effect/Effect/clump/HY/<name>/<name>.dff`.
@@ -1288,7 +1358,34 @@ fn load_portraits_single(
     Ok(())
 }
 
+/// Auxiliary visual mesh layers loaded alongside `<stem>.bsp` for PAL4 combat
+/// arenas (`pal4_dump.exe` `World::load` `0x65fa5e..0x65fb20`, called by
+/// `CombatWorld` at `0x5d366e`). Each layer is optionally paired with a sibling
+/// `<stem>_<suffix>.uva` UV-animation dictionary. `_floor.dff` is collision-only
+/// (`0x518c6c`) and is intentionally omitted from visible layers.
+const COMBAT_WORLD_AUX_LAYERS: [(&str, &str); 4] = [
+    ("clip", "combat_clip"),
+    ("clipNA", "combat_clip_na"),
+    ("sky", "combat_sky"),
+    ("water", "combat_water"),
+];
+
 pub struct Animation {
     pub keyframes: Vec<Vec<AnimKeyFrame>>,
     pub events: Vec<AnimationEvent>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::COMBAT_WORLD_AUX_LAYERS;
+
+    #[test]
+    fn combat_world_aux_layers_match_pal4_world_load() {
+        let suffixes: Vec<&str> = COMBAT_WORLD_AUX_LAYERS.iter().map(|(s, _)| *s).collect();
+        assert_eq!(suffixes, vec!["clip", "clipNA", "sky", "water"]);
+        assert!(
+            !suffixes.contains(&"floor"),
+            "_floor.dff is collision-only and must not be rendered as a visible layer"
+        );
+    }
 }
