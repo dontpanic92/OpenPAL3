@@ -1282,6 +1282,11 @@ impl IComponentImpl for RoleController {
                     action.advance(delta_sec, || {
                         anim.inner::<AnimatedMeshComponent>().pop_animation_event()
                     });
+                    if action.phase == ScriptActionPhase::Continuing
+                        && anim.value().morph_animation_state() == MorphAnimationState::Finished
+                    {
+                        action.phase = ScriptActionPhase::Finished;
+                    }
                     (previous, action.phase, action.repeat)
                 })
             };

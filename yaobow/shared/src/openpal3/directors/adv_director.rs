@@ -990,20 +990,13 @@ impl AdventureDirectorProps {
         {
             let trigger_proc_id = {
                 let scene = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
-                scene
-                    .test_aabb_trigger(&position)
-                    .map(Some)
-                    .or_else(|| scene.interact_mechanism(nav_layer, &position))
-                    .unwrap_or_else(|| {
-                        scene.test_item_trigger(&position).or_else(|| {
-                            scene.test_role_trigger(
-                                &position,
-                                self.sce_vm.global_state().role_controlled(),
-                            )
-                        })
-                    })
+                scene.interact_world(
+                    nav_layer,
+                    &position,
+                    self.sce_vm.global_state().role_controlled(),
+                )
             };
-            if let Some(proc_id) = trigger_proc_id {
+            if let Some(Some(proc_id)) = trigger_proc_id {
                 debug!("New proc triggerd: {}", proc_id);
                 self.sce_vm.call_proc(proc_id);
             }

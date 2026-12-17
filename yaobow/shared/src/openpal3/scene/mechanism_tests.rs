@@ -8022,6 +8022,26 @@ fn ordinary_pickup_and_chest_do_not_interact_when_hidden_or_exhausted() {
 }
 
 #[test]
+fn authored_role_interaction_precedes_walk_to_switch_mechanism() {
+    let mut switch = node(23, 23, u16::MAX);
+    switch.ladder_nav_coord1.1 = 0;
+    let scene = scene(vec![switch]);
+    let role = scene.get_role_entity(0).unwrap();
+    cache_player(&scene, Vec3::new(0., 10., 0.));
+    let (controller, _) = super::role_action_fixture_for_game(role.clone(), crate::GameType::PAL3);
+    role.add_component(
+        crate::openpal3::comdef::IRoleController::uuid(),
+        controller.query_interface::<IComponent>().unwrap(),
+    );
+    controller.inner::<super::RoleController>().set_proc_id(901);
+
+    assert_eq!(
+        scene.interact_world(0, &Vec3::new(0., 10., 0.), -1),
+        Some(Some(901))
+    );
+}
+
+#[test]
 fn pickup_cancels_cleanly_when_player_disappears() {
     let scene = scene(vec![node(41, 41, u16::MAX)]);
     cache_player(&scene, Vec3::new(150., 10., 0.));

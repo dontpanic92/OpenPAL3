@@ -2188,11 +2188,29 @@ impl ScnScene {
                     continue;
                 }
 
-                return Some(role_model.unwrap().inner::<RoleController>().proc_id() as u32);
+                let proc_id = role_model.unwrap().inner::<RoleController>().proc_id();
+                if proc_id > 0 {
+                    return Some(proc_id as u32);
+                }
             }
         }
 
         None
+    }
+
+    /// Resolve an authored F interaction, preserving role/item triggers ahead of
+    /// physical mechanisms that can consume input while walking into position.
+    pub fn interact_world(
+        &self,
+        layer: usize,
+        position: &Vec3,
+        controlled_role: i32,
+    ) -> Option<Option<u32>> {
+        self.test_aabb_trigger(position)
+            .map(Some)
+            .or_else(|| self.test_item_trigger(position).map(Some))
+            .or_else(|| self.test_role_trigger(position, controlled_role).map(Some))
+            .or_else(|| self.interact_mechanism(layer, position))
     }
 
     pub fn test_ladder(&self, layer: usize, coord: &Vec3) -> Option<LadderTestResult> {

@@ -2667,8 +2667,6 @@ fn script_hold_consumes_one_tag_per_world_tick_and_resumes_until_over_or_timeout
     }
     assert!(mesh.morph_animation_state() == MorphAnimationState::Finished);
     role.on_updating(10.);
-    assert!(role.script_task_active());
-    role.on_updating(0.125);
     assert!(!role.script_task_active());
 
     component.set_animation_events(vec![
