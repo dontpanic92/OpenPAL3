@@ -671,7 +671,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                 }
             };
             pres.sync_ui_control_camera(waiting_ui_actor);
-            pres.update(delta_sec, ending);
+            pres.update(delta_sec, ending, &self.sim.borrow());
         }
 
         match self.phase.get() {

@@ -643,7 +643,8 @@ impl CombatPresentation {
                     let effective_target = protected_by.unwrap_or(*target);
                     if let Some(protector) = *protected_by {
                         self.trigger_protect_dash(protector, *target);
-                        self.play_actor_clip(protector, "Z06", Pal4ActorAnimationConfig::OneTime);
+                        // Native `FendOff` (`pal4_dump.exe` `0x5682fb`): `Z05`.
+                        self.play_actor_clip(protector, "Z05", Pal4ActorAnimationConfig::OneTime);
                         self.push_popup(protector, "援护!".to_string(), PopupKind::Status, sim);
                         // Original PAL4 `ae_protect_action` (`0x53d080`) plays `CA46.eft`
                         // anchored on the protecting party member.
@@ -673,18 +674,25 @@ impl CombatPresentation {
                     } else {
                         self.trigger_lunge(*attacker, effective_target);
                     }
-                    let atk_clip = if *crit { "Z07" } else { "Z03" };
-                    self.play_actor_clip(*attacker, atk_clip, Pal4ActorAnimationConfig::OneTime);
+                    // Native physical attack (`pal4_dump.exe` `0x5319f0`, `0x563da0`) always uses `Z03`.
+                    self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
                     self.focus_camera_on(*attacker, Some(effective_target), 0.9);
                     self.play_attack_impact_sfx(*attacker, sim, catalog);
 
                     if !hit {
-                        self.push_popup(effective_target, "MISS".to_string(), PopupKind::Miss, sim);
-                    } else {
-                        let hurt_clip = self.hurt_clip_for(effective_target);
+                        // Native `MissTask` (`pal4_dump.exe` `0x5686bf`) plays `Z06` on the evader.
                         self.play_actor_clip(
                             effective_target,
-                            hurt_clip,
+                            native_reaction_clip(false, false),
+                            Pal4ActorAnimationConfig::OneTime,
+                        );
+                        self.push_popup(effective_target, "MISS".to_string(), PopupKind::Miss, sim);
+                    } else {
+                        // Native `FendOff` (`0x5682fb`) plays `Z05` on block; `WoundedTask` (`0x56ab6e`) plays `Z04`.
+                        let react_clip = native_reaction_clip(true, *blocked);
+                        self.play_actor_clip(
+                            effective_target,
+                            react_clip,
                             Pal4ActorAnimationConfig::OneTime,
                         );
                         self.play_wounded_sfx(effective_target, sim, catalog);
@@ -794,12 +802,13 @@ impl CombatPresentation {
                 CombatEvent::MagicCast {
                     caster, magic_id, ..
                 } => {
+                    // Native `cbRole::getSkillAnim` (`pal4_dump.exe` `0x539160` -> `0x564f3c`) defaults to `Z07`.
                     let clip = catalog
                         .magic_meta
                         .get(magic_id)
                         .map(|m| m.animation.as_str())
                         .filter(|s| !s.is_empty())
-                        .unwrap_or("Z05");
+                        .unwrap_or("Z07");
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_cinematic_shot(CinematicShot::SpellCast, *caster, None, 1.1);
                     let elem = sim.gameplay.magics.get(magic_id).map(|m| m.element);
@@ -868,7 +877,7 @@ impl CombatPresentation {
                         .get(stunt_id)
                         .map(|s| s.animation.as_str())
                         .filter(|s| !s.is_empty())
-                        .unwrap_or("Z08");
+                        .unwrap_or("Z07");
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_cinematic_shot(CinematicShot::StuntDramatic, *caster, None, 1.35);
                     self.push_vfx(
@@ -972,7 +981,15 @@ impl CombatPresentation {
                             }
                         });
                         if revived {
-                            self.play_actor_clip(*target, "Z11", Pal4ActorAnimationConfig::OneTime);
+                            let idle_clip = sim
+                                .combatant(*target)
+                                .map(native_idle_clip_for)
+                                .unwrap_or("Z01");
+                            self.play_actor_clip(
+                                *target,
+                                idle_clip,
+                                Pal4ActorAnimationConfig::Looping,
+                            );
                         }
                         if last_cure_item_used {
                             // Original PAL4 `PropertyActionTask` (`0x55ce6c`) plays `EFF13.eft` on item heal target.
@@ -1051,7 +1068,8 @@ impl CombatPresentation {
                     );
                 }
                 CombatEvent::DefendStarted { actor } => {
-                    self.play_actor_clip(*actor, "Z06", Pal4ActorAnimationConfig::OneTime);
+                    // Native `FendOff` (`pal4_dump.exe` `0x5682fb`): `Z05`.
+                    self.play_actor_clip(*actor, "Z05", Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA11", "WA09"]);
                     self.push_vfx(
                         *actor,
@@ -1063,7 +1081,27 @@ impl CombatPresentation {
                     self.push_popup(*actor, "防御".to_string(), PopupKind::Status, sim);
                 }
                 CombatEvent::FleeAttempt { actor, succeeded } => {
-                    self.play_actor_clip(*actor, "Z12", Pal4ActorAnimationConfig::OneTime);
+                    // Native `Flee` (`pal4_dump.exe` `0x568830..0x5689e4`):
+                    // Player flee success plays `Z17` on all alive party members (`0x568905`);
+                    // Player flee fail plays `Z18` on the acting member (`0x5689e3`).
+                    let flee_clip = native_flee_clip(*succeeded);
+                    let is_player = self
+                        .actors
+                        .get(actor)
+                        .is_some_and(|v| v.side == CombatSide::Player);
+                    if is_player && *succeeded {
+                        let alive_party: Vec<CombatantId> = sim
+                            .combatants
+                            .iter()
+                            .filter(|c| c.side == CombatSide::Player && c.alive())
+                            .map(|c| c.id)
+                            .collect();
+                        for cid in alive_party {
+                            self.play_actor_clip(cid, flee_clip, Pal4ActorAnimationConfig::OneTime);
+                        }
+                    } else {
+                        self.play_actor_clip(*actor, flee_clip, Pal4ActorAnimationConfig::OneTime);
+                    }
                     self.play_sfx_first(&["WA12", "WA10"]);
                     if *succeeded {
                         if let Some(v) = self.actors.get_mut(actor) {
@@ -1168,13 +1206,15 @@ impl CombatPresentation {
                             // `FadeOffTask` with 1.5s delay + 1.0s fade duration (2.5s total).
                             v.death_hide_timer = 2.5;
                         }
-                        let dead_clip = match v.side {
-                            CombatSide::Player => "Z10",
-                            CombatSide::Enemy => "Z04",
+                        // Native `Dead` (`pal4_dump.exe` `0x56a641`) plays `Z12` (monsters only
+                        // ship `Z01..Z04` and fall back to `Z04`).
+                        let (dead_clip, dead_cfg) = match v.side {
+                            CombatSide::Player => ("Z12", Pal4ActorAnimationConfig::PauseOnHold),
+                            CombatSide::Enemy => ("Z04", Pal4ActorAnimationConfig::OneTime),
                         };
                         if let Some(ref ctrl) = v.anim {
                             if self.loader.load_animation(&v.model_name, dead_clip).is_ok() {
-                                ctrl.play_action(dead_clip, Pal4ActorAnimationConfig::OneTime);
+                                ctrl.play_action(dead_clip, dead_cfg);
                             } else if self.loader.load_animation(&v.model_name, "Z04").is_ok() {
                                 ctrl.play_action("Z04", Pal4ActorAnimationConfig::OneTime);
                             }
@@ -1278,6 +1318,8 @@ impl CombatPresentation {
     /// Plays the original PAL4 level-up celebration (`EFF17.eft` + `WA17.wav`,
     /// `pal4_dump.exe` `0x542828`) on a surviving active party member.
     pub fn play_level_up_effect(&mut self, actor_id: CombatantId) {
+        // Native `LevelUp` (`pal4_dump.exe` `0x565921`) plays `Z16` alongside `EFF17.eft`.
+        self.play_actor_clip(actor_id, "Z16", Pal4ActorAnimationConfig::OneTime);
         self.play_authored_eft("EFF17", actor_id, Some(actor_id));
         self.play_sfx_first(&["WA17", "WA18"]);
     }
@@ -1301,7 +1343,7 @@ impl CombatPresentation {
         })
     }
 
-    pub fn update(&mut self, delta_sec: f32, ending: bool) {
+    pub fn update(&mut self, delta_sec: f32, ending: bool, sim: &BattleSimulation) {
         let raw_dt = delta_sec.clamp(0.0, 0.1);
         let in_final_hit = self.final_hit_timer > 0.0;
         if in_final_hit {
@@ -1326,7 +1368,7 @@ impl CombatPresentation {
         }
 
         // Advance actor lunge & idle recovery.
-        for actor in self.actors.values_mut() {
+        for (&actor_id, actor) in &mut self.actors {
             if let Some(target_pos) = actor.lunge_target {
                 actor.lunge_timer += dt;
                 let t = (actor.lunge_timer / actor.lunge_duration).clamp(0.0, 1.0);
@@ -1360,8 +1402,48 @@ impl CombatPresentation {
                 actor.action_recover_timer -= dt;
                 if actor.action_recover_timer <= 0.0 && !actor.dead && !actor.fled {
                     actor.restore_base_model();
+                    let desired_idle = sim
+                        .combatant(actor_id)
+                        .map(native_idle_clip_for)
+                        .unwrap_or("Z01");
                     if let Some(ref ctrl) = actor.anim {
-                        ctrl.play_default();
+                        if desired_idle != "Z01"
+                            && self
+                                .loader
+                                .load_animation(&actor.model_name, desired_idle)
+                                .is_ok()
+                        {
+                            actor.last_clip = desired_idle.to_string();
+                            ctrl.play_action(desired_idle, Pal4ActorAnimationConfig::Looping);
+                        } else {
+                            actor.last_clip = "Z01".to_string();
+                            ctrl.play_default();
+                        }
+                    }
+                }
+            } else if !actor.dead && !actor.fled {
+                // Keep idle pose synchronized with `EAST_B` (Sleep/Bound -> `Z10`) and
+                // `EAST_E` (HP <= 20% -> `Z11`) per `cbActor::updateIdlePose` (`0x538fd0`).
+                let desired_idle = sim
+                    .combatant(actor_id)
+                    .map(native_idle_clip_for)
+                    .unwrap_or("Z01");
+                if actor.last_clip != desired_idle
+                    && matches!(actor.last_clip.as_str(), "" | "Z01" | "Z10" | "Z11")
+                {
+                    if let Some(ref ctrl) = actor.anim {
+                        if desired_idle != "Z01"
+                            && self
+                                .loader
+                                .load_animation(&actor.model_name, desired_idle)
+                                .is_ok()
+                        {
+                            actor.last_clip = desired_idle.to_string();
+                            ctrl.play_action(desired_idle, Pal4ActorAnimationConfig::Looping);
+                        } else if actor.last_clip != "Z01" {
+                            actor.last_clip = "Z01".to_string();
+                            ctrl.play_default();
+                        }
                     }
                 }
             }
@@ -1753,8 +1835,8 @@ impl CombatPresentation {
     }
 
     fn hurt_clip_for(&self, _id: CombatantId) -> &'static str {
-        // Native PAL4 hurt clip is `Z02` (0.67s) on both party members and monsters.
-        "Z02"
+        // Native PAL4 `WoundedTask` (`pal4_dump.exe` `0x56ab6e`) plays `Z04` on both party and monsters.
+        "Z04"
     }
 
     fn play_actor_clip(&mut self, id: CombatantId, clip: &str, config: Pal4ActorAnimationConfig) {
@@ -1769,7 +1851,12 @@ impl CombatPresentation {
             actor.restore_base_model();
             if let Some(ref ctrl) = actor.anim {
                 ctrl.play_action(clip, config);
-                actor.action_recover_timer = 0.75;
+                actor.action_recover_timer = if matches!(config, Pal4ActorAnimationConfig::Looping)
+                {
+                    0.0
+                } else {
+                    0.75
+                };
             }
             return;
         }
@@ -1819,7 +1906,9 @@ impl CombatPresentation {
 
         actor.restore_base_model();
         if let Some(ref ctrl) = actor.anim {
-            if clip != "Z03" && self.loader.load_animation(&actor.model_name, "Z03").is_ok() {
+            if clip_allows_attack_fallback(clip)
+                && self.loader.load_animation(&actor.model_name, "Z03").is_ok()
+            {
                 ctrl.play_action("Z03", config);
                 actor.action_recover_timer = 0.75;
             }
@@ -2642,9 +2731,105 @@ fn status_label(kind: StatusKind) -> &'static str {
     }
 }
 
+/// Matches native `cbActor::updateIdlePose` (`pal4_dump.exe` `0x538fd0..0x539045`) and
+/// `updateHpState` (`0x5845b0..0x584617`, `EAST_E == 2` at `hp / max_hp <= 0.20`):
+/// - Sleep (`EAST_B == 4`) or Bound (`EAST_B == 1`) -> `Z10`
+/// - Low HP (`hp / max_hp <= 0.20`, `EAST_E == 2`) -> `Z11`
+/// - Otherwise -> `Z01`
+fn native_idle_clip_for(combatant: &super::state::Combatant) -> &'static str {
+    if combatant.has_status(StatusKind::Sleep) || combatant.has_status(StatusKind::Bound) {
+        "Z10"
+    } else if combatant.stats.max_hp > 0
+        && (combatant.hp as f32 / combatant.stats.max_hp as f32) <= 0.20
+    {
+        "Z11"
+    } else {
+        "Z01"
+    }
+}
+
+/// Matches native attack reaction clips (`pal4_dump.exe`):
+/// - Miss / Evade (`MissTask`, `0x5686bf`) -> `Z06`
+/// - Block / Parry (`FendOff`, `0x5682fb`) -> `Z05`
+/// - Hit / Damaged (`WoundedTask`, `0x56ab6e`) -> `Z04`
+fn native_reaction_clip(hit: bool, blocked: bool) -> &'static str {
+    if !hit {
+        "Z06"
+    } else if blocked {
+        "Z05"
+    } else {
+        "Z04"
+    }
+}
+
+/// Matches native `Flee` clips (`pal4_dump.exe` `0x568830..0x5689e4`):
+/// - Success (`0x568905`) -> `Z17`
+/// - Fail (`0x5689e3`) -> `Z18`
+fn native_flee_clip(succeeded: bool) -> &'static str {
+    if succeeded { "Z17" } else { "Z18" }
+}
+
+/// Only offensive skill/stunt clips may fall back to `Z03` when an actor lacks a custom clip.
+/// Reactive/status/flee/dead/victory clips must NOT fall back to `Z03` (attack) on monsters
+/// that only ship `Z01..Z04`.
+fn clip_allows_attack_fallback(clip: &str) -> bool {
+    !matches!(
+        clip,
+        "Z01"
+            | "Z02"
+            | "Z03"
+            | "Z04"
+            | "Z05"
+            | "Z06"
+            | "Z10"
+            | "Z11"
+            | "Z12"
+            | "Z14"
+            | "Z15"
+            | "Z16"
+            | "Z17"
+            | "Z18"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_clip_table_matches_pal4_dump() {
+        assert_eq!(native_reaction_clip(false, false), "Z06");
+        assert_eq!(native_reaction_clip(true, true), "Z05");
+        assert_eq!(native_reaction_clip(true, false), "Z04");
+        assert_eq!(native_flee_clip(true), "Z17");
+        assert_eq!(native_flee_clip(false), "Z18");
+
+        assert!(!clip_allows_attack_fallback("Z05"));
+        assert!(!clip_allows_attack_fallback("Z06"));
+        assert!(!clip_allows_attack_fallback("Z10"));
+        assert!(!clip_allows_attack_fallback("Z12"));
+        assert!(!clip_allows_attack_fallback("Z17"));
+        assert!(clip_allows_attack_fallback("Z07"));
+        assert!(clip_allows_attack_fallback("X01"));
+
+        let def = super::super::catalog::MonsterDefinition::default();
+        let mut c = super::super::state::Combatant::from_monster(1, 0, &def, 0.0);
+        c.stats.max_hp = 100;
+        c.hp = 50;
+        assert_eq!(native_idle_clip_for(&c), "Z01");
+        c.hp = 21;
+        assert_eq!(native_idle_clip_for(&c), "Z01");
+        c.hp = 20;
+        assert_eq!(native_idle_clip_for(&c), "Z11");
+        c.statuses.push(super::super::state::ActiveStatus {
+            kind: StatusKind::Sleep,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        assert_eq!(native_idle_clip_for(&c), "Z10");
+        c.hp = 100;
+        assert_eq!(native_idle_clip_for(&c), "Z10");
+    }
 
     #[test]
     fn orient_actor_toward_points_local_plus_z_at_target() {
