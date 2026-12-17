@@ -1125,16 +1125,14 @@ fn render_atb_bar(
     h: f32,
 ) {
     // Native top-left monster count badge (`CombatMainWindow.xml`: `guai`, `X`, `guaishuliang`).
-    let alive_enemies = sim
-        .combatants
-        .iter()
-        .filter(|c| c.side == CombatSide::Enemy && c.alive())
-        .count();
+    // Verified in `pal4_dump.exe` (`0x54c440..0x54c4c3`): counts both on-field alive (`0x52df90`)
+    // and reserve waiting (`0x52df80`) monsters.
+    let remaining_enemies = remaining_enemy_count(sim);
     if let Some(mw) = layouts.and_then(|l| l.main_window.as_ref()) {
         draw_named_widget(ui, mw, "guai", w, h, CeguiButtonState::Normal, 1.0);
         draw_named_widget(ui, mw, "X", w, h, CeguiButtonState::Normal, 1.0);
         if let Some(cr) = find_window_rect(mw, "guaishuliang", w, h) {
-            let count_str = alive_enemies.to_string();
+            let count_str = remaining_enemies.to_string();
             let drew_digits = role_hp_dec.is_some_and(|atlas| {
                 atlas.draw_bitmap_digits(ui, &count_str, cr.x, cr.y, cr.h.min(28.0))
             });
@@ -3722,7 +3720,7 @@ pub(super) fn target_pick_candidates(
     let spec = target_pick_spec(pending, &sim.gameplay);
     sim.combatants
         .iter()
-        .filter(|c| c.side == spec.side && !c.fled && (!spec.alive_only || c.alive()))
+        .filter(|c| is_valid_pick_target(c, spec))
         .map(|c| c.id)
         .collect()
 }
@@ -3876,17 +3874,38 @@ fn combat_item_entries_for_tab(
         .collect()
 }
 
+/// Native PAL4 `CombatMainWindow/guaishuliang` count (`pal4_dump.exe` `0x54c440..0x54c4c3`):
+/// counts both active on-field alive monsters (`0x52df90`) and reserve monsters (`0x52df80`).
+fn remaining_enemy_count(sim: &BattleSimulation) -> usize {
+    sim.combatants
+        .iter()
+        .filter(|c| c.side == CombatSide::Enemy && c.alive())
+        .count()
+        + sim.reserve_enemies.len()
+}
+
 fn is_valid_pick_target(c: &super::state::Combatant, spec: TargetPickSpec) -> bool {
-    c.side == spec.side && (!spec.alive_only || c.alive())
+    if c.side != spec.side || c.fled {
+        return false;
+    }
+    if spec.alive_only {
+        if spec.side == CombatSide::Enemy {
+            c.is_targetable()
+        } else {
+            c.alive()
+        }
+    } else {
+        true
+    }
 }
 
 fn default_pick_target(sim: &BattleSimulation, spec: TargetPickSpec) -> Option<CombatantId> {
     if !spec.alive_only {
-        // Revive skills/items prefer highlighting a fallen ally first.
+        // Revive skills/items prefer highlighting a fallen (non-fled) ally first.
         if let Some(dead) = sim
             .combatants
             .iter()
-            .find(|c| c.side == spec.side && !c.alive())
+            .find(|c| c.side == spec.side && !c.alive() && !c.fled)
         {
             return Some(dead.id);
         }
@@ -4652,6 +4671,26 @@ mod tests {
                 item_id: 201,
                 target: CombatTarget::Single(1),
             }
+        );
+
+        // Concealed enemy is excluded from hostile target pick, fled ally is excluded from revive,
+        // and guaishuliang counts both active alive enemies and reserve_enemies (`0x54c440`).
+        let mut sim2 = sim;
+        sim2.reserve_enemies.push_back(2009);
+        sim2.reserve_enemies.push_back(2010);
+        assert_eq!(remaining_enemy_count(&sim2), 3);
+
+        sim2.combatant_mut(2).unwrap().statuses.push(ActiveStatus {
+            kind: StatusKind::Conceal,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        assert!(target_pick_candidates(&sim2, PendingTargetAction::Attack).is_empty());
+
+        sim2.combatant_mut(1).unwrap().fled = true;
+        assert_eq!(
+            target_pick_candidates(&sim2, PendingTargetAction::Magic(102)),
+            vec![0]
         );
     }
 }

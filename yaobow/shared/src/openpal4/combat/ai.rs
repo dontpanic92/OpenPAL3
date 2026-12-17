@@ -123,14 +123,24 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
     let attack_candidates = attack_target_candidates(sim, &actor, &alive_opponents);
     let chosen_cmd = match chosen {
         "flee" if actor.side == CombatSide::Enemy && !actor.is_boss => Some(CombatCommand::Flee),
-        "assign" if prop.assign_skill as i32 > 0 => build_skill_or_magic_command(
-            sim,
-            &actor,
-            prop.assign_skill as i32,
-            AI_CMD_ATTACK,
-            Some(&prop),
-            &alive_opponents,
-        ),
+        "assign" if prop.assign_skill as i32 > 0 => {
+            let assign_id = prop.assign_skill as i32;
+            let assign_cmd_type = sim
+                .gameplay
+                .magics
+                .get(&assign_id)
+                .map(|m| m.ai_cmd_type)
+                .or_else(|| sim.gameplay.stunts.get(&assign_id).map(|s| s.ai_cmd_type))
+                .unwrap_or(AI_CMD_ATTACK);
+            build_skill_or_magic_command(
+                sim,
+                &actor,
+                assign_id,
+                assign_cmd_type,
+                Some(&prop),
+                &alive_opponents,
+            )
+        }
         "cure" => pick_enemy_ability(sim, &actor, AI_CMD_CURE, &prop, &alive_opponents),
         "special" => pick_enemy_ability(sim, &actor, AI_CMD_ATTACK, &prop, &alive_opponents),
         "other" => pick_enemy_ability(sim, &actor, AI_CMD_OTHER, &prop, &alive_opponents),
@@ -142,7 +152,6 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
     chosen_cmd.unwrap_or_else(|| {
         if let Some(target_id) =
             select_target_from_list(sim, &attack_candidates, AI_CMD_ATTACK, &prop)
-                .or_else(|| alive_opponents.first().copied())
         {
             CombatCommand::Attack { target: target_id }
         } else {
@@ -337,6 +346,9 @@ fn pick_enemy_ability(
         .chain(actor.stunts.iter())
         .copied()
         .filter(|&id| {
+            if sim.is_skill_forbidden(actor.id, id) {
+                return false;
+            }
             if let Some(m) = sim.gameplay.magics.get(&id) {
                 actor.can_use_magic() && m.ai_cmd_type == cmd_type && actor.mp >= m.consumed_mp
             } else if let Some(s) = sim.gameplay.stunts.get(&id) {
@@ -368,6 +380,9 @@ fn build_skill_or_magic_command(
     prop: Option<&AiPropertyDefinition>,
     alive_players: &[CombatantId],
 ) -> Option<CombatCommand> {
+    if sim.is_skill_forbidden(actor.id, ability_id) {
+        return None;
+    }
     if let Some(m) = sim.gameplay.magics.get(&ability_id) {
         if !actor.can_use_magic() || actor.mp < m.consumed_mp {
             return None;
@@ -404,11 +419,14 @@ fn resolve_ability_target(
         let dead_allies: Vec<CombatantId> = sim
             .combatants
             .iter()
-            .filter(|c| c.side == actor.side && !c.alive())
+            .filter(|c| c.side == actor.side && !c.alive() && !c.fled)
             .map(|c| c.id)
             .collect();
         if dead_allies.is_empty() {
             return None;
+        }
+        if target_code == 3 {
+            return Some(CombatTarget::AllAllies);
         }
         let chosen = if let Some(p) = prop {
             select_target_from_list(sim, &dead_allies, cmd_type, p)?
@@ -858,5 +876,118 @@ mod tests {
             matches!(cmd, CombatCommand::Magic { magic_id: 6001, .. }),
             "expected Disordered player to use AI_TYPE 99 magic, got {cmd:?}"
         );
+    }
+
+    #[test]
+    fn ai_respects_conceal_assign_cmd_type_aoe_revive_and_forbidden_skills() {
+        use crate::openpal4::combat::state::ActiveStatus;
+        use crate::openpal4::gameplay::MagicDefinition;
+
+        let cfg = AiConfigDefinition {
+            ai_type: 1,
+            self_in_danger: 0.2,
+            min_self_hp: 0.3,
+            max_self_hp: 0.7,
+            mate_in_danger: 0.2,
+            mate_dead: 0.5,
+            min_mate_hp: 0.3,
+            max_mate_hp: 0.7,
+            enemy_dead: 0.5,
+            enemy_in_danger: 0.2,
+            min_enemy_hp: 0.3,
+            max_enemy_hp: 0.7,
+            bout_count: 0.0,
+            bout_times: 0.0,
+        };
+        let prop = AiPropertyDefinition {
+            id: 1,
+            ai_type: 1,
+            team_state: EATS_NORMAL,
+            enemy_state: EAES_NORMAL,
+            cure_rate: 0.0,
+            special_atk_rate: 0.0,
+            other_rate: 0.0,
+            normal_atk_rate: 1.0,
+            flee_rate: 0.0,
+            assign_skill: 6010.0,
+            skill_rate: 0.0,
+            summon_rate: 0.0,
+            revive_rate: 0.0,
+            assign_target: -1.0,
+            for_assign_target: 0.0,
+            for_the_dangerous: 0.0,
+            for_random: 1.0,
+        };
+        let mut gameplay = GameplayCatalog::default();
+        gameplay.magics.insert(
+            6010,
+            MagicDefinition {
+                id: 6010,
+                name: "AoERevive".into(),
+                description: String::new(),
+                prop: String::new(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                ai_cmd_type: AI_CMD_REVIVE,
+                target: 3, // All Allies
+                consumed_mp: 10,
+                attached_skill: 0,
+            },
+        );
+        let mut catalog = CombatCatalog::default();
+        catalog.ai_configs.insert(1, cfg);
+        catalog
+            .ai_properties
+            .insert((1, EATS_NORMAL, EAES_NORMAL), prop.clone());
+
+        let mut p0 = make_unit(0, CombatSide::Player, 0, 200);
+        p0.statuses.push(ActiveStatus {
+            kind: StatusKind::Conceal,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        let mut e0 = make_unit(1, CombatSide::Enemy, 0, 500);
+        e0.magics.push(6010);
+        let mut e1 = make_unit(2, CombatSide::Enemy, 1, 500);
+        e1.fled = true;
+        let mut e2 = make_unit(3, CombatSide::Enemy, 2, 500);
+        e2.hp = 0;
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(catalog),
+            vec![p0, e0, e1, e2],
+            BattleConfig::default(),
+        );
+
+        // 1. All opponents Concealed with an AiProperty row -> enemy must Defend, not attack.
+        assert_eq!(choose_enemy_command(&mut sim, 1), CombatCommand::Defend);
+
+        // 2. assign_skill with AI_CMD_REVIVE + target_code 3 -> AllAllies (ignores fled e1, sees dead e2).
+        let mut prop_assign = prop.clone();
+        prop_assign.normal_atk_rate = 0.0;
+        prop_assign.skill_rate = 1.0;
+        Rc::make_mut(&mut sim.catalog)
+            .ai_properties
+            .insert((1, EATS_NORMAL, EAES_NORMAL), prop_assign);
+        assert_eq!(
+            choose_enemy_command(&mut sim, 1),
+            CombatCommand::Magic {
+                magic_id: 6010,
+                target: CombatTarget::AllAllies,
+            }
+        );
+
+        // 3. When e2 is alive (only e1 fled), AI_CMD_REVIVE must not trigger.
+        sim.combatant_mut(3).unwrap().hp = 100;
+        assert_eq!(choose_enemy_command(&mut sim, 1), CombatCommand::Defend);
+
+        // 4. Forbidden skill is excluded from AI/auto-fight selection for player role_slot.
+        sim.combatant_mut(3).unwrap().hp = 0;
+        sim.combatant_mut(1).unwrap().role_slot = Some(0);
+        sim.config.forbidden_skills.insert((0, 6010));
+        assert_eq!(choose_enemy_command(&mut sim, 1), CombatCommand::Defend);
     }
 }
