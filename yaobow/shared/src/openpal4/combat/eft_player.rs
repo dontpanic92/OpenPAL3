@@ -161,6 +161,28 @@ impl EftCombatPlayer {
         )
     }
 
+    /// Plays a one-shot `.eft` script that never stalls ATB (`non_blocking = true`),
+    /// used for UI overlay sparkles such as `jdg.eft` (`pal4_dump.exe` `0x54cdfc`).
+    pub fn play_non_blocking(
+        &mut self,
+        effect_name: &str,
+        anchor_pos: Vec3,
+        target_pos: Vec3,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.play_internal(
+            None,
+            effect_name,
+            anchor_pos,
+            target_pos,
+            true,
+            false,
+            scene,
+            loader,
+        )
+    }
+
     /// Plays a tagged camera `.eft` script (replacing any existing instance with
     /// the same `tag`). When `non_blocking` is `true`, the camera track does not
     /// pause ATB via `has_blocking_effect()` (used for `CA15..CA18` UI-control
