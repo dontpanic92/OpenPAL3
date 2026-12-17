@@ -8476,8 +8476,8 @@ receive a synthetic fade. The old billboard regression used a target
 without a demonstrated native decrease interface; ignoring that invalid
 combination is not a claim about native malformed-task handling.
 
-Remaining gaps under `p120-eft-native-particle-simulation` and
-`p122-eft-emission-control-parity` include the combat player's existing
+At this milestone, remaining gaps under `p120-eft-native-particle-simulation`
+and `p122-eft-emission-control-parity` included the combat player's
 48-particle/six-per-burst ceilings, emission-gap/lifetime clamps,
 randomization, initial emission accumulator, emit-versus-age ordering,
 hidden updates, increase bookkeeping, full reset/ownership behavior and
@@ -8533,8 +8533,9 @@ Fresh instances and explicit restarts prime the bounded fixed-gap clock
 for one immediately due burst. This reproduces the first-visible-update
 condition, not the original randomized interval state: the existing
 minimum gap, local RNG, particle/burst ceilings, lifetime clamps,
-emit-versus-age ordering, star modes and full reset bookkeeping remain
-open under the particle/lifecycle todos. In particular, standard reset
+emit-versus-age ordering, star modes and full reset bookkeeping remained
+open at this stage. Subsequent sections record the clock, force, lifetime
+and emission-gap fixes. In particular, standard reset
 retains its native next random gap, which is not yet modeled here.
 
 Validation passes 149 combat/object-blend tests, five combat E2E tests,
@@ -8716,3 +8717,54 @@ reset/ownership retirement and original-game visual acceptance also
 remain open under `p115`, `p116`, `p120` and `p123`.
 
 No parity todo is closed.
+
+### EFT zero-gap emission cadence without synthetic floors
+
+The owned reader `0x611d61..0x611de2` defaults `Attr_Prt_EmitGap` and
+`Attr_Prt_EmitGap_Bias` to zero and stores both unchanged in emitter
+`+0x10c` / `+0x110`. Neither reader nor standard emission imposes a
+positive interval floor.
+
+Both standard emission paths (`0x645e58..0x645ed0`,
+`0x646208..0x646280`) compare the accumulated elapsed time against the
+retained next interval. When due, they reset elapsed to zero, draw one
+new random interval, then process decrease/capacity and burst selection.
+There is no catch-up loop or retained overshoot. For zero gap and bias,
+the next interval remains zero, so every visible update is due,
+including repeated zero-delta updates while capacity is available.
+
+The next-interval CRT draw at `0x645e9e` / `0x64624e` is unconditional
+even with zero bias and even if the emitter is full. It precedes the
+capacity test and the conditional burst-bias draw. This is additional
+evidence for the outstanding process-global RNG ordering work, not an
+implemented random-stream fix.
+
+The 499-file bound-object audit found 2,865 zero-base-gap occurrences
+among 3,216 bound particles; 2,861 also have zero gap bias. These are all
+the occurrences below either the decoder's former 0.01-second floor or
+combat's former 0.03-second floor. No authored base gap is negative;
+41 occurrences have nonzero gap bias, including four with zero base.
+
+The decoder now uses the native zero default and preserves finite
+authored intervals, including nonpositive values. Combat removes the
+0.03-second floor from interval comparisons and from its immediate-due
+creation/restart clock representation. It still emits at most one burst
+per update, discards overshoot, and retains the existing count/burst
+ceilings. Bounded world particles already permit zero gaps and are
+unchanged.
+
+Validation passes 175 shared combat/object-blend/world-particle/dust-task
+tests, 16 decoder/corpus tests covering all 499 owned EFTs, five combat
+end-to-end tests, the game build and targeted format/whitespace checks.
+Regressions cover repeated zero-delta updates for zero/negative gaps,
+a 1/128-second threshold, discarded overshoot, and immediate restart.
+Original `H_136` / `lz3.2` demonstrates repeated zero-gap emission through
+normal scene playback. Original `H_077` / `lz` has gap 2 seconds: it
+emits immediately when first shown but not again on the next zero-delta
+update, preserving the distinction between priming and a zero interval.
+
+Combat still does not decode/sample gap bias, and reset does not retain
+the native randomized next interval. Random ownership, sparse-slot
+reuse, count/density limits and running-original visual acceptance remain
+open. This is not a full native cadence or combat parity claim, and no
+parity todo is closed.

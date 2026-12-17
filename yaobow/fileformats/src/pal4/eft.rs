@@ -431,7 +431,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             init_vel: prop_f32(node, "Attr_Prt_InitVel", 0.0),
             init_dir: prop_vec3(node, "Attr_Prt_InitDir", [0.0, 1.0, 0.0]),
             force: prop_vec3(node, "Attr_Prt_Force", [0.0; 3]),
-            emit_gap: prop_f32(node, "Attr_Prt_EmitGap", 0.05).max(0.01),
+            emit_gap: prop_f32(node, "Attr_Prt_EmitGap", 0.0),
             prt_emit: prop_i32(node, "Attr_Prt_PrtEmit", 1).max(1),
             max_prt: prop_i32(node, "Attr_Prt_MaxPrt", 16).clamp(1, 128),
             prt_life: prop_f32(node, "Attr_Prt_PrtLife", 0.0),
@@ -1088,6 +1088,26 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn decode_particle_emission_gap_preserves_native_zero_default_and_authored_bounds() {
+        for gap in [None, Some(-1.0), Some(0.0), Some(0.0078125), Some(4.0)] {
+            let properties = gap
+                .map(|value| {
+                    vec![Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                        name: "Attr_Prt_EmitGap".into(),
+                        value,
+                    })]
+                })
+                .unwrap_or_default();
+            let EftObjectKind::Particle(particle) =
+                decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+            else {
+                panic!("expected particle");
+            };
+            assert_eq!(particle.emit_gap, gap.unwrap_or(0.0));
+        }
     }
 
     #[test]

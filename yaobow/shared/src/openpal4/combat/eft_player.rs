@@ -1132,7 +1132,7 @@ impl EftCombatPlayer {
                 particle_emission: ParticleEmissionControl::default(),
                 // Native starts immediately due, even on a zero-delta visible update.
                 emit_accum: match &obj.kind {
-                    EftObjectKind::Particle(spec) => spec.emit_gap.max(0.03),
+                    EftObjectKind::Particle(spec) => spec.emit_gap.max(0.0),
                     _ => 0.0,
                 },
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
@@ -1363,7 +1363,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         obj.cam_cur_pos = obj.cam_base_pos;
         obj.cam_cur_look_at = obj.cam_base_look_at;
         obj.emit_accum = match &def.kind {
-            EftObjectKind::Particle(spec) => spec.emit_gap.max(0.03),
+            EftObjectKind::Particle(spec) => spec.emit_gap.max(0.0),
             _ => 0.0,
         };
         obj.rump_accum = 0.0;
@@ -3002,7 +3002,7 @@ fn update_emitter(
     if !draining && rt.particle_emission.is_emitting() {
         let elapsed = rt.emit_accum as f64 + dt as f64;
         rt.emit_accum = elapsed as f32;
-        let gap = spec.emit_gap.max(0.03);
+        let gap = spec.emit_gap;
         if elapsed >= gap as f64 {
             rt.emit_accum = 0.0;
             let max_prt = rt
@@ -5450,6 +5450,55 @@ mod tests {
             assert!(player.collect_sprites().is_empty());
             assert!(player.active[0].objects[0].particles.is_empty());
         }
+    }
+
+    #[test]
+    fn eft_nonpositive_particle_gaps_emit_once_on_each_zero_delta_update() {
+        for gap in [-0.25, 0.0] {
+            let mut player = particle_color_task_player(false);
+            let effect = Rc::make_mut(&mut player.active[0].effect);
+            effect.tasks[0].wait_time = 10.0;
+            let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                unreachable!()
+            };
+            spec.emit_gap = gap;
+            restart_instance(&mut player.active[0]);
+            player.active[0].objects[0].visible = true;
+            for count in 1..=3 {
+                player.update(0.0);
+                assert_eq!(player.collect_sprites().len(), count);
+            }
+        }
+    }
+
+    #[test]
+    fn eft_short_particle_gaps_keep_thresholds_and_discard_overshoot() {
+        let mut player = particle_color_task_player(false);
+        let effect = Rc::make_mut(&mut player.active[0].effect);
+        effect.tasks[0].wait_time = 10.0;
+        let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+            unreachable!()
+        };
+        let gap = 1.0 / 128.0;
+        spec.emit_gap = gap;
+        restart_instance(&mut player.active[0]);
+        player.active[0].objects[0].visible = true;
+        for (dt, count) in [
+            (0.0, 1),
+            (gap * 0.5, 1),
+            (gap * 0.5, 2),
+            (gap * 8.0, 3),
+            (0.0, 3),
+            (gap * 0.5, 3),
+            (gap * 0.5, 4),
+        ] {
+            player.update(dt);
+            assert_eq!(player.collect_sprites().len(), count);
+        }
+        restart_instance(&mut player.active[0]);
+        player.active[0].objects[0].visible = true;
+        player.update(0.0);
+        assert_eq!(player.collect_sprites().len(), 1);
     }
 
     #[test]

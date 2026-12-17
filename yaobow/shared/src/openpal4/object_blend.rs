@@ -785,6 +785,7 @@ mod tests {
         else {
             panic!("expected dust particle emitter");
         };
+        assert_eq!(initial_emitter.emit_gap, 2.);
         assert!(initial_emitter.color_gradual);
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
@@ -804,7 +805,39 @@ mod tests {
         assert!(sprites.iter().all(|sprite| {
             sprite.rgba.map(|v| (v * 255.).round() as u8) == initial_emitter.start_color
         }));
+        player.update(0.);
+        scene.update(0.);
+        assert_eq!(player.collect_sprites().len(), sprites.len());
         player.stop_tag("initial-particle-burst");
+        scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_eft_zero_gap_particles_emit_on_each_zero_delta_visible_update() {
+        use crate::openpal4::combat::eft_player::EftCombatPlayer;
+        use radiance::{math::Vec3, scene::CoreScene};
+
+        let (_, loader) = original_eft_test_loader();
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        assert!(player.play_looping_tagged(
+            "zero-gap-particles",
+            "H_136",
+            Vec3::new(0., 0., 0.),
+            Vec3::new(0., 0., 1.),
+            &scene,
+            &loader,
+        ));
+        scene.load();
+        player.update(0.);
+        scene.update(0.);
+        let initial_count = player.collect_sprites().len();
+        assert!(initial_count > 0);
+        player.update(0.);
+        scene.update(0.);
+        assert!(player.collect_sprites().len() > initial_count);
+        player.stop_tag("zero-gap-particles");
         scene.unload();
     }
 
