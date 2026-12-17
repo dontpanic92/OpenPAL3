@@ -1140,8 +1140,14 @@ impl CombatPresentation {
                     let item_clip = if is_throw { "Z09" } else { "Z08" };
                     self.play_actor_clip(*actor, item_clip, Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA09", "WA10"]);
-                    let eft_name = if is_throw { "EFF15" } else { "EFF14" };
-                    if !self.play_authored_eft(eft_name, *actor, None) {
+                    let (eft_name, eft_bind) = if is_throw {
+                        // `CastPropertyActionTask` (`0x55e2c0`): `EFF15` on `hook_area`.
+                        ("EFF15", "hook_area")
+                    } else {
+                        // `UsePropertyTask` (`0x55c69a`): `EFF14` on `hook_ef_chest`.
+                        ("EFF14", "hook_ef_chest")
+                    };
+                    if !self.play_authored_eft_at_bind(eft_name, eft_bind, *actor, None) {
                         self.push_vfx(
                             *actor,
                             VfxKind::HealPillar,
@@ -1202,8 +1208,13 @@ impl CombatPresentation {
                             );
                         }
                         if last_cure_item_used {
-                            // Original PAL4 `PropertyActionTask` (`0x55ce6c`) plays `EFF13.eft` on item heal target.
-                            self.play_authored_eft("EFF13", *target, Some(*target));
+                            // Original PAL4 `PropertyActionTask` (`0x55d462`) plays `EFF13.eft` on `hook_ef_pos`.
+                            self.play_authored_eft_at_bind(
+                                "EFF13",
+                                "hook_ef_pos",
+                                *target,
+                                Some(*target),
+                            );
                         }
                         self.push_popup(*target, format!("+{}", delta), PopupKind::Heal, sim);
                         self.push_vfx(
@@ -1256,7 +1267,12 @@ impl CombatPresentation {
                 CombatEvent::MpChanged { target, delta, .. } => {
                     if *delta > 0 {
                         if last_cure_item_used {
-                            self.play_authored_eft("EFF13", *target, Some(*target));
+                            self.play_authored_eft_at_bind(
+                                "EFF13",
+                                "hook_ef_pos",
+                                *target,
+                                Some(*target),
+                            );
                         }
                         self.push_popup(*target, format!("+{}", delta), PopupKind::MpHeal, sim);
                     }
@@ -1529,9 +1545,9 @@ impl CombatPresentation {
     /// Plays the original PAL4 level-up celebration (`EFF17.eft` + `WA17.wav`,
     /// `pal4_dump.exe` `0x542828`) on a surviving active party member.
     pub fn play_level_up_effect(&mut self, actor_id: CombatantId) {
-        // Native `LevelUp` (`pal4_dump.exe` `0x565921`) plays `Z16` alongside `EFF17.eft`.
+        // Native `LevelUp` (`pal4_dump.exe` `0x565921`, `0x542860`) plays `Z16` alongside `EFF17.eft` on `hook_ef_pos`.
         self.play_actor_clip(actor_id, "Z16", Pal4ActorAnimationConfig::OneTime);
-        self.play_authored_eft("EFF17", actor_id, Some(actor_id));
+        self.play_authored_eft_at_bind("EFF17", "hook_ef_pos", actor_id, Some(actor_id));
         self.play_sfx_first(&["WA17", "WA18"]);
     }
 

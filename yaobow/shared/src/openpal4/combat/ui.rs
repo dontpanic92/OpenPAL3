@@ -773,33 +773,53 @@ pub fn render_combat_hud(
     //    and Joint Attack Splash (`CombatMainWindow/ImgJointAttackHint` `combathit1..2`).
     if !ending {
         if let Some((ref banner, _)) = pres.action_banner {
-            let bw = 280.0_f32.min(w * 0.45);
+            // Native `Combathint2Window.xml` (`StaticPanel`: 132x44 in 800x600).
+            let (base_bw, base_bh) = hud
+                .layouts
+                .as_ref()
+                .and_then(|l| l.hint2_window.as_ref())
+                .and_then(|hw| find_window_rect(hw, "StaticPanel", w, h))
+                .map(|r| (r.w, r.h))
+                .unwrap_or((132.0 * (w / 800.0), 44.0 * (h / 600.0)));
+            let est_w = (banner.chars().count() as f32 * 16.0).max(96.0);
+            let bw = base_bw.max(est_w + 40.0).min(w * 0.45);
+            let bh = base_bh.max(38.0);
             let bx = (w - bw) * 0.5;
-            let by = 78.0;
+            let by = 78.0 * (h / 600.0);
             let drew_chrome = hud
                 .chrome
                 .as_ref()
-                .is_some_and(|ch| ch.draw(ui, "skillusingblank", bx, by - 4.0, bx + bw, by + 40.0));
+                .is_some_and(|ch| ch.draw(ui, "skillusingblank", bx, by, bx + bw, by + bh));
             if !drew_chrome {
-                ui.fill_rect(bx, by, bx + bw, by + 34.0, 0.06, 0.08, 0.14, 0.85);
+                ui.fill_rect(bx, by, bx + bw, by + bh, 0.06, 0.08, 0.14, 0.85);
                 ui.fill_rect(bx, by, bx + bw, by + 2.0, 0.85, 0.72, 0.32, 0.95);
             }
-            let est_w = (banner.chars().count() as f32 * 16.0).min(bw - 24.0);
-            let tx = bx + ((bw - est_w) * 0.5).max(12.0);
-            ui.text_at_size(tx, by + 9.0, 18.0, 0.984, 1.0, 0.847, 1.0, banner);
+            let tx = bx + ((bw - est_w.min(bw - 24.0)) * 0.5).max(12.0);
+            let ty = by + (bh - 18.0) * 0.5;
+            ui.text_at_size(tx, ty, 18.0, 0.984, 1.0, 0.847, 1.0, banner);
         }
         if let Some((ref toast, _)) = pres.hint_toast {
             // Native `CombathintWindow.xml` (`ImgFrame`: `310..490, 100..156` in 800x600).
             let sx = w / 800.0;
             let sy = h / 600.0;
+            let frame_rect = hud
+                .layouts
+                .as_ref()
+                .and_then(|l| l.hint_window.as_ref())
+                .and_then(|hw| find_window_rect(hw, "ImgFrame", w, h));
             let est_w = (toast.chars().count() as f32 * 17.0).max(140.0);
-            let tw = (180.0 * sx).max(est_w + 56.0).min(w * 0.55);
-            let th = (56.0 * sy).max(46.0);
+            let tw = frame_rect
+                .map(|r| r.w)
+                .unwrap_or(180.0 * sx)
+                .max(est_w + 56.0)
+                .min(w * 0.55);
+            let th = frame_rect.map(|r| r.h).unwrap_or(56.0 * sy).max(46.0);
             let tx0 = (w - tw) * 0.5;
+            let base_y = frame_rect.map(|r| r.y).unwrap_or(100.0 * sy);
             let ty0 = if pres.action_banner.is_some() {
-                126.0 * sy
+                (base_y + 26.0 * sy).max(126.0 * sy)
             } else {
-                100.0 * sy
+                base_y
             };
             if let Some(ch) = hud.chrome.as_ref() {
                 ch.draw_nine_slice(

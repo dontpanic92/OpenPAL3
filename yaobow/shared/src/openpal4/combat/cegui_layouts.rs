@@ -55,6 +55,8 @@ pub struct CombatCeguiLayouts {
     pub stunt_select: Option<ComRc<IUiLayoutHandle>>,
     pub property_select: Option<ComRc<IUiLayoutHandle>>,
     pub quick_combat: Option<ComRc<IUiLayoutHandle>>,
+    pub hint_window: Option<ComRc<IUiLayoutHandle>>,
+    pub hint2_window: Option<ComRc<IUiLayoutHandle>>,
 }
 
 impl std::fmt::Debug for CombatCeguiLayouts {
@@ -68,6 +70,8 @@ impl std::fmt::Debug for CombatCeguiLayouts {
             .field("stunt_select", &self.stunt_select.is_some())
             .field("property_select", &self.property_select.is_some())
             .field("quick_combat", &self.quick_combat.is_some())
+            .field("hint_window", &self.hint_window.is_some())
+            .field("hint2_window", &self.hint2_window.is_some())
             .finish()
     }
 }
@@ -87,6 +91,8 @@ impl CombatCeguiLayouts {
             stunt_select: load_one("CombatStuntSelectWindow.xml"),
             property_select: load_one("CombatPropertySelectWindow.xml"),
             quick_combat: load_one("quickCombat.xml"),
+            hint_window: load_one("CombathintWindow.xml"),
+            hint2_window: load_one("Combathint2Window.xml"),
         }
     }
 
@@ -293,6 +299,8 @@ mod tests {
             ("CombatStuntSelectWindow.xml", "WinSelect"),
             ("CombatPropertySelectWindow.xml", "WinSelect2"),
             ("quickCombat.xml", "PanelCombat"),
+            ("CombathintWindow.xml", "ImgFrame"),
+            ("Combathint2Window.xml", "StaticPanel"),
         ];
         for (file, widget) in expected {
             let bytes = std::fs::read(layouts_dir.join(file))
