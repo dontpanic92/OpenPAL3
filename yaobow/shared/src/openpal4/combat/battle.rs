@@ -1087,8 +1087,9 @@ impl BattleSimulation {
 
         // Protect (援护) check when an enemy attacks a low-HP player (`CheckProtect` `0x563360`,
         // `QuickAttack` `0x5645c1`). Counterattacks skip `CheckProtect` (`EndAttack` `0x5644ac`).
+        // `findProtector` (`0x562ed1`) also requires `attacker->vtable[+0x1a4]()` (`physical_atk_range`) == 0.
         let (effective_target_id, protected_by) = if allow_protect {
-            self.check_protect(attacker.side, target_id)
+            self.check_protect(attacker.side, attacker.physical_atk_range, target_id)
         } else {
             (target_id, None)
         };
@@ -1455,9 +1456,13 @@ impl BattleSimulation {
     fn check_protect(
         &mut self,
         attacker_side: CombatSide,
+        attacker_physical_atk_range: i32,
         target_id: CombatantId,
     ) -> (CombatantId, Option<CombatantId>) {
-        if attacker_side != CombatSide::Enemy {
+        // `pal4_dump.exe` `findProtector` (`0x562eb8..0x562ed9`):
+        // attacker must be on opposite side, target must be Player (side == 1),
+        // and `attacker->vtable[+0x1a4]()` (`physical_atk_range`) must be 0 (single-target melee).
+        if attacker_side != CombatSide::Enemy || attacker_physical_atk_range != 0 {
             return (target_id, None);
         }
         let Some(target) = self.combatant(target_id) else {
@@ -4140,12 +4145,16 @@ mod tests {
             vec![target, low_hp_ally, sleeping_ally, enemy],
             cfg,
         );
-        let (eff_target, protector) = sim3.check_protect(CombatSide::Enemy, 0);
+        let (eff_target, protector) = sim3.check_protect(CombatSide::Enemy, 0, 0);
         assert_eq!(
             eff_target, 1,
             "low-HP awake ally must protect Wounded target (35% HP)"
         );
         assert_eq!(protector, Some(1), "sleeping ally must not protect");
+
+        // `findProtector` (`0x562ed1`): AoE (1) and ranged (2) basic attacks cannot be protected.
+        assert_eq!(sim3.check_protect(CombatSide::Enemy, 1, 0), (0, None));
+        assert_eq!(sim3.check_protect(CombatSide::Enemy, 2, 0), (0, None));
     }
 
     #[test]
