@@ -8491,3 +8491,64 @@ flag/default gating, preserved zero/negative time, fractional cap
 truncation, the old cap and full-emitter case, startup-only dispatch,
 independent task completion, preserved color, particle draining,
 emission-overshoot discard and explicit restart. No parity todo is closed.
+
+### EFT particle visibility, initial bursts and smooth-stop tails
+
+Further inspection of the owned executable separates visibility from
+emission suppression:
+
+- Particle show `0x6135e0` and hide `0x613600` set or clear both object
+  flags `+6` (update) and `+7` (render). They do not reset particle state.
+- Update `0x613520` requires loaded `+4` and update `+6` before calling
+  emitter update `0x6447c0`. Hidden particles therefore do not age, move,
+  change their live colors, advance emission clocks or reduce count caps.
+  Task setters can still change the emitter's parameters while hidden.
+- Draw `0x613550` requires loaded `+4` and render `+7`, independently of
+  whether live particle slots remain allocated.
+- Particle main-vtable slot `+0x30` points to `0x60ed00`, which writes
+  only object drain flag `+0xb`. It does not hide the object or clear
+  emitter emission-enabled byte `+1`. The update branch
+  `0x6447d6..0x6447f8` uses that drain flag to bypass emission, then still
+  calls particle simulation `0x645100` and render-data update `0x645360`.
+  Thus visible tails continue aging and rendering during smooth stop;
+  already-hidden tails remain frozen and hidden until disposal.
+- Emitter construction initializes both elapsed and next-interval clocks
+  to zero at `0x644044..0x64404a`. Emission `0x645e58..0x645e7a` accepts
+  elapsed-plus-delta greater than or equal to the next interval. The
+  first visible update can therefore emit even with zero delta.
+- Explicit particle reset `0x613370` calls standard non-star emitter reset
+  `0x644830`, which clears live slots/count controls, enables emission
+  and copies the retained next interval `+0x98` to accumulator `+0x94`.
+  Reset also makes the next visible update immediately due; show itself
+  does not re-prime the clock. The star-emitter guard at `+0x37` skips
+  this standard reset and remains outside the verified combat profile.
+
+The combat player now freezes hidden particle simulation and suppresses
+both projected sprites and 3D quad entities without deleting their live
+particles. Show resumes their saved state. Smooth-stop suppression is
+passed separately to the emitter, preserving visibility and the emission
+control's own flag. Dynamic-strip tail handling is unchanged.
+
+Fresh instances and explicit restarts prime the bounded fixed-gap clock
+for one immediately due burst. This reproduces the first-visible-update
+condition, not the original randomized interval state: the existing
+minimum gap, local RNG, particle/burst ceilings, lifetime clamps,
+emit-versus-age ordering, star modes and full reset bookkeeping remain
+open under the particle/lifecycle todos. In particular, standard reset
+retains its native next random gap, which is not yet modeled here.
+
+Validation passes 149 combat/object-blend tests, five combat E2E tests,
+the game build and targeted format/whitespace checks. Added regressions drive
+actual hide/show tasks, verify frozen age/position/velocity/color/timers/
+caps across a hidden interval longer than particle life, and check
+projected and 3D entity visibility. Visible and hidden smooth-stop tails
+are tested separately, including retained emission-control state.
+Zero-delta restart tests verify one initial burst without repeated
+zero-delta emission. An original-asset scene playback regression loads
+`H_077` through the real decoder, asset loader and combat player: the
+immediately shown `lz` emitter produces its authored start color on the
+first zero-delta update while delayed `P_01` remains hidden.
+
+These are native-informed fixes with original-asset regressions, not a
+running-original visual comparison or full simulation parity. No parity
+todo is closed.

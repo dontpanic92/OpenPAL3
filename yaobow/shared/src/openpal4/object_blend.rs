@@ -725,16 +725,14 @@ mod tests {
         eprintln!("Unresolved runtime clump references: {unresolved:?}");
     }
 
-    #[test]
-    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn original_eft_dummy_clumps_do_not_load_available_preview_models() {
-        use crate::openpal4::{asset_loader::AssetLoader, combat::eft_player::EftCombatPlayer};
-        use fileformats::pal4::eft::{EftFile, EftObjectKind};
+    fn original_eft_test_loader() -> (
+        std::path::PathBuf,
+        Rc<crate::openpal4::asset_loader::AssetLoader>,
+    ) {
+        use crate::openpal4::asset_loader::AssetLoader;
         use radiance::{
             audio::{AudioCustomDecoderSource, AudioEngine, AudioMemorySource},
             input::{Axis, AxisState, InputEngine, Key, KeyState},
-            math::Vec3,
-            scene::{CoreScene, ISceneExt},
         };
 
         struct UnusedServices;
@@ -764,6 +762,63 @@ mod tests {
             mini_fs::MiniFs::new(false)
                 .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
         );
+        (root, loader)
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_eft_particles_emit_on_the_first_zero_delta_visible_update() {
+        use crate::openpal4::combat::eft_player::EftCombatPlayer;
+        use fileformats::pal4::eft::{EftFile, EftObjectKind};
+        use radiance::{math::Vec3, scene::CoreScene};
+
+        let (root, loader) = original_eft_test_loader();
+        let effect = EftFile::read(&std::fs::read(root.join("script/H_077.eft")).unwrap())
+            .unwrap()
+            .decode();
+        let EftObjectKind::Particle(initial_emitter) = &effect
+            .objects
+            .iter()
+            .find(|object| object.label == "lz")
+            .unwrap()
+            .kind
+        else {
+            panic!("expected dust particle emitter");
+        };
+        assert!(initial_emitter.color_gradual);
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        assert!(player.play_looping_tagged(
+            "initial-particle-burst",
+            "H_077",
+            Vec3::new(0., 0., 0.),
+            Vec3::new(0., 0., 1.),
+            &scene,
+            &loader,
+        ));
+        scene.load();
+        player.update(0.);
+        scene.update(0.);
+        let sprites = player.collect_sprites();
+        assert!(!sprites.is_empty());
+        assert!(sprites.iter().all(|sprite| {
+            sprite.rgba.map(|v| (v * 255.).round() as u8) == initial_emitter.start_color
+        }));
+        player.stop_tag("initial-particle-burst");
+        scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_eft_dummy_clumps_do_not_load_available_preview_models() {
+        use crate::openpal4::combat::eft_player::EftCombatPlayer;
+        use fileformats::pal4::eft::{EftFile, EftObjectKind};
+        use radiance::{
+            math::Vec3,
+            scene::{CoreScene, ISceneExt},
+        };
+
+        let (root, loader) = original_eft_test_loader();
         for (name, model, dummy) in [("H_078", "JQ02", true), ("OM03", "OM03", false)] {
             let effect =
                 EftFile::read(&std::fs::read(root.join(format!("script/{name}.eft"))).unwrap())

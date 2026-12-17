@@ -1130,7 +1130,11 @@ impl EftCombatPlayer {
                 cur_color: base_color,
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
-                emit_accum: 0.0,
+                // Native starts immediately due, even on a zero-delta visible update.
+                emit_accum: match &obj.kind {
+                    EftObjectKind::Particle(spec) => spec.emit_gap.max(0.03),
+                    _ => 0.0,
+                },
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
                 rump_accum: 0.0,
                 particles: Vec::new(),
@@ -1346,7 +1350,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
     inst.end_act_fired = false;
     inst.drain = None;
     inst.task_clocks.fill(EftTaskClock::default());
-    for obj in &mut inst.objects {
+    for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
         obj.cur_pos = obj.base_pos;
         obj.cur_rot = obj.base_rot;
         obj.cur_scale = obj.base_scale;
@@ -1358,7 +1362,10 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         obj.particle_emission = ParticleEmissionControl::default();
         obj.cam_cur_pos = obj.cam_base_pos;
         obj.cam_cur_look_at = obj.cam_base_look_at;
-        obj.emit_accum = 0.0;
+        obj.emit_accum = match &def.kind {
+            EftObjectKind::Particle(spec) => spec.emit_gap.max(0.03),
+            _ => 0.0,
+        };
         obj.rump_accum = 0.0;
         obj.thunder_timer = 0.0;
         if let Some(sub) = obj.sub_instance.as_deref_mut() {
@@ -1391,10 +1398,7 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         };
         duration = duration.max(tail);
         alpha_rates.push(obj.cur_color[3] / EFT_OBJECT_FADE_DURATION);
-        if matches!(
-            def.kind,
-            EftObjectKind::Particle(_) | EftObjectKind::DynamicStrip(_)
-        ) {
+        if matches!(def.kind, EftObjectKind::DynamicStrip(_)) {
             obj.visible = false;
         }
         obj.camera_active = false;
@@ -1462,7 +1466,12 @@ fn instance_renders_3d_quads(inst: &ActiveEftInstance) -> bool {
 
 fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleSprite>) {
     for (obj_idx, obj_rt) in inst.objects.iter().enumerate() {
-        for p in &obj_rt.particles {
+        let particles_visible = obj_rt.visible
+            || !matches!(
+                inst.effect.objects[obj_idx].kind,
+                EftObjectKind::Particle(_)
+            );
+        for p in obj_rt.particles.iter().filter(|_| particles_visible) {
             let k = (p.age / p.life).clamp(0.0, 1.0);
             out.push(EftParticleSprite {
                 world_pos: p.pos,
@@ -1964,11 +1973,15 @@ fn update_instance(
         }
 
         if let EftObjectKind::Particle(p) = &def.kind {
-            update_emitter(obj_rt, p, world_pos, inst.yaw_rad, dt);
+            update_emitter(obj_rt, p, world_pos, inst.yaw_rad, dt, draining);
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_particle_quad_mesh(
                     qe,
-                    &obj_rt.particles,
+                    if obj_rt.visible {
+                        &obj_rt.particles
+                    } else {
+                        &[]
+                    },
                     obj_rt.quad_capacity,
                     cam_right,
                     cam_up,
@@ -2980,7 +2993,12 @@ fn update_emitter(
     world_pos: Vec3,
     yaw_rad: f32,
     dt: f32,
+    draining: bool,
 ) {
+    if !rt.visible {
+        return;
+    }
+
     // Advance existing particles.
     for p in &mut rt.particles {
         p.age += dt;
@@ -3001,7 +3019,7 @@ fn update_emitter(
     }
     rt.particles.retain(|p| p.age < p.life);
 
-    if !rt.visible || !rt.particle_emission.is_emitting() {
+    if draining || !rt.particle_emission.is_emitting() {
         return;
     }
 
@@ -4530,10 +4548,21 @@ mod tests {
         player.update(0.25);
         let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
         assert_eq!(child.drain.as_ref().unwrap().duration, 1.75);
-        assert!(!child.objects[0].visible);
+        assert!(child.objects[0].visible);
+        assert_eq!(child.objects[0].particles[0].age, 0.25);
         assert_eq!(player.collect_sprites().len(), count);
         player.update(0.125);
         assert_eq!(player.collect_sprites().len(), count);
+        assert_eq!(
+            player.active[0].objects[0]
+                .sub_instance
+                .as_ref()
+                .unwrap()
+                .objects[0]
+                .particles[0]
+                .age,
+            0.375,
+        );
         player.update(0.125);
         assert!(!player.active[0].objects[0].sub_playing);
         assert!(player.collect_sprites().is_empty());
@@ -5231,6 +5260,106 @@ mod tests {
         instance.objects[0].base_color = rgba_u8_to_f32(color);
         instance.objects[0].cur_color = rgba_u8_to_f32(color);
         player
+    }
+
+    #[test]
+    fn eft_hidden_particles_freeze_and_disappear_from_both_render_paths_until_shown() {
+        let mut player = particle_color_task_player(false);
+        let instance = &mut player.active[0];
+        instance.duration = 10.0;
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.tasks = [EftTaskKind::HideObj, EftTaskKind::ShowObj]
+            .into_iter()
+            .zip([0.5, 2.75])
+            .map(|(kind, wait_time)| EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time,
+                expect_time: 0.0,
+                kind,
+            })
+            .collect();
+        instance.task_clocks = vec![EftTaskClock::default(); 2];
+        let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+            unreachable!()
+        };
+        spec.init_vel = 2.0;
+        spec.init_dir = [0.0, 1.0, 0.0];
+        spec.force = [0.0, 1.0, 0.0];
+        let quad = CoreEntity::create("particle-visibility".into(), false);
+        instance.objects[0].quad_entity = Some(quad.clone());
+        instance.objects[0].quad_capacity = 16;
+        player.update(0.25);
+        assert_eq!(player.collect_sprites().len(), 1);
+        assert!(quad.visible());
+        let object = &mut player.active[0].objects[0];
+        let position = object.particles[0].pos;
+        let velocity = object.particles[0].vel;
+        let color = object.particles[0].cur_rgba;
+        object.particle_color.total = true;
+        object.cur_color = [0.0, 1.0, 0.0, 1.0];
+        object.particle_emission.apply_task(true, false, 1.0, 16);
+        for dt in [0.25, 2.0] {
+            player.update(dt);
+            assert!(player.collect_sprites().is_empty());
+            assert!(!quad.visible());
+            let object = &player.active[0].objects[0];
+            assert_eq!(object.particles.len(), 1);
+            let particle = &object.particles[0];
+            assert_eq!(particle.age, 0.0);
+            assert_eq!(
+                [particle.pos.x, particle.pos.y, particle.pos.z],
+                [position.x, position.y, position.z]
+            );
+            assert_eq!(
+                [particle.vel.x, particle.vel.y, particle.vel.z],
+                [velocity.x, velocity.y, velocity.z]
+            );
+            assert_eq!(particle.cur_rgba, color);
+            assert_eq!(object.emit_accum, 0.0);
+            assert_eq!(object.particle_emission.current_limit(16), 16);
+        }
+        player.update(0.25);
+        assert!(quad.visible());
+        assert_eq!(player.collect_sprites().len(), 2);
+        let object = &player.active[0].objects[0];
+        assert_eq!(object.particles[0].age, 0.25);
+        assert_eq!(object.particles[0].cur_rgba, Some([0.0, 1.0, 0.0, 1.0]));
+        assert_eq!(object.particle_emission.current_limit(16), 12);
+    }
+
+    #[test]
+    fn eft_particle_restart_primes_a_single_burst_even_on_a_zero_delta_show() {
+        let mut player = particle_color_task_player(false);
+        let effect = Rc::make_mut(&mut player.active[0].effect);
+        effect.tasks[0].wait_time = 0.0;
+        effect.tasks[0].kind = EftTaskKind::ShowObj;
+        for _ in 0..2 {
+            restart_instance(&mut player.active[0]);
+            player.update(0.0);
+            assert_eq!(player.collect_sprites().len(), 1);
+            player.update(0.0);
+            assert_eq!(player.collect_sprites().len(), 1);
+        }
+    }
+
+    #[test]
+    fn eft_particle_drain_preserves_visibility_and_only_advances_visible_tails() {
+        for visible in [false, true] {
+            let mut player = particle_color_task_player(false);
+            Rc::make_mut(&mut player.active[0].effect).tasks[0].wait_time = 10.0;
+            player.active[0].duration = 10.0;
+            player.update(0.25);
+            player.active[0].objects[0].visible = visible;
+            begin_instance_drain(&mut player.active[0]);
+            player.update(0.5);
+            let object = &player.active[0].objects[0];
+            assert_eq!(object.visible, visible);
+            assert_eq!(object.particles.len(), 1);
+            assert_eq!(object.particles[0].age, if visible { 0.5 } else { 0.0 });
+            assert!(object.particle_emission.is_emitting());
+            assert_eq!(player.collect_sprites().len(), usize::from(visible));
+        }
     }
 
     #[test]
