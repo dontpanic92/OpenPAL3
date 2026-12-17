@@ -157,9 +157,7 @@ pub fn list_slots_in(dir: &Path) -> Vec<Option<SaveSlotSummary>> {
             if !path.exists() {
                 return None;
             }
-            read_slot_in(dir, slot)
-                .ok()
-                .map(|data| data.summary(slot))
+            read_slot_in(dir, slot).ok().map(|data| data.summary(slot))
         })
         .collect()
 }
@@ -199,11 +197,14 @@ mod tests {
 
     #[test]
     fn round_trip_save_and_list_slots() {
-        let dir = std::env::temp_dir().join(format!(
-            "yaobow_swd5_save_test_{}",
-            std::process::id()
+        let dir = PathBuf::from("target").join(format!(
+            "yaobow_swd5_save_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
-        let _ = std::fs::remove_dir_all(&dir);
 
         let save = sample_save();
         write_slot_in(&dir, 3, &save).expect("write slot 3");
@@ -221,7 +222,46 @@ mod tests {
 
         assert!(slot_path_in(&dir, 0).is_err());
         assert!(slot_path_in(&dir, SWD5_SAVE_SLOT_COUNT + 1).is_err());
+        assert!(write_slot_in(&dir, 0, &save).is_err());
+        assert!(write_slot_in(&dir, SWD5_SAVE_SLOT_COUNT + 1, &save).is_err());
+        assert!(read_slot_in(&dir, 0).is_err());
+        assert!(read_slot_in(&dir, SWD5_SAVE_SLOT_COUNT + 1).is_err());
+        assert!(read_slot_in(&dir, 1).is_err());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        write_slot_in(&dir, SWD5_SAVE_SLOT_COUNT, &save).expect("write last slot");
+        let mut updated = save.clone();
+        updated.gold = 3000;
+        write_slot_in(&dir, SWD5_SAVE_SLOT_COUNT, &updated).expect("overwrite last slot");
+        assert_eq!(read_slot_in(&dir, SWD5_SAVE_SLOT_COUNT).unwrap(), updated);
+        std::fs::write(dir.join("1.json"), "invalid save").unwrap();
+        updated.version += 1;
+        write_slot_in(&dir, 2, &updated).expect("write unsupported version");
+        assert!(read_slot_in(&dir, 1).is_err());
+        assert!(read_slot_in(&dir, 2).is_err());
+        let slots = list_slots_in(&dir);
+        assert!(slots[0].is_none());
+        assert!(slots[1].is_none());
+        assert_eq!(slots[98].as_ref().unwrap().gold, 3000);
+
+        std::fs::remove_dir_all(&dir).expect("clean save test directory");
+    }
+
+    #[test]
+    fn saved_globals_preserve_supported_values_only() {
+        for value in [
+            SavedLuaValue::Bool(false),
+            SavedLuaValue::Number(12.5),
+            SavedLuaValue::Str("漢之雲".to_string()),
+        ] {
+            assert_eq!(SavedLuaValue::from_lua(&value.to_lua()), Some(value));
+        }
+        for value in [
+            LuaValue::Nil,
+            LuaValue::Number(f64::NAN),
+            LuaValue::Number(f64::INFINITY),
+            LuaValue::Other("table"),
+        ] {
+            assert_eq!(SavedLuaValue::from_lua(&value), None);
+        }
     }
 }

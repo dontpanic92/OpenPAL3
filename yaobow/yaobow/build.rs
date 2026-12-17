@@ -100,8 +100,6 @@ fn build_scripts() {
     authored.retain(|(_, module)| {
         if module.starts_with("yaobow.openpal4.") {
             cfg!(feature = "pal4")
-        } else if module.starts_with("yaobow.openswd5.") {
-            cfg!(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))
         } else {
             cfg!(feature = "launcher")
         }
@@ -151,9 +149,6 @@ fn build_scripts() {
     let mut root = String::new();
     if cfg!(feature = "pal4") {
         root.push_str("import yaobow.openpal4.factory as pal4_factory;\n");
-    }
-    if cfg!(any(feature = "swd5", feature = "swdhc", feature = "swdcf")) {
-        root.push_str("import yaobow.openswd5.factory as swd5_factory;\n");
     }
     if cfg!(feature = "launcher") {
         root.push_str("import scripting_services;\nimport yaobow.yaobow_services;\nimport yaobow.app;\n\

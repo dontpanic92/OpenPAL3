@@ -6705,7 +6705,8 @@ The SWD5 column applies identically to `--swd5`, `--swdhc` and
 | `GET  /v1/script/globals`             | **SWD5 only** | Lua global table, name-keyed — see [SWD5 script globals](#swd5-script-globals) |
 | `POST /v1/script/eval`                | **SWD5 only** | Narrow host-function allow-list — see [SWD5 script eval](#swd5-script-eval) |
 | `POST /v1/player/teleport`            | **SWD5 only** | Reinterpreted as a **map change** — see [SWD5 teleport](#swd5-teleport) |
-| save/load, `/v1/menu/*`, `/v1/load`   | **not_implemented** | Single bootstrap script — no persistence or mode graph yet |
+| `POST /v1/save`, `/v1/load`           | **SWD5 only** | JSON save slots `1..=99`; restores game state and supported Lua scalar globals |
+| `POST /v1/menu/new_game`, `/v1/menu/exit` | **SWD5 only** | Starts the game / returns to the title menu |
 | `/v1/dialog/choose`, `/v1/world_map/choose` | **not_implemented** | No structured choice / world-map prompt |
 | `/v1/scene/triggers` / `fire_trigger` | **not_implemented** | SWD5 maps carry no EVF-equivalent trigger volumes; the Lua script drives all transitions |
 | `/v1/scene/objects`, `/v1/object/interact` | **not_implemented** | SWD5 has **no role/actor entities** (see below) |
@@ -6718,6 +6719,22 @@ The SWD5 column applies identically to `--swd5`, `--swdhc` and
 > DFF plus a camera. There is consequently no player position to report
 > or teleport to and no NPC list to enumerate. These endpoints are
 > blocked on game-layer role loading, not on the agent surface.
+
+#### SWD5-family save UI
+
+SWD5, SWDHC and SWDCF share the native Rust system UI, including the
+original talk/choice artwork. Title-menu Load and in-game System Save/Load
+browse 99 slots, three at a time: use Up/Down, the mouse wheel, or the
+scrollbar arrows/track. Enter/Space or a row click activates the selected
+slot. Occupied slots show the map, play time and party.
+
+Overwriting a slot, loading from the in-game menu, returning to the title
+and exiting require confirmation; Escape cancels without performing the
+action. Saves, loads and errors display status messages. The agent save/load
+routes use the same persistence directly, without opening confirmation UI.
+Files are stored as `<save_dir>/<app_name>/Save/<slot>.json`, separately for
+each title. Saves restore supported Lua booleans, finite numbers and strings,
+not a suspended Lua coroutine.
 
 <a id="swd5-teleport"></a>
 #### SWD5: `/v1/player/teleport` means "change map"

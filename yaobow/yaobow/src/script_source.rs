@@ -3,13 +3,7 @@ use std::rc::Rc;
 
 use crosscom::ComRc;
 use radiance::comdef::{IApplication, IApplicationExt};
-#[cfg(any(
-    feature = "launcher",
-    feature = "pal4",
-    feature = "swd5",
-    feature = "swdhc",
-    feature = "swdcf"
-))]
+#[cfg(any(feature = "launcher", feature = "pal4"))]
 use radiance_scripting::HOST_CONTEXT_TYPE_TAG;
 use radiance_scripting::ScriptHost;
 
@@ -66,28 +60,6 @@ pub fn install_script_factory(
         services
             .pal4()
             .inner::<shared::openpal4::service::Pal4Service>()
-            .set_script_factory(factory);
-    }
-
-    #[cfg(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))]
-    {
-        let context = host
-            .foreign_object(HOST_CONTEXT_TYPE_TAG, services.host.clone())
-            .expect("host context must box");
-        let service = host
-            .foreign_object("shared.openswd5.comdef.ISwd5Service", services.swd5())
-            .expect("SWD5 service must box");
-        let data = host
-            .call_module_returning_data("yaobow.openswd5.factory", "init", vec![context, service])
-            .expect("SWD5 script factory must initialize");
-        let factory = shared::script_bridges::openswd5::wrap_swd5_script_factory(
-            &host.runtime_handle(),
-            data,
-        )
-        .expect("SWD5 script factory must wrap");
-        services
-            .swd5()
-            .inner::<shared::openswd5::service::Swd5Service>()
             .set_script_factory(factory);
     }
 

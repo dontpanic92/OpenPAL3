@@ -6,13 +6,12 @@ use std::{
 use crosscom::ComRc;
 use radiance::{
     audio::AudioEngine,
-    comdef::{IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
+    comdef::{IDirector, IDirectorImpl, ISceneManager},
     input::InputEngine,
     radiance::UiManager,
     rendering::ComponentFactory,
     utils::free_view::FreeViewController,
 };
-use radiance_scripting::services::{input::InputService, sprite::SpriteUploader};
 
 #[cfg(feature = "agent")]
 use crate::agent_common::AgentBridge;
@@ -20,11 +19,9 @@ use crate::scripting::lua50_32::{Lua5032Vm, LuaValue};
 
 use super::{
     asset_loader::AssetLoader,
-    comdef::{ISwd5ScriptFactory, ISwd5SystemUi, ISwd5UiHost},
     save::{SavedLuaValue, read_slot, write_slot},
     scripting::{RESERVED_GLOBAL_NAMES, SWD5Context, create_lua_vm},
     system_ui::{SystemUiAction, SystemUiMode},
-    ui_bridge::Swd5UiHost,
 };
 
 pub struct OpenSWD5Director {
@@ -32,8 +29,6 @@ pub struct OpenSWD5Director {
     vm: RefCell<Lua5032Vm<SWD5Context>>,
     vm_finished: Cell<bool>,
     context: Rc<RefCell<SWD5Context>>,
-    ui_host: ComRc<ISwd5UiHost>,
-    script_ui: Option<ComRc<ISwd5SystemUi>>,
     // Reserved for free-fly camera control wiring; kept to preserve the
     // controller's lifetime even though no path drives it yet.
     #[allow(dead_code)]
@@ -53,8 +48,6 @@ impl OpenSWD5Director {
         audio_engine: Rc<dyn AudioEngine>,
         component_factory: Rc<dyn ComponentFactory>,
         ui: Rc<UiManager>,
-        uploader: Option<SpriteUploader>,
-        script_factory: Option<ComRc<ISwd5ScriptFactory>>,
         #[cfg(feature = "agent")] agent_bridge: Option<Rc<AgentBridge>>,
     ) -> Self {
         let context = Rc::new(RefCell::new(SWD5Context::new(
@@ -66,19 +59,12 @@ impl OpenSWD5Director {
             ui,
         )));
         let vm = create_lua_vm(&asset_loader, context.clone()).unwrap();
-        let ui_host = Swd5UiHost::create(context.clone(), uploader);
-        let script_ui = script_factory.map(|factory| {
-            let input_service = InputService::create(input.clone());
-            factory.make_swd5_system_ui(ui_host.clone(), input_service)
-        });
 
         Self {
             asset_loader,
             vm: RefCell::new(vm),
             vm_finished: Cell::new(false),
             context,
-            ui_host,
-            script_ui,
             control: FreeViewController::new(input),
             #[cfg(feature = "agent")]
             agent_bridge,
@@ -102,9 +88,9 @@ impl OpenSWD5Director {
         let data = self.context.borrow().capture_save_data(lua_globals);
         let app_name = self.asset_loader.game().app_name();
         write_slot(app_name, slot, &data)?;
-        let host = self.ui_host.inner::<Swd5UiHost>();
-        host.refresh_slots_now();
-        host.push_toast(format!("已儲存至存檔 {slot:02}"));
+        let mut context = self.context.borrow_mut();
+        context.refresh_save_slots();
+        context.show_status(format!("已儲存至存檔 {slot:02}"));
         Ok(())
     }
 
@@ -118,7 +104,9 @@ impl OpenSWD5Director {
         *self.vm.borrow_mut() = fresh_vm;
         self.vm_finished.set(true);
         self.context.borrow_mut().restore_save_data(&data)?;
-        self.ui_host.inner::<Swd5UiHost>().refresh_slots_now();
+        let mut context = self.context.borrow_mut();
+        context.refresh_save_slots();
+        context.show_status(format!("已讀取存檔 {slot:02}"));
         Ok(())
     }
 
@@ -179,14 +167,6 @@ impl OpenSWD5Director {
 
 ComObject_OpenSWD5Director!(super::OpenSWD5Director);
 
-impl IUiLayerImpl for OpenSWD5Director {
-    fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
-        if let Some(script_ui) = self.script_ui.as_ref() {
-            script_ui.render(ui, dt);
-        }
-    }
-}
-
 impl IDirectorImpl for OpenSWD5Director {
     fn activate(&self) {}
 
@@ -202,7 +182,8 @@ impl IDirectorImpl for OpenSWD5Director {
         #[cfg(not(feature = "agent"))]
         let (advance, effective_dt) = (true, delta_sec);
 
-        let ui_action = self.ui_host.inner::<Swd5UiHost>().take_action();
+        let was_in_game = self.context.borrow().system_ui_mode() == SystemUiMode::InGame;
+        let ui_action = self.context.borrow_mut().update(effective_dt);
         match ui_action {
             SystemUiAction::None => {}
             SystemUiAction::StartNewGame => {
@@ -215,18 +196,18 @@ impl IDirectorImpl for OpenSWD5Director {
             SystemUiAction::SaveGame(slot) => {
                 if let Err(e) = self.save_slot(slot) {
                     log::error!("Failed to save SWD5 slot {slot}: {e:?}");
-                    self.ui_host
-                        .inner::<Swd5UiHost>()
-                        .push_toast(format!("儲存失敗：{e}"));
+                    self.context
+                        .borrow_mut()
+                        .show_status(format!("儲存失敗：{e}"));
                 }
                 return None;
             }
             SystemUiAction::LoadGame(slot) => {
                 if let Err(e) = self.load_slot(slot) {
                     log::error!("Failed to load SWD5 slot {slot}: {e:?}");
-                    self.ui_host
-                        .inner::<Swd5UiHost>()
-                        .push_toast(format!("讀取失敗：{e}"));
+                    self.context
+                        .borrow_mut()
+                        .show_status(format!("讀取失敗：{e}"));
                 }
                 return None;
             }
@@ -239,9 +220,8 @@ impl IDirectorImpl for OpenSWD5Director {
             }
         }
 
-        self.context.borrow_mut().update(effective_dt);
-
-        if self.context.borrow().system_ui_mode() != SystemUiMode::InGame {
+        // Do not reuse the menu-closing Escape press to reopen it in free roam.
+        if !was_in_game || self.context.borrow().system_ui_mode() != SystemUiMode::InGame {
             return None;
         }
 

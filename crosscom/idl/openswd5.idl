@@ -3,14 +3,13 @@ module(protosept) shared.openswd5;
 
 import crosscom.idl;
 import radiance.idl;
-import scripting_services.idl;
 
 [uuid(58a80825-5ee3-436f-81fe-55bffe5d955e)]
 interface IOpenSWD5Director: IDirector {
 }
 
 [uuid(ca7de830-4aeb-4538-bacb-34d7d5614392)]
-class OpenSWD5Director: IOpenSWD5Director, IUiLayer {}
+class OpenSWD5Director: IOpenSWD5Director {}
 
 // SWD5-family launch service. Singleton-per-app installed by
 // `YaobowApplicationLoader`. `create_director` accepts both the
@@ -24,88 +23,3 @@ interface ISwd5Service: IUnknown {
 
 [uuid(4da9d3e6-e4d8-4e54-be7d-5c7297e242b3)]
 class Swd5Service: ISwd5Service {}
-
-// Read-only view of a parsed SWD5/SWDHC `GUI/*.txt` layout file.
-// All widget coordinates are in the native 1024x768 layout space.
-[uuid(7f4c2a10-91b5-4d8e-a3c1-2e6f8b0d4c11)]
-interface ISwd5UiLayout: IUnknown {
-    bool has_widget(&str name);
-    float widget_x(&str name);
-    float widget_y(&str name);
-    float widget_w(&str name);
-    float widget_h(&str name);
-    int widget_image_normal(&str name);
-    int widget_image_hover(&str name);
-    int widget_image_press(&str name);
-    int widget_image_null(&str name);
-}
-
-[uuid(7f4c2a10-91b5-4d8e-a3c1-2e6f8b0d4c12)]
-class Swd5UiLayout: ISwd5UiLayout {}
-
-// Host-implemented bridge exposing SWD5/SWDHC assets, gameplay state,
-// save-slot metadata, and UI actions to p7 UI scripts.
-[uuid(7f4c2a10-91b5-4d8e-a3c1-2e6f8b0d4c21)]
-interface ISwd5UiHost: IUnknown {
-    ISwd5UiLayout? load_layout(&str filename);
-    ISprite? load_sprite(int sprite_id);
-
-    // 0 = StartMenu, 1 = InGame, 2 = MainMenu
-    int ui_mode();
-    void set_ui_mode(int mode);
-    bool is_movie_playing();
-    bool is_free_roam_hud_visible();
-
-    int current_map_id();
-    &str map_name(int map_id);
-    int gold();
-    int fight_team_count();
-    int fight_team_role(int index);
-    &str role_name(int role_id);
-    float leader_x();
-    float leader_z();
-    float leader_yaw();
-
-    void set_volumes(float music, float sound);
-
-    void refresh_save_slots();
-    int save_slot_count();
-    bool save_slot_occupied(int slot);
-    &str save_slot_map_name(int slot);
-    &str save_slot_play_time(int slot);
-    int save_slot_team_count(int slot);
-    int save_slot_team_role(int slot, int index);
-
-    void request_new_game();
-    void request_play_movie(int movie_id);
-    void request_save_slot(int slot);
-    void request_load_slot(int slot);
-    void request_return_to_title();
-    void request_exit_app();
-    &str take_status_toast();
-}
-
-[uuid(7f4c2a10-91b5-4d8e-a3c1-2e6f8b0d4c22)]
-class Swd5UiHost: ISwd5UiHost {}
-
-// Script-implemented SWD5/SWDHC UI overlay (Start Menu, HUD, Main Menu,
-// System Menu, Save/Load, Config, Movie Gallery, MessageBox).
-[uuid(7f4c2a10-91b5-4d8e-a3c1-2e6f8b0d4c31), protosept(scriptable)]
-interface ISwd5SystemUi: IUnknown {
-    void render(IUiHost ui, float dt);
-    void toggle_minimap();
-    void open_start_load();
-    void open_system_menu();
-}
-
-[uuid(7f4c2a10-91b5-4d8e-a3c1-2e6f8b0d4c32)]
-class Swd5SystemUi: ISwd5SystemUi {}
-
-// Script-implemented factory installed on `Swd5Service` at boot.
-[uuid(7f4c2a10-91b5-4d8e-a3c1-2e6f8b0d4c41), protosept(scriptable)]
-interface ISwd5ScriptFactory: IUnknown {
-    ISwd5SystemUi make_swd5_system_ui(ISwd5UiHost host, IInputService input);
-}
-
-[uuid(7f4c2a10-91b5-4d8e-a3c1-2e6f8b0d4c42)]
-class Swd5ScriptFactory: ISwd5ScriptFactory {}

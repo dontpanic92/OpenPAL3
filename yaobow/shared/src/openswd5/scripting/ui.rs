@@ -62,6 +62,15 @@ impl SWD5Context {
 
         if let Some(talk_msg) = self.talk_msg.as_ref() {
             let ui = self.ui.ui();
+            if self.system_ui.draw_talk_box(
+                ui,
+                &self.asset_loader,
+                talk_msg.name.as_str(),
+                talk_msg.text.as_str(),
+            ) {
+                return;
+            }
+
             let (origin, box_size) = calc_43_box(ui);
             let width = box_size[0] * 0.84;
             let height = box_size[1] * 0.22;
@@ -161,7 +170,18 @@ impl SWD5Context {
 
         if let Some(sel) = self.select_msg.as_mut() {
             let ui = self.ui.ui();
-            {
+            let (drawn_native, native_choice) = self.system_ui.draw_select_box(
+                ui,
+                &self.asset_loader,
+                sel.prompt.as_str(),
+                &sel.choices,
+                &mut sel.selected,
+            );
+            if drawn_native {
+                if let Some(ans) = native_choice {
+                    chosen_answer = Some(ans);
+                }
+            } else {
                 let (origin, box_size) = calc_43_box(ui);
                 let width = box_size[0] * 0.65;
                 let height = box_size[1] * 0.30;
@@ -201,18 +221,19 @@ impl SWD5Context {
     }
 
     pub(super) fn update_audio(&mut self) {
-        let sfx_vol = self.sound_volume;
+        let sfx_vol = self.system_ui.sound_volume();
         for sound in self.sound_sources.values() {
             let mut sound = sound.borrow_mut();
             sound.set_gain(sfx_vol);
             sound.update();
         }
+
         self.sound_sources.retain(|_, s| {
             let sound = s.borrow();
             sound.state() != AudioSourceState::Stopped
         });
 
-        self.bgm_source.set_gain(self.music_volume);
+        self.bgm_source.set_gain(self.system_ui.music_volume());
         self.bgm_source.update();
     }
 

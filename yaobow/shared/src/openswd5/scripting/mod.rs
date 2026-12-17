@@ -26,7 +26,7 @@ use super::{
     asset_loader::AssetLoader,
     save::{SavedLuaValue, Swd5SaveData},
     scene::Swd5Scene,
-    system_ui::SystemUiMode,
+    system_ui::{Swd5SystemUi, SystemUiAction, SystemUiMode},
 };
 use ui::{
     BIG_MAP_AREA_COUNT, BIG_MAP_DEST_CANCEL, BIG_MAP_DEST_PENDING, BigMapState, IntroPic,
@@ -87,12 +87,10 @@ pub struct SWD5Context {
     follow_cam_dist: f32,
     active_trigger: Option<String>,
     interact_prompt: Option<(i32, String)>,
-    system_ui_mode: SystemUiMode,
+    system_ui: Swd5SystemUi,
     start_menu_bgm_started: bool,
     current_music_id: Option<i32>,
     play_time_sec: f32,
-    music_volume: f32,
-    sound_volume: f32,
     gold: i32,
 }
 
@@ -107,6 +105,7 @@ impl SWD5Context {
     ) -> Self {
         let bgm_source = audio_engine.create_source();
         let video_player = component_factory.create_video_player();
+        let system_ui = Swd5SystemUi::new(&asset_loader);
         Self {
             asset_loader,
             audio_engine,
@@ -149,26 +148,24 @@ impl SWD5Context {
             follow_cam_dist: 45.,
             active_trigger: None,
             interact_prompt: None,
-            system_ui_mode: SystemUiMode::StartMenu,
+            system_ui,
             start_menu_bgm_started: false,
             current_music_id: None,
             play_time_sec: 0.0,
-            music_volume: 0.85,
-            sound_volume: 0.85,
             gold: 0,
         }
     }
 
-    pub fn asset_loader(&self) -> &AssetLoader {
-        &self.asset_loader
-    }
-
     pub fn system_ui_mode(&self) -> SystemUiMode {
-        self.system_ui_mode
+        self.system_ui.mode()
     }
 
-    pub fn set_system_ui_mode(&mut self, mode: SystemUiMode) {
-        self.system_ui_mode = mode;
+    pub fn refresh_save_slots(&mut self) {
+        self.system_ui.refresh_save_slots(&self.asset_loader);
+    }
+
+    pub fn show_status(&mut self, message: impl Into<String>) {
+        self.system_ui.show_toast(message);
     }
 
     pub fn enter_new_game(&mut self) {
@@ -176,7 +173,7 @@ impl SWD5Context {
         self.start_menu_bgm_started = false;
         self.current_music_id = None;
         self.play_time_sec = 0.0;
-        self.system_ui_mode = SystemUiMode::InGame;
+        self.system_ui.set_mode(SystemUiMode::InGame);
     }
 
     pub fn play_start_menu_movie(&mut self, movie_id: u32) {
@@ -186,11 +183,11 @@ impl SWD5Context {
     }
 
     pub fn open_main_menu(&mut self) {
-        self.system_ui_mode = SystemUiMode::MainMenu;
+        self.system_ui.open_main_menu();
     }
 
     pub fn close_main_menu(&mut self) {
-        self.system_ui_mode = SystemUiMode::InGame;
+        self.system_ui.close_main_menu();
     }
 
     pub fn is_dialog_or_map_blocking_hud(&self) -> bool {
@@ -199,24 +196,6 @@ impl SWD5Context {
             || self.is_world_map_open()
             || self.story_pic.is_some()
             || self.scene.is_none()
-    }
-
-    pub fn gold(&self) -> i32 {
-        self.gold
-    }
-
-    pub fn fight_team(&self) -> &[i32] {
-        &self.fight_team
-    }
-
-    pub fn leader_xz_yaw(&self) -> (f32, f32, f32) {
-        let p = self.leader_pos();
-        (p[0], p[2], self.follow_cam_yaw)
-    }
-
-    pub fn set_audio_volumes(&mut self, music: f32, sound: f32) {
-        self.music_volume = music.clamp(0.0, 1.0);
-        self.sound_volume = sound.clamp(0.0, 1.0);
     }
 
     pub fn capture_save_data(&self, lua_globals: Vec<(String, SavedLuaValue)>) -> Swd5SaveData {
@@ -304,8 +283,7 @@ impl SWD5Context {
 
         if data.map_id > 0 {
             let mut scene = Swd5Scene::load(&self.asset_loader, data.map_id)?;
-            let player_pos =
-                Vec3::new(data.player_pos[0], data.player_pos[1], data.player_pos[2]);
+            let player_pos = Vec3::new(data.player_pos[0], data.player_pos[1], data.player_pos[2]);
             scene.spawn_or_move_role(&self.asset_loader, self.main_role_id, player_pos);
             scene.set_role_dir(self.main_role_id, data.player_yaw, false);
             self.role_locations
@@ -331,7 +309,7 @@ impl SWD5Context {
             self.story_music(music_id as f64, 0.0, 0.0, 0.0, 0.0, 0.0);
         }
 
-        self.system_ui_mode = SystemUiMode::InGame;
+        self.system_ui.set_mode(SystemUiMode::InGame);
         Ok(())
     }
 
@@ -366,7 +344,7 @@ impl SWD5Context {
         if self.video_player.get_state() == radiance::video::VideoStreamState::Playing {
             self.video_player.stop();
         }
-        self.system_ui_mode = SystemUiMode::StartMenu;
+        self.system_ui.set_mode(SystemUiMode::StartMenu);
     }
 
     pub fn queue_script(&mut self, function: String) {
@@ -465,7 +443,7 @@ impl SWD5Context {
     where
         F: FnMut(&str) -> bool,
     {
-        if self.system_ui_mode != SystemUiMode::InGame
+        if self.system_ui.mode() != SystemUiMode::InGame
             || !self.vm_finished
             || self.player_locked
             || self.has_open_dialog()
@@ -478,6 +456,22 @@ impl SWD5Context {
         if self.scene.is_none() {
             self.interact_prompt = None;
             return None;
+        }
+
+        let (esc_pressed, m_pressed) = {
+            let input = self.input_engine.borrow();
+            (
+                input.get_key_state(Key::Escape).pressed(),
+                input.get_key_state(Key::M).pressed(),
+            )
+        };
+        if esc_pressed {
+            self.system_ui.open_main_menu();
+            self.interact_prompt = None;
+            return None;
+        }
+        if m_pressed {
+            self.system_ui.toggle_minimap();
         }
 
         // Read player movement, camera orbit, and interact inputs.
@@ -823,23 +817,36 @@ impl SWD5Context {
         }
     }
 
-    pub fn update(&mut self, delta_sec: f32) {
+    pub fn update(&mut self, delta_sec: f32) -> SystemUiAction {
+        self.system_ui.tick(delta_sec);
+        self.system_ui.draw_status(self.ui.ui());
         self.update_audio();
 
-        match self.system_ui_mode {
+        match self.system_ui.mode() {
             SystemUiMode::StartMenu => {
                 if self.is_movie_playing() {
                     self.update_video();
-                    return;
+                    return SystemUiAction::None;
                 }
                 if !self.start_menu_bgm_started {
                     self.start_menu_bgm_started = true;
                     self.story_music(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 }
-                return;
+                let input = self.input_engine.borrow();
+                return self
+                    .system_ui
+                    .draw_start_menu(self.ui.ui(), &self.asset_loader, &*input);
             }
             SystemUiMode::MainMenu => {
-                return;
+                let input = self.input_engine.borrow();
+                return self.system_ui.draw_main_menu(
+                    self.ui.ui(),
+                    &self.asset_loader,
+                    &*input,
+                    &self.fight_team,
+                    self.gold,
+                    self.current_map_id,
+                );
             }
             SystemUiMode::InGame => {
                 self.play_time_sec += delta_sec.max(0.0);
@@ -864,8 +871,19 @@ impl SWD5Context {
         self.update_missionmsg();
         self.update_selectmsg();
         self.update_bigmap();
+        if !self.is_movie_playing() && !self.is_dialog_or_map_blocking_hud() {
+            let ppos = self.leader_pos();
+            self.system_ui.draw_hud(
+                self.ui.ui(),
+                &self.asset_loader,
+                self.current_map_id,
+                Some(ppos),
+                self.follow_cam_yaw,
+            );
+        }
         self.update_interact_prompt();
         self.update_video();
+        SystemUiAction::None
     }
 }
 

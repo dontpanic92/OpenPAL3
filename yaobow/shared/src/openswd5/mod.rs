@@ -11,4 +11,3 @@ pub mod scene;
 pub mod scripting;
 pub mod service;
 pub mod system_ui;
-pub mod ui_bridge;

@@ -29,8 +29,6 @@ use radiance::input::InputEngine;
 #[cfg(feature = "agent")]
 use radiance::input::SyntheticInputBridge;
 use radiance::scene::CoreScene;
-use radiance_scripting::services::ImguiTextureCache;
-use radiance_scripting::services::sprite::SpriteUploader;
 
 use crate::GameType;
 #[cfg(feature = "agent")]
@@ -38,13 +36,11 @@ use crate::agent_common::AgentBridge;
 #[cfg(feature = "agent")]
 use crate::openswd5::agent::{Swd5DispatchCtx, dispatch_swd5_command};
 use crate::openswd5::asset_loader::AssetLoader;
-use crate::openswd5::comdef::{ISwd5ScriptFactory, ISwd5Service, ISwd5ServiceImpl};
+use crate::openswd5::comdef::{ISwd5Service, ISwd5ServiceImpl};
 use crate::openswd5::director::OpenSWD5Director;
 
 pub struct Swd5Service {
     app: ComRc<IApplication>,
-    texture_cache: RefCell<Option<Rc<RefCell<ImguiTextureCache>>>>,
-    script_factory: RefCell<Option<ComRc<ISwd5ScriptFactory>>>,
     /// Agent-server bridge. `None` when no `--agent-port` flag was
     /// passed; `Some(_)` enables [`Self::pump_agent`] and makes every
     /// constructed `OpenSWD5Director` honour pause/step + see
@@ -59,23 +55,9 @@ impl Swd5Service {
     pub fn create(app: ComRc<IApplication>) -> ComRc<ISwd5Service> {
         ComRc::from_object(Self {
             app,
-            texture_cache: RefCell::new(None),
-            script_factory: RefCell::new(None),
             #[cfg(feature = "agent")]
             agent_bridge: RefCell::new(None),
         })
-    }
-
-    pub fn set_texture_cache(&self, cache: Rc<RefCell<ImguiTextureCache>>) {
-        *self.texture_cache.borrow_mut() = Some(cache);
-    }
-
-    pub fn set_script_factory(&self, factory: ComRc<ISwd5ScriptFactory>) {
-        *self.script_factory.borrow_mut() = Some(factory);
-    }
-
-    pub fn clear_script_factory(&self) {
-        *self.script_factory.borrow_mut() = None;
     }
 
     /// Install the agent bridge so the next `create_director` plumbs
@@ -194,13 +176,6 @@ impl ISwd5ServiceImpl for Swd5Service {
         // a valid scene-manager state. Matches today's loader.
         scene_manager.push_scene(CoreScene::create());
 
-        let uploader = self
-            .texture_cache
-            .borrow()
-            .as_ref()
-            .map(|c| SpriteUploader::new(&c.borrow()));
-        let script_factory = self.script_factory.borrow().clone();
-
         let director = OpenSWD5Director::new(
             loader,
             input_engine,
@@ -208,8 +183,6 @@ impl ISwd5ServiceImpl for Swd5Service {
             audio_engine,
             component_factory,
             ui,
-            uploader,
-            script_factory,
             #[cfg(feature = "agent")]
             self.agent_bridge.borrow().clone(),
         );
