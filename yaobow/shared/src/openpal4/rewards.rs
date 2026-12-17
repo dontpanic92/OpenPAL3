@@ -375,6 +375,7 @@ mod tests {
                 description: String::new(),
                 detail: String::new(),
                 category: 0,
+                ai_cmd_type: 0,
                 target: 0,
                 model: String::new(),
                 texture: String::new(),

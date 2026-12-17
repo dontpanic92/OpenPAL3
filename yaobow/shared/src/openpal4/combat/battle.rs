@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use anyhow::{bail, ensure, Result};
+use anyhow::{Result, bail, ensure};
 
 use crate::openpal4::gameplay::GameplayCatalog;
-use crate::openpal4::states::persistent_state::{Pal4PersistentState, PLAYER_COUNT};
+use crate::openpal4::states::persistent_state::{PLAYER_COUNT, Pal4PersistentState};
 
 use super::catalog::{CombatCatalog, PrizeCategory};
 use super::formulas::{
@@ -2672,9 +2672,11 @@ mod tests {
         // First tick: player fills ATB, skips action due to Bound, ticks Bound down to 0 and expires it,
         // and does NOT enter AwaitingPlayerCommand.
         let events = sim.tick(1000.0);
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, CombatEvent::TurnReady { actor: 0 })));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::TurnReady { actor: 0 }))
+        );
         assert_eq!(sim.phase, BattlePhase::AtbRunning);
         assert!(!sim.combatant(0).unwrap().has_status(StatusKind::Bound));
         assert_eq!(sim.combatant(0).unwrap().atb_progress, 0.0);
@@ -3071,9 +3073,11 @@ mod tests {
         let events = sim.run_quick_combat(2);
         assert_eq!(sim.outcome(), BattleOutcome::Victory);
         assert_eq!(sim.combatant(1).unwrap().hp, 0);
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 1, by: Some(0) })));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 1, by: Some(0) }))
+        );
         assert!(events.iter().any(|e| matches!(
             e,
             CombatEvent::BattleEnded {
@@ -3790,6 +3794,7 @@ mod tests {
                 description: String::new(),
                 detail: String::new(),
                 category: 1,
+                ai_cmd_type: 1,
                 target: 2,
                 model: String::new(),
                 texture: String::new(),
@@ -4643,7 +4648,8 @@ mod tests {
                 name: "ReviveIncense".to_string(),
                 description: String::new(),
                 detail: String::new(),
-                category: 1,
+                category: 0,
+                ai_cmd_type: 5,
                 target: 1,
                 model: String::new(),
                 texture: String::new(),

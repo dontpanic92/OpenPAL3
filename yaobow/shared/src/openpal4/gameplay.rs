@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use common::store_ext::StoreExt2;
 use fileformats::pal4::database::{Database, Table, Value};
 use mini_fs::MiniFs;
@@ -157,6 +157,9 @@ pub struct PropertyDefinition {
     pub description: String,
     pub detail: String,
     pub category: i32,
+    /// `Property.AI_CMD_TYPE` (`palDBPropertyManager` `0x4e49a5`, offset `+0x08`).
+    /// `< 6` means usable in combat (`0x4e4e40`); `5` means revive target (`0x53bafa`).
+    pub ai_cmd_type: i32,
     pub target: i32,
     pub model: String,
     pub texture: String,
@@ -165,6 +168,13 @@ pub struct PropertyDefinition {
     pub droppable: bool,
     pub price: i32,
     pub skill_id: i32,
+}
+
+impl PropertyDefinition {
+    /// Native `Property::canUseInCombat` (`0x004e4e40`): `*(int*)(this + 8) < 6`.
+    pub fn can_use_in_combat(&self) -> bool {
+        self.ai_cmd_type < 6
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -659,6 +669,7 @@ impl GameplayCatalog {
                 description: row.text("PA_DESCRIPTION")?,
                 detail: row.text("PA_PROPERTY")?,
                 category: row.integer("TYPE")?,
+                ai_cmd_type: row.integer("AI_CMD_TYPE")?,
                 target: row.integer("TARGET")?,
                 model: row.text("PA_MODEL")?,
                 texture: row.text("PA_TEXTURE")?,

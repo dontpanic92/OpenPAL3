@@ -85,6 +85,7 @@ fn catalog() -> Rc<GameplayCatalog> {
                 id: role as i32 + 1001,
                 name: format!("Role {role}"),
                 model: String::new(),
+                physical_atk_range: 0,
                 stats: stats.clone(),
             },
         );
@@ -112,6 +113,7 @@ fn catalog() -> Rc<GameplayCatalog> {
                 description: "A recovery description longer than twenty four characters".into(),
                 detail: String::new(),
                 category,
+                ai_cmd_type: if id == 3182 { 6 } else { 0 },
                 target: if id == 3182 {
                     0
                 } else {
@@ -8329,6 +8331,7 @@ fn earth_ball_gating_activation_and_property_use_sounds() {
             description: "可瞬间回到迷宫入口。".into(),
             detail: "可瞬间回到迷宫入口。".into(),
             category: 2,
+            ai_cmd_type: 6,
             target: 0,
             model: String::new(),
             texture: String::new(),

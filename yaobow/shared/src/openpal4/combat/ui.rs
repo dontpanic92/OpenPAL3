@@ -7,13 +7,13 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use mini_fs::MiniFs;
 use radiance::comdef::IUiHost;
-use radiance_scripting::services::texture_cache::{next_handle_com_id, ImguiTextureCache};
+use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle_com_id};
 
 use super::{
     battle::BattleSimulation,
     cegui_layouts::{
-        draw_layout_filtered, draw_named_widget, find_window_rect, CeguiButtonState,
-        CombatCeguiLayouts, ScreenRect,
+        CeguiButtonState, CombatCeguiLayouts, ScreenRect, draw_layout_filtered, draw_named_widget,
+        find_window_rect,
     },
     presentation::{CombatPresentation, PopupKind, VfxKind},
     settlement::{BattleSettlement, CombatGrade},
@@ -2430,6 +2430,16 @@ fn render_command_panel(
                 .layouts
                 .as_ref()
                 .and_then(|l| l.property_select.as_ref());
+            let tab_has_items = |cat: i32| {
+                sim.gameplay.properties.iter().any(|(&pid, prop)| {
+                    prop.category == cat
+                        && prop.can_use_in_combat()
+                        && combat_item_count(sim, state, pid) > 0
+                })
+            };
+            let active_cat = resolve_combat_item_tab(hud.item_category_filter, tab_has_items);
+            hud.item_category_filter = Some(active_cat);
+
             let (list_rect, desc_rect, using_cegui) = if let Some(pl) = prop_layout {
                 draw_layout_filtered(ui, pl, w, h, |n| {
                     n.starts_with("Edit")
@@ -2442,13 +2452,18 @@ fn render_command_panel(
                         return None;
                     }
                 }
-                // Native 3-category filter tabs (`BtnCure`, `BtnAuxiliary`, `BtnAttackable`).
+                // Native 3-category filter tabs (`CombatPropertySelectWindow::setTab` `0x553320`
+                // and `hasUsableItemsInTab` `0x553610`): tab 0 -> Cure(0), tab 1 -> Auxiliary(2),
+                // tab 2 -> Attackable(1). Tabs with zero combat-usable items are disabled.
                 let cat_btns = [("BtnCure", 0i32), ("BtnAuxiliary", 2), ("BtnAttackable", 1)];
                 for (btn_name, cat) in cat_btns {
                     let rect = find_window_rect(pl, btn_name, w, h);
-                    let hov = rect.is_some_and(|r| r.contains(mx, my));
-                    let active = hud.item_category_filter == Some(cat);
-                    let st = if active {
+                    let enabled = tab_has_items(cat);
+                    let hov = enabled && rect.is_some_and(|r| r.contains(mx, my));
+                    let active = active_cat == cat;
+                    let st = if !enabled {
+                        CeguiButtonState::Disabled
+                    } else if active {
                         CeguiButtonState::Pressed
                     } else if hov {
                         CeguiButtonState::Hover
@@ -2456,8 +2471,8 @@ fn render_command_panel(
                         CeguiButtonState::Normal
                     };
                     draw_named_widget(ui, pl, btn_name, w, h, st, 1.0);
-                    if hov && clicked {
-                        hud.item_category_filter = if active { None } else { Some(cat) };
+                    if hov && clicked && !active {
+                        hud.item_category_filter = Some(cat);
                         hud.submenu_scroll = 0;
                     }
                 }
@@ -2499,46 +2514,7 @@ fn render_command_panel(
                 (r, None, false)
             };
             let role_slot = actor.role_slot.unwrap_or(0);
-            let entries: Vec<(i32, String, bool, i32, String)> = sim
-                .gameplay
-                .properties
-                .iter()
-                .filter_map(|(&pid, prop)| {
-                    if prop.skill_id <= 0 {
-                        return None;
-                    }
-                    if hud
-                        .item_category_filter
-                        .is_some_and(|cf| prop.category != cf)
-                    {
-                        return None;
-                    }
-                    let stolen: i32 = sim
-                        .stolen_items
-                        .iter()
-                        .filter(|&&(id, _)| id == pid)
-                        .map(|&(_, c)| c)
-                        .sum();
-                    let consumed: i32 = sim
-                        .consumed_items
-                        .iter()
-                        .filter(|&&(id, _)| id == pid)
-                        .map(|&(_, c)| c)
-                        .sum();
-                    let count = state.equipment_count(pid) + stolen - consumed;
-                    if count <= 0 {
-                        return None;
-                    }
-                    let usable = prop.usable_by.get(role_slot).copied().unwrap_or(true);
-                    let label = format!("{} x{}", prop.name, count);
-                    let desc = if !prop.detail.is_empty() {
-                        prop.detail.clone()
-                    } else {
-                        prop.description.clone()
-                    };
-                    Some((pid, label, usable, prop.target, desc))
-                })
-                .collect();
+            let entries = combat_item_entries_for_tab(sim, state, role_slot, active_cat);
             let row_labels: Vec<(&str, bool)> = entries
                 .iter()
                 .map(|(_, lbl, ok, _, _)| (lbl.as_str(), *ok))
@@ -3728,7 +3704,8 @@ fn target_pick_spec(
                         CombatSide::Enemy
                     },
                     // `0x53bafa`: `cmp dword [eax+0x8], 0x5; setnz cl; mov [esi+0x50], cl`
-                    alive_only: p.category != 5,
+                    // Offset `+0x08` on `Property` is `AI_CMD_TYPE` (`0x4e49a5`), not `TYPE`.
+                    alive_only: p.ai_cmd_type != 5,
                 }
             } else {
                 TargetPickSpec {
@@ -3738,6 +3715,68 @@ fn target_pick_spec(
             }
         }
     }
+}
+
+fn combat_item_count(sim: &BattleSimulation, state: &Pal4PersistentState, pid: i32) -> i32 {
+    let stolen: i32 = sim
+        .stolen_items
+        .iter()
+        .filter(|&&(id, _)| id == pid)
+        .map(|&(_, c)| c)
+        .sum();
+    let consumed: i32 = sim
+        .consumed_items
+        .iter()
+        .filter(|&&(id, _)| id == pid)
+        .map(|&(_, c)| c)
+        .sum();
+    state.equipment_count(pid) + stolen - consumed
+}
+
+/// Native `CombatPropertySelectWindow` (`0x553320`, `0x553610`): tabs map to
+/// `Cure (0)`, `Auxiliary (2)`, `Attackable (1)`. When no tab is explicitly
+/// chosen (or the chosen tab is empty), fall back to the first populated tab,
+/// defaulting to `Cure (0)`.
+fn resolve_combat_item_tab<F: Fn(i32) -> bool>(current: Option<i32>, has_items: F) -> i32 {
+    const TABS: [i32; 3] = [0, 2, 1];
+    if let Some(cat) = current {
+        if TABS.contains(&cat) && has_items(cat) {
+            return cat;
+        }
+    }
+    TABS.into_iter().find(|&c| has_items(c)).unwrap_or(0)
+}
+
+/// Native `CombatPropertySelectWindow::refreshList` (`0x552fa5..0x55301f`):
+/// iterates the inventory bag for `tab_category` (`0`/`2`/`1`) and keeps items
+/// passing `Property::canUseInCombat` (`0x4e4e40`: `AI_CMD_TYPE < 6`).
+fn combat_item_entries_for_tab(
+    sim: &BattleSimulation,
+    state: &Pal4PersistentState,
+    role_slot: usize,
+    tab_category: i32,
+) -> Vec<(i32, String, bool, i32, String)> {
+    sim.gameplay
+        .properties
+        .iter()
+        .filter_map(|(&pid, prop)| {
+            if prop.category != tab_category || !prop.can_use_in_combat() {
+                return None;
+            }
+            let count = combat_item_count(sim, state, pid);
+            if count <= 0 {
+                return None;
+            }
+            let usable = prop.usable_by.get(role_slot).copied().unwrap_or(true);
+            let label = format!("{} x{}", prop.name, count);
+            let desc = if !prop.detail.is_empty() {
+                prop.detail.clone()
+            } else {
+                prop.description.clone()
+            };
+            Some((pid, label, usable, prop.target, desc))
+        })
+        .collect()
 }
 
 fn is_valid_pick_target(c: &super::state::Combatant, spec: TargetPickSpec) -> bool {
@@ -4081,7 +4120,8 @@ mod tests {
                 name: "还魂香".into(),
                 description: String::new(),
                 detail: String::new(),
-                category: 5,
+                category: 0,
+                ai_cmd_type: 5,
                 target: 1,
                 model: String::new(),
                 texture: String::new(),
@@ -4141,6 +4181,40 @@ mod tests {
                 alive_only: false
             }
         );
+    }
+
+    #[test]
+    fn combat_item_tabs_and_can_use_in_combat_match_native() {
+        // `Property::canUseInCombat` (`0x4e4e40`): `AI_CMD_TYPE < 6`.
+        let mk_prop = |id: i32, category: i32, ai_cmd_type: i32| PropertyDefinition {
+            id,
+            name: format!("P{id}"),
+            description: String::new(),
+            detail: String::new(),
+            category,
+            ai_cmd_type,
+            target: 1,
+            model: String::new(),
+            texture: String::new(),
+            usable_by: [true; 4],
+            usable_in_menu: true,
+            droppable: true,
+            price: 10,
+            skill_id: 1,
+        };
+        assert!(mk_prop(1, 0, 0).can_use_in_combat());
+        assert!(mk_prop(2, 0, 5).can_use_in_combat());
+        assert!(!mk_prop(3, 2, 6).can_use_in_combat());
+        assert!(!mk_prop(4, 3, 7).can_use_in_combat());
+
+        // `CombatPropertySelectWindow::setTab` (`0x553320`) / `hasUsableItemsInTab` (`0x553610`):
+        // tab order is Cure (0), Auxiliary (2), Attackable (1).
+        assert_eq!(resolve_combat_item_tab(None, |c| c == 2 || c == 1), 2);
+        assert_eq!(resolve_combat_item_tab(None, |c| c == 1), 1);
+        assert_eq!(resolve_combat_item_tab(None, |_| false), 0);
+        assert_eq!(resolve_combat_item_tab(Some(1), |c| c == 1 || c == 0), 1);
+        // If the selected tab becomes empty, fall back to the first populated tab.
+        assert_eq!(resolve_combat_item_tab(Some(1), |c| c == 0), 0);
     }
 
     #[test]
