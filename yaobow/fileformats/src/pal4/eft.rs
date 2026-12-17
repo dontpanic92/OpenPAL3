@@ -1,6 +1,6 @@
 //! Ordered effect-definition trees from PAL4's `Effect.cpk`.
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
 use crate::utils::{Pal4Node, Pal4NodeProperty, Pal4NodePropertyValue, SizedString};
@@ -37,6 +37,10 @@ pub enum EftObjectKind {
     Particle(EftParticle),
     Billboard(EftBillboard),
     Cylinder(EftCylinder),
+    Strip(EftStrip),
+    DynamicStrip(EftDynamicStrip),
+    SequenceAnim(EftSequenceAnim),
+    Thunder(EftThunder),
     Camera(EftCamera),
     Sound3D(EftSound3D),
     SubEffect(EftSubEffect),
@@ -100,6 +104,70 @@ pub struct EftCylinder {
     pub bottom_radius: f32,
     pub height: f32,
     pub shrink_size: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftStrip {
+    pub texture: String,
+    pub position: [f32; 3],
+    pub rotate: [f32; 3],
+    pub scale: [f32; 3],
+    pub width: f32,
+    pub height: f32,
+    pub color_rgba: [u8; 4],
+    pub alpha_blend: bool,
+    pub flip_uv: bool,
+    pub cylinder_creator: bool,
+    pub cylinder_bottom_radius: f32,
+    pub cylinder_top_radius: f32,
+    pub cylinder_border_count: i32,
+    pub cylinder_loop_count: i32,
+    pub straight_creator: bool,
+    pub straight_face_count: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftDynamicStrip {
+    pub texture: String,
+    pub position: [f32; 3],
+    pub rotate: [f32; 3],
+    pub scale: [f32; 3],
+    pub width: f32,
+    pub life: f32,
+    pub color_rgba: [u8; 4],
+    pub alpha_blend: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftSequenceAnim {
+    pub texture: String,
+    pub position: [f32; 3],
+    pub rotate: [f32; 3],
+    pub sub_tex_width: f32,
+    pub sub_tex_height: f32,
+    pub scale_width: f32,
+    pub scale_height: f32,
+    pub fps: f32,
+    pub axis_billboard: bool,
+    pub color_rgba: [u8; 4],
+    pub alpha_blend: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftThunder {
+    pub texture: String,
+    pub position: [f32; 3],
+    pub rotate: [f32; 3],
+    pub scale: [f32; 3],
+    pub target: [f32; 3],
+    pub target_name: String,
+    pub lock_target: bool,
+    pub fps: f32,
+    pub range: f32,
+    pub section_min_width: f32,
+    pub section_max_width: f32,
+    pub color_rgba: [u8; 4],
+    pub alpha_blend: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -364,6 +432,69 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             position: prop_vec3(node, "Attr_EffectObject_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_EffectObject_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_EffectObject_Scale", [1.0; 3]),
+        }),
+        "StripObject" => EftObjectKind::Strip(EftStrip {
+            texture: prop_str(node, "Attr_Strip_Texture"),
+            position: prop_vec3(node, "Attr_Strip_Position", [0.0; 3]),
+            rotate: prop_vec3(node, "Attr_Strip_Rotate", [0.0; 3]),
+            scale: prop_vec3(node, "Attr_Strip_Scale", [1.0; 3]),
+            width: prop_f32(node, "Attr_Strip_Wdith", 10.0),
+            height: prop_f32(node, "Attr_Strip_Height", 20.0),
+            color_rgba: prop_rgba(node, "Attr_Strip_Vertex_Col", [255, 255, 255, 255]),
+            alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
+            flip_uv: prop_i32(node, "Attr_Strip_FlipUV", 0) != 0,
+            cylinder_creator: prop_i32(node, "Attr_Strip_Cylinder_Creator", 0) != 0,
+            cylinder_bottom_radius: prop_f32(node, "Attr_Strip_Cylinder_BRadius", 10.0),
+            cylinder_top_radius: prop_f32(node, "Attr_Strip_Cylinder_TRadius", 10.0),
+            cylinder_border_count: prop_i32(node, "Attr_Strip_Cylinder_Border_Numb", 10),
+            cylinder_loop_count: prop_i32(node, "Attr_Strip_Cylinder_Loop_Numb", 1),
+            straight_creator: prop_i32(node, "Attr_Strip_Straight_Creator", 1) != 0,
+            straight_face_count: prop_i32(node, "Attr_Strip_Straight_Face_Numb", 1),
+        }),
+        "DynamicStripObject" => EftObjectKind::DynamicStrip(EftDynamicStrip {
+            texture: prop_str(node, "Attr_StripSystem_Texture"),
+            position: prop_vec3(node, "Attr_StripSystem_Position", [0.0; 3]),
+            rotate: prop_vec3(node, "Attr_StripSystem_Rotate", [0.0; 3]),
+            scale: prop_vec3(node, "Attr_StripSystem_Scale", [1.0; 3]),
+            width: prop_f32(node, "Attr_StripSystem_Width", 10.0),
+            life: prop_f32(node, "Attr_StripSystem_Life", 0.5).max(0.05),
+            color_rgba: prop_rgba(node, "Attr_StripSystem_Color", [255, 255, 255, 255]),
+            alpha_blend: prop_i32(node, "Attr_StripSystem_AlphaBlend", 1) != 0,
+        }),
+        "SequnceAnimObject" => EftObjectKind::SequenceAnim(EftSequenceAnim {
+            texture: prop_str(node, "Attr_SequenceAnim_Texture"),
+            position: prop_vec3(node, "Attr_SequenceAnim_Position", [0.0; 3]),
+            rotate: prop_vec3(node, "Attr_SequenceAnim_Rotate", [0.0; 3]),
+            sub_tex_width: prop_f32(node, "Attr_SequenceAnim_SubTexWidth", 64.0).max(1.0),
+            sub_tex_height: prop_f32(node, "Attr_SequenceAnim_SubTexHeight", 64.0).max(1.0),
+            scale_width: prop_f32(node, "Attr_SequenceAnim_Scale_SubTexWidth", 1.0),
+            scale_height: prop_f32(node, "Attr_SequenceAnim_Scale_SubTexHeight", 1.0),
+            fps: {
+                let f = prop_f32(node, "Attr_SequenceAnim_FPS", 0.0);
+                if f > 0.0 {
+                    f
+                } else {
+                    prop_i32(node, "Attr_SequenceAnim_FPS", 10).max(1) as f32
+                }
+            },
+            axis_billboard: prop_i32(node, "Attr_SequenceAnim_AxisBillbord", 0) != 0,
+            color_rgba: prop_rgba(node, "Attr_SequenceAnim_Color", [255, 255, 255, 255]),
+            alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
+        }),
+        "ThunderObject" => EftObjectKind::Thunder(EftThunder {
+            texture: prop_str(node, "Attr_Thunder_Texture"),
+            position: prop_vec3(node, "Attr_Thunder_Position", [0.0; 3]),
+            rotate: prop_vec3(node, "Attr_Thunder_Rotate", [0.0; 3]),
+            scale: prop_vec3(node, "Attr_Thunder_Scale", [1.0; 3]),
+            target: prop_vec3(node, "Attr_Thunder_Target", [0.0, -100.0, 0.0]),
+            target_name: prop_str(node, "Attr_Thunder_Target_Name"),
+            lock_target: prop_i32(node, "Attr_Thunder_Lock_Target", 0) != 0,
+            fps: prop_f32(node, "Attr_Thunder_Fps", 20.0).max(1.0),
+            range: prop_f32(node, "Attr_Thunder_Range", 0.08).abs(),
+            section_min_width: prop_f32(node, "Attr_Thunder_Section_Min_Width", 0.05).max(0.005),
+            section_max_width: prop_f32(node, "Attr_Thunder_Section_Max_Width", 0.1).max(0.005),
+            color_rgba: prop_rgba(node, "Attr_Thunder_Color", [255, 255, 255, 255]),
+            alpha_blend: prop_i32(node, "Attr_Thunder_AlphaBlend", 1) != 0,
         }),
         _ => EftObjectKind::Other {
             class_name,
@@ -821,11 +952,13 @@ mod tests {
         let mut invalid = valid.clone();
         invalid.push(0);
         assert!(EftFile::read(&invalid).is_err());
-        assert!(EftFile::read(&encode(&[
-            node("Effect", vec![], vec![]),
-            node("Effect", vec![], vec![])
-        ]))
-        .is_err());
+        assert!(
+            EftFile::read(&encode(&[
+                node("Effect", vec![], vec![]),
+                node("Effect", vec![], vec![])
+            ]))
+            .is_err()
+        );
         for (offset, value) in [
             (0, 2),
             (4, 2),

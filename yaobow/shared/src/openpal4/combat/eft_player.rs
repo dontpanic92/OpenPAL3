@@ -8,7 +8,10 @@ use std::{collections::HashMap, path::Path, rc::Rc};
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use fileformats::pal4::eft::{EftEffect, EftObjectKind, EftParticle, EftTaskKind};
+use fileformats::pal4::eft::{
+    EftDynamicStrip, EftEffect, EftObjectKind, EftParticle, EftSequenceAnim, EftStrip, EftTarget,
+    EftTaskKind, EftThunder,
+};
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
     math::{Transform, Vec2, Vec3},
@@ -68,6 +71,13 @@ struct EftObjectRuntime {
     emit_seed: u32,
     rump_accum: f32,
     particles: Vec<LiveParticle>,
+    /// Motion trail samples `(world_pos, age)` for `DynamicStripObject`.
+    trail: Vec<(Vec3, f32)>,
+    /// Sprite-sheet `(cols, rows)` for `SequnceAnimObject`.
+    seq_grid: (u32, u32),
+    /// Cached lightning bolt points and refresh timer for `ThunderObject`.
+    thunder_points: Vec<Vec3>,
+    thunder_timer: f32,
     camera_active: bool,
     cam_base_pos: Vec3,
     cam_base_look_at: Vec3,
@@ -275,6 +285,42 @@ impl EftCombatPlayer {
                         Vec3::new(0.0, 0.0, 0.0),
                         Vec3::new(0.0, 0.0, 0.0),
                     ),
+                    EftObjectKind::Strip(s) => (
+                        vec3_from(s.position),
+                        vec3_from(s.rotate),
+                        vec3_from(s.scale),
+                        None,
+                        None,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(0.0, 0.0, 0.0),
+                    ),
+                    EftObjectKind::DynamicStrip(ds) => (
+                        vec3_from(ds.position),
+                        vec3_from(ds.rotate),
+                        vec3_from(ds.scale),
+                        None,
+                        None,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(0.0, 0.0, 0.0),
+                    ),
+                    EftObjectKind::SequenceAnim(sa) => (
+                        vec3_from(sa.position),
+                        vec3_from(sa.rotate),
+                        Vec3::new(sa.scale_width.max(0.05), sa.scale_height.max(0.05), 1.0),
+                        None,
+                        None,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(0.0, 0.0, 0.0),
+                    ),
+                    EftObjectKind::Thunder(th) => (
+                        vec3_from(th.position),
+                        vec3_from(th.rotate),
+                        vec3_from(th.scale),
+                        None,
+                        None,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(0.0, 0.0, 0.0),
+                    ),
                     EftObjectKind::Camera(cam) => (
                         vec3_from(cam.position),
                         Vec3::new(cam.pitch, cam.yaw, cam.roll),
@@ -318,6 +364,9 @@ impl EftCombatPlayer {
             }
 
             const CYLINDER_SEGMENTS: usize = 12;
+            const DYNAMIC_STRIP_SEGMENTS: usize = 24;
+            const THUNDER_SEGMENTS: usize = 12;
+            let mut seq_grid = (1u32, 1u32);
             let (quad_entity, quad_capacity) = match &obj.kind {
                 EftObjectKind::Particle(p) => {
                     let cap = (p.max_prt as usize).clamp(1, 48);
@@ -333,10 +382,58 @@ impl EftCombatPlayer {
                         build_eft_quad_entity(loader, scene, &c.texture, true, CYLINDER_SEGMENTS);
                     (ent, CYLINDER_SEGMENTS)
                 }
+                EftObjectKind::Strip(s) => {
+                    let cap = if s.cylinder_creator {
+                        let borders = (s.cylinder_border_count as usize).clamp(4, 24);
+                        let loops = (s.cylinder_loop_count as usize).clamp(1, 3);
+                        (borders * loops).min(48)
+                    } else {
+                        (s.straight_face_count as usize).clamp(1, 16)
+                    };
+                    let ent = build_eft_quad_entity(loader, scene, &s.texture, s.alpha_blend, cap);
+                    (ent, cap)
+                }
+                EftObjectKind::DynamicStrip(ds) => {
+                    let ent = build_eft_quad_entity(
+                        loader,
+                        scene,
+                        &ds.texture,
+                        ds.alpha_blend,
+                        DYNAMIC_STRIP_SEGMENTS,
+                    );
+                    (ent, DYNAMIC_STRIP_SEGMENTS)
+                }
+                EftObjectKind::SequenceAnim(sa) => {
+                    let (ent, dims) = build_eft_quad_entity_with_dims(
+                        loader,
+                        scene,
+                        &sa.texture,
+                        sa.alpha_blend,
+                        1,
+                    );
+                    let cols = ((dims.0 as f32) / sa.sub_tex_width.max(1.0)).round() as u32;
+                    let rows = ((dims.1 as f32) / sa.sub_tex_height.max(1.0)).round() as u32;
+                    seq_grid = (cols.max(1), rows.max(1));
+                    (ent, 1)
+                }
+                EftObjectKind::Thunder(th) => {
+                    let ent = build_eft_quad_entity(
+                        loader,
+                        scene,
+                        &th.texture,
+                        th.alpha_blend,
+                        THUNDER_SEGMENTS,
+                    );
+                    (ent, THUNDER_SEGMENTS)
+                }
                 _ => (None, 0),
             };
             let base_color = match &obj.kind {
                 EftObjectKind::Billboard(b) => rgba_u8_to_f32(b.color_rgba),
+                EftObjectKind::Strip(s) => rgba_u8_to_f32(s.color_rgba),
+                EftObjectKind::DynamicStrip(ds) => rgba_u8_to_f32(ds.color_rgba),
+                EftObjectKind::SequenceAnim(sa) => rgba_u8_to_f32(sa.color_rgba),
+                EftObjectKind::Thunder(th) => rgba_u8_to_f32(th.color_rgba),
                 _ => [1.0, 1.0, 1.0, 1.0],
             };
 
@@ -358,6 +455,10 @@ impl EftCombatPlayer {
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
                 rump_accum: 0.0,
                 particles: Vec::new(),
+                trail: Vec::new(),
+                seq_grid,
+                thunder_points: Vec::new(),
+                thunder_timer: 0.0,
                 camera_active: false,
                 cam_base_pos: cam_pos,
                 cam_base_look_at: cam_look,
@@ -738,6 +839,88 @@ impl EftCombatPlayer {
                             obj_rt.cur_color,
                         );
                     }
+                } else if let EftObjectKind::Strip(s) = &def.kind {
+                    if let Some(ref qe) = obj_rt.quad_entity {
+                        update_strip_quad_mesh(
+                            qe,
+                            obj_rt.visible,
+                            obj_rt.quad_capacity,
+                            s,
+                            world_pos,
+                            inst.yaw_rad,
+                            obj_rt.cur_rot,
+                            obj_rt.cur_scale,
+                            obj_rt.cur_color,
+                        );
+                    }
+                } else if let EftObjectKind::DynamicStrip(ds) = &def.kind {
+                    update_dynamic_strip_trail(
+                        &mut obj_rt.trail,
+                        obj_rt.visible,
+                        world_pos,
+                        ds.life,
+                        obj_rt.quad_capacity + 1,
+                        dt,
+                    );
+                    if let Some(ref qe) = obj_rt.quad_entity {
+                        update_dynamic_strip_quad_mesh(
+                            qe,
+                            &obj_rt.trail,
+                            obj_rt.quad_capacity,
+                            ds,
+                            obj_rt.cur_scale,
+                            obj_rt.cur_color,
+                            cam_right,
+                            cam_up,
+                        );
+                    }
+                } else if let EftObjectKind::SequenceAnim(sa) = &def.kind {
+                    if let Some(ref qe) = obj_rt.quad_entity {
+                        update_sequence_anim_quad_mesh(
+                            qe,
+                            obj_rt.visible,
+                            sa,
+                            obj_rt.seq_grid,
+                            inst.age,
+                            world_pos,
+                            obj_rt.cur_scale,
+                            obj_rt.cur_color,
+                            cam_right,
+                            cam_up,
+                        );
+                    }
+                } else if let EftObjectKind::Thunder(th) = &def.kind {
+                    let end_world = resolve_thunder_end(
+                        th,
+                        &inst.effect.targets,
+                        inst.anchor_pos,
+                        inst.target_pos,
+                        inst.yaw_rad,
+                    );
+                    update_thunder_bolt_points(
+                        &mut obj_rt.thunder_points,
+                        &mut obj_rt.thunder_timer,
+                        &mut obj_rt.emit_seed,
+                        obj_rt.visible,
+                        world_pos,
+                        end_world,
+                        th,
+                        obj_rt.quad_capacity,
+                        dt,
+                    );
+                    if let Some(ref qe) = obj_rt.quad_entity {
+                        update_thunder_quad_mesh(
+                            qe,
+                            obj_rt.visible,
+                            &obj_rt.thunder_points,
+                            obj_rt.quad_capacity,
+                            th,
+                            obj_rt.cur_scale,
+                            obj_rt.cur_color,
+                            cam_right,
+                            cam_up,
+                        );
+                    }
                 }
 
                 if obj_rt.camera_active {
@@ -885,14 +1068,24 @@ fn build_eft_quad_entity(
     additive: bool,
     quad_capacity: usize,
 ) -> Option<ComRc<IEntity>> {
+    build_eft_quad_entity_with_dims(loader, scene, texture_rel, additive, quad_capacity).0
+}
+
+fn build_eft_quad_entity_with_dims(
+    loader: &AssetLoader,
+    scene: &ComRc<IScene>,
+    texture_rel: &str,
+    additive: bool,
+    quad_capacity: usize,
+) -> (Option<ComRc<IEntity>>, (u32, u32)) {
     #[cfg(vita)]
     {
         let _ = (loader, scene, texture_rel, additive, quad_capacity);
-        return None;
+        return (None, (32, 32));
     }
     #[cfg(not(vita))]
     {
-        let tex = load_eft_texture(loader, texture_rel);
+        let (tex, dims) = load_eft_texture_with_dims(loader, texture_rel);
         let blend = if additive {
             BlendMode::Additive
         } else {
@@ -950,14 +1143,14 @@ fn build_eft_quad_entity(
         entity.set_rendering_component(Some(Rc::new(rendering)));
         entity.set_visible(false);
         scene.add_entity(entity.clone());
-        Some(entity)
+        (Some(entity), dims)
     }
 }
 
-fn load_eft_texture(
+fn load_eft_texture_with_dims(
     loader: &AssetLoader,
     texture_rel: &str,
-) -> std::sync::Arc<radiance::rendering::TextureDef> {
+) -> (std::sync::Arc<radiance::rendering::TextureDef>, (u32, u32)) {
     let clean = texture_rel.trim().replace('\\', "/");
     if !clean.is_empty() {
         let base = Path::new("/gamedata/effect/tex").join(&clean);
@@ -972,14 +1165,16 @@ fn load_eft_texture(
                 if let Ok(bytes) = loader.vfs().read_to_end(cand) {
                     if let Ok(img) = image::load_from_memory(&bytes) {
                         let rgba = img.to_rgba8();
-                        return TextureStore::get_or_update_straight(&key, || Some(rgba));
+                        let dims = (rgba.width().max(1), rgba.height().max(1));
+                        let tex = TextureStore::get_or_update_straight(&key, || Some(rgba));
+                        return (tex, dims);
                     }
                 }
             }
         }
     }
     // Soft radial glow fallback texture (32x32) when an .eft references a missing texture.
-    TextureStore::get_or_update_straight("pal4-combat:eft_radial_glow", || {
+    let tex = TextureStore::get_or_update_straight("pal4-combat:eft_radial_glow", || {
         let mut img = image::RgbaImage::new(32, 32);
         for y in 0..32u32 {
             for x in 0..32u32 {
@@ -991,7 +1186,8 @@ fn load_eft_texture(
             }
         }
         Some(img)
-    })
+    });
+    (tex, (32, 32))
 }
 
 fn pack_argb_f32(rgba: [f32; 4]) -> u32 {
@@ -1188,6 +1384,525 @@ fn update_cylinder_quad_mesh(
                 });
                 vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
                     *col = argb;
+                });
+            }
+        }
+    });
+}
+
+fn rotate_euler_xyz(v: Vec3, rot_deg: Vec3, extra_yaw_rad: f32) -> Vec3 {
+    let (sx, cx) = rot_deg.x.to_radians().sin_cos();
+    let (sy, cy) = (rot_deg.y.to_radians() + extra_yaw_rad).sin_cos();
+    let (sz, cz) = rot_deg.z.to_radians().sin_cos();
+    // Local Z -> X -> Y rotation
+    let x1 = v.x * cz - v.y * sz;
+    let y1 = v.x * sz + v.y * cz;
+    let z1 = v.z;
+    let y2 = y1 * cx - z1 * sx;
+    let z2 = y1 * sx + z1 * cx;
+    let x2 = x1;
+    Vec3::new(x2 * cy + z2 * sy, y2, -x2 * sy + z2 * cy)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_strip_quad_mesh(
+    entity: &ComRc<IEntity>,
+    visible: bool,
+    capacity: usize,
+    spec: &EftStrip,
+    world_pos: Vec3,
+    yaw_rad: f32,
+    cur_rot: Vec3,
+    cur_scale: Vec3,
+    color_rgba: [f32; 4],
+) {
+    if !visible || capacity == 0 || color_rgba[3] <= 0.005 {
+        entity.set_visible(false);
+        return;
+    }
+    entity.set_visible(true);
+    let Some(rc) = entity.get_rendering_component() else {
+        return;
+    };
+    let Some(ro) = rc.render_objects().first() else {
+        return;
+    };
+    let argb = pack_argb_f32(color_rgba);
+    ro.as_dyn().update_vertices(&|mut vb| {
+        if spec.cylinder_creator {
+            let borders = (spec.cylinder_border_count as usize).clamp(4, 24);
+            let loops = (spec.cylinder_loop_count as usize).clamp(1, 3);
+            let total = (borders * loops).min(capacity);
+            let b_rad = (spec.cylinder_bottom_radius * cur_scale.x).clamp(0.5, 220.0);
+            let t_rad = (spec.cylinder_top_radius * cur_scale.x).clamp(0.5, 220.0);
+            let h = (spec.height * cur_scale.y).clamp(1.0, 320.0);
+            let step = (std::f32::consts::TAU * loops as f32) / total.max(1) as f32;
+            for i in 0..capacity {
+                if i >= total {
+                    clear_quad_vertices(&mut vb, i);
+                    continue;
+                }
+                let t0 = i as f32 / total as f32;
+                let t1 = (i + 1) as f32 / total as f32;
+                let a0 = i as f32 * step;
+                let a1 = (i + 1) as f32 * step;
+                let (s0, c0) = a0.sin_cos();
+                let (s1, c1) = a1.sin_cos();
+                let local_corners = [
+                    Vec3::new(c0 * t_rad, h, s0 * t_rad),
+                    Vec3::new(c1 * t_rad, h, s1 * t_rad),
+                    Vec3::new(c0 * b_rad, 0.0, s0 * b_rad),
+                    Vec3::new(c1 * b_rad, 0.0, s1 * b_rad),
+                ];
+                let uvs = if spec.flip_uv {
+                    [
+                        Vec2::new(0.0, t0),
+                        Vec2::new(0.0, t1),
+                        Vec2::new(1.0, t0),
+                        Vec2::new(1.0, t1),
+                    ]
+                } else {
+                    [
+                        Vec2::new(t0, 0.0),
+                        Vec2::new(t1, 0.0),
+                        Vec2::new(t0, 1.0),
+                        Vec2::new(t1, 1.0),
+                    ]
+                };
+                for c in 0..4 {
+                    let r = rotate_euler_xyz(local_corners[c], cur_rot, yaw_rad);
+                    let vi = i * 4 + c;
+                    vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
+                        *p = Vec3::new(world_pos.x + r.x, world_pos.y + r.y, world_pos.z + r.z);
+                    });
+                    vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
+                        *col = argb;
+                    });
+                    vb.set_component(vi, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
+                        *uv = uvs[c];
+                    });
+                }
+            }
+        } else {
+            let faces = (spec.straight_face_count as usize).clamp(1, capacity);
+            let half_w = (spec.width * 0.5 * cur_scale.x).clamp(1.0, 220.0);
+            let total_h = (spec.height * cur_scale.y).clamp(1.0, 320.0);
+            let seg_h = total_h / faces as f32;
+            for i in 0..capacity {
+                if i >= faces {
+                    clear_quad_vertices(&mut vb, i);
+                    continue;
+                }
+                let y0 = i as f32 * seg_h - total_h * 0.5;
+                let y1 = y0 + seg_h;
+                let v0 = i as f32 / faces as f32;
+                let v1 = (i + 1) as f32 / faces as f32;
+                let local_corners = [
+                    Vec3::new(-half_w, y1, 0.0),
+                    Vec3::new(half_w, y1, 0.0),
+                    Vec3::new(-half_w, y0, 0.0),
+                    Vec3::new(half_w, y0, 0.0),
+                ];
+                let uvs = if spec.flip_uv {
+                    [
+                        Vec2::new(v1, 0.0),
+                        Vec2::new(v1, 1.0),
+                        Vec2::new(v0, 0.0),
+                        Vec2::new(v0, 1.0),
+                    ]
+                } else {
+                    [
+                        Vec2::new(0.0, 1.0 - v1),
+                        Vec2::new(1.0, 1.0 - v1),
+                        Vec2::new(0.0, 1.0 - v0),
+                        Vec2::new(1.0, 1.0 - v0),
+                    ]
+                };
+                for c in 0..4 {
+                    let r = rotate_euler_xyz(local_corners[c], cur_rot, yaw_rad);
+                    let vi = i * 4 + c;
+                    vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
+                        *p = Vec3::new(world_pos.x + r.x, world_pos.y + r.y, world_pos.z + r.z);
+                    });
+                    vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
+                        *col = argb;
+                    });
+                    vb.set_component(vi, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
+                        *uv = uvs[c];
+                    });
+                }
+            }
+        }
+    });
+}
+
+fn update_dynamic_strip_trail(
+    trail: &mut Vec<(Vec3, f32)>,
+    visible: bool,
+    world_pos: Vec3,
+    life: f32,
+    max_samples: usize,
+    dt: f32,
+) {
+    let max_life = life.max(0.05);
+    for (_, age) in trail.iter_mut() {
+        *age += dt;
+    }
+    trail.retain(|(_, age)| *age < max_life);
+    if !visible {
+        return;
+    }
+    let should_push = match trail.last() {
+        None => true,
+        Some((prev, _)) => {
+            let dx = world_pos.x - prev.x;
+            let dy = world_pos.y - prev.y;
+            let dz = world_pos.z - prev.z;
+            dx * dx + dy * dy + dz * dz >= 4.0
+        }
+    };
+    if should_push {
+        trail.push((world_pos, 0.0));
+        if trail.len() > max_samples {
+            trail.remove(0);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_dynamic_strip_quad_mesh(
+    entity: &ComRc<IEntity>,
+    trail: &[(Vec3, f32)],
+    capacity: usize,
+    spec: &EftDynamicStrip,
+    cur_scale: Vec3,
+    color_rgba: [f32; 4],
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    let seg_count = trail.len().saturating_sub(1).min(capacity);
+    if seg_count == 0 {
+        entity.set_visible(false);
+        return;
+    }
+    entity.set_visible(true);
+    let Some(rc) = entity.get_rendering_component() else {
+        return;
+    };
+    let Some(ro) = rc.render_objects().first() else {
+        return;
+    };
+    // Camera forward = cam_right × cam_up
+    let cam_fwd = Vec3::new(
+        cam_right.y * cam_up.z - cam_right.z * cam_up.y,
+        cam_right.z * cam_up.x - cam_right.x * cam_up.z,
+        cam_right.x * cam_up.y - cam_right.y * cam_up.x,
+    );
+    let half_w = (spec.width * 0.5 * cur_scale.x).clamp(1.0, 140.0);
+    let life = spec.life.max(0.05);
+    let base_alpha = if color_rgba[3] <= 0.01 {
+        1.0
+    } else {
+        color_rgba[3]
+    };
+
+    ro.as_dyn().update_vertices(&|mut vb| {
+        for i in 0..capacity {
+            if i >= seg_count {
+                clear_quad_vertices(&mut vb, i);
+                continue;
+            }
+            let (p0, age0) = trail[i];
+            let (p1, age1) = trail[i + 1];
+            let dir = Vec3::new(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+            let mut side = Vec3::new(
+                dir.y * cam_fwd.z - dir.z * cam_fwd.y,
+                dir.z * cam_fwd.x - dir.x * cam_fwd.z,
+                dir.x * cam_fwd.y - dir.y * cam_fwd.x,
+            );
+            let slen = (side.x * side.x + side.y * side.y + side.z * side.z).sqrt();
+            if slen > 1e-4 {
+                side = Vec3::new(
+                    side.x / slen * half_w,
+                    side.y / slen * half_w,
+                    side.z / slen * half_w,
+                );
+            } else {
+                side = Vec3::new(cam_up.x * half_w, cam_up.y * half_w, cam_up.z * half_w);
+            }
+            let a0 = ((1.0 - (age0 / life).clamp(0.0, 1.0)) * base_alpha).clamp(0.0, 1.0);
+            let a1 = ((1.0 - (age1 / life).clamp(0.0, 1.0)) * base_alpha).clamp(0.0, 1.0);
+            let col0 = pack_argb_f32([color_rgba[0], color_rgba[1], color_rgba[2], a0]);
+            let col1 = pack_argb_f32([color_rgba[0], color_rgba[1], color_rgba[2], a1]);
+            let u0 = i as f32 / seg_count as f32;
+            let u1 = (i + 1) as f32 / seg_count as f32;
+            let corners = [
+                (
+                    Vec3::new(p0.x + side.x, p0.y + side.y, p0.z + side.z),
+                    col0,
+                    Vec2::new(u0, 0.0),
+                ),
+                (
+                    Vec3::new(p1.x + side.x, p1.y + side.y, p1.z + side.z),
+                    col1,
+                    Vec2::new(u1, 0.0),
+                ),
+                (
+                    Vec3::new(p0.x - side.x, p0.y - side.y, p0.z - side.z),
+                    col0,
+                    Vec2::new(u0, 1.0),
+                ),
+                (
+                    Vec3::new(p1.x - side.x, p1.y - side.y, p1.z - side.z),
+                    col1,
+                    Vec2::new(u1, 1.0),
+                ),
+            ];
+            for (c, (pos, argb, uv)) in corners.into_iter().enumerate() {
+                let vi = i * 4 + c;
+                vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
+                    *p = pos;
+                });
+                vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
+                    *col = argb;
+                });
+                vb.set_component(vi, VertexComponents::TEXCOORD, |t: &mut Vec2| {
+                    *t = uv;
+                });
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_sequence_anim_quad_mesh(
+    entity: &ComRc<IEntity>,
+    visible: bool,
+    spec: &EftSequenceAnim,
+    grid: (u32, u32),
+    age: f32,
+    world_pos: Vec3,
+    cur_scale: Vec3,
+    color_rgba: [f32; 4],
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    if !visible || color_rgba[3] <= 0.005 {
+        entity.set_visible(false);
+        return;
+    }
+    entity.set_visible(true);
+    let Some(rc) = entity.get_rendering_component() else {
+        return;
+    };
+    let Some(ro) = rc.render_objects().first() else {
+        return;
+    };
+    let cols = grid.0.max(1);
+    let rows = grid.1.max(1);
+    let total_frames = cols * rows;
+    let frame = ((age.max(0.0) * spec.fps.max(1.0)).floor() as u32) % total_frames;
+    let col = frame % cols;
+    let row = frame / cols;
+    let u0 = col as f32 / cols as f32;
+    let u1 = (col + 1) as f32 / cols as f32;
+    let v0 = row as f32 / rows as f32;
+    let v1 = (row + 1) as f32 / rows as f32;
+
+    let half_w = (spec.sub_tex_width * cur_scale.x * 0.5).clamp(2.0, 160.0);
+    let half_h = (spec.sub_tex_height * cur_scale.y * 0.5).clamp(2.0, 160.0);
+    let up = if spec.axis_billboard {
+        Vec3::UP
+    } else {
+        cam_up
+    };
+    let argb = pack_argb_f32(color_rgba);
+    let uvs = [
+        Vec2::new(u0, v0),
+        Vec2::new(u1, v0),
+        Vec2::new(u0, v1),
+        Vec2::new(u1, v1),
+    ];
+    ro.as_dyn().update_vertices(&|mut vb| {
+        write_quad_vertices(&mut vb, 0, world_pos, half_w, half_h, argb, cam_right, up);
+        for (c, uv) in uvs.into_iter().enumerate() {
+            vb.set_component(c, VertexComponents::TEXCOORD, |t: &mut Vec2| {
+                *t = uv;
+            });
+        }
+    });
+}
+
+fn resolve_thunder_end(
+    spec: &EftThunder,
+    targets: &[EftTarget],
+    anchor_pos: Vec3,
+    target_pos: Vec3,
+    yaw_rad: f32,
+) -> Vec3 {
+    if spec.lock_target {
+        return target_pos;
+    }
+    if !spec.target_name.is_empty() {
+        if let Some(t) = targets
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(&spec.target_name))
+        {
+            return transform_point(anchor_pos, yaw_rad, vec3_from(t.position));
+        }
+    }
+    let local_end = Vec3::new(
+        spec.position[0] + spec.target[0],
+        spec.position[1] + spec.target[1],
+        spec.position[2] + spec.target[2],
+    );
+    transform_point(anchor_pos, yaw_rad, local_end)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_thunder_bolt_points(
+    points: &mut Vec<Vec3>,
+    timer: &mut f32,
+    seed: &mut u32,
+    visible: bool,
+    start_world: Vec3,
+    end_world: Vec3,
+    spec: &EftThunder,
+    segments: usize,
+    dt: f32,
+) {
+    if !visible || segments == 0 {
+        points.clear();
+        return;
+    }
+    let step_interval = 1.0 / spec.fps.max(1.0);
+    *timer += dt;
+    if !points.is_empty() && *timer < step_interval {
+        return;
+    }
+    *timer = (*timer - step_interval).max(0.0);
+
+    let dx = end_world.x - start_world.x;
+    let dy = end_world.y - start_world.y;
+    let dz = end_world.z - start_world.z;
+    let bolt_len = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0);
+    let jitter = (spec.range * bolt_len).clamp(2.0, 60.0);
+
+    points.clear();
+    points.reserve(segments + 1);
+    for i in 0..=segments {
+        let t = i as f32 / segments as f32;
+        let base = lerp_vec3(start_world, end_world, t);
+        if i == 0 || i == segments {
+            points.push(base);
+        } else {
+            let env = (t * std::f32::consts::PI).sin();
+            points.push(Vec3::new(
+                base.x + next_rand_signed(seed) * jitter * env,
+                base.y + next_rand_signed(seed) * jitter * env * 0.4,
+                base.z + next_rand_signed(seed) * jitter * env,
+            ));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_thunder_quad_mesh(
+    entity: &ComRc<IEntity>,
+    visible: bool,
+    points: &[Vec3],
+    capacity: usize,
+    spec: &EftThunder,
+    cur_scale: Vec3,
+    color_rgba: [f32; 4],
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    let seg_count = points.len().saturating_sub(1).min(capacity);
+    if !visible || seg_count == 0 || color_rgba[3] <= 0.005 {
+        entity.set_visible(false);
+        return;
+    }
+    entity.set_visible(true);
+    let Some(rc) = entity.get_rendering_component() else {
+        return;
+    };
+    let Some(ro) = rc.render_objects().first() else {
+        return;
+    };
+    let start = points[0];
+    let end = points[points.len() - 1];
+    let bolt_len =
+        ((end.x - start.x).powi(2) + (end.y - start.y).powi(2) + (end.z - start.z).powi(2))
+            .sqrt()
+            .max(10.0);
+    let avg_w = 0.5 * (spec.section_min_width + spec.section_max_width);
+    let half_w = (avg_w * bolt_len * 0.5 * cur_scale.x).clamp(2.0, 40.0);
+    let cam_fwd = Vec3::new(
+        cam_right.y * cam_up.z - cam_right.z * cam_up.y,
+        cam_right.z * cam_up.x - cam_right.x * cam_up.z,
+        cam_right.x * cam_up.y - cam_right.y * cam_up.x,
+    );
+    let argb = pack_argb_f32(color_rgba);
+
+    ro.as_dyn().update_vertices(&|mut vb| {
+        for i in 0..capacity {
+            if i >= seg_count {
+                clear_quad_vertices(&mut vb, i);
+                continue;
+            }
+            let p0 = points[i];
+            let p1 = points[i + 1];
+            let dir = Vec3::new(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+            let mut side = Vec3::new(
+                dir.y * cam_fwd.z - dir.z * cam_fwd.y,
+                dir.z * cam_fwd.x - dir.x * cam_fwd.z,
+                dir.x * cam_fwd.y - dir.y * cam_fwd.x,
+            );
+            let slen = (side.x * side.x + side.y * side.y + side.z * side.z).sqrt();
+            if slen > 1e-4 {
+                side = Vec3::new(
+                    side.x / slen * half_w,
+                    side.y / slen * half_w,
+                    side.z / slen * half_w,
+                );
+            } else {
+                side = Vec3::new(
+                    cam_right.x * half_w,
+                    cam_right.y * half_w,
+                    cam_right.z * half_w,
+                );
+            }
+            let v0 = i as f32 / seg_count as f32;
+            let v1 = (i + 1) as f32 / seg_count as f32;
+            let corners = [
+                (
+                    Vec3::new(p0.x - side.x, p0.y - side.y, p0.z - side.z),
+                    Vec2::new(0.0, v0),
+                ),
+                (
+                    Vec3::new(p0.x + side.x, p0.y + side.y, p0.z + side.z),
+                    Vec2::new(1.0, v0),
+                ),
+                (
+                    Vec3::new(p1.x - side.x, p1.y - side.y, p1.z - side.z),
+                    Vec2::new(0.0, v1),
+                ),
+                (
+                    Vec3::new(p1.x + side.x, p1.y + side.y, p1.z + side.z),
+                    Vec2::new(1.0, v1),
+                ),
+            ];
+            for (c, (pos, uv)) in corners.into_iter().enumerate() {
+                let vi = i * 4 + c;
+                vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
+                    *p = pos;
+                });
+                vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
+                    *col = argb;
+                });
+                vb.set_component(vi, VertexComponents::TEXCOORD, |t: &mut Vec2| {
+                    *t = uv;
                 });
             }
         }
@@ -1468,6 +2183,10 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 particles: vec![],
+                trail: vec![],
+                seq_grid: (1, 1),
+                thunder_points: vec![],
+                thunder_timer: 0.0,
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 30.0, 80.0),
                 cam_base_look_at: Vec3::new(0.0, 20.0, 0.0),
@@ -1492,6 +2211,10 @@ mod tests {
                 emit_seed: 2,
                 rump_accum: 0.0,
                 particles: vec![],
+                trail: vec![],
+                seq_grid: (1, 1),
+                thunder_points: vec![],
+                thunder_timer: 0.0,
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
@@ -1516,6 +2239,10 @@ mod tests {
                 emit_seed: 3,
                 rump_accum: 0.0,
                 particles: vec![],
+                trail: vec![],
+                seq_grid: (1, 1),
+                thunder_points: vec![],
+                thunder_timer: 0.0,
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
@@ -1631,6 +2358,10 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 particles: vec![],
+                trail: vec![],
+                seq_grid: (1, 1),
+                thunder_points: vec![],
+                thunder_timer: 0.0,
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
@@ -1708,6 +2439,10 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 particles: vec![],
+                trail: vec![],
+                seq_grid: (1, 1),
+                thunder_points: vec![],
+                thunder_timer: 0.0,
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
@@ -1811,6 +2546,10 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 particles: vec![],
+                trail: vec![],
+                seq_grid: (1, 1),
+                thunder_points: vec![],
+                thunder_timer: 0.0,
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
@@ -1825,5 +2564,59 @@ mod tests {
         assert!((pos.x - 50.0).abs() < 1e-3);
         assert!((pos.y - 10.0).abs() < 1e-3);
         assert!(!player.active[0].objects[0].particles.is_empty());
+    }
+
+    #[test]
+    fn eft_player_evaluates_dynamic_strip_and_thunder_objects() {
+        let mut trail = Vec::new();
+        update_dynamic_strip_trail(&mut trail, true, Vec3::new(0.0, 0.0, 0.0), 0.5, 8, 0.1);
+        update_dynamic_strip_trail(&mut trail, true, Vec3::new(10.0, 0.0, 0.0), 0.5, 8, 0.1);
+        update_dynamic_strip_trail(&mut trail, true, Vec3::new(20.0, 0.0, 0.0), 0.5, 8, 0.1);
+        assert_eq!(
+            trail.len(),
+            3,
+            "DynamicStrip should accumulate moved trail samples"
+        );
+        // Advance past life (0.5s) while hidden -> all samples expire.
+        update_dynamic_strip_trail(&mut trail, false, Vec3::new(20.0, 0.0, 0.0), 0.5, 8, 0.6);
+        assert!(
+            trail.is_empty(),
+            "DynamicStrip samples should expire after life"
+        );
+
+        let th = EftThunder {
+            position: [0.0, 200.0, 0.0],
+            target: [0.0, -200.0, 0.0],
+            fps: 20.0,
+            range: 0.08,
+            section_min_width: 0.05,
+            section_max_width: 0.1,
+            ..Default::default()
+        };
+        let end = resolve_thunder_end(
+            &th,
+            &[],
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            0.0,
+        );
+        assert!(end.y.abs() < 1e-3);
+        let mut pts = Vec::new();
+        let mut timer = 0.0;
+        let mut seed = 42;
+        update_thunder_bolt_points(
+            &mut pts,
+            &mut timer,
+            &mut seed,
+            true,
+            Vec3::new(0.0, 200.0, 0.0),
+            end,
+            &th,
+            12,
+            0.1,
+        );
+        assert_eq!(pts.len(), 13);
+        assert!((pts[0].y - 200.0).abs() < 1e-3);
+        assert!(pts[12].y.abs() < 1e-3);
     }
 }
