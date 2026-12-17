@@ -254,8 +254,30 @@ impl BattleSimulation {
         };
         let mut init_events = Vec::new();
         sim.apply_everlasting_skills_for_all(&mut init_events);
+        sim.apply_initial_monster_ab_states(&mut init_events);
         sim.initialize_atb_bars();
         Ok(sim)
+    }
+
+    /// Applies initial monster abnormal states (`cbMonsterManager::addMonster`,
+    /// `pal4_dump.exe` `0x533390..0x5333a7`): when `MonsterAbState == 1`, calls
+    /// `addState(17020, self)` on the newly spawned monster.
+    fn apply_initial_monster_ab_states(&mut self, events: &mut Vec<CombatEvent>) {
+        if self.config.monster_ab_states.is_empty() {
+            return;
+        }
+        let targets: Vec<CombatantId> = self
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Enemy)
+            .enumerate()
+            .filter_map(|(idx, c)| {
+                (self.config.monster_ab_states.get(idx).copied() == Some(1)).then_some(c.id)
+            })
+            .collect();
+        for enemy_id in targets {
+            execute_skill_chain(self, enemy_id, 17020, None, 0.0, &[enemy_id], events, 0);
+        }
     }
 
     /// Initializes battle-start ATB bars matching `cbActionSequence::initATB`
@@ -3940,6 +3962,47 @@ mod tests {
         assert_eq!(ambush.combatant(1).unwrap().atb_progress, a1);
         assert_eq!(ambush.combatant(2).unwrap().atb_progress, 1.0);
         assert_eq!(ambush.combatant(3).unwrap().atb_progress, 1.0);
+    }
+
+    #[test]
+    fn monster_ab_state_applies_skill_17020_on_battle_start() {
+        let mut gp = GameplayCatalog::default();
+        gp.skills.insert(
+            17020,
+            crate::openpal4::gameplay::SkillDefinition {
+                kind: 1,
+                trigger: 0,
+                attached: 0,
+                duration: 2,
+                mutex: 0,
+                status: 4, // Sleep
+                function: 9100,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            },
+        );
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![
+                make_combatant(0, CombatSide::Player, 50, 500, 50),
+                make_combatant(1, CombatSide::Enemy, 50, 500, 50),
+                make_combatant(2, CombatSide::Enemy, 50, 500, 50),
+            ],
+            BattleConfig {
+                monster_ab_states: vec![0, 1],
+                ..BattleConfig::default()
+            },
+        );
+        let mut events = Vec::new();
+        sim.apply_initial_monster_ab_states(&mut events);
+        assert!(
+            !sim.combatant(1).unwrap().has_status(StatusKind::Sleep),
+            "enemy with MonsterAbState == 0 must not receive skill 17020"
+        );
+        assert!(
+            sim.combatant(2).unwrap().has_status(StatusKind::Sleep),
+            "enemy with MonsterAbState == 1 must receive skill 17020 (0x533390)"
+        );
     }
 
     #[test]

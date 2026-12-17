@@ -745,6 +745,9 @@ pub struct BattleConfig {
     pub forbidden_skills: std::collections::BTreeSet<(usize, i32)>,
     /// Optional mid-battle scripted dialogue/event triggers (start/turn/boss HP thresholds).
     pub mid_battle_triggers: Vec<MidBattleTrigger>,
+    /// Per-monster initial abnormal state flags (`MonsterAbState` from field encounter;
+    /// `1` applies Skill `17020` per `cbMonsterManager::addMonster` at `0x533390`).
+    pub monster_ab_states: Vec<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -784,6 +787,7 @@ impl Default for BattleConfig {
             allow_defeat_continue: false,
             forbidden_skills: std::collections::BTreeSet::new(),
             mid_battle_triggers: Vec::new(),
+            monster_ab_states: Vec::new(),
         }
     }
 }

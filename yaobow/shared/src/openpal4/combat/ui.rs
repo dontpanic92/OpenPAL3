@@ -1894,18 +1894,22 @@ fn render_command_panel(
                     CeguiButtonState::Normal,
                     1.0,
                 );
+                let has_combat_magic = actor.magics.iter().any(|&mid| {
+                    sim.gameplay
+                        .magics
+                        .get(&mid)
+                        .is_some_and(|m| is_combat_selectable_ai_cmd_type(m.ai_cmd_type))
+                });
+                let has_combat_stunt = actor.stunts.iter().any(|&sid| {
+                    sim.gameplay
+                        .stunts
+                        .get(&sid)
+                        .is_some_and(|s| is_combat_selectable_ai_cmd_type(s.ai_cmd_type))
+                });
                 let btns: [(&str, bool, u8); 6] = [
                     ("BtnAttack", true, 0),
-                    (
-                        "BtnMagic",
-                        !actor.magics.is_empty() && actor.can_use_magic(),
-                        1,
-                    ),
-                    (
-                        "BtnStunt",
-                        !actor.stunts.is_empty() && actor.can_use_stunt(),
-                        2,
-                    ),
+                    ("BtnMagic", has_combat_magic && actor.can_use_magic(), 1),
+                    ("BtnStunt", has_combat_stunt && actor.can_use_stunt(), 2),
                     ("BtnArticle", actor.can_use_item(), 3),
                     ("BtnDefend", true, 4),
                     ("BtnFlee", sim.config.allow_flee, 5),
