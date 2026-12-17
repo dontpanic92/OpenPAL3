@@ -116,82 +116,140 @@ struct EftTaskClock {
     elapsed: Option<f32>,
     finished_at: Option<f32>,
     stop_delay: Option<f32>,
-    scale: Option<EftScaleState>,
+    vector: Option<EftVectorTaskState>,
 }
 
 #[derive(Clone, Copy)]
-struct EftScaleState {
+struct EftVectorTaskParams {
+    target: [f32; 3],
+    stop_target: [f32; 3],
+    end_velocity: Option<[f32; 3]>,
+    absolute: bool,
+    rollback: bool,
+    expect_time: f32,
+    time_bias: f32,
+    intervals: [f32; 2],
+}
+
+impl EftVectorTaskParams {
+    fn from_task(task: &fileformats::pal4::eft::EftTask) -> Self {
+        let (target, stop_target, end_velocity, absolute, rollback, time_bias, intervals) =
+            match task.kind {
+                EftTaskKind::Scale {
+                    scale,
+                    rollback,
+                    time_bias,
+                    interval,
+                    interval2,
+                    is_absolute_target,
+                } => (
+                    scale,
+                    scale,
+                    None,
+                    is_absolute_target,
+                    rollback,
+                    time_bias,
+                    [interval, interval2],
+                ),
+                EftTaskKind::Rotate {
+                    angle,
+                    add_velocity,
+                    end_velocity,
+                    rollback,
+                    time_bias,
+                    interval,
+                    interval2,
+                    is_absolute_target,
+                    ..
+                } => (
+                    angle,
+                    end_velocity,
+                    add_velocity.then_some(end_velocity),
+                    is_absolute_target,
+                    rollback,
+                    time_bias,
+                    [interval, interval2],
+                ),
+                _ => unreachable!(),
+            };
+        Self {
+            target,
+            stop_target,
+            end_velocity,
+            absolute,
+            rollback,
+            expect_time: task.expect_time,
+            time_bias,
+            intervals,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct EftVectorTaskState {
     start: [f32; 3],
     velocity: [f32; 3],
+    acceleration: [f32; 3],
     duration: f32,
     elapsed: f32,
     returning: bool,
     interval_elapsed: Option<f32>,
 }
 
-impl EftScaleState {
-    fn new(task: &fileformats::pal4::eft::EftTask, current: &Vec3, seed: &mut u32) -> Self {
-        let EftTaskKind::Scale {
-            scale,
-            rollback,
-            time_bias,
-            is_absolute_target,
-            ..
-        } = task.kind
-        else {
-            unreachable!()
-        };
-        let duration = if rollback {
-            scale_leg_duration(task.expect_time, time_bias, seed)
+impl EftVectorTaskState {
+    fn new(params: &EftVectorTaskParams, current: &Vec3, seed: &mut u32) -> Self {
+        let duration = if params.rollback {
+            task_leg_duration(params.expect_time, params.time_bias, seed)
         } else {
-            task.expect_time
+            params.expect_time
         };
         let mut state = Self {
             start: [current.x, current.y, current.z],
             velocity: [0.0; 3],
+            acceleration: [0.0; 3],
             duration,
             elapsed: 0.0,
             returning: false,
             interval_elapsed: None,
         };
-        state.set_velocity(scale, is_absolute_target);
+        state.set_velocity(params);
         state
     }
 
-    fn set_velocity(&mut self, target: [f32; 3], absolute: bool) {
+    fn set_velocity(&mut self, params: &EftVectorTaskParams) {
         for i in 0..3 {
-            self.velocity[i] = if absolute {
+            self.velocity[i] = if params.absolute {
                 if self.duration != 0.0 {
-                    (target[i] - self.start[i]) / self.duration
+                    (params.target[i] - self.start[i]) / self.duration
                 } else {
                     0.0
                 }
             } else {
-                target[i]
+                params.target[i]
+            };
+            self.acceleration[i] = if !params.absolute && self.duration != 0.0 {
+                params
+                    .end_velocity
+                    .map_or(0.0, |end| (end[i] - params.target[i]) / self.duration)
+            } else {
+                0.0
             };
         }
     }
 
     fn update(
         &mut self,
-        task: &fileformats::pal4::eft::EftTask,
+        params: &EftVectorTaskParams,
         current: &mut Vec3,
         dt: f32,
         seed: &mut u32,
     ) {
-        let EftTaskKind::Scale {
-            scale,
-            rollback,
-            time_bias,
-            interval,
-            interval2,
-            is_absolute_target,
-        } = task.kind
-        else {
-            unreachable!()
-        };
         if let Some(elapsed) = self.interval_elapsed.as_mut() {
-            let interval = if self.returning { interval } else { interval2 };
+            let interval = if self.returning {
+                params.intervals[0]
+            } else {
+                params.intervals[1]
+            };
             // Native tests the hold clock before adding this frame's delta.
             if *elapsed < interval {
                 *elapsed += dt;
@@ -199,7 +257,7 @@ impl EftScaleState {
             }
             self.interval_elapsed = None;
         }
-        let step = if rollback || is_absolute_target {
+        let step = if params.rollback || params.absolute {
             let next = self.elapsed + dt;
             if next >= self.duration {
                 let remaining = self.duration - self.elapsed;
@@ -212,10 +270,14 @@ impl EftScaleState {
         } else {
             dt
         };
+        // Rotation's Add_Vel updates velocity before applying the frame's turn.
+        for i in 0..3 {
+            self.velocity[i] += self.acceleration[i] * step;
+        }
         current.x += self.velocity[0] * step;
         current.y += self.velocity[1] * step;
         current.z += self.velocity[2] * step;
-        if rollback && self.elapsed >= self.duration {
+        if params.rollback && self.elapsed >= self.duration {
             // Overshoot is discarded; at most one leg ends per running tick.
             self.elapsed = 0.0;
             self.returning = !self.returning;
@@ -223,20 +285,20 @@ impl EftScaleState {
                 for v in &mut self.velocity {
                     *v = -*v;
                 }
-                if is_absolute_target {
-                    *current = Vec3::new(scale[0], scale[1], scale[2]);
+                if params.absolute {
+                    *current = Vec3::new(params.target[0], params.target[1], params.target[2]);
                 }
             } else {
                 *current = Vec3::new(self.start[0], self.start[1], self.start[2]);
-                self.duration = scale_leg_duration(task.expect_time, time_bias, seed);
-                self.set_velocity(scale, is_absolute_target);
+                self.duration = task_leg_duration(params.expect_time, params.time_bias, seed);
+                self.set_velocity(params);
             }
             self.interval_elapsed = Some(0.0);
         }
     }
 }
 
-fn scale_leg_duration(expect_time: f32, bias: f32, seed: &mut u32) -> f32 {
+fn task_leg_duration(expect_time: f32, bias: f32, seed: &mut u32) -> f32 {
     // PAL4's CRT rand (0x6751e8); the return leg reuses the outbound draw.
     *seed = seed.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
     let random = (*seed >> 16) & 0x7fff;
@@ -1299,7 +1361,6 @@ fn update_instance(
             }
         } else {
             obj.cur_pos = obj.base_pos;
-            obj.cur_rot = obj.base_rot;
             obj.cur_color = obj.base_color;
             obj.cam_cur_pos = obj.cam_base_pos;
             obj.cam_cur_look_at = obj.cam_base_look_at;
@@ -1493,61 +1554,31 @@ fn update_instance(
                     );
                 }
             }
-            EftTaskKind::Scale {
-                scale,
-                is_absolute_target,
-                ..
-            } => {
+            EftTaskKind::Scale { .. } | EftTaskKind::Rotate { .. } => {
+                let params = EftVectorTaskParams::from_task(st.task);
+                let current = if matches!(st.task.kind, EftTaskKind::Scale { .. }) {
+                    &mut obj_rt.cur_scale
+                } else {
+                    &mut obj_rt.cur_rot
+                };
                 if just_started {
-                    clock.scale = Some(EftScaleState::new(
-                        st.task,
-                        &obj_rt.cur_scale,
+                    clock.vector = Some(EftVectorTaskState::new(
+                        &params,
+                        current,
                         out.task_random_seed,
                     ));
                 } else if active_window {
-                    if let Some(state) = clock.scale.as_mut() {
-                        state.update(st.task, &mut obj_rt.cur_scale, dt, out.task_random_seed);
+                    if let Some(state) = clock.vector.as_mut() {
+                        state.update(&params, current, dt, out.task_random_seed);
                     }
-                    if just_completed && *is_absolute_target {
-                        obj_rt.cur_scale = Vec3::new(scale[0], scale[1], scale[2]);
+                    if just_completed && params.absolute {
+                        *current = Vec3::new(
+                            params.stop_target[0],
+                            params.stop_target[1],
+                            params.stop_target[2],
+                        );
                     }
                 }
-            }
-            EftTaskKind::Rotate {
-                angle,
-                rollback,
-                is_absolute_target,
-                ..
-            } => {
-                let k = if *rollback {
-                    1.0 - (2.0 * progress - 1.0).abs()
-                } else {
-                    progress
-                };
-                let dur = (st.end_time - st.start_time).max(0.0);
-                let delta = if *is_absolute_target {
-                    // `Attr_Task_Rotate_Result > 0` (`pal4_dump.exe` `0x620a96..0x620ac3`):
-                    // `vel = (dest - base) / expect_time`, reaching `angle` at `k == 1`.
-                    Vec3::new(
-                        (angle[0] - obj_rt.base_rot.x) * k,
-                        (angle[1] - obj_rt.base_rot.y) * k,
-                        (angle[2] - obj_rt.base_rot.z) * k,
-                    )
-                } else {
-                    // `Attr_Task_Rotate_Result <= 0` (`0x620ac5..0x620ada`):
-                    // `angle` is angular velocity in degrees/sec.
-                    let elapsed = if dur > 1e-4 {
-                        dur * k
-                    } else {
-                        (t - st.start_time).max(0.0)
-                    };
-                    Vec3::new(angle[0] * elapsed, angle[1] * elapsed, angle[2] * elapsed)
-                };
-                obj_rt.cur_rot = Vec3::new(
-                    obj_rt.cur_rot.x + delta.x,
-                    obj_rt.cur_rot.y + delta.y,
-                    obj_rt.cur_rot.z + delta.z,
-                );
             }
             EftTaskKind::Revolute { angle, .. } => {
                 // Native `RevoluteTask::Update` (`pal4_dump.exe` `0x61fcf0..0x61fd0d`):
@@ -3768,8 +3799,13 @@ mod tests {
                     expect_time: 4.0,
                     kind: EftTaskKind::Rotate {
                         angle: [0.0, 90.0, 0.0],
+                        add_velocity: false,
+                        end_velocity: [0.0; 3],
                         locked_look_at: false,
                         rollback: false,
+                        time_bias: 0.0,
+                        interval: 0.0,
+                        interval2: 0.0,
                         is_absolute_target: false,
                     },
                 },
@@ -4547,7 +4583,7 @@ mod tests {
     fn eft_scale_bias_draw_is_shared_by_both_legs_and_redrawn_after_return() {
         let mut player = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
         player.update(0.0);
-        let first_duration = player.active[0].task_clocks[0].scale.unwrap().duration;
+        let first_duration = player.active[0].task_clocks[0].vector.unwrap().duration;
         let expected = 0.75 + 0.5 * (41.0 / 32767.0);
         assert!((first_duration - expected).abs() < 1e-6);
         let first_seed = player.task_random_seed;
@@ -4555,12 +4591,12 @@ mod tests {
         assert_eq!(player.active[0].objects[0].cur_scale.x, 3.5);
         assert_eq!(player.task_random_seed, first_seed);
         assert_eq!(
-            player.active[0].task_clocks[0].scale.unwrap().duration,
+            player.active[0].task_clocks[0].vector.unwrap().duration,
             first_duration
         );
         player.update(first_duration);
         assert_eq!(player.active[0].objects[0].cur_scale.x, 1.5);
-        let next_duration = player.active[0].task_clocks[0].scale.unwrap().duration;
+        let next_duration = player.active[0].task_clocks[0].vector.unwrap().duration;
         let expected = 0.75 + 0.5 * (18467.0 / 32767.0);
         assert!((next_duration - expected).abs() < 1e-6);
         player.update(next_duration * 0.5);
@@ -4593,6 +4629,118 @@ mod tests {
             },
         }];
         parent.task_clocks = vec![EftTaskClock::default()];
+        player
+    }
+
+    #[test]
+    fn eft_rotation_accelerates_before_turning_and_preserves_its_finished_pose() {
+        let mut player = rotation_task_player(EftTaskKind::Rotate {
+            angle: [0.0, 500.0, 0.0],
+            add_velocity: true,
+            end_velocity: [0.0, 1000.0, 0.0],
+            rollback: false,
+            locked_look_at: false,
+            time_bias: 0.0,
+            interval: 0.0,
+            interval2: 0.0,
+            is_absolute_target: false,
+        });
+        player.update(0.0);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 10.0);
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 385.0);
+        player.update(0.75);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 1228.75);
+        player.update(0.25);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 1228.75);
+    }
+
+    #[test]
+    fn eft_rotation_target_captures_current_pose_but_stop_snaps_to_add_vel_vector() {
+        let mut player = rotation_task_player(EftTaskKind::Rotate {
+            angle: [0.0, 90.0, 0.0],
+            add_velocity: false,
+            end_velocity: [0.0, 30.0, 0.0],
+            rollback: false,
+            locked_look_at: false,
+            time_bias: 0.0,
+            interval: 0.0,
+            interval2: 0.0,
+            is_absolute_target: true,
+        });
+        player.active[0].objects[0].cur_rot.y = 70.0;
+        player.update(0.0);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 70.0);
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 80.0);
+        player.update(0.75);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 30.0);
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 30.0);
+        restart_instance(&mut player.active[0]);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 10.0);
+        assert!(player.active[0].task_clocks[0].vector.is_none());
+    }
+
+    #[test]
+    fn eft_rotation_rollback_repeats_legs_and_holds_without_completing() {
+        let mut player = rotation_task_player(EftTaskKind::Rotate {
+            angle: [0.0, 90.0, 0.0],
+            add_velocity: false,
+            end_velocity: [0.0; 3],
+            rollback: true,
+            locked_look_at: false,
+            time_bias: 0.0,
+            interval: 0.5,
+            interval2: 0.25,
+            is_absolute_target: false,
+        });
+        player.update(0.0);
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 55.0);
+        player.update(0.75);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 100.0);
+        player.update(0.75);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 100.0);
+        player.update(1.25);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 10.0);
+        player.update(0.25);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 10.0);
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 55.0);
+        assert!(player.active[0].task_clocks[0].finished_at.is_none());
+    }
+
+    #[test]
+    fn eft_rotation_return_negates_velocity_but_not_acceleration() {
+        let mut player = rotation_task_player(EftTaskKind::Rotate {
+            angle: [0.0; 3],
+            add_velocity: true,
+            end_velocity: [0.0, 100.0, 0.0],
+            rollback: true,
+            locked_look_at: false,
+            time_bias: 0.0,
+            interval: 0.0,
+            interval2: 0.0,
+            is_absolute_target: false,
+        });
+        player.update(0.0);
+        player.update(0.5);
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 85.0);
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 60.0);
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 10.0);
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cur_rot.y, 35.0);
+    }
+
+    fn rotation_task_player(kind: EftTaskKind) -> EftCombatPlayer {
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        Rc::make_mut(&mut player.active[0].effect).tasks[0].kind = kind;
+        player.active[0].objects[0].base_rot = Vec3::new(0.0, 10.0, 0.0);
+        player.active[0].objects[0].cur_rot = Vec3::new(0.0, 10.0, 0.0);
         player
     }
 

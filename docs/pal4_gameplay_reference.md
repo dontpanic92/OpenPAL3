@@ -8100,3 +8100,74 @@ build. An isolated macOS live smoke test reached command selection after
 the intro, executed an attack against monster 2500 (HP 70 to 53), and
 returned to command selection without an action lock. This verifies local
 integration, not visual or behavioral equivalence to a running original.
+
+#### Combat EFT Rotation Task Phases (Partial Implementation)
+
+Clean-room tracing of `pal4_dump.exe` extends the captured, incremental
+task state from Scale to Rotate, but does not establish parity for the
+object-specific rotation adapters or their rendered geometry.
+
+Reader `0x00620710` maps `Attr_Add_Vel` to `+0x49` and its XYZ vector
+(`Attr_Add_Vel_x/y/z`) to `+0x5c..+0x64`. The primary authored rotation is
+at `+0x50..+0x58`. Rollback, time bias and the two holds are stored at
+`+0x84`, `+0x90`, `+0x98` and `+0xa4`, respectively.
+
+Start `0x00620a00` captures the current rotation at `+0xac..+0xb4`.
+Target mode computes `(primary_rotation - captured_rotation) / duration`;
+velocity mode starts with the primary vector as angular velocity.
+When velocity mode has `Attr_Add_Vel` enabled, acceleration is
+`(end_velocity - initial_velocity) / duration`
+(`0x00620add..0x00620b0d`).
+
+Update `0x00620b50` uses the following rules:
+
+- It adds `acceleration * step` to velocity **before** applying
+  `velocity * step` to rotation. This is frame-dependent velocity-first
+  integration, not an analytical quadratic interpolation.
+- Ordinary velocity tasks use the full final frame delta, including
+  overshoot of their expectation. Target and rollback tasks clamp their
+  movement step to the remaining leg duration.
+- Rollback repeatedly runs full-duration outbound and return legs with
+  the same prechecked hold clocks and discarded overshoot as Scale.
+  At the outbound boundary it negates velocity **without negating
+  acceleration**, and target mode snaps to the primary rotation.
+- At the return boundary it restores the startup capture, chooses the
+  next duration and rebuilds the initial velocity/acceleration. The CRT
+  draw sites `0x00620a64` and `0x00620daa` confirm one draw on Start and
+  one after each return, not a separate draw for the return leg.
+
+Completion Stop `0x00620ea0` has a non-obvious difference from Scale:
+target-mode Rotate writes the **`Attr_Add_Vel` vector**, not the primary
+rotation, as its final pose. This happens even with the acceleration flag
+disabled. The decoder therefore retains that vector independently of the
+flag. Velocity-mode Stop leaves the accumulated rotation untouched.
+
+The combat player now shares the phase implementation between Scale and
+Rotate, keeps current rotations between updates, and implements the
+rotation-specific acceleration and completion snap. An audit of the 499
+owned EFT trees finds **846 Rotate tasks**, **24** with `Attr_Add_Vel`,
+**24** with rollback, and **10** in target mode. First and second holds
+are nonzero on 48 tasks each; no authored rotation time bias, inheritance
+flag, or `LockedLookAt` flag is nonzero.
+
+The remaining adapter gap is concrete, not just missing visual acceptance:
+the billboard rotation getter `0x00605270` exposes its stored X angle
+and zero Y/Z, and its additive setter `0x00605340` changes only that X
+channel. Generic Euler accumulation is not a substitute for these
+per-object interfaces. Clump matrix/Euler conventions, nested full-axis
+rotations and camera orientation need their own tracing. Rotate Stop also
+queries `StartCameraTask` and restores the authored `LockedLookAt` flag
+through camera-interface `+0x14` (`0x00620ec4..0x00620eee`); the combat
+player does not yet implement that restoration.
+
+Focused regressions cover velocity-first acceleration and final-frame
+overshoot, current-pose capture, the distinct completion snap, repeat/hold
+boundaries, unchanged return acceleration, persisted final poses and replay
+reset. Shared process-global RNG state, inherited scheduling, object
+adapters, owner/loop cleanup and original-game visual comparisons remain
+open; this milestone does not close the rollback-parity todo.
+
+Validation passes 125 combat unit tests, five combat E2E tests, nine EFT
+decoder/corpus tests (all 499 original EFTs), the game build and targeted
+format/whitespace checks. No new running-original visual comparison was
+performed for this slice.

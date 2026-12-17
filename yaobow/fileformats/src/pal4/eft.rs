@@ -225,8 +225,15 @@ pub enum EftTaskKind {
     },
     Rotate {
         angle: [f32; 3],
+        add_velocity: bool,
+        /// Angular velocity at the end of a leg; target-mode Stop also writes
+        /// this vector as the final rotation, even when `add_velocity` is false.
+        end_velocity: [f32; 3],
         locked_look_at: bool,
         rollback: bool,
+        time_bias: f32,
+        interval: f32,
+        interval2: f32,
         /// Native `Attr_Task_Rotate_Result > 0` (`pal4_dump.exe` `0x620751`, `0x620a96..0x620ad7`):
         /// `true` (`1`) interpolates to `angle` as an absolute destination;
         /// `false` (`0`) applies `angle` as angular velocity in degrees/sec.
@@ -546,8 +553,13 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         },
         "RotateTask" => EftTaskKind::Rotate {
             angle: prop_vec3(node, "Attr_Task_Rotate", [0.0; 3]),
+            add_velocity: prop_i32(node, "Attr_Add_Vel", 0) > 0,
+            end_velocity: prop_vec3(node, "Attr_Add_Vel", [0.0; 3]),
             locked_look_at: prop_i32(node, "Attr_Task_Rotate_LockedLookAt", 0) != 0,
             rollback: prop_i32(node, "Attr_Task_Rotate_Rollback", 0) != 0,
+            time_bias: prop_f32(node, "Attr_Task_Rotate_Time_Bias", 0.0),
+            interval: prop_f32(node, "Attr_Time_Interval", 0.0),
+            interval2: prop_f32(node, "Attr_Time_Interval2", 0.0),
             is_absolute_target: prop_i32(node, "Attr_Task_Rotate_Result", 0) > 0,
         },
         "ScaleTask" => EftTaskKind::Scale {
@@ -1136,6 +1148,56 @@ mod tests {
         };
         assert!(rollback && is_absolute_target);
         assert_eq!((time_bias, interval, interval2), (0.25, 0.5, 0.75));
+    }
+
+    #[test]
+    fn decode_preserves_rotation_acceleration_and_rollback_parameters() {
+        let parameters = node(
+            "RotateTask",
+            vec![
+                integer("Attr_Add_Vel", 1),
+                integer("Attr_Task_Rotate_Rollback", 1),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Task_Rotate_y".into(),
+                    value: 500.0,
+                }),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Add_Vel_y".into(),
+                    value: 1000.0,
+                }),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Task_Rotate_Time_Bias".into(),
+                    value: 0.25,
+                }),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Time_Interval".into(),
+                    value: 2.0,
+                }),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Time_Interval2".into(),
+                    value: 1.0,
+                }),
+            ],
+            vec![],
+        );
+        let parsed = EftFile::read(&encode(&[parameters])).unwrap();
+        let EftTaskKind::Rotate {
+            angle,
+            add_velocity,
+            end_velocity,
+            rollback,
+            time_bias,
+            interval,
+            interval2,
+            ..
+        } = decode_task(0, &parsed.root).kind
+        else {
+            panic!("expected rotation task");
+        };
+        assert!(add_velocity && rollback);
+        assert_eq!(angle, [0.0, 500.0, 0.0]);
+        assert_eq!(end_velocity, [0.0, 1000.0, 0.0]);
+        assert_eq!((time_bias, interval, interval2), (0.25, 2.0, 1.0));
     }
 
     #[test]
