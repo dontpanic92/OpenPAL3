@@ -851,48 +851,88 @@ impl EftCombatPlayer {
                             );
                         }
                     }
-                    EftTaskKind::Scale { scale, rollback } => {
-                        let k = if *rollback {
-                            1.0 - (2.0 * progress - 1.0).abs()
-                        } else {
-                            progress
-                        };
-                        let dst = Vec3::new(
-                            if scale[0].abs() > 1e-3 {
-                                scale[0]
-                            } else {
-                                obj_rt.base_scale.x
-                            },
-                            if scale[1].abs() > 1e-3 {
-                                scale[1]
-                            } else {
-                                obj_rt.base_scale.y
-                            },
-                            if scale[2].abs() > 1e-3 {
-                                scale[2]
-                            } else {
-                                obj_rt.base_scale.z
-                            },
-                        );
-                        obj_rt.cur_scale = lerp_vec3(obj_rt.base_scale, dst, k);
-                    }
-                    EftTaskKind::Rotate {
-                        angle, rollback, ..
+                    EftTaskKind::Scale {
+                        scale,
+                        rollback,
+                        is_absolute_target,
                     } => {
                         let k = if *rollback {
                             1.0 - (2.0 * progress - 1.0).abs()
                         } else {
                             progress
                         };
-                        let delta = Vec3::new(angle[0] * k, angle[1] * k, angle[2] * k);
+                        let dur = (st.end_time - st.start_time).max(0.0);
+                        let delta = if *is_absolute_target {
+                            // `Attr_Task_Scale_Result > 0` (`pal4_dump.exe` `0x6226dc..0x62270b`):
+                            // `vel = (dest - base) / expect_time`, reaching `scale` at `k == 1`.
+                            Vec3::new(
+                                (scale[0] - obj_rt.base_scale.x) * k,
+                                (scale[1] - obj_rt.base_scale.y) * k,
+                                (scale[2] - obj_rt.base_scale.z) * k,
+                            )
+                        } else {
+                            // `Attr_Task_Scale_Result <= 0` (`0x62270f..0x622722`):
+                            // `scale` is velocity in scale-units/sec.
+                            let elapsed = if dur > 1e-4 {
+                                dur * k
+                            } else {
+                                (t - st.start_time).max(0.0)
+                            };
+                            Vec3::new(scale[0] * elapsed, scale[1] * elapsed, scale[2] * elapsed)
+                        };
+                        obj_rt.cur_scale = Vec3::new(
+                            obj_rt.cur_scale.x + delta.x,
+                            obj_rt.cur_scale.y + delta.y,
+                            obj_rt.cur_scale.z + delta.z,
+                        );
+                    }
+                    EftTaskKind::Rotate {
+                        angle,
+                        rollback,
+                        is_absolute_target,
+                        ..
+                    } => {
+                        let k = if *rollback {
+                            1.0 - (2.0 * progress - 1.0).abs()
+                        } else {
+                            progress
+                        };
+                        let dur = (st.end_time - st.start_time).max(0.0);
+                        let delta = if *is_absolute_target {
+                            // `Attr_Task_Rotate_Result > 0` (`pal4_dump.exe` `0x620a96..0x620ac3`):
+                            // `vel = (dest - base) / expect_time`, reaching `angle` at `k == 1`.
+                            Vec3::new(
+                                (angle[0] - obj_rt.base_rot.x) * k,
+                                (angle[1] - obj_rt.base_rot.y) * k,
+                                (angle[2] - obj_rt.base_rot.z) * k,
+                            )
+                        } else {
+                            // `Attr_Task_Rotate_Result <= 0` (`0x620ac5..0x620ada`):
+                            // `angle` is angular velocity in degrees/sec.
+                            let elapsed = if dur > 1e-4 {
+                                dur * k
+                            } else {
+                                (t - st.start_time).max(0.0)
+                            };
+                            Vec3::new(angle[0] * elapsed, angle[1] * elapsed, angle[2] * elapsed)
+                        };
                         obj_rt.cur_rot = Vec3::new(
-                            obj_rt.base_rot.x + delta.x,
-                            obj_rt.base_rot.y + delta.y,
-                            obj_rt.base_rot.z + delta.z,
+                            obj_rt.cur_rot.x + delta.x,
+                            obj_rt.cur_rot.y + delta.y,
+                            obj_rt.cur_rot.z + delta.z,
                         );
                     }
                     EftTaskKind::Revolute { angle, .. } => {
-                        let yaw_deg = angle[1] * progress;
+                        // Native `RevoluteTask::Update` (`pal4_dump.exe` `0x61fcf0..0x61fd0d`):
+                        // `Angle_x/y/z` are angular velocities in degrees/sec (`dt * Angle`),
+                        // NOT total degrees over `Expect_Time`.
+                        let dur = (st.end_time - st.start_time).max(0.0);
+                        let elapsed = if dur > 1e-4 {
+                            (t - st.start_time).clamp(0.0, dur)
+                        } else {
+                            (t - st.start_time).max(0.0)
+                        };
+                        let yaw_deg = angle[1] * elapsed;
                         let yaw = yaw_deg.to_radians();
                         let rel = Vec3::new(
                             obj_rt.cam_cur_pos.x - obj_rt.cam_cur_look_at.x,
@@ -3128,9 +3168,113 @@ mod tests {
             cam.eye.z
         );
         assert!(
-            (cam.eye.x - (-5.0)).abs() > 0.5,
-            "RevoluteTask orbit must not be overwritten by PositionTask (x={})",
+            (cam.eye.x - (-5.0)).abs() > 25.0,
+            "RevoluteTask (-5 deg/s * 6s = -30 deg) must orbit ~35 units in X (got x={})",
             cam.eye.x
+        );
+    }
+
+    #[test]
+    fn scale_and_rotate_tasks_respect_result_velocity_vs_target() {
+        let effect = Rc::new(EftEffect {
+            camera_start: 0.0,
+            distance_clip: 0.0,
+            objects: vec![EftObject {
+                label: "obj".into(),
+                kind: EftObjectKind::Other {
+                    class_name: "MeshObj".into(),
+                    position: [0.0; 3],
+                },
+            }],
+            tasks: vec![
+                // Result == 0 -> velocity: +0.5 scale/sec over 4.0s => at t=2.0s, +1.0 => 2.0
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 4.0,
+                    kind: EftTaskKind::Scale {
+                        scale: [0.5, 0.0, 0.0],
+                        rollback: false,
+                        is_absolute_target: false,
+                    },
+                },
+                // Result == 0 -> angular velocity: 90 deg/sec over 4.0s => at t=2.0s, +180 deg
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 4.0,
+                    kind: EftTaskKind::Rotate {
+                        angle: [0.0, 90.0, 0.0],
+                        locked_look_at: false,
+                        rollback: false,
+                        is_absolute_target: false,
+                    },
+                },
+            ],
+            targets: vec![],
+        });
+
+        let mut player = EftCombatPlayer::new();
+        player.active.push(ActiveEftInstance {
+            tag: None,
+            non_blocking: true,
+            looping: false,
+            duration: 4.0,
+            fired_tasks: vec![false; effect.tasks.len()],
+            effect,
+            anchor_pos: Vec3::new(0.0, 0.0, 0.0),
+            target_pos: Vec3::new(0.0, 0.0, 0.0),
+            yaw_rad: 0.0,
+            age: 0.0,
+            end_act_fired: false,
+            objects: vec![EftObjectRuntime {
+                visible: true,
+                base_pos: Vec3::new(0.0, 0.0, 0.0),
+                base_rot: Vec3::new(0.0, 10.0, 0.0),
+                base_scale: Vec3::new(1.0, 1.0, 1.0),
+                base_color: [1.0; 4],
+                cur_pos: Vec3::new(0.0, 0.0, 0.0),
+                cur_rot: Vec3::new(0.0, 10.0, 0.0),
+                cur_scale: Vec3::new(1.0, 1.0, 1.0),
+                cur_color: [1.0; 4],
+                entity: None,
+                clump_slot: None,
+                quad_entity: None,
+                quad_capacity: 0,
+                particles: vec![],
+                emit_accum: 0.0,
+                emit_seed: 1,
+                rump_accum: 0.0,
+                trail: vec![],
+                seq_grid: (1, 1),
+                thunder_points: vec![],
+                thunder_timer: 0.0,
+                camera_active: false,
+                cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
+                cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
+                cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
+                cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
+            }],
+        });
+
+        player.update(2.0);
+        let obj = &player.active[0].objects[0];
+        assert!(
+            (obj.cur_scale.x - 2.0).abs() < 1e-3,
+            "got {}",
+            obj.cur_scale.x
+        );
+        assert!(
+            (obj.cur_scale.y - 1.0).abs() < 1e-3,
+            "got {}",
+            obj.cur_scale.y
+        );
+        assert!(
+            (obj.cur_rot.y - 190.0).abs() < 1e-3,
+            "got {}",
+            obj.cur_rot.y
         );
     }
 

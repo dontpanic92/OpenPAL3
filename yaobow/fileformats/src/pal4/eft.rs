@@ -223,10 +223,18 @@ pub enum EftTaskKind {
         angle: [f32; 3],
         locked_look_at: bool,
         rollback: bool,
+        /// Native `Attr_Task_Rotate_Result > 0` (`pal4_dump.exe` `0x620751`, `0x620a96..0x620ad7`):
+        /// `true` (`1`) interpolates to `angle` as an absolute destination;
+        /// `false` (`0`) applies `angle` as angular velocity in degrees/sec.
+        is_absolute_target: bool,
     },
     Scale {
         scale: [f32; 3],
         rollback: bool,
+        /// Native `Attr_Task_Scale_Result > 0` (`pal4_dump.exe` `0x6224b0`, `0x6226dc..0x622722`):
+        /// `true` (`1`) interpolates to `scale` as an absolute target scale;
+        /// `false` (`0`) applies `scale` as scale velocity in units/sec.
+        is_absolute_target: bool,
     },
     ChangeColor {
         end_rgba: [u8; 4],
@@ -528,10 +536,12 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             angle: prop_vec3(node, "Attr_Task_Rotate", [0.0; 3]),
             locked_look_at: prop_i32(node, "Attr_Task_Rotate_LockedLookAt", 0) != 0,
             rollback: prop_i32(node, "Attr_Task_Rotate_Rollback", 0) != 0,
+            is_absolute_target: prop_i32(node, "Attr_Task_Rotate_Result", 0) > 0,
         },
         "ScaleTask" => EftTaskKind::Scale {
-            scale: prop_vec3(node, "Attr_Task_Scale", [1.0; 3]),
+            scale: prop_vec3(node, "Attr_Task_Scale", [0.0; 3]),
             rollback: prop_i32(node, "Attr_Task_Scale_Rollback", 0) != 0,
+            is_absolute_target: prop_i32(node, "Attr_Task_Scale_Result", 0) > 0,
         },
         "ChangeColorTask" => EftTaskKind::ChangeColor {
             end_rgba: prop_rgba(node, "Attr_Task_ChangeColor_End", [255, 255, 255, 255]),
