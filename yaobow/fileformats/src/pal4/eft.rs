@@ -214,7 +214,10 @@ pub enum EftTaskKind {
         target: [f32; 3],
         face_target: bool,
         rollback: bool,
-        result_relative: bool,
+        /// Native `Attr_Task_Position_Result > 0` (`pal4_dump.exe` `0x6257c7`, `0x625e71..0x625ef3`):
+        /// `true` (`1`) interpolates to `target` as an absolute destination `(target - start) / expect_time`;
+        /// `false` (`0`) applies `target` directly as velocity in units/sec (`start + target * elapsed`).
+        is_absolute_target: bool,
     },
     Rotate {
         angle: [f32; 3],
@@ -519,7 +522,7 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             target: prop_vec3(node, "Attr_Task_Position", [0.0; 3]),
             face_target: prop_i32(node, "Attr_Task_Position_Face_Target", 0) != 0,
             rollback: prop_i32(node, "Attr_Task_Position_Rollback", 0) != 0,
-            result_relative: prop_i32(node, "Attr_Task_Position_Result", 0) != 0,
+            is_absolute_target: prop_i32(node, "Attr_Task_Position_Result", 0) > 0,
         },
         "RotateTask" => EftTaskKind::Rotate {
             angle: prop_vec3(node, "Attr_Task_Rotate", [0.0; 3]),

@@ -794,7 +794,7 @@ impl EftCombatPlayer {
                     EftTaskKind::Position {
                         target,
                         rollback,
-                        result_relative,
+                        is_absolute_target,
                         ..
                     } => {
                         let k = if *rollback {
@@ -802,17 +802,54 @@ impl EftCombatPlayer {
                         } else {
                             progress
                         };
-                        let dst = if *result_relative {
-                            Vec3::new(
-                                obj_rt.base_pos.x + target[0],
-                                obj_rt.base_pos.y + target[1],
-                                obj_rt.base_pos.z + target[2],
-                            )
+                        if *is_absolute_target {
+                            // `Attr_Task_Position_Result == 1` (`pal4_dump.exe` `0x625e79..0x625ed6`):
+                            // move linearly from start position to absolute destination `target`.
+                            let obj_delta = Vec3::new(
+                                (target[0] - obj_rt.base_pos.x) * k,
+                                (target[1] - obj_rt.base_pos.y) * k,
+                                (target[2] - obj_rt.base_pos.z) * k,
+                            );
+                            let cam_delta = Vec3::new(
+                                (target[0] - obj_rt.cam_base_pos.x) * k,
+                                (target[1] - obj_rt.cam_base_pos.y) * k,
+                                (target[2] - obj_rt.cam_base_pos.z) * k,
+                            );
+                            obj_rt.cur_pos = Vec3::new(
+                                obj_rt.cur_pos.x + obj_delta.x,
+                                obj_rt.cur_pos.y + obj_delta.y,
+                                obj_rt.cur_pos.z + obj_delta.z,
+                            );
+                            obj_rt.cam_cur_pos = Vec3::new(
+                                obj_rt.cam_cur_pos.x + cam_delta.x,
+                                obj_rt.cam_cur_pos.y + cam_delta.y,
+                                obj_rt.cam_cur_pos.z + cam_delta.z,
+                            );
                         } else {
-                            vec3_from(*target)
-                        };
-                        obj_rt.cur_pos = lerp_vec3(obj_rt.base_pos, dst, k);
-                        obj_rt.cam_cur_pos = lerp_vec3(obj_rt.cam_base_pos, dst, k);
+                            // `Attr_Task_Position_Result == 0` (`pal4_dump.exe` `0x625edb..0x625ef0`):
+                            // `target` is velocity in units/sec (`pos = start + velocity * elapsed`).
+                            let span = (st.end_time - st.start_time).max(0.0);
+                            let elapsed = if span > 0.0 {
+                                span * k
+                            } else {
+                                (t - st.start_time).max(0.0)
+                            };
+                            let delta = Vec3::new(
+                                target[0] * elapsed,
+                                target[1] * elapsed,
+                                target[2] * elapsed,
+                            );
+                            obj_rt.cur_pos = Vec3::new(
+                                obj_rt.cur_pos.x + delta.x,
+                                obj_rt.cur_pos.y + delta.y,
+                                obj_rt.cur_pos.z + delta.z,
+                            );
+                            obj_rt.cam_cur_pos = Vec3::new(
+                                obj_rt.cam_cur_pos.x + delta.x,
+                                obj_rt.cam_cur_pos.y + delta.y,
+                                obj_rt.cam_cur_pos.z + delta.z,
+                            );
+                        }
                     }
                     EftTaskKind::Scale { scale, rollback } => {
                         let k = if *rollback {
@@ -2490,7 +2527,7 @@ mod tests {
                         target: [0.0, 50.0, 120.0],
                         face_target: false,
                         rollback: false,
-                        result_relative: false,
+                        is_absolute_target: true,
                     },
                 },
                 EftTask {
@@ -2974,6 +3011,127 @@ mod tests {
         player.stop_tag("target_pick");
         assert!(!player.has_tag("target_pick"));
         assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    fn position_task_velocity_mode_composes_with_revolute_like_ca16() {
+        // Mirrors native `CA16.eft` (Lingsha command camera):
+        // Camera starts at (-5, 58, -74) looking at (-6.278, 45.479, -3.606),
+        // with RevoluteTask (Angle_y = -5.0, Expect_Time = 12.0) and
+        // PositionTask (Result = 0 -> velocity = (0, 2.0, 0) units/sec, Expect_Time = 12.0).
+        let effect = Rc::new(EftEffect {
+            camera_start: 0.0,
+            distance_clip: 0.0,
+            objects: vec![EftObject {
+                label: "jt".into(),
+                kind: EftObjectKind::Camera(EftCamera {
+                    position: [-5.0, 58.0, -74.0],
+                    look_at: [-6.278, 45.479, -3.606],
+                    pitch: 45.0,
+                    yaw: 180.0,
+                    roll: 0.0,
+                    lock_look_at: true,
+                    inherit_current: false,
+                    target_mode: 0,
+                    target_name: String::new(),
+                }),
+            }],
+            tasks: vec![
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: -1.0,
+                    kind: EftTaskKind::StartCamera,
+                },
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 12.0,
+                    kind: EftTaskKind::Revolute {
+                        angle: [0.0, -5.0, 0.0],
+                        camera_target: true,
+                    },
+                },
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 12.0,
+                    kind: EftTaskKind::Position {
+                        target: [0.0, 2.0, 0.0],
+                        face_target: false,
+                        rollback: false,
+                        is_absolute_target: false,
+                    },
+                },
+            ],
+            targets: vec![],
+        });
+
+        let mut player = EftCombatPlayer::new();
+        player.active.push(ActiveEftInstance {
+            tag: Some("ui_control".into()),
+            non_blocking: true,
+            looping: true,
+            duration: 12.0,
+            fired_tasks: vec![false; effect.tasks.len()],
+            effect,
+            anchor_pos: Vec3::new(0.0, 0.0, 0.0),
+            target_pos: Vec3::new(0.0, 0.0, 0.0),
+            yaw_rad: 0.0,
+            age: 0.0,
+            end_act_fired: false,
+            objects: vec![EftObjectRuntime {
+                visible: true,
+                base_pos: Vec3::new(-5.0, 58.0, -74.0),
+                base_rot: Vec3::new(45.0, 180.0, 0.0),
+                base_scale: Vec3::new(1.0, 1.0, 1.0),
+                base_color: [1.0; 4],
+                cur_pos: Vec3::new(-5.0, 58.0, -74.0),
+                cur_rot: Vec3::new(45.0, 180.0, 0.0),
+                cur_scale: Vec3::new(1.0, 1.0, 1.0),
+                cur_color: [1.0; 4],
+                entity: None,
+                clump_slot: None,
+                quad_entity: None,
+                quad_capacity: 0,
+                particles: vec![],
+                emit_accum: 0.0,
+                emit_seed: 1,
+                rump_accum: 0.0,
+                trail: vec![],
+                seq_grid: (1, 1),
+                thunder_points: vec![],
+                thunder_timer: 0.0,
+                camera_active: false,
+                cam_base_pos: Vec3::new(-5.0, 58.0, -74.0),
+                cam_base_look_at: Vec3::new(-6.278, 45.479, -3.606),
+                cam_cur_pos: Vec3::new(-5.0, 58.0, -74.0),
+                cam_cur_look_at: Vec3::new(-6.278, 45.479, -3.606),
+            }],
+        });
+
+        // After 6.0s (halfway through 12s): Y must rise by +2.0 * 6.0 = +12.0 -> 70.0
+        // (NOT plunge to floor level y=2.0), and X/Z must preserve RevoluteTask's orbit.
+        player.update(6.0);
+        let cam = player.active_camera.expect("CA16 camera should be active");
+        assert!(
+            (cam.eye.y - 70.0).abs() < 1e-3,
+            "expected y=70.0 (58 + 2*6), got {}",
+            cam.eye.y
+        );
+        assert!(
+            cam.eye.z < -60.0,
+            "camera must stay ~74 units in front of actor, got z={}",
+            cam.eye.z
+        );
+        assert!(
+            (cam.eye.x - (-5.0)).abs() > 0.5,
+            "RevoluteTask orbit must not be overwritten by PositionTask (x={})",
+            cam.eye.x
+        );
     }
 
     #[test]

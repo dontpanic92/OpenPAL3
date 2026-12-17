@@ -925,7 +925,7 @@ impl CombatPresentation {
                         self.play_authored_eft("EFF7", eid, Some(eid));
                     }
                     self.show_action_banner(
-                        format!("连战 Wave {}/{}", wave_index, total_waves),
+                        format!("连战 {}/{}", wave_index, total_waves),
                         COMBAT_HINT_DURATION,
                     );
                     self.cam_focus_timer = 0.0;
