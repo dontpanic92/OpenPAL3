@@ -563,6 +563,7 @@ pub fn render_combat_hud(
     ending_elapsed: f32,
     quick_combat_elapsed: Option<f32>,
     game_over_alpha: Option<f32>,
+    selected_target: Option<CombatantId>,
     hud: &mut CombatHudState,
 ) -> Option<CombatUiAction> {
     let w = (ui.display_size_x().max(640)) as f32;
@@ -710,9 +711,27 @@ pub fn render_combat_hud(
         }
     }
 
+    // Active target highlighted by mouse hover, keyboard `Left`/`Right` (`selected_target`),
+    // or default eligible target during `SelectTarget`.
+    let active_pick_target = if ending {
+        None
+    } else if hovered_target.is_some() {
+        hovered_target
+    } else if let Some(spec) = pick_spec {
+        selected_target
+            .filter(|id| {
+                sim.combatant(*id)
+                    .is_some_and(|c| is_valid_pick_target(c, spec))
+            })
+            .or_else(|| default_pick_target(sim, spec))
+    } else {
+        None
+    };
+
     // World-space floating `PanelMonsterInfo` labels (`pal4_dump.exe` `0x54c5c0..0x54cc4b`):
-    // - Monsters: name + inline status icons (no enemy HP bar or numeric HP).
-    // - Allies during `SelectTarget`: `cur_hp/max_hp` in `#FFF8C0` above the hovered role.
+    // - Monsters: name + inline status icons (no enemy HP bar or numeric HP), shown only
+    //   for the single hovered/selected target (never simultaneously above every enemy).
+    // - Allies during `SelectTarget`: `cur_hp/max_hp` in `#FFF8C0` above the hovered/selected role.
     if !ending {
         let (label_hover, label_click) = render_world_enemy_labels(
             ui,
@@ -728,7 +747,7 @@ pub fn render_combat_hud(
             clicked,
             selecting_enemy,
             ally_pick_spec.is_some(),
-            hovered_target,
+            active_pick_target,
         );
         if label_hover.is_some() && ally_pick_spec.is_none() {
             hovered_target = label_hover;
@@ -766,15 +785,13 @@ pub fn render_combat_hud(
         }
     }
 
-    // Update 3D pulsing target highlight ring under hovered or default eligible target.
+    // Update 3D pulsing target highlight ring / `OM03.eft` cursor on hovered or selected target.
     let ring_target = if ending {
         None
     } else if hovered_target.is_some() {
         hovered_target
-    } else if let Some(spec) = pick_spec {
-        default_pick_target(sim, spec)
     } else {
-        None
+        active_pick_target
     };
     pres.set_highlighted_target(ring_target);
 
@@ -1364,17 +1381,15 @@ fn render_world_enemy_labels(
         }
 
         // Original PAL4 (`CombatMainWindow.xml` `PanelMonsterInfo` / `guaiwuxuantingkuang1..8`
-        // + `guaiwuxuantingkuan9`, `0x54c6b0..0x54c887`): shows monster name + inline status icons
+        // + `guaiwuxuantingkuan9`, `0x54c6b0..0x54c887`): single floating tooltip shown only
+        // above the currently hovered/selected monster (never simultaneously over all enemies),
         // with NO monster HP bar or numeric HP.
-        if is_highlighted || target_mode {
+        let _ = target_mode;
+        if is_highlighted {
             if let Some(ch) = chrome {
                 ch.draw_nine_slice(ui, x0, y0, x1, y1, "guaiwuxuantingkuang", 11.0, 9.0);
             } else {
-                let bg_a = if is_highlighted { 0.84 } else { 0.62 };
-                ui.fill_rect(x0, y0, x1, y1, 0.05, 0.06, 0.11, bg_a);
-            }
-            if is_highlighted {
-                ui.text_at_size(cx - 6.0, y0 - 16.0, 14.0, 1.0, 0.88, 0.28, 1.0, "▼");
+                ui.fill_rect(x0, y0, x1, y1, 0.05, 0.06, 0.11, 0.84);
             }
 
             if let Some(PanelMonsterInfoContent::Monster {
@@ -2408,7 +2423,7 @@ fn render_command_panel(
             };
             let active_elem = hud.magic_element_filter.unwrap_or(active_elem);
             let sealed = actor.has_status(StatusKind::Seal);
-            let entries: Vec<(i32, String, bool, i32, String)> = actor
+            let entries: Vec<(i32, String, String, bool, i32, String)> = actor
                 .magics
                 .iter()
                 .filter_map(|&mid| {
@@ -2421,17 +2436,24 @@ fn render_command_panel(
                     }
                     let forbidden = sim.is_skill_forbidden(actor_id, mid);
                     let can_cast = !sealed && !forbidden && actor.mp >= m.consumed_mp;
-                    let label = if forbidden {
-                        format!("{} (封印)", m.name)
+                    let right_col = if forbidden {
+                        "封印".to_string()
                     } else {
-                        format!("{} (神:{})", m.name, m.consumed_mp)
+                        format!("神:{}", m.consumed_mp)
                     };
-                    Some((mid, label, can_cast, m.target, m.description.clone()))
+                    Some((
+                        mid,
+                        m.name.clone(),
+                        right_col,
+                        can_cast,
+                        m.target,
+                        m.description.clone(),
+                    ))
                 })
                 .collect();
-            let row_labels: Vec<(&str, bool)> = entries
+            let row_labels: Vec<(&str, &str, bool)> = entries
                 .iter()
-                .map(|(_, lbl, ok, _, _)| (lbl.as_str(), *ok))
+                .map(|(_, name, right, ok, _, _)| (name.as_str(), right.as_str(), *ok))
                 .collect();
             let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
             let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
@@ -2449,24 +2471,48 @@ fn render_command_panel(
                 mx,
                 my,
                 clicked,
+                using_cegui,
+                hud.bust_portraits.as_ref(),
                 "没有符合条件的仙术",
             );
             let desc_idx = hovered_idx.or_else(|| {
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
             if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
-                let desc = &entries[hi].4;
+                let desc = &entries[hi].5;
                 if !desc.is_empty() {
                     if !using_cegui {
                         ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.07, 0.12, 0.82);
-                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.90, 0.94, 0.98, 1.0, desc);
+                        draw_wrapped_description(
+                            ui,
+                            dr.x + 6.0,
+                            dr.y + 4.0,
+                            (dr.w - 12.0).max(40.0),
+                            (dr.h - 6.0).max(16.0),
+                            0.90,
+                            0.94,
+                            0.98,
+                            1.0,
+                            desc,
+                        );
                     } else {
-                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.10, 0.16, 0.24, 0.95, desc);
+                        draw_wrapped_description(
+                            ui,
+                            dr.x + 6.0,
+                            dr.y + 4.0,
+                            (dr.w - 12.0).max(40.0),
+                            (dr.h - 6.0).max(16.0),
+                            0.10,
+                            0.16,
+                            0.24,
+                            0.95,
+                            desc,
+                        );
                     }
                 }
             }
             if let Some(pi) = picked_idx {
-                let (mid, _, _, target_code, _) = &entries[pi];
+                let (mid, _, _, _, target_code, _) = &entries[pi];
                 if let Some(auto_target) = auto_target_for_code(*target_code) {
                     hud.set_submenu(CommandSubmenu::Root);
                     return Some(CombatUiAction::SubmitCommand(
@@ -2533,7 +2579,7 @@ fn render_command_panel(
             };
             let forbidden_status = actor.has_status(StatusKind::Forbidden);
             let live_money = state.money() + sim.stolen_money - sim.consumed_money;
-            let entries: Vec<(i32, String, bool, i32, String)> = actor
+            let entries: Vec<(i32, String, String, bool, i32, String)> = actor
                 .stunts
                 .iter()
                 .filter_map(|&sid| {
@@ -2578,17 +2624,24 @@ fn render_command_panel(
                         && has_money
                         && has_need_prop
                         && has_items;
-                    let label = if forbidden {
-                        format!("{} (封印)", s.name)
+                    let right_col = if forbidden {
+                        "封印".to_string()
                     } else {
-                        format!("{} (气:{})", s.name, s.consumed_rage)
+                        format!("气:{}", s.consumed_rage)
                     };
-                    Some((sid, label, can_use, s.target, s.description.clone()))
+                    Some((
+                        sid,
+                        s.name.clone(),
+                        right_col,
+                        can_use,
+                        s.target,
+                        s.description.clone(),
+                    ))
                 })
                 .collect();
-            let row_labels: Vec<(&str, bool)> = entries
+            let row_labels: Vec<(&str, &str, bool)> = entries
                 .iter()
-                .map(|(_, lbl, ok, _, _)| (lbl.as_str(), *ok))
+                .map(|(_, name, right, ok, _, _)| (name.as_str(), right.as_str(), *ok))
                 .collect();
             hud.submenu_tab_delta = 0;
             let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
@@ -2607,24 +2660,48 @@ fn render_command_panel(
                 mx,
                 my,
                 clicked,
+                using_cegui,
+                hud.bust_portraits.as_ref(),
                 "没有可用特技",
             );
             let desc_idx = hovered_idx.or_else(|| {
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
             if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
-                let desc = &entries[hi].4;
+                let desc = &entries[hi].5;
                 if !desc.is_empty() {
                     if !using_cegui {
                         ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.06, 0.05, 0.10, 0.82);
-                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.96, 0.92, 0.86, 1.0, desc);
+                        draw_wrapped_description(
+                            ui,
+                            dr.x + 6.0,
+                            dr.y + 4.0,
+                            (dr.w - 12.0).max(40.0),
+                            (dr.h - 6.0).max(16.0),
+                            0.96,
+                            0.92,
+                            0.86,
+                            1.0,
+                            desc,
+                        );
                     } else {
-                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.10, 0.16, 0.24, 0.95, desc);
+                        draw_wrapped_description(
+                            ui,
+                            dr.x + 6.0,
+                            dr.y + 4.0,
+                            (dr.w - 12.0).max(40.0),
+                            (dr.h - 6.0).max(16.0),
+                            0.10,
+                            0.16,
+                            0.24,
+                            0.95,
+                            desc,
+                        );
                     }
                 }
             }
             if let Some(pi) = picked_idx {
-                let (sid, _, _, target_code, _) = &entries[pi];
+                let (sid, _, _, _, target_code, _) = &entries[pi];
                 if let Some(auto_target) = auto_target_for_code(*target_code) {
                     hud.set_submenu(CommandSubmenu::Root);
                     return Some(CombatUiAction::SubmitCommand(
@@ -2741,9 +2818,15 @@ fn render_command_panel(
             };
             let role_slot = actor.role_slot.unwrap_or(0);
             let entries = combat_item_entries_for_tab(sim, state, role_slot, active_cat);
-            let row_labels: Vec<(&str, bool)> = entries
+            let row_labels: Vec<(&str, &str, bool)> = entries
                 .iter()
-                .map(|(_, lbl, ok, _, _)| (lbl.as_str(), *ok))
+                .map(|(_, lbl, ok, _, _)| {
+                    if let Some((name, count)) = lbl.rsplit_once(" x") {
+                        (name, count, *ok)
+                    } else {
+                        (lbl.as_str(), "", *ok)
+                    }
+                })
                 .collect();
             let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
             let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
@@ -2761,6 +2844,8 @@ fn render_command_panel(
                 mx,
                 my,
                 clicked,
+                using_cegui,
+                hud.bust_portraits.as_ref(),
                 "没有可用战斗物品",
             );
             let desc_idx = hovered_idx.or_else(|| {
@@ -2771,9 +2856,31 @@ fn render_command_panel(
                 if !desc.is_empty() {
                     if !using_cegui {
                         ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.08, 0.09, 0.82);
-                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.88, 0.96, 0.90, 1.0, desc);
+                        draw_wrapped_description(
+                            ui,
+                            dr.x + 6.0,
+                            dr.y + 4.0,
+                            (dr.w - 12.0).max(40.0),
+                            (dr.h - 6.0).max(16.0),
+                            0.88,
+                            0.96,
+                            0.90,
+                            1.0,
+                            desc,
+                        );
                     } else {
-                        ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.10, 0.16, 0.24, 0.95, desc);
+                        draw_wrapped_description(
+                            ui,
+                            dr.x + 6.0,
+                            dr.y + 4.0,
+                            (dr.w - 12.0).max(40.0),
+                            (dr.h - 6.0).max(16.0),
+                            0.10,
+                            0.16,
+                            0.24,
+                            0.95,
+                            desc,
+                        );
                     }
                 }
             }
@@ -2862,48 +2969,11 @@ fn render_command_panel(
             }
             None
         }
-        CommandSubmenu::SelectTarget(pending) => {
-            let spec = target_pick_spec(pending, &sim.gameplay);
-            let prompt = match (spec.side, spec.alive_only) {
-                (CombatSide::Enemy, _) => "请选择敌方目标",
-                (CombatSide::Player, false) => "请选择复活目标 (队友)",
-                (CombatSide::Player, true) => "请选择我方目标",
-            };
-            let panel_w = 220.0;
-            let panel_h = 74.0;
-            let px = (w - panel_w - 24.0).max(x0);
-            let py = (h * 0.52).clamp(90.0, (h - 150.0 - panel_h).max(90.0));
-            if let Some(ch) = hud.chrome.as_ref() {
-                ch.draw_nine_slice(
-                    ui,
-                    px,
-                    py,
-                    px + panel_w,
-                    py + panel_h,
-                    "zhandoukuanggold",
-                    45.0,
-                    25.0,
-                );
-            } else {
-                ui.fill_rect(px, py, px + panel_w, py + panel_h, 0.12, 0.10, 0.06, 0.92);
-                ui.fill_rect(px, py, px + panel_w, py + 2.0, 1.0, 0.82, 0.25, 1.0);
-            }
-            ui.text_at_small(px + 16.0, py + 14.0, 1.0, 0.92, 0.65, 1.0, prompt);
-            if draw_button(
-                ui,
-                px + 14.0,
-                py + 36.0,
-                96.0,
-                26.0,
-                "取消",
-                mx,
-                my,
-                clicked,
-                true,
-                false,
-            ) {
-                hud.submenu = CommandSubmenu::Root;
-            }
+        CommandSubmenu::SelectTarget(_) => {
+            // Original PAL4 (`CombatMainWindow.xml`) has no prompt/cancel popup window during
+            // target selection: the 3D target cursor (`pick.eft` / `OM03.eft`) and single
+            // floating `PanelMonsterInfo` tooltip indicate the active target, and Escape /
+            // right-click cancels back to the command wheel.
             None
         }
     }
@@ -4198,6 +4268,57 @@ fn grade_sprite_name(grade: CombatGrade) -> (&'static str, &'static str) {
 
 /// Scrollable submenu list with mouse-wheel support, keyboard Up/Down/Enter selection,
 /// scrollbar thumb, and ▲/▼ buttons. Returns `(clicked_or_confirmed_index, hovered_index)`.
+/// Wraps CJK/ASCII description text cleanly inside `EditDescription`'s width so
+/// long lines never clip past the right edge of `zhangdoukuan`.
+#[allow(clippy::too_many_arguments)]
+fn draw_wrapped_description(
+    ui: &ComRc<IUiHost>,
+    x: f32,
+    y: f32,
+    max_w: f32,
+    max_h: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    text: &str,
+) {
+    let line_h = 16.0_f32;
+    let max_lines = ((max_h / line_h).floor() as usize).max(1);
+    let mut lines: Vec<String> = Vec::new();
+    for raw_line in text.split('\n') {
+        let mut cur = String::new();
+        let mut cur_w = 0.0_f32;
+        for ch in raw_line.chars() {
+            let cw = if ch.is_ascii() { 7.2 } else { 13.5 };
+            if !cur.is_empty() && cur_w + cw > max_w {
+                lines.push(std::mem::take(&mut cur));
+                cur_w = 0.0;
+                if lines.len() >= max_lines {
+                    break;
+                }
+            }
+            cur.push(ch);
+            cur_w += cw;
+        }
+        if !cur.is_empty() && lines.len() < max_lines {
+            lines.push(cur);
+        }
+        if lines.len() >= max_lines {
+            break;
+        }
+    }
+    for (i, line) in lines.iter().enumerate() {
+        ui.text_at_small(x, y + i as f32 * line_h, r, g, b, a, line);
+    }
+}
+
+fn estimate_small_text_width(text: &str) -> f32 {
+    text.chars()
+        .map(|ch| if ch.is_ascii() { 7.2 } else { 13.5 })
+        .sum()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_scrollable_list(
     ui: &ComRc<IUiHost>,
@@ -4205,7 +4326,7 @@ fn render_scrollable_list(
     y: f32,
     w: f32,
     h: f32,
-    items: &[(&str, bool)],
+    items: &[(&str, &str, bool)],
     scroll: &mut usize,
     selected: &mut usize,
     nav_delta: i32,
@@ -4213,6 +4334,8 @@ fn render_scrollable_list(
     mx: f32,
     my: f32,
     clicked: bool,
+    using_cegui: bool,
+    gy0_atlas: Option<&CombatChromeAtlas>,
     empty_label: &str,
 ) -> (Option<usize>, Option<usize>) {
     if items.is_empty() {
@@ -4221,8 +4344,8 @@ fn render_scrollable_list(
         ui.text_at_small(x + 6.0, y + 14.0, 0.12, 0.18, 0.26, 0.95, empty_label);
         return (None, None);
     }
-    let row_h = 24.0;
-    let row_step = 26.0;
+    let row_h = 22.0;
+    let row_step = 24.0;
     let visible = ((h / row_step).floor() as usize).max(1);
     let max_scroll = items.len().saturating_sub(visible);
     if *scroll > max_scroll {
@@ -4249,7 +4372,7 @@ fn render_scrollable_list(
     let mut hovered = None;
     let end = (*scroll + visible).min(items.len());
     for (vis_idx, idx) in (*scroll..end).enumerate() {
-        let (label, enabled) = items[idx];
+        let (left_col, right_col, enabled) = items[idx];
         let ry = y + vis_idx as f32 * row_step;
         let is_hov = mx >= x && mx <= x + item_w && my >= ry && my <= ry + row_h;
         if is_hov {
@@ -4257,23 +4380,67 @@ fn render_scrollable_list(
             *selected = idx;
         }
         let is_selected = *selected == idx;
-        if draw_button(
-            ui,
-            x,
-            ry,
-            item_w,
-            row_h,
-            label,
-            mx,
-            my,
-            clicked,
-            enabled,
-            is_selected,
-        ) {
-            picked = Some(idx);
+        if using_cegui {
+            // Native `OiramLook/MultiColumnList` (`CombatPropertySelectWindow.xml` /
+            // `CombatMagicSelectWindow.xml` / `CombatStuntSelectWindow.xml`):
+            // transparent unselected rows over `zhangdoukuan` with a subtle row divider,
+            // and `gy0:xuanzhekuang` highlight ONLY on the active/hovered row.
+            if is_selected || is_hov {
+                let drew_hl = gy0_atlas.is_some_and(|atlas| {
+                    atlas.draw(ui, "xuanzhekuang", x, ry, x + item_w, ry + row_h)
+                });
+                if !drew_hl {
+                    ui.fill_rect(x, ry, x + item_w, ry + row_h, 0.22, 0.50, 0.72, 0.36);
+                }
+            }
+            ui.fill_rect(
+                x + 4.0,
+                ry + row_h,
+                x + item_w - 4.0,
+                ry + row_h + 1.0,
+                0.22,
+                0.38,
+                0.52,
+                0.22,
+            );
+            let (tr, tg, tb, ta) = if !enabled {
+                (0.42, 0.48, 0.55, 0.88)
+            } else {
+                (0.06, 0.11, 0.18, 1.0)
+            };
+            ui.text_at_small(x + 8.0, ry + 4.0, tr, tg, tb, ta, left_col);
+            if !right_col.is_empty() {
+                let rw = estimate_small_text_width(right_col);
+                let rx = (x + item_w - rw - 10.0).max(x + item_w * 0.56);
+                ui.text_at_small(rx, ry + 4.0, tr, tg, tb, ta, right_col);
+            }
+            if enabled && is_hov && clicked {
+                picked = Some(idx);
+            }
+        } else {
+            let combined = if right_col.is_empty() {
+                left_col.to_string()
+            } else {
+                format!("{left_col} ({right_col})")
+            };
+            if draw_button(
+                ui,
+                x,
+                ry,
+                item_w,
+                row_h,
+                &combined,
+                mx,
+                my,
+                clicked,
+                enabled,
+                is_selected,
+            ) {
+                picked = Some(idx);
+            }
         }
     }
-    if picked.is_none() && kb_confirm && items.get(*selected).is_some_and(|&(_, ok)| ok) {
+    if picked.is_none() && kb_confirm && items.get(*selected).is_some_and(|&(_, _, ok)| ok) {
         picked = Some(*selected);
     }
 

@@ -879,6 +879,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 self.ending_timer.get(),
                 quick_combat_elapsed,
                 game_over_alpha,
+                self.selected_target.get(),
                 &mut hud,
             );
             if act.is_some() {

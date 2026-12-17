@@ -404,6 +404,18 @@ impl EftCombatPlayer {
             .any(|inst| inst.tag.as_deref() == Some(tag))
     }
 
+    /// Returns `true` if at least one active instance with `tag` actually owns renderable
+    /// 3D geometry (clump/strip/thunder entity or particle quad mesh).
+    pub fn has_visible_tag_geometry(&self, tag: &str) -> bool {
+        self.active.iter().any(|inst| {
+            inst.tag.as_deref() == Some(tag)
+                && inst
+                    .objects
+                    .iter()
+                    .any(|o| o.visible && (o.entity.is_some() || o.quad_entity.is_some()))
+        })
+    }
+
     /// Stops and releases all active `.eft` instances matching `tag`
     /// (e.g. `re_close_ui_control` `0x53d050` stopping `CA15..CA18`).
     pub fn stop_tag(&mut self, tag: &str) {
@@ -1093,7 +1105,7 @@ impl EftCombatPlayer {
                         let sy = obj_rt.cur_scale.y.clamp(0.05, 12.0);
                         let sz = obj_rt.cur_scale.z.clamp(0.05, 12.0);
                         xform.scale_local(&Vec3::new(sx, sy, sz));
-                        *entity.transform().borrow_mut() = xform;
+                        entity.transform().borrow_mut().set_matrix(*xform.matrix());
                     }
                 }
 

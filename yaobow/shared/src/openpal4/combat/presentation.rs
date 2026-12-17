@@ -2587,9 +2587,9 @@ impl CombatPresentation {
                 .update_tag_anchor(TARGET_CURSOR_TAG, cursor_pos);
         }
 
-        // Fall back to procedural target ring only when native `pick.eft` could not be loaded.
+        // Fall back to procedural target ring only when native `pick.eft` has no rendered geometry.
         if let Some(ref ring) = self.target_ring {
-            if self.eft_player.has_tag(TARGET_PICK_TAG) {
+            if self.eft_player.has_visible_tag_geometry(TARGET_PICK_TAG) {
                 ring.set_visible(false);
             } else {
                 let pulse = 1.0 + 0.14 * (self.elapsed * 6.0).sin();
@@ -2597,7 +2597,7 @@ impl CombatPresentation {
                 tf.set_position(&Vec3::new(pos.x, pos.y + 2.0, pos.z))
                     .rotate_axis_angle_local(&Vec3::UP, self.elapsed * 2.2)
                     .scale_local(&Vec3::new(pulse, 1.0, pulse));
-                *ring.transform().borrow_mut() = tf;
+                ring.transform().borrow_mut().set_matrix(*tf.matrix());
                 ring.set_visible(true);
             }
         }
@@ -3281,7 +3281,10 @@ impl CombatPresentation {
             let mut tf = Transform::new();
             let s = kind.base_scale() * 0.25;
             tf.set_position(&start_pos).scale_local(&Vec3::new(s, s, s));
-            *slot.entity.transform().borrow_mut() = tf;
+            slot.entity
+                .transform()
+                .borrow_mut()
+                .set_matrix(*tf.matrix());
             return;
         }
 
@@ -3300,7 +3303,7 @@ impl CombatPresentation {
         let mut tf = Transform::new();
         let s = kind.base_scale() * 0.25;
         tf.set_position(&start_pos).scale_local(&Vec3::new(s, s, s));
-        *entity.transform().borrow_mut() = tf;
+        entity.transform().borrow_mut().set_matrix(*tf.matrix());
         entity.set_visible(true);
         self.scene.add_entity(entity.clone());
         self.effects_3d.push(Active3DEffect {
@@ -3352,7 +3355,7 @@ impl CombatPresentation {
             tf.set_position(&pos)
                 .rotate_axis_angle_local(&up, fx.age * fx.kind.spin_speed())
                 .scale_local(&Vec3::new(s, s, s));
-            *fx.entity.transform().borrow_mut() = tf;
+            fx.entity.transform().borrow_mut().set_matrix(*tf.matrix());
         }
     }
 }
