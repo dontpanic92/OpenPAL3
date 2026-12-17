@@ -44,7 +44,7 @@ fn model_colors_require_verified_blend_semantics_without_changing_actor_alpha() 
                 matches!(
                     program,
                     ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap
-                ) && !matches!(blend, BlendMode::Additive | BlendMode::Multiply)
+                ) && !matches!(blend, BlendMode::Multiply)
             );
         }
     }

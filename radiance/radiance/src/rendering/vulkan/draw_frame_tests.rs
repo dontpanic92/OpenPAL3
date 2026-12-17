@@ -312,6 +312,54 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         assert!(clipped.set_camera_clip(None));
         assert!(!clipped.camera_clipped());
         assert!(Rc::ptr_eq(clipped.material_rc(), &clip_material));
+        for blend in [
+            crate::rendering::BlendMode::Opaque,
+            crate::rendering::BlendMode::AlphaBlend,
+            crate::rendering::BlendMode::Additive,
+        ] {
+            let definition = MaterialDef::builder(ShaderProgram::TexturedNoLight)
+                .blend(blend)
+                .build();
+            let material = Rc::new(VulkanMaterial::new(
+                &definition,
+                &device,
+                &allocator,
+                &runner,
+                &mut VulkanTextureStore::new(),
+                &shaders,
+                &descriptors,
+            ));
+            let colored = VulkanRenderObject::new(
+                VertexBuffer::new(VertexComponents::POSITION, 1),
+                vec![0],
+                material.clone(),
+                true,
+                &allocator,
+                &runner,
+                &manager,
+                &descriptors,
+            )
+            .unwrap();
+            for alpha in [254, 127, 0] {
+                assert!(colored.set_color_override(Some([51, 102, 153, alpha])));
+                assert_eq!(
+                    colored.material().key().blend,
+                    if blend == crate::rendering::BlendMode::Additive {
+                        blend
+                    } else {
+                        crate::rendering::BlendMode::AlphaBlend
+                    },
+                );
+                let expected = [51, 102, 153, alpha].map(|channel| channel as f32 / 255.);
+                for (actual, expected) in colored.material().params().tint.into_iter().zip(expected)
+                {
+                    assert!((actual - expected).abs() < 0.0001);
+                }
+                assert_eq!(material.params().tint, [1.; 4]);
+            }
+            assert!(colored.set_color_override(None));
+            assert!(Rc::ptr_eq(colored.material_rc(), &material));
+        }
         frames[1].prepare(&[entity.clone()]);
         drop(entity);
         drop(object);

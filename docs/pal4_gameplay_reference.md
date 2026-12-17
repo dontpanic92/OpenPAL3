@@ -8297,3 +8297,65 @@ start/end color bias draws, general particle simulation and original-game
 visual acceptance remain open. Particle lifetimes, emission caps,
 distributions and RNG are still bounded approximations; this is not
 particle or combat parity, and no parity todo is closed.
+
+### EFT clump material colors (partial implementation)
+
+The original Clump constructor `0x00608110` exposes its color interface
+at object `+0x24` (QI branch `0x00608b8d`, vtable `0x0084b36c`).
+SetTotal uses the no-op `0x0040f890`; both flag values therefore have
+identical clump behavior. Get `0x0060a470` reads cached byte RGBA at
+object `+0x44..+0x47`. Set `0x0060a4a0` replaces those bytes, caps alpha
+at **254**, and calls the backing model's color setter through vtable
+offset `+0x18`.
+
+The property reader `0x00609098..0x0060913c` defaults authored
+`Attr_Clump_Color_*` channels to 255 and stores their low bytes, rather
+than saturating out-of-range integers. Initial loading also applies the
+254 alpha cap (`0x00609738..0x0060974d`). The decoder preserves the raw
+authored bytes; the combat runtime applies the cap before color tasks
+capture the live color, including overlapping alpha-only tasks.
+
+Backing model setter `0x00666210` calls `0x006618c0`, which traverses
+clump atomics with callback `0x00661880`. The callback enables geometry
+material-color modulation when textured and replaces every material's
+packed RGBA. It does not multiply the previous material color or alter
+the authored blend mode. Runtime colors now reach nested static and
+skinned effect meshes through instance-local renderer overrides,
+retaining texture and vertex colors and leaving shared material
+definitions unchanged. Reduced-alpha overrides retain additive
+blending instead of switching additive effects to ordinary alpha blend.
+
+The existing world-object blend helper now shares its transactional
+RGBA application with EFT clumps. Its world-object entry point still
+rejects skinned/animated models; only the EFT entry point admits supported
+skinned meshes. Skin color overrides survive render-object recreation
+and vertex updates. Rejected writes roll back earlier static and skin
+meshes rather than leaving a partially recolored effect. Explicit
+runtime restart reapplies base color immediately, and releasing an
+instance clears overrides before its clump pool slot can be reused.
+Unsupported layouts/renderers remain explicitly gated with warnings.
+
+An owned-asset regression recursively inventories clump references in
+all 499 EFT files and loads every reference that resolves using the
+current direct-path and `HY/<leaf>/<leaf>` fallback. There are **175
+distinct references, of which 48 resolve** in this unpacked corpus.
+All 48 accept the color adapter, including skinned `HY/OQ18/OQ18`.
+The other 127 references are not validated models: distinguishing
+unused definitions, missing unpacked resources and native resource
+search-path differences is tracked separately in
+`p121-eft-clump-resource-coverage`.
+
+Validation passes 141 combat/object-blend unit and owned-model tests,
+12 EFT decoder/corpus tests (499 original files), 31 engine mesh/material
+tests, five combat E2E tests, and the game build. Two additional renderer
+tests pass with the actual Vulkan loader/ICD, including per-instance
+RGBA at alpha 254/127/0, retained additive blending, unchanged shared
+materials, clearing overrides and queued-frame resource lifetimes.
+
+This is not clump or combat parity. Native reset `0x006099e0` reapplies
+the saved model color at `0x00609a22..0x00609a2e`, but those instructions
+do not visibly restore the cached getter bytes; the surrounding replay
+lifecycle still needs tracing. Decress/Incress composition, other object
+adapters, resource coverage, model animation and original-game visual
+acceptance remain open. No running-original comparison was performed
+for this slice, and no parity todo is closed.

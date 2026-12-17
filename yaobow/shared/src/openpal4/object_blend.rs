@@ -6,15 +6,40 @@ use radiance::{
     comdef::{
         IAnimatedMeshComponent, IEntity, IEntityExt, ISkinnedMeshComponent, IStaticMeshComponent,
     },
-    components::mesh::StaticMeshComponent,
+    components::mesh::{StaticMeshComponent, skinned_mesh::SkinnedMeshComponent},
 };
 
 use super::{
     object_component::Pal4ObjectComponent, scene::object_component, vm_context::Pal4VmContext,
 };
 
-struct Model {
-    meshes: Vec<ComRc<IStaticMeshComponent>>,
+pub(super) struct Model {
+    meshes: Vec<Mesh>,
+}
+
+enum Mesh {
+    Static(ComRc<IStaticMeshComponent>),
+    Skinned(ComRc<ISkinnedMeshComponent>),
+}
+
+impl Mesh {
+    fn color_override(&self) -> Option<[u8; 4]> {
+        match self {
+            Self::Static(mesh) => mesh.inner::<StaticMeshComponent>().color_override(),
+            Self::Skinned(mesh) => mesh.inner::<SkinnedMeshComponent>().color_override(),
+        }
+    }
+
+    fn set_color_override(&self, color: Option<[u8; 4]>) -> bool {
+        match self {
+            Self::Static(mesh) => mesh
+                .inner::<StaticMeshComponent>()
+                .set_color_override(color),
+            Self::Skinned(mesh) => mesh
+                .inner::<SkinnedMeshComponent>()
+                .set_color_override(color),
+        }
+    }
 }
 
 pub(crate) fn supported(entity: &ComRc<IEntity>) -> bool {
@@ -23,18 +48,37 @@ pub(crate) fn supported(entity: &ComRc<IEntity>) -> bool {
 
 impl Model {
     fn new(entity: &ComRc<IEntity>) -> Option<Self> {
+        Self::collect(entity, false)
+    }
+
+    pub(super) fn new_clump(entity: &ComRc<IEntity>) -> Option<Self> {
+        Self::collect(entity, true)
+    }
+
+    fn collect(entity: &ComRc<IEntity>, allow_skinned: bool) -> Option<Self> {
         fn collect(
             entity: &ComRc<IEntity>,
-            meshes: &mut Vec<ComRc<IStaticMeshComponent>>,
+            meshes: &mut Vec<Mesh>,
+            allow_skinned: bool,
         ) -> Option<()> {
             if entity
                 .get_component(IAnimatedMeshComponent::uuid())
                 .is_some()
-                || entity
-                    .get_component(ISkinnedMeshComponent::uuid())
-                    .is_some()
             {
                 return None;
+            }
+            if let Some(mesh) = entity.get_component(ISkinnedMeshComponent::uuid()) {
+                if !allow_skinned {
+                    return None;
+                }
+                let mesh = mesh.query_interface::<ISkinnedMeshComponent>()?;
+                if !mesh
+                    .inner::<SkinnedMeshComponent>()
+                    .supports_color_override()
+                {
+                    return None;
+                }
+                meshes.push(Mesh::Skinned(mesh));
             }
             if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
                 let mesh = mesh.query_interface::<IStaticMeshComponent>()?;
@@ -47,33 +91,29 @@ impl Model {
                     .iter()
                     .any(|geometry| !geometry.indices.is_empty())
                 {
-                    meshes.push(mesh);
+                    meshes.push(Mesh::Static(mesh));
                 }
             }
             for child in entity.children() {
-                collect(&child, meshes)?;
+                collect(&child, meshes, allow_skinned)?;
             }
             Some(())
         }
         let mut meshes = vec![];
-        collect(entity, &mut meshes)?;
+        collect(entity, &mut meshes, allow_skinned)?;
         (!meshes.is_empty()).then_some(Self { meshes })
     }
 
     fn color(&self, alpha: u8) -> bool {
-        let previous: Vec<_> = self
-            .meshes
-            .iter()
-            .map(|mesh| mesh.inner::<StaticMeshComponent>().color_override())
-            .collect();
+        self.set_color(Some([255, 255, 255, alpha]))
+    }
+
+    pub(super) fn set_color(&self, color: Option<[u8; 4]>) -> bool {
+        let previous: Vec<_> = self.meshes.iter().map(Mesh::color_override).collect();
         for (index, mesh) in self.meshes.iter().enumerate() {
-            if !mesh
-                .inner::<StaticMeshComponent>()
-                .set_color_override(Some([255, 255, 255, alpha]))
-            {
+            if !mesh.set_color_override(color) {
                 for (mesh, color) in self.meshes[..index].iter().zip(previous) {
-                    mesh.inner::<StaticMeshComponent>()
-                        .set_color_override(color);
+                    mesh.set_color_override(color);
                 }
                 return false;
             }
@@ -315,7 +355,10 @@ mod tests {
                 ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap
             ) && matches!(
                 material.blend(),
-                BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend
+                BlendMode::Opaque
+                    | BlendMode::AlphaTest
+                    | BlendMode::AlphaBlend
+                    | BlendMode::Additive
             ) && material.params().tint[3] == 1.
         }
         fn create_render_object(
@@ -484,6 +527,200 @@ mod tests {
     }
 
     #[test]
+    fn eft_clump_rgba_reaches_nested_meshes_without_mutating_sibling_materials() {
+        let root = CoreEntity::create("EFT clump".into(), true);
+        let child = CoreEntity::create("nested frame".into(), true);
+        let sibling = CoreEntity::create("other EFT instance".into(), true);
+        root.attach(child.clone());
+        let factory = Rc::new(Factory::default());
+        let definition = material();
+        let first = mesh(&root, definition.clone(), &factory);
+        let second = mesh(&child, definition.clone(), &factory);
+        let untouched = mesh(&sibling, definition, &factory);
+        let model = Model::new(&root).unwrap();
+        let rgba = [51, 102, 153, 127];
+        assert!(model.set_color(Some(rgba)));
+        assert_eq!(factory.0.borrow()[0].color.get(), Some(rgba));
+        assert_eq!(factory.0.borrow()[1].color.get(), Some(rgba));
+        assert_eq!(factory.0.borrow()[2].color.get(), None);
+        assert_eq!(
+            first.inner::<StaticMeshComponent>().get_geometries()[0]
+                .material
+                .params()
+                .tint,
+            [1.; 4],
+        );
+        first.inner::<StaticMeshComponent>().on_loading();
+        assert_eq!(factory.0.borrow().last().unwrap().color.get(), Some(rgba));
+        assert!(model.set_color(None));
+        for mesh in [first, second, untouched] {
+            assert_eq!(mesh.inner::<StaticMeshComponent>().color_override(), None);
+        }
+        assert_eq!(factory.0.borrow().last().unwrap().color.get(), None);
+    }
+
+    #[test]
+    fn eft_clump_color_supports_skin_recreation_and_mixed_mesh_rollback() {
+        use radiance::components::mesh::skinned_mesh::ArmatureComponent;
+
+        fn skin(
+            root: &ComRc<IEntity>,
+            material: MaterialDef,
+            factory: &Rc<Factory>,
+        ) -> ComRc<ISkinnedMeshComponent> {
+            let entity = CoreEntity::create("EFT skin".into(), true);
+            root.attach(entity.clone());
+            let armature = ComRc::from_object(ArmatureComponent::new(
+                entity.clone(),
+                entity.clone(),
+                vec![],
+            ));
+            let mesh: ComRc<ISkinnedMeshComponent> = ComRc::from_object(SkinnedMeshComponent::new(
+                entity.clone(),
+                factory.clone(),
+                Geometry {
+                    vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
+                    indices: vec![0],
+                    material,
+                },
+                armature,
+                vec![],
+                vec![],
+                vec![],
+            ));
+            entity.add_component(
+                ISkinnedMeshComponent::uuid(),
+                mesh.query_interface::<IComponent>().unwrap(),
+            );
+            mesh.inner::<SkinnedMeshComponent>().on_loading();
+            mesh
+        }
+
+        let root = CoreEntity::create("mixed EFT clump".into(), true);
+        let factory = Rc::new(Factory::default());
+        let first = mesh(&root, material(), &factory);
+        let skinned = skin(&root, material(), &factory);
+        assert!(Model::new(&root).is_none());
+        let model = Model::new_clump(&root).unwrap();
+        let rgba = [51, 102, 153, 127];
+        assert!(model.set_color(Some(rgba)));
+        let skinned = skinned.inner::<SkinnedMeshComponent>();
+        assert_eq!(skinned.color_override(), Some(rgba));
+        skinned.on_loading();
+        assert_eq!(factory.0.borrow().last().unwrap().color.get(), Some(rgba));
+        skinned.on_updating(0.1);
+        assert_eq!(skinned.color_override(), Some(rgba));
+        assert!(model.set_color(None));
+        assert_eq!(skinned.color_override(), None);
+        assert_eq!(factory.0.borrow().last().unwrap().color.get(), None);
+        skin(&root, material().with_debug_name("reject"), &factory);
+        let model = Model::new_clump(&root).unwrap();
+        assert!(!model.set_color(Some(rgba)));
+        assert_eq!(first.inner::<StaticMeshComponent>().color_override(), None);
+        assert_eq!(skinned.color_override(), None);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_eft_clump_materials_accept_instance_local_rgba() {
+        use crate::loaders::{
+            Pal4TextureResolver,
+            dff::{DffLoaderConfig, create_entity_from_dff_model},
+        };
+        use common::store_ext::StoreExt2;
+        use fileformats::pal4::eft::{EftEffect, EftFile, EftObjectKind};
+        use std::collections::BTreeSet;
+
+        fn collect(effect: &EftEffect, paths: &mut BTreeSet<String>) {
+            for object in &effect.objects {
+                match &object.kind {
+                    EftObjectKind::Clump(clump) if !clump.file_name.is_empty() => {
+                        paths.insert(clump.file_name.replace('\\', "/"));
+                    }
+                    EftObjectKind::SubEffect(child) => {
+                        if let Some(effect) = child.effect.as_ref() {
+                            collect(effect, paths);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let factory: Rc<dyn ComponentFactory> = Rc::new(Factory::default());
+        let config = DffLoaderConfig::new(&Pal4TextureResolver);
+        let mut paths = BTreeSet::new();
+        for entry in
+            std::fs::read_dir(std::path::Path::new(&root).join("gamedata/effect/Effect/script"))
+                .unwrap()
+        {
+            let path = entry.unwrap().path();
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("eft"))
+            {
+                continue;
+            }
+            let bytes = std::fs::read(path).unwrap();
+            collect(&EftFile::read(&bytes).unwrap().decode(), &mut paths);
+        }
+        let available: Vec<_> = paths
+            .iter()
+            .filter_map(|name| {
+                let stem = name
+                    .trim()
+                    .trim_start_matches('/')
+                    .trim_end_matches(".dff")
+                    .trim_end_matches(".DFF");
+                if stem.is_empty() {
+                    return None;
+                }
+                let leaf = stem.rsplit('/').next().unwrap();
+                let path = [stem.to_owned(), format!("HY/{leaf}/{leaf}")]
+                    .into_iter()
+                    .flat_map(|stem| {
+                        ["dff", "DFF"].map(move |extension| {
+                            format!("/gamedata/effect/Effect/clump/{stem}.{extension}")
+                        })
+                    })
+                    .find(|path| vfs.exists(path));
+                path.map(|path| (name, path))
+            })
+            .collect();
+        assert!(!available.is_empty());
+        for (name, path) in &available {
+            let entity =
+                create_entity_from_dff_model(&factory, &vfs, path, (*name).clone(), true, &config)
+                    .unwrap();
+            let model = Model::new_clump(&entity)
+                .unwrap_or_else(|| panic!("unsupported original EFT clump: {name}"));
+            assert!(model.set_color(Some([53, 73, 253, 127])), "{name}");
+            for mesh in &model.meshes {
+                assert_eq!(mesh.color_override(), Some([53, 73, 253, 127]), "{name}");
+                if let Mesh::Static(mesh) = mesh {
+                    assert!(
+                        mesh.inner::<StaticMeshComponent>()
+                            .get_geometries()
+                            .iter()
+                            .all(|geometry| { geometry.material.params().tint == [1.; 4] }),
+                        "{name}"
+                    );
+                }
+            }
+            assert!(model.set_color(None), "{name}");
+            entity.unload();
+            eprintln!("Verified original EFT clump material layout: {name}");
+        }
+        eprintln!(
+            "Verified all {} available original EFT clump layouts from {} references",
+            available.len(),
+            paths.len()
+        );
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_m17_callback_models_support_native_color_without_changing_shared_materials() {
         use crate::loaders::{
@@ -526,6 +763,9 @@ mod tests {
                 .meshes
                 .iter()
                 .flat_map(|mesh| {
+                    let Mesh::Static(mesh) = mesh else {
+                        panic!("world object blend must remain static-only");
+                    };
                     mesh.inner::<StaticMeshComponent>()
                         .get_geometries()
                         .iter()
@@ -540,14 +780,16 @@ mod tests {
                     .model
                     .meshes
                     .iter()
-                    .all(|mesh| mesh.inner::<StaticMeshComponent>().color_override()
-                        == Some([255, 255, 255, 127]))
+                    .all(|mesh| mesh.color_override() == Some([255, 255, 255, 127]))
             );
             let after: Vec<_> = blend
                 .model
                 .meshes
                 .iter()
                 .flat_map(|mesh| {
+                    let Mesh::Static(mesh) = mesh else {
+                        panic!("world object blend must remain static-only");
+                    };
                     mesh.inner::<StaticMeshComponent>()
                         .get_geometries()
                         .iter()

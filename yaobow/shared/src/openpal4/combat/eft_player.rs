@@ -22,7 +22,7 @@ use radiance::{
     scene::CoreEntity,
 };
 
-use crate::openpal4::asset_loader::AssetLoader;
+use crate::openpal4::{asset_loader::AssetLoader, object_blend::Model as ClumpColorModel};
 
 // Native base-object tail duration at pal4_dump.exe 0x84362c (getter 0x605df0).
 const EFT_OBJECT_FADE_DURATION: f32 = 0.8;
@@ -67,6 +67,7 @@ struct EftObjectRuntime {
     visible: bool,
     entity: Option<ComRc<IEntity>>,
     clump_slot: Option<(String, usize)>,
+    clump_color: Option<ClumpColorModel>,
     /// Dynamic 3D billboard quad entity for Particle / Billboard emitters (depth-tested).
     quad_entity: Option<ComRc<IEntity>>,
     quad_capacity: usize,
@@ -1052,6 +1053,11 @@ impl EftCombatPlayer {
                 _ => (None, 0),
             };
             let base_color = match &obj.kind {
+                EftObjectKind::Clump(c) => {
+                    let mut color = c.color_rgba;
+                    color[3] = color[3].min(254);
+                    rgba_u8_to_f32(color)
+                }
                 EftObjectKind::Particle(p) => rgba_u8_to_f32(p.color_rgba),
                 EftObjectKind::Billboard(b) => rgba_u8_to_f32(b.color_rgba),
                 EftObjectKind::Strip(s) => rgba_u8_to_f32(s.color_rgba),
@@ -1060,6 +1066,15 @@ impl EftCombatPlayer {
                 EftObjectKind::Thunder(th) => rgba_u8_to_f32(th.color_rgba),
                 _ => [1.0, 1.0, 1.0, 1.0],
             };
+            let clump_color = entity.as_ref().and_then(|entity| {
+                let model = ClumpColorModel::new_clump(entity).filter(|model| {
+                    model.set_color(Some(base_color.map(|c| (c * 255.0).round() as u8)))
+                });
+                if model.is_none() {
+                    log::warn!("EFT clump '{}' does not support material color", obj.label);
+                }
+                model
+            });
 
             let sub_instance = if depth < MAX_SUBEFFECT_DEPTH {
                 if let EftObjectKind::SubEffect(sub) = &obj.kind {
@@ -1094,6 +1109,7 @@ impl EftCombatPlayer {
                 visible: false,
                 entity,
                 clump_slot,
+                clump_color,
                 quad_entity,
                 quad_capacity,
                 base_pos,
@@ -1274,6 +1290,9 @@ impl EftCombatPlayer {
 
     fn release_instance(&mut self, inst: ActiveEftInstance) {
         for obj in inst.objects {
+            if let Some(model) = obj.clump_color {
+                model.set_color(None);
+            }
             if let Some(sub) = obj.sub_instance {
                 self.release_instance(*sub);
             }
@@ -1323,6 +1342,9 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         obj.cur_rot = obj.base_rot;
         obj.cur_scale = obj.base_scale;
         obj.cur_color = obj.base_color;
+        if let Some(model) = obj.clump_color.as_ref() {
+            model.set_color(Some(obj.base_color.map(|c| (c * 255.0).round() as u8)));
+        }
         obj.particle_color = EftParticleColorControl::default();
         obj.cam_cur_pos = obj.cam_base_pos;
         obj.cam_cur_look_at = obj.cam_base_look_at;
@@ -1768,6 +1790,12 @@ fn update_instance(
                         }
                         if written || just_completed {
                             obj_rt.particle_color.ramp_disabled = true;
+                            if matches!(
+                                inst.effect.objects[task.object_index].kind,
+                                EftObjectKind::Clump(_)
+                            ) {
+                                obj_rt.cur_color[3] = obj_rt.cur_color[3].min(254.0 / 255.0);
+                            }
                         }
                     }
                 }
@@ -1903,6 +1931,14 @@ fn update_instance(
         );
 
         if let Some(ref entity) = obj_rt.entity {
+            if obj_rt.clump_color.as_ref().is_some_and(|model| {
+                !model.set_color(Some(obj_rt.cur_color.map(|c| (c * 255.0).round() as u8)))
+            }) {
+                log::warn!("EFT clump '{}' lost material color support", def.label);
+                if let Some(model) = obj_rt.clump_color.take() {
+                    model.set_color(None);
+                }
+            }
             entity.set_visible(obj_rt.visible);
             if obj_rt.visible {
                 let mut xform = Transform::new();
@@ -3347,6 +3383,7 @@ mod tests {
                 visible: false,
                 entity: None,
                 clump_slot: None,
+                clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 base_pos: Vec3::new(0.0, 30.0, 80.0),
@@ -3379,6 +3416,7 @@ mod tests {
                 visible: false,
                 entity: None,
                 clump_slot: None,
+                clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 base_pos: Vec3::new(0.0, 10.0, 0.0),
@@ -3411,6 +3449,7 @@ mod tests {
                 visible: false,
                 entity: None,
                 clump_slot: None,
+                clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3553,6 +3592,7 @@ mod tests {
                 visible: false,
                 entity: None,
                 clump_slot: None,
+                clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3642,6 +3682,7 @@ mod tests {
                 visible: false,
                 entity: None,
                 clump_slot: None,
+                clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3756,6 +3797,7 @@ mod tests {
                 visible: false,
                 entity: None,
                 clump_slot: None,
+                clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3922,6 +3964,7 @@ mod tests {
                 cur_color: [1.0; 4],
                 entity: None,
                 clump_slot: None,
+                clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 particles: vec![],
@@ -4043,6 +4086,7 @@ mod tests {
                 cur_color: [1.0; 4],
                 entity: None,
                 clump_slot: None,
+                clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 particles: vec![],
@@ -4243,6 +4287,7 @@ mod tests {
                 cur_color: [1.0; 4],
                 entity: None,
                 clump_slot: None,
+                clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 particles: vec![],
@@ -4292,6 +4337,7 @@ mod tests {
                 cur_color: [1.0; 4],
                 entity: None,
                 clump_slot: None,
+                clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 particles: vec![],
@@ -5163,6 +5209,51 @@ mod tests {
         instance.objects[0].base_color = rgba_u8_to_f32(color);
         instance.objects[0].cur_color = rgba_u8_to_f32(color);
         player
+    }
+
+    #[test]
+    fn eft_clump_color_limits_alpha_before_later_tasks_capture_it() {
+        use fileformats::pal4::eft::EftClump;
+
+        for total in [false, true] {
+            let mut player = color_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+            let instance = &mut player.active[0];
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.objects[0].kind = EftObjectKind::Clump(EftClump::default());
+            effect.tasks[0].kind = EftTaskKind::ChangeColor {
+                end_rgba: [255, 0, 255, 255],
+                alpha_only: false,
+                total,
+                rollback: false,
+                time_bias: 0.0,
+                interval: 0.0,
+                interval2: 0.0,
+            };
+            let mut next = effect.tasks[0].clone();
+            next.wait_time = 0.5;
+            next.kind = EftTaskKind::ChangeColor {
+                end_rgba: [0; 4],
+                alpha_only: true,
+                total: !total,
+                rollback: false,
+                time_bias: 0.0,
+                interval: 0.0,
+                interval2: 0.0,
+            };
+            effect.tasks.push(next);
+            instance.task_clocks.resize(2, EftTaskClock::default());
+            instance.objects[0].cur_color[3] = 254.0 / 255.0;
+            instance.objects[0].base_color = instance.objects[0].cur_color;
+            player.update(0.0);
+            player.update(0.5);
+            assert_task_color(&player, [255, 128, 255, 254]);
+            player.update(0.5);
+            assert_task_color(&player, [255, 128, 255, 127]);
+            player.update(0.5);
+            assert_task_color(&player, [255, 128, 255, 0]);
+            player.update(0.5);
+            assert_task_color(&player, [255, 128, 255, 0]);
+        }
     }
 
     #[test]

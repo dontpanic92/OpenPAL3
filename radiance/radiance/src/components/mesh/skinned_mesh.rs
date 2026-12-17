@@ -30,6 +30,7 @@ pub struct SkinnedMeshComponent {
     skinned_once: Cell<bool>,
     model_sphere_center: Cell<Option<[f32; 3]>>,
     camera_clip_distance: Cell<Option<f32>>,
+    color_override: Cell<Option<[u8; 4]>>,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -73,7 +74,37 @@ impl SkinnedMeshComponent {
             skinned_once: Cell::new(false),
             model_sphere_center: Cell::new(None),
             camera_clip_distance: Cell::new(None),
+            color_override: Cell::new(None),
         }
+    }
+
+    pub fn supports_color_override(&self) -> bool {
+        self.component_factory
+            .supports_color_override(&self.geometry.material)
+    }
+
+    pub fn color_override(&self) -> Option<[u8; 4]> {
+        self.color_override.get()
+    }
+
+    pub fn set_color_override(&self, color: Option<[u8; 4]>) -> bool {
+        if color.is_some() && !self.supports_color_override() {
+            return false;
+        }
+        if let Some(rendering) = self.entity.get_rendering_component() {
+            for (index, object) in rendering.render_objects().iter().enumerate() {
+                if !object.as_dyn().set_color_override(color) {
+                    for previous in &rendering.render_objects()[..index] {
+                        previous
+                            .as_dyn()
+                            .set_color_override(self.color_override.get());
+                    }
+                    return false;
+                }
+            }
+        }
+        self.color_override.set(color);
+        true
     }
 
     pub fn set_model_sphere_center(&self, center: [f32; 3]) {
@@ -134,6 +165,9 @@ impl SkinnedMeshComponent {
             &self.geometry.material,
             true,
         );
+        if !ro.as_dyn().set_color_override(self.color_override.get()) {
+            log::warn!("Skinned mesh backend rejected model color");
+        }
         if let Some(distance) = self.camera_clip_distance.get() {
             ro.as_dyn()
                 .set_camera_clip(Some((self.model_sphere_center.get().unwrap(), distance)));

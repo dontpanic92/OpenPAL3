@@ -4,7 +4,7 @@ use super::uniform_buffers::DynamicUniformBufferManager;
 use crate::math::{Mat44, Vec3};
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
 use crate::rendering::vulkan::descriptor_managers::DescriptorManager;
-use crate::rendering::{RenderObject, ShaderProgram, VertexBuffer};
+use crate::rendering::{BlendMode, RenderObject, ShaderProgram, VertexBuffer};
 use ash::vk;
 use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
 use std::error::Error;
@@ -284,7 +284,9 @@ impl VulkanRenderObject {
             && let Some(color) = state.color.get()
         {
             let opacity = self.camera_clip.get().map_or(1., |clip| clip.opacity.get());
-            let material = if color[3] == 255 && opacity == 1. {
+            let material = if self.material.key().blend == BlendMode::Additive
+                || (color[3] == 255 && opacity == 1.)
+            {
                 &state.material
             } else {
                 &state.translucent

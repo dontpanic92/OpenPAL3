@@ -389,7 +389,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             position: prop_vec3(node, "Attr_Clump_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_Clump_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_Clump_Scale", [1.0; 3]),
-            color_rgba: prop_rgba(node, "Attr_Clump_Color", [255, 255, 255, 255]),
+            color_rgba: prop_rgba_bytes(node, "Attr_Clump_Color", [255; 4]),
         }),
         "RtkPrtStdAtomicObject" => EftObjectKind::Particle(EftParticle {
             texture: prop_str(node, "Attr_Prt_Texture"),
@@ -1318,6 +1318,24 @@ mod tests {
         };
         assert_eq!(defaults.color_rgba, [255; 4]);
         assert!(defaults.color_gradual && defaults.alpha_auto_gradual);
+    }
+
+    #[test]
+    fn decode_clump_color_preserves_low_bytes_before_runtime_alpha_limit() {
+        let clump = node(
+            "ClumpObject",
+            vec![
+                integer("Attr_Clump_Color_Red", -1),
+                integer("Attr_Clump_Color_Green", 256),
+                integer("Attr_Clump_Color_Blue", 257),
+                integer("Attr_Clump_Color_Alpha", 511),
+            ],
+            vec![],
+        );
+        let EftObjectKind::Clump(clump) = decode_oxn_object(&clump).kind else {
+            panic!("expected clump");
+        };
+        assert_eq!(clump.color_rgba, [255, 0, 1, 255]);
     }
 
     #[test]
