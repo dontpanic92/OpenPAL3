@@ -8661,3 +8661,58 @@ investigation, not an implemented fix.
 
 No running-original visual comparison was performed, and no parity todo
 is closed.
+
+### EFT authored particle lifetimes without synthetic clamps
+
+The owned particle reader `0x611ec7..0x611f32` defaults both
+`Attr_Prt_PrtLife` and `Attr_Prt_PrtLife_Bias` to zero, then stores them
+unchanged in emitter `+0x114` and `+0x118`. It does not impose a minimum
+positive lifetime.
+
+Common particle initialization `0x6467ac..0x6467ea` calls process-global
+CRT `rand` unconditionally, including when bias is zero. Its x87 expression
+is `rand * (bias - (-bias)) * C + base + (-bias)`, where `C` at
+`0x843950` is float `1/32767`. The result is stored directly in particle
+`+8`, with no floor or ceiling. Zero bias therefore preserves the authored
+base lifetime. Both standard emission modes call this initializer
+(`0x645f6c`, `0x6463e1`).
+
+Simulation `0x645148..0x645168` advances age and retires a particle when
+age is greater than or equal to its sampled lifetime, before movement or
+color updates. Zero or negative lifetime consequently expires in the
+birth update, even at delta zero; it is not extended to a visible
+minimum.
+
+The 499-file bound-object audit found 3,216 particle occurrences:
+
+- 116 have base lifetime above the combat runtime's former 3-second cap.
+- Two have base lifetime below its former 0.15-second floor, both
+  `H_165` nested emitters with authored base 0.1 seconds.
+- Base lifetimes range from 0.1 to 100 seconds; none hit the decoder's
+  former 0.05-second floor.
+- 2,068 have nonzero lifetime bias. Only two of the above-3-second
+  occurrences are unbiased: `H_XS003/rq` / `lz2` at 5 seconds and
+  `H_B07_X03` / `lz5` at 4 seconds.
+
+The decoder now keeps finite authored lifetimes unchanged and uses the
+native zero default. Combat no longer clamps the base lifetime to
+`[0.15, 3]`. Bounded world particles no longer floor the sampled lifetime
+at `1e-4`; their existing strict admission profile is unchanged. Particle
+count/burst limits were not raised as part of this change.
+
+Validation passes 172 shared combat/object-blend/world-particle/dust-task
+tests, 15 decoder/corpus tests covering all 499 owned EFTs, five combat
+end-to-end tests, the game build, and targeted format/whitespace checks.
+Regressions exercise missing/negative/zero/short/long lifetime decoding,
+birth-update retirement of nonpositive lifetimes, and exact expiration
+across two half-lifetime updates. The world case uses a positive unbiased
+lifetime below its removed floor.
+
+This removes an approximation, not the remaining lifetime/RNG gap.
+Combat still does not sample authored lifetime bias; bounded world
+particles still use local RNG ownership, different draw order and
+approximate sampling arithmetic. Full emitter transforms, sparse slots,
+reset/ownership retirement and original-game visual acceptance also
+remain open under `p115`, `p116`, `p120` and `p123`.
+
+No parity todo is closed.

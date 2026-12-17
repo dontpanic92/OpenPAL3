@@ -3048,7 +3048,7 @@ fn update_emitter(
                     ),
                     vel,
                     age: 0.0,
-                    life: spec.prt_life.clamp(0.15, 3.0),
+                    life: spec.prt_life,
                     start_size: spec.start_size[0].max(spec.start_size[1]).clamp(4.0, 48.0),
                     end_size: spec.end_size[0].max(spec.end_size[1]).clamp(2.0, 64.0),
                     start_rgba: rgba_u8_to_f32(spec.start_color),
@@ -5420,6 +5420,36 @@ mod tests {
             player.active[0].objects[0].particles[0].vel.y,
             0.1 * (1.0 - dt),
         );
+    }
+
+    #[test]
+    fn eft_unbiased_particles_keep_authored_lifetimes_without_minimum_or_maximum() {
+        for life in [-1.0, 0.0, 0.03125, 0.125, 4.0, 8.0] {
+            let mut player = particle_color_task_player(false);
+            let instance = &mut player.active[0];
+            instance.duration = 30.0;
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.tasks[0].wait_time = 30.0;
+            let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                unreachable!()
+            };
+            spec.max_prt = 1;
+            spec.prt_life = life;
+            restart_instance(instance);
+            instance.objects[0].visible = true;
+            player.update(0.0);
+            if life <= 0.0 {
+                assert!(player.collect_sprites().is_empty());
+                assert!(player.active[0].objects[0].particles.is_empty());
+                continue;
+            }
+            assert_eq!(player.active[0].objects[0].particles[0].life, life);
+            player.update(life * 0.5);
+            assert_eq!(player.collect_sprites().len(), 1);
+            player.update(life * 0.5);
+            assert!(player.collect_sprites().is_empty());
+            assert!(player.active[0].objects[0].particles.is_empty());
+        }
     }
 
     #[test]

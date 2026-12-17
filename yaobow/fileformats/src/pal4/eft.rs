@@ -434,7 +434,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             emit_gap: prop_f32(node, "Attr_Prt_EmitGap", 0.05).max(0.01),
             prt_emit: prop_i32(node, "Attr_Prt_PrtEmit", 1).max(1),
             max_prt: prop_i32(node, "Attr_Prt_MaxPrt", 16).clamp(1, 128),
-            prt_life: prop_f32(node, "Attr_Prt_PrtLife", 1.0).max(0.05),
+            prt_life: prop_f32(node, "Attr_Prt_PrtLife", 0.0),
             prt_life_bias: prop_f32(node, "Attr_Prt_PrtLife_Bias", 0.0),
             is_billboard: prop_i32(node, "Attr_Prt_Is_Billboard", 1) != 0,
             alpha_blend: prop_i32(node, "Attr_Prt_Use_AlphaBlend", 1) != 0,
@@ -1088,6 +1088,26 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn decode_particle_lifetime_preserves_native_zero_default_and_authored_bounds() {
+        for life in [None, Some(-1.0), Some(0.0), Some(0.03125), Some(8.0)] {
+            let properties = life
+                .map(|value| {
+                    vec![Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                        name: "Attr_Prt_PrtLife".into(),
+                        value,
+                    })]
+                })
+                .unwrap_or_default();
+            let EftObjectKind::Particle(particle) =
+                decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+            else {
+                panic!("expected particle");
+            };
+            assert_eq!(particle.prt_life, life.unwrap_or(0.0));
+        }
     }
 
     #[test]

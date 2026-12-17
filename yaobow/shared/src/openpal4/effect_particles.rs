@@ -845,8 +845,7 @@ impl ParticleRuntime {
         let speed = self.definition.init_vel + self.rand_signed() * self.definition.init_vel_bias;
         let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
 
-        let life = (self.definition.prt_life + self.rand_signed() * self.definition.prt_life_bias)
-            .max(1e-4);
+        let life = self.definition.prt_life + self.rand_signed() * self.definition.prt_life_bias;
 
         let start_color = self.definition.start_color.map(|c| c as f32 / 255.);
         let end_color = self.definition.end_color.map(|c| c as f32 / 255.);
@@ -1272,6 +1271,23 @@ mod tests {
         let dt = f32::from_bits(1.0_f32.to_bits() - 1);
         runtime.update(dt, &identity);
         assert_eq!(runtime.particles()[0].vel.y, 0.1 * (1. - dt));
+    }
+
+    #[test]
+    fn unbiased_particles_expire_at_authored_lifetimes_below_the_old_minimum() {
+        let mut node = fixture();
+        let life = 1.0 / 65536.0;
+        set_prop(&mut node, "Attr_Prt_PrtLife", life);
+        set_prop(&mut node, "Attr_Prt_PrtEmit", 1.);
+        let mut runtime = ParticleRuntime::new(ParticleDefinition::from_node(&node).unwrap(), 1);
+        let identity = Mat44::new_identity();
+        runtime.show();
+        runtime.update(0., &identity);
+        assert_eq!(runtime.particles()[0].life, life);
+        runtime.update(life * 0.5, &identity);
+        assert_eq!(runtime.particles().len(), 1);
+        runtime.update(life * 0.5, &identity);
+        assert!(runtime.particles().is_empty());
     }
 
     #[test]
