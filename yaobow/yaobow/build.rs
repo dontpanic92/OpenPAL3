@@ -74,11 +74,6 @@ fn build_scripts() {
         (true, "scripting_services", "scripting_services"),
         (true, "radiance", "radiance"),
         (true, "editor", "editor"),
-        (
-            cfg!(feature = "pal3-runtime"),
-            "openpal3",
-            "shared.openpal3",
-        ),
         (cfg!(feature = "pal4"), "openpal4", "shared.openpal4"),
         (cfg!(feature = "pal4"), "pal4_debug", "shared.pal4_debug"),
         (
@@ -103,9 +98,7 @@ fn build_scripts() {
     let mut authored = script_package::collect_script_modules(&scripts, "yaobow")
         .expect("yaobow scripts must collect");
     authored.retain(|(_, module)| {
-        if module.starts_with("yaobow.openpal3.") {
-            cfg!(feature = "pal3-runtime")
-        } else if module.starts_with("yaobow.openpal4.") {
+        if module.starts_with("yaobow.openpal4.") {
             cfg!(feature = "pal4")
         } else if module.starts_with("yaobow.openswd5.") {
             cfg!(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))
@@ -156,9 +149,6 @@ fn build_scripts() {
 
     // One artifact shares engine modules across all selected factories.
     let mut root = String::new();
-    if cfg!(feature = "pal3-runtime") {
-        root.push_str("import yaobow.openpal3.factory as pal3_factory;\n");
-    }
     if cfg!(feature = "pal4") {
         root.push_str("import yaobow.openpal4.factory as pal4_factory;\n");
     }

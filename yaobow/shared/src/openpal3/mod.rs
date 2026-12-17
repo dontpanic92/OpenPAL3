@@ -7,6 +7,7 @@ pub mod comdef {
     include!(concat!(env!("OUT_DIR"), "/shared_openpal3_comdef.rs"));
 }
 pub mod combat;
+pub mod dialog;
 pub mod directors;
 pub mod loaders;
 mod menu_effects;
@@ -17,4 +18,5 @@ pub mod movie_gallery;
 pub mod save_slots;
 pub mod scene;
 pub mod states;
+pub mod ui;
 pub mod ui_atlas;

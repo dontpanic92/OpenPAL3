@@ -1,0 +1,1386 @@
+use crosscom::ComRc;
+
+use super::{
+    canvas::{Canvas, Pointer, two, variant},
+    save_load::{self, AudioControls, Browser},
+};
+use crate::openpal3::comdef::IPal3MenuState;
+
+const ROOT: &str = "ui/GameMainUI/";
+const COMMON: &str = "ui/GameMainUI/Communal/";
+const TOOLBAR: &str = "ui/GameMainUI/Communal/StpCtl/";
+
+pub(super) struct Menu {
+    tab: i32,
+    role: i32,
+    page: i32,
+    party_page: i32,
+    item: i32,
+    equipment_slot: i32,
+    held: i32,
+    category: usize,
+    equipment_category: usize,
+    from_bag: bool,
+    description_first: i32,
+    using_item: i32,
+    native_targeting: bool,
+    feedback: String,
+    browser: Browser,
+    audio: AudioControls,
+    exit_confirmation: bool,
+    released_at: i32,
+    click_cycle: i32,
+    was_down: bool,
+    second_click: bool,
+    target_mask: i32,
+    arrow_y: i32,
+    arrow_back: bool,
+    arrow_time: i32,
+    magic_category: i32,
+    magic_index: i32,
+    sword_element: usize,
+    book_category: usize,
+}
+
+impl Default for Menu {
+    fn default() -> Self {
+        Self {
+            tab: 0,
+            role: 0,
+            page: 0,
+            party_page: 0,
+            item: 0,
+            equipment_slot: 5,
+            held: -1,
+            category: 0,
+            equipment_category: 0,
+            from_bag: false,
+            description_first: 0,
+            using_item: 0,
+            native_targeting: false,
+            feedback: String::new(),
+            browser: Browser::default(),
+            audio: AudioControls::default(),
+            exit_confirmation: false,
+            released_at: 0,
+            click_cycle: 0,
+            was_down: false,
+            second_click: false,
+            target_mask: 0,
+            arrow_y: 6,
+            arrow_back: false,
+            arrow_time: -1,
+            magic_category: 0,
+            magic_index: 0,
+            sword_element: 0,
+            book_category: 0,
+        }
+    }
+}
+
+impl Menu {
+    pub fn tick(&mut self, now: i32, down: bool) {
+        self.second_click = false;
+        if !down {
+            if self.was_down {
+                self.released_at = now;
+            }
+            if elapsed(now, self.released_at) > 100 {
+                self.click_cycle = 0;
+            }
+        } else if !self.was_down {
+            self.click_cycle = if self.click_cycle == 0 { 1 } else { 2 };
+            self.second_click = self.click_cycle == 2;
+        }
+        self.was_down = down;
+        if self.arrow_time < 0 {
+            self.arrow_time = now;
+        }
+        if elapsed(now, self.arrow_time) > 36 {
+            self.arrow_time = -1;
+            self.arrow_y += if self.arrow_back { 2 } else { -2 };
+            if self.arrow_y <= 0 {
+                self.arrow_y = 0;
+                self.arrow_back = true;
+            }
+            if self.arrow_y >= 6 {
+                self.arrow_y = 6;
+                self.arrow_back = false;
+            }
+        }
+    }
+
+    pub fn on_open(&mut self, game: &ComRc<IPal3MenuState>) {
+        self.audio.finish(game);
+        self.exit_confirmation = false;
+        self.held = -1;
+        self.click_cycle = 0;
+        self.was_down = false;
+        self.second_click = false;
+        self.cancel_item();
+        self.feedback.clear();
+        if self.tab == 7 {
+            self.browser.begin(game.save_slots(), self.browser.saving);
+        }
+    }
+
+    pub fn on_close(&mut self, game: &ComRc<IPal3MenuState>) {
+        self.audio.finish(game);
+        self.exit_confirmation = false;
+        self.cancel_item();
+    }
+
+    fn cancel_item(&mut self) {
+        self.using_item = 0;
+        self.native_targeting = false;
+        self.target_mask = 0;
+    }
+
+    fn use_on(&mut self, game: &ComRc<IPal3MenuState>, role: i32) {
+        let target = if game.item_use_scope(self.using_item) == 2 {
+            -1
+        } else {
+            role
+        };
+        let used = game.use_item(target, self.using_item);
+        self.feedback = if used {
+            "使用成功"
+        } else {
+            "该队员当前无法使用"
+        }
+        .into();
+        if !used {
+            game.play_item_menu_sound(false);
+        }
+        if used {
+            self.role = role;
+            if !self.native_targeting || !has_item_target(game, self.using_item) {
+                self.cancel_item();
+            } else {
+                self.target_mask = game.item_target_mask(self.using_item, -1, false);
+            }
+        }
+    }
+
+    fn button(&mut self, id: i32, over: bool, p: Pointer) -> bool {
+        p.button(&mut self.held, id, over)
+    }
+
+    pub fn paint(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) -> bool {
+        if c.ui.mouse_clicked(1)
+            || (self.using_item != 0 && !has_item_target(game, self.using_item))
+        {
+            self.cancel_item();
+            self.held = -1;
+            self.feedback.clear();
+        }
+        let exiting = self.exit_confirmation;
+        let modal = self.browser.confirmation > 0 || exiting;
+        c.ui.fill_rect(
+            0.,
+            0.,
+            c.ui.display_size_x() as f32,
+            c.ui.display_size_y() as f32,
+            0.,
+            0.,
+            0.,
+            0.8,
+        );
+        if self.tab != 7 {
+            if self.tab < 5 {
+                let left = if self.tab == 4 { 631. } else { 592. };
+                c.blit(
+                    &format!(
+                        "{ROOT}{}/Frame.tga",
+                        ["State", "Prop", "Equip", "Magic", "Lineup"][self.tab as usize]
+                    ),
+                    left,
+                    18.,
+                    784. - left,
+                    526.,
+                );
+            }
+            c.blit(&format!("{COMMON}Frame_Line.tga"), 784., 44., 17., 526.);
+            c.blit(
+                &format!("{COMMON}TimeMoney.tga"),
+                if self.tab < 3 { 579. } else { 596. },
+                0.,
+                203.,
+                64.,
+            );
+        }
+        if game.available() && self.tab != 7 {
+            c.menu_text(618., 0., &game.money().to_string(), true);
+            let seconds = game.play_seconds();
+            c.menu_text(
+                668.,
+                24.,
+                &format!(
+                    "{}:{}:{}",
+                    two(seconds / 3600),
+                    two((seconds / 60) % 60),
+                    two(seconds % 60)
+                ),
+                true,
+            );
+            let count = game.member_count();
+            if self.party_page >= count {
+                self.party_page = 0;
+            }
+            if !(0..count).any(|i| game.member_role(i) == self.role) {
+                self.role = game.member_role(0);
+                if self.tab == 3 {
+                    self.magic_index = 0;
+                    self.description_first = 0;
+                }
+                if self.held == 300 {
+                    self.held = -1;
+                }
+            }
+            for i in 0..if self.tab <= 3 { 4 } else { 0 } {
+                let role = game.member_role(self.party_page + i);
+                if role >= 0 {
+                    if self.tab == 0 {
+                        paint_character(c, game, role, i);
+                    }
+                    paint_resources(c, game, role, i, self.role == role);
+                    let y = 62. + f64::from(i) * 122.;
+                    let over = p.over(606., y, 184., 100.);
+                    if self.tab == 0 && p.over(f64::from(i) * 148., 0., 148., 330.) {
+                        paint_capabilities(c, game, role, f64::from(i) * 148. + 8., 188.);
+                    }
+                    if self.native_targeting && over && p.press && self.second_click {
+                        self.use_on(game, role);
+                        self.held = -1;
+                    } else if self.button(30 + i, over, p) {
+                        if self.tab == 1 && self.using_item != 0 {
+                            if self.native_targeting {
+                                self.role = role;
+                                self.target_mask =
+                                    game.item_target_mask(self.using_item, role, false);
+                            } else {
+                                self.use_on(game, role);
+                            }
+                        } else {
+                            self.role = role;
+                            self.from_bag = false;
+                            self.page = 0;
+                            if self.tab == 3 {
+                                self.magic_index = 0;
+                                self.description_first = 0;
+                            }
+                            self.feedback.clear();
+                        }
+                    }
+                } else if self.tab == 0 {
+                    c.blit(
+                        &format!("{ROOT}State/NoBodyFrame.tga"),
+                        f64::from(i) * 148.,
+                        0.,
+                        147.,
+                        176.,
+                    );
+                }
+            }
+            if count > 4 && self.tab <= 3 {
+                c.menu_text(608., 524., "切换队员", true);
+                if self.button(40, p.over(600., 518., 164., 24.), p) {
+                    self.party_page = if self.party_page == 0 { 4 } else { 0 };
+                }
+            }
+            match self.tab {
+                1 => self.paint_inventory(c, game, p),
+                2 => self.paint_equipment(c, game, p),
+                3 => self.paint_magic(c, game, p),
+                4 => self.paint_formation(c, game, p),
+                5 => self.paint_sword(c, game, p),
+                6 => self.paint_handbook(c, game, p),
+                _ => {}
+            }
+            if count == 0 && self.tab == 0 {
+                c.menu_text(190., 240., "队伍中没有角色", true);
+            }
+        } else if !game.available() {
+            c.menu_text(180., 240., "此游戏的角色与物品数据尚未接入", true);
+        }
+
+        for (name, x, w) in [
+            ("StpBarL", 0., 256.),
+            ("StpBarM", 256., 512.),
+            ("StpBarR", 768., 32.),
+        ] {
+            c.blit(&format!("{TOOLBAR}{name}.tga"), x, 543., w, 57.);
+        }
+        for (i, name) in [
+            "State",
+            "Prop",
+            "Equip",
+            "Magic",
+            "Battle_Array",
+            "Sword",
+            "JusticeBook",
+            "System",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 38. + i as f64 * 88.;
+            let over = !modal && p.over(x + 35., 551., 39., 40.);
+            let enabled = game.available();
+            let art = if self.tab == i as i32 {
+                format!("{TOOLBAR}Un{name}.tga")
+            } else {
+                format!(
+                    "{TOOLBAR}{name}{}.tga",
+                    if enabled { variant(over, p.down) } else { "0" }
+                )
+            };
+            c.blit(&art, x, 546., 110., 50.);
+            if enabled && !modal && self.button(i as i32, over, p) {
+                self.tab = i as i32;
+                self.page = 0;
+                self.item = 0;
+                self.from_bag = false;
+                self.description_first = 0;
+                self.cancel_item();
+                self.feedback.clear();
+                if i == 7 {
+                    self.browser.begin(game.save_slots(), true);
+                }
+            }
+            if over && !enabled {
+                c.menu_text(312., 524., "此功能尚未实现", true);
+            }
+        }
+        let over = !modal && p.over(763., 547., 37., 48.);
+        c.blit(
+            &format!("{TOOLBAR}Exit{}.tga", variant(over, p.down)),
+            763.,
+            547.,
+            37.,
+            48.,
+        );
+        let close = !modal && self.button(20, over, p);
+        if self.tab == 7 {
+            if game.take_load_failed() {
+                self.browser.slots = Some(game.save_slots());
+                self.browser.feedback = "读取失败，存档可能已经改变".into();
+            }
+            let slot = self.browser.paint(c, false, p, exiting);
+            let quit = !modal && p.over(696., 456., 73., 75.);
+            c.blit(
+                &format!(
+                    "{ROOT}System/ExitGame{}.tga",
+                    variant(quit, p.down && !modal)
+                ),
+                696.,
+                456.,
+                73.,
+                75.,
+            );
+            if !modal && self.browser.confirmation == 0 && self.button(21, quit, p) {
+                self.exit_confirmation = true;
+            }
+            self.audio.paint(
+                c,
+                game,
+                p,
+                modal || self.browser.confirmation > 0 || self.exit_confirmation,
+            );
+            if slot > 0 {
+                if self.browser.saving {
+                    let saved = game.save_slot(slot);
+                    self.browser.slots = Some(game.save_slots());
+                    self.browser.feedback = if saved {
+                        "保存成功"
+                    } else {
+                        "保存失败"
+                    }
+                    .into();
+                } else if !game.request_load(slot) {
+                    self.browser.feedback = "读取失败，存档可能已经改变".into();
+                }
+            }
+        } else {
+            self.audio.finish(game);
+        }
+        if self.exit_confirmation {
+            save_load::paint_confirmation(c, p, "退出游戏并返回主菜单？\n未保存的进度将丢失。");
+            if exiting && self.button(22, save_load::confirmation_yes(p), p) {
+                self.audio.finish(game);
+                if !game.request_return_to_menu() {
+                    self.exit_confirmation = false;
+                    self.browser.feedback = "无法返回主菜单".into();
+                }
+            }
+            if exiting && self.button(23, save_load::confirmation_no(p), p) {
+                self.exit_confirmation = false;
+            }
+        }
+        if close {
+            self.audio.finish(game);
+        }
+        if self.tab == 1 && game.available() {
+            for i in 0..4 {
+                let role = game.member_role(self.party_page + i);
+                if role >= 0 {
+                    if self.native_targeting && self.target_mask / (1 << role) % 2 != 0 {
+                        c.blit(
+                            &format!("{COMMON}NeedArrow.tga"),
+                            716.,
+                            157. + f64::from(i) * 122. + f64::from(self.arrow_y),
+                            25.,
+                            27.,
+                        );
+                    }
+                    game.paint_item_effects(
+                        c.ui.clone(),
+                        c.atlas.unwrap().clone(),
+                        role,
+                        (c.x + 711. * c.scale) as f32,
+                        (c.y + (72. + f64::from(i) * 122.) * c.scale) as f32,
+                        c.scale as f32,
+                    );
+                }
+            }
+        }
+        if !p.down {
+            self.held = -1;
+        }
+        self.second_click = false;
+        !close
+    }
+
+    fn select_item(&mut self, id: i32) {
+        if self.item != id {
+            self.description_first = 0;
+            self.cancel_item();
+            if self.held == 300 {
+                self.held = -1;
+            }
+        }
+        self.item = id;
+    }
+}
+
+impl Menu {
+    fn paint_inventory(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        paint_item_header(c, game, self.role, false);
+        c.blit(
+            &format!("{ROOT}Equip/ListFrame.tga"),
+            251.,
+            125.,
+            336.,
+            393.,
+        );
+        let names = [
+            "Resume", "Treasure", "Attack", "Smelt", "Ancient", "Special",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            let x = if i == 5 { 529. } else { 266. + i as f64 * 53. };
+            let over = p.over(x, 123., 42., 50.);
+            c.blit(
+                &format!(
+                    "{ROOT}Prop/{name}{}.tga",
+                    if self.category == i {
+                        "2"
+                    } else if over {
+                        "1"
+                    } else {
+                        "0"
+                    }
+                ),
+                x,
+                123.,
+                42.,
+                50.,
+            );
+            if self.button(60 + i as i32, over, p) {
+                self.category = i;
+                self.page = 0;
+                self.select_item(0);
+                self.feedback.clear();
+            }
+        }
+        self.paint_list(c, game, p);
+        self.paint_item(c, game, &format!("{}_word.tga", names[self.category]), p);
+        self.paint_action(c, game, p);
+    }
+
+    fn paint_equipment(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        paint_item_header(c, game, self.role, true);
+        c.blit(
+            &format!("{ROOT}Equip/ListFrame.tga"),
+            251.,
+            125.,
+            336.,
+            393.,
+        );
+        for (i, name) in ["Weapon", "Cloth", "Hat", "Shoes", "Adorn"]
+            .iter()
+            .enumerate()
+        {
+            let x = 266. + i as f64 * 66.;
+            let over = p.over(x, 123., 42., 50.);
+            c.blit(
+                &format!(
+                    "{ROOT}Equip/{name}{}.tga",
+                    if self.equipment_category == i {
+                        "2"
+                    } else if over {
+                        "1"
+                    } else {
+                        "0"
+                    }
+                ),
+                x,
+                123.,
+                42.,
+                50.,
+            );
+            if self.button(70 + i as i32, over, p) {
+                self.equipment_category = i;
+                self.equipment_slot = [5, 0, 1, 2, 3][i];
+                self.page = 0;
+                self.from_bag = false;
+                self.feedback.clear();
+            }
+        }
+        let over = p.over(368., 4., 32., 108.);
+        c.blit(
+            &format!("{ROOT}Equip/Weapon_Ctrl{}.tga", variant(over, p.down)),
+            368.,
+            4.,
+            32.,
+            108.,
+        );
+        c.blit(&format!("{ROOT}Equip/WeaponIcon.tga"), 336., 40., 20., 32.);
+        if self.button(205, over, p) {
+            self.equipment_slot = 5;
+            self.equipment_category = 0;
+            self.page = 0;
+            self.from_bag = false;
+            self.feedback.clear();
+        }
+        for (row, (slot, icon)) in [
+            (1, "Hat"),
+            (0, "Cloth"),
+            (2, "Shoes"),
+            (3, "Adorn"),
+            (4, "Adorn"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 2. + row as f64 * 20.;
+            let over = p.over(426., y + 6., 148., 20.);
+            c.blit(
+                &format!(
+                    "{ROOT}Equip/Equip_Ctrl{}.tga",
+                    if *slot == self.equipment_slot {
+                        "2"
+                    } else if over {
+                        "1"
+                    } else {
+                        "0"
+                    }
+                ),
+                426.,
+                y,
+                148.,
+                32.,
+            );
+            c.blit(
+                &format!("{ROOT}Equip/{icon}Icon.tga"),
+                438.,
+                y + 6.,
+                18.,
+                20.,
+            );
+            let id = game.equipment_item(self.role, *slot);
+            c.clip([464., y + 6., 574., y + 26.], |c| {
+                c.small_text(
+                    464.,
+                    y + 7.,
+                    if id == 0 { "无" } else { &game.item_name(id) },
+                );
+            });
+            if self.button(200 + slot, over, p) {
+                self.equipment_slot = *slot;
+                self.equipment_category = match slot {
+                    1 => 2,
+                    0 => 1,
+                    2 => 3,
+                    _ => 4,
+                };
+                self.page = 0;
+                self.from_bag = false;
+                self.feedback.clear();
+            }
+        }
+        if !self.from_bag {
+            self.select_item(game.equipment_item(self.role, self.equipment_slot));
+        }
+        self.paint_list(c, game, p);
+        self.paint_item(
+            c,
+            game,
+            &format!(
+                "{}_word.tga",
+                ["wq", "fj", "tb", "jb", "Adorn"][self.equipment_category]
+            ),
+            p,
+        );
+        self.paint_action(c, game, p);
+    }
+
+    fn paint_list(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        let category = if self.tab == 2 {
+            [11, 7, 8, 9, 10][self.equipment_category]
+        } else {
+            [1, 3, 2, 5, 4, 6][self.category]
+        };
+        let indices: Vec<_> = (0..game.inventory_count())
+            .filter(|index| {
+                let kind = game.item_category(game.inventory_item(*index));
+                kind == category || (self.tab == 1 && self.category == 3 && kind == 12)
+            })
+            .collect();
+        let count = indices.len() as i32;
+        let maximum = (count - 12).max(0);
+        self.page = clamp(self.page, maximum);
+        let interactive = !self.native_targeting;
+        let wheel = if interactive && p.over(251., 177., 336., 341.) {
+            c.ui.mouse_wheel()
+        } else {
+            0.
+        };
+        let up = p.over(536., 216., 22., 26.);
+        let bottom = p.over(536., 448., 22., 26.);
+        if wheel > 0. || (interactive && self.button(50, up, p)) {
+            self.page = clamp(self.page - 1, maximum);
+        }
+        if wheel < 0. || (interactive && self.button(51, bottom, p)) {
+            self.page = clamp(self.page + 1, maximum);
+        }
+        if interactive && p.press && p.over(536., 242., 22., 206.) {
+            self.held = 52;
+        }
+        if interactive && p.down && self.held == 52 {
+            let mut first = 0;
+            while first < maximum
+                && p.y > 256. + 178. * (f64::from(first) + 0.5) / f64::from(maximum)
+            {
+                first += 1;
+            }
+            self.page = first;
+        }
+        c.small_text(269., 177., &format!("物品种类：{count}"));
+        c.blit(
+            &format!(
+                "{COMMON}Scroll/scrollbar{}.tga",
+                if up && p.down {
+                    "6"
+                } else if up {
+                    "5"
+                } else {
+                    "4"
+                }
+            ),
+            536.,
+            216.,
+            22.,
+            26.,
+        );
+        c.blit(
+            &format!(
+                "{COMMON}Scroll/scrollbar{}.tga",
+                if bottom && p.down {
+                    "9"
+                } else if bottom {
+                    "8"
+                } else {
+                    "7"
+                }
+            ),
+            536.,
+            448.,
+            22.,
+            26.,
+        );
+        let thumb_y = 242.
+            + if maximum == 0 {
+                0.
+            } else {
+                178. * f64::from(self.page) / f64::from(maximum)
+            };
+        c.blit(
+            &format!("{COMMON}Scroll/scrollbar0.tga"),
+            534.,
+            thumb_y,
+            26.,
+            28.,
+        );
+        let present = indices.iter().any(|i| game.inventory_item(*i) == self.item);
+        if (self.tab == 1 || self.from_bag) && !present {
+            self.select_item(if count == 0 {
+                0
+            } else {
+                game.inventory_item(indices[self.page as usize])
+            });
+            if count == 0 {
+                self.from_bag = false;
+            }
+        }
+        for row in 0..12 {
+            if self.page + row >= count {
+                break;
+            }
+            let index = indices[(self.page + row) as usize];
+            let id = game.inventory_item(index);
+            let y = 201. + f64::from(row) * 23.;
+            let over = p.over(269., y, 256., 23.);
+            let allowed = self.tab != 2
+                || game.can_equip_item(self.role, self.equipment_slot, id)
+                || game.equipment_item(self.role, self.equipment_slot) == id;
+            if id == self.item || over {
+                c.blit(&format!("{ROOT}Prop/List_Grid.tga"), 269., y, 256., 24.);
+            }
+            c.clip([269., y, 485., y + 23.], |c| {
+                c.text(
+                    269.,
+                    y + 2.,
+                    16.,
+                    if allowed {
+                        [0.047, 0.122, 0., 1.]
+                    } else {
+                        [0.44, 0.44, 0.44, 1.]
+                    },
+                    &game.item_name(id),
+                );
+            });
+            c.clip([489., y, 535., y + 23.], |c| {
+                c.small_text(489., y + 2., &game.inventory_quantity(index).to_string())
+            });
+            if interactive && self.tab == 1 && over && p.press && self.second_click {
+                self.select_item(id);
+                self.held = -1;
+                if has_item_target(game, id) {
+                    self.using_item = id;
+                    self.native_targeting = true;
+                    self.feedback.clear();
+                    self.target_mask = game.item_target_mask(id, -1, true);
+                    game.play_item_menu_sound(true);
+                } else {
+                    self.feedback = "此物品当前无法使用".into();
+                    game.play_item_menu_sound(false);
+                }
+            } else if interactive && self.button(100 + row, over, p) {
+                self.select_item(id);
+                self.from_bag = self.tab == 2;
+                self.feedback.clear();
+            }
+        }
+        if count == 0 {
+            c.small_text(290., 230., "此类别没有物品");
+        }
+    }
+
+    fn paint_item(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, word: &str, p: Pointer) {
+        c.blit(&format!("{COMMON}Info.tga"), 10., 125., 232., 414.);
+        c.blit(&format!("{COMMON}{word}"), 195., 142., 16., 32.);
+        if self.item == 0 {
+            return;
+        }
+        let preview = game.item_preview_texture(self.item, self.tab == 2);
+        if preview != 0 {
+            c.clip([10., 174., 242., 372.], |c| {
+                c.image(preview, [0., 0., 800., 600.], [0., 0., 1., 1.])
+            });
+        }
+        c.clip([22., 142., 187., 174.], |c| {
+            c.menu_text(22., 142., &game.item_name(self.item), true)
+        });
+        let lines = description_lines(&game.item_description(self.item));
+        let maximum = (lines.len() as i32 - 6).max(0);
+        let wheel = if p.over(22., 372., 212., 124.) {
+            c.ui.mouse_wheel()
+        } else {
+            0.
+        };
+        if wheel > 0. {
+            self.description_first -= 1;
+        }
+        if wheel < 0. {
+            self.description_first += 1;
+        }
+        self.description_first = clamp(self.description_first, maximum);
+        c.clip([22., 372., 234., 496.], |c| {
+            for row in 0..6 {
+                let index = self.description_first + row;
+                if index >= lines.len() as i32 {
+                    break;
+                }
+                c.small_text(22., 372. + f64::from(row) * 20., &lines[index as usize]);
+            }
+        });
+        c.small_text(22., 504., &format!("价格 {}", game.item_price(self.item)));
+    }
+
+    fn paint_action(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        let over = p.over(269., 494., 256., 24.);
+        let scope = game.item_use_scope(self.item);
+        let candidate = if self.from_bag { self.item } else { 0 };
+        let (enabled, label) = if self.tab == 2 {
+            let enabled = (self.from_bag && self.item != 0 || !self.from_bag)
+                && game.can_equip_item(self.role, self.equipment_slot, candidate);
+            (
+                enabled,
+                if enabled {
+                    if self.from_bag {
+                        "点击装备"
+                    } else {
+                        "点击卸下"
+                    }
+                } else {
+                    "当前无法更换"
+                },
+            )
+        } else if self.using_item != 0 {
+            (
+                true,
+                if self.native_targeting {
+                    "双击队员使用（右键取消）"
+                } else {
+                    "点击队员使用（点击此处取消）"
+                },
+            )
+        } else {
+            let enabled = has_item_target(game, self.item);
+            (
+                enabled,
+                if enabled {
+                    if scope == 2 {
+                        "点击对全队使用"
+                    } else {
+                        "点击使用"
+                    }
+                } else if self.item == 0 {
+                    "请先选择物品"
+                } else {
+                    "此物品当前无法使用"
+                },
+            )
+        };
+        if enabled && over {
+            c.fill([269., 494., 525., 518.], [0.5, 0.7, 0.3, 0.25]);
+        }
+        c.small_text(269., 500., label);
+        if !self.feedback.is_empty() {
+            c.menu_text(269., 524., &self.feedback, true);
+        }
+        if enabled && self.button(300, over, p) {
+            if self.tab == 2 {
+                let equipped = game.equip_item(self.role, self.equipment_slot, candidate);
+                if equipped {
+                    self.from_bag = false;
+                }
+                self.feedback = if equipped {
+                    "装备已更新"
+                } else {
+                    "更换失败"
+                }
+                .into();
+            } else if self.using_item != 0 {
+                self.cancel_item();
+                self.feedback.clear();
+            } else if scope == 1 {
+                self.using_item = self.item;
+                self.feedback.clear();
+            } else {
+                self.feedback = if game.use_item(-1, self.item) {
+                    "使用成功"
+                } else {
+                    "使用失败"
+                }
+                .into();
+            }
+        }
+    }
+
+    fn paint_magic(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        paint_item_header(c, game, self.role, false);
+        for (name, x, y, w, h) in [
+            ("ListFrame", 213., 125., 373., 394.),
+            ("Info", 10., 125., 190., 414.),
+            ("xs", 18., 128., 176., 242.),
+        ] {
+            c.blit(&format!("{ROOT}Magic/{name}.tga"), x, y, w, h);
+        }
+        for (i, name) in [
+            "Skill", "Shui", "Huo", "Lei", "Feng", "Tu", "Suang", "Combo",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = if i == 7 { 529. } else { 229. + i as f64 * 43. };
+            let over = p.over(x, 124., 42., 50.);
+            c.blit(
+                &format!(
+                    "{ROOT}Magic/{name}{}.tga",
+                    if self.magic_category == i as i32 {
+                        "2"
+                    } else if over {
+                        "1"
+                    } else {
+                        "0"
+                    }
+                ),
+                x,
+                124.,
+                42.,
+                50.,
+            );
+            if self.button(400 + i as i32, over, p) {
+                self.magic_category = i as i32;
+                self.magic_index = 0;
+                self.description_first = 0;
+            }
+        }
+        let count = game.magic_count(self.role, self.magic_category);
+        self.magic_index = clamp(self.magic_index, count - 1);
+        for i in 0..10 {
+            let y = 207. + f64::from(i) * 29.;
+            c.blit(&format!("{ROOT}Magic/Skill_Grid.tga"), 232., y, 333., 29.);
+            if i < count {
+                let id = game.magic_item(self.role, self.magic_category, i);
+                let level = game.magic_level(self.role, id);
+                c.menu_text(
+                    240.,
+                    y + 5.,
+                    &game.magic_name(id),
+                    level > 0 || i == self.magic_index,
+                );
+                let status = if level == 0 {
+                    "未习得".into()
+                } else if self.magic_category == 0 {
+                    "已习得".into()
+                } else {
+                    format!("等级{level}")
+                };
+                c.menu_text(475., y + 5., &status, level > 0);
+                if self.button(450 + i, p.over(232., y, 333., 29.), p) {
+                    self.magic_index = i;
+                    self.description_first = 0;
+                }
+            }
+        }
+        if count > 0 {
+            let id = game.magic_item(self.role, self.magic_category, self.magic_index);
+            c.menu_text(26., 377., &game.magic_name(id), true);
+            let lines = wrap_description(&game.magic_description(id), 18);
+            let maximum = (lines.len() as i32 - 6).max(0);
+            let wheel = if p.over(26., 400., 162., 128.) {
+                c.ui.mouse_wheel()
+            } else {
+                0.
+            };
+            if wheel > 0. {
+                self.description_first -= 1;
+            }
+            if wheel < 0. {
+                self.description_first += 1;
+            }
+            self.description_first = clamp(self.description_first, maximum);
+            c.clip([26., 400., 190., 528.], |c| {
+                for row in 0..6 {
+                    let index = self.description_first + row;
+                    if index < lines.len() as i32 {
+                        c.small_text(26., 404. + f64::from(row) * 20., &lines[index as usize]);
+                    }
+                }
+            });
+            c.menu_text(240., 486., "施放尚未接入（只读）", false);
+        } else {
+            c.menu_text(
+                240.,
+                486.,
+                if self.magic_category == 7 {
+                    "合击数据尚未接入"
+                } else {
+                    "没有可显示的仙术"
+                },
+                false,
+            );
+        }
+    }
+
+    fn paint_formation(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        c.blit(&format!("{ROOT}Lineup/RoleFrame.tga"), 0., 0., 488., 110.);
+        for (i, x) in [50., 136., 216., 296., 376.].iter().enumerate() {
+            let role = game.member_role(i as i32);
+            let over = role >= 0 && p.over(*x, 24., 55., 57.);
+            let art = if role < 0 {
+                "NoBody".into()
+            } else {
+                format!(
+                    "Head{role}{}",
+                    if self.role == role {
+                        "1"
+                    } else if over && p.down {
+                        "2"
+                    } else {
+                        "0"
+                    }
+                )
+            };
+            c.blit(&format!("{ROOT}Lineup/{art}.tga"), *x, 24., 55., 57.);
+            if self.button(420 + i as i32, over, p) {
+                self.role = role;
+            }
+        }
+        c.blit(&format!("{ROOT}Lineup/zhenlie.tga"), 100., 95., 42., 223.);
+        paint_page_preview(c, game, 4);
+        if self.role >= 0 {
+            c.menu_text(646., 76., role_name(self.role), false);
+            c.menu_text(
+                646.,
+                108.,
+                &format!("等级 {}", game.role_value(self.role, 0)),
+                false,
+            );
+        }
+        c.menu_text(156., 494., "阵位与领队调整尚未接入", true);
+    }
+
+    fn paint_sword(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        for (name, x, y, w, h) in [
+            ("SwordRemark", 264., 2., 218., 356.),
+            ("SwordFrame", 260., 2., 256., 534.),
+            ("UnLongjingshi", 672., 48., 112., 112.),
+            ("wulingControl", 690., 131., 105., 388.),
+        ] {
+            c.blit(&format!("{ROOT}Sword/{name}.tga"), x, y, w, h);
+        }
+        paint_page_preview(c, game, 5);
+        for (i, (element, y)) in [
+            ("shui", 146.),
+            ("huo", 219.),
+            ("lei", 293.),
+            ("feng", 367.),
+            ("tu", 442.),
+        ]
+        .iter()
+        .enumerate()
+        {
+            for side in 0..2 {
+                c.blit(
+                    &format!(
+                        "{ROOT}Sword/WuLingBtn/{element}{}.tga",
+                        if side == 0 { "_lunar0" } else { "_Positive0" }
+                    ),
+                    if side == 0 { 694. } else { 730. },
+                    y + f64::from(side),
+                    43.,
+                    51.,
+                );
+            }
+            if self.button(440 + i as i32, p.over(690., *y, 88., 51.), p) {
+                self.sword_element = i;
+            }
+        }
+        c.blit(
+            &format!(
+                "{ROOT}Sword/Sword_{}.tga",
+                ["Shui", "Huo", "Lei", "Feng", "Tu"][self.sword_element]
+            ),
+            470.,
+            10.,
+            32.,
+            32.,
+        );
+        c.menu_text(280., 456., "净化与五灵养成", false);
+        c.menu_text(280., 480., "尚未接入", false);
+    }
+
+    fn paint_handbook(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        paint_page_preview(c, game, 6);
+        for (i, name) in ["Gods", "Immortal", "Ghost", "Demon", "Human", "Magic"]
+            .iter()
+            .enumerate()
+        {
+            let y = 86. + i as f64 * 50.;
+            c.blit(
+                &format!(
+                    "{ROOT}JusticeBook/{name}{}.tga",
+                    if self.book_category == i { "1" } else { "0" }
+                ),
+                706.,
+                y,
+                82.,
+                25.,
+            );
+            if self.button(460 + i as i32, p.over(706., y, 82., 25.), p) {
+                self.book_category = i;
+            }
+        }
+        c.blit(&format!("{ROOT}JusticeBook/UnUp.tga"), 68., 368., 22., 36.);
+        c.blit(&format!("{ROOT}JusticeBook/UnDw.tga"), 690., 368., 22., 36.);
+        c.menu_text(156., 500., "图鉴记录尚未接入", true);
+    }
+}
+
+fn elapsed(now: i32, last: i32) -> i64 {
+    (i64::from(now) - i64::from(last) + 2_147_483_648) % 2_147_483_648
+}
+
+fn clamp(value: i32, maximum: i32) -> i32 {
+    if value < 0 { 0 } else { value.min(maximum) }
+}
+
+fn has_item_target(game: &ComRc<IPal3MenuState>, item: i32) -> bool {
+    match game.item_use_scope(item) {
+        2 => game.can_use_item(-1, item),
+        1 => (0..game.member_count()).any(|i| game.can_use_item(game.member_role(i), item)),
+        _ => false,
+    }
+}
+
+fn paint_page_preview(c: &Canvas, game: &ComRc<IPal3MenuState>, page: i32) {
+    let texture = game.native_page_preview_texture(page);
+    if texture != 0 {
+        c.image(texture, [0., 0., 800., 600.], [0., 0., 1., 1.]);
+    }
+}
+
+fn paint_item_header(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, equipment: bool) {
+    let top = format!("{COMMON}EquipTopFrame/");
+    for (name, x, w) in [
+        ("TopFrameL", 12., 29.),
+        ("TopFrameLM", 41., 240.),
+        ("TopFrameM", 281., 14.),
+    ] {
+        c.blit(&format!("{top}{name}.tga"), x, 0., w, 119.);
+    }
+    c.blit(
+        &if equipment {
+            format!("{top}TopFrameRM.tga")
+        } else {
+            format!("{COMMON}PropTopFrame/TopFrameRM.tga")
+        },
+        295.,
+        0.,
+        256.,
+        119.,
+    );
+    c.blit(&format!("{top}TopFrameR.tga"), 551., 0., 32., 119.);
+    if role < 0 {
+        return;
+    }
+    c.blit(
+        &format!("{COMMON}AttFrameHead{role}.tga"),
+        56.,
+        16.,
+        64.,
+        85.,
+    );
+    c.small_text(118., 0., role_name(role));
+    c.small_text(118., 22., &format!("等级 {}", game.role_value(role, 0)));
+    c.small_text(118., 42., &format!("经验 {}", game.role_value(role, 1)));
+    c.small_text(
+        118.,
+        66.,
+        &format!(
+            "升级 {}",
+            if game.role_value(role, 0) >= 99 {
+                "－".into()
+            } else {
+                game.role_value(role, 2).to_string()
+            }
+        ),
+    );
+    for (field, (label, y)) in [("武", 0.), ("防", 22.), ("速", 42.), ("运", 66.)]
+        .iter()
+        .enumerate()
+    {
+        c.small_text(
+            242.,
+            *y,
+            &format!("{label} {}", game.role_value(role, 9 + field as i32)),
+        );
+    }
+}
+
+pub(super) fn description_lines(text: &str) -> Vec<String> {
+    wrap_description(text, 26)
+}
+
+fn wrap_description(text: &str, maximum: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut width = 0;
+    for ch in text.chars() {
+        if ch == '\n' {
+            lines.push(std::mem::take(&mut line));
+            width = 0;
+            continue;
+        }
+        let advance = if ch.is_ascii() { 1 } else { 2 };
+        if width + advance > maximum {
+            lines.push(std::mem::take(&mut line));
+            width = 0;
+        }
+        line.push(ch);
+        width += advance;
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+fn paint_character(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, column: i32) {
+    let x = f64::from(column) * 148.;
+    c.blit(&format!("{ROOT}State/Shade.tga"), x, 0., 148., 530.);
+    let (top, height) = match role {
+        2 => (32., 283.),
+        4 => (16., 301.),
+        _ => (30., 288.),
+    };
+    c.blit(
+        &format!("{ROOT}State/Portrait{role}.tga"),
+        x + 10.,
+        top,
+        128.,
+        height,
+    );
+    c.menu_text(x + 106., 5., &game.role_value(role, 0).to_string(), false);
+    for (i, (dx, y)) in [
+        (72., 344.),
+        (112., 380.),
+        (48., 426.),
+        (104., 426.),
+        (36., 380.),
+    ]
+    .iter()
+    .enumerate()
+    {
+        c.menu_text(
+            x + dx,
+            *y,
+            &game.role_value(role, 13 + i as i32).to_string(),
+            false,
+        );
+    }
+    c.menu_text(
+        x + 10.,
+        444.,
+        &format!("经验值\n{}", game.role_value(role, 1)),
+        false,
+    );
+    c.menu_text(
+        x + 10.,
+        480.,
+        &format!(
+            "升级所需经验值\n{}",
+            if game.role_value(role, 0) >= 99 {
+                "－".into()
+            } else {
+                game.role_value(role, 2).to_string()
+            }
+        ),
+        false,
+    );
+}
+
+fn paint_resources(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, row: i32, selected: bool) {
+    let y = 62. + f64::from(row) * 122.;
+    c.blit(&format!("{COMMON}HeadBk.tga"), 686., y, 110., 95.);
+    c.blit(
+        &format!(
+            "{COMMON}RoleHead{role}{}.tga",
+            if selected { "1" } else { "0" }
+        ),
+        711.,
+        y + 10.,
+        65.,
+        86.,
+    );
+    c.blit(
+        &format!(
+            "{COMMON}{}_name.tga",
+            ["jt", "xj", "lk", "zx", "cq"][role as usize]
+        ),
+        769.,
+        y + 36.,
+        22.,
+        32.,
+    );
+    for (i, (name, offset)) in [("J", 614.), ("Q", 606.), ("S", 616.)].iter().enumerate() {
+        let by = y + 21. + i as f64 * 28.;
+        let current = game.role_value(role, 3 + i as i32);
+        let maximum = game.role_value(role, 6 + i as i32);
+        c.blit(&format!("{COMMON}Bar.tga"), *offset, by, 85., 12.);
+        let fraction = resource_fraction(current, maximum);
+        if let Some(sp) = c
+            .atlas
+            .unwrap()
+            .sprite(&format!("{COMMON}{name}_BarProgress.tga"))
+        {
+            if fraction > 0. {
+                let (u0, u1) = (f64::from(sp.u0()), f64::from(sp.u1()));
+                let x = c.x + (offset + 3.) * c.scale;
+                let y = c.y + (by + 3.) * c.scale;
+                c.ui.image_rect(
+                    sp.com_id(),
+                    x as f32,
+                    y as f32,
+                    (x + 80. * fraction * c.scale) as f32,
+                    (y + 6. * c.scale) as f32,
+                    sp.u0(),
+                    sp.v0(),
+                    (u0 + (u1 - u0) * fraction) as f32,
+                    sp.v1(),
+                );
+            }
+        }
+        c.menu_text(offset + 2., by - 1., &format!("{current}/{maximum}"), false);
+    }
+}
+
+fn paint_capabilities(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, x: f64, y: f64) {
+    c.fill(
+        [x - 4., y - 4., x + 128., y + 116.],
+        [0.02, 0.09, 0.10, 0.92],
+    );
+    c.menu_text(x + 4., y + 2., role_name(role), true);
+    for (i, label) in ["武", "防", "速", "运"].iter().enumerate() {
+        c.menu_text(
+            x + 8.,
+            y + 26. + i as f64 * 21.,
+            &format!("{label}  {}", game.role_value(role, 9 + i as i32)),
+            true,
+        );
+    }
+}
+
+pub(super) fn resource_fraction(current: i32, maximum: i32) -> f64 {
+    if maximum <= 0 || current <= 0 {
+        0.
+    } else if current >= maximum {
+        1.
+    } else {
+        f64::from(current) / f64::from(maximum)
+    }
+}
+
+fn role_name(role: i32) -> &'static str {
+    ["景天", "雪见", "龙葵", "紫萱", "长卿"]
+        .get(role as usize)
+        .copied()
+        .unwrap_or("")
+}
+
+#[cfg(test)]
+#[path = "menu_tests.rs"]
+mod tests;

@@ -1,96 +1,258 @@
-#![cfg(feature = "pal3-runtime")]
+//! Native PAL3/PAL3A HUD and in-game menu regressions.
 
-//! Compile and interaction regressions for the PAL3 status HUD and
-//! character-status (状态) menu it delegates to. Loading `status_ui.p7`
-//! transitively imports `state_menu.p7`, so this one load exercises both
-//! against the production script VFS (so `import radiance_scripting.ui;`
-//! and `import yaobow.openpal3.state_menu;` resolve).
+use super::super::save_load::AudioControls;
+use super::*;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use crosscom::ComRc;
-use p7::interpreter::context::Data;
-use radiance_scripting::{
-    ScriptHost,
-    comdef::services::{IAtlasPage, ISprite, ISpriteImpl, ISpriteService, ISpriteServiceImpl},
-    services::ui_host_recording::{RecordingUiHost, UiCall},
-};
-use shared::openpal3::{
+use crate::openpal3::{
     audio_mix::Pal3AudioMix,
-    comdef::{IPal3UiAtlas, IPal3UiAtlasImpl},
+    comdef::{IPal3MenuState, IPal3StatusRenderer, IPal3UiAtlas, IPal3UiAtlasImpl},
     loaders::stats::StatsData,
     menu_state::Pal3MenuState,
     states::{persistent_state::PersistentState, stats::Resource},
+    ui::Pal3StatusRenderer,
 };
-use yaobow_lib::script_source::install_script_assets;
+use crosscom::ComRc;
+use radiance_scripting::{
+    comdef::services::{IAtlasPage, ISprite, ISpriteImpl, ISpriteService, ISpriteServiceImpl},
+    services::ui_host_recording::{RecordingUiHost, UiCall},
+};
+
+struct StatusHarness {
+    renderer: ComRc<IPal3StatusRenderer>,
+    ui: ComRc<radiance::comdef::IUiHost>,
+    recorder: Rc<RecordingUiHost>,
+    game: ComRc<IPal3MenuState>,
+    state: Rc<RefCell<PersistentState>>,
+}
+
+impl StatusHarness {
+    fn new(data: Option<Rc<StatsData>>, items: &[i32]) -> Self {
+        let sprites = ComRc::<ISpriteService>::from_object(TestSprites);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        let renderer = Pal3StatusRenderer::create(sprites, atlas);
+        let state = Rc::new(RefCell::new(PersistentState::new(
+            "native-status-test".into(),
+        )));
+        if let Some(data) = &data {
+            let mut s = state.borrow_mut();
+            for role in 1..5 {
+                s.party_mut().set_in_team(role, true);
+            }
+            s.stats_mut().set_resource(0, Resource::Hp, 12, data);
+            s.stats_mut().set_resource(1, Resource::Hp, 0, data);
+            for id in items {
+                s.add_item(*id, 3, data);
+            }
+        }
+        let game = Pal3MenuState::create_with_audio(
+            state.clone(),
+            data,
+            Arc::new(Pal3AudioMix::new(0.25, 0.75)),
+        );
+        let (recorder, ui) = RecordingUiHost::create();
+        Self {
+            renderer,
+            ui,
+            recorder,
+            game,
+            state,
+        }
+    }
+
+    fn frame(&self, x: f64, y: f64, down: bool, now: i32) {
+        let (w, h) = *self.recorder.display_size.borrow();
+        let s = (f64::from(w) / 800.).min(f64::from(h) / 600.);
+        *self.recorder.mouse_pos.borrow_mut() = (
+            ((f64::from(w) - 800. * s) * 0.5 + x * s) as f32,
+            ((f64::from(h) - 600. * s) * 0.5 + y * s) as f32,
+        );
+        self.recorder.set_mouse_down(down);
+        self.recorder.time_milliseconds.set(now);
+        self.recorder.calls.borrow_mut().clear();
+        self.renderer
+            .render_status(self.ui.clone(), 0.016, self.game.clone());
+    }
+}
 
 #[test]
-fn pal3_status_ui_and_state_menu_compile() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source_from_path("/yaobow/openpal3/status_ui.p7")
-        .expect("openpal3/status_ui.p7 (+ state_menu.p7) must compile");
+fn pal3a_unavailable_gameplay_keeps_native_menu_read_only() {
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    native.renderer.set_menu_open(true);
+    native.frame(0., 0., false, 0);
+    let before = serde_json::to_value(&*native.state.borrow()).unwrap();
+    for tab in 0..8 {
+        let x = 93. + f64::from(tab) * 88.;
+        native.frame(x, 570., true, 200);
+        native.frame(x, 570., false, 220);
+        native.frame(300., 200., true, 400);
+        native.frame(300., 200., false, 420);
+        assert_eq!(
+            serde_json::to_value(&*native.state.borrow()).unwrap(),
+            before
+        );
+    }
+    assert!(!native.game.available());
+    assert!(native.renderer.is_menu_open());
+}
+
+#[test]
+fn native_status_hud_opening_and_populated_magic_across_clock_wrap() {
+    let data = menu_data_with_magic();
+    for (w, h) in [(800, 600), (1600, 600), (333, 777)] {
+        let native = StatusHarness::new(Some(data.clone()), &[]);
+        native.recorder.set_display_size(w, h);
+        native.state.borrow_mut().grant_world_item(6409, &data);
+        assert!(native.state.borrow_mut().average_level(0, 3, &data));
+
+        let before = serde_json::to_value(&*native.state.borrow()).unwrap();
+        let scale = (f64::from(w) / 800.).min(f64::from(h) / 600.);
+        let hx = (f64::from(w) - 20. - (f64::from(w) - 800. * scale) * 0.5) / scale;
+        let hy = (30. - (f64::from(h) - 600. * scale) * 0.5) / scale;
+        let mut now = 2_147_483_000i64;
+        let mut frame = |x, y, down| {
+            now = (now + 37) % 2_147_483_648;
+            native.frame(x, y, down, now as i32);
+        };
+        frame(hx, hy, true);
+        frame(0., 600., false);
+        assert!(
+            !native.renderer.is_menu_open(),
+            "drag-off cancels HUD activation"
+        );
+        frame(0., 600., true);
+        frame(hx, hy, false);
+        assert!(
+            !native.renderer.is_menu_open(),
+            "HUD requires a press inside"
+        );
+        frame(hx, hy, true);
+        frame(hx, hy, false);
+        assert!(native.renderer.is_menu_open());
+        frame(0., 0., false);
+        frame(0., 0., false);
+        for (x, y) in [(350., 570.), (420., 147.), (300., 250.)] {
+            frame(x, y, true);
+            frame(x, y, false);
+        }
+        native.recorder.set_mouse_wheel(-1.);
+
+        frame(100., 450., false);
+        native.recorder.set_mouse_wheel(0.);
+
+        for (x, y) in [(640., 220.), (280., 147.), (545., 147.)] {
+            frame(x, y, true);
+            frame(x, y, false);
+        }
+        assert_eq!(
+            serde_json::to_value(&*native.state.borrow()).unwrap(),
+            before,
+            "browsing magic must neither cast nor consume books"
+        );
+    }
+}
+
+#[test]
+fn native_status_defers_menu_chrome_and_uses_items_and_equipment_without_a_vm() {
+    let data = Rc::new(menu_data_with_items(&[
+        (42, "Medicine", 1),
+        (9001, "New weapon", 11),
+        (82201, "Old weapon", 11),
+    ]));
+    let native = StatusHarness::new(Some(data), &[42, 9001]);
+    native.recorder.set_display_size(800, 600);
+    native.renderer.set_menu_open(true);
+    native.frame(0., 0., false, 0);
+    assert!(
+        !native
+            .recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| matches!(call,UiCall::ImageRect {texture_com_id,..}
+        if *texture_com_id == sprite_id("ui/GameMainUI/Communal/StpCtl/StpBarL.tga")))
+    );
+    native.frame(0., 0., false, 200);
+    assert!(
+        native
+            .recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| matches!(call,UiCall::ImageRect {texture_com_id,..}
+        if *texture_com_id == sprite_id("ui/GameMainUI/Communal/StpCtl/StpBarL.tga")))
+    );
+    let mut now = 400;
+    let mut click = |x, y| {
+        native.frame(0., 0., false, now);
+        native.frame(x, y, true, now + 1);
+        native.frame(x, y, false, now + 20);
+        now += 200;
+    };
+    click(180., 570.);
+    click(300., 205.);
+    click(300., 505.);
+    assert_eq!(native.state.borrow().inventory().quantity(42), 3);
+    click(740., 100.);
+    assert_eq!(
+        native
+            .state
+            .borrow()
+            .stats()
+            .character(0)
+            .unwrap()
+            .current()
+            .hp,
+        32
+    );
+    assert_eq!(native.state.borrow().inventory().quantity(42), 2);
+    click(740., 210.);
+    click(268., 570.);
+    click(300., 205.);
+    click(300., 505.);
+    assert_eq!(
+        native
+            .state
+            .borrow()
+            .stats()
+            .character(1)
+            .unwrap()
+            .equipment()[5],
+        Some(9001)
+    );
+    assert_eq!(native.state.borrow().inventory().quantity(9001), 2);
+    click(300., 505.);
+    assert_eq!(
+        native
+            .state
+            .borrow()
+            .stats()
+            .character(1)
+            .unwrap()
+            .equipment()[5],
+        None
+    );
+    assert_eq!(native.state.borrow().inventory().quantity(9001), 3);
 }
 
 #[test]
 fn newly_opened_menu_leaves_one_clean_hud_frame_for_thumbnail_capture() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import scripting_services;
-        import shared.openpal3;
-        import yaobow.openpal3.status_ui;
-        pub fn make(sprites: &scripting_services.ISpriteService,
-            atlas: &openpal3.IPal3UiAtlas) -> &openpal3.IPal3StatusRenderer {
-            status_ui.make_pal3_status_renderer(sprites, atlas)
-        }
-        pub fn open(renderer: &openpal3.IPal3StatusRenderer, opened: bool) {
-            renderer.set_menu_open(opened);
-        }
-        pub fn frame(renderer: &openpal3.IPal3StatusRenderer,
-            ui: &radiance.IUiHost, game: &openpal3.IPal3MenuState) {
-            renderer.render_status(ui, 0.0, game);
-        }
-    "#,
-    )
-    .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);
-    let ui_id = host.intern(ui);
-    let sprites_id = host.intern(ComRc::<ISpriteService>::from_object(TestSprites));
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
-    let game_id = host.intern(Pal3MenuState::create(
+    let renderer = Pal3StatusRenderer::create(
+        ComRc::from_object(TestSprites),
+        ComRc::from_object(TestAtlas),
+    );
+
+    let game = Pal3MenuState::create(
         Rc::new(RefCell::new(PersistentState::new("capture-test".into()))),
         Some(Rc::new(menu_data())),
-    ));
-    let renderer = host
-        .call_returning_data(
-            "make",
-            vec![
-                host.foreign_box(
-                    "radiance_scripting.comdef.services.ISpriteService",
-                    sprites_id,
-                )
-                .unwrap(),
-                host.foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-                    .unwrap(),
-            ],
-        )
-        .unwrap();
+    );
     let frame = || {
         recorder.calls.borrow_mut().clear();
-        host.call_void(
-            "frame",
-            vec![
-                renderer.clone(),
-                host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap(),
-                host.foreign_box("shared.openpal3.comdef.IPal3MenuState", game_id)
-                    .unwrap(),
-            ],
-        )
-        .unwrap();
+        renderer.render_status(ui.clone(), 0., game.clone());
         recorder.calls.borrow().iter().any(|call| {
             matches!(call,
             UiCall::ImageRect {texture_com_id,..}
@@ -98,8 +260,7 @@ fn newly_opened_menu_leaves_one_clean_hud_frame_for_thumbnail_capture() {
         })
     };
     for _ in 0..2 {
-        host.call_void("open", vec![renderer.clone(), Data::Int(1)])
-            .unwrap();
+        renderer.set_menu_open(true);
         assert!(
             !frame(),
             "the first open frame must remain free of menu chrome"
@@ -108,63 +269,22 @@ fn newly_opened_menu_leaves_one_clean_hud_frame_for_thumbnail_capture() {
             frame(),
             "the menu appears after pre-update can capture the HUD"
         );
-        host.call_void("open", vec![renderer.clone(), Data::Int(0)])
-            .unwrap();
+        renderer.set_menu_open(false);
         assert!(!frame());
     }
 }
 
 #[test]
 fn native_loading_screen_crops_progress_animates_and_resets_on_letterboxed_canvas() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import scripting_services;
-        import shared.openpal3;
-        import yaobow.openpal3.status_ui;
-        pub fn make(sprites: &scripting_services.ISpriteService,
-            atlas: &openpal3.IPal3UiAtlas) -> &openpal3.IPal3StatusRenderer {
-            status_ui.make_pal3_status_renderer(sprites, atlas)
-        }
-        pub fn paint(renderer: &openpal3.IPal3StatusRenderer,
-            ui: &radiance.IUiHost, progress: float, dt: float) -> bool {
-            renderer.render_loading(ui, progress, dt)
-        }
-        "#,
-    )
-    .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
-    let ui_id = host.intern(ui);
-    let sprites_id = host.intern(ComRc::<ISpriteService>::from_object(TestSprites));
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
-    let renderer = host
-        .call_returning_data(
-            "make",
-            vec![
-                host.foreign_box(
-                    "radiance_scripting.comdef.services.ISpriteService",
-                    sprites_id,
-                )
-                .unwrap(),
-                host.foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-                    .unwrap(),
-            ],
-        )
-        .unwrap();
+    let renderer = Pal3StatusRenderer::create(
+        ComRc::from_object(TestSprites),
+        ComRc::from_object(TestAtlas),
+    );
+
     let frame = |progress, dt| {
         recorder.calls.borrow_mut().clear();
-        host.call_returning_data(
-            "paint",
-            vec![
-                renderer.clone(),
-                host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap(),
-                Data::Float(progress),
-                Data::Float(dt),
-            ],
-        )
-        .unwrap()
+        renderer.render_loading(ui.clone(), progress, dt)
     };
     for (width, height, ox, oy, scale) in [
         (800, 600, 0., 0., 1.),
@@ -179,7 +299,7 @@ fn native_loading_screen_crops_progress_animates_and_resets_on_letterboxed_canva
             if (*x0,*y0,*x1,*y1,*r,*g,*b,*a)==(0.,0.,width as f32,height as f32,0.,0.,0.,1.))));
         let mut alternate_seen = false;
         for _ in 0..8 {
-            assert_eq!(frame(1., 0.1), Data::Int(0));
+            assert!(!frame(1., 0.1));
             alternate_seen |= recorder.calls.borrow().iter().any(|call| {
                 matches!(call,
                 UiCall::ImageRect {texture_com_id,..}
@@ -190,7 +310,7 @@ fn native_loading_screen_crops_progress_animates_and_resets_on_letterboxed_canva
             alternate_seen,
             "the native fairy must alternate between both sprites"
         );
-        assert_eq!(frame(1., 4.25 / 216.), Data::Int(0));
+        assert!(!frame(1., 4.25 / 216.));
         for (name, rect) in [
             (
                 "/basedata/basedata/ui/Loading/loading_1.tga",
@@ -220,17 +340,17 @@ fn native_loading_screen_crops_progress_animates_and_resets_on_letterboxed_canva
         for _ in 0..9 {
             frame(1., 0.1);
         }
-        assert_eq!(frame(1., 0.), Data::Int(1));
+        assert!(frame(1., 0.));
         frame(0., 0.);
         assert!(!recorder.calls.borrow().iter().any(|call| matches!(call,
             UiCall::ImageRect {texture_com_id,..} if *texture_com_id==sprite_id("/basedata/basedata/ui/Loading/loading_2.tga"))));
         assert_eq!(
             frame(1., 60.),
-            Data::Int(1),
+            true,
             "elapsed loading work must catch up without an artificial time cap"
         );
         frame(0., 0.);
-        assert_eq!(frame(0.8, 2.), Data::Int(1));
+        assert!(frame(0.8, 2.));
         for _ in 0..3 {
             frame(0.8, 0.1);
             assert!(
@@ -241,64 +361,23 @@ fn native_loading_screen_crops_progress_animates_and_resets_on_letterboxed_canva
                 "progress must stop at completed work, not keep filling with time"
             );
         }
-        assert_eq!(frame(0.85, 0.), Data::Int(0));
-        assert_eq!(frame(0.85, 0.1), Data::Int(1));
-        assert_eq!(frame(1., 0.), Data::Int(0));
+        assert!(!frame(0.85, 0.));
+        assert!(frame(0.85, 0.1));
+        assert!(!frame(1., 0.));
     }
 }
 
 #[test]
 fn native_pickup_notice_centers_stacked_text_and_fades_without_a_panel() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import scripting_services;
-        import shared.openpal3;
-        import yaobow.openpal3.status_ui;
-        pub fn make(sprites: &scripting_services.ISpriteService,
-            atlas: &openpal3.IPal3UiAtlas) -> &openpal3.IPal3StatusRenderer {
-            status_ui.make_pal3_status_renderer(sprites, atlas)
-        }
-        pub fn paint(renderer: &openpal3.IPal3StatusRenderer,
-            ui: &radiance.IUiHost, elapsed: float, row: int) {
-            renderer.render_reward_notice(ui, "得到25文钱", elapsed, row);
-        }
-        "#,
-    )
-    .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);
-    let ui_id = host.intern(ui);
-    let sprites_id = host.intern(ComRc::<ISpriteService>::from_object(TestSprites));
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
-    let renderer = host
-        .call_returning_data(
-            "make",
-            vec![
-                host.foreign_box(
-                    "radiance_scripting.comdef.services.ISpriteService",
-                    sprites_id,
-                )
-                .unwrap(),
-                host.foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-                    .unwrap(),
-            ],
-        )
-        .unwrap();
+    let renderer = Pal3StatusRenderer::create(
+        ComRc::from_object(TestSprites),
+        ComRc::from_object(TestAtlas),
+    );
     for (elapsed, row, expected_alpha) in [(0., 0, 1.), (1.5, 1, 1.), (2.75, 2, 0.5), (4., 3, 0.)] {
         recorder.calls.borrow_mut().clear();
-        host.call_void(
-            "paint",
-            vec![
-                renderer.clone(),
-                host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap(),
-                Data::Float(elapsed),
-                Data::Int(row),
-            ],
-        )
-        .unwrap();
+        renderer.render_reward_notice(ui.clone(), "得到25文钱", elapsed, row);
         let calls = recorder.calls.borrow();
         assert!(
             !calls
@@ -315,54 +394,13 @@ fn native_pickup_notice_centers_stacked_text_and_fades_without_a_panel() {
 
 #[test]
 fn native_mechanism_notice_uses_shipped_note_nine_slice() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import scripting_services;
-        import shared.openpal3;
-        import yaobow.openpal3.status_ui;
-        pub fn make(sprites: &scripting_services.ISpriteService,
-            atlas: &openpal3.IPal3UiAtlas) -> &openpal3.IPal3StatusRenderer {
-            status_ui.make_pal3_status_renderer(sprites, atlas)
-        }
-        pub fn paint(renderer: &openpal3.IPal3StatusRenderer,
-            ui: &radiance.IUiHost, text: string) {
-            renderer.render_notice(ui, text);
-        }
-        "#,
-    )
-    .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);
-    let ui_id = host.intern(ui);
-    let sprites_id = host.intern(ComRc::<ISpriteService>::from_object(TestSprites));
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
-    let renderer = host
-        .call_returning_data(
-            "make",
-            vec![
-                host.foreign_box(
-                    "radiance_scripting.comdef.services.ISpriteService",
-                    sprites_id,
-                )
-                .unwrap(),
-                host.foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-                    .unwrap(),
-            ],
-        )
-        .unwrap();
-    host.call_void(
-        "paint",
-        vec![
-            renderer.clone(),
-            host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap(),
-            Data::string("重量不够"),
-        ],
-    )
-    .unwrap();
-
+    let renderer = Pal3StatusRenderer::create(
+        ComRc::from_object(TestSprites),
+        ComRc::from_object(TestAtlas),
+    );
+    renderer.render_notice(ui.clone(), "重量不够");
     let calls = recorder.calls.borrow();
     assert_eq!(
         calls
@@ -381,17 +419,10 @@ fn native_mechanism_notice_uses_shipped_note_nine_slice() {
             && s == "重量不够")));
     drop(calls);
     recorder.calls.borrow_mut().clear();
-    host.call_void(
-        "paint",
-        vec![
-            renderer,
-            host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap(),
-            Data::string(
-                "得到布袍\n得到铁剑\n得到护腕\n得到草鞋\n得到止血草\n得到蜂王蜜\n经验增加55",
-            ),
-        ],
-    )
-    .unwrap();
+    renderer.render_notice(
+        ui.clone(),
+        "得到布袍\n得到铁剑\n得到护腕\n得到草鞋\n得到止血草\n得到蜂王蜜\n经验增加55",
+    );
     let calls = recorder.calls.borrow();
     let bottom = calls
         .iter()
@@ -422,23 +453,6 @@ fn native_mechanism_notice_uses_shipped_note_nine_slice() {
 
 #[test]
 fn system_audio_uses_native_geometry_and_captured_independent_sliders() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import shared.openpal3;
-        import yaobow.openpal3.save_load;
-        pub fn make() -> &save_load.AudioControls { save_load.make_audio_controls() }
-        pub fn frame(audio: &save_load.AudioControls, ui: &radiance.IUiHost,
-            atlas: &openpal3.IPal3UiAtlas, game: &openpal3.IPal3MenuState,
-            x: float, y: float, press: bool, release: bool, down: bool, modal: bool) -> bool {
-            audio.paint(ui, atlas, game, x, y, press, release, down, modal);
-            true
-        }
-        "#,
-    )
-    .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
     let service = Pal3MenuState::create_with_audio(
         Rc::new(RefCell::new(PersistentState::new("audio-ui-test".into()))),
@@ -446,35 +460,24 @@ fn system_audio_uses_native_geometry_and_captured_independent_sliders() {
         Arc::new(Pal3AudioMix::new(0.25, 0.75)),
     );
     assert!(!service.save_audio_settings());
-    let ui_id = host.intern(ui);
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
-    let game_id = host.intern(service.clone());
-    let ui = host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap();
-    let atlas = host
-        .foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-        .unwrap();
-    let game = host
-        .foreign_box("shared.openpal3.comdef.IPal3MenuState", game_id)
-        .unwrap();
-    let audio = host.call_returning_data("make", vec![]).unwrap();
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+
+    let audio = RefCell::new(AudioControls::default());
     let frame = |x: f64, y: f64, press: bool, release: bool, down: bool, modal: bool| {
         recorder.calls.borrow_mut().clear();
-        host.call_returning_data(
-            "frame",
-            vec![
-                audio.clone(),
-                ui.clone(),
-                atlas.clone(),
-                game.clone(),
-                Data::Float(x),
-                Data::Float(y),
-                Data::Int(press as i64),
-                Data::Int(release as i64),
-                Data::Int(down as i64),
-                Data::Int(modal as i64),
-            ],
-        )
-        .unwrap();
+        let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+        audio.borrow_mut().paint(
+            &c,
+            &service,
+            Pointer {
+                x: (x - c.x) / c.scale,
+                y: (y - c.y) / c.scale,
+                press,
+                release,
+                down,
+            },
+            modal,
+        );
     };
     for (width, height, ox, scale) in [
         (800, 600, 0.0, 1.0),
@@ -599,22 +602,6 @@ fn system_audio_uses_native_geometry_and_captured_independent_sliders() {
 
 #[test]
 fn system_audio_persists_on_release_not_during_drag() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import shared.openpal3;
-        import yaobow.openpal3.save_load;
-        pub fn make() -> &save_load.AudioControls { save_load.make_audio_controls() }
-        pub fn frame(audio: &save_load.AudioControls, ui: &radiance.IUiHost,
-            atlas: &openpal3.IPal3UiAtlas, game: &openpal3.IPal3MenuState, finish: bool) -> bool {
-            audio.paint(ui, atlas, game, 708.0, 200.0, !finish, finish, !finish, false);
-            true
-        }
-        "#,
-    )
-    .unwrap();
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/test-data")
         .join(format!("pal3-audio-ui-{}.toml", std::process::id()));
@@ -628,48 +615,44 @@ fn system_audio_persists_on_release_not_during_drag() {
     );
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);
-    let ui_id = host.intern(ui);
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
-    let game_id = host.intern(service.clone());
-    let inputs = vec![
-        host.call_returning_data("make", vec![]).unwrap(),
-        host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap(),
-        host.foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-            .unwrap(),
-        host.foreign_box("shared.openpal3.comdef.IPal3MenuState", game_id)
-            .unwrap(),
-    ];
-    let mut drag = inputs.clone();
-    drag.push(Data::Int(0));
-    host.call_returning_data("frame", drag).unwrap();
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+
+    let mut audio = AudioControls::default();
+    let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+    audio.paint(
+        &c,
+        &service,
+        Pointer {
+            x: 708.,
+            y: 200.,
+            press: true,
+            release: false,
+            down: true,
+        },
+        false,
+    );
     assert_ne!(service.music_volume(), 0.25);
     assert_eq!(service.sound_volume(), 0.75);
     assert!(!path.exists(), "drag frames must not write configuration");
-    let mut release = inputs;
-    release.push(Data::Int(1));
-    host.call_returning_data("frame", release).unwrap();
+
+    audio.paint(
+        &c,
+        &service,
+        Pointer {
+            x: 708.,
+            y: 200.,
+            press: false,
+            release: true,
+            down: false,
+        },
+        false,
+    );
     assert!(path.exists(), "releasing the slider persists the live mix");
     std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn system_menu_keeps_slider_capture_and_requires_confirmation_to_return_to_menu() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import shared.openpal3;
-        import yaobow.openpal3.state_menu;
-        pub fn make() -> &state_menu.MenuState { state_menu.make_menu() }
-        pub fn frame(menu: &state_menu.MenuState, ui: &radiance.IUiHost,
-            atlas: &openpal3.IPal3UiAtlas, game: &openpal3.IPal3MenuState,
-            x: float, y: float, press: bool, release: bool, down: bool) -> bool {
-            menu.paint(ui, atlas, game, x, y, press, release, down)
-        }
-        "#,
-    )
-    .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(1600, 600);
     let service = Pal3MenuState::create_with_audio(
@@ -679,28 +662,22 @@ fn system_menu_keeps_slider_capture_and_requires_confirmation_to_return_to_menu(
         Some(Rc::new(menu_data())),
         Arc::new(Pal3AudioMix::new(0.25, 0.75)),
     );
-    let ui_id = host.intern(ui);
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
-    let game_id = host.intern(service.clone());
-    let inputs = vec![
-        host.call_returning_data("make", vec![]).unwrap(),
-        host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap(),
-        host.foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-            .unwrap(),
-        host.foreign_box("shared.openpal3.comdef.IPal3MenuState", game_id)
-            .unwrap(),
-    ];
-    let frame = |x, y, press: bool, release: bool, down: bool| {
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let menu = RefCell::new(Menu::default());
+    let frame = |x: f64, y: f64, press: bool, release: bool, down: bool| {
         recorder.calls.borrow_mut().clear();
-        let mut args = inputs.clone();
-        args.extend([
-            Data::Float(x),
-            Data::Float(y),
-            Data::Int(press as i64),
-            Data::Int(release as i64),
-            Data::Int(down as i64),
-        ]);
-        host.call_returning_data("frame", args).unwrap()
+        let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+        menu.borrow_mut().paint(
+            &c,
+            &service,
+            Pointer {
+                x: (x - c.x) / c.scale,
+                y: (y - c.y) / c.scale,
+                press,
+                release,
+                down,
+            },
+        )
     };
     let click = |x, y| {
         frame(x, y, true, false, true);
@@ -801,7 +778,7 @@ fn system_menu_keeps_slider_capture_and_requires_confirmation_to_return_to_menu(
     click(1130.0, 490.0);
     frame(721.0, 290.0, true, false, true);
     assert!(!requested_exit(), "press alone must not return to the menu");
-    assert_eq!(frame(721.0, 290.0, false, true, false), Data::Int(1));
+    assert!(frame(721.0, 290.0, false, true, false));
     assert!(
         requested_exit(),
         "confirmed exit queues a host-side menu transition"
@@ -809,16 +786,8 @@ fn system_menu_keeps_slider_capture_and_requires_confirmation_to_return_to_menu(
     assert!(!requested_exit(), "the transition is drained once");
 }
 
-mod openpal3 {
-    pub use shared::openpal3::comdef;
-}
-
-mod comdef {
-    pub use radiance_scripting::comdef::*;
-}
-
 struct TestSprite(i32);
-radiance_scripting::ComObject_Sprite!(crate::TestSprite);
+radiance_scripting::ComObject_Sprite!(crate::openpal3::ui::menu::tests::TestSprite);
 impl ISpriteImpl for TestSprite {
     fn com_id(&self) -> i32 {
         self.0
@@ -867,7 +836,7 @@ impl ISpriteImpl for TestSprite {
 }
 
 struct TestSprites;
-radiance_scripting::ComObject_SpriteService!(crate::TestSprites);
+radiance_scripting::ComObject_SpriteService!(crate::openpal3::ui::menu::tests::TestSprites);
 impl ISpriteServiceImpl for TestSprites {
     fn load_sprite(&self, path: &str) -> Option<ComRc<ISprite>> {
         Some(ComRc::from_object(TestSprite(sprite_id(path))))
@@ -885,7 +854,7 @@ fn sprite_id(name: &str) -> i32 {
 }
 
 struct TestAtlas;
-shared::ComObject_Pal3UiAtlas!(crate::TestAtlas);
+ComObject_Pal3UiAtlas!(crate::openpal3::ui::menu::tests::TestAtlas);
 
 impl IPal3UiAtlasImpl for TestAtlas {
     fn has_sprite(&self, _: &str) -> bool {
@@ -948,22 +917,6 @@ fn menu_data_with_scopes(items: &[(u32, &str, u8)], party_items: &[u32]) -> Stat
 
 #[test]
 fn explicit_menu_actions_target_items_and_transfer_equipment_only_on_release() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import shared.openpal3;
-        import yaobow.openpal3.state_menu;
-        pub fn make() -> &state_menu.MenuState { state_menu.make_menu() }
-        pub fn frame(menu: &state_menu.MenuState, ui: &radiance.IUiHost,
-            atlas: &openpal3.IPal3UiAtlas, game: &openpal3.IPal3MenuState,
-            x: float, y: float, press: bool, release: bool, down: bool) -> bool {
-            menu.paint(ui, atlas, game, x, y, press, release, down)
-        }
-    "#,
-    )
-    .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);
     let data = Rc::new(menu_data_with_items(&[
@@ -982,33 +935,22 @@ fn explicit_menu_actions_target_items_and_transfer_equipment_only_on_release() {
         state.add_item(9001, 1, &data);
     }
     let service = Pal3MenuState::create(state.clone(), Some(data.clone()));
-    let ui_id = host.intern(ui);
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
-    let game_id = host.intern(service);
-    let ui = host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap();
-    let atlas = host
-        .foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-        .unwrap();
-    let game = host
-        .foreign_box("shared.openpal3.comdef.IPal3MenuState", game_id)
-        .unwrap();
-    let menu = host.call_returning_data("make", vec![]).unwrap();
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let menu = RefCell::new(Menu::default());
     let frame = |x: f64, y: f64, press: bool, release: bool, down: bool| {
-        host.call_returning_data(
-            "frame",
-            vec![
-                menu.clone(),
-                ui.clone(),
-                atlas.clone(),
-                game.clone(),
-                Data::Float(x),
-                Data::Float(y),
-                Data::Int(press as i64),
-                Data::Int(release as i64),
-                Data::Int(down as i64),
-            ],
+        recorder.calls.borrow_mut().clear();
+        let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+        menu.borrow_mut().paint(
+            &c,
+            &service,
+            Pointer {
+                x: (x - c.x) / c.scale,
+                y: (y - c.y) / c.scale,
+                press,
+                release,
+                down,
+            },
         )
-        .unwrap();
     };
     let click = |x, y| {
         frame(x, y, true, false, true);
@@ -1091,86 +1033,48 @@ fn explicit_menu_actions_target_items_and_transfer_equipment_only_on_release() {
 
 #[test]
 fn native_inventory_click_clock_matches_polled_release_boundaries() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import yaobow.openpal3.state_menu;
-        pub fn make() -> &state_menu.MenuState { state_menu.make_menu() }
-        pub fn tick(menu: &state_menu.MenuState, now: int, down: bool) -> bool {
-            menu.tick(now, down)
-        }
-    "#,
-    )
-    .unwrap();
     for (idle, expected) in [(99, true), (100, true), (101, false)] {
         for hold in [10, 1000] {
-            let menu = host.call_returning_data("make", vec![]).unwrap();
+            let menu = RefCell::new(Menu::default());
             let tick = |now, down| {
-                host.call_returning_data(
-                    "tick",
-                    vec![menu.clone(), Data::Int(now), Data::Int(down as i64)],
-                )
-                .unwrap()
+                menu.borrow_mut().tick(now, down);
+                menu.borrow().second_click
             };
-            assert_eq!(tick(1000, false), Data::Int(0));
-            assert_eq!(tick(1010, true), Data::Int(0));
+            assert!(!tick(1000, false));
+            assert!(!tick(1010, true));
             tick(1010 + hold, false);
             tick(1010 + hold + idle, false);
-            assert_eq!(tick(1011 + hold + idle, true), Data::Int(expected as i64));
+            assert_eq!(tick(1011 + hold + idle, true), expected);
             assert_eq!(
                 tick(1020 + hold + idle, true),
-                Data::Int(0),
+                false,
                 "holding never repeats a click"
             );
         }
     }
-    let menu = host.call_returning_data("make", vec![]).unwrap();
+    let menu = RefCell::new(Menu::default());
     let tick = |now, down| {
-        host.call_returning_data(
-            "tick",
-            vec![menu.clone(), Data::Int(now), Data::Int(down as i64)],
-        )
-        .unwrap()
+        menu.borrow_mut().tick(now, down);
+        menu.borrow().second_click
     };
     tick(2147483600, false);
     tick(2147483610, true);
     tick(2147483620, false);
     assert_eq!(
         tick(20, true),
-        Data::Int(1),
+        true,
         "the clock wraps without losing the click cycle"
     );
     tick(30, false);
     assert_eq!(
         tick(500, true),
-        Data::Int(1),
+        true,
         "a third click remains second-state; expiry is polled only while released"
     );
 }
 
 #[test]
 fn native_inventory_second_click_targets_reuses_and_cancels_without_consuming_invalid_actions() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import shared.openpal3;
-        import yaobow.openpal3.state_menu;
-        pub fn make() -> &state_menu.MenuState { state_menu.make_menu() }
-        pub fn second(menu: &state_menu.MenuState) -> bool {
-            menu.tick(1000, true); menu.tick(1010, false); menu.tick(1020, true)
-        }
-        pub fn clock(menu: &state_menu.MenuState, now: int) -> bool { menu.tick(now, false) }
-        pub fn frame(menu: &state_menu.MenuState, ui: &radiance.IUiHost,
-            atlas: &openpal3.IPal3UiAtlas, game: &openpal3.IPal3MenuState,
-            x: float, y: float, press: bool, release: bool, down: bool) -> bool {
-            menu.paint(ui, atlas, game, x, y, press, release, down)
-        }
-    "#,
-    )
-    .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(1600, 900);
     let data = Rc::new(menu_data_with_scopes(
@@ -1189,43 +1093,36 @@ fn native_inventory_second_click_targets_reuses_and_cancels_without_consuming_in
         state.add_item(42, 5, &data);
         state.add_item(43, 2, &data);
     }
-    let ui_id = host.intern(ui);
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
     let service = Pal3MenuState::create(state.clone(), Some(data.clone()));
-    let game_id = host.intern(service.clone());
-    let ui = host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap();
-    let atlas = host
-        .foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-        .unwrap();
-    let game = host
-        .foreign_box("shared.openpal3.comdef.IPal3MenuState", game_id)
-        .unwrap();
-    let menu = host.call_returning_data("make", vec![]).unwrap();
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let menu = RefCell::new(Menu::default());
     let frame = |x: f64, y: f64, press: bool, release: bool, down: bool| {
         recorder.calls.borrow_mut().clear();
-        host.call_returning_data(
-            "frame",
-            vec![
-                menu.clone(),
-                ui.clone(),
-                atlas.clone(),
-                game.clone(),
-                Data::Float(200. + x * 1.5),
-                Data::Float(y * 1.5),
-                Data::Int(press as i64),
-                Data::Int(release as i64),
-                Data::Int(down as i64),
-            ],
+        let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+        menu.borrow_mut().paint(
+            &c,
+            &service,
+            Pointer {
+                x: (200. + x * 1.5 - c.x) / c.scale,
+                y: (y * 1.5 - c.y) / c.scale,
+                press,
+                release,
+                down,
+            },
         )
-        .unwrap();
     };
     let click = |x, y| {
         frame(x, y, true, false, true);
         frame(x, y, false, true, false);
     };
     let second_click = |x, y| {
-        host.call_returning_data("second", vec![menu.clone()])
-            .unwrap();
+        {
+            let mut m = menu.borrow_mut();
+            m.tick(1000, true);
+            m.tick(1010, false);
+            m.tick(1020, true);
+        }
+
         frame(x, y, true, false, true);
         frame(x, y, false, true, false);
     };
@@ -1264,8 +1161,7 @@ fn native_inventory_second_click_targets_reuses_and_cancels_without_consuming_in
         (2076, 0),
         (2113, 2),
     ] {
-        host.call_returning_data("clock", vec![menu.clone(), Data::Int(time)])
-            .unwrap();
+        menu.borrow_mut().tick(time, false);
         frame(0., 0., false, false, false);
         assert!(
             recorder.calls.borrow().iter().any(|call| matches!(
@@ -1464,22 +1360,6 @@ fn native_inventory_second_click_targets_reuses_and_cancels_without_consuming_in
 
 #[test]
 fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import shared.openpal3;
-        import yaobow.openpal3.state_menu;
-        pub fn make() -> &state_menu.MenuState { state_menu.make_menu() }
-        pub fn frame(menu: &state_menu.MenuState, ui: &radiance.IUiHost,
-            atlas: &openpal3.IPal3UiAtlas, game: &openpal3.IPal3MenuState,
-            x: float, y: float, press: bool, release: bool, down: bool) -> bool {
-            menu.paint(ui, atlas, game, x, y, press, release, down)
-        }
-    "#,
-    )
-    .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(1600, 600);
     let data = Rc::new(menu_data());
@@ -1493,35 +1373,22 @@ fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() 
         state.add_item(43, 0, &data);
     }
     let service = Pal3MenuState::create(state.clone(), Some(data.clone()));
-    let atlas: ComRc<IPal3UiAtlas> = ComRc::from_object(TestAtlas);
-    let ui_id = host.intern(ui);
-    let atlas_id = host.intern(atlas);
-    let game_id = host.intern(service);
-    let ui = host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap();
-    let atlas = host
-        .foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-        .unwrap();
-    let game = host
-        .foreign_box("shared.openpal3.comdef.IPal3MenuState", game_id)
-        .unwrap();
-    let menu = host.call_returning_data("make", vec![]).unwrap();
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let menu = RefCell::new(Menu::default());
     let frame = |x: f64, y: f64, press: bool, release: bool, down: bool| {
         recorder.calls.borrow_mut().clear();
-        host.call_returning_data(
-            "frame",
-            vec![
-                menu.clone(),
-                ui.clone(),
-                atlas.clone(),
-                game.clone(),
-                Data::Float(x),
-                Data::Float(y),
-                Data::Int(press as i64),
-                Data::Int(release as i64),
-                Data::Int(down as i64),
-            ],
+        let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+        menu.borrow_mut().paint(
+            &c,
+            &service,
+            Pointer {
+                x: (x - c.x) / c.scale,
+                y: (y - c.y) / c.scale,
+                press,
+                release,
+                down,
+            },
         )
-        .unwrap()
     };
     let has_text = |text: &str| {
         recorder
@@ -1546,7 +1413,7 @@ fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() 
         }
     };
 
-    assert_eq!(frame(0.0, 0.0, false, false, false), Data::Int(1));
+    assert!(frame(0.0, 0.0, false, false, false));
     assert!(has_text("12/88"));
     assert!(has_text("321"));
     assert!(has_text("升级所需经验值\n100"));
@@ -1665,27 +1532,11 @@ fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() 
         );
     }
     frame(1180.0, 570.0, true, false, true);
-    assert_eq!(frame(1180.0, 570.0, false, true, false), Data::Int(0));
+    assert!(!frame(1180.0, 570.0, false, true, false));
 }
 
 #[test]
 fn native_item_panels_filter_scroll_and_select_without_changing_gameplay() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-            import radiance;
-            import shared.openpal3;
-            import yaobow.openpal3.state_menu;
-            pub fn make() -> &state_menu.MenuState { state_menu.make_menu() }
-            pub fn frame(menu: &state_menu.MenuState, ui: &radiance.IUiHost,
-                atlas: &openpal3.IPal3UiAtlas, game: &openpal3.IPal3MenuState,
-                x: float, y: float, press: bool, release: bool, down: bool) {
-                menu.paint(ui, atlas, game, x, y, press, release, down);
-            }
-        "#,
-    )
-    .unwrap();
     let names: Vec<_> = (0..14).map(|i| format!("Row{i:02}")).collect();
     let mut items: Vec<_> = names
         .iter()
@@ -1710,16 +1561,7 @@ fn native_item_panels_filter_scroll_and_select_without_changing_gameplay() {
     let before = serde_json::to_string(&*state.borrow()).unwrap();
     let service = Pal3MenuState::create(state.clone(), Some(data.clone()));
     let (recorder, ui) = RecordingUiHost::create();
-    let ui_id = host.intern(ui);
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
-    let game_id = host.intern(service);
-    let ui = host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap();
-    let atlas = host
-        .foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-        .unwrap();
-    let game = host
-        .foreign_box("shared.openpal3.comdef.IPal3MenuState", game_id)
-        .unwrap();
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
     for (width, height, scale, ox, oy) in [
         (800, 600, 1.0, 0.0, 0.0),
         (1600, 600, 1.0, 400.0, 0.0),
@@ -1727,24 +1569,21 @@ fn native_item_panels_filter_scroll_and_select_without_changing_gameplay() {
         (800, 1200, 1.0, 0.0, 300.0),
     ] {
         recorder.set_display_size(width, height);
-        let menu = host.call_returning_data("make", vec![]).unwrap();
+        let menu = RefCell::new(Menu::default());
         let frame = |nx: f64, ny: f64, press: bool, release: bool, down: bool| {
             recorder.calls.borrow_mut().clear();
-            host.call_void(
-                "frame",
-                vec![
-                    menu.clone(),
-                    ui.clone(),
-                    atlas.clone(),
-                    game.clone(),
-                    Data::Float(ox + nx * scale),
-                    Data::Float(oy + ny * scale),
-                    Data::Int(press as i64),
-                    Data::Int(release as i64),
-                    Data::Int(down as i64),
-                ],
-            )
-            .unwrap();
+            let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+            menu.borrow_mut().paint(
+                &c,
+                &service,
+                Pointer {
+                    x: (ox + nx * scale - c.x) / c.scale,
+                    y: (oy + ny * scale - c.y) / c.scale,
+                    press,
+                    release,
+                    down,
+                },
+            );
         };
         let click = |nx, ny| {
             frame(nx, ny, true, false, true);
@@ -1837,8 +1676,7 @@ fn native_item_panels_filter_scroll_and_select_without_changing_gameplay() {
     assert_eq!(serde_json::to_string(&*state.borrow()).unwrap(), before);
 }
 
-#[test]
-fn magic_catalog_shows_saved_automatic_learning_without_casting_or_consuming_books() {
+fn menu_data_with_magic() -> Rc<StatsData> {
     let mut database = vec![0u8; 0xa0 + 4 * 760 + 800];
     let header = b"__PAL(Softstar_Ltd: Cool_J)_GameDataBase_OutFile__";
     database[..header.len()].copy_from_slice(header);
@@ -1904,7 +1742,12 @@ fn magic_catalog_shows_saved_automatic_learning_without_casting_or_consuming_boo
             .map(|level| format!("{level}={}\n", (level - 1) * 100))
             .collect::<String>()
     );
-    let data = Rc::new(StatsData::load(&database, &combat).unwrap());
+    Rc::new(StatsData::load(&database, &combat).unwrap())
+}
+
+#[test]
+fn magic_catalog_shows_saved_automatic_learning_without_casting_or_consuming_books() {
+    let data = menu_data_with_magic();
     let state = Rc::new(RefCell::new(PersistentState::new("test".into())));
     state.borrow_mut().party_mut().set_in_team(1, true);
     state.borrow_mut().grant_world_item(6409, &data);
@@ -1914,53 +1757,25 @@ fn magic_catalog_shows_saved_automatic_learning_without_casting_or_consuming_boo
     let before = serde_json::to_string(&*state.borrow()).unwrap();
     *state.borrow_mut() = serde_json::from_str(&before).unwrap();
     let service = Pal3MenuState::create(state.clone(), Some(data));
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import shared.openpal3;
-        import yaobow.openpal3.state_menu;
-        pub fn make() -> &state_menu.MenuState { state_menu.make_menu() }
-        pub fn frame(menu: &state_menu.MenuState, ui: &radiance.IUiHost,
-            atlas: &openpal3.IPal3UiAtlas, game: &openpal3.IPal3MenuState,
-            x: float, y: float, press: bool, release: bool, down: bool) {
-            menu.paint(ui, atlas, game, x, y, press, release, down);
-        }
-    "#,
-    )
-    .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
-    let ui_id = host.intern(ui);
-    let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(TestAtlas));
-    let game_id = host.intern(service.clone());
-    let ui = host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap();
-    let atlas = host
-        .foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
-        .unwrap();
-    let game = host
-        .foreign_box("shared.openpal3.comdef.IPal3MenuState", game_id)
-        .unwrap();
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
     for (width, height, scale, ox) in [(800, 600, 1.0, 0.0), (1600, 600, 1.0, 400.0)] {
         recorder.set_display_size(width, height);
-        let menu = host.call_returning_data("make", vec![]).unwrap();
-        let frame = |x: f64, y: f64, press: bool, release: bool, down: bool| {
+        let menu = RefCell::new(Menu::default());
+        let frame = |nx: f64, ny: f64, press: bool, release: bool, down: bool| {
             recorder.calls.borrow_mut().clear();
-            host.call_void(
-                "frame",
-                vec![
-                    menu.clone(),
-                    ui.clone(),
-                    atlas.clone(),
-                    game.clone(),
-                    Data::Float(ox + x * scale),
-                    Data::Float(y * scale),
-                    Data::Int(press as i64),
-                    Data::Int(release as i64),
-                    Data::Int(down as i64),
-                ],
-            )
-            .unwrap();
+            let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+            menu.borrow_mut().paint(
+                &c,
+                &service,
+                Pointer {
+                    x: (ox + nx * scale - c.x) / c.scale,
+                    y: (ny * scale - c.y) / c.scale,
+                    press,
+                    release,
+                    down,
+                },
+            );
         };
         let click = |x, y| {
             frame(x, y, true, false, true);
@@ -2007,13 +1822,6 @@ fn magic_catalog_shows_saved_automatic_learning_without_casting_or_consuming_boo
 
 #[test]
 fn item_descriptions_wrap_for_the_narrow_native_panel_without_splitting_unicode() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(r#"
-            import yaobow.openpal3.state_menu;
-            pub fn count(text: string) -> int { state_menu.description_lines(text).len() }
-            pub fn line(text: string, index: int) -> string { state_menu.description_lines(text)[index] }
-        "#).unwrap();
     for (text, expected) in [
         ("".to_string(), vec![]),
         (
@@ -2029,30 +1837,12 @@ fn item_descriptions_wrap_for_the_narrow_native_panel_without_splitting_unicode(
             vec!["a".repeat(25), "水".to_string()],
         ),
     ] {
-        assert_eq!(
-            host.call_returning_data("count", vec![Data::string(&text)])
-                .unwrap(),
-            Data::Int(expected.len() as i64)
-        );
-        for (index, line) in expected.iter().enumerate() {
-            assert_eq!(
-                host.call_returning_data(
-                    "line",
-                    vec![Data::string(&text), Data::Int(index as i64)]
-                )
-                .unwrap(),
-                Data::string(line)
-            );
-        }
+        assert_eq!(description_lines(&text), expected);
     }
 }
 
 #[test]
 fn menu_resource_fraction_handles_empty_injured_and_overfull_pools() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source_from_path("/yaobow/openpal3/state_menu.p7")
-        .unwrap();
     for (current, maximum, expected) in [
         (0, 0, 0.0),
         (12, -1, 0.0),
@@ -2060,12 +1850,6 @@ fn menu_resource_fraction_handles_empty_injured_and_overfull_pools() {
         (22, 88, 0.25),
         (100, 88, 1.0),
     ] {
-        let result = host
-            .call_returning_data(
-                "resource_fraction",
-                vec![Data::Int(current), Data::Int(maximum)],
-            )
-            .unwrap();
-        assert_eq!(result, Data::Float(expected));
+        assert_eq!(resource_fraction(current, maximum), expected);
     }
 }

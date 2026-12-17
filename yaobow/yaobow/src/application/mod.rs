@@ -188,15 +188,16 @@ impl IComponentImpl for YaobowApplicationLoader {
     }
 
     fn on_unloading(&self) {
-        // Break the strong reference cycle (Pal{3,4}Service → script factory
-        // → script box → host context → Pal{3,4}Service) at teardown, then
+        // Break the strong reference cycle (PAL4/SWD5 service → script factory
+        // → script box → host context → PAL4/SWD5 service) at teardown, then
         // drop the loader's own handles so the whole graph releases.
+        #[cfg(any(
+            feature = "pal4",
+            feature = "swd5",
+            feature = "swdhc",
+            feature = "swdcf"
+        ))]
         if let Some(host_context) = self.host_context.borrow().as_ref() {
-            #[cfg(feature = "pal3-runtime")]
-            host_context
-                .pal3()
-                .inner::<crate::openpal3::Pal3Service>()
-                .clear_script_factory();
             #[cfg(feature = "pal4")]
             host_context
                 .pal4()

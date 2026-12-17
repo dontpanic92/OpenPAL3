@@ -1,0 +1,406 @@
+use std::cell::RefCell;
+
+use crosscom::ComRc;
+use radiance::{
+    comdef::{IDirector, IDirectorImpl, IUiHost, IUiLayerImpl},
+    input::Key,
+};
+use radiance_scripting::comdef::services::{IAudioSource, IInputService, IVideoHandle};
+
+use super::{
+    canvas::{Canvas, Pointer},
+    cover::{Batch, CLOUD_X, CoverArt, CreditsRoll, PAL3_BUTTON, TaijiMotion},
+    gallery::{Gallery, Snapshot},
+    save_load::Browser,
+};
+use crate::openpal3::comdef::{IPal3Service, IPal3UiAtlas};
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Mode {
+    #[default]
+    Main,
+    Load,
+    Dream,
+    Bbty,
+}
+#[derive(Default)]
+enum Intent {
+    #[default]
+    None,
+    NewGame,
+    Exit,
+    Load(i32),
+    ReplayMovie,
+    PlayMinigame,
+}
+
+#[derive(Default)]
+struct State {
+    mode: Mode,
+    intent: Intent,
+    taiji_t: f64,
+    closing: bool,
+    taiji: TaijiMotion,
+    credits: CreditsRoll,
+    credits_dismissing: bool,
+    clouds: [f64; 18],
+    intro: Option<ComRc<IVideoHandle>>,
+    browser: Browser,
+    load_prev_down: bool,
+    movies: Gallery,
+    minigames: Gallery,
+    batch: Batch,
+}
+
+pub struct Pal3StartMenuDirector {
+    service: ComRc<IPal3Service>,
+    input: ComRc<IInputService>,
+    asset_path: String,
+    atlas: Option<ComRc<IPal3UiAtlas>>,
+    art: Option<CoverArt>,
+    bgm: Option<ComRc<IAudioSource>>,
+    state: RefCell<State>,
+}
+
+ComObject_Pal3StartMenuDirector!(super::Pal3StartMenuDirector);
+
+impl Pal3StartMenuDirector {
+    pub fn create(
+        service: ComRc<IPal3Service>,
+        input: ComRc<IInputService>,
+        asset_path: &str,
+    ) -> ComRc<IDirector> {
+        let atlas = service.create_ui_atlas(asset_path);
+        let bgm = service.load_menu_bgm(asset_path);
+        let art = atlas.as_ref().map(CoverArt::load);
+        let intro = service.play_intro_movie(asset_path);
+        ComRc::from_object(Self {
+            service,
+            input,
+            asset_path: asset_path.into(),
+            atlas,
+            art,
+            bgm,
+            state: RefCell::new(State {
+                clouds: CLOUD_X,
+                intro,
+                ..State::default()
+            }),
+        })
+    }
+
+    fn dispatch(&self, s: &mut State, wid: i32) {
+        if s.closing || s.credits.active || s.credits_dismissing || s.mode != Mode::Main {
+            return;
+        }
+        match wid {
+            3 => s.intent = Intent::NewGame,
+            6 => s.intent = Intent::Exit,
+            2 => {
+                s.browser.begin(self.service.save_slots(), false);
+                s.load_prev_down = false;
+                s.mode = Mode::Load;
+            }
+            5 => {
+                if self
+                    .atlas
+                    .as_ref()
+                    .is_some_and(|a| a.has_sprite(PAL3_BUTTON) && a.has_sprite("ui/uilib/zzq.tga"))
+                {
+                    s.credits.open();
+                }
+            }
+            1 | 4 => {
+                let Some(atlas) = &self.atlas else {
+                    return;
+                };
+                let root = if wid == 1 { "qcym" } else { "bbty" };
+                if !atlas.has_sprite(PAL3_BUTTON)
+                    || atlas
+                        .sprite(&format!("ui/menu/{root}/background.tga"))
+                        .is_none()
+                {
+                    return;
+                }
+                if wid == 1 {
+                    if let Some(snapshot) = self.service.movie_gallery(&self.asset_path) {
+                        s.movies.begin(Snapshot::Movies(snapshot));
+                        s.mode = Mode::Dream;
+                        if let Some(bgm) = &self.bgm {
+                            bgm.pause();
+                        }
+                    }
+                } else if let Some(snapshot) = self.service.minigame_gallery(&self.asset_path) {
+                    s.minigames.begin(Snapshot::Minigames(snapshot));
+                    s.mode = Mode::Bbty;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl IDirectorImpl for Pal3StartMenuDirector {
+    fn activate(&self) {
+        let mut s = self.state.borrow_mut();
+        if s.intro.is_none() {
+            if let Some(bgm) = &self.bgm {
+                bgm.play(true);
+            }
+        }
+        s.taiji_t = 0.;
+        s.closing = false;
+        s.taiji = TaijiMotion::default();
+        s.credits.active = false;
+        s.credits_dismissing = false;
+        s.credits.alpha = 1.;
+    }
+
+    fn deactivate(&self) {
+        if let Some(movie) = self.state.borrow_mut().movies.movie.take() {
+            movie.stop();
+        }
+        if let Some(bgm) = &self.bgm {
+            bgm.stop();
+        }
+    }
+
+    fn update(&self, _dt: f32) -> Option<ComRc<IDirector>> {
+        let mut s = self.state.borrow_mut();
+        if s.closing {
+            let native = self
+                .atlas
+                .as_ref()
+                .is_some_and(|a| a.has_sprite(PAL3_BUTTON));
+            let finished = if native {
+                s.taiji.angle <= 0.
+            } else {
+                s.taiji_t <= 0.
+            };
+            s.intent = Intent::None;
+            if finished {
+                s.closing = false;
+                drop(s);
+                self.service.exit_app();
+            }
+            return None;
+        }
+        let intent = std::mem::take(&mut s.intent);
+        drop(s);
+        match intent {
+            Intent::NewGame => {
+                return Some(self.service.create_adventure_director(&self.asset_path));
+            }
+            Intent::Load(slot) => {
+                let director = self.service.load_adventure_director(&self.asset_path, slot);
+                if director.is_none() {
+                    let slots = self.service.save_slots();
+                    let mut s = self.state.borrow_mut();
+                    s.mode = Mode::Load;
+                    s.browser.slots = Some(slots);
+                    s.browser.feedback = "读取失败，存档可能已经改变".into();
+                }
+                return director;
+            }
+            Intent::Exit => {
+                let mut s = self.state.borrow_mut();
+                s.closing = true;
+                s.taiji.step = 2.8;
+            }
+            Intent::ReplayMovie => {
+                let mut s = self.state.borrow_mut();
+                if s.mode == Mode::Dream && s.movies.movie.is_none() {
+                    s.movies.movie = self
+                        .service
+                        .replay_movie(&self.asset_path, s.movies.selected);
+                    if s.movies.movie.is_none() {
+                        s.movies.feedback = "无法播放此动画".into();
+                    }
+                }
+            }
+            Intent::PlayMinigame => {
+                let mut s = self.state.borrow_mut();
+                if s.mode == Mode::Bbty {
+                    let director = self
+                        .service
+                        .start_cover_minigame(&self.asset_path, s.minigames.selected);
+                    if director.is_none() {
+                        s.minigames.feedback = "尚未解锁此小游戏".into();
+                    }
+                    return director;
+                }
+            }
+            Intent::None => {}
+        }
+        None
+    }
+}
+
+impl IUiLayerImpl for Pal3StartMenuDirector {
+    fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
+        let dt = f64::from(dt);
+        let anim_dt = if dt > 0.1 { 0.1 } else { dt };
+        let mut s = self.state.borrow_mut();
+        let closing = s.closing;
+        if s.intro.is_none() {
+            s.taiji.advance(closing);
+        }
+        if closing {
+            if s.taiji_t > 0. {
+                s.taiji_t -= anim_dt;
+                if s.taiji_t < 0. {
+                    s.taiji_t = 0.;
+                    s.taiji = TaijiMotion::default();
+                }
+            }
+        } else if s.taiji_t < 0.4 {
+            s.taiji_t = (s.taiji_t + anim_dt).min(0.4);
+        }
+        if let Some(bgm) = &self.bgm {
+            bgm.update();
+        }
+        if let Some(art) = &self.art {
+            art.advance_clouds(&mut s.clouds, anim_dt);
+        }
+        if let Some(intro) = s.intro.clone() {
+            if intro.state() == 0 || self.input.key_pressed(Key::Escape as i32) {
+                intro.stop();
+                s.intro = None;
+                if let Some(bgm) = &self.bgm {
+                    bgm.play(true);
+                }
+                s.taiji_t = 0.;
+            }
+        }
+        if let Some(atlas) = &self.atlas {
+            if matches!(s.mode, Mode::Dream | Mode::Bbty) {
+                let movie = s.mode == Mode::Dream;
+                let escape = self.input.key_pressed(Key::Escape as i32);
+                let action = if movie {
+                    s.movies.paint(&ui, atlas, escape)
+                } else {
+                    s.minigames.paint(&ui, atlas, escape)
+                };
+                if action == -1 {
+                    s.mode = Mode::Main;
+                    s.credits_dismissing = true;
+                    if movie {
+                        if let Some(bgm) = &self.bgm {
+                            bgm.resume();
+                        }
+                    }
+                }
+                if action >= 0 {
+                    s.intent = if movie {
+                        Intent::ReplayMovie
+                    } else {
+                        Intent::PlayMinigame
+                    };
+                }
+                return;
+            }
+            if s.mode == Mode::Load {
+                let down = ui.mouse_down(0);
+                let previous = s.load_prev_down;
+                let slot = if let Some(c) = Canvas::fitted(&ui, Some(atlas)) {
+                    let p = Pointer {
+                        x: (f64::from(ui.mouse_pos_x()) - c.x) / c.scale,
+                        y: (f64::from(ui.mouse_pos_y()) - c.y) / c.scale,
+                        press: down && !previous,
+                        release: !down && previous,
+                        down,
+                    };
+                    s.browser.paint(&c, true, p, false)
+                } else {
+                    0
+                };
+                s.load_prev_down = down;
+                if self.input.key_pressed(Key::Escape as i32) || slot == -1 {
+                    s.mode = Mode::Main;
+                }
+                if slot > 0 {
+                    s.intent = Intent::Load(slot);
+                    s.mode = Mode::Main;
+                }
+                return;
+            }
+        }
+        let was_active = s.credits.active;
+        if s.intro.is_none() && s.mode == Mode::Main {
+            s.credits
+                .advance(anim_dt, ui.mouse_clicked(0) || ui.mouse_clicked(1));
+        }
+        if was_active && !s.credits.active {
+            s.credits_dismissing = true;
+        }
+        ui.begin_window_fullscreen("##pal3_start_menu", 128);
+        if ui.display_size_x() > 0 && ui.display_size_y() > 0 {
+            if let Some(intro) = &s.intro {
+                let w = f64::from(intro.width());
+                let h = f64::from(intro.height());
+                if w > 0. && h > 0. {
+                    let vw = f64::from(ui.display_size_x());
+                    let vh = f64::from(ui.display_size_y());
+                    let scale = (vw / w).min(vh / h);
+                    let width = w * scale;
+                    let height = h * scale;
+                    let x = (vw - width) * 0.5;
+                    let y = (vh - height) * 0.5;
+                    ui.image_rect(
+                        intro.texture_com_id(),
+                        x as f32,
+                        y as f32,
+                        (x + width) as f32,
+                        (y + height) as f32,
+                        0.,
+                        0.,
+                        1.,
+                        1.,
+                    );
+                }
+            } else if let Some(art) = &self.art {
+                let State {
+                    clouds,
+                    taiji_t,
+                    taiji,
+                    credits,
+                    batch,
+                    ..
+                } = &mut *s;
+                let clicks = art.paint(&ui, clouds, *taiji_t, taiji.angle, credits, batch);
+                for id in clicks {
+                    self.dispatch(&mut s, id);
+                }
+            } else {
+                ui.text_at(
+                    20.,
+                    20.,
+                    1.,
+                    1.,
+                    1.,
+                    1.,
+                    "PAL3 start menu: UI_opt.tli not found in basedata.cpk.",
+                );
+                ui.text_at(
+                    20.,
+                    50.,
+                    1.,
+                    1.,
+                    1.,
+                    1.,
+                    "Press the Exit hotkey (Esc / Alt+F4) to quit.",
+                );
+            }
+            if !ui.mouse_down(0) {
+                ui.set_press_latch(-1);
+            }
+        }
+        ui.end_window_fullscreen();
+        if was_active || s.credits_dismissing {
+            ui.set_press_latch(-1);
+            if !ui.mouse_down(0) && !ui.mouse_down(1) {
+                s.credits_dismissing = false;
+            }
+        }
+    }
+}

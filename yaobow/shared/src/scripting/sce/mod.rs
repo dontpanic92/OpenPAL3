@@ -30,13 +30,6 @@ pub mod commands;
 pub mod fade;
 pub mod vm;
 
-/// The scripted PAL3 dialog-box renderer, threaded from `Pal3Service`
-/// into the SCE command loop. The renderer is self-contained (it owns its
-/// sprites, avatar and curtain state in p7); the host only forwards SCE
-/// events and the per-frame draw calls. The imgui texture cache the draws
-/// resolve through is engine-owned (reached via `UiManager::with_ui_host`),
-/// so the renderer is passed straight through (no wrapper struct).
-
 pub trait SceCommandDebug {
     fn debug(&self) -> String;
 }
@@ -123,8 +116,8 @@ pub struct SceState {
     input_engine: Rc<RefCell<dyn InputEngine>>,
     audio_engine: Rc<dyn AudioEngine>,
 
-    // Scripted PAL3 dialog box: the SCE command loop forwards events to
-    // the self-contained p7 `dialog_renderer` and drives its draw calls
+    // Native PAL3/PAL3A dialog box: the SCE command loop forwards events to
+    // the self-contained `dialog_renderer` and drives its draw calls
     // via `UiManager::with_ui_host` — radiance's immediate-mode UI
     // composition primitive (the peer of the retained `UiLayerStack`;
     // both compose onto the same engine imgui frame through one shared
@@ -135,7 +128,7 @@ pub struct SceState {
     // without a separate visibility state machine.
     ui: Rc<UiManager>,
     dialog_renderer: ComRc<IPal3DialogRenderer>,
-    // Scripted top-right status indicator; drawn each frame the player
+    // Native top-right status indicator; drawn each frame the player
     // has control (no SCE running). Same immediate-mode draw path as the
     // dialog renderer.
     status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
@@ -209,12 +202,8 @@ impl SceState {
         let ext = HashMap::<String, Box<dyn Any>>::new();
         let menu_state = global_state.menu_state();
 
-        let mut context = SceExecutionContext::new(
-            sce,
-            sce_name,
-            options,
-            asset_mgr.game().is_pal3_family(),
-        );
+        let mut context =
+            SceExecutionContext::new(sce, sce_name, options, asset_mgr.game().is_pal3_family());
         if asset_mgr.game() == crate::GameType::PAL3 {
             context.enable_registered_instances();
         }
@@ -419,7 +408,7 @@ impl SceState {
             .try_call_proc_by_name(proc_name, &mut self.global_state);
     }
 
-    /// Compose the scripted dialog panel for this frame: drive the p7
+    /// Compose the dialog panel for this frame: drive the renderer's
     /// `render_dialog` with the markup-bearing `text` inside a mid-frame
     /// imgui scope. Mirrors the legacy `DialogBox::draw`.
     pub fn render_dialog(&mut self, text: &str, delta_sec: f32) {
@@ -457,7 +446,7 @@ impl SceState {
             .unwrap_or(true)
     }
 
-    /// Set the dialog avatar/portrait (PAL3 `dlgface`). The p7 renderer
+    /// Set the dialog avatar/portrait (PAL3 `dlgface`). The renderer
     /// loads the portrait sprite; called outside any `with_ui_host`
     /// scope so the texture-cache upload doesn't re-enter a held borrow.
     pub fn set_dialog_avatar(&self, role: &str, face: &str, side: i32) {
@@ -629,7 +618,7 @@ impl SceState {
         }
     }
 
-    /// The scripted status indicator/menu renderer. Exposed so the agent
+    /// The status indicator/menu renderer. Exposed so the agent
     /// server can open/close the in-game character-status (状态) menu
     /// without forging a synthetic avatar click.
     pub fn status_renderer(&self) -> ComRc<crate::openpal3::comdef::IPal3StatusRenderer> {

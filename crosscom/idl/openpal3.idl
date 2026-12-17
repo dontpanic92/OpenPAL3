@@ -1,5 +1,4 @@
 module(rust) shared::openpal3::comdef;
-module(protosept) shared.openpal3;
 
 import crosscom.idl;
 import radiance.idl;
@@ -35,23 +34,16 @@ interface IAdventureDirector: IDirector {
 [uuid(0ac488a6-7d94-4b1d-ae37-8d9365005c7d)]
 class AdventureDirector: IAdventureDirector {}
 
-// PAL3 launch service. Mirrors IPal4Service / ISwd5Service: a host-side
-// COM object that knows how to construct a PAL3 director (asset manager,
-// debug-layer install on the engine, MainMenuDirector). The director
-// returned via `IDirector` is opaque to the script — the script just
-// installs it on the scene manager (during normal play by returning it
-// from update(), or during direct-boot from Rust via on_loading).
-//
-// Not marked `[protosept(scriptable)]` — the script only calls into it.
+// Native PAL3/PAL3A launch service: constructs directors with the asset
+// manager and debug-layer wiring, including the native start menu.
 //
 // The conforming `class Pal3Service` lives in `yaobow_pal3.idl`
 // (and is implemented in `yaobow_lib`), not here, because the PAL3
 // director construction lives in `yaobow_lib::openpal3` and pulling it
-// into `shared` would invert the crate dependency. The service is
-// injected directly into the independent PAL3 script factory.
+// into `shared` would invert the crate dependency.
 //
 // `create_director(asset_path)` returns the **start-menu** director
-// (script-built via `IPal3ScriptFactory::make_pal3_start_menu`). The
+// (built natively in Rust). The
 // menu's button handlers call back into this service to mint the
 // adventure director (`create_adventure_director` / `load_adventure_director`)
 // or to exit the app (`exit_app`).
@@ -80,7 +72,7 @@ interface IPal3Service: IUnknown {
     IPal3SaveSlots save_slots();
 
     // Load the start-menu BGM from this asset path's game vfs and return
-    // it as a generic `IAudioSource` the p7 menu holds and drives
+    // it as a generic `IAudioSource` the menu holds and drives
     // (play/update/stop). PAL3 uses `PI01`, PAL3A uses `P01` (selected by
     // the game ordinal passed to `create_director`). Null when the
     // texture/audio engine isn't available or the track is missing.
@@ -96,7 +88,7 @@ interface IPal3Service: IUnknown {
     // `null` after the first successful call per process — the
     // service tracks an `intro_played` latch so re-entry into the
     // menu (e.g. exit-to-menu from a future Adventure flow) skips
-    // the intro. The p7 menu director renders the resulting handle
+    // the intro. The menu director renders the resulting handle
     // full-canvas until `state() == Stopped` or Esc is pressed.
     IVideoHandle? play_intro_movie(&str asset_path);
 
@@ -112,7 +104,7 @@ interface IPal3Service: IUnknown {
     // Build a PAL3 UI-atlas adapter over `ui\\UILib\\UI_opt.tli`: a
     // reusable format adapter (not a per-screen object) that resolves a
     // sprite *name* to a generic `ISprite` carved from the atlas page
-    // that backs it, loading + caching each page once on demand. The p7
+    // that backs it, loading + caching each page once on demand. The
     // start menu composes itself by name through this. Null when the
     // manifest is missing or the texture cache isn't installed.
     IPal3UiAtlas? create_ui_atlas(&str asset_path);
@@ -155,7 +147,7 @@ class Pal3MinigameGallery: IPal3MinigameGallery {}
 // reports presence so callers degrade gracefully.
 //
 // `native_width`/`native_height` describe the 800×600 canvas the
-// original cover art was authored against; the p7 director letterboxes
+// original cover art was authored against; the director letterboxes
 // it into the framebuffer.
 //
 // This is a *format adapter*, reusable by any PAL3 screen that uses
@@ -174,17 +166,12 @@ interface IPal3UiAtlas: IUnknown {
 [uuid(6ff64959-fd49-4db3-b1e4-2505bbc88114)]
 class Pal3UiAtlas: IPal3UiAtlas {}
 
-// Scripted, self-contained PAL3 in-game dialog-box renderer. A
-// `[protosept(scriptable)]` interface implemented by a p7 struct,
-// invoked from Rust at the exact points the legacy Rust `DialogBox`
-// was driven inside the SCE command loop.
-//
-// Unlike the retired host-side `Pal3DialogBoxScene`, the renderer owns
-// ALL of its state in p7: it is built with a generic `ISpriteService`
-// (from which it `load_sprite`s its 9-slice chrome + decoration +
-// click-indicator once and caches the com_id/size of each), loads the
-// avatar portrait on demand, and holds the avatar side + curtain value
-// as plain script fields. The host only forwards SCE events
+[uuid(1f6196d8-cce1-42ae-91c3-0d6ed922cd85)]
+class Pal3StartMenuDirector: IDirector, IUiLayer {}
+
+// Self-contained PAL3/PAL3A dialog-box renderer, implemented in Rust.
+// Built with a generic ISpriteService, it owns its chrome, portrait,
+// pagination, and curtain state. The host only forwards SCE events
 // (`set_avatar` / `clear_avatar` / `set_curtain`) and the per-frame
 // `render_dialog` / `render_curtain` draw calls.
 //
@@ -192,7 +179,7 @@ class Pal3UiAtlas: IPal3UiAtlas {}
 // `side`: 0 = left (mirrored), 1 = right. `curtain` in [-1, 1]:
 // magnitude is the fade opacity, sign selects the colour (>= 0 fades to
 // black, < 0 to white); 0 = no fade.
-[uuid(43092151-4d36-4f85-8268-51aaa24386fc), protosept(scriptable)]
+[uuid(43092151-4d36-4f85-8268-51aaa24386fc)]
 interface IPal3DialogRenderer: IUnknown {
     // Compose the dialog panel (chrome + avatar + click indicator +
     // text) for the current frame. `text` is the markup-bearing dialog
@@ -215,6 +202,13 @@ interface IPal3DialogRenderer: IUnknown {
 
 [uuid(c0373bc2-0823-4093-8f48-d42a076e8a4a)]
 class Pal3DialogRenderer: IPal3DialogRenderer {}
+
+// Owned paint callback for the dialog's native-canvas clip scope.
+[uuid(9ea23827-b342-4b6c-a2e4-eaa7873bef51)]
+class Pal3DialogFrame: IAction {}
+
+[uuid(821be9c4-6cb2-4cfa-b053-a88b49f610fa)]
+class Pal3UiPaint: IAction {}
 
 // Immutable disk snapshot, refreshed when opening the browser or saving.
 [uuid(5545120b-9ef6-439f-a8dd-d6bdcbece1cb)]
@@ -299,8 +293,9 @@ interface IPal3MenuState: IUnknown {
 [uuid(367cc58a-61c5-447e-bd05-d855e637bfeb)]
 class Pal3MenuState: IPal3MenuState {}
 
-// Scripted PAL3 HUD and in-game menu. PAL3A supplies an unavailable service.
-[uuid(7d4f0c2e-3b1a-4f5e-9c6d-2a8b1e74f9a0), protosept(scriptable)]
+// Native PAL3/PAL3A HUD and in-game menu. PAL3A supplies an unavailable
+// gameplay-data service.
+[uuid(7d4f0c2e-3b1a-4f5e-9c6d-2a8b1e74f9a0)]
 interface IPal3StatusRenderer: IUnknown {
     // Compose the top-right status panel (bk + hp/mp gauges + team-lead
     // avatar) for the current frame. `dt` advances any blink/timers.
@@ -328,34 +323,4 @@ interface IPal3StatusRenderer: IUnknown {
 
 [uuid(8e5a1d3f-4c2b-4061-ad7e-3b9c2f85fab1)]
 class Pal3StatusRenderer: IPal3StatusRenderer {}
-
-// Script-implemented factory for the PAL3 launch surface. The yaobow
-// `app.p7` `YaobowScriptApp` conforms to this in addition to
-// `IPal4ScriptFactory`; `Pal3Service::create_director` QI's the host
-// app to this and calls `make_pal3_start_menu` straight through the
-// COM vtable.
-[uuid(210ea28f-d971-414b-9fba-d3e942cc0516), protosept(scriptable)]
-interface IPal3ScriptFactory: IUnknown {
-    // Scripted PAL3 start-menu director. Returns `IDirector` (the menu
-    // struct conforms to both `IUiLayer` and `IDirector`); the engine
-    // auto-bridges the active director to a UI layer by QI'ing `IUiLayer`.
-    IDirector make_pal3_start_menu(&str asset_path);
-
-    // Scripted PAL3 in-game dialog-box renderer, built with a generic
-    // `ISpriteService` (game-vfs-bound) it loads its chrome/indicator
-    // sprites through. `Pal3Service` builds one per adventure director
-    // and threads it into the SCE command loop, which forwards
-    // `set_avatar`/`set_curtain` events and the per-frame draw calls.
-    IPal3DialogRenderer make_pal3_dialog_renderer(ISpriteService sprites);
-
-    // Scripted PAL3 in-game status indicator, built with a generic
-    // `ISpriteService` it loads its panel art through. Threaded into the
-    // SCE command loop alongside the dialog renderer; drawn each frame
-    // the player has control. The `IPal3UiAtlas` provides the in-game
-    // menu (state) screen sprites the avatar click pops open.
-    IPal3StatusRenderer make_pal3_status_renderer(ISpriteService sprites, IPal3UiAtlas atlas);
-}
-
-[uuid(4b76fb5a-25c0-4c83-9ed3-ffd5bf342856)]
-class Pal3ScriptFactory: IPal3ScriptFactory {}
 

@@ -3,7 +3,15 @@ use std::rc::Rc;
 
 use crosscom::ComRc;
 use radiance::comdef::{IApplication, IApplicationExt};
-use radiance_scripting::{HOST_CONTEXT_TYPE_TAG, ScriptHost};
+#[cfg(any(
+    feature = "launcher",
+    feature = "pal4",
+    feature = "swd5",
+    feature = "swdhc",
+    feature = "swdcf"
+))]
+use radiance_scripting::HOST_CONTEXT_TYPE_TAG;
+use radiance_scripting::ScriptHost;
 
 use crate::application::yaobow_host_context::YaobowHostContext;
 use crate::comdef::yaobow_services::IYaobowScriptApp;
@@ -38,28 +46,6 @@ pub fn install_script_factory(
     let host = ScriptHost::install(&app.engine().borrow());
     host.load_artifact(YAOBOW_P7BC)
         .expect("yaobow script artifact must load");
-
-    #[cfg(feature = "pal3-runtime")]
-    {
-        let context = host
-            .foreign_object(HOST_CONTEXT_TYPE_TAG, services.host.clone())
-            .expect("host context must box");
-        let service = host
-            .foreign_object("shared.openpal3.comdef.IPal3Service", services.pal3())
-            .expect("PAL3 service must box");
-        let data = host
-            .call_module_returning_data("yaobow.openpal3.factory", "init", vec![context, service])
-            .expect("PAL3 script factory must initialize");
-        let factory = shared::script_bridges::openpal3::wrap_pal3_script_factory(
-            &host.runtime_handle(),
-            data,
-        )
-        .expect("PAL3 script factory must wrap");
-        services
-            .pal3()
-            .inner::<crate::openpal3::Pal3Service>()
-            .set_script_factory(factory);
-    }
 
     #[cfg(feature = "pal4")]
     {

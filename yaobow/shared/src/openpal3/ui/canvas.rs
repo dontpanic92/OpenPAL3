@@ -1,0 +1,244 @@
+use std::{cell::RefCell, rc::Rc};
+
+use crosscom::{ComRc, IActionImpl};
+use radiance::comdef::IUiHost;
+use radiance_scripting::comdef::services::ISprite;
+
+use crate::openpal3::comdef::IPal3UiAtlas;
+
+#[derive(Clone)]
+pub(super) struct Canvas<'a> {
+    pub ui: &'a ComRc<IUiHost>,
+    pub atlas: Option<&'a ComRc<IPal3UiAtlas>>,
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+    pending: Option<Rc<RefCell<Vec<Draw>>>>,
+}
+
+impl<'a> Canvas<'a> {
+    pub fn screen(ui: &'a ComRc<IUiHost>, atlas: Option<&'a ComRc<IPal3UiAtlas>>) -> Self {
+        Self {
+            ui,
+            atlas,
+            x: 0.,
+            y: 0.,
+            scale: 1.,
+            pending: None,
+        }
+    }
+
+    pub fn fitted(ui: &'a ComRc<IUiHost>, atlas: Option<&'a ComRc<IPal3UiAtlas>>) -> Option<Self> {
+        let w = f64::from(ui.display_size_x());
+        let h = f64::from(ui.display_size_y());
+        if w <= 0. || h <= 0. {
+            return None;
+        }
+        let scale = (w / 800.).min(h / 600.);
+        Some(Self {
+            x: (w - 800. * scale) * 0.5,
+            y: (h - 600. * scale) * 0.5,
+            scale,
+            ..Self::screen(ui, atlas)
+        })
+    }
+
+    pub fn blit(&self, name: &str, x: f64, y: f64, w: f64, h: f64) {
+        if let Some(sprite) = self.atlas.and_then(|atlas| atlas.sprite(name)) {
+            self.sprite(Some(&sprite), [x, y, x + w, y + h]);
+        }
+    }
+
+    pub fn sprite(&self, sprite: Option<&ComRc<ISprite>>, rect: [f64; 4]) {
+        if let Some(sprite) = sprite {
+            self.sprite_uv(
+                sprite,
+                rect,
+                [
+                    sprite.u0().into(),
+                    sprite.v0().into(),
+                    sprite.u1().into(),
+                    sprite.v1().into(),
+                ],
+            );
+        }
+    }
+
+    pub fn sprite_uv(&self, sprite: &ComRc<ISprite>, rect: [f64; 4], uv: [f64; 4]) {
+        self.emit(Draw::Image(
+            sprite.com_id(),
+            self.rect(rect),
+            uv.map(|v| v as f32),
+            Some(sprite.clone()),
+        ));
+    }
+
+    pub fn image(&self, id: i32, rect: [f64; 4], uv: [f64; 4]) {
+        self.emit(Draw::Image(id, self.rect(rect), uv.map(|v| v as f32), None));
+    }
+
+    pub fn fill(&self, rect: [f64; 4], color: [f64; 4]) {
+        self.emit(Draw::Fill(self.rect(rect), color.map(|v| v as f32)));
+    }
+
+    pub fn text(&self, x: f64, y: f64, size: f64, color: [f64; 4], text: &str) {
+        self.emit(Draw::Text(
+            [
+                (self.x + x * self.scale) as f32,
+                (self.y + y * self.scale) as f32,
+            ],
+            (size * self.scale) as f32,
+            color.map(|v| v as f32),
+            text.to_owned(),
+        ));
+    }
+
+    pub fn menu_text(&self, x: f64, y: f64, text: &str, light: bool) {
+        let v = if light { 0.94 } else { 0.05 };
+        self.text(x, y, 18., [v, v, if light { 0.80 } else { 0.08 }, 1.], text);
+    }
+
+    pub fn system_text(&self, x: f64, y: f64, text: &str, light: bool) {
+        self.text(
+            x,
+            y,
+            18.,
+            if light {
+                [0.94, 0.94, 0.80, 1.]
+            } else {
+                [1., 0.984, 0.122, 1.]
+            },
+            text,
+        );
+    }
+
+    pub fn small_text(&self, x: f64, y: f64, text: &str) {
+        self.text(x, y, 16., [0.047, 0.122, 0., 1.], text);
+    }
+
+    // Record only clipped subtrees, so callbacks own their data without
+    // extending scoped Rust borrows across the COM boundary.
+    pub fn clip(&self, rect: [f64; 4], paint: impl FnOnce(&Self)) {
+        let pending = Rc::new(RefCell::new(Vec::new()));
+        let child = Self {
+            pending: Some(pending.clone()),
+            ..self.clone()
+        };
+        paint(&child);
+        let commands = std::mem::take(&mut *pending.borrow_mut()).into();
+        self.emit(Draw::Clip(self.rect(rect), commands));
+    }
+
+    fn rect(&self, [x0, y0, x1, y1]: [f64; 4]) -> [f32; 4] {
+        [
+            (self.x + x0 * self.scale) as f32,
+            (self.y + y0 * self.scale) as f32,
+            (self.x + x1 * self.scale) as f32,
+            (self.y + y1 * self.scale) as f32,
+        ]
+    }
+
+    fn emit(&self, draw: Draw) {
+        if let Some(pending) = &self.pending {
+            pending.borrow_mut().push(draw);
+        } else {
+            draw.paint(self.ui);
+        }
+    }
+}
+
+enum Draw {
+    Image(i32, [f32; 4], [f32; 4], Option<ComRc<ISprite>>),
+    Text([f32; 2], f32, [f32; 4], String),
+    Fill([f32; 4], [f32; 4]),
+    Clip([f32; 4], Rc<[Draw]>),
+}
+
+impl Draw {
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        match self {
+            Self::Image(id, [x0, y0, x1, y1], [u0, v0, u1, v1], _owner) => {
+                ui.image_rect(*id, *x0, *y0, *x1, *y1, *u0, *v0, *u1, *v1)
+            }
+            Self::Text([x, y], size, [r, g, b, a], text) => {
+                ui.text_at_size(*x, *y, *size, *r, *g, *b, *a, text)
+            }
+            Self::Fill([x0, y0, x1, y1], [r, g, b, a]) => {
+                ui.fill_rect(*x0, *y0, *x1, *y1, *r, *g, *b, *a)
+            }
+            Self::Clip([x0, y0, x1, y1], commands) => ui.clip_rect(
+                *x0,
+                *y0,
+                *x1,
+                *y1,
+                ComRc::from_object(Pal3UiPaint {
+                    ui: ui.clone(),
+                    commands: commands.clone(),
+                }),
+            ),
+        }
+    }
+}
+
+struct Pal3UiPaint {
+    ui: ComRc<IUiHost>,
+    commands: Rc<[Draw]>,
+}
+
+ComObject_Pal3UiPaint!(super::Pal3UiPaint);
+
+impl IActionImpl for Pal3UiPaint {
+    fn invoke(&self) {
+        for command in self.commands.iter() {
+            command.paint(&self.ui);
+        }
+    }
+}
+
+pub(super) fn inside(mx: f64, my: f64, x: f64, y: f64, w: f64, h: f64) -> bool {
+    mx >= x && my >= y && mx < x + w && my < y + h
+}
+
+pub(super) fn variant(over: bool, down: bool) -> &'static str {
+    if over && down {
+        "2"
+    } else if over {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+pub(super) fn button(held: &mut i32, id: i32, over: bool, press: bool, release: bool) -> bool {
+    if press && over {
+        *held = id;
+    }
+    release && over && *held == id
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Pointer {
+    pub x: f64,
+    pub y: f64,
+    pub press: bool,
+    pub release: bool,
+    pub down: bool,
+}
+
+impl Pointer {
+    pub fn over(self, x: f64, y: f64, w: f64, h: f64) -> bool {
+        inside(self.x, self.y, x, y, w, h)
+    }
+
+    pub fn button(self, held: &mut i32, id: i32, over: bool) -> bool {
+        button(held, id, over, self.press, self.release)
+    }
+}
+
+pub(super) fn two(n: i32) -> String {
+    if n < 10 {
+        format!("0{n}")
+    } else {
+        n.to_string()
+    }
+}

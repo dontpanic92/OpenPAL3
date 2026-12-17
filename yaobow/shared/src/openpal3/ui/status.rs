@@ -1,0 +1,264 @@
+use std::cell::{Cell, RefCell};
+
+use crosscom::ComRc;
+use radiance::comdef::IUiHost;
+use radiance_scripting::comdef::services::{ISprite, ISpriteService};
+
+use super::{
+    canvas::{Canvas, Pointer},
+    loading::LoadingScreen,
+    menu::{Menu, description_lines, resource_fraction},
+};
+use crate::openpal3::comdef::{
+    IPal3MenuState, IPal3StatusRenderer, IPal3StatusRendererImpl, IPal3UiAtlas,
+};
+
+pub struct Pal3StatusRenderer {
+    atlas: ComRc<IPal3UiAtlas>,
+    background: Option<ComRc<ISprite>>,
+    hp: Option<ComRc<ISprite>>,
+    mp: Option<ComRc<ISprite>>,
+    notes: [Option<ComRc<ISprite>>; 9],
+    faces: [Option<ComRc<ISprite>>; 15],
+    menu: RefCell<Menu>,
+    loading: RefCell<LoadingScreen>,
+    hud_pressed: Cell<bool>,
+    menu_open: Cell<bool>,
+    prev_down: Cell<bool>,
+    menu_needs_refresh: Cell<bool>,
+}
+
+ComObject_Pal3StatusRenderer!(super::Pal3StatusRenderer);
+
+impl Pal3StatusRenderer {
+    pub fn create(
+        sprites: ComRc<ISpriteService>,
+        atlas: ComRc<IPal3UiAtlas>,
+    ) -> ComRc<IPal3StatusRenderer> {
+        let face = "/basedata/basedata/ui/scene/face/";
+        ComRc::from_object(Self {
+            atlas,
+            background: sprites.load_sprite(&format!("{face}bk.tga")),
+            hp: sprites.load_sprite(&format!("{face}mp.tga")),
+            mp: sprites.load_sprite(&format!("{face}hp.tga")),
+            notes: std::array::from_fn(|i| {
+                sprites.load_sprite(&format!("/basedata/basedata/ui/flex/Note{i}.tga"))
+            }),
+            faces: std::array::from_fn(|i| {
+                let role = i / 3;
+                let variant = i % 3;
+                sprites.load_sprite(&format!("{face}face{role}/face{role}{variant}.tga"))
+            }),
+            menu: RefCell::new(Menu::default()),
+            loading: RefCell::new(LoadingScreen::new(&sprites)),
+            hud_pressed: Cell::new(false),
+            menu_open: Cell::new(false),
+            prev_down: Cell::new(false),
+            menu_needs_refresh: Cell::new(false),
+        })
+    }
+}
+
+impl IPal3StatusRendererImpl for Pal3StatusRenderer {
+    fn render_status(&self, ui: ComRc<IUiHost>, _dt: f32, game: ComRc<IPal3MenuState>) {
+        let lw = f64::from(ui.display_size_x());
+        let lh = f64::from(ui.display_size_y());
+        if lw <= 0. || lh <= 0. {
+            return;
+        }
+        if !self.menu_open.get() {
+            self.menu.borrow_mut().on_close(&game);
+        }
+        let panel = lh * 0.22;
+        let s = panel / 128.;
+        let x1 = lw + 57. * s;
+        let x0 = x1 - panel;
+        let y0 = (6. - 38.) * s;
+        let y1 = y0 + panel;
+        let ax0 = x0 + 16. * s;
+        let ay0 = y0 + 42. * s;
+        let ax1 = ax0 + 64. * s;
+        let ay1 = ay0 + 64. * s;
+        let mx = f64::from(ui.mouse_pos_x());
+        let my = f64::from(ui.mouse_pos_y());
+        let down = ui.mouse_down(0);
+        let press = down && !self.prev_down.get();
+        let release = !down && self.prev_down.get();
+        let over = mx >= ax0 && mx <= ax1 && my >= ay0 && my <= ay1;
+        let was_open = self.menu_open.get();
+        let paint_menu = was_open && !self.menu_needs_refresh.get();
+        if press {
+            self.hud_pressed.set(over && !was_open);
+        }
+        let (mut role, mut hp, mut mp) = (0, 1., 1.);
+        if game.available() {
+            role = game.controlled_role();
+            if !(0..5).contains(&role) {
+                role = 0;
+            }
+            hp = resource_fraction(game.role_value(role, 3), game.role_value(role, 6));
+            mp = resource_fraction(game.role_value(role, 5), game.role_value(role, 8));
+        }
+        if !paint_menu {
+            let c = Canvas::screen(&ui, None);
+            c.sprite(
+                self.background.as_ref(),
+                [x0, y0, x0 + (x1 - x0), y0 + (y1 - y0)],
+            );
+            let variant = if over { if down { 2 } else { 1 } } else { 0 };
+            c.sprite(
+                self.faces[(role * 3 + variant) as usize].as_ref(),
+                [ax0, ay0, ax0 + (ax1 - ax0), ay0 + (ay1 - ay0)],
+            );
+            if !ui.mouse_down(0) {
+                ui.set_press_latch(-1);
+            }
+            let hx = x0 + 5. * s;
+            let hy = y0 + 17. * s;
+            paint_gauge(
+                &c,
+                self.hp.as_ref(),
+                [hx, hy, hx + 64. * s, hy + 64. * s],
+                hp,
+                37. / 64.,
+            );
+            let mx = x0 + 6. * s;
+            let my = y0 + 54. * s;
+            paint_gauge(
+                &c,
+                self.mp.as_ref(),
+                [mx, my, mx + 64. * s, my + 64. * s],
+                mp,
+                29. / 64.,
+            );
+        }
+        if was_open {
+            if self.menu_needs_refresh.get() {
+                self.menu.borrow_mut().on_open(&game);
+                self.menu_needs_refresh.set(false);
+            } else if let Some(c) = Canvas::fitted(&ui, Some(&self.atlas)) {
+                let mut menu = self.menu.borrow_mut();
+                menu.tick(ui.time_milliseconds(), down);
+                let stay = menu.paint(
+                    &c,
+                    &game,
+                    Pointer {
+                        x: (mx - c.x) / c.scale,
+                        y: (my - c.y) / c.scale,
+                        press,
+                        release,
+                        down,
+                    },
+                );
+                self.menu_open.set(stay);
+            }
+        }
+        if !was_open && over && release && self.hud_pressed.get() {
+            self.menu_open.set(true);
+            self.menu_needs_refresh.set(true);
+        }
+        if release {
+            self.hud_pressed.set(false);
+        }
+        self.prev_down.set(down);
+    }
+
+    fn render_loading(&self, ui: ComRc<IUiHost>, progress: f32, dt: f32) -> bool {
+        self.loading.borrow_mut().paint(&ui, progress, dt)
+    }
+
+    fn render_reward_notice(&self, ui: ComRc<IUiHost>, text: &str, elapsed: f32, row: i32) {
+        let elapsed = f64::from(elapsed);
+        let fade = if elapsed > 1.5 { elapsed - 1.5 } else { 0. };
+        let alpha = if fade < 2.5 { 1. - fade * 0.4 } else { 0. };
+        Canvas::screen(&ui, None).text(
+            (f64::from(ui.display_size_x()) - units(text) as f64 * 10.) * 0.5,
+            40. + f64::from(row) * 24.,
+            20.,
+            [1., 1., 1., alpha],
+            text,
+        );
+    }
+
+    fn render_notice(&self, ui: ComRc<IUiHost>, text: &str) {
+        let c = Canvas::screen(&ui, None);
+        let lines = description_lines(text);
+        let font = if lines.len() == 1 && text.chars().count() <= 10 {
+            20.
+        } else {
+            16.
+        };
+        let width = 274.;
+        let content_height = lines.len() as f64 * (font + 4.) - 4.;
+        let height = (content_height + 40.).max(77.);
+        let x0 = (f64::from(ui.display_size_x()) - width) * 0.5;
+        let y0 = 10.;
+        let x1 = x0 + width;
+        let y1 = y0 + height;
+        let edge = 32.;
+        for (i, rect) in [
+            [x0, y0, x0 + edge, y0 + edge],
+            [x0, y1 - edge, x0 + edge, y1],
+            [x1 - edge, y1 - edge, x1, y1],
+            [x1 - edge, y0, x1, y0 + edge],
+            [x0, y0 + edge, x0 + edge, y1 - edge],
+            [x0 + edge, y1 - edge, x1 - edge, y1],
+            [x1 - edge, y0 + edge, x1, y1 - edge],
+            [x0 + edge, y0, x1 - edge, y0 + edge],
+            [x0 + edge, y0 + edge, x1 - edge, y1 - edge],
+        ]
+        .iter()
+        .enumerate()
+        {
+            c.sprite(self.notes[i].as_ref(), *rect);
+        }
+        for (i, line) in lines.iter().enumerate() {
+            let text_width = units(line) as f64 * font * 0.5;
+            c.text(
+                x0 + (width - text_width) * 0.5,
+                y0 + (height - content_height) * 0.5 + i as f64 * (font + 4.),
+                font,
+                [250. / 255., 1., 1., 1.],
+                line,
+            );
+        }
+    }
+
+    fn set_menu_open(&self, open: bool) {
+        self.menu_open.set(open);
+        self.menu_needs_refresh.set(open);
+        self.hud_pressed.set(false);
+    }
+
+    fn is_menu_open(&self) -> bool {
+        self.menu_open.get()
+    }
+}
+
+fn units(text: &str) -> usize {
+    text.chars()
+        .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+        .sum()
+}
+
+fn paint_gauge(
+    c: &Canvas,
+    sprite: Option<&ComRc<ISprite>>,
+    [x0, y0, x1, y1]: [f64; 4],
+    fraction: f64,
+    visible: f64,
+) {
+    let Some(sp) = sprite else {
+        return;
+    };
+    if fraction <= 0. {
+        return;
+    }
+    let v1 = f64::from(sp.v1());
+    let v0 = v1 - (v1 - f64::from(sp.v0())) * visible * fraction;
+    c.sprite_uv(
+        sp,
+        [x0, y1 - (y1 - y0) * visible * fraction, x1, y1],
+        [sp.u0().into(), v0, sp.u1().into(), v1],
+    );
+}

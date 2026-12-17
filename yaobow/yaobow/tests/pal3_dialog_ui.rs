@@ -1,20 +1,13 @@
 #![cfg(feature = "pal3-runtime")]
 
-//! Compile-only smoke for the declarative `openpal3/dlg_box.p7`, migrated
-//! onto the `radiance_scripting.ui` widget framework (the 9-slice chrome,
-//! wrapped CJK text grid and fade curtain are screen-local `gui.Element`
-//! leaves). Mounts the real script asset bundle and loads the script
-//! through the production VFS module provider so
-//! `import radiance_scripting.ui;` resolves.
+//! Native PAL3/PAL3A dialog rendering and input regressions.
 
 use crosscom::ComRc;
-use p7::interpreter::context::Data;
-use radiance_scripting::ScriptHost;
 use radiance_scripting::{
-    comdef::services::{IAtlasPage, ISprite, ISpriteImpl, ISpriteService, ISpriteServiceImpl},
+    comdef::services::{IAtlasPage, ISprite, ISpriteImpl, ISpriteServiceImpl},
     services::ui_host_recording::{RecordingUiHost, UiCall},
 };
-use yaobow_lib::script_source::install_script_assets;
+use shared::openpal3::{comdef::IPal3DialogRenderer, dialog::Pal3DialogRenderer};
 
 mod comdef {
     pub use radiance_scripting::comdef::*;
@@ -50,16 +43,27 @@ impl ISpriteImpl for TestSprite {
     }
 }
 
-struct TestSprites;
+#[derive(Default)]
+struct TestSprites {
+    missing_chrome: bool,
+}
 radiance_scripting::ComObject_SpriteService!(crate::TestSprites);
 impl ISpriteServiceImpl for TestSprites {
     fn load_sprite(&self, path: &str) -> Option<ComRc<ISprite>> {
+        if path.contains("MISSING")
+            || (self.missing_chrome
+                && (path.contains("/dlg")
+                    || path.contains("/page")
+                    || path.ends_with("timeclose.tga")))
+        {
+            return None;
+        }
         let (id, width, height) = if path.contains("/ROLE/") {
-            (77, 256, 512)
+            (77, if path.contains("EMPTY") { 0 } else { 256 }, 512)
         } else if path.contains("/page") {
-            (88, 32, 32)
+            (if path.ends_with("page0.tga") { 89 } else { 88 }, 32, 32)
         } else {
-            (1, 16, 16)
+            (path.bytes().map(i32::from).sum(), 16, 16)
         };
         Some(ComRc::from_object(TestSprite { id, width, height }))
     }
@@ -69,50 +73,112 @@ impl ISpriteServiceImpl for TestSprites {
 }
 
 #[test]
-fn pal3_dlg_box_compiles_on_ui_framework() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source_from_path("/yaobow/openpal3/dlg_box.p7")
-        .expect("openpal3/dlg_box.p7 must compile against radiance_scripting.ui");
+fn native_dialog_preserves_portraits_markup_wrapping_and_pagination_without_a_script_host() {
+    assert_dialog_behavior(Pal3DialogRenderer::create(ComRc::from_object(
+        TestSprites::default(),
+    )));
 }
 
 #[test]
-fn dialog_renders_both_portraits_with_positive_scaled_bounds_and_preserves_text_markup() {
-    let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
-    host.load_source(
-        r#"
-        import radiance;
-        import scripting_services;
-        import shared.openpal3;
-        import yaobow.openpal3.dlg_box;
-        pub fn make(sprites: &scripting_services.ISpriteService) -> &openpal3.IPal3DialogRenderer {
-            dlg_box.make_pal3_dialog_renderer(sprites)
-        }
-        pub fn frame(renderer: &openpal3.IPal3DialogRenderer, ui: &radiance.IUiHost,
-            side: int, content: string) {
-            if side < 0 { renderer.clear_avatar(); }
-            else { renderer.set_avatar("JT", "JT00", side); }
-            renderer.render_dialog(ui, content, 0.0);
-        }
-        pub fn advance(renderer: &openpal3.IPal3DialogRenderer) -> bool {
-            renderer.advance_page()
-        }
-    "#,
-    )
-    .unwrap();
+fn native_dialog_blinks_at_original_boundaries_and_tolerates_missing_art() {
     let (recorder, ui) = RecordingUiHost::create();
-    let ui_id = host.intern(ui);
-    let sprites_id = host.intern(ComRc::<ISpriteService>::from_object(TestSprites));
-    let ui = host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap();
-    let sprites = host
-        .foreign_box(
-            "radiance_scripting.comdef.services.ISpriteService",
-            sprites_id,
-        )
-        .unwrap();
-    let renderer = host.call_returning_data("make", vec![sprites]).unwrap();
+    recorder.set_display_size(800, 600);
+    let renderer = Pal3DialogRenderer::create(ComRc::from_object(TestSprites::default()));
+    for frame in 1..=10 {
+        recorder.calls.borrow_mut().clear();
+        renderer.render_dialog(ui.clone(), "", 0.1);
+        let indicator = if (5..10).contains(&frame) { 89 } else { 88 };
+        assert!(recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == indicator
+        )));
+    }
+    let renderer = Pal3DialogRenderer::create(ComRc::from_object(TestSprites {
+        missing_chrome: true,
+    }));
+    for face in ["MISSING", "EMPTY"] {
+        recorder.calls.borrow_mut().clear();
+        renderer.set_avatar("JT", face, 1);
+        renderer.render_dialog(ui.clone(), "hello", 0.);
+        assert!(
+            !recorder
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| matches!(call, UiCall::ImageRect { .. }))
+        );
+        assert_eq!(
+            recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { s, .. } => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect::<String>(),
+            "hello"
+        );
+    }
+}
 
+#[test]
+fn native_curtain_covers_the_viewport_and_preserves_input_on_empty_frames() {
+    let renderer = Pal3DialogRenderer::create(ComRc::from_object(TestSprites::default()));
+    let (recorder, ui) = RecordingUiHost::create();
+    for down in [false, true] {
+        recorder.set_mouse_down(down);
+        for (width, height) in [(0, 600), (800, 0), (-1, 600), (1600, 600), (400, 300)] {
+            recorder.set_display_size(width, height);
+            let valid = width > 0 && height > 0;
+            for curtain in [0_f32, 0.5, 1., -0.5, -1.] {
+                recorder.calls.borrow_mut().clear();
+                recorder.press_latch.set(42);
+                renderer.set_curtain(curtain);
+                renderer.render_curtain(ui.clone());
+                if valid && curtain != 0. {
+                    let shade = if curtain < 0. { 1. } else { 0. };
+                    assert_eq!(
+                        *recorder.calls.borrow(),
+                        [UiCall::FillRect {
+                            x0: 0.,
+                            y0: 0.,
+                            x1: width as f32,
+                            y1: height as f32,
+                            r: shade,
+                            g: shade,
+                            b: shade,
+                            a: curtain.abs(),
+                        }]
+                    );
+                } else {
+                    assert!(recorder.calls.borrow().is_empty());
+                }
+                assert_eq!(
+                    recorder.press_latch.get(),
+                    if valid && curtain != 0. && !down {
+                        -1
+                    } else {
+                        42
+                    }
+                );
+            }
+            recorder.calls.borrow_mut().clear();
+            recorder.press_latch.set(42);
+            renderer.clear_avatar();
+            renderer.render_dialog(ui.clone(), &"a".repeat(361), 0.);
+            assert_eq!(recorder.calls.borrow().is_empty(), !valid);
+            assert_eq!(
+                recorder.press_latch.get(),
+                if valid && !down { -1 } else { 42 }
+            );
+            assert_eq!(renderer.advance_page(), valid);
+            assert!(!renderer.advance_page());
+        }
+    }
+}
+
+fn assert_dialog_behavior(renderer: ComRc<IPal3DialogRenderer>) {
+    let (recorder, ui) = RecordingUiHost::create();
     for (width, height, scale, ox, oy) in [
         (800, 600, 1.0, 0.0, 0.0),
         (1600, 600, 1.0, 400.0, 0.0),
@@ -122,16 +188,12 @@ fn dialog_renders_both_portraits_with_positive_scaled_bounds_and_preserves_text_
         recorder.set_display_size(width, height);
         for side in [-1, 0, 1] {
             recorder.calls.borrow_mut().clear();
-            host.call_void(
-                "frame",
-                vec![
-                    renderer.clone(),
-                    ui.clone(),
-                    Data::Int(side),
-                    Data::string("river\\i黄\\r白\n\n末"),
-                ],
-            )
-            .unwrap();
+            if side < 0 {
+                renderer.clear_avatar();
+            } else {
+                renderer.set_avatar("JT", "JT00", side);
+            }
+            renderer.render_dialog(ui.clone(), "river\\i黄\\r白\n\n末", 0.);
             let calls = recorder.calls.borrow();
             let portraits: Vec<_> = calls
                 .iter()
@@ -221,16 +283,8 @@ fn dialog_renders_both_portraits_with_positive_scaled_bounds_and_preserves_text_
     }
     recorder.set_display_size(800, 600);
     recorder.calls.borrow_mut().clear();
-    host.call_void(
-        "frame",
-        vec![
-            renderer.clone(),
-            ui.clone(),
-            Data::Int(0),
-            Data::string("一".repeat(25)),
-        ],
-    )
-    .unwrap();
+    renderer.set_avatar("JT", "JT00", 0);
+    renderer.render_dialog(ui.clone(), &"一".repeat(25), 0.);
     let calls = recorder.calls.borrow();
     let positions: Vec<_> = calls
         .iter()
@@ -247,16 +301,8 @@ fn dialog_renders_both_portraits_with_positive_scaled_bounds_and_preserves_text_
     drop(calls);
     for (count, more) in [(120, true), (1, false)] {
         recorder.calls.borrow_mut().clear();
-        host.call_void(
-            "frame",
-            vec![
-                renderer.clone(),
-                ui.clone(),
-                Data::Int(0),
-                Data::string(format!("\\i{}", "一".repeat(121))),
-            ],
-        )
-        .unwrap();
+        renderer.set_avatar("JT", "JT00", 0);
+        renderer.render_dialog(ui.clone(), &format!("\\i{}", "一".repeat(121)), 0.);
         assert_eq!(
             recorder
                 .calls
@@ -266,18 +312,11 @@ fn dialog_renders_both_portraits_with_positive_scaled_bounds_and_preserves_text_
                 .count(),
             count
         );
-        assert_eq!(
-            host.call_returning_data("advance", vec![renderer.clone()])
-                .unwrap(),
-            Data::Int(more as i64)
-        );
+        assert_eq!(renderer.advance_page(), more);
     }
     recorder.calls.borrow_mut().clear();
-    host.call_void(
-        "frame",
-        vec![renderer, ui, Data::Int(-1), Data::string("\\b大\\s小")],
-    )
-    .unwrap();
+    renderer.clear_avatar();
+    renderer.render_dialog(ui, "\\b大\\s小", 0.);
     let text: Vec<_> = recorder
         .calls
         .borrow()

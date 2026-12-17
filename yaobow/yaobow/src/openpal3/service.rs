@@ -1,14 +1,5 @@
-//! PAL3 launch service — replaces the placeholder imgui main-menu
-//! with a script-built sprite-atlas start menu.
-//!
-//! `IPal3Service` lives in `shared::openpal3::comdef`; its local COM
-//! class is declared in `yaobow_pal3.idl`. The PAL3 start menu is
-//! script-built: `create_director` uses the independently initialized
-//! `IPal3ScriptFactory` and calls
-//! `make_pal3_start_menu(asset_path)`. The script menu's button
-//! handlers call back into this service to mint the adventure
-//! director (`create_adventure_director` / `load_adventure_director`)
-//! or to exit the app (`exit_app`).
+//! PAL3/PAL3A launch service. Native menu directors call back into
+//! this service to construct adventures, play media, and exit the app.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -41,13 +32,15 @@ use shared::openpal3::agent::{Pal3DispatchCtx, dispatch_pal3_command};
 use shared::openpal3::asset_manager::AssetManager;
 use shared::openpal3::audio_mix::Pal3AudioMix;
 use shared::openpal3::comdef::{
-    IAdventureDirector, IPal3DialogRenderer, IPal3ScriptFactory, IPal3Service, IPal3ServiceImpl,
-    IPal3StatusRenderer, IPal3UiAtlas,
+    IAdventureDirector, IPal3DialogRenderer, IPal3Service, IPal3ServiceImpl, IPal3StatusRenderer,
+    IPal3UiAtlas,
 };
+use shared::openpal3::dialog::Pal3DialogRenderer;
 use shared::openpal3::directors::AdventureDirector;
 use shared::openpal3::movie_gallery::{MOVIES, MovieUnlocks, Pal3MovieGallery, record_movie};
 use shared::openpal3::save_slots::{Pal3SaveSlots, SAVE_SLOT_COUNT};
 use shared::openpal3::states::persistent_state::PersistentState;
+use shared::openpal3::ui::{Pal3StartMenuDirector, Pal3StatusRenderer};
 use shared::openpal3::ui_atlas::{AtlasManifest, Pal3UiAtlas};
 use shared::scripting::sce::fade::FadeController;
 use shared::scripting::sce::vm::SceExecutionOptions;
@@ -79,11 +72,6 @@ pub struct Pal3Service {
     /// `None` when this slot is empty.
     texture_cache: RefCell<Option<Rc<RefCell<ImguiTextureCache>>>>,
     thumbnail_uploader: RefCell<Option<radiance_scripting::services::sprite::SpriteUploader>>,
-    /// Script-side factory (`IPal3ScriptFactory`) QI'd from the
-    /// reverse-wrapped app root. Used by `create_director` to mint
-    /// the scripted start menu. Cleared on app unload to break the
-    /// service ↔ script-app reference cycle.
-    script_factory: RefCell<Option<ComRc<IPal3ScriptFactory>>>,
     /// Set once on `create_director` so `request_exit` doesn't need
     /// to re-look-up the install path. Not strictly required; useful
     /// for diagnostics.
@@ -126,7 +114,6 @@ impl Pal3Service {
             fades: Rc::new(RefCell::new(FadeController::default())),
             texture_cache: RefCell::new(None),
             thumbnail_uploader: RefCell::new(None),
-            script_factory: RefCell::new(None),
             last_asset_path: RefCell::new(None),
             last_game: Cell::new(GameType::PAL3),
             pending_debug_install: Cell::new(false),
@@ -147,43 +134,23 @@ impl Pal3Service {
         *self.texture_cache.borrow_mut() = Some(cache);
     }
 
-    /// Install the script app's PAL3 factory.
-    pub fn set_script_factory(&self, factory: ComRc<IPal3ScriptFactory>) {
-        *self.script_factory.borrow_mut() = Some(factory);
+    fn build_start_menu(&self, asset_path: &str) -> ComRc<IDirector> {
+        Pal3StartMenuDirector::create(
+            ComRc::from_self(self),
+            radiance_scripting::services::InputService::create(self.input_engine_for_director()),
+            asset_path,
+        )
     }
 
-    /// Drop the held script factory, breaking the
-    /// service ↔ host-context ↔ script-CCW reference cycle at teardown.
-    pub fn clear_script_factory(&self) {
-        *self.script_factory.borrow_mut() = None;
-    }
-
-    /// Build the scripted-dialog-box dependencies threaded into a fresh
-    /// adventure director: a generic, game-vfs-bound `ISpriteService`
-    /// (over this asset path's PAL3 vfs + the shared texture cache) and
-    /// the self-contained p7 `IPal3DialogRenderer` minted by the script
-    /// factory from it. The renderer owns its sprites/avatar/curtain
-    /// state in p7; the host only forwards SCE events + draw calls. Both
-    /// the texture cache and the script factory must already be
-    /// installed (they are, by the time the player leaves the start menu).
+    /// Build the shared native PAL3/PAL3A dialog renderer outside UI drawing,
+    /// so its initial sprite uploads can borrow the texture cache.
     fn build_dialog_renderer(&self, asset_mgr: Rc<AssetManager>) -> ComRc<IPal3DialogRenderer> {
         let texture_cache = self.texture_cache.borrow().clone().expect(
             "Pal3Service::build_dialog_renderer called before the texture cache was installed. \
              YaobowApplicationLoader must call Pal3Service::set_texture_cache at boot.",
         );
-        let factory = self.script_factory.borrow().clone().expect(
-            "Pal3Service::build_dialog_renderer called before the script factory was installed \
-             (or after it was cleared). YaobowApplicationLoader must call \
-             Pal3Service::set_script_factory after installing the script root.",
-        );
-
-        // The dialog renderer's sprites still upload through the engine
-        // texture cache (consumed above); the per-frame dialog draws now
-        // resolve through the same cache via the engine-owned resolver on
-        // `UiManager` (see `SceState::render_dialog`), so the renderer is
-        // threaded straight through to the SCE VM (no wrapper struct).
         let sprites = SpriteService::create(asset_mgr.vfs_rc(), texture_cache);
-        factory.make_pal3_dialog_renderer(sprites)
+        Pal3DialogRenderer::create(sprites)
     }
 
     fn build_status_renderer(&self, asset_mgr: Rc<AssetManager>) -> ComRc<IPal3StatusRenderer> {
@@ -191,16 +158,11 @@ impl Pal3Service {
             "Pal3Service::build_status_renderer called before the texture cache was installed. \
              YaobowApplicationLoader must call Pal3Service::set_texture_cache at boot.",
         );
-        let factory = self.script_factory.borrow().clone().expect(
-            "Pal3Service::build_status_renderer called before the script factory was installed \
-             (or after it was cleared). YaobowApplicationLoader must call \
-             Pal3Service::set_script_factory after installing the script root.",
-        );
         let sprites = SpriteService::create(asset_mgr.vfs_rc(), texture_cache);
         let atlas = self
             .build_ui_atlas(asset_mgr)
             .expect("Pal3Service::build_status_renderer: failed to build UI atlas");
-        factory.make_pal3_status_renderer(sprites, atlas)
+        Pal3StatusRenderer::create(sprites, atlas)
     }
 
     /// Build the PAL3 `UI_opt.tli` atlas adapter for a given adventure
@@ -299,9 +261,8 @@ impl Pal3Service {
                 .take_minigame_return_to_cover();
         if return_to_menu {
             let path = self.last_asset_path.borrow().clone();
-            let factory = self.script_factory.borrow().clone();
-            if let (Some(path), Some(factory)) = (path, factory) {
-                let menu = factory.make_pal3_start_menu(&path);
+            if let Some(path) = path {
+                let menu = self.build_start_menu(&path);
                 current
                     .inner::<AdventureDirector>()
                     .sce_vm_mut()
@@ -541,24 +502,7 @@ impl IPal3ServiceImpl for Pal3Service {
         let _ = self.asset_manager_for(asset_path);
         self.pending_debug_install.set(true);
 
-        let factory = self.script_factory.borrow().clone().expect(
-            "Pal3Service::create_director called before the script factory was installed \
-             (or after it was cleared). YaobowApplicationLoader must call \
-             Pal3Service::set_script_factory after installing the script root.",
-        );
-
-        let menu = factory.make_pal3_start_menu(asset_path);
-        match menu.query_interface::<IDirector>() {
-            Some(director) => director,
-            None => {
-                log::warn!(
-                    "Pal3Service::create_director: scripted start menu did not expose IDirector \
-                     for {}; falling back to a fresh adventure director",
-                    asset_path
-                );
-                self.create_adventure_director(asset_path)
-            }
-        }
+        self.build_start_menu(asset_path)
     }
 
     fn create_adventure_director(&self, asset_path: &str) -> ComRc<IDirector> {

@@ -99,9 +99,8 @@ fn release_off_widget_does_not_fire() {
 
 /// Regression for the `make_ctx()`-per-frame footgun.
 ///
-/// The press latch used to be a plain field on the script-side `UiCtx`. Five
-/// shipped screens (`title.p7`, `openpal4/loading_overlay.p7`,
-/// `openpal3/status_ui.p7`, and `openpal3/dlg_box.p7` twice) call `make_ctx()`
+/// The press latch used to be a plain field on the script-side `UiCtx`.
+/// Screens such as `title.p7` and `openpal4/loading_overlay.p7` call `make_ctx()`
 /// *inside* their per-frame `render`, which silently rebuilt the latch every
 /// frame: a press on frame N was forgotten before the release on frame N+1
 /// could observe it, so `on_click` could never fire. Those screens only worked

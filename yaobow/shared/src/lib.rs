@@ -5,6 +5,9 @@ pub mod config;
 #[macro_use]
 pub mod comdef {
     include!(concat!(env!("OUT_DIR"), "/shared_services_comdef.rs"));
+    // External COM mock macros resolve service traits through this crate.
+    #[cfg(test)]
+    pub use radiance_scripting::comdef::services;
 }
 pub mod config_service;
 #[cfg(feature = "tools")]
@@ -31,10 +34,6 @@ pub mod script_bridges {
     #[cfg(feature = "pal4")]
     pub mod openpal4 {
         include!(concat!(env!("OUT_DIR"), "/shared_openpal4_bridge.rs"));
-    }
-    #[cfg(feature = "pal3-runtime")]
-    pub mod openpal3 {
-        include!(concat!(env!("OUT_DIR"), "/shared_openpal3_bridge.rs"));
     }
     #[cfg(feature = "pal5-runtime")]
     pub mod openpal5 {
@@ -65,7 +64,7 @@ const SCRIPT_BUNDLE_YPK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/share
 
 /// Mounts this crate's `shared_scripts.ypk` at `/shared/` on the
 /// script `AssetManager`, so scripts can `import shared.openpal4;`,
-/// `import shared.openpal3;`, `import shared.pal4_debug;`, etc.
+/// `import shared.pal4_debug;`, etc.
 pub fn mount_scripts(assets: &radiance::asset::AssetManager) {
     assets
         .mount_ypk_bytes("/shared", SCRIPT_BUNDLE_YPK)

@@ -4,9 +4,6 @@ mod features;
 
 fn game_bindings() -> Vec<&'static str> {
     let mut bindings = Vec::new();
-    if cfg!(feature = "pal3-runtime") {
-        bindings.push("openpal3");
-    }
     if cfg!(feature = "pal4") {
         bindings.push("openpal4");
         bindings.push("pal4_debug");
@@ -22,6 +19,9 @@ fn game_bindings() -> Vec<&'static str> {
 
 fn main() {
     features::enable_features();
+    if cfg!(feature = "pal3-runtime") {
+        generate_comdef("openpal3.idl", "shared_openpal3_comdef.rs");
+    }
     for stem in game_bindings() {
         generate_comdef(&format!("{stem}.idl"), &format!("shared_{stem}_comdef.rs"));
         generate_p7(&format!("{stem}.idl"), &format!("shared_{stem}.p7"));

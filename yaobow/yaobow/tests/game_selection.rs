@@ -11,11 +11,6 @@ fn embedded_scripts_exclude_disabled_games_and_launcher() {
     let provider = ScriptVfsProvider::new(install_script_assets());
     for (enabled, binding, factory) in [
         (
-            cfg!(feature = "pal3-runtime"),
-            "shared.openpal3",
-            Some("yaobow.openpal3.factory"),
-        ),
-        (
             cfg!(feature = "pal4"),
             "shared.openpal4",
             Some("yaobow.openpal4.factory"),
@@ -57,4 +52,21 @@ fn embedded_scripts_exclude_disabled_games_and_launcher() {
         provider.load_module("yaobow.title.title").is_some(),
         cfg!(feature = "launcher")
     );
+    assert!(!modules.iter().any(|module| {
+        module.starts_with("shared.openpal3") || module.starts_with("yaobow.openpal3.")
+    }));
+    for module in [
+        "shared.openpal3",
+        "yaobow.openpal3.start_menu",
+        "yaobow.openpal3.state_menu",
+        "yaobow.openpal3.dlg_box",
+        "yaobow.openpal3.save_load",
+        "yaobow.openpal3.status_ui",
+        "yaobow.openpal3.bbty",
+        "yaobow.openpal3.dream",
+        "yaobow.openpal3.loading",
+        "yaobow.openpal3.factory",
+    ] {
+        assert!(provider.load_module(module).is_none(), "{module}");
+    }
 }
