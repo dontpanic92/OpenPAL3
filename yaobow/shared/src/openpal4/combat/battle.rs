@@ -1107,12 +1107,7 @@ impl BattleSimulation {
                 let target_idx = self
                     .combatants
                     .iter()
-                    .position(|c| c.side == CombatSide::Player && c.slot == 0)
-                    .or_else(|| {
-                        self.combatants
-                            .iter()
-                            .position(|c| c.side == CombatSide::Player)
-                    });
+                    .position(|c| c.side == CombatSide::Player && c.slot == 0);
                 if let Some(active_idx) = target_idx {
                     self.swap_party_member(active_idx, res_idx, events);
                 }
@@ -6148,6 +6143,21 @@ mod tests {
             "battle must not end in Defeat while an alive reserve party member remains"
         );
         let mut events = Vec::new();
+        let slot0_idx = sim
+            .combatants
+            .iter()
+            .position(|c| c.side == CombatSide::Player && c.slot == 0)
+            .unwrap();
+        let fallen_slot0 = sim.combatants.remove(slot0_idx);
+        sim.process_reserve_replacements(&mut events);
+        assert!(
+            events.is_empty(),
+            "without slot zero there is no replacement"
+        );
+        assert_eq!(sim.reserve[0].role_slot, 3);
+        assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+        sim.combatants.insert(slot0_idx, fallen_slot0);
+
         sim.process_reserve_replacements(&mut events);
         assert!(
             events.iter().any(|e| matches!(

@@ -8443,6 +8443,12 @@ the selector scans roster order rather than sorted slots (`0x0053b926`),
 the surviving roster entries precede the replacement even when it
 occupies slot zero.
 
+On a party wipe, the native scan saves only the fallen actor in slot
+zero (`0x0057a595..0x0057a5a5`). If that slot has no actor, it skips the
+replacement call (`0x0057a5bd..0x0057a5c4`) rather than using another
+slot. The following battle-end check still counts waiting reserve actors
+(`0x0057ab9e..0x0057abb2`).
+
 Enemy knockout calls the reserve-entry helper synchronously from the
 knockout notification (`0x0052bf40` → `0x0057a513` → `0x0057a75a`).
 Yaobow promotes the next reserve monster in the defeated actor's slot
