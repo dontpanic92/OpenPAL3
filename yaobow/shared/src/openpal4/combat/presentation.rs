@@ -228,9 +228,17 @@ pub struct CombatPopup {
     pub age: f32,
     pub lifetime: f32,
     motion_delay: f32,
+    number_anchor: Option<(f32, f32)>,
 }
 
-fn is_resource_number(kind: PopupKind) -> bool {
+impl CombatPopup {
+    pub(super) fn number_screen_anchor(&self, width: f32, height: f32) -> Option<(f32, f32)> {
+        let (x, y) = self.number_anchor?;
+        Some((x * width, (y - self.age * (80.0 / 600.0)) * height))
+    }
+}
+
+pub(super) fn is_resource_number(kind: PopupKind) -> bool {
     matches!(
         kind,
         PopupKind::Damage | PopupKind::Crit | PopupKind::Heal | PopupKind::MpHeal
@@ -3209,6 +3217,27 @@ impl CombatPresentation {
         sim: &BattleSimulation,
     ) {
         let (norm_x, norm_y) = Self::screen_anchor_for(target, sim);
+        let number_anchor = if is_resource_number(kind) {
+            if let Some(actor) = self.actors.get(&target) {
+                let mut pos = actor.entity.transform().borrow().position();
+                pos.y += 80.0;
+                let camera = self.scene.camera();
+                let view = Mat44::inversed(camera.transform().matrix());
+                let pos = Vec3::crossed_mat(&pos, &view);
+                let depth = -pos.z;
+                (camera.near_clip()..=camera.far_clip())
+                    .contains(&depth)
+                    .then(|| {
+                        let ndc = Vec3::crossed_mat(&pos, camera.projection_matrix());
+                        (0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y)
+                    })
+            } else {
+                // A simulation-side knockout may remove the actor before its delayed hit cue.
+                Some((norm_x, norm_y))
+            }
+        } else {
+            None
+        };
         let is_player_target = sim
             .combatant(target)
             .is_some_and(|c| c.side == CombatSide::Player)
@@ -3239,6 +3268,7 @@ impl CombatPresentation {
             // Native `pal4_dump.exe` (`0x53fc8e` / `0x53fdc7`): `1.5f` total duration (`0.5f` hold).
             lifetime: 1.5,
             motion_delay,
+            number_anchor,
         });
     }
 
@@ -4515,6 +4545,62 @@ mod tests {
         assert_eq!(pres.popups.last().unwrap().age, 0.0);
         pres.update(0.1, false, &sim);
         assert_eq!(pres.popups.last().unwrap().age, 0.1);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn numeric_popup_rises_from_its_original_screen_projection() {
+        use super::super::catalog::MonsterDefinition;
+        use super::super::state::{BattleConfig, Combatant};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            id: 2,
+            model: "101".into(),
+            ..Default::default()
+        };
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![Combatant::from_monster(0, 0, &def, 0.0)],
+            BattleConfig::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let actor = pres.actors[&0].entity.clone();
+        actor
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0.0, 0.0, -200.0));
+        pres.scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(0.0, 80.0, 0.0))
+            .look_at(&Vec3::new(0.0, 80.0, -1.0));
+        pres.push_popup(0, "-28".into(), PopupKind::Damage, &sim);
+        assert_eq!(
+            pres.popups[0].number_screen_anchor(800.0, 600.0),
+            Some((400.0, 300.0))
+        );
+
+        actor
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(100.0, 0.0, 200.0));
+        pres.scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(10.0, 80.0, 0.0));
+        pres.push_popup(0, "-4".into(), PopupKind::Damage, &sim);
+        assert_eq!(pres.popups[1].number_screen_anchor(800.0, 600.0), None);
+
+        pres.update(0.1, false, &sim);
+        for (width, height, expected) in [(800.0, 600.0, 292.0), (1600.0, 1200.0, 584.0)] {
+            let (x, y) = pres.popups[0].number_screen_anchor(width, height).unwrap();
+            assert_eq!(x, width / 2.0);
+            assert!((y - expected).abs() < 1e-4);
+        }
     }
 
     #[test]

@@ -950,13 +950,19 @@ pub fn render_combat_hud(
             PopupKind::Status => (0.55, 0.82, 1.0, 17.0),
             PopupKind::Banner => (1.0, 0.95, 0.75, 22.0),
         };
-        let (base_x, base_y) = p
-            .target_id
-            .and_then(|tid| pres.actor_screen_pos(tid, 56.0, aspect))
-            .map(|(nx, ny)| (nx * w - 28.0, ny * h - p.age * 42.0))
-            .unwrap_or_else(|| (p.norm_x * w, p.norm_y * h - p.age * 32.0));
-        let px = base_x.clamp(20.0, w - 120.0);
-        let py = base_y.clamp(60.0, h - 160.0);
+        let (px, py) = if super::presentation::is_resource_number(p.kind) {
+            let Some((x, y)) = p.number_screen_anchor(w, h) else {
+                continue;
+            };
+            (x - 28.0, y)
+        } else {
+            let (x, y) = p
+                .target_id
+                .and_then(|tid| pres.actor_screen_pos(tid, 56.0, aspect))
+                .map(|(nx, ny)| (nx * w - 28.0, ny * h - p.age * 42.0))
+                .unwrap_or_else(|| (p.norm_x * w, p.norm_y * h - p.age * 32.0));
+            (x.clamp(20.0, w - 120.0), y.clamp(60.0, h - 160.0))
+        };
 
         // Native `zi_0.imageset` floating calligraphy sprites (`pal4_dump.exe` `0x53f649`
         // `luokong`, `0x53f89f` `mianyi`, `0x53fedf` `fangji`; 86×54 at 800×600).

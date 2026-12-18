@@ -8525,7 +8525,17 @@ whole tick on that delay, with no carryover into motion or fade
 doesn't accumulate into the next popup's delay: in a native probe,
 two numbers inserted behind a fresh popup began moving together,
 while the first number on another actor advanced immediately.
-Popup projection and live camera framing remain open.
+
+The numeric origin is captured in screen space at creation, not
+reprojected each draw. The original adds 80 world units to the
+actor's Y (`0x0052dcf3`, constant `0x00845ccc`), projects through
+the current camera, and stores the logical canvas coordinates
+(`0x004c1e10`). Each active update raises the number by 80 units
+per second in the 600-unit-high UI canvas (`0x004c245e`,
+`0x004111f6..0x00411202`). An instruction probe confirmed the
+creation offset and a 20-unit rise over a 0.25-second update.
+Font metrics, calligraphy placement and live camera framing
+remain open.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
