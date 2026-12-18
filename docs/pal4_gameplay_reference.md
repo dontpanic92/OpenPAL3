@@ -8935,8 +8935,8 @@ checks. Regressions retain six native-emulated position/draw-count
 goldens, GBK shape/default/signed-size decoding, zero-volume spawning
 at the emitter, and heading-rotated cuboid emission.
 
-Combat still uses its existing local LCG rather than the process-global
-CRT state, and world spawn attributes are still drawn in a different
+At this spawn-volume milestone, combat still used its local LCG rather
+than process-global CRT state, and world spawn attributes used a different
 overall order from native. Complete emitter/parent frame transforms,
 star-vertex sampling, sparse slots, authored density, and original-game
 visual comparisons remain open. No parity todo is closed.
@@ -8984,10 +8984,63 @@ patterns, signed/missing bias channels, sampled nonpositive-life
 retirement, positive lifetimes below 0.15 seconds, varied start/end
 dimensions with sampled-life gradients, and constant-mode bias bypass.
 
-Combat projects its existing local LCG outputs to 15-bit particle draws;
-it has not adopted native process-global CRT ownership. Native color
-and 2D-rotation draw blocks, random emission gaps/bursts and cross-object
-interleaving remain incomplete. Bounded world particles still admit
-only zero size bias and omit those size draws. Full frames, slots,
-density and original-game visual acceptance also remain open. No
-parity todo is closed.
+At this birth-sampling milestone, combat projected local LCG outputs
+to 15-bit draws without native process-global CRT ownership. Color/
+2D-rotation blocks, random emission gaps/bursts and cross-object
+interleaving were incomplete. Bounded world particles admitted only
+zero size bias and omitted those size draws. Full frames, slots,
+density and original-game visual acceptance remained open.
+
+### Shared EFT CRT draws, retained intervals, color ramps and particle angles
+
+Native `rand` at `0x6751e8` reads/writes global state `0x8c4190`,
+advances it by `state * 214013 + 2531011` modulo 2^32, and returns
+`(state >> 16) & 32767`. EFT task timing, all active/nested combat
+emitters, sampled gaps and particle birth attributes now share one
+player-owned instance of that generator instead of independent task
+and per-emitter streams. This is not yet a process-global game stream.
+
+An important newly verified seeding contract prevents closing RNG
+parity: emitter construction at `0x644205..0x644210` calls
+`time(NULL)` and `srand` (`0x6751de`), resetting every native CRT
+consumer. Other seed call sites are `0x5905c3`, `0x6675fd` and
+`0x66764d`. Gameplay still uses `CombatRng`'s separate xorshift64*
+state and scripting/world consumers are not unified. Clock injection,
+construction-time reseeding and cross-system draw order remain open.
+
+Combat emission now retains its sampled next interval, including across
+standard restart. Due updates discard overshoot and always draw the
+next interval before checking the particle cap, even for zero bias or
+a full emitter (`0x645e58..0x645ed0`). A regression seeds a retained
+interval explicitly when checking unrounded clock thresholds; a
+fresh emitter instead begins with native next-interval zero.
+
+Color initialization `0x646d48..0x646fe3` consumes eight unconditional
+draws when gradual color is enabled and Total is off: start RGBA then
+end RGBA. Reader `0x6126af..0x612885` masks authored color and bias
+channels to low bytes, then multiplies by the f32 reciprocal of 255.
+The initializer stores every sample except final end-alpha before
+deriving f32 per-channel rates from sampled life. Update
+`0x645292..0x6452d9` evaluates start plus stored rate times stored age;
+blue/alpha products have an additional f32 storage boundary. Combat
+now preserves these paths instead of interpolating fixed endpoints.
+Total/disabled ramp modes skip these random draws.
+
+Angle initialization `0x64716f..0x647210` draws start/end only when
+`2DRotateGradual > 0`, retaining end wider until writing its rate.
+The rate is end minus start, **not divided by lifetime**. Update
+`0x645246..0x64525d` adds rate times delta to the current angle.
+Constant mode retains the authored angle without treating it as
+angular velocity. Combat now rotates actual particle quad axes;
+bounded world particles also retain constant angles correctly.
+Object-specific RotateTask adapters and projected UI fallback
+orientation are separate remaining gaps.
+
+Unicorn execution matches 10,000 native color/rate cases and 10,000
+angle/rate cases, with exact draw counts. A shared-stream regression
+matches native CRT state `0x2d128b23` after two gap-plus-16-draw births
+from seed 1 and `0x074d495a` after the following task-duration draw.
+Render-object-backed tests inspect quarter-turned rectangle vertices.
+Validation passes 191 shared tests, 21 decoder/corpus tests covering
+499 EFT files, five combat E2E tests, all-targets checking, game build
+and scoped formatting/whitespace checks. No parity todo is closed.

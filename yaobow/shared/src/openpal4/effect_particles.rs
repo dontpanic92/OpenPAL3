@@ -21,36 +21,57 @@ const GRAVITATE_EPS: f32 = 1e-4;
 
 pub use fileformats::pal4::eft::EftEmitterShape as EmitterShape;
 
-pub(crate) fn sample_particle_scalar(base: f32, bias: f32, draw: u32) -> f32 {
-    (draw as f64 * (bias as f64 - -(bias as f64)) * (1.0f32 / 32767.) as f64 + base as f64
-        - bias as f64) as f32
+pub(crate) fn next_effect_rand(seed: &mut u32) -> u32 {
+    *seed = seed.wrapping_mul(214_013).wrapping_add(2_531_011);
+    (*seed >> 16) & 0x7fff
 }
 
-pub(crate) fn sample_particle_sizes(
-    start: [f32; 2],
-    end: [f32; 2],
-    start_bias: [f32; 2],
-    end_bias: [f32; 2],
+pub(crate) fn sample_particle_scalar(base: f32, bias: f32, draw: u32) -> f32 {
+    sample_particle_scalar_wide(base, bias, draw) as f32
+}
+
+fn sample_particle_scalar_wide(base: f32, bias: f32, draw: u32) -> f64 {
+    draw as f64 * (bias as f64 - -(bias as f64)) * (1.0f32 / 32767.) as f64 + base as f64
+        - bias as f64
+}
+
+pub(crate) fn sample_particle_ramp<const N: usize>(
+    start: [f32; N],
+    end: [f32; N],
+    start_bias: [f32; N],
+    end_bias: [f32; N],
     life: f32,
     mut next_rand: impl FnMut() -> u32,
-) -> ([f32; 2], [f32; 2]) {
+) -> ([f32; N], [f32; N]) {
     let mut sample = |base: f32, bias: f32| {
         next_rand() as f64 * (bias as f64 - -(bias as f64)) * (1.0f32 / 32767.) as f64 - bias as f64
             + base as f64
     };
-    let start = [
-        sample(start[0], start_bias[0]) as f32,
-        sample(start[1], start_bias[1]) as f32,
-    ];
-    let end_x = sample(end[0], end_bias[0]) as f32;
-    // Native stores the first three samples but retains end-Y until its rate write.
-    let end_y = sample(end[1], end_bias[1]);
+    let start: [f32; N] = std::array::from_fn(|i| sample(start[i], start_bias[i]) as f32);
+    // Native retains only the final endpoint (size-Y or alpha) until its rate write.
+    let end: [f64; N] = std::array::from_fn(|i| {
+        let value = sample(end[i], end_bias[i]);
+        if i + 1 == N {
+            value
+        } else {
+            value as f32 as f64
+        }
+    });
     let inverse_life = 1. / life as f64;
-    let rate = [
-        ((end_x as f64 - start[0] as f64) * inverse_life) as f32,
-        ((end_y - start[1] as f64) * inverse_life) as f32,
-    ];
+    let rate = std::array::from_fn(|i| ((end[i] - start[i] as f64) * inverse_life) as f32);
     (start, rate)
+}
+
+pub(crate) fn sample_particle_rotation(
+    start: f32,
+    end: f32,
+    start_bias: f32,
+    end_bias: f32,
+    mut next_rand: impl FnMut() -> u32,
+) -> (f32, f32) {
+    let start = sample_particle_scalar(start, start_bias, next_rand());
+    let end = sample_particle_scalar_wide(end, end_bias, next_rand());
+    (start, (end - start as f64) as f32)
 }
 
 pub(crate) fn sample_particle_position(
@@ -125,9 +146,26 @@ pub(crate) fn normalize_particle_direction(direction: Vec3) -> Vec3 {
 pub(crate) struct ParticleEmissionControl {
     stopped: bool,
     decrease: Option<(i32, i32)>,
+    next_gap: Option<f32>,
 }
 
 impl ParticleEmissionControl {
+    pub(crate) fn next_gap(&self) -> f32 {
+        self.next_gap.unwrap_or(0.)
+    }
+
+    pub(crate) fn sample_next_gap(&mut self, base: f32, bias: f32, seed: &mut u32) {
+        self.next_gap = Some(sample_particle_scalar(base, bias, next_effect_rand(seed)));
+    }
+
+    pub(crate) fn reset(&mut self) {
+        let next_gap = self.next_gap;
+        *self = Self {
+            next_gap,
+            ..Self::default()
+        };
+    }
+
     pub(crate) fn apply_task(&mut self, decress: bool, incress: bool, time: f32, max_prt: usize) {
         if !decress {
             self.stopped = true;
@@ -752,7 +790,8 @@ impl ParticleRuntime {
                     particle.pos.z += delta.z * inv * mag;
                 }
             }
-            particle.rot2d += particle.rot2d_rate * dt;
+            particle.rot2d =
+                (particle.rot2d as f64 + particle.rot2d_rate as f64 * dt as f64) as f32;
             for channel in 0..4 {
                 particle.color[channel] =
                     particle.start_color[channel] + particle.color_rate[channel] * particle.age;
@@ -928,13 +967,15 @@ impl ParticleRuntime {
 
         // Native 0x64716f..0x647210 does not divide (end - start) by life.
         let (rot2d, rot2d_rate) = if self.definition.rot2d_gradual {
-            let start =
-                self.definition.start_rot2d + self.rand_signed() * self.definition.start_rot2d_bias;
-            let end =
-                self.definition.end_rot2d + self.rand_signed() * self.definition.end_rot2d_bias;
-            (start, end - start)
+            sample_particle_rotation(
+                self.definition.start_rot2d,
+                self.definition.end_rot2d,
+                self.definition.start_rot2d_bias,
+                self.definition.end_rot2d_bias,
+                || self.next_rand(),
+            )
         } else {
-            (0., self.definition.rot2d)
+            (self.definition.rot2d, 0.)
         };
 
         Particle {
@@ -964,9 +1005,7 @@ impl ParticleRuntime {
     }
 
     fn next_rand(&mut self) -> u32 {
-        // MSVC LCG matching pal4_dump.exe rand() (0..=32767).
-        self.rng_state = self.rng_state.wrapping_mul(214_013).wrapping_add(2_531_011);
-        (self.rng_state >> 16) & 0x7fff
+        next_effect_rand(&mut self.rng_state)
     }
 
     fn rand01(&mut self) -> f32 {
@@ -1330,6 +1369,52 @@ mod tests {
     }
 
     #[test]
+    fn particle_color_and_rotation_samples_match_emulated_original() {
+        let draws = [0, 8192, 16384, 32767, 12345, 23456, 3456, 5678];
+        let mut draws = draws.into_iter();
+        let (start, rate) = sample_particle_ramp(
+            [0.2, 0.4, 0.6, 0.8],
+            [0.8, 0.6, 0.4, 0.2],
+            [0.1, 0.2, 0.3, 0.4],
+            [0.4, 0.3, 0.2, 0.1],
+            1.2345,
+            || draws.next().unwrap(),
+        );
+        assert_eq!(
+            start.map(f32::to_bits),
+            [0x3dcccccd, 0x3e999a00, 0x3f199a34, 0x3f99999a]
+        );
+        assert_eq!(
+            rate.map(f32::to_bits),
+            [0x3ef96d39, 0x3eb2220a, 0xbe946748, 0xbf5cebf5]
+        );
+        assert!(draws.next().is_none());
+        let mut draws = [12345, 23456].into_iter();
+        let (angle, rate) = sample_particle_rotation(0.3, 2.7, 0.4, 0.8, || draws.next().unwrap());
+        assert_eq!([angle.to_bits(), rate.to_bits()], [0x3e4e3c04, 0x40360339]);
+        assert!(draws.next().is_none());
+        let mut seed = 1;
+        assert_eq!(
+            std::array::from_fn::<_, 5, _>(|_| next_effect_rand(&mut seed)),
+            [41, 18467, 6334, 26500, 19169]
+        );
+    }
+
+    #[test]
+    fn constant_particle_rotation_is_an_angle_not_angular_velocity() {
+        let mut node = fixture();
+        set_prop(&mut node, "Attr_Prt_2DRotateGradual", 0.);
+        set_prop(&mut node, "Attr_Prt_2DRotate", 0.7);
+        let mut runtime = ParticleRuntime::new(ParticleDefinition::from_node(&node).unwrap(), 1);
+        runtime.show();
+        for dt in [0., 0.25] {
+            runtime.update(dt, &Mat44::new_identity());
+            assert!(!runtime.particles().is_empty());
+            assert_eq!(runtime.particles()[0].rot2d, 0.7);
+        }
+    }
+
+    #[test]
     fn particle_lifetime_bias_samples_match_emulated_original() {
         for (base, bias, draw, expected) in [
             (0., 0., 0, 0),
@@ -1367,7 +1452,7 @@ mod tests {
             let mut draws = draws.into_iter();
             let mut consumed = 0;
             let (start, rate) =
-                sample_particle_sizes(start, end, start_bias, end_bias, life, || {
+                sample_particle_ramp(start, end, start_bias, end_bias, life, || {
                     consumed += 1;
                     draws.next().unwrap()
                 });
@@ -1383,7 +1468,7 @@ mod tests {
             );
         }
         let mut consumed = 0;
-        sample_particle_sizes([4.; 2], [0.; 2], [0.; 2], [0.; 2], 1., || {
+        sample_particle_ramp([4.; 2], [0.; 2], [0.; 2], [0.; 2], 1., || {
             consumed += 1;
             0
         });

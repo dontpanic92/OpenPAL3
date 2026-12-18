@@ -84,6 +84,14 @@ pub struct EftParticle {
     pub end_size_bias: [f32; 2],
     pub start_color: [u8; 4],
     pub end_color: [u8; 4],
+    pub start_color_bias: [u8; 4],
+    pub end_color_bias: [u8; 4],
+    pub rot2d: f32,
+    pub rot2d_gradual: bool,
+    pub start_rot2d: f32,
+    pub end_rot2d: f32,
+    pub start_rot2d_bias: f32,
+    pub end_rot2d_bias: f32,
     pub color_rgba: [u8; 4],
     pub color_gradual: bool,
     pub alpha_auto_gradual: bool,
@@ -94,6 +102,7 @@ pub struct EftParticle {
     /// Authored channels; native uses only X as scalar downward-Y gravity.
     pub force: [f32; 3],
     pub emit_gap: f32,
+    pub emit_gap_bias: f32,
     pub prt_emit: i32,
     pub max_prt: i32,
     pub prt_life: f32,
@@ -451,6 +460,14 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             ],
             start_color: prop_rgba_bytes(node, "Attr_Prt_StartCol", [0; 4]),
             end_color: prop_rgba_bytes(node, "Attr_Prt_EndCol", [0; 4]),
+            start_color_bias: prop_rgba_bytes(node, "Attr_Prt_StartColBias", [0; 4]),
+            end_color_bias: prop_rgba_bytes(node, "Attr_Prt_EndColBias", [0; 4]),
+            rot2d: prop_f32(node, "Attr_Prt_2DRotate", 0.),
+            rot2d_gradual: prop_i32(node, "Attr_Prt_2DRotateGradual", 0) > 0,
+            start_rot2d: prop_f32(node, "Attr_Prt_Start2DRotate", 0.),
+            end_rot2d: prop_f32(node, "Attr_Prt_End2DRotate", 0.),
+            start_rot2d_bias: prop_f32(node, "Attr_Prt_Start2DRotateBias", 0.),
+            end_rot2d_bias: prop_f32(node, "Attr_Prt_End2DRotateBias", 0.),
             color_rgba: prop_rgba_bytes(node, "Attr_Prt_Color", [255; 4]),
             color_gradual: prop_i32(node, "Attr_Prt_ColorGradual", 1) > 0,
             alpha_auto_gradual: prop_i32(node, "Attr_Prt_Alpha_AutoGradual", 1) > 0,
@@ -460,6 +477,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             init_dir_bias: prop_vec3(node, "Attr_Prt_InitDir_Bias", [0.0; 3]),
             force: prop_vec3(node, "Attr_Prt_Force", [0.0; 3]),
             emit_gap: prop_f32(node, "Attr_Prt_EmitGap", 0.0),
+            emit_gap_bias: prop_f32(node, "Attr_Prt_EmitGap_Bias", 0.0),
             prt_emit: prop_i32(node, "Attr_Prt_PrtEmit", 1).max(1),
             max_prt: prop_i32(node, "Attr_Prt_MaxPrt", 16).clamp(1, 128),
             prt_life: prop_f32(node, "Attr_Prt_PrtLife", 0.0),
@@ -1116,6 +1134,41 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn decode_particle_color_biases_and_rotation_preserves_native_channels() {
+        let properties = vec![
+            integer("Attr_Prt_StartColBias_Red", -1),
+            integer("Attr_Prt_EndColBias_Alpha", 257),
+            integer("Attr_Prt_2DRotateGradual", 1),
+            Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                name: "Attr_Prt_Start2DRotateBias".into(),
+                value: -0.4,
+            }),
+            Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                name: "Attr_Prt_End2DRotate".into(),
+                value: 2.7,
+            }),
+        ];
+        let EftObjectKind::Particle(p) =
+            decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+        else {
+            panic!("expected particle")
+        };
+        assert_eq!(p.start_color_bias, [255, 0, 0, 0]);
+        assert_eq!(p.end_color_bias, [0, 0, 0, 1]);
+        assert!(p.rot2d_gradual);
+        assert_eq!(p.start_rot2d_bias, -0.4);
+        assert_eq!(p.end_rot2d, 2.7);
+        let EftObjectKind::Particle(p) =
+            decode_oxn_object(&node("RtkPrtStdAtomicObject", vec![], vec![])).kind
+        else {
+            panic!("expected particle")
+        };
+        assert!(!p.rot2d_gradual);
+        assert_eq!(p.rot2d, 0.);
+        assert_eq!(p.start_color_bias, [0; 4]);
     }
 
     #[test]
