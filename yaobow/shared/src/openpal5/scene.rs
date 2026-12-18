@@ -2,12 +2,14 @@ use crosscom::ComRc;
 use radiance::{comdef::IScene, math::Vec3, scene::CoreScene};
 
 use super::asset_loader::AssetLoader;
+use super::grass::GrassPatchFade;
 use super::weather::{Pal5SunBillboard, Pal5WeatherSystem, WeatherKind};
 use radiance::comdef::{IEntityExt, ISceneExt};
 
 pub struct Pal5Scene {
     pub scene: ComRc<IScene>,
     terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
+    grass_fades: Vec<GrassPatchFade>,
     sun_billboard: Option<Pal5SunBillboard>,
     weather: Option<Pal5WeatherSystem>,
 }
@@ -23,6 +25,7 @@ impl Pal5Scene {
         Self {
             scene: CoreScene::create(),
             terrain_patches: Vec::new(),
+            grass_fades: Vec::new(),
             sun_billboard: None,
             weather: None,
         }
@@ -43,6 +46,7 @@ impl Pal5Scene {
         // `.env` is missing, fall back to full ambient so geometry never
         // renders black.
         let mut sun_billboard = None;
+        let map_lighting = asset_loader.load_map_lighting(scene_name);
         match asset_loader.load_map_env(scene_name) {
             Some(env) => {
                 // PAL5's sun *direction* lives in `Config/Data.pkg::MapInfo.ini`
@@ -53,7 +57,6 @@ impl Pal5Scene {
                 // and use the engine's near-overhead default; `(0.3, 1, 0.3)`
                 // reproduces that high "noon" key. The bright sun *color* still
                 // comes from `envinfo.env`.
-                let map_lighting = asset_loader.load_map_lighting(scene_name);
                 let dir = map_lighting
                     .as_ref()
                     .and_then(|map| map.direction)
@@ -103,7 +106,8 @@ impl Pal5Scene {
                         .with_sun_shadows(!shadows_disabled);
                 lighting.fog = fog;
                 lighting.grass_color = Some(env.grass_color);
-                lighting.grass_shadow_ambient = map_lighting.map(|map| map.grass_shadow_ambient);
+                lighting.grass_shadow_ambient =
+                    map_lighting.as_ref().map(|map| map.grass_shadow_ambient);
                 let bloom_disabled = std::env::var("PAL5_NO_BLOOM")
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                     .unwrap_or(false);
@@ -273,16 +277,29 @@ impl Pal5Scene {
             nod.nodes.len(),
         );
 
-        if blocks
-            .iter()
-            .any(|block| block.mp.patches.iter().any(|patch| !patch.grass.is_empty()))
+        let mut grass_fades = Vec::new();
+        if !asset_loader
+            .retail_grass_settings()
+            .is_some_and(|(grass_dist, _)| grass_dist <= 1)
+            && blocks
+                .iter()
+                .any(|block| block.mp.patches.iter().any(|patch| !patch.grass.is_empty()))
         {
             match super::grass::GrassRenderer::load(asset_loader) {
                 Ok(mut grass) => {
+                    let map_distance = map_lighting
+                        .as_ref()
+                        .map_or(fileformats::pal5::mapinfo::DEFAULT_VIS_LEN_SCALE, |map| {
+                            map.vis_len_scale
+                        });
                     for block in &blocks {
-                        for chunk in grass.build_block(asset_loader, scene_name, block) {
-                            scene.add_entity(chunk);
-                        }
+                        grass_fades.extend(grass.build_block(
+                            asset_loader,
+                            scene_name,
+                            block,
+                            &scene,
+                            map_distance,
+                        ));
                     }
                 }
                 Err(err) => log::warn!("Pal5Scene '{scene_name}': grass config: {err:#}"),
@@ -296,6 +313,7 @@ impl Pal5Scene {
         let mut this = Self {
             scene,
             terrain_patches,
+            grass_fades,
             sun_billboard,
             weather: None,
         };
@@ -331,6 +349,12 @@ impl Pal5Scene {
             self.weather = Some(sys);
         } else {
             log::info!("Pal5Scene: weather cleared");
+        }
+    }
+
+    pub fn update_grass(&mut self, dt: f32, focus: Vec3) {
+        for patch in &mut self.grass_fades {
+            patch.update(dt, focus);
         }
     }
 

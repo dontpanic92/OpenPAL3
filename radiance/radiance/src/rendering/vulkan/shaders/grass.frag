@@ -3,7 +3,7 @@
 
 // PAL5 grass-wind — fragment stage.
 //
-// Authored atlas cutout, map grass color, directional lighting, and fog.
+// Authored atlas cutout, map grass tint, shadow reception, and fog.
 layout(constant_id = 0) const bool ALPHA_TEST = true;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -94,13 +94,11 @@ float sunVisibility(vec3 worldPos) {
 void main() {
     float viewDepth = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;
 
-    // PAL5 `grass_sm.psh` / `grassLow.psh`: multiply sampled alpha by
-    // `alphaBooster` (`c8.x` / `c0.x`) before alpha-test. Boosting slightly
-    // above 1.0 up close preserves thin mip/bilinear-filtered blade tips, then
-    // fades smoothly to 0 before the chunk's distance cull.
-    float alphaBoost = 1.4;
+    // Retail PAL5 supplies the patch fade in the alpha gain. Other scenes
+    // may still configure the older view-depth fade.
+    float fade = 1.0;
     if (mat.uv_xform.w > mat.uv_xform.z) {
-        alphaBoost *= clamp(
+        fade = clamp(
             (mat.uv_xform.w - viewDepth) / max(mat.uv_xform.w - mat.uv_xform.z, 1e-4),
             0.0,
             1.0
@@ -108,7 +106,8 @@ void main() {
     }
 
     vec4 sampled = texture(texSampler, fragTexCoord);
-    if (ALPHA_TEST && sampled.a * alphaBoost < mat.misc.x) {
+    float alpha = clamp(sampled.a * mat.tint.a * fade, 0.0, 1.0);
+    if (ALPHA_TEST && alpha < mat.misc.x) {
         discard;
     }
 
@@ -119,18 +118,11 @@ void main() {
         lit = min(lit * mix(perFrameUbo.grassColor.w, 1.0, visibility), vec3(1.0));
     }
 
-    // `AlphaTest` writes directly without blending (`ONE / ZERO`), while
-    // `TextureStore::get_or_update` premultiplied `sampled.rgb` by `sampled.a`.
-    // Un-premultiply for cutout blades so thin tips keep their bright green
-    // instead of darkening by ~40-50%.
-    vec3 baseRgb = ALPHA_TEST
-        ? (sampled.a > 1e-4 ? sampled.rgb / sampled.a : vec3(0.0))
-        : sampled.rgb;
-    float cov = ALPHA_TEST
-        ? 1.0
-        : clamp(mat.tint.a * fragCoverage * min(alphaBoost, 1.0), 0.0, 1.0);
-    float outAlpha = ALPHA_TEST ? 1.0 : sampled.a * cov;
-    outColor = vec4(baseRgb * mat.tint.rgb * lit * cov, outAlpha);
+    // Blend surviving cutout fragments too. Their atlas is straight-alpha,
+    // so premultiply after filtering and applying the patch's alpha gain.
+    float coverage = clamp(mat.tint.a * fragCoverage * min(1.4 * fade, 1.0), 0.0, 1.0);
+    vec4 grass = ALPHA_TEST ? vec4(sampled.rgb * alpha, alpha) : sampled * coverage;
+    outColor = vec4(grass.rgb * mat.tint.rgb * lit, grass.a);
 
     if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
         float fStart = perFrameUbo.fogParams.y;

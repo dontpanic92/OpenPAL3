@@ -106,7 +106,7 @@ pub struct AssetLoader {
     texture_resolver: Pal5TextureResolver,
     title_lighting: bool,
     retail_pal5_scene: bool,
-    tree_lod: bool,
+    video_options: VideoOptions,
     foliage_resolver: Option<Pal5FoliageResolver>,
     /// Parsed `.dff` clump cache keyed by normalised VFS path. PAL5 `.nod`
     /// scenes instantiate the same trees/rocks/props dozens to hundreds of
@@ -139,11 +139,14 @@ impl AssetLoader {
     ) -> Rc<Self> {
         let (index, animation_paths) = load_role_tables(&vfs);
         let foliage_resolver = load_foliage_resolver(&vfs);
-        let tree_lod = retail_pal5_scene
-            && vfs
-                .read_to_end("/Config/option.ini")
+        let video_options = if retail_pal5_scene {
+            vfs.read_to_end("/Config/option.ini")
                 .ok()
-                .is_some_and(|options| tree_lod_enabled(&String::from_utf8_lossy(&options)));
+                .map(|options| VideoOptions::read(&String::from_utf8_lossy(&options)))
+                .unwrap_or_default()
+        } else {
+            VideoOptions::default()
+        };
         let npc_models = load_npc_models(&vfs);
         let npc_names = load_npc_names(&vfs);
         let (map_names, map_scripts) = load_map_info(&vfs);
@@ -167,7 +170,7 @@ impl AssetLoader {
             texture_resolver: Pal5TextureResolver {},
             title_lighting,
             retail_pal5_scene,
-            tree_lod,
+            video_options,
             foliage_resolver,
             dff_cache: RefCell::new(HashMap::new()),
             uva_cache: RefCell::new(HashMap::new()),
@@ -176,6 +179,17 @@ impl AssetLoader {
 
     pub fn component_factory(&self) -> Rc<dyn ComponentFactory> {
         self.component_factory.clone()
+    }
+
+    pub(super) fn grass_static_without_shadows(&self) -> bool {
+        matches!(self.video_options.terrain_quality, 1 | 2)
+    }
+
+    pub(super) fn retail_grass_settings(&self) -> Option<(u32, u32)> {
+        self.retail_pal5_scene.then_some((
+            self.video_options.grass_dist,
+            self.video_options.visible_range,
+        ))
     }
 
     pub fn vfs(&self) -> &MiniFs {
@@ -529,7 +543,7 @@ impl AssetLoader {
                     BillboardLighting {
                         crown_lift: 20.0,
                         shadow_alpha_ref: 0.8,
-                        static_lod: self.tree_lod,
+                        static_lod: self.video_options.terrain_quality < 3,
                     },
                 ),
                 fog_exempt,
@@ -741,19 +755,45 @@ fn load_path_list(vfs: &MiniFs, path: &str) -> HashMap<i32, String> {
         .collect()
 }
 
-fn tree_lod_enabled(options: &str) -> bool {
-    let mut video = false;
-    for line in options.lines().map(str::trim) {
-        if line.starts_with('[') {
-            video = line.eq_ignore_ascii_case("[video]");
-        } else if video
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case("TerrainQuality")
-        {
-            return value.trim().parse::<u32>().is_ok_and(|quality| quality < 3);
+struct VideoOptions {
+    terrain_quality: u32,
+    grass_dist: u32,
+    visible_range: u32,
+}
+
+impl Default for VideoOptions {
+    fn default() -> Self {
+        Self {
+            terrain_quality: 3,
+            grass_dist: 10,
+            visible_range: 100,
         }
     }
-    false
+}
+
+impl VideoOptions {
+    fn read(options: &str) -> Self {
+        let mut result = Self::default();
+        let mut video = false;
+        for line in options.lines().map(str::trim) {
+            if line.starts_with('[') {
+                video = line.eq_ignore_ascii_case("[video]");
+            } else if video
+                && let Some((key, value)) = line.split_once('=')
+                && let Ok(value) = value.trim().parse()
+            {
+                let key = key.trim();
+                if key.eq_ignore_ascii_case("TerrainQuality") {
+                    result.terrain_quality = value;
+                } else if key.eq_ignore_ascii_case("GrassDist") {
+                    result.grass_dist = value;
+                } else if key.eq_ignore_ascii_case("VisibleRange") {
+                    result.visible_range = value;
+                }
+            }
+        }
+        result
+    }
 }
 
 fn load_foliage_resolver(vfs: &MiniFs) -> Option<Pal5FoliageResolver> {
@@ -844,13 +884,19 @@ mod tests {
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
 
     #[test]
-    fn tree_lod_uses_terrain_quality_not_model_lod() {
-        assert!(tree_lod_enabled("[video]\nTerrainQuality=2\nModelLOD=0"));
-        assert!(!tree_lod_enabled("[video]\nTerrainQuality=3\nModelLOD=1"));
-        assert!(!tree_lod_enabled(
-            "[system]\nTerrainQuality=1\n[video]\nModelLOD=1"
-        ));
-        assert!(!tree_lod_enabled("[video]\nTerrainQuality=?"));
+    fn reads_pal5_grass_options_only_from_video_section() {
+        let authored = VideoOptions::read(
+            "[system]\nGrassDist=1\n[video]\nTerrainQuality=2\nGrassDist=6\nVisibleRange=75\nModelLOD=0",
+        );
+        assert_eq!(authored.terrain_quality, 2);
+        assert_eq!(authored.grass_dist, 6);
+        assert_eq!(authored.visible_range, 75);
+        let defaults = VideoOptions::read(
+            "[system]\nTerrainQuality=1\nVisibleRange=50\n[video]\nTerrainQuality=?\nModelLOD=1",
+        );
+        assert_eq!(defaults.terrain_quality, 3);
+        assert_eq!(defaults.grass_dist, 10);
+        assert_eq!(defaults.visible_range, 100);
     }
 
     fn card(atlas: &str) -> UvListEntry {

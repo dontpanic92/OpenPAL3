@@ -443,6 +443,7 @@ mod tests {
         MpPatch {
             min_x: 0.0,
             min_z: 0.0,
+            grass_anchor: [0.0; 3],
             heights: vec![0.0; PATCH_EDGE * PATCH_EDGE],
             normals: vec![
                 MpVertexNormal {

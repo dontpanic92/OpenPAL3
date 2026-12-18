@@ -721,7 +721,11 @@ impl GrassMaterialDef {
         wind_strength: f32,
         wind_speed: f32,
     ) -> MaterialDef {
-        let texture = TextureStore::get_or_update(texture_name, || image);
+        let texture = if blend == BlendMode::AlphaTest {
+            TextureStore::get_or_update_straight(texture_name, || image)
+        } else {
+            TextureStore::get_or_update(texture_name, || image)
+        };
         Self::build_material(
             texture_name,
             texture,
@@ -744,6 +748,7 @@ impl GrassMaterialDef {
         params.tint = tint;
         params.uv_scale = [wind_strength, wind_speed];
         if blend == BlendMode::AlphaTest {
+            params.alpha_ref = 100.0 / 255.0;
             params.shadow_alpha_ref = 0.1;
         }
 

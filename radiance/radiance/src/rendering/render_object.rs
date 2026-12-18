@@ -51,6 +51,9 @@ pub trait RenderObject {
         alpha.is_none()
     }
 
+    /// Scale the visible alpha gain of this grass patch without changing its caster cutoff.
+    fn set_grass_opacity(&self, _opacity: f32) {}
+
     /// Opacity for an instance-local PAL3 POL transparency pass.
     fn set_pal3_node_opacity(&self, _opacity: f32) {}
 

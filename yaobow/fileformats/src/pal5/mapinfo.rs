@@ -23,6 +23,8 @@
 
 use std::collections::HashMap;
 
+pub const DEFAULT_VIS_LEN_SCALE: u32 = 5000;
+
 /// Per-map sun lighting parsed from `MapInfo.ini`.
 #[derive(Debug, Clone)]
 pub struct MapSun {
@@ -31,6 +33,8 @@ pub struct MapSun {
     pub direction: Option<[f32; 3]>,
     /// Fraction of grass tint retained in full shadow (`Ambient`, or 1 for `UnderWater`).
     pub grass_shadow_ambient: f32,
+    /// Base visibility distance before applying the user's `VisibleRange` percentage.
+    pub vis_len_scale: u32,
 }
 
 /// Parsed `MapInfo.ini`: per-map name -> sun config.
@@ -49,12 +53,14 @@ impl MapInfoFile {
         let mut center = (2560.0f32, 2560.0f32);
         let mut grass_shadow_ambient = 1.0;
         let mut underwater = false;
+        let mut vis_len_scale = DEFAULT_VIS_LEN_SCALE;
 
         let mut flush = |name: &mut Option<String>,
                          sun: &mut [Option<f32>; 3],
                          center: (f32, f32),
                          grass_shadow_ambient,
-                         underwater| {
+                         underwater,
+                         vis_len_scale| {
             if let Some(n) = name.take() {
                 let direction = match (sun[0], sun[1], sun[2]) {
                     (Some(x), Some(y), Some(z)) => {
@@ -77,6 +83,7 @@ impl MapInfoFile {
                         } else {
                             grass_shadow_ambient
                         },
+                        vis_len_scale,
                     },
                 );
             }
@@ -92,10 +99,12 @@ impl MapInfoFile {
                     center,
                     grass_shadow_ambient,
                     underwater,
+                    vis_len_scale,
                 );
                 center = (2560.0, 2560.0);
                 grass_shadow_ambient = 1.0;
                 underwater = false;
+                vis_len_scale = DEFAULT_VIS_LEN_SCALE;
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
@@ -115,6 +124,13 @@ impl MapInfoFile {
                     }
                 }
                 "UnderWater" => underwater = v.parse::<i32>().is_ok_and(|value| value != 0),
+                "VisLenScale" => {
+                    vis_len_scale = v
+                        .parse()
+                        .ok()
+                        .filter(|&value| value != 0)
+                        .unwrap_or(DEFAULT_VIS_LEN_SCALE);
+                }
                 "MidMapArray" => {
                     let n: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
                     if n.len() >= 5 {
@@ -130,6 +146,7 @@ impl MapInfoFile {
             center,
             grass_shadow_ambient,
             underwater,
+            vis_len_scale,
         );
         Self { maps }
     }
@@ -174,5 +191,15 @@ mod tests {
         assert_eq!(maps.sun("water").unwrap().grass_shadow_ambient, 1.0);
         assert_eq!(maps.sun("land").unwrap().grass_shadow_ambient, 0.6);
         assert_eq!(maps.sun("shore").unwrap().grass_shadow_ambient, 0.7);
+    }
+
+    #[test]
+    fn visibility_scale_defaults_per_map() {
+        let maps = MapInfoFile::parse(
+            "[1]\nName=near\nVisLenScale=4000\n[2]\nName=default\n[3]\nName=zero\nVisLenScale=0",
+        );
+        assert_eq!(maps.sun("near").unwrap().vis_len_scale, 4000);
+        assert_eq!(maps.sun("default").unwrap().vis_len_scale, 5000);
+        assert_eq!(maps.sun("zero").unwrap().vis_len_scale, 5000);
     }
 }

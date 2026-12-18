@@ -25,6 +25,7 @@ pub struct VulkanRenderObject {
     camera_clip: OnceCell<CameraClip>,
     actor_override: OnceCell<ActorOverride>,
     color_override: OnceCell<ColorOverride>,
+    grass_material: OnceCell<Rc<VulkanMaterial>>,
     pal3_node_material: OnceCell<Rc<VulkanMaterial>>,
     per_object_descriptor_set: vk::DescriptorSet,
     dub_index: usize,
@@ -113,6 +114,16 @@ impl RenderObject for VulkanRenderObject {
             pal3_node_opacity: Some(opacity),
             ..self.material.params()
         });
+    }
+
+    fn set_grass_opacity(&self, opacity: f32) {
+        if self.material.key().program != ShaderProgram::GrassWind {
+            return;
+        }
+        let material = self
+            .grass_material
+            .get_or_init(|| Rc::new((*self.material).clone()));
+        material.update_opacity(self.material.params(), opacity);
     }
 
     fn set_tint_override(&self, tint: Option<[f32; 3]>) -> bool {
@@ -245,6 +256,7 @@ impl VulkanRenderObject {
             camera_clip: OnceCell::new(),
             actor_override: OnceCell::new(),
             color_override: OnceCell::new(),
+            grass_material: OnceCell::new(),
             pal3_node_material: OnceCell::new(),
             host_dynamic,
             vertex_revision: Cell::new(0),
@@ -292,6 +304,9 @@ impl VulkanRenderObject {
     }
 
     pub fn material_rc(&self) -> &Rc<VulkanMaterial> {
+        if let Some(material) = self.grass_material.get() {
+            return material;
+        }
         if let Some(material) = self.pal3_node_material.get() {
             return material;
         }

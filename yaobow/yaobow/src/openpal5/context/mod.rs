@@ -558,7 +558,9 @@ impl Pal5ScriptContext {
                 CameraMode::Static => {}
             }
         }
+        let [x, y, z] = self.leader_position().unwrap_or([0.0; 3]);
         if let Some(scene) = self.scene.as_mut() {
+            scene.update_grass(delta_sec, Vec3::new(x, y, z));
             scene.update_atmosphere(delta_sec, self.player_pos, self.cam_eye, self.cam_look);
         }
         self.actdrop.update(self.ui.ui(), delta_sec);

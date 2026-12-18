@@ -341,17 +341,20 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &allocator,
             )
             .unwrap();
-            check_grass(
-                &device,
-                &allocator,
-                &runner,
-                &descriptors,
-                &manager,
-                &shaders,
-                &mut textures,
-                &mut target,
-                &shadow,
-            );
+            for static_unshadowed in [false, true] {
+                check_grass(
+                    &device,
+                    &allocator,
+                    &runner,
+                    &descriptors,
+                    &manager,
+                    &shaders,
+                    &mut textures,
+                    &mut target,
+                    &shadow,
+                    static_unshadowed,
+                );
+            }
         } else if opacity == Some(ShaderProgram::Pal5TitleLit) {
             check_title_lighting(
                 &device,
@@ -1964,23 +1967,22 @@ fn check_grass(
     textures: &mut VulkanTextureStore,
     target: &mut QuadReadback<'_>,
     shadow: &super::super::shadow_map::ShadowMap,
+    static_unshadowed: bool,
 ) {
     use super::super::shadow_map::CASCADE_COUNT;
     use crate::{math::Mat44, rendering::GrassMaterialDef};
     let definition = GrassMaterialDef::create_with_image(
         "test::grass::atlas",
-        Some(image::RgbaImage::from_pixel(
-            1,
-            1,
-            image::Rgba([160, 120, 80, 64]),
-        )),
+        image::RgbaImage::from_raw(2, 1, vec![200, 140, 100, 64, 120, 100, 60, 96]),
         BlendMode::AlphaTest,
-        [1.0; 4],
+        [1.0, 1.0, 1.0, 1.5],
         0.75,
         2.0,
     );
     let mut params = *definition.params();
-    params.alpha_ref = 0.2;
+    if static_unshadowed {
+        params.ambient_floor = 1.0;
+    }
     let definition = definition.with_params(params);
     let material = Rc::new(VulkanMaterial::new(
         &definition,
@@ -2041,44 +2043,66 @@ fn check_grass(
     let mut frame = DrawFrame::new(allocator, descriptors, manager);
     let shadow_pipeline = shadow.pipeline_for(ShaderProgram::GrassWind, true, descriptors);
 
-    for (time, lighting, cast_shadow, tree_wind, tip_x, expected_tip, expected_root) in [
+    for (time, lighting, cast_shadow, tree_wind, gain, tip_x, expected_tip, expected_root) in [
         (
             std::f32::consts::FRAC_PI_4,
             None,
             false,
             false,
+            1.5,
             1,
-            [160, 120, 80, 255],
-            [160, 120, 80, 255],
+            [86, 78, 69, 162],
+            [86, 78, 69, 162],
         ),
         (
             0.0,
             Some(([0.25, 0.5, 0.75], 0.5)),
             false,
             false,
+            1.5,
             2,
-            [40, 60, 60, 255],
-            [40, 60, 60, 255],
+            [29, 49, 60, 162],
+            [29, 49, 60, 162],
         ),
         (
             0.0,
             Some(([0.25, 0.5, 0.75], 0.5)),
             true,
             false,
+            1.5,
             2,
-            [20, 30, 30, 255],
-            [20, 30, 30, 255],
+            [20, 35, 46, 162],
+            [20, 35, 46, 162],
         ),
         (
             0.0,
             Some(([0.25, 0.5, 0.75], 0.5)),
             true,
             true,
+            1.5,
             2,
-            [40, 60, 60, 255],
-            [20, 30, 30, 255],
+            [29, 49, 60, 162],
+            [20, 35, 46, 162],
+        ),
+        (
+            0.0,
+            None,
+            false,
+            false,
+            1.2,
+            2,
+            [20, 40, 60, 80],
+            [20, 40, 60, 80],
         ),
     ] {
+        object.set_grass_opacity(gain / 1.5);
+        assert_eq!(material.params().tint[3], 1.5);
+        let material = object.material();
+        let tip_x = if static_unshadowed && !cast_shadow {
+            1
+        } else {
+            tip_x
+        };
         // Test the shared depth shader with a stronger wave at the tip:
         // the receiver's tip is no longer covered, but its root still is.
         use crate::{components::billboard::TreeWind, math::Vec3};
@@ -2161,7 +2185,7 @@ fn check_grass(
                                     sets[0],
                                     frame.descriptor_set(),
                                     object.vk_descriptor_set(),
-                                    frame.material_descriptor_set(&material),
+                                    frame.material_descriptor_set(material),
                                 ],
                                 &[frame.get_offset(object.shadow_dub_index()) as u32],
                             );
@@ -2174,7 +2198,7 @@ fn check_grass(
             descriptors.write_shadow_map_binding(&sets, shadow.image_view(), shadow.sampler());
         }
         let pixels = target.render_with(1., |device, cb, pipelines| {
-            let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+            let pipeline = pipelines.create_pipeline_if_not_exist(material);
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
             device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
             device.cmd_bind_descriptor_sets(
@@ -2186,7 +2210,7 @@ fn check_grass(
                     sets[0],
                     frame.descriptor_set(),
                     object.vk_descriptor_set(),
-                    frame.material_descriptor_set(&material),
+                    frame.material_descriptor_set(material),
                 ],
                 &[frame.get_offset(object.dub_index()) as u32],
             );
@@ -2200,7 +2224,7 @@ fn check_grass(
                     .iter()
                     .zip(expected)
                     .all(|(&a, b)| a.abs_diff(b) <= 1),
-                "pixel ({x},{y}) at {time}, shadow={cast_shadow}, tree_wind={tree_wind}: {actual:?}, expected {expected:?}"
+                "pixel ({x},{y}) at {time}, shadow={cast_shadow}, static_unshadowed={static_unshadowed}, tree_wind={tree_wind}: {actual:?}, expected {expected:?}"
             );
         }
         assert_eq!(pixel(3 - tip_x, 0), [20, 40, 60, 80], "old tip at {time}");

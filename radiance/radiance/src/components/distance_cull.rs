@@ -2,15 +2,8 @@
 //!
 //! [`DistanceCullComponent`] toggles its owning entity's visibility every
 //! frame: the entity is shown only while the active scene camera is within
-//! `radius` world units of a fixed `center`. This reproduces the original
-//! engines' draw-distance culling — PAL5's `GrassDist` is the motivating
-//! case. Detail that stacks badly in the distance (grass blades drawn as
-//! upright cards) is partitioned into spatial chunks, each chunk entity
-//! carrying one of these components anchored at the chunk centre with a
-//! radius covering the chunk's own extent plus the desired draw distance.
-//! Only the chunks near the viewer are then submitted, so the field reads
-//! as grass around the player and fades to bare ground beyond, instead of
-//! walling up to the horizon.
+//! `radius` world units of a fixed `center`. For chunked geometry, the
+//! radius can cover the chunk's extent plus the desired draw distance.
 //!
 //! The component self-ticks via [`IComponent::on_updating`], dispatched by
 //! the scene *before* `update_world_transform`, so the visibility set here

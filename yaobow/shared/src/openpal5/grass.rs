@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 use crosscom::ComRc;
 use fileformats::pal5::mp::{CELL_WORLD_SIZE, MpPatch, PATCH_EDGE};
 use ini::{Ini, Properties};
-use radiance::comdef::{IComponent, IDistanceCullComponent, IEntity, IStaticMeshComponent};
+use radiance::comdef::{
+    IComponent, IDistanceCullComponent, IEntity, IEntityExt, IScene, IStaticMeshComponent,
+};
 use radiance::components::distance_cull::DistanceCullComponent;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::Vec3;
@@ -18,6 +20,50 @@ const CONFIG_PATH: &str = "/Config/Data/G_textureConfig.ini";
 const VARIATION_PATH: &str = "/Texture/shader/randommap.tga";
 const DRAW_DISTANCE: f32 = 2200.0;
 const CARDS_PER_PLACEMENT: usize = 3;
+
+fn patch_fade_distance(settings: Option<(u32, u32)>, map_distance: u32) -> Option<f32> {
+    let (grass_dist, visible_range) = settings?;
+    if grass_dist <= 1 || grass_dist >= 10 {
+        return None;
+    }
+    let visible_distance = (visible_range as f32 * 0.01 * map_distance as f32).trunc();
+    Some(visible_distance / (11 - grass_dist) as f32)
+}
+
+pub(super) struct GrassPatchFade {
+    entity: ComRc<IEntity>,
+    anchor: Vec3,
+    distance: f32,
+    opacity: f32,
+}
+
+impl GrassPatchFade {
+    pub(super) fn update(&mut self, dt: f32, focus: Vec3) {
+        let distance = Vec3::sub(&focus, &self.anchor).norm();
+        let opacity = advance_patch_opacity(self.opacity, distance, self.distance, dt);
+        if opacity == self.opacity {
+            return;
+        }
+        if let Some(rendering) = self.entity.get_rendering_component() {
+            for object in rendering.render_objects() {
+                object.as_dyn().set_grass_opacity(opacity);
+            }
+            self.entity.set_visible(opacity > 0.0);
+            self.opacity = opacity;
+        }
+    }
+}
+
+fn advance_patch_opacity(opacity: f32, distance: f32, limit: f32, dt: f32) -> f32 {
+    // Retail changes a maximum alpha gain of 1.5 by 0.1 per render tick.
+    // Express the 60 Hz ramp in seconds so its duration is frame-rate independent.
+    let step = (0.1 * 60.0 / 1.5) * dt;
+    if distance < limit {
+        (opacity + step).min(1.0)
+    } else {
+        (opacity - step).max(0.0)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Slice {
@@ -60,11 +106,18 @@ impl GrassRenderer {
         loader: &AssetLoader,
         map_name: &str,
         block: &MapBlock,
-    ) -> Vec<ComRc<IEntity>> {
+        scene: &IScene,
+        map_distance: u32,
+    ) -> Vec<GrassPatchFade> {
+        let settings = loader.retail_grass_settings();
+        if settings.is_some_and(|(grass_dist, _)| grass_dist <= 1) {
+            return Vec::new();
+        }
+        let fade_distance = patch_fade_distance(settings, map_distance);
         let wind = block.mp.grass_wind.unwrap_or([1.4, 3.0]);
         let wind_key = wind.map(f32::to_bits);
-        let mut batches = BTreeMap::<i32, Mesh>::new();
-        for patch in &block.mp.patches {
+        let mut batches = BTreeMap::<(i32, Option<usize>), Mesh>::new();
+        for (index, patch) in block.mp.patches.iter().enumerate() {
             let Some(id) = patch.grass_texture_id else {
                 continue;
             };
@@ -76,14 +129,14 @@ impl GrassRenderer {
                 continue;
             };
             batches
-                .entry(id)
+                .entry((id, fade_distance.map(|_| index)))
                 .or_default()
                 .add_patch(patch, atlas, &self.variation);
         }
 
         batches
             .into_iter()
-            .filter_map(|(id, mesh)| {
+            .filter_map(|((id, patch), mesh)| {
                 if mesh.indices.is_empty() {
                     return None;
                 }
@@ -97,7 +150,7 @@ impl GrassRenderer {
                         }
                     }
                 });
-                let (center, radius) = mesh.bounds();
+                let fallback_cull = settings.is_none().then(|| mesh.bounds());
                 let geometry = Geometry::new(
                     &mesh.vertices,
                     None,
@@ -105,23 +158,37 @@ impl GrassRenderer {
                     mesh.indices,
                     material.as_ref()?.clone(),
                 );
-                let entity = CoreEntity::create(
-                    format!("{map_name}_grass_{}_{}_{id}", block.row, block.col),
-                    false,
-                );
+                let mut name = format!("{map_name}_grass_{}_{}_{id}", block.row, block.col);
+                if let Some(index) = patch {
+                    name.push_str(&format!("_{index}"));
+                }
+                let entity = CoreEntity::create(name, fallback_cull.is_none());
                 let sm = StaticMeshComponent::new(
                     entity.clone(),
                     vec![geometry],
                     loader.component_factory(),
                 );
                 entity.add_component(IStaticMeshComponent::uuid(), ComRc::from_object(sm));
-                let cull =
-                    DistanceCullComponent::create(entity.clone(), center, DRAW_DISTANCE + radius);
-                entity.add_component(
-                    IDistanceCullComponent::uuid(),
-                    cull.query_interface::<IComponent>().unwrap(),
-                );
-                Some(entity)
+                if let Some((center, radius)) = fallback_cull {
+                    let cull = DistanceCullComponent::create(
+                        entity.clone(),
+                        center,
+                        DRAW_DISTANCE + radius,
+                    );
+                    entity.add_component(
+                        IDistanceCullComponent::uuid(),
+                        cull.query_interface::<IComponent>().unwrap(),
+                    );
+                }
+                scene.add_entity(entity.clone());
+                let (index, distance) = patch.zip(fade_distance)?;
+                let [x, y, z] = block.mp.patches[index].grass_anchor;
+                Some(GrassPatchFade {
+                    entity,
+                    anchor: Vec3::new(x, y, z),
+                    distance,
+                    opacity: 1.0,
+                })
             })
             .collect()
     }
@@ -174,12 +241,17 @@ fn load_material(
         &path,
         Some(image),
         BlendMode::AlphaTest,
-        [1.0; 4],
+        [1.0, 1.0, 1.0, 1.5],
         strength,
         speed,
     );
     let mut params = *material.params();
-    params.uv_offset = [DRAW_DISTANCE * 0.7, DRAW_DISTANCE];
+    if loader.retail_grass_settings().is_none() {
+        params.uv_offset = [DRAW_DISTANCE * 0.7, DRAW_DISTANCE];
+    }
+    if loader.grass_static_without_shadows() {
+        params.ambient_floor = 1.0; // grass.vert's unshadowed static-tier flag
+    }
     material = material.with_params(params);
     Ok(material)
 }
@@ -218,6 +290,23 @@ mod tests {
     };
 
     #[test]
+    fn retail_patch_fade_uses_map_scale_and_reverses_at_the_distance_boundary() {
+        let short = patch_fade_distance(Some((3, 50)), 6400).unwrap();
+        assert_eq!(short, 400.0);
+        assert_eq!(patch_fade_distance(Some((6, 50)), 6400), Some(640.0));
+        assert_eq!(patch_fade_distance(Some((1, 80)), 4000), None);
+        assert_eq!(patch_fade_distance(Some((10, 80)), 4000), None);
+        let fading_out = advance_patch_opacity(1.0, 400.0, short, 0.125);
+        assert_eq!(fading_out, 0.5);
+        assert_eq!(
+            advance_patch_opacity(fading_out, 399.0, 400.0, 0.0625),
+            0.75
+        );
+        assert_eq!(advance_patch_opacity(fading_out, 401.0, 400.0, 1.0), 0.0);
+        assert_eq!(advance_patch_opacity(0.0, 399.0, 400.0, 1.0), 1.0);
+    }
+
+    #[test]
     fn placement_emits_three_jittered_cards_with_authored_uvs() {
         let atlases = parse_atlases(
             "[asymmetric]\nTextureID=42\nmove=0\nUVCount=3\n\
@@ -230,6 +319,7 @@ mod tests {
         let patch = MpPatch {
             min_x: 320.0,
             min_z: 640.0,
+            grass_anchor: [640.0, 100.0, 960.0],
             heights,
             normals: Vec::new(),
             colors: Vec::new(),

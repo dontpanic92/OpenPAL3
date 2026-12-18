@@ -40,6 +40,8 @@ pub struct MpGrassInstance {
 pub struct MpPatch {
     pub min_x: f32,
     pub min_z: f32,
+    /// Retail grass-distance origin (the upper corner of the patch bounds).
+    pub grass_anchor: [f32; 3],
     /// Row-major: rows along +Z and columns along +X.
     pub heights: Vec<f32>,
     pub normals: Vec<MpVertexNormal>,
@@ -179,6 +181,7 @@ fn read_patch(bytes: &[u8]) -> Option<(MpPatch, usize)> {
     let patch = MpPatch {
         min_x,
         min_z,
+        grass_anchor: [f(0), f(1), f(2)],
         heights: (0..PATCH_VERTS).map(|v| f(HEIGHT_OFF + v)).collect(),
         normals: (0..PATCH_VERTS)
             .map(|v| {
@@ -214,6 +217,7 @@ mod tests {
     fn patch(min_x: f32, grass: &[(u32, u32)], texture: u32) -> Vec<u8> {
         let mut words = vec![0; PAIRS_OFF];
         words[0] = (min_x + PATCH_WORLD_SIZE).to_bits();
+        words[1] = 100.0f32.to_bits();
         words[2] = PATCH_WORLD_SIZE.to_bits();
         words[3] = min_x.to_bits();
         words[HEIGHT_OFF + 7] = 45.0f32.to_bits();
@@ -248,6 +252,7 @@ mod tests {
         assert_eq!(mp.patches.len(), 2);
         let first = &mp.patches[0];
         assert_eq!(first.min_x, 0.0);
+        assert_eq!(first.grass_anchor, [320.0, 100.0, 320.0]);
         assert_eq!(first.heights[7], 45.0);
         assert_eq!(first.normals[0].y, 1.0);
         assert_eq!(first.colors[0], u32::MAX);

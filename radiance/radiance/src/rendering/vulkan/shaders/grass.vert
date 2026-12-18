@@ -30,7 +30,7 @@ layout(set = 1, binding = 0) uniform PerInstanceUbo {
 
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
-    vec4 misc;
+    vec4 misc;               // z = use static vertices when unshadowed
     vec4 uv_xform;           // x = wind strength, y = wind speed
 } mat;
 
@@ -55,8 +55,10 @@ void main() {
     float speed = mat.uv_xform.y;
     float t = perFrameUbo.timeParams.x;
 
-    // Both retail wind variants move only vertices above the atlas V cutoff.
-    if (inTexCoord.y < 0.2) {
+    // Both non-shadow tiers use the single-texture pixel shader. Only the
+    // vertex shader changes; the shadowed tier always moves with the wind.
+    bool sway = mat.misc.z < 0.5 || perFrameUbo.shadowParams.x > 0.5;
+    if (sway && inTexCoord.y < 0.2) {
         world.xz += vec2(cos(t * speed) * strength * tipWeight);
     }
 
