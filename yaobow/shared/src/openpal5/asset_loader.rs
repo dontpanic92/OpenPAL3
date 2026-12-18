@@ -100,7 +100,7 @@ pub struct AssetLoader {
     strings: HashMap<i32, String>,
     music_paths: HashMap<i32, String>,
     sound_paths: HashMap<i32, String>,
-    animation_paths: HashMap<(String, i32), String>,
+    animation_paths: AnimationPaths,
     texture_resolver: Pal5TextureResolver,
     title_lighting: bool,
     foliage_resolver: Option<Pal5FoliageResolver>,
@@ -128,7 +128,7 @@ impl AssetLoader {
         vfs: Rc<MiniFs>,
         title_lighting: bool,
     ) -> Rc<Self> {
-        let index = load_index(&vfs);
+        let (index, animation_paths) = load_role_tables(&vfs);
         let foliage_resolver = load_foliage_resolver(&vfs);
         let npc_models = load_npc_models(&vfs);
         let npc_names = load_npc_names(&vfs);
@@ -137,7 +137,6 @@ impl AssetLoader {
         let strings = load_strings(&vfs);
         let music_paths = load_path_list(&vfs, "/Config/Data/music.lst");
         let sound_paths = load_path_list(&vfs, "/Config/Data/sound.lst");
-        let animation_paths = load_animation_paths(&vfs);
         Rc::new(Self {
             component_factory,
             vfs,
@@ -380,14 +379,8 @@ impl AssetLoader {
     }
 
     pub fn animation_path(&self, model_id: i32, animation_id: i32) -> Option<&str> {
-        let model_path = self.index.get(&(model_id as u32))?.file_path.to_string();
-        let folder = model_path
-            .replace('\\', "/")
-            .rsplit_once('/')?
-            .0
-            .to_ascii_lowercase();
         self.animation_paths
-            .get(&(folder, animation_id))
+            .get(&(model_id as u32, animation_id))
             .map(String::as_str)
     }
 
@@ -747,74 +740,6 @@ fn load_path_list(vfs: &MiniFs, path: &str) -> HashMap<i32, String> {
         .collect()
 }
 
-fn load_animation_paths(vfs: &MiniFs) -> HashMap<(String, i32), String> {
-    let mut animations = HashMap::new();
-    for path in [
-        "/Config/role_00.bin",
-        "/Config/role_01.bin",
-        "/Config/role_02.bin",
-        "/Config/role_03.bin",
-        "/Config/role_04.bin",
-        "/Config/role_05.bin",
-    ] {
-        let Ok(raw) = vfs.read_to_end(path) else {
-            continue;
-        };
-        for index in 0..raw.len().saturating_sub(5) {
-            if !raw[index..].starts_with(b".anm\0") {
-                continue;
-            }
-            let end = index + 5;
-            let start = raw[..index]
-                .iter()
-                .rposition(|byte| *byte == 0)
-                .map_or(0, |offset| offset + 1);
-            if end + 4 > raw.len() || !raw[start..index].contains(&b'\\') {
-                continue;
-            }
-            let path = encoding::all::GBK
-                .decode(&raw[start..end - 1], DecoderTrap::Replace)
-                .unwrap_or_else(|_| String::from_utf8_lossy(&raw[start..end - 1]).into_owned());
-            let Some(path) = trim_animation_path(&path) else {
-                continue;
-            };
-            let animation_id =
-                i32::from_le_bytes([raw[end], raw[end + 1], raw[end + 2], raw[end + 3]]);
-            if !(0..=2000).contains(&animation_id) {
-                continue;
-            }
-            let normalized = path.replace('\\', "/");
-            if let Some((folder, _)) = normalized.rsplit_once('/') {
-                animations.insert(
-                    (folder.to_ascii_lowercase(), animation_id),
-                    normalized.clone(),
-                );
-            }
-        }
-    }
-    log::info!(
-        "Pal5: loaded {} scripted animation bindings",
-        animations.len()
-    );
-    animations
-}
-
-fn trim_animation_path(path: &str) -> Option<String> {
-    let offset = [
-        "NpcP5\\",
-        "MonsterP5\\",
-        "Effect\\",
-        "BuildingP5\\",
-        "ArmsP5\\",
-        "BattleP5\\",
-        "UI\\",
-    ]
-    .iter()
-    .filter_map(|root| path.find(root))
-    .min()?;
-    Some(path[offset..].to_string())
-}
-
 fn load_foliage_resolver(vfs: &MiniFs) -> Option<Pal5FoliageResolver> {
     use fileformats::pal5::uvlist::UvListFile;
     let path = "/Config/uvlist.tb";
@@ -843,7 +768,9 @@ fn load_foliage_resolver(vfs: &MiniFs) -> Option<Pal5FoliageResolver> {
     }
 }
 
-fn load_index(vfs: &MiniFs) -> HashMap<u32, AssetItem> {
+type AnimationPaths = HashMap<(u32, i32), String>;
+
+fn load_role_tables(vfs: &MiniFs) -> (HashMap<u32, AssetItem>, AnimationPaths) {
     let index_files = [
         "/Config/role_00.bin",
         "/Config/role_01.bin",
@@ -854,8 +781,10 @@ fn load_index(vfs: &MiniFs) -> HashMap<u32, AssetItem> {
     ];
 
     let mut index = HashMap::new();
+    let mut animation_paths = HashMap::new();
+
     for path in index_files.iter() {
-        match load_index_single(vfs, path, &mut index) {
+        match load_role_table(vfs, path, &mut index, &mut animation_paths) {
             Ok(_) => {}
             Err(e) => {
                 log::warn!("Failed to load index file {}: {}", path, e);
@@ -863,17 +792,31 @@ fn load_index(vfs: &MiniFs) -> HashMap<u32, AssetItem> {
         }
     }
 
-    index
+    log::info!(
+        "Pal5: loaded {} scripted animation bindings",
+        animation_paths.len()
+    );
+    (index, animation_paths)
 }
 
-fn load_index_single(
+fn load_role_table(
     vfs: &MiniFs,
     path: &str,
     index: &mut HashMap<u32, AssetItem>,
+    animation_paths: &mut AnimationPaths,
 ) -> anyhow::Result<()> {
-    let role_bin = RoleBinFile::read(&mut Cursor::new(vfs.read_to_end(path)?))?;
+    let bytes = vfs.read_to_end(path)?;
+    let role_bin = RoleBinFile::read(&mut Cursor::new(&bytes))?;
+    let groups = role_bin.read_animation_groups(&bytes);
     for item in role_bin.items {
         index.entry(item.id).or_insert(item);
+    }
+    for (model_id, clips) in groups? {
+        for clip in clips {
+            animation_paths
+                .entry((model_id, clip.id))
+                .or_insert_with(|| decode_gbk(clip.path.0).replace('\\', "/"));
+        }
     }
 
     Ok(())
@@ -883,15 +826,6 @@ fn load_index_single(
 mod tests {
     use super::*;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
-
-    #[test]
-    fn trims_role_table_prefix_from_animation_paths() {
-        assert_eq!(
-            trim_animation_path("����NpcP5\\JYF\\juqing4.anm").as_deref(),
-            Some("NpcP5\\JYF\\juqing4.anm")
-        );
-        assert!(trim_animation_path("invalid path").is_none());
-    }
 
     fn card(atlas: &str) -> UvListEntry {
         UvListEntry {

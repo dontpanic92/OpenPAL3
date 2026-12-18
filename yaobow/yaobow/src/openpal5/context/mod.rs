@@ -68,6 +68,7 @@ struct Npc {
     model_id: i32,
     source_id: i32,
     facing: Vec3,
+    turn_target: Option<f32>,
     move_target: Option<Vec3>,
     move_speed: f32,
     animation: Option<i32>,
@@ -486,6 +487,7 @@ impl Pal5ScriptContext {
         if self.video_player.get_state() != VideoStreamState::Stopped {
             self.video_player.stop();
         }
+        self.update_npc_turns(f32::INFINITY);
         for npc in self.npcs.values_mut() {
             if let Some(target) = npc.move_target.take() {
                 npc.entity.transform().borrow_mut().set_position(&target);

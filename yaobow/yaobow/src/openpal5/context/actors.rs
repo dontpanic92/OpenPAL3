@@ -6,8 +6,14 @@ use shared::loaders::anm::load_anm;
 
 use super::{CameraMode, Interactable, Npc, Pal5ScriptContext};
 
+const IDLE: i32 = 200;
+const WALK: i32 = 201;
+const RUN: i32 = 202;
+const NPC_TURN_RATE: f32 = 270.0 * std::f32::consts::PI / 180.0;
+
 impl Pal5ScriptContext {
     pub(super) fn update_npcs(&mut self, delta_sec: f32) {
+        self.update_npc_turns(delta_sec);
         let mut animation_chains = Vec::new();
         let mut movement_done = Vec::new();
         for (handle, npc) in self.npcs.iter_mut() {
@@ -49,7 +55,23 @@ impl Pal5ScriptContext {
             self.npc_set_anim(handle as f64, animation as f64);
         }
         for handle in movement_done {
-            self.npc_set_anim(handle as f64, 200.0);
+            self.play_npc_anim(handle, IDLE, true);
+        }
+    }
+
+    pub(super) fn update_npc_turns(&mut self, delta_sec: f32) {
+        let finished: Vec<_> = self
+            .npcs
+            .iter_mut()
+            .filter_map(|(&handle, npc)| {
+                advance_npc_turn(npc, NPC_TURN_RATE * delta_sec).then_some(handle)
+            })
+            .collect();
+        for handle in finished {
+            let npc = &self.npcs[&handle];
+            if npc.animation == Some(WALK) && npc.move_target.is_none() {
+                self.play_npc_anim(handle, IDLE, true);
+            }
         }
     }
 
@@ -124,7 +146,7 @@ impl Pal5ScriptContext {
                 .unwrap_or(current.y);
             self.apply_player_position(Vec3::new(nx, ny, nz));
             self.apply_player_facing(Vec3::new(dx, 0.0, dz));
-            self.set_leader_anim(202, true);
+            self.set_leader_anim(WALK, true);
         }
     }
 
@@ -188,7 +210,7 @@ impl Pal5ScriptContext {
             self.apply_player_position(Vec3::new(nx, ny, nz));
         }
         self.apply_player_facing(Vec3::new(mx, 0.0, mz));
-        self.set_leader_anim(if walk_mod { 202 } else { 203 }, true);
+        self.set_leader_anim(if walk_mod { WALK } else { RUN }, true);
     }
 
     fn spawn_model(&self, model_id: i32, x: f32, z: f32) -> Option<ComRc<IEntity>> {
@@ -447,12 +469,16 @@ impl Pal5ScriptContext {
                     model_id,
                     source_id: npc_id,
                     facing: Vec3::new(0.0, 0.0, 1.0),
+                    turn_target: None,
                     move_target: None,
                     move_speed: 90.0,
                     animation: None,
                     next_animation: None,
                 },
             );
+            if self.asset_loader.animation_path(model_id, IDLE).is_some() {
+                self.play_npc_anim(handle as i32, IDLE, true);
+            }
         } else {
             log::warn!(
                 "PAL5: npc.Create({npc_id}, {}) could not load model {model_id}",
@@ -489,7 +515,7 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_dash_to(&mut self, handle: f64, x: f64, z: f64) {
-        self.start_npc_move(handle as i32, x as f32, None, z as f32, true);
+        self.start_npc_move(handle as i32, x as f32, None, z as f32, Some(RUN));
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
             npc.move_speed = npc.move_speed.max(260.0);
         }
@@ -498,8 +524,9 @@ impl Pal5ScriptContext {
     pub fn npc_stop(&mut self, handle: f64) {
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
             npc.move_target = None;
+            npc.turn_target = None;
         }
-        self.npc_set_anim(handle, 200.0);
+        self.play_npc_anim(handle as i32, IDLE, true);
     }
 
     pub fn npc_set_pos(&mut self, handle: f64, x: f64, z: f64) {
@@ -528,11 +555,11 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_move_to(&mut self, handle: f64, x: f64, z: f64) {
-        self.start_npc_move(handle as i32, x as f32, None, z as f32, false);
+        self.start_npc_move(handle as i32, x as f32, None, z as f32, Some(WALK));
     }
 
     pub fn npc_run_to(&mut self, handle: f64, x: f64, z: f64) {
-        self.start_npc_move(handle as i32, x as f32, None, z as f32, true);
+        self.start_npc_move(handle as i32, x as f32, None, z as f32, Some(RUN));
     }
 
     pub fn npc_move_back_to(&mut self, handle: f64, x: f64, z: f64) {
@@ -597,8 +624,11 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_set_anim(&mut self, handle: f64, animation_id: f64) {
-        let handle = handle as i32;
         let animation_id = animation_id as i32;
+        self.play_npc_anim(handle as i32, animation_id, animation_id == IDLE);
+    }
+
+    fn play_npc_anim(&mut self, handle: i32, animation_id: i32, looping: bool) {
         let Some(npc) = self.npcs.get_mut(&handle) else {
             return;
         };
@@ -617,10 +647,11 @@ impl Pal5ScriptContext {
             Ok(keyframes) => {
                 if let Some(armature) = npc_armature(&npc.entity) {
                     armature.set_animation(keyframes, vec![]);
-                    armature.set_looping(false);
-                    armature.set_hold_end(true);
+                    armature.set_looping(looping);
+                    armature.set_hold_end(!looping);
                     armature.play();
                     npc.animation = Some(animation_id);
+                    npc.next_animation = None;
                 } else {
                     log::warn!("PAL5: npc {handle} has no armature for animation {animation_id}");
                 }
@@ -629,46 +660,51 @@ impl Pal5ScriptContext {
         }
     }
 
-    fn start_npc_move(&mut self, handle: i32, x: f32, explicit_y: Option<f32>, z: f32, run: bool) {
+    fn start_npc_move(
+        &mut self,
+        handle: i32,
+        x: f32,
+        explicit_y: Option<f32>,
+        z: f32,
+        locomotion: Option<i32>,
+    ) {
         let y = explicit_y
             .or_else(|| self.scene.as_ref().and_then(|scene| scene.height_at(x, z)))
             .unwrap_or(0.0);
         if let Some(npc) = self.npcs.get_mut(&handle) {
             let target = Vec3::new(x, y, z);
             let current = npc.entity.transform().borrow().position();
-            npc.entity
-                .transform()
-                .borrow_mut()
-                .look_at(&actor_look_target(
-                    &current,
-                    &Vec3::new(x - current.x, 0.0, z - current.z),
-                ));
+            npc.turn_target = None;
+            set_npc_facing(npc, x - current.x, z - current.z);
             npc.move_target = Some(target);
-            if run {
+            if locomotion == Some(RUN) {
                 npc.move_speed = npc.move_speed.max(150.0);
             }
         }
-        self.npc_set_anim(handle as f64, if run { 203.0 } else { 202.0 });
-        if let Some(npc) = self.npcs.get(&handle) {
-            if let Some(armature) = npc_armature(&npc.entity) {
-                armature.set_looping(true);
-            }
+        if let Some(animation) = locomotion {
+            self.play_npc_anim(handle, animation, true);
+        } else if let Some(armature) = self
+            .npcs
+            .get(&handle)
+            .and_then(|npc| npc_armature(&npc.entity))
+        {
+            armature.set_looping(true);
         }
     }
 
     pub fn npc_float_to(&mut self, handle: f64, x: f64, y: f64, z: f64) {
-        self.start_npc_move(handle as i32, x as f32, Some(y as f32), z as f32, true);
+        // FloatTo moves a scripted prop without replacing its chosen action.
+        self.start_npc_move(handle as i32, x as f32, Some(y as f32), z as f32, None);
     }
 
     pub fn npc_set_at(&mut self, handle: f64, x: f64, z: f64) {
-        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
-            let dir = Vec3::new(x as f32, 0.0, z as f32);
-            npc.facing = dir;
-            let current = npc.entity.transform().borrow().position();
-            npc.entity
-                .transform()
-                .borrow_mut()
-                .look_at(&actor_look_target(&current, &dir));
+        let handle = handle as i32;
+        if let Some(npc) = self.npcs.get_mut(&handle) {
+            let was_turning = npc.turn_target.take().is_some();
+            set_npc_facing(npc, x as f32, z as f32);
+            if was_turning && npc.animation == Some(WALK) && npc.move_target.is_none() {
+                self.play_npc_anim(handle, IDLE, true);
+            }
         }
     }
 
@@ -684,30 +720,47 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_turn_to_player(&mut self, handle: f64) {
-        let p = self.player_pos;
-        self.turn_npc_toward(handle as i32, p.x, Some(p.y), p.z);
+        self.npc_turn_to_pos(handle, self.player_pos.x as f64, self.player_pos.z as f64);
     }
 
     pub fn npc_turn_to(&mut self, handle: f64, x: f64, z: f64) {
-        self.npc_set_at(handle, x, z);
+        let handle = handle as i32;
+        let Some(npc) = self.npcs.get_mut(&handle) else {
+            return;
+        };
+        let (x, z) = (x as f32, z as f32);
+        if !has_facing(x, z) {
+            return;
+        }
+        let target = x.atan2(z);
+        let yaw = npc.facing.x.atan2(npc.facing.z);
+        if yaw_delta(yaw, target).abs() <= 1e-4 {
+            self.npc_set_at(handle as f64, x as f64, z as f64);
+            return;
+        }
+        npc.turn_target = Some(target);
+        // The native turn state selects the model's walk action, then idles.
+        if npc.animation != Some(WALK) {
+            self.play_npc_anim(handle, WALK, true);
+        }
     }
 
     pub fn npc_set_at_pos(&mut self, handle: f64, x: f64, z: f64) {
-        self.turn_npc_toward(handle as i32, x as f32, None, z as f32);
+        if let Some(pos) = self.npc_position(handle) {
+            self.npc_set_at(handle, x - pos.x as f64, z - pos.z as f64);
+        }
     }
 
     pub fn npc_turn_to_npc(&mut self, handle: f64, other: f64) {
-        let target = self
-            .npcs
-            .get(&(other as i32))
-            .map(|npc| npc.entity.transform().borrow().position());
-        if let Some(target) = target {
-            self.turn_npc_toward(handle as i32, target.x, Some(target.y), target.z);
+        if let Some(target) = self.npc_position(other) {
+            self.npc_turn_to_pos(handle, target.x as f64, target.z as f64);
         }
     }
 
     pub fn npc_turn_to_pos(&mut self, handle: f64, x: f64, z: f64) {
-        self.turn_npc_toward(handle as i32, x as f32, None, z as f32);
+        if let Some(pos) = self.npc_position(handle) {
+            self.npc_turn_to(handle, x - pos.x as f64, z - pos.z as f64);
+        }
     }
 
     pub fn npc_add_anim_chain(&mut self, handle: f64, current: f64, next: f64) {
@@ -719,23 +772,57 @@ impl Pal5ScriptContext {
         }
     }
 
-    pub fn npc_turn_done(&self, _handle: f64) -> bool {
-        true
+    pub fn npc_turn_done(&self, handle: f64) -> bool {
+        self.npcs
+            .get(&(handle as i32))
+            .is_none_or(|npc| npc.turn_target.is_none())
     }
 
-    fn turn_npc_toward(&mut self, handle: i32, x: f32, _target_y: Option<f32>, z: f32) {
-        if let Some(npc) = self.npcs.get_mut(&handle) {
-            let current = npc.entity.transform().borrow().position();
-            let dir = Vec3::new(x - current.x, 0.0, z - current.z);
-            npc.facing = dir;
-            npc.entity
-                .transform()
-                .borrow_mut()
-                .look_at(&actor_look_target(&current, &dir));
-        }
+    fn npc_position(&self, handle: f64) -> Option<Vec3> {
+        self.npcs
+            .get(&(handle as i32))
+            .map(|npc| npc.entity.transform().borrow().position())
     }
+}
 
-    // ---- command handlers: camera --------------------------------
+fn has_facing(x: f32, z: f32) -> bool {
+    let length_squared = x * x + z * z;
+    length_squared.is_finite() && length_squared > 1e-8
+}
+
+fn set_npc_facing(npc: &mut Npc, x: f32, z: f32) {
+    if has_facing(x, z) {
+        npc.facing = Vec3::normalized(&Vec3::new(x, 0.0, z));
+        let pos = npc.entity.transform().borrow().position();
+        npc.entity
+            .transform()
+            .borrow_mut()
+            .look_at(&actor_look_target(&pos, &npc.facing));
+    }
+}
+
+fn yaw_delta(from: f32, to: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (to - from + PI).rem_euclid(TAU) - PI
+}
+
+fn advance_npc_turn(npc: &mut Npc, max_step: f32) -> bool {
+    let Some(target) = npc.turn_target else {
+        return false;
+    };
+    let yaw = npc.facing.x.atan2(npc.facing.z);
+    let delta = yaw_delta(yaw, target);
+    let done = delta.abs() <= max_step;
+    let next = if done {
+        target
+    } else {
+        yaw + delta.clamp(-max_step, max_step)
+    };
+    set_npc_facing(npc, next.sin(), next.cos());
+    if done {
+        npc.turn_target = None;
+    }
+    done
 }
 
 pub(super) fn actor_look_target(position: &Vec3, forward: &Vec3) -> Vec3 {
@@ -746,4 +833,85 @@ fn npc_armature(entity: &ComRc<IEntity>) -> Option<ComRc<IArmatureComponent>> {
     entity
         .get_component(IArmatureComponent::uuid())
         .and_then(|component| component.query_interface::<IArmatureComponent>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use radiance::scene::CoreEntity;
+
+    #[test]
+    fn npc_turn_crosses_yaw_wrap_without_snapping_or_reversing() {
+        let mut npc = Npc {
+            entity: CoreEntity::create("actor".into(), true),
+            model_id: 0,
+            source_id: 0,
+            facing: Vec3::new(0.0, 0.0, 1.0),
+            turn_target: Some((-170.0f32).to_radians()),
+            move_target: None,
+            move_speed: 0.0,
+            animation: None,
+            next_animation: None,
+        };
+        let start = 170.0f32.to_radians();
+        set_npc_facing(&mut npc, start.sin(), start.cos());
+
+        assert!(!advance_npc_turn(&mut npc, 15.0f32.to_radians()));
+        assert!(npc.facing.x < 0.0 && npc.facing.z < -0.99);
+        assert!(npc.turn_target.is_some());
+        assert!(advance_npc_turn(&mut npc, 15.0f32.to_radians()));
+        assert!(npc.turn_target.is_none());
+        assert!((npc.facing.x - (-170.0f32).to_radians().sin()).abs() < 1e-5);
+    }
+
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
+    fn installed_opening_cues_resolve_authored_actor_clips() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, role_bin::RoleBinFile};
+        use std::{io::Cursor, path::Path};
+
+        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, shared::GameType::PAL5.pkg_key());
+        for (table, cues) in [
+            (
+                "role_00.bin",
+                &[
+                    (1, 230, "guancha.anm"),
+                    (1, 216, "sikao.anm"),
+                    (1, 233, "wunai.anm"),
+                    (104, IDLE, "zhanli.anm"),
+                    (104, WALK, "zoulu.anm"),
+                    (598, 219, "098si.anm"),
+                    (602, 219, "102si.anm"),
+                    (603, 204, "103xiuxian.anm"),
+                    (106, 221, "juqing04.anm"),
+                ][..],
+            ),
+            (
+                "role_01.bin",
+                &[
+                    (6506, WALK, "tiao.anm"),
+                    (6506, RUN, "fei.anm"),
+                    (6506, 204, "niutou.anm"),
+                ][..],
+            ),
+        ] {
+            let bytes = vfs.read_to_end(format!("/Config/{table}")).unwrap();
+            let role = RoleBinFile::read(&mut Cursor::new(&bytes)).unwrap();
+            let groups = role.read_animation_groups(&bytes).unwrap();
+            for &(model, action, expected) in cues {
+                let (_, clips) = groups.iter().find(|(id, _)| *id == model).unwrap();
+                let path = clips
+                    .iter()
+                    .find(|clip| clip.id == action)
+                    .unwrap()
+                    .path
+                    .to_string()
+                    .replace('\\', "/");
+                assert_eq!(Path::new(&path).file_name().unwrap(), expected);
+                assert!(!load_anm(&vfs, format!("/Model/{path}")).unwrap().is_empty());
+            }
+        }
+    }
 }
