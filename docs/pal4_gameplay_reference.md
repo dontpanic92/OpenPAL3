@@ -9299,3 +9299,20 @@ protection and joint attack both use raw `MT % count` when the passing
 list is nonempty, even if it contains only one entry (`0x562f85`,
 `0x5579d3`). The separate interpolation at `0x570c2a` is not either
 of these selection paths.
+
+### AI target weights and MT draw boundaries
+
+The target selector (`0x5614a8..0x5616d5`) compares the unrounded
+MT sample against the assigned-target weight. If that branch wins but
+has no matching target, it returns no target without a second draw.
+The weakest branch compares the stored f32 sample with the stored f32
+sum of assigned and weakest weights, choosing the lowest current HP.
+The random branch adds the random weight without rounding that final
+sum and only runs if the stored sample is strictly below it.
+
+Both assigned and ordinary random picks interpolate from zero to the
+candidate count and truncate the result without an intermediate f32
+store (`0x56159f`, `0x561700`). They are not raw MT modulo picks.
+Native probes matched 10,000 picks on both paths and seven branch
+fixtures. Seed 1 distinguishes the wide assigned comparison from the
+rounded weakest comparison at threshold bits `0x3f7b645b`.

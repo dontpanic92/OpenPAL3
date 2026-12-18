@@ -5526,6 +5526,7 @@ mod tests {
                 team_state: 5,
                 enemy_state: 3,
                 special_atk_rate: 1.0,
+                for_random: 1.0,
                 ..Default::default()
             },
         );

@@ -273,10 +273,9 @@ fn attack_target_candidates(
 
 /// Original PAL4 `cbActorAi::selectTargetFromList` (`0x561270..0x561680`):
 /// - For `AI_CMD_CURE` (`2`): filters candidates to wounded actors (`hp < max_hp`); returns `None` if none.
-/// - Rolls `(rand() % 1000) * 0.001`:
-///   1. `< for_assign_target`: picks a candidate matching `assign_target` (by role slot or actor ID).
-///   2. `< for_assign_target + for_the_dangerous`: picks the candidate with the **lowest raw HP**.
-///   3. Otherwise: picks a random candidate.
+/// - Compares the wide MT sample against the assigned weight, then the stored sample against
+///   the cumulative weakest and random weights. A missing assigned target or a roll outside
+///   all three ranges returns no target.
 pub(crate) fn select_target_from_list(
     sim: &mut BattleSimulation,
     candidates: &[CombatantId],
@@ -299,12 +298,10 @@ pub(crate) fn select_target_from_list(
         return None;
     }
 
-    let roll = ((sim.rng.next_u32() % 1000) as f32) * 0.001;
-    let for_assign = prop.for_assign_target.max(0.0);
-    let for_dangerous = prop.for_the_dangerous.max(0.0);
-    let assign_id = prop.assign_target as i32;
+    let wide_roll = sim.rng.next_probability_wide();
 
-    if roll < for_assign && assign_id >= 0 {
+    if wide_roll < prop.for_assign_target as f64 {
+        let assign_id = prop.assign_target as i32;
         let matching: Vec<CombatantId> = pool
             .iter()
             .copied()
@@ -317,11 +314,12 @@ pub(crate) fn select_target_from_list(
                 })
             })
             .collect();
-        if !matching.is_empty() {
-            let idx = (sim.rng.next_u32() as usize) % matching.len();
-            return Some(matching[idx]);
-        }
-    } else if roll < for_assign + for_dangerous {
+        return pick_ai_target(sim, &matching);
+    }
+
+    let roll = wide_roll as f32;
+    let weakest_cutoff = prop.for_assign_target + prop.for_the_dangerous;
+    if roll < weakest_cutoff {
         // Verified at `0x561654..0x56166a`: compares raw current HP (`vtable+0x34(7)`), not ratio.
         return pool
             .iter()
@@ -329,8 +327,19 @@ pub(crate) fn select_target_from_list(
             .min_by_key(|&id| sim.combatant(id).map(|c| c.hp).unwrap_or(i32::MAX));
     }
 
-    let idx = (sim.rng.next_u32() as usize) % pool.len();
-    Some(pool[idx])
+    if (roll as f64) < weakest_cutoff as f64 + prop.for_random as f64 {
+        return pick_ai_target(sim, &pool);
+    }
+    None
+}
+
+fn pick_ai_target(sim: &mut BattleSimulation, pool: &[CombatantId]) -> Option<CombatantId> {
+    if pool.is_empty() {
+        return None;
+    }
+    // Both branches truncate a wide interpolation over [0, count), not an MT remainder.
+    let index = (sim.rng.next_probability_wide() * pool.len() as f32 as f64) as usize;
+    pool.get(index).copied()
 }
 
 fn pick_enemy_ability(
@@ -744,6 +753,62 @@ mod tests {
                 select_target_from_list(&mut sim, &players, AI_CMD_CURE, &prop),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn weighted_ai_targets_match_native_branches_and_draw_counts() {
+        use crate::openpal4::combat::CombatRng;
+
+        let mut sim = make_sim_with_ai(
+            AiConfigDefinition::default(),
+            AiPropertyDefinition::default(),
+        );
+        let players = [0, 1];
+        let rounded_sample = f32::from_bits(0x3f7b645b);
+        let cases = [
+            (
+                AiPropertyDefinition {
+                    for_random: 1.0,
+                    ..Default::default()
+                },
+                Some(1),
+                2_180_050_607,
+            ),
+            (
+                AiPropertyDefinition {
+                    for_assign_target: rounded_sample,
+                    assign_target: 1.0,
+                    ..Default::default()
+                },
+                Some(1),
+                2_180_050_607,
+            ),
+            (
+                AiPropertyDefinition {
+                    for_assign_target: 1.0,
+                    assign_target: 999.0,
+                    ..Default::default()
+                },
+                None,
+                4_182_529_786,
+            ),
+            (
+                AiPropertyDefinition {
+                    for_the_dangerous: rounded_sample,
+                    ..Default::default()
+                },
+                None,
+                4_182_529_786,
+            ),
+        ];
+        for (prop, expected_target, expected_next_draw) in cases {
+            sim.rng = CombatRng::new(1);
+            assert_eq!(
+                select_target_from_list(&mut sim, &players, AI_CMD_ATTACK, &prop),
+                expected_target
+            );
+            assert_eq!(sim.rng.next_u32(), expected_next_draw);
         }
     }
 
