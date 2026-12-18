@@ -875,7 +875,7 @@ mod tests {
             let run = |vm: &mut ScriptVm<Probe>, name: &str| {
                 assert!(vm.start_task_script(module.clone(), name));
                 for _ in 0..1000 {
-                    vm.execute_task_scripts(0.1);
+                    vm.execute_script_tick(0.1);
                     if vm.is_idle() {
                         return;
                     }

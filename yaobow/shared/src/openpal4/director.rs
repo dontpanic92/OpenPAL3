@@ -974,8 +974,7 @@ impl IDirectorImpl for OpenPAL4Director {
             let was_idle = vm.is_idle();
             if !was_idle {
                 radiance::perf::time("pal4.vm.execute_total_ns", || {
-                    vm.execute(effective_dt);
-                    vm.execute_task_scripts(effective_dt);
+                    vm.execute_script_tick(effective_dt)
                 });
             }
 

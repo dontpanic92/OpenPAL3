@@ -1499,7 +1499,7 @@ fn original_visibility_puzzle_callbacks_execute_their_helper_with_ten_arguments(
         let mut vm = ScriptVm::new_idle(globals.clone(), HashMap::new());
         assert!(vm.start_task_script(module.clone(), &format!("func{index}")));
         for _ in 0..300 {
-            vm.execute_task_scripts(0.1);
+            vm.execute_script_tick(0.1);
             if vm.is_idle() {
                 break;
             }

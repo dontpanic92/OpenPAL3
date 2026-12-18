@@ -182,7 +182,7 @@ fn original_m10_timer_callback_builds_numbered_objects_without_stack_drift() {
     let mut vm = ScriptVm::new_idle(Rc::new(RefCell::new(globals)), Vec::new());
     assert!(vm.start_task_script(module, "func7005"));
     for _ in 0..20 {
-        vm.execute_task_scripts(0.01);
+        vm.execute_script_tick(0.01);
         for task in &vm.task_scripts {
             assert!(
                 task.state.sp >= ScriptVm::<()>::DEFAULT_STACK_SIZE - 64,
@@ -449,14 +449,15 @@ fn helper_arguments_and_locals_use_signed_callee_offsets_and_restore_the_caller_
     assert!(vm.is_idle());
     vm.start_task_script(module, "caller");
     for _ in 0..3 {
-        vm.execute_task_scripts(0.1);
+        vm.execute_script_tick(0.1);
     }
+    vm.execute_script_tick(0.1);
     assert!(vm.is_idle());
     assert!(!vm.faulted.get());
 }
 
 #[test]
-fn independent_task_scripts_preserve_stacks_registers_strings_and_continuations() {
+fn newest_task_runs_first_without_advancing_older_continuations() {
     use super::super::{ContinuationState, GlobalFunctionState, ScriptGlobalFunction};
     let g = Rc::new(RefCell::new(ScriptGlobalContext::<()>::new()));
     let operand = -(g.borrow().functions().len() as i32) - 1;
@@ -522,22 +523,29 @@ fn independent_task_scripts_preserve_stacks_registers_strings_and_continuations(
     )])));
     assert!(!vm.task_script_running(&other_module, "short_task"));
     assert_eq!(vm.task_scripts.len(), 2);
-    vm.execute_task_scripts(0.1);
+    vm.execute_script_tick(0.1);
     assert_eq!(vm.current_function_name().as_deref(), Some("main"));
     assert_eq!((vm.sp, vm.robj, vm.r1, vm.r2), (main_sp, main_robj, 3, 6));
     assert_eq!(vm.yield_func.len(), 1);
-    vm.execute_task_scripts(0.1);
-    assert_eq!(g.borrow().get_global(1), 1);
-    assert!(!vm.task_script_running(&module, "short_task"));
+    vm.execute_script_tick(0.1);
     assert!(vm.task_script_running(&module, "long_task"));
+    assert_eq!(g.borrow().get_global(1), 0);
     assert_eq!(g.borrow().get_global(2), 0);
-    assert_eq!(g.borrow().get_global(3), 0);
-    vm.execute_task_scripts(0.1);
+
+    vm.execute_script_tick(0.1);
     assert_eq!(g.borrow().get_global(2), 2);
-    assert!(!vm.has_task_scripts());
-    assert!(!vm.is_idle());
+    assert!(!vm.task_script_running(&module, "long_task"));
+    assert!(vm.start_task_script(module.clone(), "long_task"));
+    assert!(!vm.task_script_running(&module, "long_task"));
+    assert!(vm.task_script_running(&module, "short_task"));
+
+    vm.execute_script_tick(0.1);
+    assert_eq!(g.borrow().get_global(1), 0);
+    vm.execute_script_tick(0.1);
+    assert_eq!(g.borrow().get_global(1), 1);
+    assert_eq!(g.borrow().get_global(3), 0);
     for _ in 0..3 {
-        vm.execute(0.1);
+        vm.execute_script_tick(0.1);
     }
     assert_eq!(g.borrow().get_global(3), 3);
     assert!(vm.is_idle());
@@ -585,14 +593,15 @@ fn task_clear_except_current_aborts_story_and_siblings_but_keeps_its_own_continu
     ])));
     let mut vm = ScriptVm::new(g.clone(), module.clone(), 0, ());
     vm.execute(0.1);
-    vm.start_task_script(module.clone(), "hazard");
     vm.start_task_script(module.clone(), "story");
-    vm.execute_task_scripts(0.1);
+    vm.start_task_script(module.clone(), "hazard");
+    vm.execute_script_tick(0.1);
     assert!(vm.context.is_none());
     assert_eq!(vm.task_scripts.len(), 1);
     vm.execute(0.1);
-    vm.execute_task_scripts(0.1);
-    vm.execute_task_scripts(0.1);
+    for _ in 0..3 {
+        vm.execute_script_tick(0.1);
+    }
     assert_eq!(g.borrow().get_global(0), 0);
     assert_eq!(g.borrow().get_global(1), 7);
     assert!(vm.is_idle());
@@ -627,9 +636,10 @@ fn task_stack_fault_is_isolated_and_clearing_tasks_preserves_the_story_script() 
         (),
     );
     vm.execute(0.1);
-    vm.start_task_script(module.clone(), "bad");
-    vm.start_task_script(module, "suspended");
-    vm.execute_task_scripts(0.1);
+    vm.start_task_script(module.clone(), "suspended");
+    vm.start_task_script(module, "bad");
+    vm.execute_script_tick(0.1);
+    vm.execute_script_tick(0.1);
     assert_eq!(vm.task_scripts.len(), 1);
     assert!(!vm.faulted.get());
     assert_eq!(vm.sp, ScriptVm::<()>::DEFAULT_STACK_SIZE);

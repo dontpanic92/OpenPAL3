@@ -108,6 +108,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn newest_script_context_keeps_older_draws_after_intervening_world_updates() {
+        use crate::scripting::angelscript::{
+            GlobalFunctionState, ScriptFunction, ScriptGlobalContext, ScriptGlobalFunction,
+            ScriptModule, ScriptVm,
+        };
+        use std::{cell::RefCell, rc::Rc};
+
+        let rng = Rc::new(Pal4CrtRandom::new());
+        rng.set_seed_override(Some(0));
+        *rng.state() = 1;
+        let mut globals = ScriptGlobalContext::<(Rc<Pal4CrtRandom>, Vec<(String, i32)>)>::new();
+        let rand = -(globals.functions().len() as i32) - 1;
+        globals.register_function(ScriptGlobalFunction::new(
+            "roll",
+            Box::new(|_, vm| {
+                let name = vm.current_function_name().unwrap();
+                let (rng, seen) = vm.vm_context_mut();
+                seen.push((name, rng.script_integer(0, 100)));
+                GlobalFunctionState::Completed
+            }),
+        ));
+        let function = |name, count| {
+            let mut code = Vec::new();
+            for _ in 0..count {
+                code.extend([97, 0, 0, 0]);
+                code.extend(rand.to_le_bytes());
+            }
+            code.extend([13, 0, 0, 0, 0, 0]);
+            ScriptFunction::test_function(name, code)
+        };
+        let module = Rc::new(RefCell::new(ScriptModule::test_module(vec![
+            function("story", 2),
+            function("gob_task", 1),
+        ])));
+        let mut vm = ScriptVm::new(
+            Rc::new(RefCell::new(globals)),
+            module.clone(),
+            0,
+            (rng.clone(), Vec::new()),
+        );
+
+        vm.execute_script_tick(0.1);
+        rng.tick_seeded_range(0., 0.);
+        assert!(vm.start_task_script(module.clone(), "gob_task"));
+        vm.execute_script_tick(0.1);
+        rng.tick_seeded_range(0., 0.);
+        vm.execute_script_tick(0.1);
+        rng.tick_seeded_range(0., 0.);
+        assert!(vm.start_task_script(module, "gob_task"));
+        vm.execute_script_tick(0.1);
+        assert_eq!(
+            vm.vm_context().1,
+            [
+                ("story".into(), 41),
+                ("gob_task".into(), 34),
+                ("story".into(), 24)
+            ]
+        );
+        assert_eq!(*rng.state(), 0x3d6c_1037);
+    }
+
+    #[test]
     fn player_position_matches_native_bits_and_advances_script_stream() {
         for (min, max, expected) in [
             (30., 10., [0xc0729911, 0x41ae10b5, 0x41ac2870]),

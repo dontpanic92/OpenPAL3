@@ -40,6 +40,12 @@ struct TaskScriptState<T: 'static> {
     imm: bool,
 }
 
+impl<T: 'static> TaskScriptState<T> {
+    fn finished(&self) -> bool {
+        self.context.is_none() && self.call_stack.is_empty()
+    }
+}
+
 struct ScriptCallFrame {
     context: ScriptFunctionContext,
     fp: usize,
@@ -200,6 +206,7 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         self.task_scripts.iter().any(|task| {
             Rc::ptr_eq(&task.module, module)
                 && module.borrow().functions[task.function_index].name == name
+                && !task.state.finished()
         })
     }
 
@@ -252,29 +259,35 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         true
     }
 
-    pub fn execute_task_scripts(&mut self, delta_sec: f32) {
-        let tasks = std::mem::take(&mut self.task_scripts);
-        self.executing_task = true;
-        for mut task in tasks {
-            self.swap_task_state(&mut task.state);
-            self.debug_update_module();
-            self.execute(delta_sec);
-            let finished = self.context.is_none() && self.call_stack.is_empty();
-            self.swap_task_state(&mut task.state);
-            if self.clear_other_scripts {
-                self.context = None;
-                self.call_stack.clear();
-                self.yield_func.clear();
-                self.rebase_stack("clear_contexts_but_current");
-                self.clear_task_scripts();
-            }
-            if !finished {
-                self.task_scripts.push(task);
-            }
-            if self.clear_other_scripts {
-                break;
-            }
+    pub fn execute_script_tick(&mut self, delta_sec: f32) {
+        // palScriptExe removes the previously finished top entry on the
+        // next tick, then resumes only the newest remaining context.
+        while self
+            .task_scripts
+            .last()
+            .is_some_and(|task| task.state.finished())
+        {
+            self.task_scripts.pop();
         }
+        let Some(mut task) = self.task_scripts.pop() else {
+            self.execute(delta_sec);
+            return;
+        };
+        let index = self.task_scripts.len();
+        self.executing_task = true;
+        self.swap_task_state(&mut task.state);
+        self.debug_update_module();
+        self.execute(delta_sec);
+        self.swap_task_state(&mut task.state);
+        if self.clear_other_scripts {
+            self.context = None;
+            self.call_stack.clear();
+            self.yield_func.clear();
+            self.rebase_stack("clear_contexts_but_current");
+            self.clear_task_scripts();
+        }
+        self.task_scripts
+            .insert(index.min(self.task_scripts.len()), task);
         self.executing_task = false;
         self.clear_other_scripts = false;
         self.debug_update_module();

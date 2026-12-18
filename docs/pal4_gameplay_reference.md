@@ -4217,8 +4217,8 @@ the outgoing task contexts.
 The AngelScript host now retains separate operand stacks, registers,
 string-result registers, caller stacks, immediate-mode flags and suspended
 continuations for each task script, sharing the existing engine services,
-globals and string-handle heap. Story scripts are not overwritten or
-used as a serial queue for boarding callbacks. New interaction dispatch
+globals and string-handle heap. The newest queued task suspends older
+tasks and the story without overwriting their contexts. New interaction dispatch
 waits until the active task scripts settle; observer busy/idle status
 includes the independent contexts. Pause and gameplay menus freeze task
 clocks and execution together.
@@ -8338,9 +8338,16 @@ Yaobow resumes the main VM and existing task contexts before the
 world pass, then checks the opt-in periodic timer. Both a newly queued
 periodic function and a newly queued GOB task 2 function wait until the
 next VM tick; task 2 uses the same native queue at `0x00597f81`.
+Native insertion (`0x007dc490`) suspends the current context and puts
+the new one on top. The next manager tick executes only that context.
+After return its name remains reserved until the following tick, when
+the manager removes it and resumes the older context in that same tick
+(`0x007dcb70`). Yaobow now follows that priority. Native queue execution
+with stubbed script bodies and an interleaved Yaobow regression both
+produce script rolls 41, 34, 24 around three world draws from CRT seed 1.
 New interaction scripts still start late in the frame. The native
-alternate busy gate, ordering among concurrent script contexts, other
-GOB callback paths, and a complete live mixed-frame comparison remain open.
+alternate busy gate, context-specific immediate modes, other GOB
+callback paths, and a complete live mixed-frame comparison remain open.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame
