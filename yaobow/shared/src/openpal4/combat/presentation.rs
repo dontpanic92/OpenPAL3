@@ -133,7 +133,6 @@ pub struct CombatVfxBurst {
 enum CinematicShot {
     SpellCast,
     StuntDramatic,
-    Summon,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1206,7 +1205,7 @@ impl CombatPresentation {
                         .filter(|s| !s.is_empty())
                         .unwrap_or("Z07");
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
-                    self.focus_cinematic_shot(CinematicShot::SpellCast, *caster, None, 1.1);
+                    self.focus_cinematic_shot(CinematicShot::SpellCast, *caster, 1.1);
                     let elem = sim.gameplay.magics.get(magic_id).map(|m| m.element);
                     let elem_sfx: &[&str] = match elem {
                         Some(0) => &["WE001", "WB005", "WA05"],
@@ -1331,7 +1330,7 @@ impl CombatPresentation {
                     if !clip_played_by_lunge {
                         self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
                     }
-                    self.focus_cinematic_shot(CinematicShot::StuntDramatic, *caster, None, 1.35);
+                    self.focus_cinematic_shot(CinematicShot::StuntDramatic, *caster, 1.35);
                     self.push_vfx(
                         *caster,
                         VfxKind::ElementalRing,
@@ -1674,17 +1673,8 @@ impl CombatPresentation {
                     self.show_hint_toast("换人!", 1.2);
                     self.play_sfx_first(&["WA09", "WA10"]);
                 }
-                CombatEvent::MonsterSummoned {
-                    caster,
-                    spawned_ids,
-                } => {
+                CombatEvent::MonsterSummoned { spawned_ids, .. } => {
                     self.spawn_side_actors(sim, CombatSide::Enemy);
-                    self.focus_cinematic_shot(
-                        CinematicShot::Summon,
-                        *caster,
-                        spawned_ids.first().copied(),
-                        1.1,
-                    );
                     for &sid in spawned_ids {
                         // Original PAL4 `me_join_stage` (`0x53d3a0`) plays `EFF7.eft` when a monster joins stage.
                         self.play_authored_eft("EFF7", sid, Some(sid));
@@ -3123,23 +3113,9 @@ impl CombatPresentation {
         }
     }
 
-    fn focus_cinematic_shot(
-        &mut self,
-        shot: CinematicShot,
-        actor: CombatantId,
-        target: Option<CombatantId>,
-        duration: f32,
-    ) {
+    fn focus_cinematic_shot(&mut self, shot: CinematicShot, actor: CombatantId, duration: f32) {
         let Some(a_pos) = self.actors.get(&actor).map(|a| a.home_pos) else {
             return;
-        };
-        let t_pos = target
-            .and_then(|id| self.actors.get(&id))
-            .map(|a| a.home_pos);
-        let mid = if let Some(tp) = t_pos {
-            Vec3::new((a_pos.x + tp.x) * 0.5, 35.0, (a_pos.z + tp.z) * 0.5)
-        } else {
-            Vec3::new(a_pos.x, 42.0, a_pos.z)
         };
         let (cam_pos, cam_target) = match shot {
             CinematicShot::SpellCast => (
@@ -3151,11 +3127,6 @@ impl CombatPresentation {
                 // Wide heroic sweeping angle for stunts and boss phase shifts.
                 Vec3::new(a_pos.x + 145.0, 92.0, a_pos.z + 150.0),
                 Vec3::new(a_pos.x, 48.0, a_pos.z),
-            ),
-            CinematicShot::Summon => (
-                // Zoom toward enemy flank on reinforcement summon.
-                Vec3::new(mid.x + 95.0, 105.0, mid.z + 175.0),
-                mid,
             ),
         };
         self.cam_goal_pos = cam_pos;
@@ -4792,6 +4763,53 @@ mod tests {
                 assert_eq!(presentation.cam_shake_timer, 0.0);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn summoned_monsters_play_each_join_effect_without_forcing_a_camera_cut() {
+        use super::super::catalog::MonsterDefinition;
+        use super::super::state::{BattleConfig, Combatant};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            id: 2,
+            model: "101".into(),
+            ..Default::default()
+        };
+        let caster = Combatant::from_monster(0, 0, &def, 0.0);
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(def.id, def);
+        let catalog = Rc::new(catalog);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            catalog.clone(),
+            vec![caster],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let mut events = Vec::new();
+        let spawned_ids = (0..2)
+            .map(|_| sim.summon_monster(2, &mut events).unwrap())
+            .collect::<Vec<_>>();
+        events.push(CombatEvent::MonsterSummoned {
+            caster: 0,
+            spawned_ids: spawned_ids.clone(),
+        });
+        pres.on_events(&events, &sim, &catalog);
+        assert!(spawned_ids.iter().all(|id| pres.actors.contains_key(id)));
+        assert_eq!(pres.cam_focus_timer, 0.0);
+        assert_eq!(pres.eft_player.active_count(), spawned_ids.len());
+        for _ in 0..10 {
+            pres.eft_player.update(0.1);
+            assert!(pres.eft_player.active_camera.is_none());
+        }
+        assert_eq!(pres.eft_player.pending_sounds, vec!["WE223.wav"; 2]);
     }
 
     #[test]

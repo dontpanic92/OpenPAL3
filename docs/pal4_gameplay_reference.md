@@ -8595,6 +8595,14 @@ the settlement counter (`0x0057a850`, `0x00573a70`). Yaobow retains
 its joint hint and hit cues without adding a camera cut or shake.
 Spell and stunt cameras remain separate investigations.
 
+The `summon` subscriber (`0x0057a360`) requests a monster insertion
+for each requested reinforcement; it does not operate the camera.
+When a monster enters the stage, `me_join_stage` (`0x0053d3a0`)
+starts `EFF7` at its world position. Executing both callbacks with
+insertion and EFT boundaries stubbed confirmed those calls. Shipped
+`EFF7` plays `WE223.wav` and has no camera tasks. Yaobow keeps that
+entry effect rather than forcing a separate summon zoom.
+
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
 relinquishes the selection handle. The strip trail tasks lose their
