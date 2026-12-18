@@ -8392,8 +8392,9 @@ original comparison.
 
 On entry the selector scans its side's roster and takes the first
 eligible actor (`0x0053b926..0x0053b95b`). Revive type 5 disables the
-alive-only predicate (`0x0053b810`), so it permits a fallen ally
-without preferring one. Closing the selector clears the stored actor
+selector's actor-state check (`0x0053b810` → `0x005844e0`, which
+rejects virtual state 3), rather than running a second pass that prefers
+a fallen ally. Closing the selector clears the stored actor
 (`0x0053b5e3`); reopening does not inherit the previous target.
 
 Arrow navigation sorts by the actor's current position index
@@ -8403,11 +8404,16 @@ monster insertion set this index via the actor virtual at `+0x18`
 (`0x0052dc89`). Left/Up advance and Right/Down go backward, with wrap
 (`0x005413e6..0x005418ed`). This is separate from the initial roster scan.
 Yaobow keeps its existing eligibility checks for all four arrows;
-the original Right branch skips the selector's explicit alive check
+the original Right branch skips the selector's explicit predicate
 (`0x00541440..0x00541474`). Both roster iterator vtables read the current
 pointer and advance four bytes (`0x005edce0`, `0x00430610`): the iterator
-itself does not filter. Whether particular actors remain in the roster
-and what confirming one does still need verification.
+itself does not filter. Both active vector implementations subscribe
+their erase callback (`0x0053aff0`) to actor lifecycle events emitted
+from the death virtual (`0x00531480`, `0x00538ec0`), so skipping the
+predicate does not establish that a fallen actor is still in the vector.
+The confirmation subscriber (`0x0057b720`) forwards the stored actor to
+the command builder without repeating the selector predicate. Special
+roster membership and execution-time handling still need verification.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
@@ -8464,7 +8470,15 @@ nested constructor reseeds when reacquiring one. Playback state is
 still rebuilt from the definition. The shipped `H_TM05.3` fixture checks
 that a cold start and an overlapping instance reseed, that a refresh
 reuses a released root without reseeding, and that its entry cue still
-plays again. Global cache eviction and cross-owner reuse are not modeled.
+plays again. Native effect manager initialization and reset set the
+released-root threshold to 32 (`0x0063593d`, `0x006358e5`). Returning a
+root increments its name's cumulative release count (`0x0062c690`);
+acquiring a cached root does not reset that count. At 32 released roots,
+the cache evicts one from the least-frequently released name, taking the
+last name in tree order on a tie (`0x0062c7c0..0x0062c929`). Yaobow
+applies that policy to its combat owner-managed roots; the original
+manager also handles other effect lifetimes and owners that are not
+included in this pool.
 
 On ordinary death the actor walks its skill-ID effect tree in ascending
 order, hard-stops each handle, then erases the tree

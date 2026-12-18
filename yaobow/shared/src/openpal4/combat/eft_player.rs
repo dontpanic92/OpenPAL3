@@ -610,10 +610,51 @@ struct ActiveWeaponTrail {
     life: f32,
 }
 
+#[derive(Default)]
+struct ReleasedOwnedRoots {
+    // Per-name (released roots, cumulative releases).
+    names: HashMap<String, (usize, u32)>,
+    len: usize,
+}
+
+impl ReleasedOwnedRoots {
+    fn take(&mut self, key: &str) -> bool {
+        let Some((available, _)) = self.names.get_mut(key) else {
+            return false;
+        };
+        if *available == 0 {
+            return false;
+        }
+        *available -= 1;
+        self.len -= 1;
+        true
+    }
+
+    fn release(&mut self, key: String) {
+        let (available, releases) = self.names.entry(key).or_default();
+        *available += 1;
+        *releases = releases.wrapping_add(1);
+        self.len += 1;
+        // 0x62c7a0 evicts at count >= 32, keeping the last name on a frequency tie.
+        if self.len >= 32 {
+            let (_, (available, _)) = self
+                .names
+                .iter_mut()
+                .filter(|(_, (available, _))| *available != 0)
+                .max_by(|(a, (_, a_count)), (b, (_, b_count))| {
+                    b_count.cmp(a_count).then_with(|| a.cmp(b))
+                })
+                .expect("the released root is available for eviction");
+            *available -= 1;
+            self.len -= 1;
+        }
+    }
+}
+
 /// Manages decoded `.eft` caches and active playback instances in a combat scene.
 pub struct EftCombatPlayer {
     cache: HashMap<String, Option<Rc<EftEffect>>>,
-    released_owned_roots: HashMap<String, usize>,
+    released_owned_roots: ReleasedOwnedRoots,
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     active: Vec<ActiveEftInstance>,
@@ -637,7 +678,7 @@ impl Default for EftCombatPlayer {
     fn default() -> Self {
         Self {
             cache: HashMap::new(),
-            released_owned_roots: HashMap::new(),
+            released_owned_roots: ReleasedOwnedRoots::default(),
             hef_cache: HashMap::new(),
             clump_pool: HashMap::new(),
             active: Vec::new(),
@@ -973,17 +1014,7 @@ impl EftCombatPlayer {
         };
 
         let owned = lifetime == EftLifetime::Owned;
-        let reuse_emitters = owned
-            && self
-                .released_owned_roots
-                .get_mut(&key)
-                .is_some_and(|count| {
-                    if *count == 0 {
-                        return false;
-                    }
-                    *count -= 1;
-                    true
-                });
+        let reuse_emitters = owned && self.released_owned_roots.take(&key);
         let mut instance = self.build_instance(
             tag.map(str::to_string),
             effect,
@@ -1539,7 +1570,7 @@ impl EftCombatPlayer {
         stop_instance_cameras(&mut inst, &mut self.pending_camera_restore);
         // The native name cache retains the whole object tree, including nested emitters.
         if let Some(key) = inst.cached_root_key {
-            *self.released_owned_roots.entry(key).or_default() += 1;
+            self.released_owned_roots.release(key);
         }
         for obj in inst.objects {
             if let Some(model) = obj.clump_color {
@@ -4029,6 +4060,32 @@ fn update_weapon_trail_arc(entity: &ComRc<IEntity>, trail: &ActiveWeaponTrail) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn released_owned_roots_evict_at_threshold_by_release_frequency_then_name() {
+        let mut roots = ReleasedOwnedRoots::default();
+        roots.release("z-frequent".into());
+        assert!(roots.take("z-frequent"));
+        roots.release("z-frequent".into());
+        for i in 0..28 {
+            roots.release(format!("effect-{i:02}"));
+        }
+        roots.release("a-rare".into());
+        roots.release("y-rare".into());
+        assert!(roots.take("y-rare"), "31 released roots do not evict");
+        roots.release("x-rare".into());
+        roots.release("w-rare".into());
+        assert!(
+            !roots.take("x-rare"),
+            "last name on the frequency tie is evicted"
+        );
+        assert!(roots.take("w-rare"));
+        assert!(roots.take("z-frequent"), "frequency survives reacquisition");
+        assert!(
+            !roots.take("z-frequent"),
+            "one release only backs one reuse"
+        );
+    }
 
     #[test]
     fn parse_hef_strip_system_decodes_native_dg_format() {
