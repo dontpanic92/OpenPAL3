@@ -53,8 +53,10 @@ impl Pal5Scene {
                 // and use the engine's near-overhead default; `(0.3, 1, 0.3)`
                 // reproduces that high "noon" key. The bright sun *color* still
                 // comes from `envinfo.env`.
-                let dir = asset_loader
-                    .load_map_sun(scene_name)
+                let map_lighting = asset_loader.load_map_lighting(scene_name);
+                let dir = map_lighting
+                    .as_ref()
+                    .and_then(|map| map.direction)
                     .unwrap_or([0.3, 1.0, 0.3]);
                 let sun = radiance::scene::DirectionalLight::new(
                     Vec3::new(dir[0], dir[1], dir[2]),
@@ -101,6 +103,7 @@ impl Pal5Scene {
                         .with_sun_shadows(!shadows_disabled);
                 lighting.fog = fog;
                 lighting.grass_color = Some(env.grass_color);
+                lighting.grass_shadow_ambient = map_lighting.map(|map| map.grass_shadow_ambient);
                 let bloom_disabled = std::env::var("PAL5_NO_BLOOM")
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                     .unwrap_or(false);

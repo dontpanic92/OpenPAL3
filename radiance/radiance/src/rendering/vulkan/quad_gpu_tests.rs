@@ -153,8 +153,14 @@ fn pal5_static_gloss_gpu_interpolates_lighting_and_composes_shadowed_gloss() {
 }
 
 #[test]
+#[ignore = "requires a Vulkan device"]
+fn pal5_tree_lod_gpu_uses_constant_diffuse_even_in_shadow() {
+    check_quad_gpu(None, Some(ShaderProgram::TexturedDynamicLit));
+}
+
+#[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
-fn pal5_grass_gpu_tints_atlas_and_bends_tips_without_moving_roots() {
+fn pal5_grass_gpu_tints_atlas_and_casts_shadows_from_wind_swept_cards() {
     check_quad_gpu(None, Some(ShaderProgram::GrassWind));
 }
 
@@ -328,6 +334,13 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &mut target,
             );
         } else if opacity == Some(ShaderProgram::GrassWind) {
+            let shadow = super::super::shadow_map::ShadowMap::new(
+                device.clone(),
+                &instance,
+                physical,
+                &allocator,
+            )
+            .unwrap();
             check_grass(
                 &device,
                 &allocator,
@@ -337,6 +350,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &shaders,
                 &mut textures,
                 &mut target,
+                &shadow,
             );
         } else if opacity == Some(ShaderProgram::Pal5TitleLit) {
             check_title_lighting(
@@ -350,7 +364,9 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &mut target,
             );
         } else if let Some(
-            program @ (ShaderProgram::TerrainSplat | ShaderProgram::StaticVertexGloss),
+            program @ (ShaderProgram::TerrainSplat
+            | ShaderProgram::StaticVertexGloss
+            | ShaderProgram::TexturedDynamicLit),
         ) = opacity
         {
             let shadow_map = super::super::shadow_map::ShadowMap::new(
@@ -1423,7 +1439,7 @@ fn check_pal3_geometry(
             sprite.set_rendering_component(Some(Rc::new(component)));
 
             let mut scratch = super::super::culling::FrameScratch::new();
-            scratch.bucketize_visible(&[sprite], &camera, true);
+            scratch.bucketize_visible(&[sprite], &camera, Some(Vec3::UP));
             let [(_, billboard)] = scratch.visible_for_prepare.as_slice() else {
                 panic!("visible flame did not reach draw preparation");
             };
@@ -1947,20 +1963,25 @@ fn check_grass(
     shaders: &VulkanShaderCache,
     textures: &mut VulkanTextureStore,
     target: &mut QuadReadback<'_>,
+    shadow: &super::super::shadow_map::ShadowMap,
 ) {
-    use crate::{comdef::IEntityExt, math::Mat44, rendering::GrassMaterialDef, scene::CoreEntity};
+    use super::super::shadow_map::CASCADE_COUNT;
+    use crate::{math::Mat44, rendering::GrassMaterialDef};
     let definition = GrassMaterialDef::create_with_image(
         "test::grass::atlas",
         Some(image::RgbaImage::from_pixel(
             1,
             1,
-            image::Rgba([160, 120, 80, 255]),
+            image::Rgba([160, 120, 80, 64]),
         )),
         BlendMode::AlphaTest,
         [1.0; 4],
         0.75,
         2.0,
     );
+    let mut params = *definition.params();
+    params.alpha_ref = 0.2;
+    let definition = definition.with_params(params);
     let material = Rc::new(VulkanMaterial::new(
         &definition,
         device,
@@ -1986,7 +2007,7 @@ fn check_grass(
         [
             x,
             y,
-            0.0,
+            0.1,
             0.5,
             if past_cutoff { 0.3 } else { 0.1 },
             if tip || past_cutoff { 1.0 } else { 0.0 },
@@ -2014,28 +2035,120 @@ fn check_grass(
         )
         .unwrap(),
     );
-    let entity = CoreEntity::create("grass GPU".into(), true);
-    let mut component = RenderingComponent::new();
-    component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
-    entity.set_rendering_component(Some(Rc::new(component)));
+    let identity = Mat44::new_identity();
+    let mut caster = identity;
+    caster[2][3] = -0.05;
     let mut frame = DrawFrame::new(allocator, descriptors, manager);
-    frame.prepare(&[entity]);
+    frame.prepare_visible_with_quads(
+        &[(object.clone(), PerInstanceUniformBuffer::_new(&identity))],
+        &[(object.clone(), caster)],
+        &[],
+        &[],
+    );
+    let shadow_pipeline = shadow.pipeline_for(ShaderProgram::GrassWind, true, descriptors);
 
-    for (time, tint, tip_x, expected) in [
-        (std::f32::consts::FRAC_PI_4, None, 1, [160, 120, 80, 255]),
-        (0.0, Some([0.25, 0.5, 0.75]), 2, [40, 60, 60, 255]),
+    for (time, lighting, cast_shadow, tip_x, expected) in [
+        (
+            std::f32::consts::FRAC_PI_4,
+            None,
+            false,
+            1,
+            [160, 120, 80, 255],
+        ),
+        (
+            0.0,
+            Some(([0.25, 0.5, 0.75], 0.5)),
+            false,
+            2,
+            [40, 60, 60, 255],
+        ),
+        (
+            0.0,
+            Some(([0.25, 0.5, 0.75], 0.5)),
+            true,
+            2,
+            [20, 30, 30, 255],
+        ),
     ] {
-        let identity = Mat44::new_identity();
         let mut ubo = PerFrameUniformBuffer::new(&identity, &identity);
-        ubo.set_lighting([1.0; 3], &[]);
+        ubo.set_lighting([0.1; 3], &[]);
+        ubo.set_sun(Some(([0., 1., 0.], [1., 0., 0.])));
         ubo.set_time(time);
-        ubo.set_grass_color(tint);
+        ubo.set_grass_lighting(lighting);
+        if cast_shadow {
+            let texel = 1.0 / shadow.extent().width as f32;
+            ubo.set_shadow(Some((
+                [identity; CASCADE_COUNT],
+                [10., 20., 30.],
+                [1., 0., texel, 1.],
+            )));
+        }
         let ubos = [
             Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[ubo]).unwrap(),
         ];
         let sets = descriptors
             .allocate_per_frame_descriptor_sets(&ubos)
             .unwrap();
+        if cast_shadow {
+            runner
+                .run_commands_one_shot(|dev, cb| {
+                    let clear = [vk::ClearValue {
+                        depth_stencil: vk::ClearDepthStencilValue {
+                            depth: 1.0,
+                            stencil: 0,
+                        },
+                    }];
+                    for cascade in 0..CASCADE_COUNT {
+                        let begin = vk::RenderPassBeginInfo::default()
+                            .render_pass(shadow.render_pass())
+                            .framebuffer(shadow.framebuffer(cascade))
+                            .render_area(vk::Rect2D {
+                                offset: vk::Offset2D::default(),
+                                extent: shadow.extent(),
+                            })
+                            .clear_values(&clear);
+                        dev.cmd_begin_render_pass(*cb, &begin, vk::SubpassContents::INLINE);
+                        if cascade == 0 {
+                            let layout = shadow_pipeline.vk_layout();
+                            dev.cmd_bind_pipeline(
+                                *cb,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                shadow_pipeline.vk_pipeline(),
+                            );
+                            dev.cmd_push_constants(
+                                *cb,
+                                layout,
+                                vk::ShaderStageFlags::VERTEX,
+                                0,
+                                &0u32.to_ne_bytes(),
+                            );
+                            dev.cmd_bind_vertex_buffers(
+                                *cb,
+                                0,
+                                &[frame.vertex_buffer(&object)],
+                                &[0],
+                            );
+                            dev.cmd_bind_descriptor_sets(
+                                *cb,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                layout,
+                                0,
+                                &[
+                                    sets[0],
+                                    frame.descriptor_set(),
+                                    object.vk_descriptor_set(),
+                                    frame.material_descriptor_set(&material),
+                                ],
+                                &[frame.get_offset(object.shadow_dub_index()) as u32],
+                            );
+                            unsafe { dev.vk_device().cmd_draw(*cb, 6, 1, 0, 0) };
+                        }
+                        dev.cmd_end_render_pass(*cb);
+                    }
+                })
+                .unwrap();
+            descriptors.write_shadow_map_binding(&sets, shadow.image_view(), shadow.sampler());
+        }
         let pixels = target.render_with(1., |device, cb, pipelines| {
             let pipeline = pipelines.create_pipeline_if_not_exist(&material);
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
@@ -2056,12 +2169,20 @@ fn check_grass(
             unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
         });
         let pixel = |x: usize, y: usize| &pixels[(y * 4 + x) * 4..][..4];
-        assert_eq!(pixel(tip_x, 0), expected, "tip at {time}");
-        assert_ne!(pixel(3 - tip_x, 0), expected, "old tip at {time}");
-        assert_eq!(pixel(1, 3), expected, "root at {time}");
-        assert_ne!(
+        for (x, y) in [(tip_x, 0), (1, 3)] {
+            let actual = pixel(x, y);
+            assert!(
+                actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(&a, b)| a.abs_diff(b) <= 1),
+                "pixel ({x},{y}) at {time}, shadow={cast_shadow}: {actual:?}, expected {expected:?}"
+            );
+        }
+        assert_eq!(pixel(3 - tip_x, 0), [20, 40, 60, 80], "old tip at {time}");
+        assert_eq!(
             pixel(2, 3),
-            expected,
+            [20, 40, 60, 80],
             "root at {time} crossed the atlas V cutoff"
         );
         descriptors.free_per_frame_descriptor_sets(&sets);
@@ -2080,9 +2201,16 @@ fn check_vertex_lighting(
     shadow_map: &super::super::shadow_map::ShadowMap,
     program: ShaderProgram,
 ) {
-    use crate::{comdef::IEntityExt, math::Mat44, rendering::MaterialParams, scene::CoreEntity};
+    use super::super::uniform_buffers::PerInstanceUniformBuffer;
+    use crate::{
+        comdef::IEntityExt,
+        math::{Mat44, Vec3},
+        rendering::MaterialParams,
+        scene::CoreEntity,
+    };
 
     let terrain = program == ShaderProgram::TerrainSplat;
+    let foliage = program == ShaderProgram::TexturedDynamicLit;
     let solid_texture = |name, rgba| {
         TextureStore::get_or_update_raw(name, || {
             Some(image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba)))
@@ -2091,21 +2219,24 @@ fn check_vertex_lighting(
     // Each test uses a separate Vulkan store, which consumes its CPU image.
     let base_name = if terrain {
         "test::terrain::base"
+    } else if foliage {
+        "test::tree_lod::base"
     } else {
         "test::static_gloss::base"
     };
     let first = solid_texture(base_name, [100, 60, 30, 255]);
-    let second = solid_texture("test::terrain::overlay", [20, 40, 80, 0]);
-    let weights = solid_texture("test::terrain::weights", [128, 127, 0, 0]);
     let tint = [0.85, 0.7, 0.5, 1.0];
     let definition = MaterialDef::builder(program)
         .textures(if terrain {
+            let second = solid_texture("test::terrain::overlay", [20, 40, 80, 0]);
+            let weights = solid_texture("test::terrain::weights", [128, 127, 0, 0]);
             vec![first.clone(), second.clone(), first, second, weights]
         } else {
             vec![first]
         })
         .params(MaterialParams {
             tint: if terrain { [1.; 4] } else { tint },
+            ambient_floor: if foliage { 1. } else { 0. },
             ..Default::default()
         })
         .cull(CullMode::None)
@@ -2197,15 +2328,23 @@ fn check_vertex_lighting(
         })
         .unwrap();
     let points = [([0., 0., -0.5], [0.2; 3], [0., 10.])];
-    for (shadow_path, occluded, point) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (false, false, true),
-        (true, true, true),
+    for (shadow_path, occluded, point, tree_lod) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (true, true, false, false),
+        (false, false, true, false),
+        (true, true, true, false),
+        (false, false, false, true),
+        (true, true, false, true),
     ] {
-        if terrain && point {
+        if (terrain || foliage) && point || tree_lod && !foliage {
             continue;
+        }
+        if foliage {
+            let crown = Vec3::new(0., 0., 1.);
+            let instance =
+                PerInstanceUniformBuffer::with_crown(&Mat44::new_identity(), crown, tree_lod);
+            frame.prepare_visible_with_quads(&[(object.clone(), instance)], &[], &[], &[]);
         }
         let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &projection);
         per_frame.set_lighting([0.2; 3], if point { &points } else { &[] });
@@ -2267,6 +2406,13 @@ fn check_vertex_lighting(
                 };
                 let expected = if terrain {
                     albedo * (1.0 + gloss * 128.0 / 255.0) * lit
+                } else if foliage {
+                    let exposure = if tree_lod || (!occluded && t < 0.5) {
+                        0.5
+                    } else {
+                        0.0
+                    };
+                    [100., 60., 30.][c] * (0.2 * tint[c] + 0.6 * sun[c] * exposure)
                 } else {
                     let spec = spec * 0.6 * sun[c];
                     let point_rgb = if point {

@@ -100,10 +100,10 @@ pub struct ShadowMap {
     /// Depth pipelines keyed by caster vertex stride (one per distinct
     /// `ShaderProgram` vertex layout; POSITION is always at offset 0).
     pipelines: RefCell<HashMap<u32, Rc<ShadowPipeline>>>,
-    /// Cutout (alpha-tested) depth pipelines, keyed by vertex stride. These
+    /// Cutout (alpha-tested) depth pipelines, keyed by shader program. These
     /// also sample the caster's albedo and `discard` cutout texels so leaf /
     /// grass cards cast a textured silhouette instead of a solid rectangle.
-    cutout_pipelines: RefCell<HashMap<u32, Rc<ShadowPipeline>>>,
+    cutout_pipelines: RefCell<HashMap<ShaderProgram, Rc<ShadowPipeline>>>,
 }
 
 impl ShadowMap {
@@ -202,7 +202,7 @@ impl ShadowMap {
     }
 
     /// Get (creating on first use) the depth pipeline for a caster
-    /// `ShaderProgram`. Keyed by the program's vertex stride: every program
+    /// `ShaderProgram`. Opaque pipelines are keyed by vertex stride: every program
     /// keeps POSITION first at offset 0, so two programs with the same stride
     /// share a pipeline.
     pub fn pipeline_for(
@@ -214,13 +214,13 @@ impl ShadowMap {
         let stride =
             VertexComponentsLayout::from_components(program_components(program)).size() as u32;
         if cutout {
-            if let Some(p) = self.cutout_pipelines.borrow().get(&stride) {
+            if let Some(p) = self.cutout_pipelines.borrow().get(&program) {
                 return p.clone();
             }
             let pipeline = Rc::new(self.create_pipeline(program, stride, true, descriptor_manager));
             self.cutout_pipelines
                 .borrow_mut()
-                .insert(stride, pipeline.clone());
+                .insert(program, pipeline.clone());
             return pipeline;
         }
         if let Some(p) = self.pipelines.borrow().get(&stride) {
@@ -265,12 +265,22 @@ impl ShadowMap {
         let layout = self.device.create_pipeline_layout(&layout_info).unwrap();
 
         let entry = std::ffi::CString::new("main").unwrap();
+        let grass = cutout && program == ShaderProgram::GrassWind;
+        let wind_value = u32::from(grass).to_ne_bytes();
+        let wind_entries = [vk::SpecializationMapEntry::default()
+            .constant_id(0)
+            .offset(0)
+            .size(std::mem::size_of::<u32>())];
+        let wind_specialization = vk::SpecializationInfo::default()
+            .map_entries(&wind_entries)
+            .data(&wind_value);
         let stages = if cutout {
             vec![
                 vk::PipelineShaderStageCreateInfo::default()
                     .name(&entry)
                     .stage(vk::ShaderStageFlags::VERTEX)
-                    .module(self.cutout_vert_module),
+                    .module(self.cutout_vert_module)
+                    .specialization_info(&wind_specialization),
                 vk::PipelineShaderStageCreateInfo::default()
                     .name(&entry)
                     .stage(vk::ShaderStageFlags::FRAGMENT)
@@ -307,6 +317,18 @@ impl ShadowMap {
                     .location(1)
                     .offset(tc_offset)
                     .format(vk::Format::R32G32_SFLOAT),
+            );
+            let weight_offset = if grass {
+                layout.get_offset(VertexComponents::TEXCOORD2).unwrap() as u32
+            } else {
+                tc_offset
+            };
+            attribute_descriptions.push(
+                vk::VertexInputAttributeDescription::default()
+                    .binding(0)
+                    .location(2)
+                    .offset(weight_offset)
+                    .format(vk::Format::R32_SFLOAT),
             );
         }
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -616,11 +638,16 @@ impl CascadeVolume {
     }
 }
 
+pub(super) fn light_basis(sun_dir: Vec3) -> Transform {
+    let mut light = Transform::new();
+    light.set_position(&sun_dir).look_at(&Vec3::new_zeros());
+    light
+}
+
 /// Fit the light-space culling volume for one camera sub-frustum slice. Shared
 /// derivation behind both [`cascade_view_proj`] and the CPU caster cull.
 pub fn cascade_volume(corners: &[Vec3; 8], sun_dir: Vec3) -> CascadeVolume {
     let sun = Vec3::normalized(&sun_dir);
-
     // Bounding sphere of the slice corners.
     let mut center = Vec3::new_zeros();
     for c in corners {
@@ -637,9 +664,8 @@ pub fn cascade_volume(corners: &[Vec3; 8], sun_dir: Vec3) -> CascadeVolume {
     // plus a margin for casters above the slice.
     let back = radius + CASCADE_CASTER_MARGIN;
     let eye = Vec3::add(&center, &Vec3::scalar_mul(back, &sun));
-    let mut light = Transform::new();
+    let mut light = light_basis(sun);
     light.set_position(&eye);
-    light.look_at(&center);
     let view = Mat44::inversed(light.matrix());
 
     let near = 1.0;

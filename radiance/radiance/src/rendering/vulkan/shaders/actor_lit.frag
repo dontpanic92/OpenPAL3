@@ -39,7 +39,7 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in vec3 fragWorldPos;
 layout(location = 2) in vec3 fragNormal;
-layout(location = 3) flat in vec3 fragCrownDirection;
+layout(location = 3) flat in vec4 fragCrownDirection;
 layout(location = 4) in vec4 fragPointAndNdl;
 layout(location = 5) in vec3 fragDiffuse;
 layout(location = 6) in vec3 fragGloss;
@@ -131,10 +131,13 @@ void main() {
         vec3 oD0 = clamp(perFrameUbo.ambient.rgb * mat.tint.rgb, vec3(0.0), vec3(1.0));
         vec3 oD1 = vec3(0.0);
         if (perFrameUbo.sunDir.w > 0.5) {
-            vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
-            float ndlS = 0.5 * (max(dot(fragCrownDirection, Ls), 0.0) + max(dot(N, Ls), 0.0));
-            float visS = sunVisibility(fragWorldPos);
-            oD1 = clamp(perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS, vec3(0.0), vec3(1.0));
+            float exposure = 0.5; // treelod.vsh: constant diffuse term
+            if (fragCrownDirection.w < 0.5) {
+                vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
+                exposure = 0.5 * (max(dot(fragCrownDirection.xyz, Ls), 0.0) + max(dot(N, Ls), 0.0))
+                    * sunVisibility(fragWorldPos);
+            }
+            oD1 = clamp(perFrameUbo.sunColor.rgb * 0.6 * exposure, vec3(0.0), vec3(1.0));
         }
         diffLit = oD0 + oD1;
     } else {

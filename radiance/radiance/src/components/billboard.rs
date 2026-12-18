@@ -129,6 +129,7 @@ pub struct BillboardComponent {
     wind_time: Cell<f32>,
     /// Tree origin in the leaf parent's bind space, plus a world-space lift.
     crown: Option<(Vec3, f32)>,
+    static_lod: bool,
 }
 
 impl BillboardComponent {
@@ -137,12 +138,14 @@ impl BillboardComponent {
         entity: ComRc<IEntity>,
         scale_pct: f32,
         crown: Option<(Mat44, f32)>,
+        static_lod: bool,
     ) -> ComRc<crate::comdef::IBillboardComponent> {
         ComRc::from_object(Self {
             entity,
             scale: scale_pct / 100.0 * billboard_size_gain(),
             base_local_pos: Cell::new(None),
             wind_time: Cell::new(0.0),
+            static_lod,
             crown: crown.and_then(|(parent_to_tree, lift)| {
                 let inv = affine_inverse(&parent_to_tree)?;
                 Some((Vec3::crossed_mat(&Vec3::new(0.0, 0.0, 0.0), &inv), lift))
@@ -153,6 +156,28 @@ impl BillboardComponent {
     pub(crate) fn crown_direction(&self, world: &Mat44, local: &Mat44) -> Option<Vec3> {
         let (origin, lift) = self.crown?;
         crown_direction(world, local, self.base_local_pos.get()?, origin, lift)
+    }
+
+    pub(crate) fn static_lod(&self) -> bool {
+        self.static_lod
+    }
+
+    pub(crate) fn casts_light_facing_shadow(&self) -> bool {
+        self.crown.is_some()
+    }
+
+    pub(crate) fn shadow_matrix(&self, world: &Mat44, local: &Mat44, light: &Mat44) -> Mat44 {
+        let Some((root, _)) = self.crown else {
+            return billboard_shadow_matrix(world, local);
+        };
+        let Some((anchor, local_inv)) = self.base_local_pos.get().zip(affine_inverse(local)) else {
+            return billboard_shadow_matrix(world, local);
+        };
+        let parent = Mat44::multiplied(world, &local_inv);
+        let anchor = Vec3::crossed_mat(&anchor, &parent);
+        let root = Vec3::crossed_mat(&root, &parent);
+        let wind = (!self.static_lod).then_some((root, self.wind_time.get()));
+        light_facing_shadow_card(world, light, anchor, wind)
     }
 
     fn apply(&self, delta_sec: f32) {
@@ -175,13 +200,66 @@ impl BillboardComponent {
             &local,
             cam,
             self.scale,
-            Some(base_local),
+            (!self.static_lod).then_some(base_local),
             t,
             self.crown.map(|(origin, _)| origin),
         ) {
             self.entity.transform().borrow_mut().set_matrix(m);
         }
     }
+}
+
+fn light_facing_shadow_card(
+    world: &Mat44,
+    light: &Mat44,
+    anchor: Vec3,
+    wind: Option<(Vec3, f32)>,
+) -> Mat44 {
+    let axis = |m: &Mat44, i| Vec3::new(m[0][i], m[1][i], m[2][i]);
+    let right = axis(light, 0);
+    let up = axis(light, 1);
+    let normal = axis(light, 2);
+    // The local XZ card uses the shadow camera's right/up axes, not the
+    // gameplay camera's. Apply wind in that same basis around the bind anchor.
+    let p = if let Some((root, time)) = wind {
+        let offset = Vec3::sub(&anchor, &root);
+        let (x, y) = tree_wind(root, offset, offset, time, 1.0, f32::cos);
+        Vec3::add(
+            &Vec3::add(&anchor, &Vec3::scalar_mul(x, &right)),
+            &Vec3::scalar_mul(y, &up),
+        )
+    } else {
+        anchor
+    };
+    let right = Vec3::scalar_mul(axis(world, 0).norm(), &right);
+    let up = Vec3::scalar_mul(axis(world, 2).norm(), &up);
+    let mut shadow = Mat44::new_identity();
+    *shadow.floats_mut() = [
+        [right.x, normal.x, up.x, p.x],
+        [right.y, normal.y, up.y, p.y],
+        [right.z, normal.z, up.z, p.z],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    shadow
+}
+
+fn tree_wind(
+    root: Vec3,
+    offset: Vec3,
+    phase_offset: Vec3,
+    time: f32,
+    gain: f32,
+    shifted_wave: fn(f32) -> f32,
+) -> (f32, f32) {
+    let extent = (0.5 * offset.x.abs() + offset.y.abs()) * 0.01 * gain;
+    let tree_phase = (root.x + root.z) * 0.017;
+    let leaf_phase = phase_offset.x * 0.13 + phase_offset.y * 0.19 + phase_offset.z * 0.23;
+    let p1 = time * 1.4 + tree_phase;
+    let p2 = time * 2.7 + leaf_phase;
+    (
+        (p1.cos() * 0.688 + p2.cos() * 0.45) * extent,
+        (shifted_wave(p1 + 0.5) * 0.688 + shifted_wave(p2 + 0.5) * 0.45) * extent,
+    )
 }
 
 fn crown_direction(
@@ -302,27 +380,11 @@ fn billboard_local_matrix_with_wind(
             .map(|origin| Vec3::crossed_mat(&origin, &parent_world))
             .unwrap_or_else(|| Vec3::new(pf[0][3], pf[1][3], pf[2][3]));
         let offset = Vec3::sub(&p_base, &tree);
-        let extent = (0.5 * offset.x.abs() + offset.y.abs()) * 0.01;
-        let extent = if tree_origin_in_parent.is_some() {
-            extent
+        let (sway_x, sway_y) = if tree_origin_in_parent.is_some() {
+            tree_wind(tree, offset, offset, wind_time, 1.0, f32::cos)
         } else {
-            extent * parent_scale
+            tree_wind(tree, offset, bl, wind_time, parent_scale, f32::sin)
         };
-        let tree_phase = (tree.x + tree.z) * 0.017;
-        let leaf_phase = if tree_origin_in_parent.is_some() {
-            offset.x * 0.13 + offset.y * 0.19 + offset.z * 0.23
-        } else {
-            bl.x * 0.13 + bl.y * 0.19 + bl.z * 0.23
-        };
-        let p1 = wind_time * 1.4 + tree_phase;
-        let p2 = wind_time * 2.7 + leaf_phase;
-        let sway_x = (p1.cos() * 0.688 + p2.cos() * 0.45) * extent;
-        let shifted_wave = if tree_origin_in_parent.is_some() {
-            f32::cos
-        } else {
-            f32::sin
-        };
-        let sway_y = (shifted_wave(p1 + 0.5) * 0.688 + shifted_wave(p2 + 0.5) * 0.45) * extent;
         Vec3::new(
             p_base.x + right.x * sway_x + up.x * sway_y,
             p_base.y + right.y * sway_x + up.y * sway_y,
@@ -400,6 +462,65 @@ fn affine_inverse(m: &Mat44) -> Option<Mat44> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pal5_shadow_faces_light_ignores_camera_sway_and_uses_tree_lod() {
+        let anchor = Vec3::new(0., 100., 0.);
+        let authored = mat([
+            [1., 0., 0., 0.],
+            [0., 1., 0., anchor.y],
+            [0., 0., 1., 0.],
+            [0., 0., 0., 1.],
+        ]);
+        let sun = Vec3::normalized(&Vec3::new(1., 2., 3.));
+        let mut light = crate::math::Transform::new();
+        light.set_position(&sun).look_at(&Vec3::new_zeros());
+        let full = BillboardComponent {
+            entity: crate::scene::CoreEntity::create("leaf".into(), true),
+            scale: 2.,
+            base_local_pos: Cell::new(Some(anchor)),
+            wind_time: Cell::new(0.0),
+            crown: Some((Vec3::new_zeros(), 20.)),
+            static_lod: false,
+        };
+        let visible = |cam| {
+            billboard_local_matrix_with_wind(
+                &authored,
+                &authored,
+                cam,
+                full.scale,
+                Some(anchor),
+                0.0,
+                Some(Vec3::new_zeros()),
+            )
+            .unwrap()
+        };
+        let a = visible(Vec3::new(200., 100., 0.));
+        let b = visible(Vec3::new(0., 100., 200.));
+        let shadow_a = full.shadow_matrix(&a, &a, light.matrix());
+        let shadow_b = full.shadow_matrix(&b, &b, light.matrix());
+        for r in 0..3 {
+            for c in 0..4 {
+                assert!((shadow_a[r][c] - shadow_b[r][c]).abs() < 1e-4);
+            }
+        }
+        let normal = Vec3::new(shadow_a[0][1], shadow_a[1][1], shadow_a[2][1]);
+        assert!(Vec3::sub(&normal, &sun).norm() < 1e-4);
+        assert!(
+            (Vec3::new(shadow_a[0][0], shadow_a[1][0], shadow_a[2][0]).norm() - 2.).abs() < 1e-4
+        );
+        let pos = |m: &Mat44| Vec3::new(m[0][3], m[1][3], m[2][3]);
+        let sway = Vec3::sub(&pos(&shadow_a), &anchor);
+        assert!(sway.norm() > 0.2 && Vec3::dot(&sway, &sun).abs() < 1e-4);
+        full.wind_time.set(1.0);
+        let later = full.shadow_matrix(&a, &a, light.matrix());
+        assert!(Vec3::sub(&pos(&later), &pos(&shadow_a)).norm() > 0.1);
+        let lod = BillboardComponent {
+            static_lod: true,
+            ..full
+        };
+        assert!(Vec3::sub(&pos(&lod.shadow_matrix(&a, &a, light.matrix())), &anchor).norm() < 1e-4);
+    }
 
     #[test]
     fn pal5_leaf_sway_is_invariant_to_an_intermediate_frame() {

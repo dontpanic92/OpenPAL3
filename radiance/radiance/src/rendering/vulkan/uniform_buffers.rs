@@ -16,17 +16,22 @@ pub struct PerInstanceUniformBuffer {
 
 impl PerInstanceUniformBuffer {
     pub fn _new(model: &Mat44) -> Self {
-        Self::with_crown(model, Vec3::UP)
+        Self::with_crown(model, Vec3::UP, false)
     }
 
-    pub fn with_crown(model: &Mat44, direction: Vec3) -> Self {
+    pub fn with_crown(model: &Mat44, direction: Vec3, tree_lod: bool) -> Self {
         Self {
             model: *model,
             pal3_light_pos: [[0.; 4]; 2],
             pal3_light_diffuse: [[0.; 4]; 2],
             pal3_light_ambient: [[0.; 4]; 2],
             pal3_light_attenuation: [[0.; 4]; 2],
-            crown_direction: [direction.x, direction.y, direction.z, 0.0],
+            crown_direction: [
+                direction.x,
+                direction.y,
+                direction.z,
+                if tree_lod { 1.0 } else { 0.0 },
+            ],
         }
     }
 
@@ -323,9 +328,9 @@ impl PerFrameUniformBuffer {
         self.pal3_fog_color = [color[0], color[1], color[2], 0.];
     }
 
-    pub fn set_grass_color(&mut self, rgb: Option<[f32; 3]>) {
-        let [r, g, b] = rgb.unwrap_or([1.0; 3]);
-        self.grass_color = [r, g, b, 1.0];
+    pub fn set_grass_lighting(&mut self, lighting: Option<([f32; 3], f32)>) {
+        let ([r, g, b], shadow_ambient) = lighting.unwrap_or(([1.0; 3], 1.0));
+        self.grass_color = [r, g, b, shadow_ambient];
     }
 }
 

@@ -119,6 +119,7 @@ pub enum DffGlossLighting {
 pub struct BillboardLighting {
     pub crown_lift: f32,
     pub shadow_alpha_ref: f32,
+    pub static_lod: bool,
 }
 
 impl<'a> DffLoaderConfig<'a> {
@@ -507,8 +508,14 @@ fn load_clump(
                     billboard_parent_to_tree(&chunk.frames, &entities, atomic.frame as usize)?;
                 Some((parent_to_tree, lighting.crown_lift))
             });
-            let component =
-                BillboardComponent::create(entity.clone(), billboard_scale_pct(frame), crown);
+            let component = BillboardComponent::create(
+                entity.clone(),
+                billboard_scale_pct(frame),
+                crown,
+                config
+                    .billboard_lighting
+                    .is_some_and(|lighting| lighting.static_lod),
+            );
             entity.add_component(
                 IBillboardComponent::uuid(),
                 component.query_interface::<IComponent>().unwrap(),

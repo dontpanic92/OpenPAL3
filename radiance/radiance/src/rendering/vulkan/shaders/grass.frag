@@ -22,7 +22,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 timeParams;
     vec4 pal3FogParams;
     vec4 pal3FogColor;
-    vec4 grassColor;
+    vec4 grassColor;        // RGB tint; w = fraction retained in full shadow
 } perFrameUbo;
 
 layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
@@ -112,15 +112,12 @@ void main() {
         discard;
     }
 
-    // PAL5 `grass_sm.psh`: upward-facing grass lighting with 3x3 PCF shadow
-    // visibility and `0.6 * sunColor` diffuse scale, saturated to `[0, 1]`.
-    vec3 lit = perFrameUbo.ambient.rgb;
-    if (perFrameUbo.sunDir.w > 0.5) {
-        float ndlS = max(normalize(perFrameUbo.sunDir.xyz).y, 0.0);
-        float visS = sunVisibility(fragWorldPos);
-        lit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
+    vec3 lit = perFrameUbo.grassColor.rgb;
+    if (perFrameUbo.shadowParams.x > 0.5) {
+        // Retail splits the grass tint into Ambient and its remaining contribution.
+        float visibility = sunVisibility(fragWorldPos);
+        lit = min(lit * mix(perFrameUbo.grassColor.w, 1.0, visibility), vec3(1.0));
     }
-    lit = clamp(lit, vec3(0.0), vec3(1.0));
 
     // `AlphaTest` writes directly without blending (`ONE / ZERO`), while
     // `TextureStore::get_or_update` premultiplied `sampled.rgb` by `sampled.a`.
@@ -133,7 +130,7 @@ void main() {
         ? 1.0
         : clamp(mat.tint.a * fragCoverage * min(alphaBoost, 1.0), 0.0, 1.0);
     float outAlpha = ALPHA_TEST ? 1.0 : sampled.a * cov;
-    outColor = vec4(baseRgb * mat.tint.rgb * perFrameUbo.grassColor.rgb * lit * cov, outAlpha);
+    outColor = vec4(baseRgb * mat.tint.rgb * lit * cov, outAlpha);
 
     if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
         float fStart = perFrameUbo.fogParams.y;

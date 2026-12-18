@@ -141,7 +141,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         frames[1].prepare_visible_with_quads(
             &[(
                 object.clone(),
-                PerInstanceUniformBuffer::with_crown(&matrix, crown),
+                PerInstanceUniformBuffer::with_crown(&matrix, crown, false),
             )],
             &[(object.clone(), matrix)],
             &[],

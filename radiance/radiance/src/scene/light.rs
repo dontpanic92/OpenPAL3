@@ -185,6 +185,8 @@ pub struct SceneLighting {
     pub bloom: Option<Bloom>,
     /// Scene-wide grass tint; absent means the atlas colors are unmodified.
     pub grass_color: Option<[f32; 3]>,
+    /// Fraction of grass color retained in full shadow, defaulting to one.
+    pub grass_shadow_ambient: Option<f32>,
 }
 
 impl SceneLighting {
@@ -199,6 +201,7 @@ impl SceneLighting {
             pal3_fog: None,
             bloom: None,
             grass_color: None,
+            grass_shadow_ambient: None,
         }
     }
 
@@ -215,6 +218,7 @@ impl SceneLighting {
             pal3_fog: None,
             bloom: None,
             grass_color: None,
+            grass_shadow_ambient: None,
         }
     }
 

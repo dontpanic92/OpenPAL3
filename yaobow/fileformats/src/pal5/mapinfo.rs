@@ -29,6 +29,8 @@ pub struct MapSun {
     /// Unit direction from the ground toward the sun (engine LH Y-up world),
     /// or `None` when the map ships no `sunX/sunY/sunZ` (use overhead default).
     pub direction: Option<[f32; 3]>,
+    /// Fraction of grass tint retained in full shadow (`Ambient`).
+    pub grass_shadow_ambient: f32,
 }
 
 /// Parsed `MapInfo.ini`: per-map name -> sun config.
@@ -45,32 +47,42 @@ impl MapInfoFile {
         let mut name: Option<String> = None;
         let mut sun = [None, None, None];
         let mut center = (2560.0f32, 2560.0f32);
+        let mut grass_shadow_ambient = 1.0;
 
-        let mut flush =
-            |name: &mut Option<String>, sun: &mut [Option<f32>; 3], center: (f32, f32)| {
-                if let Some(n) = name.take() {
-                    let direction = match (sun[0], sun[1], sun[2]) {
-                        (Some(x), Some(y), Some(z)) => {
-                            let v = [x - center.0, y, z - center.1];
-                            let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-                            if len > 1e-3 {
-                                Some([v[0] / len, v[1] / len, v[2] / len])
-                            } else {
-                                None
-                            }
+        let mut flush = |name: &mut Option<String>,
+                         sun: &mut [Option<f32>; 3],
+                         center: (f32, f32),
+                         grass_shadow_ambient| {
+            if let Some(n) = name.take() {
+                let direction = match (sun[0], sun[1], sun[2]) {
+                    (Some(x), Some(y), Some(z)) => {
+                        let v = [x - center.0, y, z - center.1];
+                        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                        if len > 1e-3 {
+                            Some([v[0] / len, v[1] / len, v[2] / len])
+                        } else {
+                            None
                         }
-                        _ => None,
-                    };
-                    maps.insert(n, MapSun { direction });
-                }
-                *sun = [None, None, None];
-            };
+                    }
+                    _ => None,
+                };
+                maps.insert(
+                    n,
+                    MapSun {
+                        direction,
+                        grass_shadow_ambient,
+                    },
+                );
+            }
+            *sun = [None, None, None];
+        };
 
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('[') {
-                flush(&mut name, &mut sun, center);
+                flush(&mut name, &mut sun, center, grass_shadow_ambient);
                 center = (2560.0, 2560.0);
+                grass_shadow_ambient = 1.0;
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
@@ -82,6 +94,13 @@ impl MapInfoFile {
                 "sunX" => sun[0] = v.parse().ok(),
                 "sunY" => sun[1] = v.parse().ok(),
                 "sunZ" => sun[2] = v.parse().ok(),
+                "Ambient" => {
+                    if let Ok(value) = v.parse::<f32>()
+                        && value.is_finite()
+                    {
+                        grass_shadow_ambient = value;
+                    }
+                }
                 "MidMapArray" => {
                     let n: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
                     if n.len() >= 5 {
@@ -91,7 +110,7 @@ impl MapInfoFile {
                 _ => {}
             }
         }
-        flush(&mut name, &mut sun, center);
+        flush(&mut name, &mut sun, center, grass_shadow_ambient);
         Self { maps }
     }
 
@@ -117,8 +136,11 @@ mod tests {
 
     #[test]
     fn map_without_sun_has_no_direction() {
-        let ini = "[22]\nName=kuangfengzhai\nAmbient=0.65\nDLit=0.6\n";
+        let ini = "[22]\nName=kuangfengzhai\nAmbient=0.65\nDLit=0.6\n[23]\nName=other\n";
         let mi = MapInfoFile::parse(ini);
-        assert!(mi.sun("kuangfengzhai").unwrap().direction.is_none());
+        let map = mi.sun("kuangfengzhai").unwrap();
+        assert!(map.direction.is_none());
+        assert_eq!(map.grass_shadow_ambient, 0.65);
+        assert_eq!(mi.sun("other").unwrap().grass_shadow_ambient, 1.0);
     }
 }

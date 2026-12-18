@@ -6,13 +6,13 @@ use super::{
     render_object::VulkanRenderObject,
     shadow_map::{
         CASCADE_COUNT, CASCADE_SPLIT_LAMBDA, CascadeVolume, SHADOW_FAR_CAP, cascade_view_proj,
-        cascade_volume,
+        cascade_volume, light_basis,
     },
     uniform_buffers::PerInstanceUniformBuffer,
 };
 use crate::{
     comdef::{IBillboardComponent, IEntity, IEntityExt},
-    components::billboard::{BillboardComponent, billboard_shadow_matrix},
+    components::billboard::BillboardComponent,
     math::{Mat44, Vec3},
     rendering::{BlendMode, RenderObject, ShaderProgram},
     scene::Camera,
@@ -91,9 +91,11 @@ impl FrameScratch {
         &mut self,
         entities: &[ComRc<IEntity>],
         camera: &Camera,
-        shadows_enabled: bool,
+        shadow_sun: Option<Vec3>,
     ) {
         self.clear_scene();
+        let shadow_basis = shadow_sun.map(light_basis);
+        let shadows_enabled = shadow_basis.is_some();
 
         let eye = camera.transform().position();
         let camera_matrix = camera.transform().matrix();
@@ -120,22 +122,25 @@ impl FrameScratch {
                 continue;
             };
             let world = *entity.world_transform().matrix();
-            let (crown, shadow_mat) =
+            let (crown, tree_lod, shadow_mat, light_facing_shadow) =
                 if let Some(billboard) = entity.get_component(IBillboardComponent::uuid()) {
                     let transform = entity.transform();
                     let local = transform.borrow();
+                    let billboard = billboard.inner::<BillboardComponent>();
                     let crown = billboard
-                        .inner::<BillboardComponent>()
                         .crown_direction(&world, local.matrix())
                         .unwrap_or(Vec3::UP);
-                    let shadow = if shadows_enabled {
-                        billboard_shadow_matrix(&world, local.matrix())
-                    } else {
-                        world
-                    };
-                    (crown, shadow)
+                    let shadow = shadow_basis.as_ref().map_or(world, |light| {
+                        billboard.shadow_matrix(&world, local.matrix(), light.matrix())
+                    });
+                    (
+                        crown,
+                        billboard.static_lod(),
+                        shadow,
+                        billboard.casts_light_facing_shadow(),
+                    )
                 } else {
-                    (Vec3::UP, world)
+                    (Vec3::UP, false, world, false)
                 };
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
                 let world = if vro.material().key().program == ShaderProgram::Pal3SceneSprite {
@@ -163,21 +168,27 @@ impl FrameScratch {
                 if !visible {
                     culled_count += 1;
                 }
-                let instance = PerInstanceUniformBuffer::with_crown(&world, crown);
+                let caster_aabb = if shadows_enabled && light_facing_shadow {
+                    vro.local_aabb()
+                        .map(|(lmin, lmax)| crate::math::transform_aabb(lmin, lmax, &shadow_mat))
+                } else {
+                    world_aabb
+                };
+                let instance = PerInstanceUniformBuffer::with_crown(&world, crown, tree_lod);
                 match vro.material().key().blend {
                     BlendMode::Opaque => {
                         let casts = shadows_enabled && !vro.material().params().fog_exempt;
                         if casts {
                             self.caster_candidates_opaque.push((
                                 vro.clone(),
-                                world_aabb,
+                                caster_aabb,
                                 shadow_mat,
                             ));
                         }
                         if visible {
                             if casts {
                                 accumulate_caster_band(
-                                    world_aabb,
+                                    caster_aabb,
                                     &camera_world,
                                     &cam_fwd,
                                     band_min_depth,
@@ -193,14 +204,14 @@ impl FrameScratch {
                         if shadows_enabled {
                             self.caster_candidates_cutout.push((
                                 vro.clone(),
-                                world_aabb,
+                                caster_aabb,
                                 shadow_mat,
                             ));
                         }
                         if visible {
                             if shadows_enabled {
                                 accumulate_caster_band(
-                                    world_aabb,
+                                    caster_aabb,
                                     &camera_world,
                                     &cam_fwd,
                                     band_min_depth,
@@ -220,23 +231,28 @@ impl FrameScratch {
                     | BlendMode::SourceDestinationAlpha
                     | BlendMode::AlphaScreen
                     | BlendMode::ColorScreen => {
-                        if !visible {
-                            continue;
-                        }
-                        if shadows_enabled && vro.material().params().casts_shadow {
+                        if shadows_enabled
+                            && (visible || light_facing_shadow)
+                            && vro.material().params().casts_shadow
+                        {
                             self.caster_candidates_cutout.push((
                                 vro.clone(),
-                                world_aabb,
+                                caster_aabb,
                                 shadow_mat,
                             ));
-                            accumulate_caster_band(
-                                world_aabb,
-                                &camera_world,
-                                &cam_fwd,
-                                band_min_depth,
-                                &mut band_near,
-                                &mut band_far,
-                            );
+                            if visible {
+                                accumulate_caster_band(
+                                    caster_aabb,
+                                    &camera_world,
+                                    &cam_fwd,
+                                    band_min_depth,
+                                    &mut band_near,
+                                    &mut band_far,
+                                );
+                            }
+                        }
+                        if !visible {
+                            continue;
                         }
                         let c = vro.local_centroid();
                         let m = world.floats();

@@ -68,7 +68,7 @@ type SceneLightsSnapshot = (
     Vec<SceneLightShading>,
     f32,
     Option<crate::scene::Pal3Fog>,
-    Option<[f32; 3]>,
+    Option<([f32; 3], f32)>,
 );
 
 pub struct VulkanRenderingEngine {
@@ -295,7 +295,7 @@ impl RenderingEngine for VulkanRenderingEngine {
 
         // Editor render-target preview doesn't run a shadow pass.
         self.scratch
-            .bucketize_visible(&entities, &scene.camera(), false);
+            .bucketize_visible(&entities, &scene.camera(), None);
         let (
             ambient,
             gpu_lights,
@@ -306,7 +306,7 @@ impl RenderingEngine for VulkanRenderingEngine {
             pal3_lights,
             pal3_emissive_factor,
             pal3_fog,
-            grass_color,
+            grass_lighting,
         ) = Self::collect_scene_lights(&scene);
         let elapsed = engine_elapsed();
         target
@@ -327,7 +327,7 @@ impl RenderingEngine for VulkanRenderingEngine {
         ubo.set_pal3_fog(pal3_fog);
         ubo.set_pal3_emissive_factor(pal3_emissive_factor);
         ubo.set_time(shader_time_seconds(elapsed));
-        ubo.set_grass_color(grass_color);
+        ubo.set_grass_lighting(grass_lighting);
         target.uniform_buffer_mut().copy_memory_from(&[ubo]);
 
         // Record + submit the offscreen pass.
@@ -774,7 +774,9 @@ impl VulkanRenderingEngine {
                 .collect(),
             lighting.pal3_emissive_factor,
             lighting.pal3_fog,
-            lighting.grass_color,
+            lighting
+                .grass_color
+                .map(|rgb| (rgb, lighting.grass_shadow_ambient.unwrap_or(1.0))),
         )
     }
 
@@ -800,14 +802,16 @@ impl VulkanRenderingEngine {
 
         // Shadows run only when the scene has a directional sun (and a camera
         // to derive the light frustum focus from).
-        let shadows_enabled = camera.is_some() && lighting.2.is_some() && lighting.4;
+        let shadow_sun = lighting
+            .2
+            .filter(|_| camera.is_some() && lighting.4)
+            .map(|(dir, _)| Vec3::new(dir[0], dir[1], dir[2]));
 
         // Cull and bucketize visible render objects BEFORE preparing per-frame
         // UBOs so off-screen geometry skips matrix uploads and material/object
         // bookkeeping entirely.
         if let Some(cam) = camera {
-            self.scratch
-                .bucketize_visible(&entities, cam, shadows_enabled);
+            self.scratch.bucketize_visible(&entities, cam, shadow_sun);
         } else {
             self.scratch.clear_scene();
         }
@@ -816,15 +820,9 @@ impl VulkanRenderingEngine {
         // cull the shadow casters against each cascade's light-space volume
         // BEFORE preparing `DrawFrame` so surviving casters get their shadow
         // matrices uploaded too.
-        let cascade_data = if shadows_enabled {
-            let (Some(cam), Some((sun_dir, _))) = (camera, lighting.2) else {
-                unreachable!()
-            };
-            let (matrices, splits, volumes) = super::culling::compute_cascades(
-                cam,
-                Vec3::new(sun_dir[0], sun_dir[1], sun_dir[2]),
-                self.scratch.caster_band,
-            );
+        let cascade_data = if let (Some(cam), Some(sun_dir)) = (camera, shadow_sun) {
+            let (matrices, splits, volumes) =
+                super::culling::compute_cascades(cam, sun_dir, self.scratch.caster_band);
             self.scratch.cull_shadow_casters(&volumes);
             Some((matrices, splits))
         } else {
@@ -907,7 +905,7 @@ impl VulkanRenderingEngine {
                 ubo.set_pal3_fog(lighting.8);
                 ubo.set_pal3_emissive_factor(lighting.7);
                 ubo.set_time(time_s);
-                ubo.set_grass_color(lighting.9);
+                ubo.set_grass_lighting(lighting.9);
                 if let Some(s) = shadow_tuple {
                     ubo.set_shadow(Some(s));
                 }
@@ -921,7 +919,7 @@ impl VulkanRenderingEngine {
                     r.set_pal3_fog(lighting.8);
                     r.set_pal3_emissive_factor(lighting.7);
                     r.set_time(time_s);
-                    r.set_grass_color(lighting.9);
+                    r.set_grass_lighting(lighting.9);
                     if let Some(s) = shadow_tuple {
                         r.set_shadow(Some(s));
                     }
@@ -946,7 +944,7 @@ impl VulkanRenderingEngine {
                 &self.draw_frames[frame],
                 viewport,
                 ui_frame,
-                shadows_enabled,
+                shadow_sun.is_some(),
                 lighting.5,
                 water_reflection_ubo.as_ref(),
             )

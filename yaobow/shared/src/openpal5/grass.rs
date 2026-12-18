@@ -212,7 +212,10 @@ struct Mesh {
 mod tests {
     use super::*;
     use common::store_ext::StoreExt2;
-    use fileformats::pal5::mp::{MpFile, MpGrassInstance};
+    use fileformats::pal5::{
+        mapinfo::MapInfoFile,
+        mp::{MpFile, MpGrassInstance},
+    };
 
     #[test]
     fn placement_emits_three_jittered_cards_with_authored_uvs() {
@@ -288,6 +291,12 @@ mod tests {
         let config = vfs.read_to_end(CONFIG_PATH).unwrap();
         let atlases = parse_atlases(std::str::from_utf8(&config).unwrap()).unwrap();
         let variation = decode_variation(&vfs.read_to_end(VARIATION_PATH).unwrap()).unwrap();
+        let map_info = vfs.read_to_end("/Config/Data/MapInfo.ini").unwrap();
+        let maps = MapInfoFile::parse(&String::from_utf8_lossy(&map_info));
+        assert_eq!(
+            maps.sun("kuangfengzhai").unwrap().grass_shadow_ambient,
+            0.65
+        );
 
         for (map, expected) in [
             ("kuangfengzhai", &[(51, 120), (52, 2144)][..]),

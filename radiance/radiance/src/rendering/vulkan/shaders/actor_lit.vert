@@ -40,7 +40,7 @@ layout(location = 2) in vec2 inTexCoord;
 layout(location = 0) out vec2 fragTexCoord;
 layout(location = 1) out vec3 fragWorldPos;
 layout(location = 2) out vec3 fragNormal;
-layout(location = 3) flat out vec3 fragCrownDirection;
+layout(location = 3) flat out vec4 fragCrownDirection;
 layout(location = 4) out vec4 fragPointAndNdl;
 layout(location = 5) out vec3 fragDiffuse;
 layout(location = 6) out vec3 fragGloss;
@@ -59,7 +59,7 @@ void main() {
 
     fragWorldPos = world.xyz;
     fragNormal = normalize(normal * mat3(perInstanceUbo.model));
-    fragCrownDirection = perInstanceUbo.crownDirection.xyz;
+    fragCrownDirection = perInstanceUbo.crownDirection;
     fragTexCoord = inTexCoord * mat.uv_xform.xy + mat.uv_xform.zw;
 
     if (VERTEX_GLOSS) {

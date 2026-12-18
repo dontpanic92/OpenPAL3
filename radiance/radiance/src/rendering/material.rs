@@ -679,9 +679,8 @@ fn single_texture_material(
 /// second texcoord set (`inTexCoord2.x`) over the per-frame `time` uniform. `wind_strength` is
 /// the max tip displacement in world units and `wind_speed` the oscillation
 /// rate (radians/sec); both reach the vertex shader via
-/// `MaterialParams.uv_xform.xy`. The fragment stage computes
-/// `rgb = sampled.rgb * tint.rgb * tint.a`, `a = sampled.a * tint.a`, so
-/// `tint.rgb` is a colour multiplier and `tint.a` an overall coverage gain.
+/// `MaterialParams.uv_xform.xy`. The fragment stage applies the scene's grass
+/// lighting and material tint; `tint.a` controls coverage for blended grass.
 pub struct GrassMaterialDef;
 impl GrassMaterialDef {
     /// Flat ground-grass patch material from raw `cao###` `.dds` bytes (radiance
@@ -744,6 +743,9 @@ impl GrassMaterialDef {
         let mut params = MaterialParams::default();
         params.tint = tint;
         params.uv_scale = [wind_strength, wind_speed];
+        if blend == BlendMode::AlphaTest {
+            params.shadow_alpha_ref = 0.1;
+        }
 
         MaterialDef::builder(ShaderProgram::GrassWind)
             .debug_name(texture_name)

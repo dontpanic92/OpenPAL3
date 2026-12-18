@@ -106,6 +106,7 @@ pub struct AssetLoader {
     texture_resolver: Pal5TextureResolver,
     title_lighting: bool,
     retail_pal5_scene: bool,
+    tree_lod: bool,
     foliage_resolver: Option<Pal5FoliageResolver>,
     /// Parsed `.dff` clump cache keyed by normalised VFS path. PAL5 `.nod`
     /// scenes instantiate the same trees/rocks/props dozens to hundreds of
@@ -138,6 +139,11 @@ impl AssetLoader {
     ) -> Rc<Self> {
         let (index, animation_paths) = load_role_tables(&vfs);
         let foliage_resolver = load_foliage_resolver(&vfs);
+        let tree_lod = retail_pal5_scene
+            && vfs
+                .read_to_end("/Config/option.ini")
+                .ok()
+                .is_some_and(|options| tree_lod_enabled(&String::from_utf8_lossy(&options)));
         let npc_models = load_npc_models(&vfs);
         let npc_names = load_npc_names(&vfs);
         let (map_names, map_scripts) = load_map_info(&vfs);
@@ -161,6 +167,7 @@ impl AssetLoader {
             texture_resolver: Pal5TextureResolver {},
             title_lighting,
             retail_pal5_scene,
+            tree_lod,
             foliage_resolver,
             dff_cache: RefCell::new(HashMap::new()),
             uva_cache: RefCell::new(HashMap::new()),
@@ -405,15 +412,16 @@ impl AssetLoader {
         }
     }
 
-    /// The directional sun for a map, sourced from `Config/Data.pkg`'s
-    /// `MapInfo.ini`. PAL5 stores the sun direction here (`sunX/sunY/sunZ`),
-    /// **not** in `envinfo.env`. Most maps ship no sun and use the near-
-    /// overhead engine default; `None` means "use the overhead default".
-    pub fn load_map_sun(&self, map_name: &str) -> Option<[f32; 3]> {
+    /// Read the optional sun direction and grass shadow ambient from `MapInfo.ini`.
+    /// Maps without an authored direction use the engine's near-overhead default.
+    pub(super) fn load_map_lighting(
+        &self,
+        map_name: &str,
+    ) -> Option<fileformats::pal5::mapinfo::MapSun> {
         use fileformats::pal5::mapinfo::MapInfoFile;
         let raw = self.vfs.read_to_end("/Config/Data/MapInfo.ini").ok()?;
         let text = String::from_utf8_lossy(&raw);
-        MapInfoFile::parse(&text).sun(map_name)?.direction
+        MapInfoFile::parse(&text).sun(map_name).cloned()
     }
 
     pub fn load_model(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
@@ -521,6 +529,7 @@ impl AssetLoader {
                     BillboardLighting {
                         crown_lift: 20.0,
                         shadow_alpha_ref: 0.8,
+                        static_lod: self.tree_lod,
                     },
                 ),
                 fog_exempt,
@@ -732,6 +741,21 @@ fn load_path_list(vfs: &MiniFs, path: &str) -> HashMap<i32, String> {
         .collect()
 }
 
+fn tree_lod_enabled(options: &str) -> bool {
+    let mut video = false;
+    for line in options.lines().map(str::trim) {
+        if line.starts_with('[') {
+            video = line.eq_ignore_ascii_case("[video]");
+        } else if video
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("TerrainQuality")
+        {
+            return value.trim().parse::<u32>().is_ok_and(|quality| quality < 3);
+        }
+    }
+    false
+}
+
 fn load_foliage_resolver(vfs: &MiniFs) -> Option<Pal5FoliageResolver> {
     use fileformats::pal5::uvlist::UvListFile;
     let path = "/Config/uvlist.tb";
@@ -818,6 +842,16 @@ fn load_role_table(
 mod tests {
     use super::*;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
+
+    #[test]
+    fn tree_lod_uses_terrain_quality_not_model_lod() {
+        assert!(tree_lod_enabled("[video]\nTerrainQuality=2\nModelLOD=0"));
+        assert!(!tree_lod_enabled("[video]\nTerrainQuality=3\nModelLOD=1"));
+        assert!(!tree_lod_enabled(
+            "[system]\nTerrainQuality=1\n[video]\nModelLOD=1"
+        ));
+        assert!(!tree_lod_enabled("[video]\nTerrainQuality=?"));
+    }
 
     fn card(atlas: &str) -> UvListEntry {
         UvListEntry {
