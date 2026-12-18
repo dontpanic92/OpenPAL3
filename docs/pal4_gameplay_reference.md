@@ -8499,7 +8499,17 @@ The original HP damage, HP recovery and MP recovery numbers share a
 Executing the original update at `0x004c2390` yielded alpha 0.75 at
 0.75 seconds, 0.5 at 1 second, and zero at expiry. Yaobow applies the
 same curve to bitmap digits and fallback text; item counts stay opaque.
-This does not establish popup multiplicity or action-camera framing.
+
+The combat resource listener (`0x0053fa50`, registered for both
+resource-change messages at `0x0053f244` and `0x0053f26b`) queues the
+HP damage number on the actor. The counter notification separately
+queues the `fangji` sprite (`0x0053fe50..0x0053ff34`); it does not
+queue a damage number. The joint notification records the participants
+(`0x0054c250`) and its continuation starts a QuickAttack
+(`0x0054c2f0..0x0054c311`), not another numeric popup. Yaobow retains
+the follow-up cues but no longer repeats the attack number in them.
+Ordinary-hit event ordering, popup stacking and live camera framing
+remain separate from this verified distinction.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

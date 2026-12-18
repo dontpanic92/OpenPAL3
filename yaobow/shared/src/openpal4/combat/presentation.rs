@@ -1090,7 +1090,7 @@ impl CombatPresentation {
                     leader,
                     partner,
                     target,
-                    damage,
+                    ..
                 } => {
                     let run_a = self.trigger_lunge(*leader, *target, "Z03");
                     let run_b = self.trigger_lunge(*partner, *target, "Z03");
@@ -1114,7 +1114,7 @@ impl CombatPresentation {
                         wait_for_eft_atk: false,
                         target_id: *target,
                         react_clip: Some(native_reaction_clip(true, false)),
-                        popup: Some((format!("合击 -{}", damage), PopupKind::Crit)),
+                        popup: None,
                         vfx: Some((VfxKind::ElementalRing, [1.0, 0.78, 0.24, 0.95], 0.65)),
                         effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.65)),
                         authored_eft: None,
@@ -1125,9 +1125,7 @@ impl CombatPresentation {
                     self.cam_shake_intensity = 9.0;
                 }
                 CombatEvent::CounterAttack {
-                    attacker,
-                    target,
-                    damage,
+                    attacker, target, ..
                 } => {
                     let is_ranged = self.actors.get(attacker).is_some_and(|a| a.ranged_weapon);
                     let run_out = if is_ranged {
@@ -1137,8 +1135,7 @@ impl CombatPresentation {
                         self.trigger_lunge(*attacker, *target, "Z03")
                     };
                     let hit_delay = run_out + self.amf_atk_tick(*attacker, "Z03").unwrap_or(0.26);
-                    // Native `ae_react_attack` (`pal4_dump.exe` `0x53fedf`): `zi0/fangji` on the
-                    // counter-attacker, and bitmap damage number on the struck target at hit beat.
+                    // `ae_react_attack` adds only `zi0/fangji`; the hit owns the damage number.
                     self.push_popup(*attacker, "反击".to_string(), PopupKind::Counter, sim);
                     let mut sfx = Vec::new();
                     if let Some(s) = self.resolve_attack_impact_sfx(*attacker, sim, catalog) {
@@ -1152,7 +1149,7 @@ impl CombatPresentation {
                         wait_for_eft_atk: false,
                         target_id: *target,
                         react_clip: Some(native_reaction_clip(true, false)),
-                        popup: Some((format!("-{}", damage), PopupKind::Damage)),
+                        popup: None,
                         vfx: Some((VfxKind::SlashImpact, [1.0, 0.82, 0.45, 0.88], 0.38)),
                         effect_3d: None,
                         authored_eft: None,
@@ -4483,6 +4480,72 @@ mod tests {
             player.update(0.1);
         }
         assert_eq!(player.pending_sounds, vec!["WE160.wav"; 8]);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn follow_up_notifications_do_not_add_another_damage_number() {
+        use super::super::catalog::MonsterDefinition;
+        use super::super::state::{BattleConfig, Combatant};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            id: 2,
+            model: "101".into(),
+            ..Default::default()
+        };
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(def.id, def.clone());
+        let catalog = Rc::new(catalog);
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            catalog.clone(),
+            (0..3)
+                .map(|slot| Combatant::from_monster(slot as CombatantId, slot, &def, 0.0))
+                .collect(),
+            BattleConfig::default(),
+        );
+        for follow_up in [
+            CombatEvent::CounterAttack {
+                attacker: 1,
+                target: 2,
+                damage: 28,
+            },
+            CombatEvent::JointAttackTriggered {
+                leader: 0,
+                partner: 1,
+                target: 2,
+                damage: 28,
+            },
+        ] {
+            let mut presentation =
+                CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            presentation.on_events(
+                &[
+                    CombatEvent::AttackPerformed {
+                        attacker: 1,
+                        target: 2,
+                        protected_by: None,
+                        hit: true,
+                        blocked: false,
+                        crit: false,
+                        damage: 28,
+                        reflect_damage: 0,
+                    },
+                    follow_up,
+                ],
+                &sim,
+                &catalog,
+            );
+            let numbers: Vec<_> = presentation
+                .pending_hit_cues
+                .iter()
+                .filter_map(|cue| cue.popup.as_ref().map(|(text, _)| text.as_str()))
+                .collect();
+            assert_eq!(numbers, ["-28"]);
+        }
     }
 
     #[test]
