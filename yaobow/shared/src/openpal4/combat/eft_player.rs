@@ -2196,11 +2196,17 @@ fn update_instance(
                 ..
             } => {
                 let target = clock.position_target.unwrap_or(*target);
-                if has_persistent_position(&inst.effect.objects[task.object_index].kind) {
+                let kind = &inst.effect.objects[task.object_index].kind;
+                if has_persistent_position(kind) {
                     let mut params = EftVectorTaskParams::from_task(task);
                     params.target = target;
                     params.stop_target = target;
-                    let can_face = modifiers.face_target && obj_rt.sub_instance.is_some();
+                    let can_face = modifiers.face_target
+                        && match kind {
+                            EftObjectKind::SubEffect(_) => obj_rt.sub_instance.is_some(),
+                            EftObjectKind::Clump(_) => obj_rt.entity.is_some(),
+                            _ => false,
+                        };
                     let mut facing_target = None;
                     if just_started {
                         let state =
@@ -2231,7 +2237,7 @@ fn update_instance(
                         let fixed = clock
                             .position_fixed_rotation
                             .unwrap_or(modifiers.fixed_rotation);
-                        obj_rt.cur_rot = sub_effect_facing_rotation(
+                        obj_rt.cur_rot = position_facing_rotation(
                             obj_rt.cur_pos,
                             vec3_from(facing_target),
                             obj_rt.cur_scale,
@@ -2240,8 +2246,7 @@ fn update_instance(
                     }
                     continue;
                 }
-                if let EftObjectKind::Camera(camera) = &inst.effect.objects[task.object_index].kind
-                {
+                if let EftObjectKind::Camera(camera) = kind {
                     if *rollback {
                         let mut params = EftVectorTaskParams::from_task(task);
                         params.target = target;
@@ -2724,17 +2729,22 @@ fn update_instance(
             }
             entity.set_visible(obj_rt.visible);
             if obj_rt.visible {
-                let mut xform = Transform::new();
-                xform.set_position(&world_pos);
-                let rot_y = inst.yaw_rad + obj_rt.cur_rot.y.to_radians();
-                if rot_y.abs() > 1e-4 {
-                    xform.rotate_axis_angle(&Vec3::UP, rot_y);
-                }
                 let sx = eff_scale.x.clamp(0.05, 12.0);
                 let sy = eff_scale.y.clamp(0.05, 12.0);
                 let sz = eff_scale.z.clamp(0.05, 12.0);
-                xform.scale_local(&Vec3::new(sx, sy, sz));
-                entity.transform().borrow_mut().set_matrix(*xform.matrix());
+                let mut parent = Transform::new();
+                parent
+                    .translate(&world_pos)
+                    .rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad);
+                let orientation = particle_emitter_matrix(
+                    Vec3::new(0.0, 0.0, 0.0),
+                    obj_rt.cur_rot,
+                    Vec3::new(sx, sy, sz),
+                );
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .set_matrix(Mat44::multiplied(parent.matrix(), &orientation));
             }
         }
 
@@ -3017,7 +3027,7 @@ fn camera_frame_euler(right: Vec3, up: Vec3, forward: Vec3) -> Vec3 {
     Vec3::new(degrees(pitch), degrees(yaw), degrees(roll))
 }
 
-fn sub_effect_facing_rotation(position: Vec3, target: Vec3, scale: Vec3, fixed: Vec3) -> Vec3 {
+fn position_facing_rotation(position: Vec3, target: Vec3, scale: Vec3, fixed: Vec3) -> Vec3 {
     let forward = Vec3::normalized(&Vec3::sub(&target, &position));
     let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
     let up = Vec3::normalized(&Vec3::cross(&forward, &right));
@@ -7638,6 +7648,76 @@ mod tests {
         player.update(0.0);
         let pos = player.collect_sprites()[0].world_pos;
         assert_eq!([pos.x, pos.y, pos.z], [10.0, 20.0, 30.0]);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_XS001.eft; set PAL4_ASSET_ROOT"]
+    fn eft_clump_position_facing_publishes_the_shipped_ice_model_pitch() {
+        use crate::openpal4::random::EftBiasRandom;
+        use fileformats::pal4::eft::EftFile;
+
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/H_XS001.eft");
+        let authored = EftFile::read(&std::fs::read(file).unwrap())
+            .unwrap()
+            .decode();
+        let (def, mut task) = authored
+            .tasks
+            .into_iter()
+            .find_map(|task| {
+                let def = &authored.objects[task.object_index];
+                match (&def.kind, &task.kind) {
+                    (EftObjectKind::Clump(_), EftTaskKind::Position { modifiers, .. })
+                        if modifiers.face_target =>
+                    {
+                        Some((def, task))
+                    }
+                    _ => None,
+                }
+            })
+            .unwrap();
+        let EftObjectKind::Clump(clump) = &def.kind else {
+            unreachable!();
+        };
+        assert!(!clump.dummy);
+
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+        instance.yaw_rad = 0.0;
+        let object = &mut instance.objects[0];
+        object.cur_pos = vec3_from(clump.position);
+        object.cur_scale = vec3_from(clump.scale);
+        object.sub_instance = None;
+        let entity = CoreEntity::create("ice-clump-facing".into(), false);
+        object.entity = Some(entity.clone());
+
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.objects[0] = def.clone();
+        task.object_index = 0;
+        effect.tasks = vec![task];
+        sample_position_targets(
+            &instance.effect,
+            &mut instance.task_clocks,
+            &EftBiasRandom::seeded(1),
+        );
+        keep_position_fixture_visible(instance);
+
+        for (dt, expected) in [
+            (0.0, [63.0, -56.0, 9.0]),
+            (0.2, [-10.873108, 6.3243103, 5.569458]),
+        ] {
+            player.update(dt);
+            let transform = entity.transform();
+            let transform = transform.borrow();
+            let pos = transform.position();
+            assert_eq!([pos.x, pos.y, pos.z], expected);
+            let matrix = transform.matrix();
+            // Forward axis reconstructed from the native model Euler write.
+            for (row, axis) in [-0.485939, -0.115560, -0.022568].into_iter().enumerate() {
+                assert!((matrix[row][2] - axis).abs() < 0.001);
+            }
+        }
     }
 
     #[test]

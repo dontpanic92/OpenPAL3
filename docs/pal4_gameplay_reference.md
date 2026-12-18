@@ -9390,7 +9390,7 @@ as positive-only. It loads `Attr_Task_Position_Rot_Fixed_{x,y,z}` and
 the `Attr_Task_Position_Pos_Bias_{x,y,z}` and
 `Attr_Task_Position_Rot_Bias_{x,y,z}` vectors. The decoder preserves
 these values. Combat playback applies the sampled absolute destination
-and supports facing rotation on nested EffectObjects.
+and supports facing rotation on EffectObjects and Clumps.
 
 The reader samples position bias on X/Y/Z only in absolute mode and
 rotation bias on X/Y/Z regardless of mode or facing. It uses
@@ -9432,8 +9432,19 @@ Stop does not clear the rotation. The regression compares both startup
 paths with the original adapter emulated using a minimal frame and
 substituted RenderWare normalization and matrix callbacks. It also
 checks the yaw reaching the nested player and relative refacing.
-The nested player still propagates yaw only; full parent-frame
-pitch/roll, other object adapters, and live visual comparison remain open.
+Clump exposes the same capability at `+0x38`, vtable `0x0084b31c`.
+The basis builder (`0x0060a7a0`) reads the model's local position at
+`+0xac` and invokes the same Euler conversion before writing absolute
+rotation. The model writer (`0x00665990`) rebuilds all three Euler axes;
+Yaobow no longer discards Clump pitch and roll at mesh publication.
+The first ice Clump in `H_XS001`, using bias seed 1, wrote
+`(193.36305, 272.659, 180)` in adapter emulation with substituted
+RenderWare callbacks. A shipped-asset regression checks the forward
+axis on the scene entity at Start and after the absolute position snap.
+Camera's query (`0x006063d0`) returns no interface, including for the
+flagged task in `H_TY04.1`, so the flag leaves Camera facing unchanged.
+Full parent-frame orientation for all nested renderables, other object
+adapters, and live visual comparison remain open.
 
 ### EFT DecressTask particle emission controls
 
