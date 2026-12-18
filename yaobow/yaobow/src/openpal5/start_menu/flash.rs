@@ -2,8 +2,10 @@ use common::store_ext::StoreExt2;
 use mini_fs::MiniFs;
 
 pub const SCENE_REVEAL_SEC: f32 = 14.1;
+pub const MENU_READY_SEC: f32 = SCENE_REVEAL_SEC + 45.0 * FRAME_INTERVAL_SEC;
 const FRAME_INTERVAL_SEC: f32 = 0.030;
-const TITLE_EFFECTS: &[u32] = &[20, 21, 22, 23, 27, 28, 29, 30, 31, 32];
+const TITLE_EFFECTS: &[u32] = &[20, 21, 22, 23, 25, 27, 28, 29, 30, 31, 32];
+pub const DISSOLVE_LEVELS: usize = 16;
 
 // Relative title-event times observed in the original, rounded to its update ticks.
 const INTRO_EVENTS: &[(f32, u32)] = &[
@@ -24,9 +26,6 @@ const INTRO_EVENTS: &[(f32, u32)] = &[
 pub struct FlashFrame {
     pub frame: f32,
     pub alpha: f32,
-    pub red: f32,
-    pub green: f32,
-    pub blue: f32,
     pub x0: f32,
     pub y0: f32,
     pub x1: f32,
@@ -38,6 +37,8 @@ pub struct FlashFrame {
 pub struct FlashTrack {
     pub effect_id: u32,
     pub sprite_id: u32,
+    pub mask_id: Option<u32>,
+    pub additive: bool,
     pub frames: Vec<FlashFrame>,
 }
 
@@ -61,33 +62,98 @@ impl FlashTimeline {
         Ok(Self { tracks })
     }
 
-    pub fn sample(&self, elapsed_sec: f32) -> Vec<(u32, FlashFrame)> {
+    pub fn sample(
+        &self,
+        elapsed_sec: f32,
+    ) -> impl Iterator<Item = (&FlashTrack, FlashFrame, usize)> {
         INTRO_EVENTS
             .iter()
-            .filter(|&&(start, _)| {
+            .filter(move |&&(start, _)| {
                 elapsed_sec >= start
                     && (start >= SCENE_REVEAL_SEC || elapsed_sec < SCENE_REVEAL_SEC)
             })
-            .flat_map(|&(start, effect_id)| {
-                let frame = ((elapsed_sec - start) / FRAME_INTERVAL_SEC).round();
+            .flat_map(move |&(start, effect_id)| {
+                let age = elapsed_sec - start;
+                let frame = (age / FRAME_INTERVAL_SEC).round();
                 self.tracks
                     .iter()
+                    .rev()
                     .filter(move |track| track.effect_id == effect_id)
                     .filter_map(move |track| {
-                        sample_track(track, frame).map(|sample| (track.sprite_id, sample))
+                        sample_track(track, frame)
+                            .map(|sample| (track, sample, dissolve_level(effect_id, age)))
                     })
             })
-            .filter(|(_, frame)| frame.alpha > 0.0)
-            .collect()
+            .filter(|(_, frame, _)| frame.alpha > 0.0)
     }
 
-    pub fn sample_final_logo(&self) -> Vec<(u32, FlashFrame)> {
+    pub fn button_reveal(&self, index: usize, has_dlc: bool, elapsed: f32) -> (f32, f32) {
+        // The shipped six-button reveal has separate plate and glyph tracks.
+        // Use the glyph timing with the live button artwork, including DLC.
+        const GLYPHS: [u32; 6] = [10449, 10450, 10451, 10452, 10453, 10454];
+        let stock_index = index.saturating_sub(usize::from(has_dlc));
+        let Some(&sprite) = GLYPHS.get(stock_index) else {
+            return (1.0, 1.0);
+        };
+        let offset = if has_dlc && index == 0 { 3.0 } else { 0.0 };
+        let frame = 85.0 + offset + ((elapsed - SCENE_REVEAL_SEC) / FRAME_INTERVAL_SEC).round();
         self.tracks
             .iter()
-            .filter(|track| track.effect_id == 31)
-            .filter_map(|track| track.frames.last().map(|frame| (track.sprite_id, *frame)))
-            .collect()
+            .find(|track| track.effect_id == 25 && track.sprite_id == sprite)
+            .and_then(|track| {
+                let sample = sample_track(track, frame)?;
+                let last = track.frames.last()?;
+                let scale = (sample.x1 - sample.x0) / (last.x1 - last.x0);
+                Some((sample.alpha, scale))
+            })
+            .unwrap_or((1.0, 1.0))
     }
+}
+
+fn dissolve_level(effect: u32, age: f32) -> usize {
+    // The original threshold accumulates per update. Sample the live title's
+    // curve in clip time instead of making the dissolve depend on Yaobow's FPS.
+    let curve: &[(f32, f32)] = match effect {
+        20 => &[
+            (0., 1.),
+            (0.136, 0.992),
+            (0.214, 0.707),
+            (0.266, 0.421),
+            (0.344, 0.103),
+            (0.370, 0.),
+        ],
+        21 => &[
+            (0., 1.),
+            (0.104, 0.897),
+            (0.208, 0.733),
+            (0.286, 0.462),
+            (0.364, 0.220),
+            (0.416, 0.),
+        ],
+        22 => &[
+            (0., 1.),
+            (0.104, 0.958),
+            (0.208, 0.866),
+            (0.312, 0.728),
+            (0.416, 0.446),
+            (0.520, 0.180),
+            (0.572, 0.),
+        ],
+        _ => return 0,
+    };
+    let threshold = curve
+        .windows(2)
+        .find_map(|pair| {
+            let [(t0, a0), (t1, a1)] = [pair[0], pair[1]];
+            (age < t1).then(|| a0 + (a1 - a0) * (age - t0) / (t1 - t0))
+        })
+        .unwrap_or(0.0);
+    (threshold * (DISSOLVE_LEVELS - 1) as f32).round() as usize
+}
+
+pub fn masked_alpha(source: u8, mask: u8, level: usize) -> u8 {
+    let threshold = level as f32 / (DISSOLVE_LEVELS - 1) as f32;
+    ((3.0 * (source as f32 / 255.0 - threshold)).clamp(0.0, 1.0) * mask as f32).round() as u8
 }
 
 fn flash_file_for_id(ini: &str, requested: u32) -> Option<&str> {
@@ -120,7 +186,7 @@ fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
             index += 1;
             continue;
         }
-        let Some((sprite_id, frame)) =
+        let Some((sprite_id, mask_id, additive, frame)) =
             parse_header(header, lines[index + 1..index + 5].try_into()?)
         else {
             index += 1;
@@ -132,6 +198,8 @@ fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
             tracks.push(FlashTrack {
                 effect_id,
                 sprite_id,
+                mask_id,
+                additive,
                 frames: vec![frame],
             });
         }
@@ -143,37 +211,44 @@ fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
     Ok(tracks)
 }
 
-fn parse_header(header: &str, bounds: [&str; 4]) -> Option<(u32, FlashFrame)> {
+fn parse_header(header: &str, bounds: [&str; 4]) -> Option<(u32, Option<u32>, bool, FlashFrame)> {
     let (prefix, values) = header.rsplit_once('$')?;
     let semicolon: Vec<_> = values.split(';').collect();
     if semicolon.len() < 10 {
         return None;
     }
-    let nested_id: u32 = semicolon[0].parse().ok()?;
-    let sprite_id = if nested_id == 0 {
-        prefix.rsplit('$').next()?.parse().ok()?
-    } else {
-        nested_id
+    let (sprite_id, mask_id, additive) = match semicolon[0] {
+        "0" | "1" => (
+            prefix.rsplit('$').next()?.parse().ok()?,
+            None,
+            semicolon[0] == "1",
+        ),
+        mask => {
+            let (primary, mode) = prefix.rsplit_once('$')?;
+            if mode != "4" {
+                return None;
+            }
+            (
+                primary.rsplit('$').next()?.parse().ok()?,
+                Some(mask.parse().ok()?),
+                false,
+            )
+        }
     };
     let frame = semicolon[4].parse().ok()?;
     let opacity: f32 = semicolon[5].parse().ok()?;
     let rotation: f32 = semicolon[6].parse().ok()?;
-    let color = semicolon[9..].join(";");
-    let red = find_named_float(&color, "redMultiplier").unwrap_or(1.0);
-    let green = find_named_float(&color, "greenMultiplier").unwrap_or(1.0);
-    let blue = find_named_float(&color, "blueMultiplier").unwrap_or(1.0);
     let y_a: f32 = bounds[0].trim().parse().ok()?;
     let y_b: f32 = bounds[1].trim().parse().ok()?;
     let x_a: f32 = bounds[2].trim().parse().ok()?;
     let x_b: f32 = bounds[3].trim().parse().ok()?;
     Some((
         sprite_id,
+        mask_id,
+        additive,
         FlashFrame {
             frame,
             alpha: (opacity / 100.0).clamp(0.0, 1.0),
-            red,
-            green,
-            blue,
             x0: x_a.min(x_b),
             y0: y_a.min(y_b),
             x1: x_a.max(x_b),
@@ -181,17 +256,6 @@ fn parse_header(header: &str, bounds: [&str; 4]) -> Option<(u32, FlashFrame)> {
             rotation: rotation.to_radians(),
         },
     ))
-}
-
-fn find_named_float(text: &str, name: &str) -> Option<f32> {
-    text.split_once(name)?
-        .1
-        .trim_start()
-        .strip_prefix('=')?
-        .split(|ch: char| !matches!(ch, '-' | '.' | '0'..='9'))
-        .next()?
-        .parse()
-        .ok()
 }
 
 fn sample_track(track: &FlashTrack, frame: f32) -> Option<FlashFrame> {
@@ -210,9 +274,6 @@ fn sample_track(track: &FlashTrack, frame: f32) -> Option<FlashFrame> {
             return Some(FlashFrame {
                 frame,
                 alpha: left.alpha + (right.alpha - left.alpha) * t,
-                red: left.red + (right.red - left.red) * t,
-                green: left.green + (right.green - left.green) * t,
-                blue: left.blue + (right.blue - left.blue) * t,
                 x0: left.x0 + (right.x0 - left.x0) * t,
                 y0: left.y0 + (right.y0 - left.y0) * t,
                 x1: left.x1 + (right.x1 - left.x1) * t,
@@ -246,7 +307,8 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
         let text = "logo$10441$4$10442;1024;512;-16383;11;30;0;100;100;(alphaMultiplier=0.3)\n130\n-382\n503.95\n-520.05\n";
         let tracks = parse_tracks(text, 20).unwrap();
         assert_eq!(tracks.len(), 1);
-        assert_eq!(tracks[0].sprite_id, 10442);
+        assert_eq!(tracks[0].sprite_id, 10441);
+        assert_eq!(tracks[0].mask_id, Some(10442));
         assert!((tracks[0].frames[0].alpha - 0.3).abs() < 1e-6);
     }
 
@@ -256,9 +318,6 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
             FlashFrame {
                 frame: 1.0,
                 alpha: 1.0,
-                red: 1.0,
-                green: 1.0,
-                blue: 1.0,
                 x0: 0.0,
                 y0: 0.0,
                 x1: 1.0,
@@ -268,9 +327,6 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
             FlashFrame {
                 frame: 101.0,
                 alpha: 1.0,
-                red: 1.0,
-                green: 1.0,
-                blue: 1.0,
                 x0: 100.0,
                 y0: 0.0,
                 x1: 101.0,
@@ -283,16 +339,29 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
                 .map(|id| FlashTrack {
                     effect_id: id,
                     sprite_id: id,
+                    mask_id: None,
+                    additive: false,
                     frames: frames.clone(),
                 })
                 .to_vec(),
         };
         let sample = timeline.sample(0.9);
-        assert!(!sample.iter().any(|(id, _)| *id == 21));
-        assert!((sample.iter().find(|(id, _)| *id == 20).unwrap().1.x0 - 29.0).abs() < 1e-5);
-        let settled = timeline.sample(SCENE_REVEAL_SEC + 10.0);
+        let sample: Vec<_> = sample.collect();
+        assert!(!sample.iter().any(|(track, _, _)| track.effect_id == 21));
+        assert!(
+            (sample
+                .iter()
+                .find(|(track, _, _)| track.effect_id == 20)
+                .unwrap()
+                .1
+                .x0
+                - 29.0)
+                .abs()
+                < 1e-5
+        );
+        let settled: Vec<_> = timeline.sample(SCENE_REVEAL_SEC + 10.0).collect();
         assert_eq!(settled.len(), 1);
-        assert_eq!(settled[0].0, 31);
+        assert_eq!(settled[0].0.sprite_id, 31);
     }
 
     #[test]
@@ -301,17 +370,14 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
         let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
         let vfs = MiniFs::new(false).mount("/", mini_fs::LocalFs::new(root));
         let timeline = FlashTimeline::load(&vfs).unwrap();
-        assert!(
-            timeline
-                .tracks
-                .iter()
-                .any(|track| track.effect_id == 20 && track.sprite_id == 10442)
-        );
+        assert!(timeline.tracks.iter().any(|track| track.effect_id == 20
+            && track.sprite_id == 10441
+            && track.mask_id == Some(10442)));
         assert!(
             !timeline
                 .tracks
                 .iter()
-                .any(|track| matches!(track.effect_id, 24..=26))
+                .any(|track| matches!(track.effect_id, 24 | 26))
         );
         assert!(
             timeline
@@ -319,5 +385,50 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
                 .iter()
                 .any(|track| track.effect_id == 31 && track.sprite_id == 10475)
         );
+        let name = |age| {
+            timeline
+                .sample(age)
+                .find(|(track, _, _)| track.effect_id == 22)
+                .unwrap()
+        };
+        let (track, _, initial) = name(4.5);
+        assert_eq!((track.sprite_id, track.mask_id), (10443, Some(10444)));
+        assert_eq!(initial, DISSOLVE_LEVELS - 1);
+        assert_eq!(name(4.812).2, 11);
+        assert_eq!(name(5.1).2, 0);
+
+        let five = |age| {
+            timeline
+                .sample(age)
+                .filter(|(track, _, _)| track.effect_id == 23)
+                .collect::<Vec<_>>()
+        };
+        let stamp = five(9.2);
+        assert_eq!(
+            stamp
+                .iter()
+                .map(|(track, _, _)| track.sprite_id)
+                .collect::<Vec<_>>(),
+            [10447, 10455]
+        );
+        assert!(!stamp[0].0.additive && stamp[1].0.additive);
+        assert!(stamp[0].1.x1 - stamp[0].1.x0 > 128.);
+        let settled_stamp = five(11.5);
+        assert_eq!(settled_stamp.len(), 1);
+        assert!((settled_stamp[0].1.x1 - settled_stamp[0].1.x0 - 128.).abs() < 0.001);
+
+        let time = SCENE_REVEAL_SEC + 0.45;
+        assert!(timeline.button_reveal(0, true, time).0 > timeline.button_reveal(1, true, time).0);
+        assert!(timeline.button_reveal(1, true, time).0 > timeline.button_reveal(6, true, time).0);
+        assert!(timeline.button_reveal(1, true, time).1 < 1.0);
+        assert_eq!(timeline.button_reveal(6, true, MENU_READY_SEC), (1.0, 1.0));
+    }
+
+    #[test]
+    fn dissolve_preserves_secondary_alpha_and_removes_pixels_below_threshold() {
+        assert_eq!(masked_alpha(255, 96, 0), 96);
+        assert_eq!(masked_alpha(80, 255, 8), 0);
+        assert_eq!(masked_alpha(85, 180, 0), 180);
+        assert_eq!(masked_alpha(255, 255, DISSOLVE_LEVELS - 1), 0);
     }
 }

@@ -565,6 +565,7 @@ mod tests {
         let mut platform = radiance::application::Platform::new();
         let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
             .expect("hidden title rendering engine");
+        super::super::verify_installed_menu_uploads(&vfs, engine.rendering_component_factory());
         let mut title =
             TitleScene::load(Rc::new(vfs), engine.rendering_component_factory()).unwrap();
         let fog = title.scene.lighting().fog.expect("native title fog");

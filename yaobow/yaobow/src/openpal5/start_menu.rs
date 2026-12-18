@@ -32,7 +32,7 @@ mod layout;
 mod scene;
 
 use audio::MenuAudio;
-use flash::{FlashTimeline, SCENE_REVEAL_SEC};
+use flash::{DISSOLVE_LEVELS, FlashTimeline, MENU_READY_SEC, SCENE_REVEAL_SEC};
 use layout::{MenuAction, MenuLayout, PanelKind, Rect};
 use scene::TitleScene;
 
@@ -57,8 +57,61 @@ struct UploadedTexture {
 
 #[derive(Default)]
 struct ButtonRuntime {
-    image_id: u32,
+    highlighted: bool,
+    closing: bool,
     elapsed: f32,
+}
+
+struct ButtonHitMask {
+    width: u32,
+    height: u32,
+    opaque: Vec<bool>,
+    center: [f32; 2],
+}
+
+impl ButtonHitMask {
+    fn new(image: &image::RgbaImage) -> Self {
+        let (width, height) = image.dimensions();
+        let mut min = [width, height];
+        let mut max = [0, 0];
+        let opaque = image
+            .enumerate_pixels()
+            .map(|(x, y, pixel)| {
+                if pixel[3] < 128 {
+                    return false;
+                }
+                min[0] = min[0].min(x);
+                min[1] = min[1].min(y);
+                max[0] = max[0].max(x + 1);
+                max[1] = max[1].max(y + 1);
+                true
+            })
+            .collect();
+        let center = if max[0] > min[0] {
+            [
+                (min[0] + max[0]) as f32 / (2 * width) as f32,
+                (min[1] + max[1]) as f32 / (2 * height) as f32,
+            ]
+        } else {
+            [0.5; 2]
+        };
+        Self {
+            width,
+            height,
+            opaque,
+            center,
+        }
+    }
+
+    fn contains(&self, rect: Rect, x: f32, y: f32) -> bool {
+        if !rect.contains(x, y) {
+            return false;
+        }
+        let u = ((x - rect.x) / rect.width * self.width as f32) as u32;
+        let v = ((y - rect.y) / rect.height * self.height as f32) as u32;
+        let index = v.min(self.height - 1) * self.width + u.min(self.width - 1);
+        self.opaque[index as usize]
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -74,20 +127,41 @@ enum MenuScreen {
 }
 
 impl ButtonRuntime {
-    fn advance(&mut self, image_id: u32, _delta_sec: f32) {
-        if self.image_id != image_id {
-            self.image_id = image_id;
+    fn advance(&mut self, highlighted: bool, delta_sec: f32) {
+        if self.highlighted != highlighted {
+            self.highlighted = highlighted;
+            self.closing = !highlighted;
             self.elapsed = 0.0;
+        } else {
+            self.elapsed += delta_sec.max(0.0);
         }
     }
 
     fn frame<'a>(
         &self,
         sprites: &'a HashMap<u32, SpriteSequence>,
-        _animated: bool,
+        pictures: layout::PictureStates,
+        enabled: bool,
+        pressed: bool,
     ) -> Option<&'a SpriteFrame> {
-        let frames = sprites.get(&self.image_id)?;
-        frames.first()
+        let frame = (self.elapsed * MENU_ANIMATION_FPS) as usize;
+        if !enabled {
+            return sprites.get(&pictures.disabled)?.first();
+        }
+        if pressed {
+            return sprites.get(&pictures.down)?.first();
+        }
+        let normal = sprites.get(&pictures.normal)?;
+        if self.highlighted {
+            normal.get(frame).or_else(|| normal.last())
+        } else if self.closing {
+            sprites
+                .get(&pictures.hover)
+                .and_then(|frames| frames.get(frame))
+                .or_else(|| normal.first())
+        } else {
+            normal.first()
+        }
     }
 }
 
@@ -116,6 +190,7 @@ pub struct Pal5StartMenuDirector {
     scene_pushed: Cell<bool>,
     scene_frame_started: Cell<bool>,
     logo: Option<SpriteFrame>,
+    button_masks: HashMap<u32, ButtonHitMask>,
     flash: Option<FlashTimeline>,
     intro_elapsed: Cell<Option<f32>>,
     sprites: HashMap<u32, SpriteSequence>,
@@ -189,16 +264,17 @@ impl Pal5StartMenuDirector {
         let flash = FlashTimeline::load(&vfs)
             .map_err(|error| log::warn!("PAL5 start menu: title intro unavailable: {error}"))
             .ok();
-        let (logo, sprites, textures) = match (uvlist.as_ref(), texture_cache.as_ref()) {
-            (Some(uvlist), Some(cache)) => load_assets(
-                &vfs,
-                uvlist,
-                cache,
-                [&standard_layout, &widescreen_layout],
-                flash.as_ref(),
-            ),
-            _ => (None, HashMap::new(), Vec::new()),
-        };
+        let (logo, sprites, textures, button_masks) =
+            match (uvlist.as_ref(), texture_cache.as_ref()) {
+                (Some(uvlist), Some(cache)) => load_assets(
+                    &vfs,
+                    uvlist,
+                    cache,
+                    [&standard_layout, &widescreen_layout],
+                    flash.as_ref(),
+                ),
+                _ => (None, HashMap::new(), Vec::new(), HashMap::new()),
+            };
 
         log::info!(
             "PAL5 start menu loaded: {} controls, {} sprite sequences, {} textures",
@@ -225,6 +301,7 @@ impl Pal5StartMenuDirector {
             scene_pushed: Cell::new(false),
             scene_frame_started: Cell::new(false),
             logo,
+            button_masks,
             flash,
             intro_elapsed: Cell::new(None),
             sprites,
@@ -270,7 +347,7 @@ impl Pal5StartMenuDirector {
         if self.intro_elapsed.get().is_none() {
             log::debug!("PAL5 title first UI frame (startup delta: {delta_sec:.3}s)");
         }
-        let skipped = self.flash.is_some() && elapsed < SCENE_REVEAL_SEC && {
+        let skipped = self.flash.is_some() && elapsed < MENU_READY_SEC && {
             let input = self.input.borrow();
             input.get_key_state(Key::Space).pressed()
                 || input.get_key_state(Key::Escape).pressed()
@@ -278,7 +355,7 @@ impl Pal5StartMenuDirector {
                 || ui.mouse_clicked(0)
         };
         if skipped {
-            elapsed = SCENE_REVEAL_SEC + 2.0;
+            elapsed = MENU_READY_SEC;
         }
         self.intro_elapsed.set(Some(elapsed));
         if let MenuScreen::Panel(kind) = self.screen.get() {
@@ -294,11 +371,12 @@ impl Pal5StartMenuDirector {
             let mut commands = Vec::new();
             let center_x = ui.display_size_x() as f32 * 0.5;
             let center_y = ui.display_size_y() as f32 * 0.5;
-            for (id, frame) in flash.sample(elapsed) {
-                let Some(sprite) = id
+            for (track, frame, level) in flash.sample(elapsed) {
+                let Some(sprite) = track
+                    .sprite_id
                     .checked_sub(1)
                     .and_then(|id| self.sprites.get(&id))
-                    .and_then(|frames| frames.first())
+                    .and_then(|frames| frames.get(level).or_else(|| frames.first()))
                 else {
                     continue;
                 };
@@ -306,6 +384,24 @@ impl Pal5StartMenuDirector {
                 let y0 = center_y + frame.y0 * scale;
                 let x1 = center_x + frame.x1 * scale;
                 let y1 = center_y + frame.y1 * scale;
+                if track.additive {
+                    ui.image_rect_additive(
+                        sprite.texture_com_id,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        sprite.u0,
+                        sprite.v0,
+                        sprite.u1,
+                        sprite.v1,
+                        1.0,
+                        1.0,
+                        1.0,
+                        frame.alpha,
+                    );
+                    continue;
+                }
                 kinds.push(i32::from(frame.rotation.abs() > f32::EPSILON));
                 textures.push(sprite.texture_com_id);
                 commands.extend_from_slice(&[
@@ -346,6 +442,7 @@ impl Pal5StartMenuDirector {
         }
         let mouse_x = ui.mouse_pos_x();
         let mouse_y = ui.mouse_pos_y();
+        let menu_ready = self.flash.is_none() || elapsed >= MENU_READY_SEC;
         let clicked = ui.mouse_clicked(0);
         let mouse_down = ui.mouse_down(0);
         let input = self.input.borrow();
@@ -357,51 +454,67 @@ impl Pal5StartMenuDirector {
             || input.get_key_state(Key::Down).pressed()
             || input.get_key_state(Key::GamePadDPadRight).pressed()
             || input.get_key_state(Key::GamePadDPadDown).pressed();
-        if previous || next {
+        if menu_ready && (previous || next) {
             self.move_focus(layout, if previous { -1 } else { 1 });
             self.keyboard_focus.set(true);
         }
-        let keyboard_confirm = input.get_key_state(Key::Enter).pressed()
-            || input.get_key_state(Key::Space).pressed()
-            || input.get_key_state(Key::GamePadSouth).pressed();
+        let keyboard_confirm = menu_ready
+            && (input.get_key_state(Key::Enter).pressed()
+                || input.get_key_state(Key::Space).pressed()
+                || input.get_key_state(Key::GamePadSouth).pressed());
         let mut pressed_action = self.pressed_action.get();
         let mut runtimes = self.button_runtime.borrow_mut();
-        let pointer_focus = layout.buttons.iter().position(|button| {
-            button
-                .rect
-                .scaled(scale, offset_x, offset_y)
-                .contains(mouse_x, mouse_y)
-        });
+        let pointer_focus = if menu_ready {
+            layout.buttons.iter().position(|button| {
+                let rect = button.rect.scaled(scale, offset_x, offset_y);
+                button.enabled
+                    && self.button_masks.get(&button.pictures.normal).map_or_else(
+                        || rect.contains(mouse_x, mouse_y),
+                        |mask| mask.contains(rect, mouse_x, mouse_y),
+                    )
+            })
+        } else {
+            None
+        };
         if let Some(index) = pointer_focus {
             self.focused_button.set(index);
             self.keyboard_focus.set(false);
         }
         for (index, button) in layout.buttons.iter().enumerate() {
             let rect = button.rect.scaled(scale, offset_x, offset_y);
-            let hovered = rect.contains(mouse_x, mouse_y);
-            let focused = self.keyboard_focus.get() && self.focused_button.get() == index;
-            let image_id = if !button.enabled {
-                button.pictures.disabled
-            } else if (hovered && mouse_down) || (focused && keyboard_confirm) {
-                button.pictures.down
-            } else if hovered || focused {
-                button.pictures.hover
-            } else {
-                button.pictures.normal
-            };
+            let hovered = pointer_focus == Some(index);
+            let focused =
+                menu_ready && self.keyboard_focus.get() && self.focused_button.get() == index;
             let runtime = &mut runtimes[index];
-            runtime.advance(image_id, delta_sec);
-            if let Some(frame) = runtime.frame(&self.sprites, hovered || focused) {
-                ui.image_rect(
+            runtime.advance(hovered || focused, delta_sec);
+            let (alpha, reveal_scale) = self.flash.as_ref().map_or((1.0, 1.0), |flash| {
+                flash.button_reveal(index, layout.buttons.len() == 7, elapsed)
+            });
+            let pressed = (hovered && mouse_down) || (focused && keyboard_confirm);
+            if alpha > 0.0
+                && let Some(frame) =
+                    runtime.frame(&self.sprites, button.pictures, button.enabled, pressed)
+            {
+                let center = self
+                    .button_masks
+                    .get(&button.pictures.normal)
+                    .map_or([0.5; 2], |mask| mask.center);
+                let x = rect.x + rect.width * center[0] * (1.0 - reveal_scale);
+                let y = rect.y + rect.height * center[1] * (1.0 - reveal_scale);
+                ui.image_rect_tinted(
                     frame.texture_com_id,
-                    rect.x,
-                    rect.y,
-                    rect.x + rect.width,
-                    rect.y + rect.height,
+                    x,
+                    y,
+                    x + rect.width * reveal_scale,
+                    y + rect.height * reveal_scale,
                     frame.u0,
                     frame.v0,
                     frame.u1,
                     frame.v1,
+                    1.0,
+                    1.0,
+                    1.0,
+                    alpha,
                 );
             }
 
@@ -770,6 +883,82 @@ fn load_frame(
     Some(sequence)
 }
 
+fn sprite_pixels(
+    vfs: &MiniFs,
+    uvlist: &UvListFile,
+    id: u32,
+    decoded: &mut HashMap<String, image::RgbaImage>,
+) -> Option<image::RgbaImage> {
+    let frame = uvlist.entries.get(&id)?.frames.first()?;
+    let path = format!(
+        "/Texture/{}.dds",
+        frame.atlas.replace('\\', "/").trim_start_matches('/')
+    );
+    let image = match decoded.entry(path) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            let raw = vfs.read_to_end(entry.key()).ok()?;
+            entry.insert(
+                image::load_from_memory_with_format(&raw, image::ImageFormat::Dds)
+                    .ok()?
+                    .to_rgba8(),
+            )
+        }
+    };
+    let x = (frame.u0 * image.width() as f32).round() as u32;
+    let y = (frame.v0 * image.height() as f32).round() as u32;
+    let right = (frame.u1 * image.width() as f32).round() as u32;
+    let bottom = (frame.v1 * image.height() as f32).round() as u32;
+    (x < right && y < bottom && right <= image.width() && bottom <= image.height())
+        .then(|| image::imageops::crop_imm(image, x, y, right - x, bottom - y).to_image())
+}
+
+fn load_dissolve(
+    source: image::RgbaImage,
+    mask: image::RgbaImage,
+    cache: &Rc<RefCell<ImguiTextureCache>>,
+    textures: &mut Vec<UploadedTexture>,
+) -> Option<SpriteSequence> {
+    let (width, height) = source.dimensions();
+    let mask = if mask.dimensions() == (width, height) {
+        mask
+    } else {
+        image::imageops::resize(&mask, width, height, image::imageops::FilterType::Triangle)
+    };
+    // Bake the native two-texture alpha ramp into a single ImGui atlas.
+    let columns = 4;
+    let rows = (DISSOLVE_LEVELS as u32).div_ceil(columns);
+    let mut atlas = image::RgbaImage::new(width * columns, height * rows);
+    let mut frames = Vec::with_capacity(DISSOLVE_LEVELS);
+    let com_id = next_handle_com_id();
+    for level in 0..DISSOLVE_LEVELS {
+        let x = level as u32 % columns * width;
+        let y = level as u32 / columns * height;
+        for (sx, sy, pixel) in source.enumerate_pixels() {
+            let mut color = *pixel;
+            color[3] = flash::masked_alpha(color[3], mask.get_pixel(sx, sy)[3], level);
+            atlas.put_pixel(x + sx, y + sy, color);
+        }
+        frames.push(SpriteFrame {
+            texture_com_id: com_id as i32,
+            u0: (x as f32 + 0.5) / atlas.width() as f32,
+            v0: (y as f32 + 0.5) / atlas.height() as f32,
+            u1: ((x + width) as f32 - 0.5) / atlas.width() as f32,
+            v1: ((y + height) as f32 - 0.5) / atlas.height() as f32,
+        });
+    }
+    let pending_forgets = {
+        let mut cache = cache.borrow_mut();
+        cache.upload_pixels(com_id, atlas.as_raw(), atlas.width(), atlas.height())?;
+        cache.pending_forgets_sink()
+    };
+    textures.push(UploadedTexture {
+        texture_com_id: com_id,
+        pending_forgets,
+    });
+    Some(frames)
+}
+
 fn load_assets(
     vfs: &MiniFs,
     uvlist: &UvListFile,
@@ -780,10 +969,13 @@ fn load_assets(
     Option<SpriteFrame>,
     HashMap<u32, SpriteSequence>,
     Vec<UploadedTexture>,
+    HashMap<u32, ButtonHitMask>,
 ) {
     let mut uploaded = HashMap::new();
     let mut textures = Vec::new();
     let mut sprites = HashMap::new();
+    let mut button_masks = HashMap::new();
+    let mut decoded = HashMap::new();
     let logo = load_frame(
         vfs,
         uvlist,
@@ -794,11 +986,26 @@ fn load_assets(
     )
     .and_then(|frames| frames.into_iter().last());
     if let Some(flash) = flash {
-        for id in flash
-            .tracks
-            .iter()
-            .filter_map(|track| track.sprite_id.checked_sub(1))
-        {
+        for track in flash.tracks.iter().filter(|track| track.effect_id != 25) {
+            let Some(id) = track.sprite_id.checked_sub(1) else {
+                continue;
+            };
+            if let Some(mask) = track.mask_id.and_then(|id| id.checked_sub(1)) {
+                if let (Some(source), Some(mask_pixels)) = (
+                    sprite_pixels(vfs, uvlist, id, &mut decoded),
+                    sprite_pixels(vfs, uvlist, mask, &mut decoded),
+                ) && let Some(frames) = load_dissolve(source, mask_pixels, cache, &mut textures)
+                {
+                    sprites.insert(id, frames);
+                    continue;
+                }
+                if let Some(frames) =
+                    load_frame(vfs, uvlist, cache, mask, &mut uploaded, &mut textures)
+                {
+                    sprites.insert(id, frames);
+                }
+                continue;
+            }
             ensure_sprite(
                 id,
                 vfs,
@@ -812,6 +1019,12 @@ fn load_assets(
     }
     for layout in layouts {
         for button in &layout.buttons {
+            let id = button.pictures.normal;
+            if let std::collections::hash_map::Entry::Vacant(entry) = button_masks.entry(id)
+                && let Some(image) = sprite_pixels(vfs, uvlist, id, &mut decoded)
+            {
+                entry.insert(ButtonHitMask::new(&image));
+            }
             for id in [
                 button.pictures.normal,
                 button.pictures.hover,
@@ -859,7 +1072,7 @@ fn load_assets(
             }
         }
     }
-    (logo, sprites, textures)
+    (logo, sprites, textures, button_masks)
 }
 
 fn ensure_sprite(
@@ -1028,6 +1241,31 @@ impl IUiLayerImpl for Pal5StartMenuDirector {
     }
 }
 
+#[cfg(all(test, windows))]
+fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>) {
+    let standard = load_layout(vfs, layout::LayoutVariant::Standard.path()).unwrap();
+    let widescreen = load_layout(vfs, layout::LayoutVariant::Widescreen.path()).unwrap();
+    let uvlist = UvListFile::read(&vfs.read_to_end("/Config/uvlist.tb").unwrap()).unwrap();
+    let flash = FlashTimeline::load(vfs).unwrap();
+    let cache = Rc::new(RefCell::new(ImguiTextureCache::new(factory)));
+    let (logo, sprites, _textures, masks) =
+        load_assets(vfs, &uvlist, &cache, [&standard, &widescreen], Some(&flash));
+    assert!(logo.is_some());
+    for (track, _, _) in flash.sample(10.0) {
+        let frames = &sprites[&(track.sprite_id - 1)];
+        assert_eq!(
+            frames.len(),
+            if track.mask_id.is_some() {
+                DISSOLVE_LEVELS
+            } else {
+                1
+            }
+        );
+    }
+    assert!(masks.contains_key(&2721));
+    assert_eq!(sprites[&2722].len(), 30);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1093,27 +1331,87 @@ mod tests {
     }
 
     #[test]
-    fn button_states_hold_authored_endpoints() {
+    fn button_replays_open_and_close_without_looping_idle() {
         let mut runtime = ButtonRuntime::default();
-        let sprites = HashMap::from([(
-            42,
+        let sequence = |base| {
             (0..3)
                 .map(|u| SpriteFrame {
-                    texture_com_id: u + 1,
+                    texture_com_id: u + base,
                     u0: u as f32,
                     v0: 0.0,
                     u1: 0.0,
                     v1: 0.0,
                 })
-                .collect(),
-        )]);
-        runtime.advance(42, 0.0);
-        assert_eq!(runtime.frame(&sprites, true).unwrap().texture_com_id, 1);
-        runtime.advance(42, 2.0 / MENU_ANIMATION_FPS);
-        assert_eq!(runtime.frame(&sprites, true).unwrap().texture_com_id, 1);
-        runtime.advance(42, 1.0);
-        assert_eq!(runtime.frame(&sprites, true).unwrap().texture_com_id, 1);
-        assert_eq!(runtime.frame(&sprites, false).unwrap().texture_com_id, 1);
+                .collect::<Vec<_>>()
+        };
+        let sprites = HashMap::from([(42, sequence(1)), (43, sequence(4)), (44, sequence(7))]);
+        let pictures = layout::PictureStates {
+            normal: 42,
+            hover: 43,
+            down: 44,
+            disabled: 42,
+        };
+        let image = |runtime: &ButtonRuntime, pressed| {
+            runtime
+                .frame(&sprites, pictures, true, pressed)
+                .unwrap()
+                .texture_com_id
+        };
+        runtime.advance(false, 1.0);
+        assert_eq!(image(&runtime, false), 1);
+        runtime.advance(true, 1.0);
+        assert_eq!(image(&runtime, false), 1);
+        runtime.advance(true, 1.1 / MENU_ANIMATION_FPS);
+        assert_eq!(image(&runtime, false), 2);
+        assert_eq!(image(&runtime, true), 7);
+        runtime.advance(true, 1.0);
+        assert_eq!(image(&runtime, false), 3);
+        runtime.advance(false, 1.0);
+        assert_eq!(image(&runtime, false), 4);
+        runtime.advance(false, 1.0);
+        assert_eq!(image(&runtime, false), 1);
+    }
+
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH to point at a local PAL5 installation"]
+    fn installed_button_hit_masks_reject_transparent_overlaps_at_scaled_coordinates() {
+        let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
+        let vfs = create_menu_vfs(&root, shared::GameType::PAL5);
+        let uvlist = UvListFile::read(&vfs.read_to_end("/Config/uvlist.tb").unwrap()).unwrap();
+        let mut decoded = HashMap::new();
+        for variant in [
+            layout::LayoutVariant::Standard,
+            layout::LayoutVariant::Widescreen,
+        ] {
+            let layout = load_layout(&vfs, variant.path()).unwrap();
+            let masks: Vec<_> = layout
+                .buttons
+                .iter()
+                .map(|button| {
+                    let image =
+                        sprite_pixels(&vfs, &uvlist, button.pictures.normal, &mut decoded).unwrap();
+                    ButtonHitMask::new(&image)
+                })
+                .collect();
+            for (index, button) in layout.buttons.iter().enumerate() {
+                let rect = button.rect.scaled(0.75, 96., 20.);
+                let x = rect.x + rect.width * (78. / 128.);
+                let y = rect.y + rect.height * (198. / 512.);
+                let hits: Vec<_> = layout
+                    .buttons
+                    .iter()
+                    .zip(&masks)
+                    .enumerate()
+                    .filter(|(_, (b, mask))| mask.contains(b.rect.scaled(0.75, 96., 20.), x, y))
+                    .map(|(i, _)| i)
+                    .collect();
+                assert_eq!(hits, [index]);
+                assert!(!masks[index].contains(rect, x, rect.y + rect.height * 0.9));
+                if button.action == MenuAction::NewGame {
+                    assert_eq!(button.pictures.hover, 2722);
+                }
+            }
+        }
     }
 
     #[test]

@@ -139,6 +139,11 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
         let Some(action) = action_for_tag(node.tag_name().name()) else {
             continue;
         };
+        let hover = match (action, required_u32(&node, "MouseOnPic")?) {
+            // The 1280 XML drops the leading 2; the native callback uses 2722.
+            (MenuAction::NewGame, 722) => 2722,
+            (_, id) => id,
+        };
         buttons.push(MenuButton {
             action,
             rect: Rect {
@@ -149,7 +154,7 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
             },
             pictures: PictureStates {
                 normal: required_u32(&node, "NormalPic")?,
-                hover: required_u32(&node, "MouseOnPic")?,
+                hover,
                 down: required_u32(&node, "MouseDownPic")?,
                 disabled: required_u32(&node, "DisablePic")?,
             },
