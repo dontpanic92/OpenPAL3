@@ -8382,8 +8382,13 @@ distance to that **atomic's sphere center**, not by ray-hit depth
 winner only on a strictly smaller score; exact ties keep the earlier
 candidate. Native instruction probes confirmed both the score for
 translated centers and the strict comparison. The projected status label
-reports the selection rather than overriding the triangle hit. Pointer
-and confirmation timing still need a live original comparison.
+reports the selection rather than overriding the triangle hit. A missed
+ray leaves the stored selection alone (`0x0053b7ac..0x0053b7bd`).
+Mouse confirmation reads that selection (`0x0053b4d7`) just as Enter
+does (`0x0053be50`); neither requires another triangle intersection.
+Yaobow applies this to arena clicks and keeps its separate HUD hit
+regions. Frame timing and exact HUD boundaries still need a live
+original comparison.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

@@ -681,12 +681,12 @@ pub fn render_combat_hud(
     };
     let selecting_enemy = pick_spec.is_some_and(|s| s.side == CombatSide::Enemy);
     let ally_pick_spec = pick_spec.filter(|s| s.side == CombatSide::Player);
-    let pointer_changed = hud.last_target_pointer.replace((mx, my)) != Some((mx, my)) || clicked;
+    let pointer_changed = hud.last_target_pointer.replace((mx, my)) != Some((mx, my));
     let mut hovered_target: Option<CombatantId> = None;
     let mut picked_target: Option<CombatantId> = None;
 
     // 3D arena raycast picking (only when cursor is in the 3D playfield, away from bottom HUD & right strip).
-    let in_playfield = !ending && my > 64.0 && my < h - 140.0 && mx < w - 260.0;
+    let in_playfield = !ending && my > 64.0 && my < h - 140.0 && mx >= 0.0 && mx < w - 260.0;
     if in_playfield {
         let candidates = sim.combatants.iter().filter(|c| {
             if let Some(spec) = pick_spec {
@@ -705,10 +705,7 @@ pub fn render_combat_hud(
             pres.pick_actor_at_screen(mx / w, my / h, aspect, candidates.map(|c| c.id))
         {
             hovered_target = Some(ray_id);
-            if clicked
-                && (pick_spec.is_some()
-                    || (waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root))
-            {
+            if clicked && waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root {
                 picked_target = Some(ray_id);
             }
         }
@@ -718,26 +715,27 @@ pub fn render_combat_hud(
     // or default eligible target during `SelectTarget`.
     let active_pick_target = if ending {
         None
-    } else if (pick_spec.is_none() || pointer_changed) && hovered_target.is_some() {
-        hovered_target
     } else if let Some(spec) = pick_spec {
-        selected_target
-            .get()
-            .filter(|id| {
-                sim.combatant(*id)
-                    .is_some_and(|c| is_valid_pick_target(c, spec))
-            })
-            .or_else(|| default_pick_target(sim, spec))
+        resolve_pick_target(
+            sim,
+            spec,
+            selected_target.get(),
+            hovered_target.filter(|_| pointer_changed),
+        )
     } else {
-        None
+        hovered_target
     };
+    // Native mouse confirmation reads the retained selection (0x53b4d7), not a fresh hit.
+    if pick_spec.is_some() && in_playfield && clicked {
+        picked_target = active_pick_target;
+    }
 
     // World-space floating `PanelMonsterInfo` labels (`pal4_dump.exe` `0x54c5c0..0x54cc4b`):
     // - Monsters: name + inline status icons (no enemy HP bar or numeric HP), shown only
     //   for the single hovered/selected target (never simultaneously above every enemy).
     // - Allies during `SelectTarget`: `cur_hp/max_hp` in `#FFF8C0` above the hovered/selected role.
     if !ending {
-        let (label_hover, label_click) = render_world_enemy_labels(
+        let label_click = render_world_enemy_labels(
             ui,
             sim,
             pres,
@@ -753,12 +751,7 @@ pub fn render_combat_hud(
             ally_pick_spec.is_some(),
             active_pick_target,
         );
-        if label_hover.is_some() && ally_pick_spec.is_none() {
-            hovered_target = label_hover;
-        }
-        if label_click.is_some()
-            && (selecting_enemy || (waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root))
-        {
+        if label_click.is_some() && waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root {
             picked_target = label_click;
         }
     }
@@ -790,13 +783,8 @@ pub fn render_combat_hud(
         }
     }
 
-    let pick_target = if pointer_changed {
-        hovered_target.or(active_pick_target)
-    } else {
-        active_pick_target
-    };
     if pick_spec.is_some() {
-        selected_target.set(pick_target);
+        selected_target.set(active_pick_target);
     }
 
     if let Some(target_id) = picked_target {
@@ -1087,7 +1075,7 @@ pub fn render_combat_hud(
     // Selector exit clears the marker before the next effect update (`0x53b5a0`).
     pres.set_highlighted_target(
         if pick_spec.is_some() && matches!(hud.submenu, CommandSubmenu::SelectTarget(_)) {
-            pick_target
+            active_pick_target
         } else {
             None
         },
@@ -1341,7 +1329,7 @@ fn panel_monster_info_content(
 
 /// Renders world-space floating `PanelMonsterInfo` projected above hovered/targeted
 /// enemies (name + status icons, no HP) and hovered allies during ally target selection
-/// (`cur_hp/max_hp` in `#FFF8C0`). Returns `(hovered_id, clicked_id)`.
+/// (`cur_hp/max_hp` in `#FFF8C0`). Returns the clicked enemy outside target selection.
 #[allow(clippy::too_many_arguments)]
 fn render_world_enemy_labels(
     ui: &ComRc<IUiHost>,
@@ -1358,8 +1346,7 @@ fn render_world_enemy_labels(
     target_mode: bool,
     selecting_ally: bool,
     ray_hovered: Option<CombatantId>,
-) -> (Option<CombatantId>, Option<CombatantId>) {
-    let mut hovered_id = None;
+) -> Option<CombatantId> {
     let mut clicked_id = None;
     let label_w = 132.0_f32;
 
@@ -1387,11 +1374,8 @@ fn render_world_enemy_labels(
         let box_hover =
             !target_mode && !selecting_ally && mx >= x0 && mx <= x1 && my >= y0 && my <= y1;
         let is_highlighted = box_hover || ray_hovered == Some(c.id);
-        if box_hover {
-            hovered_id = Some(c.id);
-            if clicked {
-                clicked_id = Some(c.id);
-            }
+        if box_hover && clicked {
+            clicked_id = Some(c.id);
         }
 
         // Original PAL4 (`CombatMainWindow.xml` `PanelMonsterInfo` / `guaiwuxuantingkuang1..8`
@@ -1480,7 +1464,7 @@ fn render_world_enemy_labels(
         }
     }
 
-    (hovered_id, clicked_id)
+    clicked_id
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4104,6 +4088,22 @@ fn is_valid_pick_target(c: &super::state::Combatant, spec: TargetPickSpec) -> bo
     }
 }
 
+fn resolve_pick_target(
+    sim: &BattleSimulation,
+    spec: TargetPickSpec,
+    selected: Option<CombatantId>,
+    moved_pointer_hit: Option<CombatantId>,
+) -> Option<CombatantId> {
+    moved_pointer_hit
+        .or_else(|| {
+            selected.filter(|id| {
+                sim.combatant(*id)
+                    .is_some_and(|c| is_valid_pick_target(c, spec))
+            })
+        })
+        .or_else(|| default_pick_target(sim, spec))
+}
+
 fn default_pick_target(sim: &BattleSimulation, spec: TargetPickSpec) -> Option<CombatantId> {
     if !spec.alive_only {
         // Revive skills/items prefer highlighting a fallen (non-fled) ally first.
@@ -5000,6 +5000,11 @@ mod tests {
             target_pick_candidates(&sim, PendingTargetAction::Magic(102)),
             vec![0, 1]
         );
+        let revive = target_pick_spec(PendingTargetAction::Magic(102), &sim.gameplay);
+        assert_eq!(resolve_pick_target(&sim, revive, Some(0), None), Some(0));
+        assert_eq!(resolve_pick_target(&sim, revive, Some(0), Some(1)), Some(1));
+        let heal = target_pick_spec(PendingTargetAction::Magic(101), &sim.gameplay);
+        assert_eq!(resolve_pick_target(&sim, heal, Some(1), None), Some(0));
         assert_eq!(
             build_targeted_command(PendingTargetAction::Magic(102), 1),
             CombatCommand::Magic {
