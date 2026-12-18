@@ -9608,9 +9608,28 @@ lower vertex changes from `(0.0078125, 1.015625)` to
 `(1.0078125, 0.015625)`. A 180-degree probe ended at the opposite
 radius, not at the first pair. Combat regressions use original
 `H_082` (centered and flipped) and `H_090` (uncentered and unflipped,
-height 500). The strict H_077 world-effect loader is unchanged.
-Combat star geometry retains its legacy approximation; combat
-Cylinder material and color behavior are separate from this fix.
+height 500). The strict H_077 world-effect admission is unchanged.
+Combat star geometry retains its legacy approximation.
+
+The Cylinder reader (`0x0060bde0`) defaults `Attr_Auto_AlphaBlend` to
+1 and tests the converted integer for positivity. Native draw
+(`0x00643a30`) uses `SRC_ALPHA / ONE` when positive and
+`SRC_ALPHA / INV_SRC_ALPHA` otherwise, with depth test enabled,
+depth writes disabled, no culling, and inherited fog. Emulation
+captured both blend branches and their depth-state writes. In the
+local corpus, 975 cylinders set the flag to 1, 29 set it to 0, and
+13 omit it. Combat and the bounded world effect now use the same
+material setup; the world effect still only admits its normal-alpha
+variant. The combat mesh is not forced into the late-strip pass.
+
+The reader packs the four authored `Vertex_Col` values into bytes
+before calling `0x00642d70`. That setter caps alpha at 254 while
+preserving RGB, and is also used by reset (`0x0060c4c0`) and the
+ChangeColor adapter (`0x0060caf0`). The adapter reads the applied
+bytes (`0x0060cab0`), and `Total` is a no-op. Combat applies the cap
+before later tasks capture color and retains a nonzero one-byte
+alpha rather than hiding the mesh early. Live-original presentation
+comparison remains open.
 
 ### EFT DecressTask particle emission controls
 

@@ -22,6 +22,8 @@ use radiance::{
     scene::CoreEntity,
 };
 
+#[cfg(not(vita))]
+use crate::openpal4::effect_cylinder::cylinder_material;
 use crate::openpal4::{
     asset_loader::AssetLoader,
     effect_particles::{
@@ -583,6 +585,24 @@ fn quantize_eft_color(color: [f32; 4]) -> [f32; 4] {
         };
         byte as f32 * (1.0 / 255.0)
     })
+}
+
+fn eft_initial_color(kind: &EftObjectKind) -> [f32; 4] {
+    let mut color = match kind {
+        EftObjectKind::Clump(c) => c.color_rgba,
+        EftObjectKind::Cylinder(c) => c.color_rgba,
+        EftObjectKind::Particle(p) => p.color_rgba,
+        EftObjectKind::Billboard(b) => b.color_rgba,
+        EftObjectKind::Strip(s) => s.color_rgba,
+        EftObjectKind::DynamicStrip(ds) => ds.color_rgba,
+        EftObjectKind::SequenceAnim(sa) => sa.color_rgba,
+        EftObjectKind::Thunder(th) => th.color_rgba,
+        _ => [255; 4],
+    };
+    if matches!(kind, EftObjectKind::Clump(_) | EftObjectKind::Cylinder(_)) {
+        color[3] = color[3].min(254);
+    }
+    rgba_u8_to_f32(color)
 }
 
 struct EftDrain {
@@ -1269,20 +1289,29 @@ impl EftCombatPlayer {
                     (ent, 1)
                 }
                 EftObjectKind::Cylinder(c) => {
-                    if c.star {
-                        // Retain the legacy approximation for the unimplemented star mesh.
-                        (
-                            build_eft_quad_entity(loader, scene, &c.texture, true, 12),
-                            12,
-                        )
+                    let cap = if c.star {
+                        12
                     } else if (3..=128).contains(&c.sides) {
-                        let cap = c.sides as usize;
-                        let (ent, dims) =
-                            build_eft_quad_entity_with_dims(loader, scene, &c.texture, true, cap);
-                        quad_texture_dims = dims;
-                        (ent, cap)
+                        c.sides as usize
                     } else {
+                        0
+                    };
+                    if cap == 0 {
                         (None, 0)
+                    } else {
+                        #[cfg(not(vita))]
+                        let entity = {
+                            let (texture, dims) = load_eft_texture_with_dims(loader, &c.texture);
+                            quad_texture_dims = dims;
+                            cylinder_material(texture, c.additive).map(|material| {
+                                let factory = loader.component_factory();
+                                let mesh = eft_quad_rendering(factory.as_ref(), &material, cap);
+                                add_eft_quad_entity(scene, &c.texture, mesh)
+                            })
+                        };
+                        #[cfg(vita)]
+                        let entity = None;
+                        (entity, cap)
                     }
                 }
                 EftObjectKind::Strip(s) => {
@@ -1344,20 +1373,7 @@ impl EftCombatPlayer {
                 }
                 _ => (None, 0),
             };
-            let base_color = match &obj.kind {
-                EftObjectKind::Clump(c) => {
-                    let mut color = c.color_rgba;
-                    color[3] = color[3].min(254);
-                    rgba_u8_to_f32(color)
-                }
-                EftObjectKind::Particle(p) => rgba_u8_to_f32(p.color_rgba),
-                EftObjectKind::Billboard(b) => rgba_u8_to_f32(b.color_rgba),
-                EftObjectKind::Strip(s) => rgba_u8_to_f32(s.color_rgba),
-                EftObjectKind::DynamicStrip(ds) => rgba_u8_to_f32(ds.color_rgba),
-                EftObjectKind::SequenceAnim(sa) => rgba_u8_to_f32(sa.color_rgba),
-                EftObjectKind::Thunder(th) => rgba_u8_to_f32(th.color_rgba),
-                _ => [1.0, 1.0, 1.0, 1.0],
-            };
+            let base_color = eft_initial_color(&obj.kind);
             let clump_color = entity.as_ref().and_then(|entity| {
                 let model = ClumpColorModel::new_clump(entity).filter(|model| {
                     model.set_color(Some(base_color.map(|c| (c * 255.0).round() as u8)))
@@ -2607,7 +2623,7 @@ fn update_instance(
                             obj_rt.particle_color.ramp_disabled = true;
                             if matches!(
                                 inst.effect.objects[task.object_index].kind,
-                                EftObjectKind::Clump(_)
+                                EftObjectKind::Clump(_) | EftObjectKind::Cylinder(_)
                             ) {
                                 obj_rt.cur_color[3] = obj_rt.cur_color[3].min(254.0 / 255.0);
                             }
@@ -3485,7 +3501,7 @@ fn update_cylinder_quad_mesh(
     cylinder: &EftCylinder,
     color_rgba: [f32; 4],
 ) {
-    if !visible || segments == 0 || color_rgba[3] <= 0.005 {
+    if !visible || segments == 0 || color_rgba[3] <= 0.0 {
         entity.set_visible(false);
         return;
     }
@@ -8119,6 +8135,67 @@ mod tests {
         fn update_vertices(&self, update: &dyn Fn(std::cell::RefMut<VertexBuffer>)) {
             update(self.0.borrow_mut());
         }
+    }
+
+    #[test]
+    fn eft_cylinder_color_cap_carries_through_tasks_mesh_and_reset() {
+        let mut player = color_task_player(true, false, 0.5, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        let effect = Rc::make_mut(&mut instance.effect);
+        let kind = EftObjectKind::Cylinder(EftCylinder {
+            top_radius: 5.0,
+            bottom_radius: 3.0,
+            height: 20.0,
+            angle: 360,
+            sides: 4,
+            color_rgba: [169, 185, 248, 255],
+            ..Default::default()
+        });
+        let object = &mut instance.objects[0];
+        object.base_color = eft_initial_color(&kind);
+        object.cur_color = object.base_color;
+        object.quad_capacity = 4;
+        let entity = CoreEntity::create("cylinder-color".into(), false);
+        let draw = capture_quad_mesh(&entity, object.quad_capacity);
+        object.quad_entity = Some(entity.clone());
+        effect.objects[0].kind = kind;
+
+        let mut fade = effect.tasks[0].clone();
+        fade.wait_time = 0.5;
+        fade.expect_time = 1.0;
+        let EftTaskKind::ChangeColor {
+            end_rgba, total, ..
+        } = &mut effect.tasks[0].kind
+        else {
+            unreachable!()
+        };
+        *end_rgba = [0, 0, 0, 255];
+        *total = true;
+        effect.tasks.push(fade);
+        instance.task_clocks.resize(2, EftTaskClock::default());
+        keep_position_fixture_visible(instance);
+
+        for (dt, alpha) in [(0.0, 254), (0.5, 254), (0.5, 127), (0.496, 1)] {
+            player.update(dt);
+            assert_task_color(&player, [169, 185, 248, alpha]);
+            assert!(entity.visible());
+            let vertices = draw.0.borrow();
+            let offset = vertices
+                .layout()
+                .get_offset(VertexComponents::DIFFUSE_ARGB)
+                .unwrap();
+            for vertex in vertices
+                .data()
+                .chunks_exact(vertices.data().len() / vertices.count())
+            {
+                assert_eq!(&vertex[offset..offset + 4], &[248, 185, 169, alpha]);
+            }
+        }
+        player.update(0.005);
+        assert_task_color(&player, [169, 185, 248, 0]);
+        assert!(!entity.visible());
+        restart_instance(&mut player.active[0]);
+        assert_task_color(&player, [169, 185, 248, 254]);
     }
 
     #[test]

@@ -142,6 +142,8 @@ pub struct EftCylinder {
     pub flip_uv: bool,
     pub star: bool,
     pub shrink_size: f32,
+    pub additive: bool,
+    pub color_rgba: [u8; 4],
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -572,6 +574,10 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             flip_uv: prop_positive_flag(node, "Attr_Cylinder_FlipUV"),
             star: prop_native_i32(node, "Attr_Cylinder_Asterialize", 1) > 0,
             shrink_size: prop_native_f32(node, "Attr_Cylinder_Shrink_Size", 2.0),
+            additive: prop_native_i32(node, "Attr_Auto_AlphaBlend", 1) > 0,
+            color_rgba: ["Red", "Green", "Blue", "Alpha"].map(|channel| {
+                prop_native_i32(node, &format!("Attr_Cylinder_Vertex_Col_{channel}"), 255) as u8
+            }),
         }),
         "CameraObject" => EftObjectKind::Camera(EftCamera {
             position: prop_vec3(node, "Attr_Camera_Position", [0.0, 30.0, 80.0]),
@@ -2168,6 +2174,31 @@ mod tests {
             (0.0, 0.25, 500.0)
         );
         assert!(!spec.centered && !spec.star && spec.flip_uv);
+    }
+
+    #[test]
+    fn cylinder_decodes_authored_blend_and_packed_vertex_color() {
+        for (properties, additive, rgba) in [
+            (vec![], true, [255; 4]),
+            (
+                vec![
+                    float_prop("Attr_Auto_AlphaBlend", 0.75),
+                    integer("Attr_Cylinder_Vertex_Col_Red", 320),
+                    float_prop("Attr_Cylinder_Vertex_Col_Green", 181.75),
+                    integer("Attr_Cylinder_Vertex_Col_Alpha", 150),
+                ],
+                false,
+                [64, 181, 255, 150],
+            ),
+        ] {
+            let EftObjectKind::Cylinder(spec) =
+                decode_oxn_object(&node("CylinderObject", properties, vec![])).kind
+            else {
+                panic!("expected a Cylinder object");
+            };
+            assert_eq!(spec.additive, additive);
+            assert_eq!(spec.color_rgba, rgba);
+        }
     }
 
     #[test]

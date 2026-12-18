@@ -201,27 +201,35 @@ impl CylinderDefinition {
     }
 
     pub fn material(texture: Arc<TextureDef>) -> Option<MaterialDef> {
-        #[cfg(vita)]
-        {
-            let _ = texture;
-            None
-        }
-        #[cfg(not(vita))]
-        {
-            Some(
-                MaterialDef::builder(radiance::rendering::ShaderProgram::Pal4Effect)
-                    .debug_name("PAL4 H_077 cylinder")
-                    .textures(vec![texture])
-                    .params(MaterialParams {
-                        alpha_ref: -1.,
-                        ..Default::default()
-                    })
-                    .blend(BlendMode::AlphaBlend)
-                    .depth(DepthMode::TestOnly)
-                    .cull(CullMode::None)
-                    .build(),
-            )
-        }
+        cylinder_material(texture, false)
+    }
+}
+
+pub(super) fn cylinder_material(texture: Arc<TextureDef>, additive: bool) -> Option<MaterialDef> {
+    #[cfg(vita)]
+    {
+        let _ = (texture, additive);
+        None
+    }
+    #[cfg(not(vita))]
+    {
+        Some(
+            MaterialDef::builder(radiance::rendering::ShaderProgram::Pal4Effect)
+                .debug_name("PAL4 EFT cylinder")
+                .textures(vec![texture])
+                .params(MaterialParams {
+                    alpha_ref: -1.,
+                    ..Default::default()
+                })
+                .blend(if additive {
+                    BlendMode::Additive
+                } else {
+                    BlendMode::AlphaBlend
+                })
+                .depth(DepthMode::TestOnly)
+                .cull(CullMode::None)
+                .build(),
+        )
     }
 }
 
@@ -343,6 +351,21 @@ mod tests {
                     &u32::from_be_bytes([a, r, g, b]).to_le_bytes()
                 );
             }
+        }
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn cylinder_material_selects_blend_without_disabling_fog_or_promoting_draw_order() {
+        use radiance::rendering::TextureStore;
+
+        let texture = TextureStore::get_or_update_straight("pal4-cylinder-material-test", || None);
+        for (flag, expected) in [(false, BlendMode::AlphaBlend), (true, BlendMode::Additive)] {
+            let material = cylinder_material(texture.clone(), flag).unwrap();
+            assert_eq!(material.blend(), expected);
+            assert_eq!(material.depth(), DepthMode::TestOnly);
+            assert_eq!(material.cull(), CullMode::None);
+            assert!(!material.params().fog_exempt && !material.params().render_last);
         }
     }
 
