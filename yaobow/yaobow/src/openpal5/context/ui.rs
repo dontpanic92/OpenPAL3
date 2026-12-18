@@ -472,9 +472,9 @@ impl Pal5ScriptContext {
                         );
                     }
                     drop(draw);
-                    let native = radiance::imgui::native_game_font();
-                    let _font = native.map(|(font, _)| ui.push_font(font));
-                    let base = native.map_or_else(|| ui.current_font_size(), |(_, size)| size);
+                    let _font =
+                        radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
+                    let base = dialog_font_base(ui);
                     if !dialog.name.is_empty() {
                         ui.set_window_font_scale(scale * layout.name_size / base);
                         ui.set_cursor_pos(label_position(layout.name));
@@ -609,6 +609,12 @@ impl Pal5ScriptContext {
     pub fn ui_close_start_menu(&mut self) {}
 
     // ---- command handlers: map -----------------------------------
+}
+
+fn dialog_font_base(ui: &imgui::Ui) -> f32 {
+    // ImGui retains a window's font scale between frames.
+    ui.set_window_font_scale(1.0);
+    ui.current_font_size()
 }
 
 pub(super) fn dialog_canvas(display: [f32; 2], width: f32, height: f32) -> (f32, f32, f32) {
@@ -776,6 +782,27 @@ impl UiAtlas {
 #[cfg(test)]
 mod dialog_tests {
     use super::*;
+
+    #[test]
+    fn fallback_dialog_font_keeps_its_size_across_frames_and_script_overrides() {
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [1280.0, 800.0];
+        context.fonts().build_rgba32_texture();
+
+        for size in [25.0, 25.0, 22.0, 18.0, 18.0] {
+            let ui = context.frame();
+            ui.window("dialog_font_regression").build(|| {
+                let base = dialog_font_base(ui);
+                let scale = 8.0 / 9.0;
+                ui.set_window_font_scale(scale * 28.0 / base);
+                assert!((ui.current_font_size() - scale * 28.0).abs() < 0.001);
+                ui.set_window_font_scale(scale * size / base);
+                assert!((ui.current_font_size() - scale * size).abs() < 0.001);
+            });
+            context.render();
+        }
+    }
 
     #[test]
     fn dialog_placement_keeps_the_authored_picture_and_selects_the_correct_control() {

@@ -19,10 +19,13 @@ pub use service::Pal5Service;
 
 use std::rc::Rc;
 
+use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use mini_fs::MiniFs;
 use packfs::init_virtual_fs;
 use radiance::audio::AudioMemorySource;
 use radiance::comdef::{IApplication, IApplicationExt, IDirector};
+use radiance::radiance::UiManager;
 use radiance::scene::CoreScene;
 
 use shared::GameType;
@@ -32,6 +35,17 @@ use shared::openpal5::asset_loader::AssetLoader;
 use shared::openpal5::script::ScriptIndex;
 
 use context::Pal5ScriptContext;
+
+fn read_ui_font(vfs: &MiniFs) -> std::io::Result<Vec<u8>> {
+    vfs.read_to_end("/Config/Data/DFPGBTL5.TTF")
+}
+
+fn register_ui_font(ui: &UiManager, vfs: &MiniFs) {
+    match read_ui_font(vfs) {
+        Ok(font) => ui.add_native_game_font(&font, 25.0),
+        Err(error) => log::warn!("PAL5: native UI font unavailable: {error}"),
+    }
+}
 
 /// Build the PAL5 story director for `game` (PAL5 / PAL5Q) from
 /// `asset_path`. Mirrors `Swd5Service::create_director`: it pulls the
@@ -120,10 +134,6 @@ fn create_story_director_with_slot(
     let ui = engine.ui_manager();
     drop(engine);
 
-    if let Some(font) = shared::load_game_font(game, asset_path) {
-        ui.add_native_game_font(&font, 25.0);
-    }
-
     // Synthetic-input overlay when the agent server is enabled,
     // otherwise the real engine input. `Rc<RefCell<SyntheticInputBridge>>`
     // coerces to `Rc<RefCell<dyn InputEngine>>` at the binding site.
@@ -137,6 +147,7 @@ fn create_story_director_with_slot(
     let input_engine = app.engine().borrow().input_engine();
 
     let vfs = Rc::new(init_virtual_fs(asset_path, game.pkg_key()));
+    register_ui_font(&ui, &vfs);
     let script_index = match ScriptIndex::load(&vfs) {
         Ok(idx) => Rc::new(idx),
         Err(e) => {

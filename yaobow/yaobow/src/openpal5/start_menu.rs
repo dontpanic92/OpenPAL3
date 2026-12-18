@@ -274,9 +274,7 @@ impl Pal5StartMenuDirector {
             .ok();
         let cg_available = std::array::from_fn(|id| vfs.open(&format!("/Movie/{id}.bik")).is_ok());
         let dlc_chapters = panels::load_dlc(&vfs);
-        if let Some(font) = shared::load_game_font(game, asset_path) {
-            ui.add_native_game_font(&font, 25.0);
-        }
+        super::register_ui_font(&ui, &vfs);
         let (logo, sprites, textures, button_masks) =
             match (uvlist.as_ref(), texture_cache.as_ref()) {
                 (Some(uvlist), Some(cache)) => load_assets(
@@ -1204,6 +1202,18 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
+    fn installed_pal5_ui_font_resolves_through_both_game_mounts() {
+        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
+        let game = GameType::PAL5;
+        let menu = create_menu_vfs(&root, game);
+        let story = packfs::init_virtual_fs(&root, game.pkg_key());
+        let font = super::super::read_ui_font(&menu).unwrap();
+        assert!(font.starts_with(b"\0\x01\0\0"));
+        assert!(super::super::read_ui_font(&story).unwrap() == font);
+    }
 
     #[test]
     #[ignore = "requires PAL5_ASSET_PATH with a packaged PAL5 installation"]
