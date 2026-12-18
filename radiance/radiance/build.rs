@@ -41,6 +41,7 @@ fn main() {
             build_vulkan_shader("openpal3/pal3_actor.frag");
             build_vulkan_shader("openpal3/pal3_geom.vert");
             build_vulkan_shader("openpal3/pal3_geom.frag");
+            build_vulkan_shader("openpal3/pal3_lightmap.vert");
             build_vulkan_shader("openpal3/pal3_lightmap.frag");
             build_vulkan_shader("openpal3/pal3_prop.vert");
             build_vulkan_shader("openpal3/pal3_prop.frag");

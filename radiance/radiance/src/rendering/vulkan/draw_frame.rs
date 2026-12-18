@@ -10,7 +10,7 @@ use super::uniform_buffers::{
 #[cfg(test)]
 use crate::comdef::{IEntity, IEntityExt};
 use crate::math::{Mat44, Vec3};
-use crate::rendering::{Pal3QuadDraw, RenderObject, ShaderProgram};
+use crate::rendering::{BlendMode, Pal3QuadDraw, RenderObject, ShaderProgram};
 use crate::scene::SceneLightShading;
 use ash::vk;
 #[cfg(test)]
@@ -143,11 +143,18 @@ impl DrawFrame {
         for (object, world) in visible {
             self.prepare_object(object);
             let mut instance = PerInstanceUniformBuffer::_new(world);
-            if !pal3_lights.is_empty()
+            let key = object.material().key();
+            let baked = key.program == ShaderProgram::Pal3Lightmap
                 && matches!(
-                    object.material().key().program,
-                    ShaderProgram::Pal3Actor | ShaderProgram::Pal3Geom
-                )
+                    key.blend,
+                    BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend
+                );
+            if !pal3_lights.is_empty()
+                && (baked
+                    || matches!(
+                        key.program,
+                        ShaderProgram::Pal3Actor | ShaderProgram::Pal3Geom
+                    ))
             {
                 let center = object.local_centroid();
                 let point = Vec3::new(
@@ -164,10 +171,12 @@ impl DrawFrame {
                         + world[2][2] * center[2]
                         + world[2][3],
                 );
-                instance = instance.with_pal3_lights(SceneLightShading::select_pal3(
-                    point,
-                    pal3_lights.iter().copied(),
-                ));
+                let mut selected =
+                    SceneLightShading::select_pal3(point, pal3_lights.iter().copied());
+                if baked {
+                    selected[1] = None;
+                }
+                instance = instance.with_pal3_lights(selected);
             }
             self.instances.push((object.dub_index(), instance));
             count += 1;

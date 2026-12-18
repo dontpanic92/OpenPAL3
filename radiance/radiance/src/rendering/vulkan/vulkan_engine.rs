@@ -53,7 +53,8 @@ fn engine_time_seconds() -> f32 {
 /// `(position, color, [inner, outer])`, an optional directional sun as
 /// `(direction-toward-sun, color)`, and optional linear fog as
 /// `(color, start, end)` (view-space depths). Authored PAL3 lights are kept
-/// separately, without the per-frame UBO cap, for per-draw selection.
+/// separately, without the per-frame UBO cap, for per-draw selection, followed
+/// by the scene's PAL3 emissive factor.
 type SceneLightsSnapshot = (
     [f32; 3],
     Vec<([f32; 3], [f32; 3], [f32; 2])>,
@@ -62,6 +63,7 @@ type SceneLightsSnapshot = (
     bool,
     Option<crate::scene::Bloom>,
     Vec<SceneLightShading>,
+    f32,
 );
 
 pub struct VulkanRenderingEngine {
@@ -172,7 +174,7 @@ impl RenderingEngine for VulkanRenderingEngine {
         };
         let lighting = match scene.as_ref() {
             Some(s) => Self::collect_scene_lights(s),
-            None => ([0.0; 3], Vec::new(), None, None, false, None, Vec::new()),
+            None => SceneLightsSnapshot::default(),
         };
         crate::perf::gauge("vulkan.render.visible_entities", entities.len() as u64);
 
@@ -289,7 +291,8 @@ impl RenderingEngine for VulkanRenderingEngine {
         // Editor render-target preview doesn't run a shadow pass.
         self.scratch
             .bucketize_visible(&entities, &scene.camera(), false);
-        let (ambient, gpu_lights, sun, fog, _, _, pal3_lights) = Self::collect_scene_lights(&scene);
+        let (ambient, gpu_lights, sun, fog, _, _, pal3_lights, pal3_emissive_factor) =
+            Self::collect_scene_lights(&scene);
         target.draw_frame_mut().prepare_visible_with_quads(
             &self.scratch.visible_for_prepare,
             &[],
@@ -302,6 +305,7 @@ impl RenderingEngine for VulkanRenderingEngine {
         ubo.set_lighting(ambient, &gpu_lights);
         ubo.set_sun(sun);
         ubo.set_fog(fog);
+        ubo.set_pal3_emissive_factor(pal3_emissive_factor);
         ubo.set_time(engine_time_seconds());
         target.uniform_buffer_mut().copy_memory_from(&[ubo]);
 
@@ -747,6 +751,7 @@ impl VulkanRenderingEngine {
                 .iter()
                 .filter_map(|light| light.shading)
                 .collect(),
+            lighting.pal3_emissive_factor,
         )
     }
 
@@ -874,6 +879,7 @@ impl VulkanRenderingEngine {
                 ubo.set_lighting(lighting.0, &lighting.1);
                 ubo.set_sun(lighting.2);
                 ubo.set_fog(lighting.3);
+                ubo.set_pal3_emissive_factor(lighting.7);
                 ubo.set_time(time_s);
                 if let Some(s) = shadow_tuple {
                     ubo.set_shadow(Some(s));
@@ -885,6 +891,7 @@ impl VulkanRenderingEngine {
                     r.set_lighting(lighting.0, &lighting.1);
                     r.set_sun(lighting.2);
                     r.set_fog(lighting.3);
+                    r.set_pal3_emissive_factor(lighting.7);
                     r.set_time(time_s);
                     if let Some(s) = shadow_tuple {
                         r.set_shadow(Some(s));

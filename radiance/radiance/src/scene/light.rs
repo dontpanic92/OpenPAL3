@@ -141,14 +141,16 @@ impl Bloom {
 }
 
 /// Per-scene lighting environment consumed by the renderer when shading
-/// dynamically-lit objects (e.g. PAL3 actors). Static/baked geometry ignores
-/// this and keeps its own (lightmap / vertex-color) path.
+/// dynamically-lit objects (e.g. PAL3 actors and scenery).
 #[derive(Debug, Clone, Default)]
 pub struct SceneLighting {
     /// Flat ambient term added to every lit fragment.
     pub ambient: [f32; 3],
     /// Active point lights.
     pub lights: Vec<SceneLight>,
+    /// Scale of authored emissive RGB when a point light is combined with a
+    /// PAL3 lightmap. Other shaders do not consume this value.
+    pub pal3_emissive_factor: f32,
     /// Optional directional sun light. When present, lit shaders add a
     /// Lambert term for it with no attenuation, on top of ambient and the
     /// point lights.
@@ -171,6 +173,7 @@ impl SceneLighting {
         Self {
             ambient,
             lights,
+            pal3_emissive_factor: 0.0,
             sun: None,
             sun_casts_shadows: true,
             fog: None,
@@ -184,6 +187,7 @@ impl SceneLighting {
         Self {
             ambient,
             lights,
+            pal3_emissive_factor: 0.0,
             sun: Some(sun),
             sun_casts_shadows: true,
             fog: None,

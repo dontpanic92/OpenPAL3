@@ -212,17 +212,10 @@ struct CvdLightingContext {
 
 impl CvdSceneLighting {
     fn new(lighting: &SceneLighting, cpk_name: &str, is_night: bool) -> Self {
-        let mut emissive_factor = 0.7;
-        // Original scene policy at 0x423540; the night flag is compared to 1.
-        if is_night
-            && !["m19", "m20", "m25"]
-                .iter()
-                .any(|name| cpk_name.eq_ignore_ascii_case(name))
-        {
-            emissive_factor = 0.;
-        }
         Self {
-            emissive_factor,
+            emissive_factor: crate::openpal3::asset_manager::world_emissive_factor(
+                cpk_name, is_night,
+            ),
             lights: lighting
                 .lights
                 .iter()

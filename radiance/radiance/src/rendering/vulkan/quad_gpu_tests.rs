@@ -128,7 +128,7 @@ fn dual_uv_gpu_preserves_mask_lighting_and_read_only_scene_depth() {
 
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
-fn pal3_baked_pol_gpu_clamps_atlas_and_separates_coverage_from_blending() {
+fn pal3_baked_pol_gpu_matches_combine_lighting_and_blend_modes() {
     check_quad_gpu(None, Some(ShaderProgram::Pal3Lightmap));
 }
 
@@ -1163,7 +1163,9 @@ fn check_pal3_baked_pol(
     target: &mut QuadReadback<'_>,
 ) {
     use crate::{
-        comdef::IEntityExt, math::Mat44, rendering::LightMapMaterialDef, scene::CoreEntity,
+        math::{Mat44, Vec3},
+        rendering::LightMapMaterialDef,
+        scene::SceneLightShading,
     };
     use image::{DynamicImage, ImageFormat, RgbaImage};
     use std::io::Cursor;
@@ -1171,13 +1173,18 @@ fn check_pal3_baked_pol(
     let base = LightMapMaterialDef::create_pal3(
         ["test::pal3-atlas", "test::pal3-baked-diffuse"],
         |name| {
-            let pixels = if name == "test::pal3-atlas" {
-                vec![64, 128, 255, 255, 255, 0, 0, 255]
+            let (width, pixels) = if name == "test::pal3-atlas" {
+                (2, vec![64, 128, 255, 255, 255, 0, 0, 255])
             } else {
-                vec![200, 80, 40, 250, 200, 80, 40, 128]
+                (
+                    4,
+                    vec![
+                        200, 80, 40, 250, 200, 80, 40, 128, 200, 80, 40, 64, 0, 0, 0, 0,
+                    ],
+                )
             };
             let mut png = Cursor::new(Vec::new());
-            DynamicImage::ImageRgba8(RgbaImage::from_raw(2, 1, pixels).unwrap())
+            DynamicImage::ImageRgba8(RgbaImage::from_raw(width, 1, pixels).unwrap())
                 .write_to(&mut png, ImageFormat::Png)
                 .unwrap();
             png.set_position(0);
@@ -1185,20 +1192,50 @@ fn check_pal3_baked_pol(
         },
     )
     .with_cull(CullMode::None);
+    let mut params = *base.params();
+    params.tint = [0.5, 1., 0.25, 1.];
+    params.ambient = [0.5, 0.5, 0.5, 1.];
+    params.emissive = [0.1, 0., 0., 1.];
+    let base = base.with_params(params);
     let identity = Mat44::new_identity();
-    let ubo = Buffer::new_dynamic_buffer_with_data(
-        allocator,
-        BufferType::Uniform,
-        &[PerFrameUniformBuffer::new(&identity, &identity)],
-    )
-    .unwrap();
+    let mut per_frame = PerFrameUniformBuffer::new(&identity, &identity);
+    per_frame.set_lighting([0.1, 0., 0.], &[]);
+    per_frame.set_pal3_emissive_factor(0.5);
+    let ubo =
+        Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame]).unwrap();
     let frame_sets = descriptors
         .allocate_per_frame_descriptor_sets(std::slice::from_ref(&ubo))
         .unwrap();
-    for (u, alpha, expected) in [
-        (1.25_f32, true, [100_u8, 80, 80, 250]),
-        (1.75, true, [60, 60, 70, 168]),
-        (1.75, false, [100, 80, 80, 255]),
+    let strongest = SceneLightShading {
+        position: Vec3::new(0., 0., 1000.),
+        diffuse: [0.2, 0.4, 0.6],
+        ambient: [0.1, 0.2, 0.1],
+        attenuation: [2., 0., 0.],
+    };
+    let mut lights = vec![
+        SceneLightShading {
+            diffuse: [0.45, 0.01, 0.01],
+            ambient: [0.8; 3],
+            ..strongest
+        };
+        16
+    ];
+    lights.push(strongest);
+    for (u, mode, lit, normal_z, expected) in [
+        (
+            1.125_f32,
+            BlendMode::AlphaTest,
+            false,
+            1.,
+            [100_u8, 80, 80, 250],
+        ),
+        (1.375, BlendMode::AlphaTest, false, 1., [60, 60, 70, 168]),
+        (1.375, BlendMode::Opaque, false, 1., [100, 80, 80, 255]),
+        (1.375, BlendMode::Opaque, true, 1., [180, 128, 80, 255]),
+        (1.375, BlendMode::AlphaTest, true, 1., [180, 128, 80, 255]),
+        (1.375, BlendMode::Opaque, true, -1., [160, 96, 80, 255]),
+        (1.625, BlendMode::Screen, true, 1., [112, 107, 121, 168]),
+        (1.625, BlendMode::Additive, true, 1., [120, 120, 140, 208]),
     ] {
         let mut bytes = vec![];
         for (x, y) in [
@@ -1209,13 +1246,13 @@ fn check_pal3_baked_pol(
             (1., -1.),
             (1., 1.),
         ] {
-            for value in [x, y, 0., u, 0.5, -0.25, 0.5] {
+            for value in [x, y, 0., 0., 0., normal_z, u, 0.5, -0.25, 0.5] {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
         }
         let mut coverage = *base.params();
         coverage.alpha_ref = 245. / 255.;
-        let passes = if alpha {
+        let passes = if mode == BlendMode::AlphaTest {
             vec![
                 base.clone()
                     .with_blend(BlendMode::AlphaTest)
@@ -1223,10 +1260,8 @@ fn check_pal3_baked_pol(
                 base.clone().with_blend(BlendMode::AlphaBlend),
             ]
         } else {
-            vec![base.clone()]
+            vec![base.clone().with_blend(mode)]
         };
-        let entity = CoreEntity::create("PAL3 baked POL GPU".into(), true);
-        let mut component = RenderingComponent::new();
         let mut objects = vec![];
         for definition in passes {
             let material = Rc::new(VulkanMaterial::new(
@@ -1242,6 +1277,7 @@ fn check_pal3_baked_pol(
                 VulkanRenderObject::new(
                     VertexBuffer::new_with_data_blob(
                         VertexComponents::POSITION
+                            | VertexComponents::NORMAL
                             | VertexComponents::TEXCOORD
                             | VertexComponents::TEXCOORD2,
                         bytes.clone(),
@@ -1256,12 +1292,14 @@ fn check_pal3_baked_pol(
                 )
                 .unwrap(),
             );
-            component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
             objects.push((material, object));
         }
-        entity.set_rendering_component(Some(Rc::new(component)));
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
-        frame.prepare(&[entity]);
+        let visible: Vec<_> = objects
+            .iter()
+            .map(|(_, object)| (object.clone(), identity))
+            .collect();
+        frame.prepare_visible_with_quads(&visible, &[], &[], if lit { &lights } else { &[] });
         let pixels = target.render_with(1., |device, cb, pipelines| {
             for (material, object) in &objects {
                 let pipeline = pipelines.create_pipeline_if_not_exist(material);
@@ -1290,7 +1328,7 @@ fn check_pal3_baked_pol(
         for pixel in pixels.chunks_exact(4) {
             assert!(
                 pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
-                "u={u} alpha={alpha} actual={pixel:?} expected={expected:?}"
+                "u={u} mode={mode:?} lit={lit} normal={normal_z} actual={pixel:?} expected={expected:?}"
             );
         }
     }

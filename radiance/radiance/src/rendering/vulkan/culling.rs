@@ -196,7 +196,10 @@ impl FrameScratch {
                             self.cutout.push(vro.clone());
                         }
                     }
-                    BlendMode::AlphaBlend | BlendMode::Additive | BlendMode::Multiply => {
+                    BlendMode::AlphaBlend
+                    | BlendMode::Additive
+                    | BlendMode::Multiply
+                    | BlendMode::Screen => {
                         if !visible {
                             continue;
                         }

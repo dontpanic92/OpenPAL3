@@ -20,6 +20,8 @@ pub enum BlendMode {
     AlphaBlend,
     Additive,
     Multiply,
+    /// `src + dst * (1 - src)`; the source RGB is not weighted by alpha.
+    Screen,
 }
 
 /// Depth test/write configuration for a material.
@@ -53,7 +55,9 @@ pub enum CullMode {
 fn depth_for_blend(blend: BlendMode) -> DepthMode {
     match blend {
         BlendMode::Opaque | BlendMode::AlphaTest => DepthMode::TestWrite,
-        BlendMode::AlphaBlend | BlendMode::Additive | BlendMode::Multiply => DepthMode::TestOnly,
+        BlendMode::AlphaBlend | BlendMode::Additive | BlendMode::Multiply | BlendMode::Screen => {
+            DepthMode::TestOnly
+        }
     }
 }
 
@@ -63,6 +67,7 @@ fn depth_for_blend(blend: BlendMode) -> DepthMode {
 /// fragment shaders still hardcode the cutoff.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct MaterialParams {
+    /// Also carries authored diffuse reflectance for the PAL3 lightmap shader.
     pub tint: [f32; 4],
     /// Material ambient reflectance, consumed by PAL3 CVD lighting.
     /// PAL5 lit shaders use ambient/diffuse gains, specular scale, and exponent.

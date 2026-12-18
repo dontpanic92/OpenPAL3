@@ -162,17 +162,15 @@ pub struct PerFrameUniformBuffer {
     /// `w` reserved.
     fog_params: [f32; 4],
     /// Animation clock: `x` = elapsed time in seconds since engine start
-    /// (monotonic, wrapped to a large period to keep precision), `yzw`
-    /// reserved. Consumed by time-driven vertex shaders (e.g. the PAL5
-    /// grass-wind shader). Appended last so the std140 offsets of every
+    /// (monotonic, wrapped to a large period to keep precision), `y` = PAL3
+    /// emissive factor, `zw` reserved. Appended last so the std140 offsets of every
     /// pre-existing field — which the lit/terrain/simple shaders declare up
     /// to `fogParams` — are unchanged.
     time_params: [f32; 4],
 }
 
-/// Maximum number of scene point lights uploaded per frame. PAL3 scenes ship
-/// at most 16 lights; the dynamically-lit shader loops over `ambient.w` of
-/// these.
+/// Maximum point lights exposed through the generic per-frame array. PAL3's
+/// native-effect shaders use the separate ranked per-instance lights.
 pub const MAX_SCENE_LIGHTS: usize = 16;
 
 impl PerFrameUniformBuffer {
@@ -274,7 +272,11 @@ impl PerFrameUniformBuffer {
     /// per-frame UBO `time_params.x`. Time-driven vertex shaders (e.g. the
     /// PAL5 grass-wind shader) read this to phase their animation.
     pub fn set_time(&mut self, seconds: f32) {
-        self.time_params = [seconds, 0.0, 0.0, 0.0];
+        self.time_params[0] = seconds;
+    }
+
+    pub fn set_pal3_emissive_factor(&mut self, factor: f32) {
+        self.time_params[1] = factor;
     }
 }
 

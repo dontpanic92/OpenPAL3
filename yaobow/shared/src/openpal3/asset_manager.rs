@@ -31,6 +31,19 @@ use super::scene::create_animated_mesh_from_mv3;
 use super::scene::create_entity_from_cvd_model;
 use super::scene::create_mv3_entity;
 
+pub(super) fn world_emissive_factor(cpk_name: &str, is_night: bool) -> f32 {
+    // Original scene policy: PAL3 0x423540, PAL3A 0x4239a9.
+    if is_night
+        && !["m19", "m20", "m25"]
+            .iter()
+            .any(|name| cpk_name.eq_ignore_ascii_case(name))
+    {
+        0.
+    } else {
+        0.7
+    }
+}
+
 pub struct AssetManager {
     factory: Rc<dyn ComponentFactory>,
     game: GameType,
@@ -239,7 +252,8 @@ impl AssetManager {
             .find_map(|path| self.read_lgt_lights(path).map(|lights| (path, lights)))
             .unwrap_or_else(|| (&base_folder, vec![]));
 
-        let lighting = SceneLighting::new(ambient, lights);
+        let mut lighting = SceneLighting::new(ambient, lights);
+        lighting.pal3_emissive_factor = world_emissive_factor(cpk_name, is_night);
         log::info!(
             "PAL3 .lgt loaded from {}: {} lights, ambient {:?}",
             path.display(),

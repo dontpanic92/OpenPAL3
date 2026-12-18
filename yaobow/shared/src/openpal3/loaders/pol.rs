@@ -52,6 +52,9 @@ mod tests {
                         assert_eq!(material.depth(), DepthMode::TestOnly);
                         passes[2] += 1;
                     }
+                    BlendMode::Screen | BlendMode::Additive => {
+                        assert_eq!(material.depth(), DepthMode::TestOnly);
+                    }
                     _ => panic!("unexpected baked pass for {root}"),
                 }
             }
@@ -61,6 +64,50 @@ mod tests {
             );
             assert!(passes[2] <= passes[1], "{root}: {passes:?}");
         }
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_baked_screen_material_is_not_a_cutout() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let (geometry, _, _) = load_pol_model(&vfs, "/scene/q01/dn01/dn01.pol").unwrap();
+        let screen = geometry
+            .iter()
+            .find(|g| g.material.blend() == BlendMode::Screen)
+            .expect("DN01 has an authored screen-blended subset");
+        assert_eq!(screen.material.program(), ShaderProgram::Pal3Lightmap);
+        assert_eq!(
+            screen.material.depth(),
+            radiance::rendering::DepthMode::TestOnly
+        );
+        assert!(baked_alpha_blend_pass(screen).is_none());
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    fn baked_additive_material_retains_authored_reflectance_and_uses_read_only_depth() {
+        let material = PolMaterialInfo {
+            use_alpha: 3,
+            unknown_68: vec![
+                0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1., 1., 1., 1., 0.9, 0.8, 0.7, 0.6,
+            ],
+            unknown_float: 0.,
+            texture_count: 2,
+            texture_names: vec!["atlas.bmp".into(), "diffuse.bmp".into()],
+            unknown2: 0,
+            unknown3: 0,
+            unknown4: 0,
+            triangle_count: 0,
+            triangles: vec![],
+        };
+        let baked = load_material(&material, &MiniFs::new(false), "/test/pol/model.pol");
+        assert_eq!(baked.program(), ShaderProgram::Pal3Lightmap);
+        assert_eq!(baked.blend(), BlendMode::Additive);
+        assert_eq!(baked.depth(), radiance::rendering::DepthMode::TestOnly);
+        assert_eq!(baked.params().tint, [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(baked.params().ambient, [0.5, 0.6, 0.7, 0.8]);
+        assert_eq!(baked.params().emissive, [0.9, 0.8, 0.7, 0.6]);
     }
 
     #[test]
@@ -232,10 +279,12 @@ fn load_pol_model<P: AsRef<Path>>(
     let mut geometries = vec![];
     for mesh in &pol.meshes {
         for material in &mesh.material_info {
-            // Only the current unbaked pipeline consumes vertex normals.
-            let lit = material.texture_count == 1;
             let material_def = load_material(material, vfs, path.as_ref());
-            let geometry = create_geometry(&mesh.vertices, &material.triangles, material_def, lit);
+            let normals = material.texture_count == 1;
+            #[cfg(vulkan)]
+            let normals = normals || material_def.program() == ShaderProgram::Pal3Lightmap;
+            let geometry =
+                create_geometry(&mesh.vertices, &material.triangles, material_def, normals);
 
             #[cfg(vulkan)]
             let blended = baked_alpha_blend_pass(&geometry);
@@ -252,11 +301,12 @@ fn load_pol_model<P: AsRef<Path>>(
 fn baked_alpha_blend_pass(coverage: &Geometry) -> Option<Geometry> {
     if coverage.material.program() != ShaderProgram::Pal3Lightmap
         || coverage.material.blend() != BlendMode::AlphaTest
-        || coverage
-            .material
-            .textures()
-            .iter()
-            .all(|t| t.alpha_kind() == AlphaKind::Opaque)
+        || (coverage.material.params().tint[3] >= 0.5
+            && coverage
+                .material
+                .textures()
+                .iter()
+                .all(|t| t.alpha_kind() == AlphaKind::Opaque))
     {
         return None;
     }
@@ -324,20 +374,28 @@ fn load_material<P: AsRef<Path>>(material: &PolMaterialInfo, vfs: &MiniFs, path:
 
     #[cfg(vulkan)]
     if let [atlas, diffuse] = texture_paths.as_slice()
-        && material.use_alpha <= 1
+        && material.use_alpha <= 3
     {
         let baked = LightMapMaterialDef::create_pal3(
             [atlas.to_str().unwrap(), diffuse.to_str().unwrap()],
             |name| vfs.open(name).ok(),
         );
-        if material.use_alpha == 1 {
-            // geom_t_1M: depth-writing coverage first, then strict LESS
-            // blends the remaining texels without writing depth.
-            let mut params = *baked.params();
-            params.alpha_ref = 245. / 255.;
-            return baked.with_blend(BlendMode::AlphaTest).with_params(params);
-        }
-        return baked;
+        let mut params = *baked.params();
+        // The serialized D3DMATERIAL9 prefix is diffuse, ambient, specular, emissive.
+        params.tint.copy_from_slice(&material.unknown_68[..4]);
+        params.ambient.copy_from_slice(&material.unknown_68[4..8]);
+        params
+            .emissive
+            .copy_from_slice(&material.unknown_68[12..16]);
+        return match material.use_alpha {
+            1 => {
+                params.alpha_ref = 245. / 255.;
+                baked.with_blend(BlendMode::AlphaTest).with_params(params)
+            }
+            2 => baked.with_blend(BlendMode::Screen).with_params(params),
+            3 => baked.with_blend(BlendMode::Additive).with_params(params),
+            _ => baked.with_params(params),
+        };
     }
 
     let blend = if material.use_alpha == 0 {
