@@ -30,7 +30,7 @@ impl<'a> TextureSource<'a> {
 #[derive(Clone, Copy)]
 pub(in crate::openpal3) enum TextureKind {
     Geom,
-    Prop,
+    Cvd,
     Menu,
     #[cfg(vulkan)]
     Baked,
@@ -92,13 +92,14 @@ impl TextureRequest {
         required: bool,
     ) -> io::Result<Arc<TextureDef>> {
         let straight = match kind {
-            TextureKind::Prop => true,
+            TextureKind::Cvd => true,
             TextureKind::Geom => cfg!(vulkan),
             #[cfg(vulkan)]
             TextureKind::Baked => true,
             TextureKind::Menu | TextureKind::Lightmap => false,
         };
         let auto_only = matches!(kind, TextureKind::Lightmap);
+        let native_cvd = matches!(kind, TextureKind::Cvd);
         let white_if_missing = match kind {
             #[cfg(vulkan)]
             TextureKind::Baked => true,
@@ -108,7 +109,9 @@ impl TextureRequest {
         let decode = |mut file: File| {
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes)?;
-            Ok(image::load_from_memory(&bytes)
+            let decoded = image::load_from_memory(&bytes);
+            let tga = decoded.is_err() && !auto_only;
+            Ok(decoded
                 .or_else(|error| {
                     if auto_only {
                         log::error!("Cannot load texture: {error}");
@@ -118,7 +121,23 @@ impl TextureRequest {
                     }
                 })
                 .ok()
-                .map(|img| img.to_rgba8()))
+                .map(|img| {
+                    let mut image = img.to_rgba8();
+                    if native_cvd && tga {
+                        // gbImage2D keeps TGA rows bottom-up (1001eedc), unlike
+                        // DDS, and expands premultiplied RGB (1001e822).
+                        image::imageops::flip_vertical_in_place(&mut image);
+                        for pixel in image.pixels_mut() {
+                            let alpha = u32::from(pixel[3]);
+                            if alpha > 0 && alpha < 255 {
+                                for channel in &mut pixel.0[..3] {
+                                    *channel = (u32::from(*channel) * 255 / alpha).min(255) as u8;
+                                }
+                            }
+                        }
+                    }
+                    image
+                }))
         };
         let read = |file: io::Result<File>| match file {
             Ok(file) => decode(file).map(|image| (image, true)),
@@ -136,8 +155,12 @@ impl TextureRequest {
                 probe.open(source.vfs)
             }
         };
-        if let Some(scope) = source.scope {
-            let key = format!("{scope}:{auto_only}:{:?}:{:?}", self.dds, self.authored);
+        if source.scope.is_some() || native_cvd {
+            let scope = source.scope.unwrap_or(0);
+            let key = format!(
+                "{scope}:{auto_only}:{native_cvd}:{:?}:{:?}",
+                self.dds, self.authored
+            );
             return TextureStore::get_or_try_resolve(&key, straight, || {
                 let probe = self.resolve(source.vfs);
                 let (image, loaded) = read(open(probe))?;
@@ -231,6 +254,114 @@ mod tests {
     }
 
     #[test]
+    #[cfg(vulkan)]
+    fn cvd_tga_matches_native_bottom_up_rows_and_alpha_expansion_without_aliasing_props() {
+        for top_down in [false, true] {
+            let mut tga = vec![0; 18];
+            tga[2] = 2;
+            tga[12] = 1;
+            tga[14] = 2;
+            tga[16] = 32;
+            tga[17] = 8 | if top_down { 0x20 } else { 0 };
+            let bottom = [10, 20, 40, 128];
+            let top = [60, 80, 100, 255];
+            for pixel in if top_down {
+                [top, bottom]
+            } else {
+                [bottom, top]
+            } {
+                tga.extend_from_slice(&pixel);
+            }
+            let mut files = RamFs::new();
+            files.touch("fixture.tga", tga.as_slice());
+            let vfs = MiniFs::new(true).mount("/", files);
+            let request = TextureRequest::dds_first("/fixture.tga".into());
+            for cvd_first in [false, true] {
+                let source = TextureSource::new(&vfs, Some(TextureSource::new_scope()));
+                let kinds = if cvd_first {
+                    [TextureKind::Cvd, TextureKind::Geom]
+                } else {
+                    [TextureKind::Geom, TextureKind::Cvd]
+                };
+                let textures = kinds.map(|kind| request.load(source, kind, true).unwrap());
+                assert_ne!(textures[0].cache_key(), textures[1].cache_key());
+                let cvd = &textures[usize::from(!cvd_first)];
+                cvd.with_image(|image| {
+                    let image = image.unwrap();
+                    assert_eq!(image.get_pixel(0, 0).0, [79, 39, 19, 128]);
+                    assert_eq!(image.get_pixel(0, 1).0, [100, 80, 60, 255]);
+                });
+                let prop = &textures[usize::from(cvd_first)];
+                prop.with_image(|image| {
+                    assert_eq!(image.unwrap().get_pixel(0, 0).0, [100, 80, 60, 255]);
+                    assert_eq!(image.unwrap().get_pixel(0, 1).0, [40, 20, 10, 128]);
+                });
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(vulkan)]
+    fn cvd_dds_keeps_authored_rows_and_straight_alpha() {
+        let mut dds = vec![0; 128];
+        dds[..4].copy_from_slice(b"DDS ");
+        for (offset, value) in [
+            (4, 124_u32),
+            (8, 0x1007),
+            (12, 4),
+            (16, 4),
+            (76, 32),
+            (80, 4),
+            (108, 0x1000),
+        ] {
+            dds[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        dds[84..88].copy_from_slice(b"DXT3");
+        dds.extend_from_slice(&[0x88; 8]);
+        dds.extend_from_slice(&0x8410_u16.to_le_bytes());
+        dds.extend_from_slice(&0x001f_u16.to_le_bytes());
+        dds.extend_from_slice(&[0x00, 0x55, 0xaa, 0xff]);
+        let mut files = RamFs::new();
+        files.touch("cvd-native-dds-fixture.dds", dds.as_slice());
+        let vfs = MiniFs::new(true).mount("/", files);
+        // The unscoped/editor path must also isolate CVD normalization.
+        let source = TextureSource::new(&vfs, None);
+        let request = TextureRequest::dds_first("/cvd-native-dds-fixture.tga".into());
+        let cvd = request.load(source, TextureKind::Cvd, true).unwrap();
+        let prop = request.load(source, TextureKind::Geom, true).unwrap();
+        cvd.with_image(|cvd| {
+            prop.with_image(|prop| {
+                let cvd = cvd.unwrap();
+                assert_eq!(cvd.dimensions(), (4, 4));
+                assert_eq!(cvd, prop.unwrap());
+                assert_eq!(cvd.get_pixel(0, 0).0[3], 136);
+                assert_ne!(cvd.get_pixel(0, 0), cvd.get_pixel(0, 3));
+            })
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_CVD_TEXTURE_ORACLE native BGRA readback"]
+    fn shipped_turtle_cvd_texture_matches_original_image_loader() {
+        let path =
+            Path::new(&std::env::var("PAL3_ASSET_PATH").unwrap()).join("basedata/basedata.cpk");
+        let vfs = MiniFs::new(true).mount("/", packfs::cpk::CpkFs::new(path).unwrap());
+        let source = TextureSource::new(&vfs, Some(TextureSource::new_scope()));
+        let texture = TextureRequest::dds_first("/object/wz06.tga".into())
+            .load(source, TextureKind::Cvd, true)
+            .unwrap();
+        let mut native = std::fs::read(std::env::var("PAL3_CVD_TEXTURE_ORACLE").unwrap()).unwrap();
+        for pixel in native.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        texture.with_image(|image| {
+            let image = image.unwrap();
+            assert_eq!(image.dimensions(), (512, 512));
+            assert_eq!(image.as_raw(), &native);
+        });
+    }
+
+    #[test]
     fn pal3_logical_texture_key_caches_fallback_and_isolates_sources_and_alpha() {
         let store = Rc::new(TestStore {
             files: RefCell::new(RamFs::new()),
@@ -244,7 +375,7 @@ mod tests {
                 .load(source, kind, false)
                 .unwrap()
         };
-        let missing = load(source, TextureKind::Prop, "tga");
+        let missing = load(source, TextureKind::Cvd, "tga");
         assert!(!missing.is_loaded());
         assert_eq!(store.opens.replace(0), 2);
         #[cfg(vulkan)]
@@ -258,13 +389,13 @@ mod tests {
             0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 8, 0, 0, 255, 128,
         ][..];
         store.files.borrow_mut().touch("test/logical/wall.tga", tga);
-        let fallback = load(source, TextureKind::Prop, "tga");
+        let fallback = load(source, TextureKind::Cvd, "tga");
         assert!(fallback.is_loaded());
         assert_eq!(fallback.name(), "/test/logical/wall.tga");
         assert_eq!(store.opens.replace(0), 2);
         assert!(Arc::ptr_eq(
             &fallback,
-            &load(source, TextureKind::Prop, "tga")
+            &load(source, TextureKind::Cvd, "tga")
         ));
         assert_eq!(store.opens.get(), 0);
 
@@ -274,22 +405,22 @@ mod tests {
             premultiplied.with_image(|image| image.unwrap().get_pixel(0, 0).0),
             [128, 0, 0, 128]
         );
-        assert!(!load(source, TextureKind::Prop, "bmp").is_loaded());
+        assert!(!load(source, TextureKind::Cvd, "bmp").is_loaded());
 
         store.files.borrow_mut().touch("test/logical/wall.dds", tga);
         let new_source = TextureSource::new(&vfs, Some(TextureSource::new_scope()));
         store.fail_dds.set(true);
-        let temporary_fallback = load(new_source, TextureKind::Prop, "tga");
+        let temporary_fallback = load(new_source, TextureKind::Cvd, "tga");
         assert_eq!(temporary_fallback.name(), "/test/logical/wall.tga");
         store.fail_dds.set(false);
         store.opens.set(0);
-        let preferred = load(new_source, TextureKind::Prop, "tga");
+        let preferred = load(new_source, TextureKind::Cvd, "tga");
         assert_eq!(preferred.name(), "/test/logical/wall.dds");
         assert_ne!(preferred.cache_key(), fallback.cache_key());
         assert_eq!(store.opens.replace(0), 1);
         assert!(Arc::ptr_eq(
             &preferred,
-            &load(new_source, TextureKind::Prop, "tga")
+            &load(new_source, TextureKind::Cvd, "tga")
         ));
         assert_eq!(store.opens.get(), 0);
     }

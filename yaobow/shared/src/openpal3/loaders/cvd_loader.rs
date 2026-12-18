@@ -405,6 +405,9 @@ fn convert_scale_keyframes(kf: raw::CvdScaleKeyFrames) -> CvdScaleKeyFrames {
 
             std::mem::swap(&mut quaternion.y, &mut quaternion.z);
             quaternion.z = -quaternion.z;
+            // Update negates W before both rotation and oriented-scale matrices
+            // (10011069/1001109e), equivalent to conjugating the XYZ components.
+            quaternion.inverse();
             std::mem::swap(&mut scale.y, &mut scale.z);
             // scale.z = -scale.z;
 

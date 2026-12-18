@@ -41,7 +41,7 @@
 //! * rotation keyframe (v2/v3): decode is
 //!   `(-u1, -u3, u2, u4)` (swap yz, negate z, conjugate), so encoding
 //!   `(x, y, z, w)` writes `u1=-x, u2=z, u3=-y, u4=w`.
-//! * scale keyframe (v1): decode is quaternion `(u9, u11, -u10, u12)` and
+//! * scale keyframe (v1): decode is quaternion `(-u9, -u11, u10, u12)` and
 //!   scale `(u6, u8, u7)`. glTF's `scale` channel carries no rotation
 //!   component, so the quaternion half is always written as identity
 //!   (`u9=u10=u11=0, u12=1`); encoding scale `(sx, sy, sz)` writes
@@ -585,7 +585,7 @@ fn encode_rotation_keyframe(timestamp: f32, q: [f32; 4]) -> CvdRotationKeyFrame 
 }
 
 /// Inverse of `cvd_loader::convert_scale_keyframes`'s version-1 decode
-/// (quaternion `(u9, u11, -u10, u12)`, scale `(u6, u8, u7)`). The
+/// (quaternion `(-u9, -u11, u10, u12)`, scale `(u6, u8, u7)`). The
 /// quaternion half is always written as identity: glTF's `scale` channel
 /// has no rotation component.
 fn encode_scale_keyframe(timestamp: f32, s: [f32; 3]) -> CvdScaleKeyFrame {

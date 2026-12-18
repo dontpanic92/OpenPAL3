@@ -49,6 +49,26 @@ All clean-room static analysis, Unicorn x86 emulation oracles, portable unit tes
 ### Already verified locally
 - All 503 shipped CVD assets pass the decoder; frame-owned GPU snapshot isolation and all 4 alpha/cache/GPU-upload audit fixes are committed (`96735b76`, `fa0994cc`).
 - Live macOS Vulkan screenshots confirm turtle deformation, linked bridge completion/restoration, Q01/b idle banner motion, M01 waterfall UV scrolling, and rotating item previews with zero Vulkan validation errors.
+- CVD texture/transform corrections use the owned `gbengine.dll`, not another
+  reimplementation: `gbImage2D` keeps TGA rows bottom-up
+  (`0x1001eedc..0x1001ef50`) and expands partial-alpha RGB with
+  `min(255, RGB * 255 / alpha)` (`0x1001e822..0x1001e865`).
+  DDS textures bypass those conversions. The slot-5 M01 turtle (`object/wz06.cvd`)
+  now uses this CVD-only decode policy without changing POL/UI texture loading
+  or sharing incompatible texture-cache entries.
+- The serialized CVD tree is not a transform hierarchy:
+  `LoadCVDFromStream` collects descendants into one array (`0x10010c7b`),
+  and `LoadCVDFile` attaches every entry to the root (`0x10010b92..0x10010ba0`).
+  Rendering now preserves that flat topology. Oriented-scale quaternions also
+  use the rotation track's handedness correction, matching `Update`'s W
+  negation before matrix construction (`0x10011069`, `0x1001109e`).
+- Local original-code execution checks every texel of the turtle's 512x512 TGA
+  and 340 part/time transform samples across 23 PAL3/PAL3A assets, including
+  nested parts, nonuniform oriented scale, negative scale, animated gates and
+  the M01 mechanisms. Optional tests take `PAL3_CVD_TEXTURE_ORACLE` (native BGRA)
+  and `PAL3_CVD_TRANSFORM_ORACLE` (native transformed origin/basis points),
+  alongside `PAL3_ASSET_PATH` / `PAL3A_ASSET_PATH`. These are CPU-native
+  comparisons, not matched retail Direct3D frame captures.
 
 ### Needs Windows verification
 1. **Original-Windows side-by-side rendered comparison (PAL3 & PAL3A):** Compare alpha blending, lighting, material specular/emissive response, and animation speed on representative animated CVD props (bridges, gates, banners, waterfalls, chests) against original Windows rendering.

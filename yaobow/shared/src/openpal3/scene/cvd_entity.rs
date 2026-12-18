@@ -65,17 +65,31 @@ pub(in crate::openpal3) fn create_cvd_entity_from_open_file(
         crosscom::ComRc::from_object(mesh_component),
     );
 
-    for (_i, node) in cvd.models.iter().enumerate() {
-        entity.attach(new_from_cvd_model_node(
+    attach_cvd_nodes(&entity, component_factory, source, path, &cvd.models);
+
+    Ok(entity)
+}
+
+fn attach_cvd_nodes(
+    root: &ComRc<IEntity>,
+    component_factory: Rc<dyn ComponentFactory>,
+    source: TextureSource<'_>,
+    path: &Path,
+    nodes: &[CvdModelNode],
+) {
+    // LoadCVDFile/LoadCVDFromStream (10010b92/10010c7b) flatten the file tree.
+    // Every part's authored transform is relative to the model root.
+    for node in nodes {
+        root.attach(new_from_cvd_model_node(
             component_factory.clone(),
             source,
             path,
             node,
-            visible,
         ));
+        if let Some(children) = &node.children {
+            attach_cvd_nodes(root, component_factory.clone(), source, path, children);
+        }
     }
-
-    Ok(entity)
 }
 
 fn new_from_cvd_model_node<P: AsRef<Path>>(
@@ -83,7 +97,6 @@ fn new_from_cvd_model_node<P: AsRef<Path>>(
     source: TextureSource<'_>,
     path: P,
     node: &CvdModelNode,
-    visible: bool,
 ) -> ComRc<IEntity> {
     let mut scale_factor = 1.;
     let mut position_keyframes = None;
@@ -142,18 +155,6 @@ fn new_from_cvd_model_node<P: AsRef<Path>>(
         crosscom::ComRc::from_object(mesh_component),
     );
 
-    if let Some(children) = &node.children {
-        for child in children {
-            entity.attach(new_from_cvd_model_node(
-                component_factory.clone(),
-                source,
-                path.as_ref(),
-                &child,
-                visible,
-            ));
-        }
-    }
-
     entity
 }
 
@@ -165,7 +166,7 @@ fn load_texture<P: AsRef<Path>>(
     let mut model_dir = model_path.as_ref().to_owned();
     model_dir.pop();
     let texture = TextureRequest::relative_dds_first(&model_dir, Path::new(&material.texture_name));
-    Pal3PropMaterialDef::from_texture(texture.load(source, TextureKind::Prop, false).unwrap())
+    Pal3PropMaterialDef::from_texture(texture.load(source, TextureKind::Cvd, false).unwrap())
 }
 
 fn material_passes(material: MaterialDef, mode: u8) -> Vec<MaterialDef> {
@@ -881,6 +882,21 @@ mod animation_tests {
 
         write(vec![node(100., vec![node(3., vec![])])]);
         let replacement = load();
+        assert_eq!(replacement.children().len(), 2);
+        assert!(
+            replacement
+                .children()
+                .iter()
+                .all(|node| node.children().is_empty())
+        );
+        for time in [0., 5.] {
+            set_animation_time(&replacement, time);
+            let children = replacement.children();
+            let parent = children[0].transform();
+            let child = children[1].transform();
+            assert_eq!(parent.borrow().position().x, 100. + time * 10.);
+            assert_eq!(child.borrow().position().x, 3. + time * 10.);
+        }
         let merged = script_model_box(&replacement).unwrap();
         assert_eq!(
             [merged.size.x, merged.size.y, merged.size.z],
@@ -896,6 +912,159 @@ mod animation_tests {
         write(vec![node(3., vec![])]);
         std::fs::write(fixture.0.join("fixture.ani"), [0]).unwrap();
         assert!(script_model_box(&load()).is_none());
+    }
+
+    #[test]
+    fn oriented_scale_uses_the_same_native_rotation_handedness_as_rotation_tracks() {
+        use fileformats::pal3::cvd as raw;
+        use fileformats::rwbs::Matrix44f;
+
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let (sin, cos) = std::f32::consts::FRAC_PI_8.sin_cos();
+        let file = raw::CvdFile {
+            version: raw::CvdVersion::V2,
+            models: vec![raw::CvdModelNode {
+                model: Some(raw::CvdModel {
+                    position_keyframes: Some(raw::CvdPositionKeyFrames {
+                        version: 3,
+                        frames: vec![raw::CvdPositionKeyFrame {
+                            timestamp: 0.,
+                            unknown: [0., 5., 7., 11., 0., 0., 0., 0., 0., 0.],
+                        }],
+                    }),
+                    rotation_keyframes: Some(raw::CvdRotationKeyFrames {
+                        version: 3,
+                        frames: vec![raw::CvdRotationKeyFrame {
+                            timestamp: 0.,
+                            unknown: [0., half, 0., 0., half, 0., 0., 0., 0., 0.],
+                        }],
+                    }),
+                    scale_keyframes: Some(raw::CvdScaleKeyFrames {
+                        version: 3,
+                        frames: vec![raw::CvdScaleKeyFrame {
+                            timestamp: 0.,
+                            unknown: [0., 2., 3., 4., 0., 0., sin, cos, 0., 0., 0., 0., 0., 0.],
+                        }],
+                    }),
+                    scale_factor: -1.,
+                    mesh: raw::CvdMesh {
+                        frame_count: 0,
+                        vertex_count: 0,
+                        frames: vec![],
+                        frame_extra: vec![],
+                        material_count: 0,
+                        materials: vec![],
+                    },
+                    matrix: Matrix44f([0.; 16]),
+                }),
+                children: vec![],
+            }],
+        };
+        let mut bytes = vec![];
+        raw::write_cvd(&mut bytes, &file).unwrap();
+        let mut files = mini_fs::RamFs::new();
+        files.touch("fixture.cvd", bytes.as_slice());
+        let vfs = MiniFs::new(true).mount("/", files);
+        let file = cvd_load_from_file(&vfs, "/fixture.cvd").unwrap();
+        let entity = new_from_cvd_model_node(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            TextureSource::new(&MiniFs::new(true), None),
+            "fixture.cvd",
+            &file.models[0],
+        );
+        let component = entity.get_component(ICvdModel::uuid()).unwrap();
+        let component = component.inner::<CvdModelComponent>();
+        // Original gbGeomNode::Update (1001109e..100110fa), executed locally.
+        for time in [None, Some(0.), Some(5.)] {
+            if let Some(time) = time {
+                component.set_time(time, time);
+            }
+            for (point, expected) in [
+                (Vec3::new(0., 0., 0.), [5., 11., -7.]),
+                (Vec3::new(1., 0., 0.), [2.5, 11.5, -7.]),
+                (Vec3::new(0., 1., 0.), [5., 11., -3.]),
+                (Vec3::new(0., 0., 1.), [5.5, 8.5, -7.]),
+            ] {
+                let point = Vec3::crossed_mat(&point, entity.transform().borrow().matrix());
+                for (actual, expected) in [point.x, point.y, point.z].into_iter().zip(expected) {
+                    assert!(
+                        (actual - expected).abs() < 0.00001,
+                        "{actual} != {expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_CVD_TRANSFORM_ORACLE and both games' local assets"]
+    fn shipped_cvd_part_transforms_match_original_update() {
+        use std::collections::HashMap;
+        let cases: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_CVD_TRANSFORM_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut archives = HashMap::new();
+        let mut entities = HashMap::new();
+        for case in cases.as_array().unwrap() {
+            let game = case["game"].as_str().unwrap();
+            let archive = case["archive"].as_str().unwrap();
+            let asset = case["asset"].as_str().unwrap();
+            let key = (game.to_owned(), archive.to_owned(), asset.to_owned());
+            let entity = entities.entry(key).or_insert_with(|| {
+                let vfs = archives
+                    .entry((game.to_owned(), archive.to_owned()))
+                    .or_insert_with(|| {
+                        let env = if game == "Pal3" {
+                            "PAL3_ASSET_PATH"
+                        } else {
+                            "PAL3A_ASSET_PATH"
+                        };
+                        let path = Path::new(&std::env::var(env).unwrap()).join(archive);
+                        MiniFs::new(true).mount("/", packfs::cpk::CpkFs::new(&path).unwrap())
+                    });
+                create_entity_from_cvd_model(
+                    Rc::new(super::super::mechanism_tests::UnusedFactory),
+                    vfs,
+                    Path::new("/").join(asset),
+                    asset.to_owned(),
+                    true,
+                )
+            });
+            let index = case["node"].as_u64().unwrap() as usize;
+            let node = entity.children()[index].clone();
+            let time = case["time"].as_f64().unwrap() as f32;
+            let component = node.get_component(ICvdModel::uuid()).unwrap();
+            let component = component.inner::<CvdModelComponent>();
+            for sampled in [false, true] {
+                if sampled {
+                    component.set_time(time, time);
+                } else if time != 0. {
+                    continue;
+                }
+                for (point, expected) in [
+                    Vec3::new(0., 0., 0.),
+                    Vec3::new(1., 0., 0.),
+                    Vec3::new(0., 1., 0.),
+                    Vec3::new(0., 0., 1.),
+                ]
+                .iter()
+                .zip(case["points"].as_array().unwrap())
+                {
+                    let point = Vec3::crossed_mat(point, node.transform().borrow().matrix());
+                    for (actual, expected) in [point.x, point.y, point.z]
+                        .into_iter()
+                        .zip(expected.as_array().unwrap())
+                    {
+                        let expected = expected.as_f64().unwrap() as f32;
+                        assert!(
+                            (actual - expected).abs() < 0.001,
+                            "{game} {asset} part {index} t={time} sampled={sampled}: {actual} != {expected}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -956,7 +1125,6 @@ mod animation_tests {
                 TextureSource::new(&MiniFs::new(true), None),
                 "fixture.cvd",
                 &node,
-                true,
             );
             for time in [0., 1.] {
                 set_animation_time(&entity, time);
