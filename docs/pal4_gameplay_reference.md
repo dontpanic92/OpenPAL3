@@ -8929,6 +8929,21 @@ X/Z; the separate Position task adds 12 for a final eye of
 `[-5, 100, -74]`. Native probes also verified an oblique three-axis
 orbit with acceleration and Stop overshoot.
 
+For shipped CA50, native Start and one-second Update calls for Revolute
+then Position, in authored order, move the eye from `[-112, 27, 361]` to
+`[-29.618946, 27.726595, 361]` at 60 seconds and
+`[47.642334, 36.753700, 361]` at 120 seconds. The probe ran the original
+camera adapters and scalar matrix multiply (`0x0069a570`), supplying the
+frame's current eye with an identity basis and unit-axis normalization at the
+RenderWare boundary. The matrix multiply rounds its wide dot products to
+float, then the adapter translates back to the absolute eye and stores it
+before applying its per-axis correction. Yaobow follows those rounding
+boundaries; previously the vertical coordinate drifted by about 0.00014
+units by the 60-second sample. The shipped
+asset test also checks the camera stays registered at the final eye when
+its motion tasks finish. These samples do not establish presentation
+timing or rendering parity in a live original run.
+
 Other combat call sites supplying named targets, nested effect
 permission and manager lifetime rules, Clump matrix/Euler conventions
 and nested full-axis rotations still need tracing and live visual

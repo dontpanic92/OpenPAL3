@@ -2696,24 +2696,27 @@ fn update_instance(
 fn camera_orbit_step(eye: Vec3, origin: Vec3, rotation: Vec3, correction: Vec3) -> Vec3 {
     let rotation =
         particle_emitter_matrix(Vec3::new(0.0, 0.0, 0.0), rotation, Vec3::new(1.0, 1.0, 1.0));
-    let rotated = transform_particle_vector(&rotation, Vec3::sub(&eye, &origin));
-    // The adapter nudges each rotated axis toward the origin without crossing it.
-    let correct = |axis: f32, amount: f32| {
-        if axis > 0.0 {
-            (axis - amount).max(0.0)
-        } else if axis < 0.0 {
-            (axis + amount).min(0.0)
+    let relative = Vec3::sub(&eye, &origin);
+    let rotate = |i: usize| {
+        (rotation[i][0] as f64 * relative.x as f64
+            + rotation[i][1] as f64 * relative.y as f64
+            + rotation[i][2] as f64 * relative.z as f64) as f32
+    };
+    // Native stores the absolute rotated point before correcting each axis.
+    let correct = |axis: f32, pivot: f32, amount: f32| {
+        let axis = axis + pivot;
+        if axis > pivot {
+            (axis - amount).max(pivot)
+        } else if axis < pivot {
+            (axis + amount).min(pivot)
         } else {
-            0.0
+            axis
         }
     };
-    Vec3::add(
-        &origin,
-        &Vec3::new(
-            correct(rotated.x, correction.x),
-            correct(rotated.y, correction.y),
-            correct(rotated.z, correction.z),
-        ),
+    Vec3::new(
+        correct(rotate(0), origin.x, correction.x),
+        correct(rotate(1), origin.y, correction.y),
+        correct(rotate(2), origin.z, correction.z),
     )
 }
 

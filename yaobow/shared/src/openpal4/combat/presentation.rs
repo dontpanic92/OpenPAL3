@@ -4807,6 +4807,49 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn moving_ground_camera_matches_native_ca50_samples() {
+        use super::super::state::BattleConfig;
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            Vec::new(),
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("CA50".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.eft_player.update(0.0);
+        let mut previous_tick = 0;
+        for (tick, x, y) in [
+            (0, -112.0, 27.0),
+            (1, -110.588_68, 26.872_42),
+            (15, -90.947_44, 25.683_363),
+            (60, -29.618_946, 27.726_595),
+            (120, 47.642_334, 36.753_7),
+            (121, 47.642_334, 36.753_7),
+        ] {
+            for _ in previous_tick..tick {
+                pres.eft_player.update(1.0);
+            }
+            let eye = pres.eft_player.active_camera.unwrap().eye;
+            let expected = Vec3::new(x, y, 361.0);
+            assert!(
+                Vec3::sub(&eye, &expected).norm() < 0.00005,
+                "CA50 at {tick}s: {eye:?} != {expected:?}",
+            );
+            previous_tick = tick;
+        }
+        assert!(!pres.eft_player.has_blocking_effect());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn spell_and_stunt_casts_only_use_authored_camera_effects() {
         use super::super::catalog::{CombatMagicMeta, CombatStuntMeta, MonsterDefinition};
         use super::super::state::{BattleConfig, Combatant};
