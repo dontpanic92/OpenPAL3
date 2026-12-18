@@ -8172,15 +8172,42 @@ before translating the eye. Native matrix execution verified both CA6
 shots and a three-axis control. Yaobow uses the resulting positive
 forward and up vectors for the scene view, EFT billboard basis, and
 combat screen projection/picking. Screen shake translates this view
-without re-aiming it. Locked cameras retain the existing target-based
-path. Camera inheritance, target modes, and the full Revolute adapter
-remain open.
+without re-aiming it. Locked cameras use the target-based path.
 
-Clump matrix/Euler conventions and nested full-axis rotations still
-need their own tracing. Rotate Stop also
-queries `StartCameraTask` and restores the authored `LockedLookAt` flag
-through camera-interface `+0x14` (`0x00620ec4..0x00620eee`); the combat
-player does not yet implement that restoration.
+Inherited cameras save the live view at Start (`0x006070a0`) without
+applying the authored Euler frame. Update (`0x00607020`) translates that
+view in world space, consuming the current position write and resetting
+the translation vector to `[0, 1, 1]`. An inherited Position write
+replaces that vector rather than adding to it (`0x00607920`). Inherited
+Rotate and Revolute writes do not rotate the live frame. Explicit Stop
+restores the saved view (`0x00607120`).
+
+On the first active Rotate write to a locked camera, `0x006079c0` saves
+the angles, clears the lock, and extracts Euler from the current frame
+with `0x006677d0` before applying the write. Rotate Stop (`0x00620ea0`)
+applies the absolute-stop vector before writing the authored
+`LockedLookAt` flag, even when it is false. Relocking restores the saved
+angles (`0x006071e0`).
+
+Revolute Start/Update/Stop (`0x0061fbc0`, `0x0061fc80`, `0x0061fd30`)
+use incremental X/Y/Z motion. Despite the field names, the camera
+adapter (`0x00607630`) uses `Center_Vel` for angular velocity and `Angle`
+for signed per-axis position correction. `Attr_Add_Vel` accelerates
+from the initial center velocity toward the authored `Attr_Add_Vel_*`
+vector, advancing velocity before rotation. The origin can be captured
+from a locked non-inheriting camera's target at Start. The adapter
+rotates around that origin, then nudges each coordinate toward it
+without crossing it; a negative correction moves away. Correct Result
+reapplies the missing rotation (or reverses the overshoot), but uses
+the absolute remainder for both acceleration and positional correction.
+In a six-second native CA16 fixture, `Angle_y = -5` adds 30 to eye Y without rotating
+X/Z; the separate Position task adds 12 for a final eye of
+`[-5, 100, -74]`. Native probes also verified an oblique three-axis
+orbit with acceleration and Stop overshoot.
+
+Parent target modes, overlapping camera ownership, Clump matrix/Euler
+conventions and nested full-axis rotations still need tracing and live
+visual verification.
 
 Focused regressions cover velocity-first acceleration and final-frame
 overshoot, current-pose capture, the distinct completion snap, repeat/hold

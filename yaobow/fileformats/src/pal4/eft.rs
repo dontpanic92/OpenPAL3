@@ -293,6 +293,11 @@ pub enum EftTaskKind {
     Revolute {
         angle: [f32; 3],
         camera_target: bool,
+        origin: [f32; 3],
+        center_velocity: [f32; 3],
+        end_center_velocity: [f32; 3],
+        animate_center: bool,
+        correct_result: bool,
     },
     StartCamera,
     StopCamera,
@@ -350,6 +355,12 @@ fn prop_i32(node: &Pal4Node, name: &str, default: i32) -> i32 {
     node.get_property_by_name(name)
         .and_then(|p| p.i32())
         .unwrap_or(default)
+}
+
+fn prop_positive_flag(node: &Pal4Node, name: &str) -> bool {
+    node.get_property_by_name(name)
+        .and_then(|p| p.i32().or_else(|| p.f32().map(|value| value as i32)))
+        .is_some_and(|value| value > 0)
 }
 
 fn prop_f32(node: &Pal4Node, name: &str, default: f32) -> f32 {
@@ -515,11 +526,11 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         "CameraObject" => EftObjectKind::Camera(EftCamera {
             position: prop_vec3(node, "Attr_Camera_Position", [0.0, 30.0, 80.0]),
             look_at: prop_vec3(node, "Attr_Camera_LookAt", [0.0, 20.0, 0.0]),
-            lock_look_at: prop_i32(node, "Attr_Camera_Lock_LookAt", 1) != 0,
+            lock_look_at: prop_positive_flag(node, "Attr_Camera_Lock_LookAt"),
             pitch: prop_f32(node, "Attr_Camera_Pitch", 0.0),
             yaw: prop_f32(node, "Attr_Camera_Yaw", 0.0),
             roll: prop_f32(node, "Attr_Camera_Roll", 0.0),
-            inherit_current: prop_f32(node, "Attr_Camera_Inherit_Current", 0.0) != 0.0,
+            inherit_current: prop_positive_flag(node, "Attr_Camera_Inherit_Current"),
             target_mode: prop_i32(node, "Attr_Camera_Target_Mode", 0),
             target_name: prop_str(node, "Attr_Camera_Target_Name"),
         }),
@@ -628,7 +639,7 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             angle: prop_vec3(node, "Attr_Task_Rotate", [0.0; 3]),
             add_velocity: prop_i32(node, "Attr_Add_Vel", 0) > 0,
             end_velocity: prop_vec3(node, "Attr_Add_Vel", [0.0; 3]),
-            locked_look_at: prop_i32(node, "Attr_Task_Rotate_LockedLookAt", 0) != 0,
+            locked_look_at: prop_positive_flag(node, "Attr_Task_Rotate_LockedLookAt"),
             rollback: prop_i32(node, "Attr_Task_Rotate_Rollback", 0) != 0,
             time_bias: prop_f32(node, "Attr_Task_Rotate_Time_Bias", 0.0),
             interval: prop_f32(node, "Attr_Time_Interval", 0.0),
@@ -654,7 +665,12 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         },
         "RevoluteTask" => EftTaskKind::Revolute {
             angle: prop_vec3(node, "Attr_Task_Revolute_Angle", [0.0; 3]),
-            camera_target: prop_i32(node, "Attr_Task_Revolute_Camera_Target", 0) != 0,
+            camera_target: prop_positive_flag(node, "Attr_Task_Revolute_Camera_Target"),
+            origin: prop_vec3(node, "Attr_Task_Revolute_OriginPos", [0.0; 3]),
+            center_velocity: prop_vec3(node, "Attr_Task_Revolute_Center_Vel", [0.0; 3]),
+            end_center_velocity: prop_vec3(node, "Attr_Add_Vel", [0.0; 3]),
+            animate_center: prop_positive_flag(node, "Attr_Add_Vel"),
+            correct_result: prop_positive_flag(node, "Attr_Task_Revolute_Correct_Result"),
         },
         "StartCameraTask" => EftTaskKind::StartCamera,
         "StopCameraTask" => EftTaskKind::StopCamera,
@@ -1777,6 +1793,20 @@ mod tests {
             assert_eq!(effect.root.name, "Effect");
             let decoded = effect.decode();
             assert!(decoded.total_duration().is_finite());
+            if path.file_stem().unwrap().eq_ignore_ascii_case("CA3") {
+                assert!(decoded.tasks.iter().any(|task| matches!(
+                    task.kind,
+                    EftTaskKind::Revolute {
+                        angle: [0.0, 118.0, 0.0],
+                        camera_target: false,
+                        origin: [0.0, 62.0, 0.0],
+                        center_velocity: [0.0, 130.0, 0.0],
+                        end_center_velocity: [0.0, 30.0, 0.0],
+                        animate_center: true,
+                        correct_result: false,
+                    }
+                )));
+            }
             embedded += check_embedded_effects(&effect.root);
             if path.file_stem().unwrap().eq_ignore_ascii_case("H_168") {
                 h168 = Some(effect);

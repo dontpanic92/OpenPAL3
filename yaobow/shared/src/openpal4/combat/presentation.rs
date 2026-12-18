@@ -20,7 +20,7 @@ use radiance::{
 use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
-    eft_player::EftCombatPlayer,
+    eft_player::{EftCameraPose, EftCombatPlayer},
     state::{CombatEvent, CombatSide, CombatantId, StatusKind},
 };
 use crate::{
@@ -2157,8 +2157,22 @@ impl CombatPresentation {
             let _ = self.play_authored_eft_at_bind(&effect_name, &bind, caster, None);
         }
 
+        let current_view = {
+            let mut camera = self.scene.camera_mut();
+            let transform = camera.transform_mut();
+            let frame = transform.matrix();
+            let eye = transform.position();
+            let back = Vec3::new(frame[0][2], frame[1][2], frame[2][2]);
+            let up = Vec3::new(frame[0][1], frame[1][1], frame[2][1]);
+            let distance = Vec3::sub(&self.cam_pos, &self.cam_target).norm().max(1.0);
+            EftCameraPose {
+                eye,
+                look_at: Vec3::sub(&eye, &Vec3::scalar_mul(distance, &back)),
+                up: Some(up),
+            }
+        };
         self.eft_player
-            .update_with_camera(raw_dt, cam_right, cam_up);
+            .update_with_camera(raw_dt, cam_right, cam_up, Some(current_view));
         let eft_sounds: Vec<String> = self.eft_player.pending_sounds.drain(..).collect();
         for wav in eft_sounds {
             let stem = wav.trim().trim_end_matches(".wav").trim_end_matches(".WAV");

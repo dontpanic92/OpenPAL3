@@ -77,6 +77,13 @@ struct EftParticleColorControl {
     ramp_disabled: bool,
 }
 
+#[derive(Default)]
+struct EftCameraRuntime {
+    locked: Option<bool>,
+    saved_rotation: Option<Vec3>,
+    inherited: Option<EftCameraPose>,
+}
+
 struct EftObjectRuntime {
     visible: bool,
     entity: Option<ComRc<IEntity>>,
@@ -107,6 +114,7 @@ struct EftObjectRuntime {
     thunder_points: Vec<Vec3>,
     thunder_timer: f32,
     camera_active: bool,
+    camera: EftCameraRuntime,
     cam_base_pos: Vec3,
     cam_base_look_at: Vec3,
     cam_cur_pos: Vec3,
@@ -143,6 +151,15 @@ struct EftTaskClock {
     stop_delay: Option<f32>,
     vector: Option<EftVectorTaskState>,
     color: Option<EftColorTaskState>,
+    camera_motion: Option<Vec3>,
+    camera_orbit: Option<EftCameraOrbit>,
+}
+
+#[derive(Clone, Copy)]
+struct EftCameraOrbit {
+    origin: Vec3,
+    velocity: Vec3,
+    acceleration: Vec3,
 }
 
 #[derive(Clone, Copy)]
@@ -470,6 +487,7 @@ struct EftDrain {
 
 struct EftUpdateOutputs<'a> {
     active_camera: &'a mut Option<EftCameraPose>,
+    previous_camera: Option<EftCameraPose>,
     active_wobble: &'a mut Option<(f32, f32)>,
     active_time_scale: &'a mut Option<f32>,
     pending_sounds: &'a mut Vec<String>,
@@ -971,7 +989,11 @@ impl EftCombatPlayer {
                     ),
                     EftObjectKind::Camera(cam) => (
                         vec3_from(cam.position),
-                        Vec3::new(cam.pitch, cam.yaw, cam.roll),
+                        if cam.lock_look_at || cam.inherit_current {
+                            Vec3::new(0.0, 0.0, 0.0)
+                        } else {
+                            Vec3::new(cam.pitch, cam.yaw, cam.roll)
+                        },
                         Vec3::new(1.0, 1.0, 1.0),
                         None,
                         None,
@@ -1159,6 +1181,7 @@ impl EftCombatPlayer {
                 thunder_points: Vec::new(),
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: cam_pos,
                 cam_base_look_at: cam_look,
                 cam_cur_pos: cam_pos,
@@ -1190,10 +1213,16 @@ impl EftCombatPlayer {
     }
 
     pub fn update(&mut self, dt: f32) {
-        self.update_with_camera(dt, Vec3::EAST, Vec3::UP);
+        self.update_with_camera(dt, Vec3::EAST, Vec3::UP, self.active_camera);
     }
 
-    pub fn update_with_camera(&mut self, dt: f32, cam_right: Vec3, cam_up: Vec3) {
+    pub fn update_with_camera(
+        &mut self,
+        dt: f32,
+        cam_right: Vec3,
+        cam_up: Vec3,
+        previous_camera: Option<EftCameraPose>,
+    ) {
         let shared_random = self.shared_random.clone();
         let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
         self.active_camera = None;
@@ -1202,6 +1231,7 @@ impl EftCombatPlayer {
         let mut finished_indices = Vec::new();
         let mut out = EftUpdateOutputs {
             active_camera: &mut self.active_camera,
+            previous_camera,
             active_wobble: &mut self.active_wobble,
             active_time_scale: &mut self.active_time_scale,
             pending_sounds: &mut self.pending_sounds,
@@ -1349,6 +1379,7 @@ fn hide_instance(inst: &mut ActiveEftInstance) {
     for obj in &mut inst.objects {
         obj.visible = false;
         obj.camera_active = false;
+        obj.camera = EftCameraRuntime::default();
         obj.sub_playing = false;
         obj.particles.clear();
         obj.trail.clear();
@@ -1566,7 +1597,10 @@ fn update_instance(
             }
         } else {
             obj.cur_pos = obj.base_pos;
-            obj.cam_cur_pos = obj.cam_base_pos;
+            if matches!(&inst.effect.objects[obj_idx].kind, EftObjectKind::Camera(camera) if camera.inherit_current)
+            {
+                obj.cam_cur_pos = Vec3::new(0.0, 1.0, 1.0);
+            }
             obj.cam_cur_look_at = obj.cam_base_look_at;
         }
         if !matches!(
@@ -1675,13 +1709,23 @@ fn update_instance(
                 // embedded Pause path cannot set it; do not restart playback.
             }
             EftTaskKind::StartCamera => {
-                if just_started {
+                if just_started && !obj_rt.camera_active {
                     obj_rt.camera_active = true;
+                    if let EftObjectKind::Camera(camera) =
+                        &inst.effect.objects[task.object_index].kind
+                    {
+                        if camera.inherit_current {
+                            obj_rt.camera.inherited = (*out.active_camera).or(out.previous_camera);
+                        }
+                    }
                 }
             }
             EftTaskKind::StopCamera => {
                 if just_started {
                     obj_rt.camera_active = false;
+                    if let Some(saved) = obj_rt.camera.inherited.take() {
+                        *out.active_camera = Some(saved);
+                    }
                 }
             }
             EftTaskKind::PlaySound3D { .. } => {
@@ -1704,6 +1748,46 @@ fn update_instance(
                 is_absolute_target,
                 ..
             } => {
+                if let EftObjectKind::Camera(camera) = &inst.effect.objects[task.object_index].kind
+                {
+                    if just_started {
+                        let start = if camera.inherit_current || !obj_rt.camera_active {
+                            Vec3::new(0.0, 0.0, 0.0)
+                        } else {
+                            obj_rt.cam_cur_pos
+                        };
+                        let target = vec3_from(*target);
+                        clock.camera_motion =
+                            Some(if *is_absolute_target && task.expect_time > 0.0 {
+                                Vec3::scalar_mul(
+                                    task.expect_time.recip(),
+                                    &Vec3::sub(&target, &start),
+                                )
+                            } else {
+                                target
+                            });
+                    } else if obj_rt.camera_active && active_window {
+                        let duration = task.expect_time;
+                        let prev = elapsed - dt;
+                        let step = if *rollback && duration > 0.0 {
+                            let phase = |time: f32| {
+                                duration - (time.rem_euclid(2.0 * duration) - duration).abs()
+                            };
+                            phase(elapsed) - phase(prev)
+                        } else if *is_absolute_target && duration >= 0.0 {
+                            dt.min((duration - prev).max(0.0))
+                        } else {
+                            dt
+                        };
+                        let delta = Vec3::scalar_mul(step, &clock.camera_motion.unwrap());
+                        obj_rt.cam_cur_pos = if camera.inherit_current {
+                            delta
+                        } else {
+                            Vec3::add(&obj_rt.cam_cur_pos, &delta)
+                        };
+                    }
+                    continue;
+                }
                 let k = if *rollback {
                     1.0 - (2.0 * progress - 1.0).abs()
                 } else {
@@ -1717,20 +1801,10 @@ fn update_instance(
                         (target[1] - obj_rt.base_pos.y) * k,
                         (target[2] - obj_rt.base_pos.z) * k,
                     );
-                    let cam_delta = Vec3::new(
-                        (target[0] - obj_rt.cam_base_pos.x) * k,
-                        (target[1] - obj_rt.cam_base_pos.y) * k,
-                        (target[2] - obj_rt.cam_base_pos.z) * k,
-                    );
                     obj_rt.cur_pos = Vec3::new(
                         obj_rt.cur_pos.x + obj_delta.x,
                         obj_rt.cur_pos.y + obj_delta.y,
                         obj_rt.cur_pos.z + obj_delta.z,
-                    );
-                    obj_rt.cam_cur_pos = Vec3::new(
-                        obj_rt.cam_cur_pos.x + cam_delta.x,
-                        obj_rt.cam_cur_pos.y + cam_delta.y,
-                        obj_rt.cam_cur_pos.z + cam_delta.z,
                     );
                 } else {
                     // `Attr_Task_Position_Result == 0` (`pal4_dump.exe` `0x625edb..0x625ef0`):
@@ -1751,16 +1825,68 @@ fn update_instance(
                         obj_rt.cur_pos.y + delta.y,
                         obj_rt.cur_pos.z + delta.z,
                     );
-                    obj_rt.cam_cur_pos = Vec3::new(
-                        obj_rt.cam_cur_pos.x + delta.x,
-                        obj_rt.cam_cur_pos.y + delta.y,
-                        obj_rt.cam_cur_pos.z + delta.z,
-                    );
                 }
             }
             EftTaskKind::Scale { .. } | EftTaskKind::Rotate { .. } => {
                 let params = EftVectorTaskParams::from_task(st.task);
                 let is_scale = matches!(st.task.kind, EftTaskKind::Scale { .. });
+                if let EftTaskKind::Rotate { locked_look_at, .. } = st.task.kind {
+                    if let EftObjectKind::Camera(camera) =
+                        &inst.effect.objects[task.object_index].kind
+                    {
+                        if just_started {
+                            let start = if camera.inherit_current || !obj_rt.camera_active {
+                                Vec3::new(0.0, 0.0, 0.0)
+                            } else {
+                                obj_rt.cur_rot
+                            };
+                            clock.vector = Some(EftVectorTaskState::new(
+                                &params,
+                                &start,
+                                out.task_random_seed,
+                            ));
+                        } else if active_window {
+                            if let Some(state) = clock.vector.as_mut() {
+                                let mut rotation = obj_rt.cur_rot;
+                                let holding = state.interval_elapsed.is_some_and(|elapsed| {
+                                    elapsed < params.intervals[usize::from(!state.returning)]
+                                });
+                                if obj_rt.camera_active
+                                    && !camera.inherit_current
+                                    && (!holding || (just_completed && params.absolute))
+                                {
+                                    if obj_rt.camera.locked.unwrap_or(camera.lock_look_at) {
+                                        obj_rt.camera.saved_rotation = Some(rotation);
+                                        obj_rt.camera.locked = Some(false);
+                                        rotation = camera_euler_from_look_at(
+                                            obj_rt.cam_cur_pos,
+                                            obj_rt.cam_cur_look_at,
+                                            rotation.z,
+                                        );
+                                    }
+                                    state.update(&params, &mut rotation, dt, out.task_random_seed);
+                                    obj_rt.cur_rot = if just_completed && params.absolute {
+                                        vec3_from(params.stop_target)
+                                    } else {
+                                        rotation
+                                    };
+                                } else {
+                                    state.update(&params, &mut rotation, dt, out.task_random_seed);
+                                }
+                            }
+                            if just_completed {
+                                obj_rt.camera.locked = Some(locked_look_at);
+                                if locked_look_at {
+                                    obj_rt.cur_rot = obj_rt
+                                        .camera
+                                        .saved_rotation
+                                        .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
                 let current = if is_scale {
                     &mut obj_rt.cur_scale
                 } else {
@@ -1794,29 +1920,74 @@ fn update_instance(
                     current.z = 0.0;
                 }
             }
-            EftTaskKind::Revolute { angle, .. } => {
-                // Native `RevoluteTask::Update` (`pal4_dump.exe` `0x61fcf0..0x61fd0d`):
-                // `Angle_x/y/z` are angular velocities in degrees/sec (`dt * Angle`),
-                // NOT total degrees over `Expect_Time`.
-                let dur = (st.end_time - st.start_time).max(0.0);
-                let elapsed = if dur > 1e-4 {
-                    (t - st.start_time).clamp(0.0, dur)
-                } else {
-                    (t - st.start_time).max(0.0)
+            EftTaskKind::Revolute {
+                angle,
+                camera_target,
+                origin,
+                center_velocity,
+                end_center_velocity,
+                animate_center,
+                correct_result,
+            } => {
+                let EftObjectKind::Camera(camera) = &inst.effect.objects[task.object_index].kind
+                else {
+                    continue;
                 };
-                let yaw_deg = angle[1] * elapsed;
-                let yaw = yaw_deg.to_radians();
-                let rel = Vec3::new(
-                    obj_rt.cam_cur_pos.x - obj_rt.cam_cur_look_at.x,
-                    obj_rt.cam_cur_pos.y - obj_rt.cam_cur_look_at.y,
-                    obj_rt.cam_cur_pos.z - obj_rt.cam_cur_look_at.z,
-                );
-                let (s, c) = yaw.sin_cos();
-                obj_rt.cam_cur_pos = Vec3::new(
-                    obj_rt.cam_cur_look_at.x + rel.x * c - rel.z * s,
-                    obj_rt.cam_cur_look_at.y + rel.y,
-                    obj_rt.cam_cur_look_at.z + rel.x * s + rel.z * c,
-                );
+                let angle = vec3_from(*angle);
+                if just_started {
+                    let velocity = vec3_from(*center_velocity);
+                    let end_velocity = vec3_from(*end_center_velocity);
+                    clock.camera_orbit = Some(EftCameraOrbit {
+                        origin: if *camera_target
+                            && obj_rt.camera_active
+                            && !camera.inherit_current
+                            && obj_rt.camera.locked.unwrap_or(camera.lock_look_at)
+                        {
+                            obj_rt.cam_cur_look_at
+                        } else {
+                            vec3_from(*origin)
+                        },
+                        velocity,
+                        acceleration: if *animate_center && task.expect_time != 0.0 {
+                            Vec3::scalar_mul(
+                                task.expect_time.recip(),
+                                &Vec3::sub(&end_velocity, &velocity),
+                            )
+                        } else {
+                            end_velocity
+                        },
+                    });
+                } else if active_window {
+                    let orbit = clock.camera_orbit.as_mut().unwrap();
+                    if *animate_center {
+                        orbit.velocity =
+                            Vec3::add(&orbit.velocity, &Vec3::scalar_mul(dt, &orbit.acceleration));
+                    }
+                    if !obj_rt.camera_active || camera.inherit_current {
+                        continue;
+                    }
+                    // The task passes its center channels as rotations and Angle as
+                    // the camera adapter's signed per-axis position correction.
+                    obj_rt.cam_cur_pos = camera_orbit_step(
+                        obj_rt.cam_cur_pos,
+                        orbit.origin,
+                        Vec3::scalar_mul(dt, &orbit.velocity),
+                        Vec3::scalar_mul(dt, &angle),
+                    );
+                    if just_completed && *correct_result && task.expect_time > 0.0 {
+                        let remainder = task.expect_time - elapsed;
+                        let velocity = Vec3::add(
+                            &orbit.velocity,
+                            &Vec3::scalar_mul(remainder.abs(), &orbit.acceleration),
+                        );
+                        obj_rt.cam_cur_pos = camera_orbit_step(
+                            obj_rt.cam_cur_pos,
+                            orbit.origin,
+                            Vec3::scalar_mul(remainder, &velocity),
+                            Vec3::scalar_mul(remainder.abs(), &angle),
+                        );
+                    }
+                }
             }
             EftTaskKind::ChangeColor { total, .. } => {
                 if just_started {
@@ -2172,10 +2343,23 @@ fn update_instance(
         }
 
         if obj_rt.camera_active {
+            if let Some(saved) = obj_rt.camera.inherited {
+                let offset = obj_rt.cam_cur_pos;
+                let mut pose = (*out.active_camera)
+                    .or(out.previous_camera)
+                    .unwrap_or(saved);
+                pose.eye = Vec3::add(&pose.eye, &offset);
+                pose.look_at = Vec3::add(&pose.look_at, &offset);
+                *out.active_camera = Some(pose);
+                continue;
+            }
+            if matches!(&def.kind, EftObjectKind::Camera(cam) if cam.inherit_current) {
+                continue;
+            }
             let eye = transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cam_cur_pos);
             let look_at = transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cam_cur_look_at);
             let distance = Vec3::sub(&look_at, &eye).norm();
-            if matches!(&def.kind, EftObjectKind::Camera(cam) if !cam.lock_look_at && !cam.inherit_current)
+            if matches!(&def.kind, EftObjectKind::Camera(cam) if !obj_rt.camera.locked.unwrap_or(cam.lock_look_at) && !cam.inherit_current)
             {
                 *out.active_camera = Some(unlocked_camera_pose(
                     eye,
@@ -2192,6 +2376,64 @@ fn update_instance(
             }
         }
     }
+}
+
+fn camera_orbit_step(eye: Vec3, origin: Vec3, rotation: Vec3, correction: Vec3) -> Vec3 {
+    let rotation =
+        particle_emitter_matrix(Vec3::new(0.0, 0.0, 0.0), rotation, Vec3::new(1.0, 1.0, 1.0));
+    let rotated = transform_particle_vector(&rotation, Vec3::sub(&eye, &origin));
+    // The adapter nudges each rotated axis toward the origin without crossing it.
+    let correct = |axis: f32, amount: f32| {
+        if axis > 0.0 {
+            (axis - amount).max(0.0)
+        } else if axis < 0.0 {
+            (axis + amount).min(0.0)
+        } else {
+            0.0
+        }
+    };
+    Vec3::add(
+        &origin,
+        &Vec3::new(
+            correct(rotated.x, correction.x),
+            correct(rotated.y, correction.y),
+            correct(rotated.z, correction.z),
+        ),
+    )
+}
+
+fn camera_euler_from_look_at(eye: Vec3, target: Vec3, roll: f32) -> Vec3 {
+    let forward = Vec3::normalized(&Vec3::sub(&target, &eye));
+    let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
+    let up = Vec3::cross(&forward, &right);
+    let (sin, cos) = roll.to_radians().sin_cos();
+    let right = Vec3::add(&Vec3::scalar_mul(cos, &right), &Vec3::scalar_mul(sin, &up));
+    let up = Vec3::cross(&forward, &right);
+    camera_frame_euler(right, up, forward)
+}
+
+fn camera_frame_euler(right: Vec3, up: Vec3, forward: Vec3) -> Vec3 {
+    // Native 0x6677d0 uses the 0x6674c0 asin approximation before its gimbal check.
+    let z = right.z as f64;
+    let a = z.abs();
+    let yaw = if a < 1.0 {
+        let polynomial =
+            (((-0.018729299_f32 as f64 * a + 0.074261_f32 as f64) * a - 0.2121144_f32 as f64) * a
+                + 1.5707288_f32 as f64)
+                * (1.0 - a).sqrt();
+        ((std::f32::consts::FRAC_PI_2 as f64 - polynomial).copysign(-z)) as f32
+    } else {
+        0.0
+    };
+    let y2 = yaw * yaw;
+    let cos_yaw = 1.0 + y2 * (0.03705 * y2 - 0.4967);
+    let (pitch, roll) = if cos_yaw.abs() > 0.0005 {
+        (up.z.atan2(forward.z), right.y.atan2(right.x))
+    } else {
+        (0.0, (-up.x).atan2(up.y))
+    };
+    let degrees = |angle: f32| angle.to_degrees().rem_euclid(360.0);
+    Vec3::new(degrees(pitch), degrees(yaw), degrees(roll))
 }
 
 fn unlocked_camera_pose(
@@ -3614,6 +3856,7 @@ mod tests {
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: Vec3::new(0.0, 30.0, 80.0),
                 cam_base_look_at: Vec3::new(0.0, 20.0, 0.0),
                 cam_cur_pos: Vec3::new(0.0, 30.0, 80.0),
@@ -3648,6 +3891,7 @@ mod tests {
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
                 cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3682,6 +3926,7 @@ mod tests {
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
                 cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3826,6 +4071,7 @@ mod tests {
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
                 cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -3917,6 +4163,7 @@ mod tests {
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
                 cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -4033,6 +4280,7 @@ mod tests {
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
                 cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -4120,6 +4368,7 @@ mod tests {
         let obj = &mut instance.objects[0];
         obj.cam_base_pos = vec3_from(camera.position);
         obj.cam_base_look_at = vec3_from(camera.look_at);
+        obj.cam_cur_pos = obj.cam_base_pos;
         obj.base_rot = Vec3::new(camera.pitch, camera.yaw, camera.roll);
         obj.cur_rot = obj.base_rot;
 
@@ -4136,6 +4385,204 @@ mod tests {
             ])
         {
             assert!((got - expected).abs() < 1e-5, "{got} != {expected}");
+        }
+    }
+
+    #[test]
+    fn inherited_camera_keeps_the_view_basis_translates_and_restores_it() {
+        let camera = EftCamera {
+            position: [400.0, 500.0, 600.0],
+            look_at: [700.0, 800.0, 900.0],
+            pitch: 45.0,
+            yaw: 90.0,
+            roll: 25.0,
+            lock_look_at: true,
+            inherit_current: true,
+            target_mode: 0,
+            target_name: String::new(),
+        };
+        let mut player = camera_adapter_player(
+            camera,
+            vec![
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 2.0,
+                    expect_time: 0.0,
+                    kind: EftTaskKind::StopCamera,
+                },
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 1.0,
+                    kind: EftTaskKind::Position {
+                        target: [2.0, -3.0, 7.0],
+                        face_target: false,
+                        rollback: false,
+                        is_absolute_target: false,
+                    },
+                },
+            ],
+        );
+        let original = unlocked_camera_pose(
+            Vec3::new(8.0, 11.0, -21.0),
+            Vec3::new(10.0, 30.0, 45.0),
+            0.0,
+            50.0,
+        );
+        player.update_with_camera(0.0, Vec3::EAST, Vec3::UP, Some(original));
+        player.update(1.0);
+        let inherited = player.active_camera.unwrap();
+        assert_eq!(
+            [inherited.eye.x, inherited.eye.y, inherited.eye.z],
+            [10.0, 9.0, -13.0]
+        );
+        assert_eq!(
+            Vec3::sub(&inherited.up.unwrap(), &original.up.unwrap()).norm2(),
+            0.0
+        );
+        let inherited_direction = Vec3::sub(&inherited.look_at, &inherited.eye);
+        let original_direction = Vec3::sub(&original.look_at, &original.eye);
+        assert!(Vec3::sub(&inherited_direction, &original_direction).norm() < 1e-5);
+        player.update(1.0);
+        let restored = player.active_camera.unwrap();
+        assert_eq!(Vec3::sub(&restored.eye, &original.eye).norm2(), 0.0);
+        assert_eq!(Vec3::sub(&restored.look_at, &original.look_at).norm2(), 0.0);
+        assert_eq!(
+            Vec3::sub(&restored.up.unwrap(), &original.up.unwrap()).norm2(),
+            0.0
+        );
+    }
+
+    fn camera_adapter_player(camera: EftCamera, tasks: Vec<EftTask>) -> EftCombatPlayer {
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+        let effect = Rc::make_mut(&mut instance.effect);
+        let obj = &mut instance.objects[0];
+        obj.cam_base_pos = vec3_from(camera.position);
+        obj.cam_cur_pos = obj.cam_base_pos;
+        obj.cam_base_look_at = vec3_from(camera.look_at);
+        obj.cur_rot = if camera.lock_look_at || camera.inherit_current {
+            Vec3::new(0.0, 0.0, 0.0)
+        } else {
+            Vec3::new(camera.pitch, camera.yaw, camera.roll)
+        };
+        obj.base_rot = obj.cur_rot;
+        effect.objects[0].kind = EftObjectKind::Camera(camera);
+        effect.tasks = vec![EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 0.0,
+            expect_time: -1.0,
+            kind: EftTaskKind::StartCamera,
+        }];
+        effect.tasks.extend(tasks);
+        instance.duration = 10.0;
+        instance.task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
+        player
+    }
+
+    #[test]
+    fn rotate_unlocks_from_the_look_at_frame_then_applies_the_task_stop_lock() {
+        for (locked_look_at, is_absolute_target) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut player = camera_adapter_player(
+                EftCamera {
+                    position: [0.0; 3],
+                    look_at: [10.0, 0.0, 10.0],
+                    pitch: 120.0,
+                    yaw: -35.0,
+                    roll: 45.0,
+                    lock_look_at: true,
+                    inherit_current: false,
+                    target_mode: 0,
+                    target_name: String::new(),
+                },
+                vec![EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 2.0,
+                    kind: EftTaskKind::Rotate {
+                        angle: [0.0, 0.0, if is_absolute_target { 30.0 } else { 15.0 }],
+                        add_velocity: false,
+                        end_velocity: [5.0, 10.0, 35.0],
+                        rollback: false,
+                        locked_look_at,
+                        time_bias: 0.0,
+                        interval: 0.0,
+                        interval2: 0.0,
+                        is_absolute_target,
+                    },
+                }],
+            );
+            player.update(0.0);
+            assert!(player.active_camera.unwrap().up.is_none());
+            player.update(1.0);
+            let pose = player.active_camera.unwrap();
+            let forward = Vec3::normalized(&Vec3::sub(&pose.look_at, &pose.eye));
+            assert!(forward.y > 0.1 && pose.up.unwrap().x < -0.1);
+            player.update(1.0);
+            assert_eq!(player.active_camera.unwrap().up.is_none(), locked_look_at);
+            assert_eq!(
+                player.active[0].objects[0].cur_rot.z,
+                if locked_look_at {
+                    0.0
+                } else if is_absolute_target {
+                    35.0
+                } else {
+                    30.0
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn orbit_matches_original_three_axis_acceleration_and_overshoot_correction() {
+        let mut player = camera_adapter_player(
+            EftCamera {
+                position: [8.0, 12.0, -20.0],
+                look_at: [100.0, 100.0, 100.0],
+                pitch: 0.0,
+                yaw: 0.0,
+                roll: 0.0,
+                lock_look_at: true,
+                inherit_current: false,
+                target_mode: 0,
+                target_name: String::new(),
+            },
+            vec![EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 2.0,
+                kind: EftTaskKind::Revolute {
+                    angle: [2.0, 1.0, -1.0],
+                    camera_target: false,
+                    origin: [1.0, 5.0, -2.0],
+                    center_velocity: [8.0, 20.0, 35.0],
+                    end_center_velocity: [12.0, 40.0, 55.0],
+                    animate_center: true,
+                    correct_result: true,
+                },
+            }],
+        );
+        player.update(0.0);
+        // Native task Start/Update/Stop goldens; the last tick must preserve the eye.
+        for (dt, expected) in [
+            (1.0, [-5.635644, 9.533816, -20.798946]),
+            (1.25, [-12.068401, -4.325039, -9.827071]),
+            (0.25, [-12.068401, -4.325039, -9.827071]),
+        ] {
+            player.update(dt);
+            let eye = player.active_camera.unwrap().eye;
+            assert!(
+                Vec3::sub(&eye, &vec3_from(expected)).norm() < 2e-5,
+                "{eye:?}"
+            );
         }
     }
 
@@ -4178,6 +4625,11 @@ mod tests {
                     kind: EftTaskKind::Revolute {
                         angle: [0.0, -5.0, 0.0],
                         camera_target: true,
+                        origin: [6.722, 50.479, 153.606],
+                        center_velocity: [0.0; 3],
+                        end_center_velocity: [0.0; 3],
+                        animate_center: true,
+                        correct_result: false,
                     },
                 },
                 EftTask {
@@ -4237,6 +4689,7 @@ mod tests {
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: Vec3::new(-5.0, 58.0, -74.0),
                 cam_base_look_at: Vec3::new(-6.278, 45.479, -3.606),
                 cam_cur_pos: Vec3::new(-5.0, 58.0, -74.0),
@@ -4247,26 +4700,12 @@ mod tests {
             }],
         });
 
-        // After 6.0s (halfway through 12s): Y must rise by +2.0 * 6.0 = +12.0 -> 70.0
-        // (NOT plunge to floor level y=2.0), and X/Z must preserve RevoluteTask's orbit.
+        // The native adapter treats CA16's Angle_y=-5 as a signed correction:
+        // the eye moves 30 units away from the target Y plus 12 from PositionTask.
         player.update(0.0);
         player.update(6.0);
         let cam = player.active_camera.expect("CA16 camera should be active");
-        assert!(
-            (cam.eye.y - 70.0).abs() < 1e-3,
-            "expected y=70.0 (58 + 2*6), got {}",
-            cam.eye.y
-        );
-        assert!(
-            cam.eye.z < -60.0,
-            "camera must stay ~74 units in front of actor, got z={}",
-            cam.eye.z
-        );
-        assert!(
-            (cam.eye.x - (-5.0)).abs() > 25.0,
-            "RevoluteTask (-5 deg/s * 6s = -30 deg) must orbit ~35 units in X (got x={})",
-            cam.eye.x
-        );
+        assert!(Vec3::sub(&cam.eye, &Vec3::new(-5.0, 100.0, -74.0)).norm() < 1e-3);
     }
 
     #[test]
@@ -4360,6 +4799,7 @@ mod tests {
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
                 cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -4562,6 +5002,7 @@ mod tests {
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
                 cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -4613,6 +5054,7 @@ mod tests {
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
+                camera: EftCameraRuntime::default(),
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
                 cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
                 cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
