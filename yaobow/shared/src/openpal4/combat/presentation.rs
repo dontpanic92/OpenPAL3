@@ -914,24 +914,12 @@ impl CombatPresentation {
                 },
             );
 
-            // Original PAL4 (`pal4_dump.exe` `0x52cd93`, `0x531e17..0x532c0f`) attaches
-            // looping EFF20..EFF24 to `hook_ef_lhand` + `hook_ef_rhand` and `H_B20`/`H_B21`
-            // to `hook_ef_bottom`, tracking the bone every frame and stopping on death (`0x52dc4c`).
+            // The native attachment registers one repeat; indefinite root tasks
+            // keep running until the actor stops the effect (`0x52e042`, `0x52dc4c`).
             if c.alive() && !c.fled {
                 if let Some(mid) = c.monster_id {
                     for (idx, &(eft_name, bind)) in boss_innate_auras(mid).iter().enumerate() {
-                        if let Some(anchor) = self.resolve_bind_pos(c.id, bind) {
-                            let tag = boss_aura_tag(c.id, idx);
-                            let _ = self.eft_player.play_looping_tagged(
-                                &tag,
-                                eft_name,
-                                anchor,
-                                anchor,
-                                &self.scene,
-                                &self.loader,
-                            );
-                            self.active_boss_auras.insert((c.id, idx), bind);
-                        }
+                        self.start_boss_aura(c.id, idx, eft_name, bind);
                     }
                 }
             }
@@ -2808,20 +2796,30 @@ impl CombatPresentation {
             if self.active_boss_auras.contains_key(&(actor_id, idx)) {
                 continue;
             }
-            let Some(anchor) = self.resolve_bind_pos(actor_id, bind) else {
-                continue;
-            };
-            let tag = boss_aura_tag(actor_id, idx);
-            let _ = self.eft_player.play_looping_tagged(
-                &tag,
-                ef,
-                anchor,
-                anchor,
-                &self.scene,
-                &self.loader,
-            );
-            self.active_boss_auras.insert((actor_id, idx), bind);
+            self.start_boss_aura(actor_id, idx, ef, bind);
         }
+    }
+
+    fn start_boss_aura(
+        &mut self,
+        actor_id: CombatantId,
+        idx: usize,
+        effect_name: &str,
+        bind: &'static str,
+    ) {
+        let Some(anchor) = self.resolve_bind_pos(actor_id, bind) else {
+            return;
+        };
+        let tag = boss_aura_tag(actor_id, idx);
+        let _ = self.eft_player.play_owner_managed_tagged(
+            &tag,
+            effect_name,
+            anchor,
+            anchor,
+            &self.scene,
+            &self.loader,
+        );
+        self.active_boss_auras.insert((actor_id, idx), bind);
     }
 
     fn update_boss_aura_anchors(&mut self) {
@@ -4421,6 +4419,70 @@ mod tests {
                     packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
                 ),
         )
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_boss_auras_run_once_until_the_actor_loses_them() {
+        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            [2604, 2598]
+                .into_iter()
+                .enumerate()
+                .map(|(slot, id)| {
+                    let def = MonsterDefinition {
+                        id,
+                        model: "101".into(),
+                        ..Default::default()
+                    };
+                    Combatant::from_monster(slot as CombatantId, slot, &def, 0.0)
+                })
+                .collect(),
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let tags = [
+            boss_aura_tag(0, 0),
+            boss_aura_tag(0, 1),
+            boss_aura_tag(1, 0),
+        ];
+        for tag in &tags {
+            assert_eq!(pres.eft_player.tag_age(tag), Some(0.0), "{tag}");
+        }
+        for _ in 0..32 {
+            pres.eft_player.update(0.5);
+        }
+        for tag in &tags {
+            assert_eq!(pres.eft_player.tag_age(tag), Some(16.0), "{tag}");
+        }
+        assert!(!pres.eft_player.has_blocking_effect());
+
+        sim.combatants[0].hp = 0;
+        pres.sync_boss_auras(&sim);
+        for tag in &tags[..2] {
+            assert!(!pres.eft_player.has_tag(tag), "{tag}");
+        }
+        assert_eq!(pres.eft_player.tag_age(&tags[2]), Some(16.0));
+
+        sim.combatants[0].hp = 1;
+        pres.sync_boss_auras(&sim);
+        for _ in 0..32 {
+            pres.eft_player.update(0.5);
+        }
+        for tag in &tags[..2] {
+            assert_eq!(pres.eft_player.tag_age(tag), Some(16.0), "{tag}");
+        }
+        assert_eq!(pres.eft_player.tag_age(&tags[2]), Some(32.0));
     }
 
     #[test]

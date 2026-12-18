@@ -8856,6 +8856,20 @@ disabling (`0x00529cbd`, `0x0052a029`). The owned database has the
 `EA_EF3` column but no populated entries among 188 equipment rows, so
 this does not provide a shipped weapon attachment for validation.
 
+The seven innate boss auras (`EFF20`–`EFF24`, `H_B20`, `H_B21`) use
+the same one-repeat registration even though their root tasks run
+indefinitely. The boss setup switches (`0x0052ce48`, `0x00531e17`)
+invoke actor vtable slot `+0x180`; the actor tables use `0x0052dff0`,
+which passes repeat `1` and flags `0` (`0x0052e041..0x0052e05d`).
+A native dispatch probe captured those arguments for all seven names
+with context and group lookup substituted. Actor teardown releases
+the stored attachment handles (`0x0052dc4c..0x0052dc68`).
+Yaobow starts each aura once and keeps its root clock running until
+owner cleanup rather than wrapping at the estimated visual duration.
+The original-asset regression covers hand `EFF22` and ground `H_B20`
+through knockout and reattachment. Alternate-model attachment
+visibility and live visual comparison remain separate checks.
+
 The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
 (`0x0058e0e4`) and dispatches `TimeScript` (`0x0058e0f5`) before its
 conditional scene update (`0x0058e13f`). `TimeScript` accumulates time

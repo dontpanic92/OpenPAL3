@@ -1020,6 +1020,14 @@ impl EftCombatPlayer {
             .any(|inst| inst.tag.as_deref() == Some(tag))
     }
 
+    #[cfg(test)]
+    pub(super) fn tag_age(&self, tag: &str) -> Option<f32> {
+        self.active
+            .iter()
+            .find(|inst| inst.tag.as_deref() == Some(tag))
+            .map(|inst| inst.age)
+    }
+
     /// Returns `true` if at least one active instance with `tag` actually owns renderable
     /// 3D geometry (clump/strip/thunder entity, particle quad mesh, or nested `SubEffect`).
     pub fn has_visible_tag_geometry(&self, tag: &str) -> bool {
