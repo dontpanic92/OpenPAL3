@@ -8550,8 +8550,18 @@ the sign. The original CEGUI mapping defaults omitted
 The draw routine subtracts half the text extent and half the font
 height from the saved center (`0x004c2099`, `0x004c2160`).
 Yaobow centers the scaled signed number without adding a synthetic
-critical/block text prefix. Pixel quantization at other viewport
-sizes, calligraphy placement, and live camera framing remain open.
+critical/block text prefix.
+
+Miss, immunity and counter calligraphy use `zi0` sprites `luokong`,
+`mianyi` and `fangji`. They snapshot the same actor projection but
+insert directly in the actor queue without the numeric delay
+(`0x0053f67b`, `0x0053f8df`, `0x0053ff1f`). They retain the
+constructor's 1 logical unit/second rise and unit scale (`0x004c243e`),
+hold opaque for one second, and fade to zero at two seconds. The
+native sprite draw centered the shipped 86x54 rectangle at
+`(400, 300)` as `(357, 273)..(443, 327)` in the instruction probe.
+Pixel quantization at other viewport sizes and live camera framing
+remain open.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

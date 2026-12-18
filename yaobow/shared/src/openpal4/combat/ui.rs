@@ -441,6 +441,17 @@ fn centered_number_cell(
     }
 }
 
+fn calligraphy_rect(center: (f32, f32), viewport: (f32, f32)) -> ScreenRect {
+    let w = 86.0 * (viewport.0 / 800.0);
+    let h = 54.0 * (viewport.1 / 600.0);
+    ScreenRect {
+        x: center.0 - w * 0.5,
+        y: center.1 - h * 0.5,
+        w,
+        h,
+    }
+}
+
 /// Maps a combat popup character to its CEGUI imageset glyph name.
 /// Native `HpInc.font` and `MpInc.font` map Codepoint 43 (`'+'`) to `Image="-"`,
 /// while `RoleHpDec.font` and `MonsterHpDec.font` map Codepoint 45 (`'-'`) to `Image="-"`.
@@ -466,6 +477,9 @@ fn popup_opacity(kind: PopupKind, age: f32, lifetime: f32) -> f32 {
         // Native HP/MP numeric popups (0x4c2370 -> 0x4c2390) hold for 0.5s, then fade linearly.
         PopupKind::Damage | PopupKind::Crit | PopupKind::Heal | PopupKind::MpHeal => {
             (lifetime - age) / (lifetime - 0.5)
+        }
+        PopupKind::Miss | PopupKind::Immune | PopupKind::Counter => {
+            (lifetime - age) / (lifetime - 1.0)
         }
         _ => 1.0 - (age / lifetime).powi(2),
     };
@@ -967,21 +981,22 @@ pub fn render_combat_hud(
             PopupKind::Status => (0.55, 0.82, 1.0, 17.0),
             PopupKind::Banner => (1.0, 0.95, 0.75, 22.0),
         };
-        let number_cell = if super::presentation::is_resource_number(p.kind) {
-            let Some(center) = p.number_screen_anchor(w, h) else {
+        let sprite = super::presentation::zi0_popup_sprite(p.kind);
+        let is_number = super::presentation::is_resource_number(p.kind);
+        let projected_rect = if is_number || sprite.is_some() {
+            let Some(center) = p.projected_screen_anchor(w, h) else {
                 continue;
             };
-            Some(centered_number_cell(
-                &p.text,
-                center,
-                (w, h),
-                p.number_scale(),
-            ))
+            Some(if is_number {
+                centered_number_cell(&p.text, center, (w, h), p.number_scale())
+            } else {
+                calligraphy_rect(center, (w, h))
+            })
         } else {
             None
         };
-        let (px, py, size) = if let Some(cell) = number_cell {
-            (cell.x, cell.y, cell.h)
+        let (px, py, size) = if let Some(rect) = projected_rect {
+            (rect.x, rect.y, if is_number { rect.h } else { size })
         } else {
             let (x, y) = p
                 .target_id
@@ -993,17 +1008,20 @@ pub fn render_combat_hud(
 
         // Native `zi_0.imageset` floating calligraphy sprites (`pal4_dump.exe` `0x53f649`
         // `luokong`, `0x53f89f` `mianyi`, `0x53fedf` `fangji`; 86×54 at 800×600).
-        if let Some(sprite_name) = super::presentation::zi0_popup_sprite(p.kind)
+        if let Some(sprite_name) = sprite
             && let Some(zi0) = hud.defeat_banner.as_ref()
+            && let Some(rect) = projected_rect
+            && zi0.draw_tinted(
+                ui,
+                sprite_name,
+                rect.x,
+                rect.y,
+                rect.x + rect.w,
+                rect.y + rect.h,
+                [1.0, 1.0, 1.0, alpha],
+            )
         {
-            let scale = (h / 600.0).clamp(0.85, 1.4);
-            let sw = 86.0 * scale;
-            let sh = 54.0 * scale;
-            let sx = (px - sw * 0.25).clamp(8.0, w - sw - 8.0);
-            let sy = (py - sh * 0.35).clamp(40.0, h - sh - 120.0);
-            if zi0.draw(ui, sprite_name, sx, sy, sx + sw, sy + sh) {
-                continue;
-            }
+            continue;
         }
 
         // Select native PAL4 bitmap digit font (`MonsterHpDec`, `RoleHpDec`, `HpInc`, `MpInc`).
@@ -1019,9 +1037,11 @@ pub fn render_combat_hud(
             PopupKind::MpHeal => hud.mp_inc.as_ref(),
             _ => None,
         };
-        let drew_bitmap = bitmap_atlas.zip(number_cell).is_some_and(|(atlas, cell)| {
-            atlas.draw_bitmap_digits(ui, &p.text, cell, cell.w, alpha)
-        });
+        let drew_bitmap = bitmap_atlas
+            .zip(projected_rect)
+            .is_some_and(|(atlas, cell)| {
+                atlas.draw_bitmap_digits(ui, &p.text, cell, cell.w, alpha)
+            });
         if !drew_bitmap {
             ui.text_at_size(
                 px + 1.0,
@@ -4634,6 +4654,17 @@ mod tests {
             (long.x, long.y, long.w, long.h),
             (686.0, 421.875, 57.0, 56.25)
         );
+    }
+
+    #[test]
+    fn calligraphy_centers_its_sprite_and_holds_before_fading() {
+        let rect = calligraphy_rect((400.0, 300.0), (800.0, 600.0));
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (357.0, 273.0, 86.0, 54.0));
+        for kind in [PopupKind::Miss, PopupKind::Immune, PopupKind::Counter] {
+            for (age, alpha) in [(0.5, 1.0), (1.0, 1.0), (1.5, 0.5), (2.0, 0.0)] {
+                assert_eq!(popup_opacity(kind, age, 2.0), alpha);
+            }
+        }
     }
 
     #[test]

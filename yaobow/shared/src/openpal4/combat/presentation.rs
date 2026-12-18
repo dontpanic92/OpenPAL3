@@ -228,14 +228,19 @@ pub struct CombatPopup {
     pub age: f32,
     pub lifetime: f32,
     motion_delay: f32,
-    number_anchor: Option<(f32, f32)>,
+    projected_anchor: Option<(f32, f32)>,
     number_pulse: NumberPulse,
 }
 
 impl CombatPopup {
-    pub(super) fn number_screen_anchor(&self, width: f32, height: f32) -> Option<(f32, f32)> {
-        let (x, y) = self.number_anchor?;
-        Some((x * width, (y - self.age * (80.0 / 600.0)) * height))
+    pub(super) fn projected_screen_anchor(&self, width: f32, height: f32) -> Option<(f32, f32)> {
+        let (x, y) = self.projected_anchor?;
+        let rise = if is_resource_number(self.kind) {
+            80.0
+        } else {
+            1.0
+        };
+        Some((x * width, (y - self.age * (rise / 600.0)) * height))
     }
 
     pub(super) fn number_scale(&self) -> f32 {
@@ -3259,7 +3264,8 @@ impl CombatPresentation {
         sim: &BattleSimulation,
     ) {
         let (norm_x, norm_y) = Self::screen_anchor_for(target, sim);
-        let number_anchor = if is_resource_number(kind) {
+        let calligraphy = zi0_popup_sprite(kind).is_some();
+        let projected_anchor = if is_resource_number(kind) || calligraphy {
             if let Some(actor) = self.actors.get(&target) {
                 let mut pos = actor.entity.transform().borrow().position();
                 pos.y += 80.0;
@@ -3307,10 +3313,9 @@ impl CombatPresentation {
             norm_x: norm_x + jitter - 0.02,
             norm_y: norm_y - jitter,
             age: 0.0,
-            // Native `pal4_dump.exe` (`0x53fc8e` / `0x53fdc7`): `1.5f` total duration (`0.5f` hold).
-            lifetime: 1.5,
+            lifetime: if calligraphy { 2.0 } else { 1.5 },
             motion_delay,
-            number_anchor,
+            projected_anchor,
             number_pulse: NumberPulse::default(),
         });
     }
@@ -4611,7 +4616,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn numeric_popup_rises_from_its_original_screen_projection() {
+    fn numbers_and_calligraphy_rise_at_their_own_speed_from_the_saved_projection() {
         use super::super::catalog::MonsterDefinition;
         use super::super::state::{BattleConfig, Combatant};
         use crate::openpal4::gameplay::GameplayCatalog;
@@ -4641,10 +4646,16 @@ mod tests {
             .set_position(&Vec3::new(0.0, 80.0, 0.0))
             .look_at(&Vec3::new(0.0, 80.0, -1.0));
         pres.push_popup(0, "-28".into(), PopupKind::Damage, &sim);
+        pres.push_popup(0, "counter".into(), PopupKind::Counter, &sim);
         assert_eq!(
-            pres.popups[0].number_screen_anchor(800.0, 600.0),
+            pres.popups[0].projected_screen_anchor(800.0, 600.0),
             Some((400.0, 300.0))
         );
+        assert_eq!(
+            pres.popups[1].projected_screen_anchor(800.0, 600.0),
+            Some((400.0, 300.0))
+        );
+        assert_eq!(pres.popups[1].lifetime, 2.0);
 
         actor
             .transform()
@@ -4655,14 +4666,21 @@ mod tests {
             .transform_mut()
             .set_position(&Vec3::new(10.0, 80.0, 0.0));
         pres.push_popup(0, "-4".into(), PopupKind::Damage, &sim);
-        assert_eq!(pres.popups[1].number_screen_anchor(800.0, 600.0), None);
+        assert_eq!(pres.popups[2].projected_screen_anchor(800.0, 600.0), None);
 
         pres.update(0.1, false, &sim);
         for (width, height, expected) in [(800.0, 600.0, 292.0), (1600.0, 1200.0, 584.0)] {
-            let (x, y) = pres.popups[0].number_screen_anchor(width, height).unwrap();
+            let (x, y) = pres.popups[0]
+                .projected_screen_anchor(width, height)
+                .unwrap();
             assert_eq!(x, width / 2.0);
             assert!((y - expected).abs() < 1e-4);
         }
+        let (x, y) = pres.popups[1]
+            .projected_screen_anchor(800.0, 600.0)
+            .unwrap();
+        assert_eq!(x, 400.0);
+        assert!((y - 299.9).abs() < 1e-4);
     }
 
     #[test]
