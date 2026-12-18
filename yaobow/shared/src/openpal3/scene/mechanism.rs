@@ -266,6 +266,17 @@ pub enum Activation {
 }
 
 impl Mechanism {
+    pub(super) fn chest_approach_target(&self, position: Vec3, width: f32) -> Vec3 {
+        // Native 425f75: the chest's front, not the actor-to-chest direction.
+        let angle = f64::from(self.rotation) * f64::from(std::f32::consts::PI / 180.);
+        let distance = width * 0.5 + 24.;
+        Vec3::new(
+            position.x + (-angle.cos() as f32) * distance,
+            position.y,
+            position.z + (angle.sin() * f64::from(distance)) as f32,
+        )
+    }
+
     pub fn from_node(node: &ScnNode) -> Option<Self> {
         if !matches!(
             node.node_type,

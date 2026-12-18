@@ -834,6 +834,214 @@ fn role_ground_samples_match_original_navigation_and_indexed_floor_rules() {
     }
 }
 
+fn player_navigation_fixture(
+    origin: (f32, f32),
+    source: (i32, i32, i32, i32),
+    destination: (i32, i32, i32, i32),
+    destination_height: f32,
+    source_layer: usize,
+) -> Nav {
+    use crate::openpal3::loaders::nav_loader::{NavLayerTrigger, NavMap};
+    Nav::new(
+        NavFile {
+            version: 2,
+            maps: (0..2)
+                .map(|layer| {
+                    let rect = if layer == source_layer {
+                        source
+                    } else {
+                        destination
+                    };
+                    NavMap {
+                        layer_triggers: Some(
+                            std::iter::once(NavLayerTrigger {
+                                nav_coord_min: (rect.0, rect.1),
+                                nav_coord_max: (rect.2, rect.3),
+                            })
+                            .chain((1..8).map(|_| NavLayerTrigger {
+                                nav_coord_min: (0, 0),
+                                nav_coord_max: (0, 0),
+                            }))
+                            .collect(),
+                        ),
+                        min_coord: Vec3::new(origin.0, 0., origin.1),
+                        max_coord: Vec3::new(origin.0 + 203., 0., origin.1 + 197.),
+                        width: 16,
+                        height: 16,
+                        map: vec![
+                            vec![
+                                NavMapPoint {
+                                    height: if layer == source_layer {
+                                        0.
+                                    } else {
+                                        destination_height
+                                    },
+                                    distance_to_border: 3,
+                                };
+                                16
+                            ];
+                            16
+                        ],
+                    }
+                })
+                .collect(),
+            unknown2: vec![],
+        },
+        true,
+    )
+}
+
+#[test]
+fn player_layer_transition_uses_paired_cells_facing_and_strict_distance() {
+    let position = Vec3::new(30., 1., 30.);
+    for layer in 0..2 {
+        let nav = player_navigation_fixture((0., 0.), (0, 0, 4, 4), (3, 2, 4, 3), 0., layer);
+        let (next_layer, target) = nav
+            .player_layer_transition(layer, position, Vec3::new(1., 0., 0.))
+            .unwrap();
+        assert_eq!(next_layer, 1 - layer);
+        assert_eq!((target.x, target.y, target.z), (42., 0., 30.));
+        assert!(
+            nav.player_layer_transition(layer, position, Vec3::new(-1., 0., 0.))
+                .is_none()
+        );
+        assert!(
+            nav.player_layer_transition(layer, position, Vec3::new(0.3, 0., 0.))
+                .is_none()
+        );
+        let nav = player_navigation_fixture((0., 0.), (0, 0, 4, 4), (8, 2, 8, 2), 1., layer);
+        assert!(
+            nav.player_layer_transition(layer, position, Vec3::new(1., 0., 0.))
+                .is_none(),
+            "exactly 72 world units must not switch"
+        );
+    }
+}
+
+#[test]
+fn player_movement_uses_live_occupancy_native_cells_step_cap_and_height_guard() {
+    let (mut scene, actors) = fixture(crate::GameType::PAL3);
+    scene.nav = Rc::new(player_navigation_fixture(
+        (0., 0.),
+        (0, 0, 4, 4),
+        (3, 2, 4, 3),
+        0.,
+        0,
+    ));
+    scene.finish_script_initial_navigation();
+    let position = Vec3::new(30., 1., 30.);
+    let direction = Vec3::new(1., 0., 0.);
+    let step =
+        |delta, pass| scene.player_movement_target(0, position, direction, delta, None, pass, None);
+    let target = step(1., false).unwrap();
+    assert_eq!((target.x, target.y, target.z), (48., 1., 30.));
+    assert_eq!(step(0.01, false).unwrap().x, 32.);
+    let target_at_speed = |speed| {
+        scene
+            .player_movement_target(0, position, direction, 1. / 60., Some(speed), false, None)
+            .unwrap()
+    };
+    assert!((target_at_speed(100.).x - position.x - 100. / 60.).abs() < 1e-5);
+    assert!((target_at_speed(200.).x - position.x - 200. / 60.).abs() < 1e-5);
+    assert!(step(f32::NAN, false).is_none());
+    scene
+        .script_mutable_navigation
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .sync_layer_clearances(0, &vec![0; 256]);
+    assert!(step(0.01, false).is_none());
+    assert_eq!(step(0.01, true).unwrap().x, 32.);
+    assert!(
+        scene
+            .player_movement_target(
+                0,
+                Vec3::new(30., -44., 30.),
+                direction,
+                0.01,
+                None,
+                true,
+                None
+            )
+            .is_some(),
+        "exactly 45 height units are accepted"
+    );
+    assert!(
+        scene
+            .player_movement_target(
+                0,
+                Vec3::new(30., -44.01, 30.),
+                direction,
+                0.01,
+                None,
+                true,
+                None
+            )
+            .is_none()
+    );
+    let (entity, role) = &actors[0];
+    entity
+        .transform()
+        .borrow_mut()
+        .set_position(&position)
+        .look_at(&Vec3::new(31., 1., 30.));
+    let clearances: Vec<_> = (0..256)
+        .map(|index| if index % 16 <= 2 { 3 } else { 0 })
+        .collect();
+    scene
+        .script_mutable_navigation_mut()
+        .unwrap()
+        .sync_layer_clearances(0, &clearances);
+    let slide = scene
+        .player_movement_target(
+            0,
+            position,
+            direction,
+            0.04,
+            None,
+            false,
+            Some(role.inner::<RoleController>()),
+        )
+        .unwrap();
+    assert_eq!((slide.x, slide.y, slide.z), (30., 1., 38.));
+}
+
+#[test]
+#[ignore = "requires PAL3_PLAYER_LAYER_ORACLE from the original 41b6c0 routine"]
+fn player_layer_transitions_match_original_paired_rectangle_routine() {
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_PLAYER_LAYER_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for case in native.as_array().unwrap() {
+        let scalar = |v: &serde_json::Value| v.as_f64().unwrap() as f32;
+        let vector = |v: &serde_json::Value| Vec3::new(scalar(&v[0]), scalar(&v[1]), scalar(&v[2]));
+        let layer = case["layer"].as_u64().unwrap() as usize;
+        let rect: Vec<_> = case["destination"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap() as i32)
+            .collect();
+        let nav = player_navigation_fixture(
+            (scalar(&case["origin"][0]), scalar(&case["origin"][1])),
+            (0, 0, 4, 4),
+            (rect[0], rect[1], rect[2], rect[3]),
+            scalar(&case["height"]),
+            layer,
+        );
+        let actual =
+            nav.player_layer_transition(layer, vector(&case["position"]), vector(&case["facing"]));
+        assert_eq!(actual.is_some(), !case["result"].is_null(), "{case}");
+        if let Some((next_layer, target)) = actual {
+            assert_eq!(next_layer, 1 - layer);
+            assert!(
+                Vec3::sub(&target, &vector(&case["result"])).norm() < 0.0001,
+                "{case}"
+            );
+        }
+    }
+}
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3_ROLE_FIXED_HEIGHT_ORACLE; CPU models only"]
 fn original_role_fixed_height_matches_loaded_npc_presentation() {

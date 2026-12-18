@@ -172,6 +172,52 @@ impl ScriptVelocity {
     }
 }
 
+/// Native 414350: four ordered probes, followed by one full-length retry.
+pub(super) fn player_wall_slide(
+    position: Vec3,
+    target: Vec3,
+    facing: Vec3,
+    previous: &mut Vec3,
+    mut walkable: impl FnMut(Vec3) -> bool,
+) -> Option<Vec3> {
+    let position = Vec3::new(position.x, 0., position.z);
+    let right = Vec3::new(facing.z, 0., -facing.x);
+    let mut admitted = false;
+    let mut slide = Vec3::new_zeros();
+    for (side, forward) in [(6., 6.), (-6., 6.), (12., 0.), (-12., 0.)] {
+        let offset = Vec3::new(
+            side * right.x + forward * facing.x,
+            0.,
+            (f64::from(side) * f64::from(right.z) + f64::from(forward) * f64::from(facing.z))
+                as f32,
+        );
+        slide = Vec3::add(&position, &offset);
+        if walkable(slide) {
+            admitted = true;
+            slide = Vec3::sub(&slide, &position);
+        }
+    }
+    if !admitted {
+        return None;
+    }
+    // Admission is sticky, but a blocked final probe leaves its world point in the vector.
+    let magnitude = length(&slide);
+    slide = if magnitude >= f64::from(0.005_f32) {
+        scaled(&slide, 1. / magnitude)
+    } else {
+        Vec3::UP
+    };
+    let dot =
+        f64::from(slide.x) * f64::from(previous.x) + f64::from(slide.z) * f64::from(previous.z);
+    if dot < f64::from(-0.1_f32) {
+        slide = *previous;
+    }
+    *previous = slide;
+    let distance = length(&Vec3::new(target.x - position.x, 0., target.z - position.z)) as f32;
+    let retry = Vec3::add(&position, &Vec3::scalar_mul(distance, &slide));
+    walkable(retry).then_some(retry)
+}
+
 #[derive(Debug)]
 pub struct ScriptStraight {
     start: Vec3,

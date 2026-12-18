@@ -1060,27 +1060,29 @@ impl ScnScene {
         if self.mechanism_input_locked() {
             return Some(None);
         }
-        for mechanism in self.mechanisms.borrow_mut().iter_mut() {
-            let visible = self
-                .get_root_object(mechanism.id as i32)
-                .map(|e| e.visible())
-                .unwrap_or(mechanism.active);
+        let mut mechanisms = self.mechanisms.borrow_mut();
+        let mut candidates = Vec::new();
+        for (index, mechanism) in mechanisms.iter().enumerate() {
             if !matches!(mechanism.kind, 5 | 23 | 24 | 26 | 29 | 41)
-                || !visible
                 || mechanism.layer as usize != layer
-                || Vec3::sub(
-                    position,
-                    &self
-                        .get_root_object(mechanism.id as i32)
-                        .map(|e| e.transform().borrow().position())
-                        .unwrap_or(mechanism.position),
-                )
-                .norm2()
-                    >= 200. * 200.
             {
                 continue;
             }
-            mechanism.active = visible;
+            let entity = self.get_root_object(mechanism.id as i32);
+            if entity.as_ref().map_or(mechanism.active, |e| e.visible()) {
+                let center =
+                    entity.map_or(mechanism.position, |e| e.transform().borrow().position());
+                let distance = Vec3::sub(position, &center).norm2();
+                if distance < 200. * 200. {
+                    candidates.push((index, distance));
+                }
+            }
+        }
+        // Native 420cd0 selects the nearest eligible object, retaining source order on ties.
+        candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (index, _) in candidates {
+            let mechanism = &mut mechanisms[index];
+            mechanism.active = true;
             if mechanism.kind == 29 {
                 if mechanism.activate(false) != Activation::Interact {
                     continue;
@@ -1133,11 +1135,52 @@ impl ScnScene {
                 if Self::chest_role(&player.name()).is_none() {
                     continue;
                 }
-                let target = self.mechanism_approach_target(mechanism, position);
+                let mut target = self.mechanism_approach_target(mechanism, position);
+                if self.asset_mgr.game() == crate::GameType::PAL3
+                    && let Ok(nav) = self.script_mutable_navigation()
+                    && let Some(slot) = self
+                        .scn_file
+                        .nodes
+                        .iter()
+                        .position(|node| node.index == mechanism.id)
+                    && let Some(bounds) = nav
+                        .object(slot)
+                        .and_then(|object| object.model_box.as_ref())
+                    && let Some(entity) = self.get_root_object(mechanism.id as i32)
+                {
+                    let center = entity.transform().borrow().position();
+                    target = mechanism.chest_approach_target(center, bounds.size.x);
+                    if !self
+                        .nav
+                        .role_cell(layer, position)
+                        .zip(self.nav.role_cell(layer, &target))
+                        .is_some_and(|(start, end)| {
+                            nav.interaction_line_visible(layer, start, end, slot)
+                        })
+                    {
+                        return Some(None);
+                    }
+                    let distance = (center.x - position.x).hypot(center.z - position.z);
+                    if distance < bounds.size.x * 0.5 + 24. {
+                        Self::face_chest(&player, center);
+                        if let Some(controller) =
+                            RoleController::get_role_controller(player.clone())
+                        {
+                            controller
+                                .inner::<RoleController>()
+                                .try_play_anim("c10", RoleAnimationRepeatMode::Repeat(1));
+                        }
+                        mechanism.state.chest.as_mut().unwrap().phase = ChestPhase::Action {
+                            player: player.name(),
+                            started: false,
+                        };
+                        return Some(None);
+                    }
+                }
                 mechanism.state.chest.as_mut().unwrap().phase =
                     ChestPhase::Approach(ApproachInteraction {
                         player: player.name(),
-                        target,
+                        target: Vec3::new(target.x, position.y, target.z),
                     });
                 return Some(None);
             }
@@ -1671,6 +1714,16 @@ impl ScnScene {
             .filter(|&id| id < 5)
     }
 
+    fn face_chest(player: &ComRc<IEntity>, center: Vec3) {
+        let position = player.transform().borrow().position();
+        if position.x != center.x || position.z != center.z {
+            player
+                .transform()
+                .borrow_mut()
+                .look_at(&Vec3::new(center.x, position.y, center.z));
+        }
+    }
+
     fn update_chest(&self, mechanism: &mut Mechanism, delta_sec: f32) {
         let mut chest = mechanism.state.chest.take().unwrap();
         let phase = std::mem::replace(&mut chest.phase, ChestPhase::Closed);
@@ -1690,17 +1743,11 @@ impl ScnScene {
                         }
                         PickupWalk::Arrived => {
                             Self::idle_mechanism_role(player.clone());
-                            let position = player.transform().borrow().position();
                             let to = self
                                 .get_root_object(mechanism.id as i32)
                                 .map(|e| e.transform().borrow().position())
                                 .unwrap_or(mechanism.position);
-                            if position.x != to.x || position.z != to.z {
-                                player
-                                    .transform()
-                                    .borrow_mut()
-                                    .look_at(&Vec3::new(to.x, position.y, to.z));
-                            }
+                            Self::face_chest(&player, to);
                             ChestPhase::Action {
                                 player: interaction.player,
                                 started: false,
@@ -2196,13 +2243,20 @@ impl ScnScene {
             let fraction = sample as f32 / samples as f32;
             next.x = position.x + remain.x * amount * fraction / distance;
             next.z = position.z + remain.z * amount * fraction / distance;
-            let Some(point) = self.nav.point_at(layer, &next) else {
+            let point = if self.nav.native {
+                self.nav
+                    .role_cell(layer, &next)
+                    .and_then(|(x, z)| self.nav.get_with_floor_block(layer, x, z, (12., 12.)))
+            } else {
+                self.nav.point_at(layer, &next)
+            };
+            let Some(point) = point else {
                 return PickupWalk::Blocked;
             };
             if point.distance_to_border == 0 {
                 return PickupWalk::Blocked;
             }
-            next.y = point.height;
+            next.y = point.height + if self.nav.native { 1. } else { 0. };
         }
         position = next;
         let transform = player.transform();
@@ -2438,6 +2492,70 @@ impl ScnScene {
 
     pub fn nav(&self) -> &Nav {
         &self.nav
+    }
+
+    pub(crate) fn player_movement_target(
+        &self,
+        layer: usize,
+        position: Vec3,
+        direction: Vec3,
+        delta_sec: f32,
+        keyboard_speed: Option<f32>,
+        pass_through_wall: bool,
+        controller: Option<&RoleController>,
+    ) -> Option<Vec3> {
+        if !delta_sec.is_finite() || delta_sec < 0. {
+            return None;
+        }
+        let Ok(nav) = self.script_mutable_navigation() else {
+            // Maps without a verified live object grid retain their previous collision checks.
+            let speed = keyboard_speed.unwrap_or(175.);
+            let mut target = Vec3::add(&position, &Vec3::scalar_mul(speed * delta_sec, &direction));
+            if !pass_through_wall
+                && self.get_distance_to_border_by_scene_coord(layer, &target) <= f32::EPSILON
+            {
+                return None;
+            }
+            target.y = self.get_height(layer, self.scene_coord_to_nav_coord(layer, &target));
+            return Some(target);
+        };
+        let velocity = super::ScriptVelocity {
+            current: Vec3::scalar_mul(
+                keyboard_speed.unwrap_or(200.),
+                &Vec3::new(direction.x, 0., direction.z),
+            ),
+            desired: Vec3::new_zeros(),
+            acceleration: Vec3::new_zeros(),
+        };
+        let mut target = velocity.candidate(position, delta_sec)?;
+        let walkable = |position| {
+            self.nav
+                .role_cell(layer, &position)
+                .and_then(|(x, z)| nav.cell(layer, x, z))
+                .is_some_and(|cell| cell.walkable)
+        };
+        if !pass_through_wall && !walkable(target) {
+            target = controller
+                .filter(|_| self.asset_mgr.game() == crate::GameType::PAL3)?
+                .player_wall_slide(position, target, walkable)?;
+        }
+        self.nav.role_cell(layer, &target)?;
+        target.y = self.nav.role_ground_height(layer, &target) + 1.;
+        if (f64::from(target.y) - f64::from(position.y)).abs() > 45. {
+            return None;
+        }
+        Some(target)
+    }
+
+    pub fn player_layer_transition(
+        &self,
+        layer: usize,
+        position: Vec3,
+        facing: Vec3,
+    ) -> Option<(usize, Vec3)> {
+        let (next_layer, mut target) = self.nav.player_layer_transition(layer, position, facing)?;
+        target.y = self.nav.role_ground_height(next_layer, &target) + 1.;
+        Some((next_layer, target))
     }
 
     #[cfg(test)]
@@ -3793,8 +3911,8 @@ impl ScnScene {
         } else {
             None
         };
-        if let Some(name) = load_name {
-            let (loaded, kind) = self.load_object_model(obj, &name, visible);
+        if let Some(name) = load_name.as_deref() {
+            let (loaded, kind) = self.load_object_model(obj, name, visible);
             entity = loaded;
             model_kind = kind;
         }
@@ -3810,6 +3928,13 @@ impl ScnScene {
                 3 => cvd_entity::script_model_box(entity),
                 _ => None,
             });
+            let bounds = if model_kind == 4 && self.asset_mgr.game() == crate::GameType::PAL3 {
+                load_name
+                    .as_deref()
+                    .and_then(ScriptPathBox::for_pal3_effect)
+            } else {
+                bounds
+            };
             self.script_object_models.borrow_mut()[ordinal] = Some(ScriptLoadedModel {
                 kind: model_kind,
                 bounds,
@@ -4273,6 +4398,67 @@ impl MechanismFloor {
 }
 
 impl Nav {
+    fn role_cell(&self, layer: usize, position: &Vec3) -> Option<(i32, i32)> {
+        let map = self.nav_file.maps.get(layer)?;
+        let x = (f64::from(position.x) - f64::from(map.min_coord.x)) / 12.;
+        let z = (f64::from(position.z) - f64::from(map.min_coord.z)) / 12.;
+        (x.is_finite() && z.is_finite()).then_some((x as i32, z as i32))
+    }
+
+    /// Native 41b6c0 pairs rectangles by ordinal; direction prevents switching back.
+    pub fn player_layer_transition(
+        &self,
+        layer: usize,
+        position: Vec3,
+        facing: Vec3,
+    ) -> Option<(usize, Vec3)> {
+        if !self.native || self.layer_count() != 2 {
+            return None;
+        }
+        let map = self.nav_file.maps.get(layer)?;
+        let cell = self.role_cell(layer, &position)?;
+        let ordinal = map.layer_triggers.as_ref()?.iter().position(|trigger| {
+            !(trigger.nav_coord_min.0 == 0 && trigger.nav_coord_max.0 == 0)
+                && ScnScene::test_coord_in_bound(
+                    cell,
+                    (trigger.nav_coord_min, trigger.nav_coord_max),
+                )
+        })?;
+        let next_layer = 1 - layer;
+        let next_map = &self.nav_file.maps[next_layer];
+        let trigger = next_map.layer_triggers.as_ref()?.get(ordinal)?;
+        let (min, max) = (trigger.nav_coord_min, trigger.nav_coord_max);
+        if min.0 > max.0 || min.1 > max.1 {
+            return None;
+        }
+        let cell = self.role_cell(next_layer, &position)?;
+        let next_cell = (cell.0.clamp(min.0, max.0), cell.1.clamp(min.1, max.1));
+        let dx = i64::from(cell.0) - i64::from(next_cell.0);
+        let dz = i64::from(cell.1) - i64::from(next_cell.1);
+        if (dx as f64).powi(2) + (dz as f64).powi(2) >= f64::from(0x7ffff) {
+            return None;
+        }
+        let raw_height = usize::try_from(next_cell.1)
+            .ok()
+            .and_then(|z| next_map.map.get(z))
+            .and_then(|row| usize::try_from(next_cell.0).ok().and_then(|x| row.get(x)))
+            .map_or(0., |point| point.height);
+        let target = Vec3::new(
+            ((f64::from(next_cell.0) + 0.5) * 12. + f64::from(next_map.min_coord.x)) as f32,
+            raw_height,
+            ((f64::from(next_cell.1) + 0.5) * 12. + f64::from(next_map.min_coord.z)) as f32,
+        );
+        if Vec3::sub(&target, &position).norm() >= 72. {
+            return None;
+        }
+        let direction =
+            Vec3::normalized(&Vec3::new(target.x - position.x, 0., target.z - position.z));
+        if Vec3::dot(&direction, &facing) <= 0.3 {
+            return None;
+        }
+        Some((next_layer, target))
+    }
+
     fn floor_at(&self, layer: usize, position: &Vec3) -> Option<u16> {
         let map = self.nav_file.maps.get(layer)?;
         let block = *self.block_sizes.get(layer)?;

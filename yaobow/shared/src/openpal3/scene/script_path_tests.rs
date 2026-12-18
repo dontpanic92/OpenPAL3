@@ -42,6 +42,44 @@ fn script_visibility_ties_are_directional_and_do_not_check_orthogonal_neighbors(
 }
 
 #[test]
+fn interaction_visibility_exempts_the_target_but_not_its_terrain() {
+    let node = crate::openpal3::scene::mechanism_tests::node(91, 0, u16::MAX);
+    let initial = ScriptInitialNavigation::new(
+        &[node],
+        &[Some(ScriptLoadedModel {
+            kind: 0,
+            bounds: None,
+        })],
+        vec![ScriptInitialLayer {
+            width: 3,
+            height: 1,
+            origin: (0., 0.),
+            clearances: vec![3; 3],
+        }],
+        ("x", "y"),
+    )
+    .unwrap();
+    let mut nav = initial.to_mutable();
+    nav.grids[0].write_rectangle(&mut [1, 0, 1, 0], 0);
+    let visible = |nav: &ScriptMutableNavigation, target| {
+        nav.interaction_line_visible(0, (0, 0), (2, 0), target)
+    };
+    let object = &mut nav.object_mut(0).unwrap().predicate;
+    object.kind = 26;
+    object.active = false;
+    object.pass_state = false;
+    assert!(visible(&nav, 0));
+    assert!(!visible(&nav, 1));
+    nav.sync_layer_clearances(0, &[3, 1, 3]);
+    assert!(!visible(&nav, 0));
+    let object = &mut nav.object_mut(0).unwrap().predicate;
+    object.kind = 5;
+    object.pass_state = true;
+    assert!(visible(&nav, 1));
+    assert!(!visible(&nav, 0));
+}
+
+#[test]
 #[ignore = "requires PAL3_SCRIPT_VISIBILITY_ORACLE from original 4215b0/421020"]
 fn script_visibility_matches_original_traces_and_occupancy_predicates() {
     use serde::Deserialize;

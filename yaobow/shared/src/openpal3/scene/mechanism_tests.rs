@@ -5623,6 +5623,91 @@ fn shipped_cvd_loops_switches_and_bridge_deform_and_restore_both_render_passes()
 
 #[test]
 #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_chest_world_interaction_settles_and_releases_control() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    let path = std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH");
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+    ));
+    let root = assets.load_scn("m01", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let player = scene.get_role_entity(0).unwrap();
+    let controller = super::RoleController::get_role_controller(player.clone()).unwrap();
+    controller.inner::<super::RoleController>().set_active(true);
+    player.load();
+    let position = Vec3::new(300., 124., 60.);
+    player.transform().borrow_mut().set_position(&position);
+    controller
+        .inner::<super::RoleController>()
+        .sync_external_position(position);
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+    {
+        let nav = scene.script_mutable_navigation().unwrap();
+        let gas = nav.object(21).unwrap();
+        assert_eq!(gas.predicate.kind, 42);
+        assert!(
+            gas.footprint.is_some(),
+            "the authored gas occupies navigation cells"
+        );
+    }
+    let step = scene
+        .player_movement_target(0, position, Vec3::new(0., 0., -1.), 0.05, None, false, None)
+        .unwrap();
+    assert_eq!(
+        step.z, 50.,
+        "this map must use the native 200-unit run speed"
+    );
+    let chest = || {
+        let mut saved = PersistentState::new("OpenPAL3".into());
+        scene.snapshot_mechanisms(&mut saved);
+        saved.mechanism_states("m01", "1").unwrap()[&14]
+            .chest
+            .clone()
+            .unwrap()
+    };
+    assert!(matches!(chest().phase, ChestPhase::Closed));
+    for attempt in 0..3 {
+        assert_eq!(
+            scene.interact_world(0, &player.transform().borrow().position(), 0),
+            Some(None),
+        );
+        assert!(
+            matches!(
+                chest().phase,
+                ChestPhase::Approach(_) | ChestPhase::Action { .. }
+            ),
+            "interaction must choose the chest: {:?}",
+            chest(),
+        );
+        for _ in 0..600 {
+            scene.update_mechanisms(1. / 60.);
+            player.update(1. / 60.);
+            if !scene.mechanism_input_locked() {
+                break;
+            }
+        }
+        let state = chest();
+        assert!(!scene.mechanism_input_locked(), "{state:?}");
+        if matches!(state.phase, ChestPhase::Opened) {
+            assert_eq!(
+                scene.take_chest_rewards().len(),
+                usize::from(state.attempts < 3),
+            );
+            scene.update_mechanisms(1.);
+            assert!(scene.take_chest_rewards().is_empty());
+            return;
+        }
+        assert_eq!(state.attempts, attempt + 1, "{state:?}");
+    }
+    panic!("three accepted attempts must open or break the chest");
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
 fn shipped_chest_uses_real_animation_duration_and_broken_model() {
     use crate::openpal3::comdef::IScnSceneComponent;
     let path = std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH");
@@ -9706,6 +9791,45 @@ fn pickup_container_starts_its_script_without_waiting_for_it_to_finish() {
 }
 
 #[test]
+fn world_interaction_chooses_nearest_eligible_mechanism() {
+    let mut far = node(9, 23, u16::MAX);
+    far.position.x = 150.;
+    far.ladder_nav_coord1.1 = 2;
+    far.sce_proc_id = 500;
+    let mut near = node(26, 26, u16::MAX);
+    near.position.x = 40.;
+    for rejected in [None, Some("hidden"), Some("exhausted"), Some("layer")] {
+        let mut near = near.clone();
+        if rejected == Some("exhausted") {
+            near.remaining_triggers = 0;
+        } else if rejected == Some("layer") {
+            near.nav_layer = 1;
+        }
+        let scene = scene(vec![far.clone(), near]);
+        let position = Vec3::new(0., 10., 0.);
+        cache_player(&scene, position);
+        if rejected == Some("hidden") {
+            scene.get_root_object(26).unwrap().set_visible(false);
+        }
+        assert_eq!(
+            scene.interact_mechanism(0, &position),
+            Some(if rejected.is_none() { None } else { Some(500) }),
+            "{rejected:?}",
+        );
+        let mut saved = PersistentState::new("OpenPAL3".into());
+        scene.snapshot_mechanisms(&mut saved);
+        let chest = saved.mechanism_states("m17", "7").unwrap()[&26]
+            .chest
+            .clone()
+            .unwrap();
+        assert_eq!(
+            matches!(chest.phase, ChestPhase::Approach(_)),
+            rejected.is_none(),
+        );
+    }
+}
+
+#[test]
 fn colored_chest_uses_inclusive_native_role_color_thresholds() {
     let thresholds = [
         [50, 50, 50, 80, 30],
@@ -9724,6 +9848,73 @@ fn colored_chest_uses_inclusive_native_role_color_thresholds() {
             assert_eq!(chest.attempts, 0);
             assert!(!chest.try_open(color, role, threshold + 1));
             assert_eq!(chest.attempts, 1);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_WORLD_INTERACTION_ORACLE from local original routines"]
+fn world_interaction_targets_match_original_selection_and_chest_approach() {
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_WORLD_INTERACTION_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for case in native["nearest"].as_array().unwrap() {
+        let rejected = case["rejected"].as_str();
+        let rejected_index = case["rejected_index"].as_u64().unwrap() as usize;
+        let nodes = case["distances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(index, distance)| {
+                let mut chest = node(index as u16, 26, u16::MAX);
+                chest.position.x = distance.as_f64().unwrap() as f32;
+                if index == rejected_index {
+                    if rejected == Some("exhausted") {
+                        chest.remaining_triggers = 0;
+                    } else if rejected == Some("layer") {
+                        chest.nav_layer = 1;
+                    }
+                }
+                chest
+            })
+            .collect();
+        let scene = scene(nodes);
+        let position = Vec3::new(0., 10., 0.);
+        cache_player(&scene, position);
+        if rejected == Some("hidden") {
+            scene
+                .get_root_object(rejected_index as i32)
+                .unwrap()
+                .set_visible(false);
+        }
+        scene.interact_mechanism(0, &position);
+        let mut saved = PersistentState::new("OpenPAL3".into());
+        scene.snapshot_mechanisms(&mut saved);
+        let selected =
+            saved
+                .mechanism_states("m17", "7")
+                .unwrap()
+                .iter()
+                .find_map(|(&id, state)| {
+                    matches!(state.chest.as_ref()?.phase, ChestPhase::Approach(_)).then_some(id)
+                });
+        assert_eq!(selected.map(u64::from), case["selected"].as_u64(), "{case}");
+    }
+    for case in native["approaches"].as_array().unwrap() {
+        let mut chest = node(26, 26, u16::MAX);
+        chest.rotation = case["yaw"].as_f64().unwrap() as f32;
+        let mechanism = Mechanism::from_node(&chest).unwrap();
+        let target = mechanism.chest_approach_target(
+            Vec3::new(327.25488, 123.650734, -15.972046),
+            case["width"].as_f64().unwrap() as f32,
+        );
+        for (axis, value) in [target.x, target.y, target.z].into_iter().enumerate() {
+            assert!(
+                (value - case["target"][axis].as_f64().unwrap() as f32).abs() < 0.0001,
+                "{case}"
+            );
         }
     }
 }

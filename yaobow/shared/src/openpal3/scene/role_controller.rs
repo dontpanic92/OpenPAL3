@@ -146,6 +146,7 @@ pub struct RoleController {
     script_pending_removal: Cell<bool>,
     // Native [ecx + 0x4f4] (authored ScnRole::dw58); mode 3 skips non-presence restore.
     native_movement_mode: Cell<u32>,
+    player_slide_direction: Cell<Vec3>,
 }
 
 /// Captures an actual role instance, never an authored ID to look up after battle.
@@ -254,6 +255,7 @@ impl RoleController {
             script_walk_speed_override: Cell::new(0),
             script_pending_removal: Cell::new(false),
             native_movement_mode: Cell::new(0),
+            player_slide_direction: Cell::new(Vec3::new_zeros()),
         };
         if asset_mgr.game().is_pal3_family() {
             // Native roles bind their initial clip even when authored absent.
@@ -990,6 +992,30 @@ impl RoleController {
 
     pub(super) fn script_logical_height(&self) -> Option<f32> {
         self.script_pose.get().map(|pose| pose.logical.y)
+    }
+
+    pub(super) fn player_wall_slide(
+        &self,
+        position: Vec3,
+        target: Vec3,
+        walkable: impl FnMut(Vec3) -> bool,
+    ) -> Option<Vec3> {
+        let facing = {
+            let transform = self.entity.transform();
+            let transform = transform.borrow();
+            let m = transform.matrix();
+            Vec3::normalized(&Vec3::new(-m[0][2], 0., -m[2][2]))
+        };
+        let mut previous = self.player_slide_direction.get();
+        let result = super::script_movement::player_wall_slide(
+            position,
+            target,
+            facing,
+            &mut previous,
+            walkable,
+        );
+        self.player_slide_direction.set(previous);
+        result
     }
 
     pub fn sync_external_position(&self, position: Vec3) {

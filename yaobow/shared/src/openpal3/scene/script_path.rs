@@ -430,7 +430,7 @@ impl ScriptInitialNavigation {
                     && !(model.kind == 4 && node.name == "+4")
                 {
                     ensure!(
-                        matches!(model.kind, 2 | 3),
+                        matches!(model.kind, 2..=4),
                         "Unverified PAL3 model kind {} at slot {slot}",
                         model.kind
                     );
@@ -589,6 +589,33 @@ impl ScriptMutableNavigation {
     /// Native 4215b0 grid visibility against live mutable occupancy and raw terrain.
     pub fn line_visible(&self, layer: usize, start: Coord, end: Coord) -> bool {
         script_line_visible(start, end, |coord| self.cell(layer, coord.0, coord.1))
+    }
+
+    /// Native 421a90/421150 exempts the target's footprint, not its raw terrain.
+    pub fn interaction_line_visible(
+        &self,
+        layer: usize,
+        start: Coord,
+        end: Coord,
+        target: usize,
+    ) -> bool {
+        script_line_visible(start, end, |(x, z)| {
+            let grid = self.grids.get(layer)?;
+            let cell = self.cell(layer, x, z)?;
+            let terrain = cell.clearance > 1;
+            let walkable = grid
+                .object_at((x, z))
+                .filter(|&slot| usize::from(slot) != target)
+                .and_then(|slot| self.objects[usize::from(slot)].as_ref())
+                .map_or(terrain, |object| {
+                    if matches!(object.predicate.kind, 5 | 22) {
+                        terrain || object.predicate.pass_state
+                    } else {
+                        terrain && object.predicate.pass_state
+                    }
+                });
+            Some(ScriptPathCell { walkable, ..cell })
+        })
     }
 
     /// Native 401560 grid search against live mutable occupancy and raw terrain.

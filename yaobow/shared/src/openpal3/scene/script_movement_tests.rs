@@ -17,6 +17,89 @@ fn point(value: &serde_json::Value) -> Vec3 {
 }
 
 #[test]
+fn player_wall_slide_uses_original_probe_order_and_reversal_guard() {
+    let position = Vec3::new(30., 1., 30.);
+    let facing = Vec3::new(1., 0., 0.);
+    let target = Vec3::new(38., 1., 30.);
+    let mut previous = Vec3::new_zeros();
+    let mut cells = Vec::new();
+    let slide = player_wall_slide(position, target, facing, &mut previous, |p| {
+        let cell = ((p.x / 12.) as i32, (p.z / 12.) as i32);
+        cells.push(cell);
+        cell.0 <= 2
+    });
+    assert_eq!(cells, [(3, 2), (3, 3), (2, 1), (2, 3), (2, 3)]);
+    assert_eq!(slide.unwrap().z, 38.);
+
+    let mut previous = Vec3::new(1., 0., 0.);
+    let facing = Vec3::new(0.866_025_4, 0., 0.5);
+    let target = Vec3::new(36.928_204, 1., 34.);
+    assert!(
+        player_wall_slide(position, target, facing, &mut previous, |p| p.x < 36.).is_none(),
+        "the retained direction wins the reversal check, but still must pass collision"
+    );
+    assert_eq!(previous.x, 1.);
+}
+
+#[test]
+#[ignore = "requires PAL3_PLAYER_WALL_ORACLE from local original 414350"]
+fn player_wall_slides_match_original_collision_frames() {
+    let cases: Vec<serde_json::Value> = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_PLAYER_WALL_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for case in cases {
+        let queries = case["queries"].as_array().unwrap();
+        if queries[0][2] == 1 {
+            continue;
+        }
+        let position = point(&case["position"]);
+        let step = case["step"].as_f64().unwrap();
+        let angle = case["angle"].as_f64().unwrap().to_radians();
+        let facing = Vec3::new(angle.cos() as f32, 0., angle.sin() as f32);
+        let target = Vec3::new(
+            (f64::from(position.x) + angle.cos() * step) as f32,
+            0.,
+            (f64::from(position.z) + angle.sin() * step) as f32,
+        );
+        let x0 = (position.x / 12.) as i32;
+        let z0 = (position.z / 12.) as i32;
+        let mut previous = point(&case["previous"]);
+        let mut actual_queries = Vec::new();
+        let result = player_wall_slide(position, target, facing, &mut previous, |p| {
+            let x = (f64::from(p.x) / 12.) as i32;
+            let z = (f64::from(p.z) / 12.) as i32;
+            let pass = match case["wall"].as_str().unwrap() {
+                "x" => x <= x0,
+                "z" => z <= z0,
+                "corner" => x <= x0 || z <= z0,
+                "only_origin" => (x, z) == (x0, z0),
+                _ => panic!("{case}"),
+            };
+            actual_queries.push(serde_json::json!([x, z, i32::from(pass)]));
+            pass
+        });
+        assert_eq!(actual_queries, queries[1..], "{case}");
+        assert_eq!(
+            result.is_some(),
+            case["accepted"].as_bool().unwrap(),
+            "{case}"
+        );
+        assert!(
+            length(&Vec3::sub(&previous, &point(&case["new_previous"]))) < 0.00001,
+            "{case}"
+        );
+        assert!(
+            length(&Vec3::sub(
+                &result.unwrap_or(position),
+                &point(&case["installed"]),
+            )) < 0.00001,
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn scene_route_release_drops_follow_path_without_retiring_straight_or_back_step() {
     let position = Vec3::new(18., 0., 18.);
     let target = Vec3::new(78., 0., 78.);

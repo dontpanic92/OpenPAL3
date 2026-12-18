@@ -21,7 +21,7 @@ use crate::{
             HideAndSeekSession, MinigameKind, SKIING_COURSE_LENGTH, SKIING_TREASURE_IDS,
             SkiingInput, SkiingPhase, SkiingSession, parse_appraise_dft, record_minigame_unlock,
         },
-        scene::{LadderTestResult, RoleController},
+        scene::{LadderTestResult, RoleController, RoleState},
         states::{global_state::GlobalState, persistent_state::PersistentState},
     },
     scripting::sce::{
@@ -35,8 +35,8 @@ use crosscom::ComRc;
 use log::debug;
 use radiance::{
     audio::AudioEngine,
-    comdef::{IDirector, IDirectorImpl, IEntityExt, ISceneExt, ISceneManager},
-    input::{InputEngine, Key},
+    comdef::{IDirector, IDirectorImpl, IEntityExt, IScene, ISceneExt, ISceneManager},
+    input::{Axis, InputEngine, Key},
     math::Vec3,
     radiance::UiManager,
 };
@@ -46,6 +46,64 @@ use crate::agent_common::AgentBridge;
 
 pub struct AdventureDirector {
     props: RefCell<AdventureDirectorProps>,
+}
+
+fn pal3_arrow_motion(
+    [left, right, up, down]: [Option<bool>; 4],
+    camera_right: Vec3,
+    camera_forward: Vec3,
+    was_running: bool,
+) -> Option<(Vec3, bool)> {
+    let horizontal = right
+        .map(|fresh| (1., fresh))
+        .or(left.map(|fresh| (-1., fresh)));
+    let vertical = up
+        .map(|fresh| (1., fresh))
+        .or(down.map(|fresh| (-1., fresh)));
+    // Native 41e421: vertical sets the mode last, unless the actor is already running.
+    let walking = vertical.or(horizontal)?.1 && !was_running;
+    let right = Vec3::new(camera_right.x, 0., camera_right.z);
+    let forward = Vec3::normalized(&Vec3::new(camera_forward.x, 0., camera_forward.z));
+    let direction = Vec3::add(
+        &Vec3::scalar_mul(horizontal.map_or(0., |axis| axis.0), &right),
+        &Vec3::scalar_mul(vertical.map_or(0., |axis| axis.0), &forward),
+    );
+    Some((Vec3::normalized(&direction), walking))
+}
+
+fn pal3_keyboard_motion(
+    input: &dyn InputEngine,
+    scene: &ComRc<IScene>,
+    was_running: bool,
+) -> Option<(Vec3, bool)> {
+    let arrows = [Key::Left, Key::Right, Key::Up, Key::Down].map(|key| {
+        let state = input.get_key_state(key);
+        state.is_down().then(|| state.pressed())
+    });
+    if arrows.iter().all(Option::is_none)
+        || [
+            Key::GamePadDPadLeft,
+            Key::GamePadDPadRight,
+            Key::GamePadDPadUp,
+            Key::GamePadDPadDown,
+        ]
+        .into_iter()
+        .any(|key| input.get_key_state(key).is_down())
+        || [Axis::LeftStickX, Axis::LeftStickY]
+            .into_iter()
+            .any(|axis| input.get_axis_state(axis).value().abs() >= 0.1)
+    {
+        return None;
+    }
+
+    let camera = scene.camera();
+    let matrix = camera.transform().matrix();
+    pal3_arrow_motion(
+        arrows,
+        Vec3::new(matrix[0][0], matrix[1][0], matrix[2][0]),
+        Vec3::new(-matrix[0][2], -matrix[1][2], -matrix[2][2]),
+        was_running,
+    )
 }
 
 fn apply_pickup_rewards(
@@ -86,6 +144,58 @@ fn apply_pickup_rewards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pal3_arrows_walk_then_run_and_keep_running_through_a_fresh_turn() {
+        let right = Vec3::new(1., 0., 0.);
+        let forward = Vec3::new(0., -0.8, -0.6);
+        let sample = |keys, running| pal3_arrow_motion(keys, right, forward, running);
+        let fresh = Some(true);
+        let held = Some(false);
+        assert!(sample([None, fresh, None, None], false).unwrap().1);
+        assert!(!sample([None, held, None, None], false).unwrap().1);
+        let (diagonal, walking) = sample([None, held, fresh, None], false).unwrap();
+        assert!(walking, "vertical key supplies the diagonal mode");
+        assert!((diagonal.x + diagonal.z).abs() < 1e-6);
+        let (direction, walking) = sample([held, fresh, fresh, held], true).unwrap();
+        assert!(!walking, "a fresh direction must not interrupt a run");
+        assert!(direction.x > 0. && direction.z < 0.);
+        assert!(sample([None; 4], true).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_KEYBOARD_ORACLE from the original keyboard and camera routines"]
+    fn pal3_arrow_motion_matches_native_keyboard_oracle() {
+        let cases: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_KEYBOARD_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in cases.as_array().unwrap() {
+            let vector = |key| {
+                let [x, y, z]: [f32; 3] = serde_json::from_value(case[key].clone()).unwrap();
+                Vec3::new(x, y, z)
+            };
+            let keys: [u8; 4] = serde_json::from_value(case["keys"].clone()).unwrap();
+            let result = pal3_arrow_motion(
+                keys.map(|state| (state != 0).then_some(state == 1)),
+                vector("right"),
+                vector("forward"),
+                case["previous"] == 2,
+            );
+            let (mode, velocity) = result.map_or((0, Vec3::new_zeros()), |(direction, walking)| {
+                if walking {
+                    (1, Vec3::scalar_mul(100., &direction))
+                } else {
+                    (2, Vec3::scalar_mul(200., &direction))
+                }
+            });
+            assert_eq!(case["mode"], mode, "{case}");
+            assert!(
+                Vec3::sub(&velocity, &vector("velocity")).norm() < 0.001,
+                "{case}"
+            );
+        }
+    }
 
     #[test]
     fn pickup_feedback_only_sounds_for_valid_items_and_uses_actual_money_changes() {
@@ -231,7 +341,6 @@ impl AdventureDirector {
                 ui,
                 combat_trial: StoryBattleTrial::default(),
                 camera_rotation: 0.,
-                layer_switch_triggered: false,
                 hazard_cooldown: 0.,
                 pending_load: None,
                 encounter_waits: EncounterWaitRegistry::new(),
@@ -361,7 +470,6 @@ impl AdventureDirector {
                 ui,
                 combat_trial: StoryBattleTrial::default(),
                 camera_rotation: 0.,
-                layer_switch_triggered: false,
                 hazard_cooldown: 0.,
                 pending_load: show_loading.then_some(SaveLoadPhase::Paint),
                 encounter_waits: EncounterWaitRegistry::new(),
@@ -626,7 +734,6 @@ struct AdventureDirectorProps {
     ui: Rc<UiManager>,
     combat_trial: StoryBattleTrial,
     camera_rotation: f32,
-    layer_switch_triggered: bool,
     hazard_cooldown: f32,
     pending_load: Option<SaveLoadPhase>,
     encounter_waits: EncounterWaitRegistry,
@@ -1546,73 +1653,68 @@ impl AdventureDirectorProps {
         &mut self,
         scene_manager: ComRc<ISceneManager>,
         delta_sec: f32,
-        moving_direction: &Vec3,
-    ) {
+        scene: ComRc<IScene>,
+    ) -> Vec3 {
         let role = scene_manager
             .get_resolved_role(self.sce_vm.state(), -1)
             .unwrap();
         let role_controller = RoleController::get_role_controller(role.clone()).unwrap();
-        let mut position = role.transform().borrow().position();
+        let controller = role_controller.inner::<RoleController>();
+        let keyboard = if self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3 {
+            pal3_keyboard_motion(
+                &*self.input_engine.borrow(),
+                &scene,
+                controller.state() == RoleState::Running,
+            )
+        } else {
+            None
+        };
+        let (moving_direction, walking) = keyboard.unwrap_or_else(|| {
+            (
+                get_moving_direction(self.input_engine.clone(), scene),
+                false,
+            )
+        });
+        let position = role.transform().borrow().position();
 
-        let nav_layer = role_controller.inner::<RoleController>().nav_layer();
-        let speed = 175.;
-        let mut target_position = Vec3::add(
-            &position,
-            &Vec3::scalar_mul(speed * delta_sec, &moving_direction),
-        );
-        let (target_nav_coord, height, distance_to_border) = {
+        let nav_layer = controller.nav_layer();
+        let target_position = {
             let scn = scene_manager.scn_scene().unwrap();
             let scene = scn.inner::<crate::openpal3::scene::ScnScene>();
-            let tnc = scene.scene_coord_to_nav_coord(nav_layer, &target_position);
-            let h = scene.get_height(nav_layer, tnc);
-            let d = scene.get_distance_to_border_by_scene_coord(nav_layer, &target_position);
-            (tnc, h, d)
+            scene.player_movement_target(
+                nav_layer,
+                position,
+                moving_direction,
+                delta_sec,
+                keyboard.map(|(_, walking)| if walking { 100. } else { 200. }),
+                self.sce_vm.global_state().pass_through_wall(),
+                Some(controller),
+            )
         };
-        let _ = target_nav_coord;
-        target_position.y = height;
 
-        let role = scene_manager
-            .get_resolved_role(self.sce_vm.state(), -1)
-            .unwrap();
         if moving_direction.norm() > 0.5
-            && (self.sce_vm.global_state().pass_through_wall()
-                || distance_to_border > std::f32::EPSILON)
+            && let Some(target_position) = target_position
         {
-            role_controller.inner::<RoleController>().run();
-            let look_at = Vec3::new(target_position.x, position.y, target_position.z);
+            if walking {
+                controller.walk();
+            } else {
+                controller.run();
+            }
+            let look_at = Vec3::add(&position, &moving_direction);
             role.transform()
                 .borrow_mut()
                 .look_at(&look_at)
                 .set_position(&target_position);
-            role_controller
-                .inner::<RoleController>()
-                .sync_external_position(target_position);
+            controller.sync_external_position(target_position);
 
             self.sce_vm
                 .global_state_mut()
                 .persistent_state_mut()
                 .set_position(target_position);
-
-            position = target_position
         } else {
-            role_controller.inner::<RoleController>().idle();
+            controller.idle();
         }
-
-        {
-            let scene = scene_manager.scene().unwrap();
-            if !scene_manager.scn_scene().is_some_and(|scn| {
-                scn.inner::<crate::openpal3::scene::ScnScene>()
-                    .treasure_mouse_active()
-            }) {
-                scene
-                    .camera_mut()
-                    .transform_mut()
-                    .set_position(&Vec3::new(400., 400., 400.))
-                    .rotate_axis_angle(&Vec3::UP, self.camera_rotation)
-                    .translate(&position)
-                    .look_at(&position);
-            }
-        }
+        moving_direction
     }
 
     #[cfg(not(vita))]
@@ -1797,11 +1899,11 @@ impl AdventureDirectorProps {
 
         self.test_save();
 
-        let moving_direction = get_moving_direction(
-            self.input_engine.clone(),
+        let moving_direction = self.move_role(
+            self.scene_manager.clone(),
+            delta_sec,
             self.scene_manager.scene().unwrap(),
         );
-        self.move_role(self.scene_manager.clone(), delta_sec, &moving_direction);
 
         if self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3 {
             self.sce_vm
@@ -1959,7 +2061,7 @@ impl AdventureDirectorProps {
         self.camera_rotation =
             get_camera_rotation(self.input_engine.clone(), self.camera_rotation, delta_sec);
 
-        let (position, nav_layer) = {
+        let (mut position, mut nav_layer) = {
             let role = self
                 .scene_manager
                 .get_resolved_role(self.sce_vm.state(), -1)
@@ -1972,6 +2074,41 @@ impl AdventureDirectorProps {
         };
 
         let scene_rc = self.scene_manager.scn_scene().unwrap();
+        let transition = {
+            let s = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
+            s.player_layer_transition(nav_layer, position, moving_direction)
+        };
+        if let Some((new_layer, new_position)) = transition {
+            let entity = self
+                .scene_manager
+                .get_resolved_role(self.sce_vm.state(), -1)
+                .unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let controller = controller.inner::<RoleController>();
+            controller.set_nav_layer(new_layer);
+            entity.transform().borrow_mut().set_position(&new_position);
+            controller.sync_external_position(new_position);
+            position = entity.transform().borrow().position();
+            nav_layer = new_layer;
+            let state = self.sce_vm.global_state_mut();
+            let mut persistent = state.persistent_state_mut();
+            persistent.set_position(position);
+            persistent.set_nav_layer(new_layer);
+        }
+        if !scene_rc
+            .inner::<crate::openpal3::scene::ScnScene>()
+            .treasure_mouse_active()
+        {
+            self.scene_manager
+                .scene()
+                .unwrap()
+                .camera_mut()
+                .transform_mut()
+                .set_position(&Vec3::new(400., 400., 400.))
+                .rotate_axis_angle(&Vec3::UP, self.camera_rotation)
+                .translate(&position)
+                .look_at(&position);
+        }
         let proc_id_opt = {
             let s = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
             s.test_nav_trigger(nav_layer, &position)
@@ -1979,56 +2116,6 @@ impl AdventureDirectorProps {
         if let Some(proc_id) = proc_id_opt {
             debug!("New proc triggerd by nav: {}", proc_id);
             self.sce_vm.call_proc(proc_id);
-        }
-
-        let nav_layer_triggered = {
-            let s = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
-            s.test_nav_layer_trigger(nav_layer, &position)
-        };
-        if nav_layer_triggered {
-            if !self.layer_switch_triggered {
-                let layer = {
-                    let e = self
-                        .scene_manager
-                        .get_resolved_role(self.sce_vm.state(), -1)
-                        .unwrap();
-                    let r = RoleController::get_role_controller(e).unwrap();
-                    r.inner::<RoleController>().nav_layer()
-                };
-                let new_layer = (layer + 1) % 2;
-
-                let mut test_coord = position;
-                let mut d = 0.0;
-                for _i in 0..50 {
-                    d = {
-                        let s = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
-                        s.get_distance_to_border_by_scene_coord(new_layer, &test_coord)
-                    };
-                    if d > 0.0 {
-                        break;
-                    }
-
-                    test_coord = Vec3::add(&test_coord, &moving_direction);
-                }
-
-                if d > 0.0 {
-                    let e = self
-                        .scene_manager
-                        .get_resolved_role(self.sce_vm.state(), -1)
-                        .unwrap();
-                    let r = RoleController::get_role_controller(e).unwrap();
-                    r.inner::<RoleController>().switch_nav_layer();
-                    self.scene_manager
-                        .get_resolved_role(self.sce_vm.state(), -1)
-                        .unwrap()
-                        .transform()
-                        .borrow_mut()
-                        .set_position(&test_coord);
-                    self.layer_switch_triggered = true;
-                }
-            }
-        } else {
-            self.layer_switch_triggered = false;
         }
 
         let input = self.input_engine.borrow_mut();
