@@ -29,6 +29,7 @@ use shared::GameType;
 mod audio;
 mod flash;
 mod layout;
+mod panels;
 mod scene;
 
 use audio::MenuAudio;
@@ -197,13 +198,13 @@ pub struct Pal5StartMenuDirector {
     _textures: Vec<UploadedTexture>,
     button_runtime: RefCell<Vec<ButtonRuntime>>,
     pressed_action: Cell<Option<MenuAction>>,
-    panel_close_pressed: Cell<bool>,
-    pressed_cg: Cell<Option<i32>>,
-    cg_focus: Cell<i32>,
+    panel_state: RefCell<panels::PanelState>,
+    cg_available: [bool; 10],
+    dlc_chapters: Vec<panels::DlcChapter>,
     focused_button: Cell<usize>,
     keyboard_focus: Cell<bool>,
     screen: Cell<MenuScreen>,
-    load_page: Cell<usize>,
+    pending_dlc: Cell<Option<u32>>,
     pending_load_slot: Cell<Option<i32>>,
     save_slots: RefCell<Vec<SaveSlot>>,
     new_game: Cell<bool>,
@@ -264,6 +265,11 @@ impl Pal5StartMenuDirector {
         let flash = FlashTimeline::load(&vfs)
             .map_err(|error| log::warn!("PAL5 start menu: title intro unavailable: {error}"))
             .ok();
+        let cg_available = std::array::from_fn(|id| vfs.open(&format!("/Movie/{id}.bik")).is_ok());
+        let dlc_chapters = panels::load_dlc(&vfs);
+        if let Some(font) = shared::load_game_font(game, asset_path) {
+            ui.add_native_game_font(&font, 25.0);
+        }
         let (logo, sprites, textures, button_masks) =
             match (uvlist.as_ref(), texture_cache.as_ref()) {
                 (Some(uvlist), Some(cache)) => load_assets(
@@ -272,6 +278,7 @@ impl Pal5StartMenuDirector {
                     cache,
                     [&standard_layout, &widescreen_layout],
                     flash.as_ref(),
+                    &dlc_chapters,
                 ),
                 _ => (None, HashMap::new(), Vec::new(), HashMap::new()),
             };
@@ -308,13 +315,13 @@ impl Pal5StartMenuDirector {
             _textures: textures,
             button_runtime: RefCell::new((0..7).map(|_| ButtonRuntime::default()).collect()),
             pressed_action: Cell::new(None),
-            panel_close_pressed: Cell::new(false),
-            pressed_cg: Cell::new(None),
-            cg_focus: Cell::new(1),
+            panel_state: RefCell::default(),
+            cg_available,
+            dlc_chapters,
             focused_button: Cell::new(1),
             keyboard_focus: Cell::new(false),
             screen: Cell::new(MenuScreen::Root),
-            load_page: Cell::new(0),
+            pending_dlc: Cell::new(None),
             pending_load_slot: Cell::new(None),
             save_slots: RefCell::new(Vec::new()),
             new_game: Cell::new(false),
@@ -560,187 +567,23 @@ impl Pal5StartMenuDirector {
         if sound_id != 0 {
             self.audio.play_sound(sound_id);
         }
-        match action {
-            MenuAction::NewGame => self.new_game.set(true),
-            MenuAction::Quit => self.app.request_exit(),
-            MenuAction::Dlc => self.screen.set(MenuScreen::Panel(PanelKind::Dlc)),
+        let kind = match action {
+            MenuAction::NewGame => return self.new_game.set(true),
+            MenuAction::Quit => return self.app.request_exit(),
+            MenuAction::Dlc => PanelKind::Dlc,
             MenuAction::LoadGame => {
                 *self.save_slots.borrow_mut() = load_save_slots();
-                self.load_page.set(0);
-                self.screen.set(MenuScreen::Panel(PanelKind::Load));
+                PanelKind::Load
             }
-            MenuAction::CgReplay => {
-                self.cg_focus.set(1);
-                self.screen.set(MenuScreen::Panel(PanelKind::CgReplay));
-            }
-            MenuAction::History => self.screen.set(MenuScreen::Panel(PanelKind::History)),
-            MenuAction::Info => self.screen.set(MenuScreen::Panel(PanelKind::Info)),
-        }
+            MenuAction::CgReplay => PanelKind::CgReplay,
+            MenuAction::History => PanelKind::History,
+            MenuAction::Info => PanelKind::Info,
+        };
+        *self.panel_state.borrow_mut() = panels::PanelState::default();
+        self.screen.set(MenuScreen::Panel(kind));
     }
 
-    fn render_panel(
-        &self,
-        ui: &ComRc<IUiHost>,
-        panel: &layout::MenuPanel,
-        scale: f32,
-        offset_x: f32,
-        offset_y: f32,
-    ) {
-        let panel_rect = panel.rect.scaled(scale, offset_x, offset_y);
-        self.draw_sprite_id(
-            ui,
-            panel.picture,
-            panel_rect,
-            panel_rect.contains(ui.mouse_pos_x(), ui.mouse_pos_y()),
-        );
-
-        let mouse_x = ui.mouse_pos_x();
-        let mouse_y = ui.mouse_pos_y();
-        let clicked = ui.mouse_clicked(0);
-        let mouse_down = ui.mouse_down(0);
-        let mut close_pressed = self.panel_close_pressed.get();
-        let input = self.input.borrow();
-        if panel.kind == PanelKind::CgReplay {
-            let previous = input.get_key_state(Key::Left).pressed()
-                || input.get_key_state(Key::Up).pressed()
-                || input.get_key_state(Key::GamePadDPadLeft).pressed()
-                || input.get_key_state(Key::GamePadDPadUp).pressed();
-            let next = input.get_key_state(Key::Right).pressed()
-                || input.get_key_state(Key::Down).pressed()
-                || input.get_key_state(Key::GamePadDPadRight).pressed()
-                || input.get_key_state(Key::GamePadDPadDown).pressed();
-            if previous {
-                self.cg_focus
-                    .set(((self.cg_focus.get() - 2).rem_euclid(10)) + 1);
-            } else if next {
-                self.cg_focus.set((self.cg_focus.get().rem_euclid(10)) + 1);
-            }
-        }
-        for control in &panel.controls {
-            if !control.visible {
-                continue;
-            }
-            let rect = control.rect.scaled(scale, offset_x, offset_y);
-            let hovered = rect.contains(mouse_x, mouse_y);
-            let focused =
-                panel.kind == PanelKind::CgReplay && control.cg_movie == Some(self.cg_focus.get());
-            if let Some(pictures) = control.pictures {
-                let image_id = if !control.enabled {
-                    pictures.disabled
-                } else if hovered && mouse_down {
-                    pictures.down
-                } else if hovered || focused {
-                    pictures.hover
-                } else {
-                    pictures.normal
-                };
-                self.draw_sprite_id(ui, image_id, rect, hovered);
-            }
-            if let Some(text) = &control.text {
-                ui.set_cursor_pos(rect.x, rect.y);
-                let raw_ui = self.ui.ui();
-                let child_bg = raw_ui.push_style_color(imgui::StyleColor::ChildBg, [0.0; 4]);
-                let text_color =
-                    raw_ui.push_style_color(imgui::StyleColor::Text, [0.03, 0.03, 0.03, 1.0]);
-                ui.multiline_text(text, rect.width, rect.height);
-                text_color.pop();
-                child_bg.pop();
-            }
-            if panel.kind == PanelKind::Load && control.name == "ButtonLoadContent" {
-                self.render_load_slots(ui, rect);
-            }
-            if control.closes_panel && control.enabled {
-                if hovered && clicked {
-                    close_pressed = true;
-                }
-                if close_pressed && !mouse_down && hovered {
-                    if control.down_sound != 0 {
-                        self.audio.play_sound(control.down_sound);
-                    }
-                    self.screen.set(MenuScreen::Root);
-                    close_pressed = false;
-                }
-            }
-            if control.enabled {
-                if let Some(movie_id) = control.cg_movie {
-                    let mut video_pressed = self.pressed_cg.get();
-                    if hovered && clicked {
-                        video_pressed = Some(movie_id);
-                    }
-                    if video_pressed == Some(movie_id) && !mouse_down && hovered {
-                        self.play_cg(movie_id);
-                        video_pressed = None;
-                    }
-                    if !mouse_down {
-                        video_pressed = None;
-                    }
-                    self.pressed_cg.set(video_pressed);
-                    let confirm = input.get_key_state(Key::Enter).pressed()
-                        || input.get_key_state(Key::Space).pressed()
-                        || input.get_key_state(Key::GamePadSouth).pressed();
-                    if focused && confirm {
-                        self.play_cg(movie_id);
-                    }
-                }
-            }
-        }
-        if !mouse_down {
-            close_pressed = false;
-        }
-        self.panel_close_pressed.set(close_pressed);
-
-        if input.get_key_state(Key::Escape).pressed() {
-            self.screen.set(MenuScreen::Root);
-        }
-    }
-
-    fn render_load_slots(&self, ui: &ComRc<IUiHost>, rect: Rect) {
-        const PAGE_SIZE: usize = 10;
-        let raw_ui = self.ui.ui();
-        let button = raw_ui.push_style_color(imgui::StyleColor::Button, [0.0; 4]);
-        let hover =
-            raw_ui.push_style_color(imgui::StyleColor::ButtonHovered, [1.0, 1.0, 1.0, 0.12]);
-        let active =
-            raw_ui.push_style_color(imgui::StyleColor::ButtonActive, [1.0, 1.0, 1.0, 0.22]);
-        let text = raw_ui.push_style_color(imgui::StyleColor::Text, [0.03, 0.03, 0.03, 1.0]);
-        let slots = self.save_slots.borrow();
-        let slot_max = self
-            .load_page
-            .get()
-            .wrapping_add(1)
-            .saturating_mul(PAGE_SIZE)
-            .min(100);
-        let slot_min = slot_max.saturating_sub(PAGE_SIZE);
-        let row_height = rect.height / PAGE_SIZE as f32;
-        for index in slot_min..slot_max {
-            let slot = index as i32 + 1;
-            let label = slots
-                .iter()
-                .find(|entry| entry.slot == slot)
-                .map(|entry| format!("存档 {slot:02}  {}", entry.summary))
-                .unwrap_or_else(|| format!("存档 {slot:02}  （空）"));
-            ui.set_cursor_pos(
-                rect.x + 10.0,
-                rect.y + (index - slot_min) as f32 * row_height,
-            );
-            let available = slots.iter().any(|entry| entry.slot == slot);
-            if ui.button_enabled(&label, rect.width - 20.0, row_height - 2.0, available) {
-                self.pending_load_slot.set(Some(slot));
-            }
-        }
-        let page_delta = ui.mouse_wheel();
-        if page_delta < 0.0 && self.load_page.get() < 9 {
-            self.load_page.set(self.load_page.get() + 1);
-        } else if page_delta > 0.0 && self.load_page.get() > 0 {
-            self.load_page.set(self.load_page.get() - 1);
-        }
-        text.pop();
-        active.pop();
-        hover.pop();
-        button.pop();
-    }
-
-    fn draw_sprite_id(&self, ui: &ComRc<IUiHost>, id: u32, rect: Rect, _hovered: bool) {
+    fn draw_sprite_id(&self, ui: &ComRc<IUiHost>, id: u32, rect: Rect) {
         let Some(frame) = self.sprites.get(&id).and_then(|frames| frames.last()) else {
             return;
         };
@@ -813,6 +656,7 @@ fn create_menu_vfs(asset_path: &str, game: GameType) -> MiniFs {
         ("Texture.pkg", "/Texture"),
         ("Model.pkg", "/Model"),
         ("flash.pkg", "/flash"),
+        ("script.pkg", "/script"),
         ("Music.pkg", "/Music"),
         ("Sound.pkg", "/Sound"),
     ] {
@@ -965,6 +809,7 @@ fn load_assets(
     cache: &Rc<std::cell::RefCell<ImguiTextureCache>>,
     layouts: [&MenuLayout; 2],
     flash: Option<&FlashTimeline>,
+    dlc_chapters: &[panels::DlcChapter],
 ) -> (
     Option<SpriteFrame>,
     HashMap<u32, SpriteSequence>,
@@ -1050,25 +895,16 @@ fn load_assets(
                 &mut textures,
                 &mut sprites,
             );
-            for control in &panel.controls {
-                if let Some(pictures) = control.pictures {
-                    for id in [
-                        pictures.normal,
-                        pictures.hover,
-                        pictures.down,
-                        pictures.disabled,
-                    ] {
-                        ensure_sprite(
-                            id,
-                            vfs,
-                            uvlist,
-                            cache,
-                            &mut uploaded,
-                            &mut textures,
-                            &mut sprites,
-                        );
-                    }
-                }
+            for id in panels::picture_ids(panel, dlc_chapters) {
+                ensure_sprite(
+                    id,
+                    vfs,
+                    uvlist,
+                    cache,
+                    &mut uploaded,
+                    &mut textures,
+                    &mut sprites,
+                );
             }
         }
     }
@@ -1180,6 +1016,15 @@ impl IDirectorImpl for Pal5StartMenuDirector {
             );
             return Some(ComRc::<IDirector>::from_object(transition));
         }
+        if let Some(script) = self.pending_dlc.take() {
+            let transition = Pal5TransitionDirector::new(
+                self.app.clone(),
+                &self.asset_path,
+                self.game,
+                TransitionAction::Dlc(script, self.audio.take_music()),
+            );
+            return Some(ComRc::<IDirector>::from_object(transition));
+        }
         if !self.new_game.replace(false) {
             return None;
         }
@@ -1214,6 +1059,7 @@ impl IUiLayerImpl for Pal5StartMenuDirector {
                 || input.get_key_state(Key::GamePadEast).pressed()
             {
                 self.video_player.borrow_mut().stop();
+                return;
             } else {
                 let source_size = self.video_player.borrow().get_source_size();
                 if let Some(source_size) = source_size {
@@ -1227,7 +1073,11 @@ impl IUiLayerImpl for Pal5StartMenuDirector {
                     );
                     *self.movie_texture.borrow_mut() = next;
                 }
-                self.ui.ui().set_mouse_cursor(None);
+                let cursor = match self.screen.get() {
+                    MenuScreen::Root => None,
+                    MenuScreen::Panel(_) => Some(imgui::MouseCursor::Arrow),
+                };
+                self.ui.ui().set_mouse_cursor(cursor);
                 return;
             }
         }
@@ -1248,8 +1098,15 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
     let uvlist = UvListFile::read(&vfs.read_to_end("/Config/uvlist.tb").unwrap()).unwrap();
     let flash = FlashTimeline::load(vfs).unwrap();
     let cache = Rc::new(RefCell::new(ImguiTextureCache::new(factory)));
-    let (logo, sprites, _textures, masks) =
-        load_assets(vfs, &uvlist, &cache, [&standard, &widescreen], Some(&flash));
+    let dlc = panels::load_dlc(vfs);
+    let (logo, sprites, _textures, masks) = load_assets(
+        vfs,
+        &uvlist,
+        &cache,
+        [&standard, &widescreen],
+        Some(&flash),
+        &dlc,
+    );
     assert!(logo.is_some());
     for (track, _, _) in flash.sample(10.0) {
         let frames = &sprites[&(track.sprite_id - 1)];
@@ -1264,6 +1121,9 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
     }
     assert!(masks.contains_key(&2721));
     assert_eq!(sprites[&2722].len(), 30);
+    for id in [2623, 2653, 2375, 2376, 2315, 2822, 9218] {
+        assert!(sprites.contains_key(&id), "missing panel sprite {id}");
+    }
 }
 
 #[cfg(test)]

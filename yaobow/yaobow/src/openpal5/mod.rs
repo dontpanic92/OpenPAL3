@@ -61,6 +61,7 @@ pub fn create_story_director(
         agent_bridge,
         None,
         None,
+        None,
     )
 }
 
@@ -79,6 +80,7 @@ pub fn create_story_director_with_music(
         agent_bridge,
         None,
         Some(music),
+        None,
     )
 }
 
@@ -97,6 +99,7 @@ pub fn create_story_director_from_slot(
         agent_bridge,
         Some(slot),
         None,
+        None,
     )
 }
 
@@ -107,6 +110,7 @@ fn create_story_director_with_slot(
     #[cfg(feature = "agent")] agent_bridge: Option<Rc<AgentBridge>>,
     load_slot: Option<i32>,
     music: Option<Box<dyn AudioMemorySource>>,
+    entry_script: Option<u32>,
 ) -> Option<ComRc<IDirector>> {
     let engine_rc = app.engine();
     let engine = engine_rc.borrow();
@@ -167,6 +171,7 @@ fn create_story_director_with_slot(
         input_engine,
         scene_manager,
         ui,
+        entry_script,
     ) {
         Ok(director) => {
             if let Some(music) = music {

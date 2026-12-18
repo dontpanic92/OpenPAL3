@@ -27,6 +27,27 @@ const NEWGAME_SCRIPT_ID: u32 = 1;
 /// runs still has all shared helpers defined in `_G`.
 const MACRO_SCRIPT_ID: u32 = 9601;
 
+pub(super) fn load_story_entry<T>(
+    vm: &Lua5032Vm<T>,
+    name: &str,
+    source: &[u8],
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+        "PAL5: invalid story entry function name"
+    );
+    vm.load_chunk(source, name)?;
+    anyhow::ensure!(
+        vm.has_function(name),
+        "PAL5: missing story entry function {name}"
+    );
+    if name != "NewGame" {
+        vm.load_chunk(format!("NewGame = {name}").as_bytes(), "DLC entry")?;
+    }
+    Ok(())
+}
+
 pub struct Pal5StoryDirector {
     vm: RefCell<Lua5032Vm<Pal5ScriptContext>>,
     context: Rc<RefCell<Pal5ScriptContext>>,
@@ -66,6 +87,7 @@ impl Pal5StoryDirector {
             input,
             scene_manager,
             ui,
+            None,
         )
     }
 
@@ -75,6 +97,7 @@ impl Pal5StoryDirector {
         input: Rc<RefCell<dyn InputEngine>>,
         scene_manager: ComRc<ISceneManager>,
         ui: Rc<UiManager>,
+        entry_script: Option<u32>,
     ) -> anyhow::Result<Self> {
         let context = Rc::new(RefCell::new(context));
         let vm = create_lua_vm(context.clone())?;
@@ -91,15 +114,14 @@ impl Pal5StoryDirector {
             }
         }
 
-        // Load the `NewGame` entry script, then enter via the harness'
-        // `__pal5_main` wrapper (which calls `NewGame()` and flags
-        // completion when it returns).
-        let (_name, source) = {
+        let (name, source) = {
             let c = context.borrow();
-            c.script_index()
-                .load_source(c.asset_loader().vfs(), NEWGAME_SCRIPT_ID)?
+            c.script_index().load_source(
+                c.asset_loader().vfs(),
+                entry_script.unwrap_or(NEWGAME_SCRIPT_ID),
+            )?
         };
-        vm.load_chunk(&source, "NewGame")?;
+        load_story_entry(&vm, &name, &source)?;
         vm.set_entry("__pal5_main")?;
 
         let free_view = FreeViewController::new(input.clone());

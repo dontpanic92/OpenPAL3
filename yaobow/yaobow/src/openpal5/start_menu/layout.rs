@@ -89,6 +89,17 @@ pub struct PanelControl {
     pub cg_movie: Option<i32>,
     pub text: Option<String>,
     pub text_size: f32,
+    pub text_centered: bool,
+    pub scrollbar: Option<Scrollbar>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scrollbar {
+    pub up: PictureStates,
+    pub thumb: PictureStates,
+    pub down: PictureStates,
+    pub end_size: f32,
+    pub thumb_size: f32,
 }
 
 impl MenuLayout {
@@ -198,21 +209,13 @@ fn parse_panel(
         .filter(|child| child != &node && child.is_element())
         .filter(|child| child.attribute("Width").is_some() && child.attribute("Height").is_some())
         .map(|child| {
-            let pictures = if child.attribute("NormalPic").is_some() {
-                Some(PictureStates {
-                    normal: required_u32(&child, "NormalPic")?,
-                    hover: child
-                        .attribute("MouseOnPic")
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(required_u32(&child, "NormalPic")?),
-                    down: child
-                        .attribute("MouseDownPic")
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(required_u32(&child, "NormalPic")?),
-                    disabled: child
-                        .attribute("DisablePic")
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(required_u32(&child, "NormalPic")?),
+            let scrollbar = if child.attribute("Type") == Some("8") {
+                Some(Scrollbar {
+                    up: panel_pictures(&child, "Btn0")?,
+                    thumb: panel_pictures(&child, "Btn1")?,
+                    down: panel_pictures(&child, "Btn2")?,
+                    end_size: required_f32(&child, "SideSize")?,
+                    thumb_size: required_f32(&child, "MidSize")?,
                 })
             } else {
                 None
@@ -220,28 +223,60 @@ fn parse_panel(
             Ok(PanelControl {
                 name: child.tag_name().name().to_string(),
                 rect: absolute_rect(&child, root)?,
-                pictures,
+                pictures: child
+                    .attribute("NormalPic")
+                    .map(|_| panel_pictures(&child, ""))
+                    .transpose()?,
                 enabled: child.attribute("Enabled").unwrap_or("1") != "0",
-                visible: child.attribute("Visible").unwrap_or("1") != "0",
+                visible: child
+                    .ancestors()
+                    .take_while(|ancestor| ancestor != &node)
+                    .all(|ancestor| ancestor.attribute("Visible") != Some("0")),
                 closes_panel: is_panel_close_control(child.tag_name().name()),
                 down_sound: child
                     .attribute("DownSound")
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(0),
                 cg_movie: cg_movie_for_control(child.tag_name().name()),
-                text: child.attribute("CapText").map(str::to_string),
+                text: child
+                    .attribute("CapText")
+                    .map(|text| text.replace("\\n", "\n")),
                 text_size: child
                     .attribute("CapFontSize")
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(20.0),
+                text_centered: child.attribute("ALignH") == Some("1"),
+                scrollbar,
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(MenuPanel {
         kind,
         rect: absolute_rect(&node, root)?,
-        picture: required_u32(&node, "NormalPic")?,
+        picture: panel_picture_id(required_u32(&node, "NormalPic")?),
         controls,
+    })
+}
+
+pub fn panel_picture_id(id: u32) -> u32 {
+    // OIRAMLOOK panel controls address UV entries starting at one.
+    id.saturating_sub(1)
+}
+
+fn panel_pictures(node: &roxmltree::Node, prefix: &str) -> anyhow::Result<PictureStates> {
+    let normal = required_u32(node, &format!("{prefix}NormalPic"))?;
+    let get = |suffix| {
+        panel_picture_id(
+            node.attribute(format!("{prefix}{suffix}").as_str())
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(normal),
+        )
+    };
+    Ok(PictureStates {
+        normal: panel_picture_id(normal),
+        hover: get("MouseOnPic"),
+        down: get("MouseDownPic"),
+        disabled: get("DisablePic"),
     })
 }
 
@@ -298,6 +333,7 @@ fn cg_movie_for_control(tag: &str) -> Option<i32> {
         .parse::<i32>()
         .ok()
         .filter(|id| (1..=10).contains(id))
+        .map(|id| id - 1)
 }
 
 fn action_for_tag(tag: &str) -> Option<MenuAction> {
@@ -405,8 +441,8 @@ mod tests {
 
     #[test]
     fn maps_cg_controls_to_movie_ids() {
-        assert_eq!(cg_movie_for_control("ButtonCg1"), Some(1));
-        assert_eq!(cg_movie_for_control("ButtonCg10"), Some(10));
+        assert_eq!(cg_movie_for_control("ButtonCg1"), Some(0));
+        assert_eq!(cg_movie_for_control("ButtonCg10"), Some(9));
         assert_eq!(cg_movie_for_control("ButtonCg11"), None);
         assert_eq!(cg_movie_for_control("ButtonCgReturn"), None);
     }
@@ -430,7 +466,10 @@ mod tests {
                 .collect::<String>()
             ),
             r#"<PlaneHistory Left="240" Top="291" Width="801" Height="441" NormalPic="2624">
-                <Edit0 Left="42" Top="90" Width="664" Height="287" CapText="仙剑" CapFontSize="22"/>
+                <Edit0 Left="42" Top="90" Width="664" Height="287" CapText="仙剑\nSecond line" CapFontSize="22">
+                  <VScroll Width="30" Height="309" Type="8" SideSize="30" MidSize="30"
+                    Btn0NormalPic="2316" Btn1NormalPic="2324" Btn2NormalPic="2320"/>
+                </Edit0>
                 <ButtonHistoryReturn Left="738" Top="8" Width="24" Height="20"
                   NormalPic="2376" MouseOnPic="2377" MouseDownPic="2377" DisablePic="2376" Enabled="1"/>
             </PlaneHistory></Plane></Head>"#,
@@ -459,10 +498,12 @@ mod tests {
                 height: 441.0
             }
         );
-        assert_eq!(panel.controls[0].text.as_deref(), Some("仙剑"));
+        assert_eq!(panel.picture, 2623);
+        assert_eq!(panel.controls[0].text.as_deref(), Some("仙剑\nSecond line"));
         assert_eq!(panel.controls[0].rect.x, 282.0);
-        assert!(panel.controls[1].closes_panel);
-        assert_eq!(panel.controls[1].down_sound, 0);
+        assert_eq!(panel.controls[1].scrollbar.unwrap().thumb.normal, 2323);
+        assert!(panel.controls[2].closes_panel);
+        assert_eq!(panel.controls[2].pictures.unwrap().hover, 2376);
     }
 
     #[test]

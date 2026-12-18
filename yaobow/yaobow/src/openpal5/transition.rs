@@ -11,6 +11,7 @@ use shared::GameType;
 pub enum TransitionAction {
     NewGame(Option<Box<dyn AudioMemorySource>>),
     LoadSlot(i32),
+    Dlc(u32, Option<Box<dyn AudioMemorySource>>),
 }
 
 pub struct Pal5TransitionDirector {
@@ -67,6 +68,16 @@ impl Pal5TransitionDirector {
                 #[cfg(feature = "agent")]
                 None,
             ),
+            TransitionAction::Dlc(script, music) => super::create_story_director_with_slot(
+                self.app.clone(),
+                &self.asset_path,
+                self.game,
+                #[cfg(feature = "agent")]
+                None,
+                None,
+                music,
+                Some(script),
+            ),
         }
     }
 }
@@ -87,7 +98,10 @@ impl IDirectorImpl for Pal5TransitionDirector {
     }
 
     fn deactivate(&self) {
-        if let Some(TransitionAction::NewGame(Some(music))) = self.action.borrow_mut().as_mut() {
+        if let Some(
+            TransitionAction::NewGame(Some(music)) | TransitionAction::Dlc(_, Some(music)),
+        ) = self.action.borrow_mut().as_mut()
+        {
             music.stop();
         }
         self.app
@@ -101,7 +115,10 @@ impl IDirectorImpl for Pal5TransitionDirector {
 
 impl IUiLayerImpl for Pal5TransitionDirector {
     fn render(&self, ui: ComRc<IUiHost>, _delta_sec: f32) {
-        if let Some(TransitionAction::NewGame(Some(music))) = self.action.borrow_mut().as_mut() {
+        if let Some(
+            TransitionAction::NewGame(Some(music)) | TransitionAction::Dlc(_, Some(music)),
+        ) = self.action.borrow_mut().as_mut()
+        {
             music.update();
         }
         ui.begin_window_fullscreen("##pal5_transition", 128);
