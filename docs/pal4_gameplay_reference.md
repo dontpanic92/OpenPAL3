@@ -8815,7 +8815,16 @@ deactivation now retire both kinds immediately, without waiting for
 another object tick or returning already-idle roots twice. The native
 manager shutdown (`0x005b5549` → `0x006359b0`) separately clears the
 cache. The original's special cache reset entry (`0x00635880`) and its
-invocation conditions still need verification.
+normal group exit are distinct. A native dispatch probe with two
+synthetic registered groups (cleanup leaves substituted) confirmed
+that an uninitialized manager does nothing. An initialized manager
+clears every registered group via `0x00630920`, then the auxiliary
+tree at `+0x44` via `0x0062e3d0`, then resets the named cache at `+0x54`
+via `0x0062bfa0` with threshold 32. Neither local unpacked executable
+contains an absolute VA/RVA reference or a direct near branch to
+that entry. That does not rule out computed dispatch or another
+release. No Yaobow combat or scene transition invokes a special reset
+without a verified native trigger.
 
 Ordinary knockout (`0x0052bef0`) drains the timed status list and then
 the everlasting list, in vector order within each
