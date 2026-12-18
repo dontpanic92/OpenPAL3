@@ -134,7 +134,6 @@ enum CinematicShot {
     Melee,
     SpellCast,
     StuntDramatic,
-    JointAttack,
     Summon,
 }
 
@@ -1150,12 +1149,6 @@ impl CombatPresentation {
                     let hit_delay = run_a.max(run_b) + atk_tick;
                     self.play_sfx_first(&["WE060", "WB015", "WA07", "WA01"]);
                     self.spawn_3d_effect(Effect3DKind::MagicCircle, *leader, 2.0, 0.95);
-                    self.focus_cinematic_shot(
-                        CinematicShot::JointAttack,
-                        *leader,
-                        Some(*target),
-                        1.1,
-                    );
                     self.joint_attack_hint_timer = 1.2;
                     let mut sfx = Vec::new();
                     if let Some(w) = self.resolve_wounded_sfx(*target, sim, catalog) {
@@ -1173,8 +1166,6 @@ impl CombatPresentation {
                         screen_flash: Some(([1.0, 0.75, 0.25, 0.25], 0.2)),
                         sfx_candidates: sfx,
                     });
-                    self.cam_shake_timer = 0.28;
-                    self.cam_shake_intensity = 9.0;
                 }
                 CombatEvent::CounterAttack {
                     attacker, target, ..
@@ -3188,11 +3179,6 @@ impl CombatPresentation {
                 Vec3::new(a_pos.x + 145.0, 92.0, a_pos.z + 150.0),
                 Vec3::new(a_pos.x, 48.0, a_pos.z),
             ),
-            CinematicShot::JointAttack => (
-                // Elevated diagonal framing covering both heroes and target.
-                Vec3::new(mid.x - 165.0, 145.0, mid.z + 220.0),
-                mid,
-            ),
             CinematicShot::Summon => (
                 // Zoom toward enemy flank on reinforcement summon.
                 Vec3::new(mid.x + 95.0, 105.0, mid.z + 175.0),
@@ -4782,6 +4768,7 @@ mod tests {
                 damage: 28,
             },
         ] {
+            let joint = matches!(follow_up, CombatEvent::JointAttackTriggered { .. });
             let mut presentation =
                 CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
             presentation.on_events(
@@ -4826,6 +4813,11 @@ mod tests {
                 .map(|popup| popup.text.as_str())
                 .collect();
             assert_eq!(immediate, ["-17"]);
+            if joint {
+                assert!(presentation.joint_attack_hint_timer > 0.0);
+                assert_eq!(presentation.cam_focus_timer, 0.0);
+                assert_eq!(presentation.cam_shake_timer, 0.0);
+            }
         }
     }
 

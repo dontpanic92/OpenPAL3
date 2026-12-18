@@ -8574,8 +8574,16 @@ protection, critical and block events: protector `CA46` has a real
 CameraObject, while the shipped `EFF3` and `EFF4` roots have no
 CameraObject or camera start/stop tasks. Yaobow no longer overlays
 an automatic melee close-up, and keeps the separate authored
-protection camera. Joint attacks, spells, stunts and finishing hits
-remain separate camera investigations.
+protection camera. At joint-attack confirmation, `select_join_atk`
+(`0x0054c2a0`) hides the response hint, records the participants,
+queues QuickAttack with the joint flag, and emits `ae_joint_attack`.
+The original continuation was executed with task allocation and
+notification boundaries stubbed; it made no camera request.
+The QuickAttack start path creates the physical strike
+(`0x005645b0`), and the joint event's subscribers are a no-op and
+the settlement counter (`0x0057a850`, `0x00573a70`). Yaobow retains
+its joint hint and hit cues without adding a camera cut or shake.
+Spell, stunt and finishing-hit cameras remain separate investigations.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
