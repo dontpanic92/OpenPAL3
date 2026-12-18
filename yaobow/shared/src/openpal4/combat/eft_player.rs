@@ -1980,6 +1980,7 @@ fn update_instance(
             .and_then(|i| inst.task_clocks[i].finished_at);
         let clock = &mut inst.task_clocks[task_idx];
         let just_started = clock.elapsed.is_none();
+        let previous_elapsed = clock.elapsed.unwrap_or_default();
         let mut just_completed = false;
         if just_started {
             let ready = match task.wait_mode {
@@ -2154,7 +2155,16 @@ fn update_instance(
                         };
                         let target = vec3_from(*target);
                         let velocity = if *is_absolute_target && task.expect_time > 0.0 {
-                            Vec3::scalar_mul(task.expect_time.recip(), &Vec3::sub(&target, &start))
+                            let velocity = |target: f32, start: f32| {
+                                ((f64::from(target) - f64::from(start))
+                                    / f64::from(task.expect_time))
+                                    as f32
+                            };
+                            Vec3::new(
+                                velocity(target.x, start.x),
+                                velocity(target.y, start.y),
+                                velocity(target.z, start.z),
+                            )
                         } else {
                             target
                         };
@@ -2182,17 +2192,17 @@ fn update_instance(
                             let phase = |time: f32| {
                                 duration - (time.rem_euclid(2.0 * duration) - duration).abs()
                             };
-                            phase(elapsed) - phase(prev)
+                            f64::from(phase(elapsed) - phase(prev))
                         } else if *is_absolute_target && duration >= 0.0 {
-                            dt.min((duration - prev).max(0.0))
+                            f64::from(dt)
+                                .min((f64::from(duration) - f64::from(previous_elapsed)).max(0.0))
                         } else {
-                            dt
+                            f64::from(dt)
                         };
                         let (velocity, acceleration) = clock.camera_motion.as_mut().unwrap();
                         if let Some(acceleration) = acceleration {
                             // Native integrates velocity before writing this tick's displacement.
-                            let advance =
-                                |v: f32, a: f32| (v as f64 + a as f64 * step as f64) as f32;
+                            let advance = |v: f32, a: f32| (v as f64 + a as f64 * step) as f32;
                             *velocity = Vec3::new(
                                 advance(velocity.x, acceleration.x),
                                 advance(velocity.y, acceleration.y),
@@ -2204,7 +2214,12 @@ fn update_instance(
                                 // Native Stop overwrites the additive update in the same poll.
                                 vec3_from(*target)
                             } else {
-                                let delta = Vec3::scalar_mul(step, velocity);
+                                let displacement = |v: f32| (f64::from(v) * step) as f32;
+                                let delta = Vec3::new(
+                                    displacement(velocity.x),
+                                    displacement(velocity.y),
+                                    displacement(velocity.z),
+                                );
                                 if camera.inherit_current {
                                     delta
                                 } else {
@@ -5077,6 +5092,43 @@ mod tests {
                 };
                 assert_eq!([eye.x, eye.y, eye.z], expected, "inherit={inherit_current}");
             }
+        }
+    }
+
+    #[test]
+    fn absolute_camera_position_matches_native_eye_rounding() {
+        let mut player = camera_adapter_player(
+            EftCamera {
+                position: [0.0, 0.1, 0.0],
+                look_at: [0.0, 0.0, 90.0],
+                pitch: 0.0,
+                yaw: 0.0,
+                roll: 0.0,
+                lock_look_at: true,
+                inherit_current: false,
+                target_mode: 0,
+                target_name: String::new(),
+            },
+            vec![EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 0.9,
+                kind: EftTaskKind::Position {
+                    target: [0.0, 42.3, 0.0],
+                    end_velocity: None,
+                    face_target: false,
+                    rollback: false,
+                    time_bias: 0.0,
+                    interval: 0.0,
+                    interval2: 0.0,
+                    is_absolute_target: true,
+                },
+            }],
+        );
+        for (dt, expected) in [(0.0, 0x3dcccccd), (0.125, 0x40bec16c), (1.0, 0x42293333)] {
+            player.update_with_camera(dt, Vec3::EAST, Vec3::UP, None);
+            assert_eq!(player.active_camera.unwrap().eye.y.to_bits(), expected);
         }
     }
 

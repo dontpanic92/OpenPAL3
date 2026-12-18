@@ -8993,8 +8993,12 @@ minus captured start at wide precision until storing velocity, both
 on Start (`0x00625e79`) and after a rollback return (`0x00626263`).
 With start Y `100.1`, destination `15.3`, and duration `0.3`, native
 execution yielded velocity bits `0xc38d5555` and first `0.125`-second
-position bits `0x42818888` on both outbound legs. The separate camera
-path was not changed.
+position bits `0x42818888` on both outbound legs. The finite camera
+path also keeps the subtraction and quotient wide and uses the
+stored pre-tick clock to clamp displacement. Native CameraObject
+`0x00607880` / `0x00607920` produced eye Y bits `0x40bec16c` at
+`0.125` seconds moving from `0.1` to `42.3` over `0.9` seconds;
+completion snaps to `0x42293333`. The camera rollback path is unchanged.
 
 Billboards and particle emitters also store Position persistently, even
 when no Position task is running. The billboard interface at object
