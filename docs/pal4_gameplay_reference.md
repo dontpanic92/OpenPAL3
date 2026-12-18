@@ -8307,6 +8307,13 @@ The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
 conditional scene update (`0x0058e13f`). `TimeScript` accumulates time
 before its dispatch checks, and resets elapsed time when due even if
 the subsequent busy check prevents dispatch (`0x005ffd86..0x005ffdbb`).
+`giTimeScript` passes the authored seconds through unchanged to the
+period field (`0x005d7970` -> `0x005ffce0`).
+The accumulator is stored as f32, but the due comparison still uses
+the wider x87 sum. Dispatch prepares and queues an execution context
+(`0x005ffeb7` -> `0x007dc490`); the script body runs at the next
+`palScriptExe` tick (`0x007dcb70` -> `0x007dcd2a`), not during the
+timer check.
 Within the scene path,
 `0x00519930` updates the GOB registry before `0x005199a8` calls the
 scene's EFT manager. The GOB update (`0x005a6480`) walks its registry
@@ -8327,8 +8334,13 @@ range draws in SOUND/OBSTACLE/SOUND order, and the next script returned
 69. The update virtuals were stubbed to draw, so this establishes dispatch
 order, not the internal update sequence. A Yaobow regression matches that
 sequence and verifies that the subsequent engine tick does not draw again.
-Yaobow still groups other mechanism types and runs its main VM continuation
-after the world-effect pass. Full mixed-frame ordering remains open.
+Yaobow resumes the main VM and existing task contexts before the
+world pass, then checks the opt-in periodic timer. Both a newly queued
+periodic function and a newly queued GOB task 2 function wait until the
+next VM tick; task 2 uses the same native queue at `0x00597f81`.
+New interaction scripts still start late in the frame. The native
+alternate busy gate, ordering among concurrent script contexts, other
+GOB callback paths, and a complete live mixed-frame comparison remain open.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame

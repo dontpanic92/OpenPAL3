@@ -241,6 +241,20 @@ struct TimeScript {
     elapsed_sec: f32,
 }
 
+impl TimeScript {
+    fn advance(&mut self, delta_sec: f32, can_dispatch: bool) -> Option<String> {
+        // Native stores the rounded accumulator but compares the unrounded sum.
+        let elapsed = f64::from(self.elapsed_sec) + f64::from(delta_sec);
+        self.elapsed_sec = elapsed as f32;
+        if elapsed >= f64::from(self.period_sec) {
+            self.elapsed_sec = 0.;
+            can_dispatch.then(|| self.function.clone())
+        } else {
+            None
+        }
+    }
+}
+
 impl Pal4VmContext {
     pub fn new(
         component_factory: Rc<dyn ComponentFactory>,
@@ -425,7 +439,7 @@ impl Pal4VmContext {
             .contains_key(&ActorId::Npc(name.to_string()))
     }
 
-    pub fn event_triggered(&mut self, delta_sec: f32) -> Option<String> {
+    pub fn event_triggered(&mut self) -> Option<String> {
         if self.active_reward.is_some()
             || self.session.borrow().camera_input_blocked()
             || self.item_activation_running()
@@ -442,9 +456,6 @@ impl Pal4VmContext {
             from_trigger.or_else(|| scene.test_interaction(self.input.clone(), leader));
         drop(scene);
 
-        // Player-driven events win over the ambient periodic script;
-        // the timer keeps accumulating so the block script fires on
-        // the next idle frame instead of being skipped.
         match from_scene {
             Some(super::scene::SceneInteraction::Quake(entity)) => {
                 self.start_object_quake(&entity);
@@ -470,12 +481,12 @@ impl Pal4VmContext {
             Some(super::scene::SceneInteraction::Switch(entity)) => {
                 self.start_object_switch(&entity)
             }
-            None => self.poll_time_script(delta_sec),
+            None => None,
         }
     }
 
-    /// Registers the periodic block script (`giTimeScript`). `period`
-    /// is in frames at 60 FPS, as the compiled scripts express it.
+    /// Registers the periodic block script (`giTimeScript`). The original
+    /// binding stores the authored period in seconds without a minimum.
     ///
     /// Dispatch is opt-in via `YAOBOW_PAL4_TIME_SCRIPT=1`. PAL4's
     /// periodic scripts (e.g. `M06`'s `func9001`) are built entirely
@@ -483,7 +494,7 @@ impl Pal4VmContext {
     /// convention we only partly recovered, so running them by default
     /// can rewrite world state (object visibility) from mis-assembled
     /// object names.
-    pub fn set_time_script(&mut self, period_frames: f32, function: &str) {
+    pub fn set_time_script(&mut self, period_sec: f32, function: &str) {
         if !Self::time_scripts_enabled() {
             log::debug!(
                 "giTimeScript('{}'): periodic block scripts are disabled \
@@ -495,7 +506,7 @@ impl Pal4VmContext {
 
         self.time_script = Some(TimeScript {
             function: function.to_string(),
-            period_sec: (period_frames / 60.).max(0.1),
+            period_sec,
             elapsed_sec: 0.,
         });
     }
@@ -516,18 +527,12 @@ impl Pal4VmContext {
         self.time_script = None;
     }
 
-    /// Advances the periodic script timer and returns its function
-    /// name on the frame the period elapses. Only called while the VM
-    /// is idle, so the returned function can be scheduled directly.
-    fn poll_time_script(&mut self, delta_sec: f32) -> Option<String> {
-        let script = self.time_script.as_mut()?;
-        script.elapsed_sec += delta_sec;
-        if script.elapsed_sec < script.period_sec {
-            return None;
-        }
-
-        script.elapsed_sec = 0.;
-        Some(script.function.clone())
+    pub(crate) fn poll_time_script(
+        &mut self,
+        delta_sec: f32,
+        can_dispatch: bool,
+    ) -> Option<String> {
+        self.time_script.as_mut()?.advance(delta_sec, can_dispatch)
     }
 
     pub fn set_actdrop(&mut self, darkness: InterpValue<f32>) {
@@ -2818,7 +2823,33 @@ fn yaw_from_transform(entity: &ComRc<IEntity>) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_track_name;
+    use super::{TimeScript, normalize_track_name};
+
+    #[test]
+    fn time_script_consumes_due_interval_even_when_dispatch_is_blocked() {
+        let mut script = TimeScript {
+            function: "func9001".into(),
+            period_sec: 0.25,
+            elapsed_sec: 0.,
+        };
+        assert_eq!(script.advance(0.125, true), None);
+        assert_eq!(script.advance(0.125, false), None);
+        assert_eq!(script.advance(0.125, true), None);
+        assert_eq!(script.advance(0.125, true).as_deref(), Some("func9001"));
+    }
+
+    #[test]
+    fn time_script_compares_the_accumulator_before_rounding() {
+        let period_sec = 0.25_f32;
+        let previous = f32::from_bits(period_sec.to_bits() - 1);
+        let mut script = TimeScript {
+            function: "test".into(),
+            period_sec,
+            elapsed_sec: previous,
+        };
+        assert_eq!(script.advance((period_sec - previous) / 2., true), None);
+        assert_eq!(script.advance(0., true).as_deref(), Some("test"));
+    }
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
