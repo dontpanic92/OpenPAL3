@@ -2817,11 +2817,8 @@ fn update_instance(
                     qe,
                     &obj_rt.trail.samples,
                     obj_rt.quad_capacity,
-                    ds,
-                    eff_scale,
+                    ds.life,
                     obj_rt.cur_color,
-                    cam_right,
-                    cam_up,
                 );
             }
         } else if let EftObjectKind::SequenceAnim(sa) = &def.kind {
@@ -3602,7 +3599,7 @@ fn update_strip_quad_mesh(
 
 #[derive(Default)]
 struct EftDynamicStripTrail {
-    samples: Vec<(Vec3, f32)>,
+    samples: Vec<([Vec3; 2], f32)>,
     // The native movement baseline survives expiration of the last sample.
     last_endpoints: Option<[Vec3; 2]>,
 }
@@ -3639,24 +3636,19 @@ impl EftDynamicStripTrail {
             return;
         }
         self.last_endpoints = Some(endpoints);
-        let center = transform_particle_point(frame, Vec3::new(0.0, 0.0, 0.0));
-        self.samples.push((center, 0.0));
+        self.samples.push((endpoints, 0.0));
         if self.samples.len() > max_samples {
             self.samples.remove(0);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn update_dynamic_strip_quad_mesh(
     entity: &ComRc<IEntity>,
-    trail: &[(Vec3, f32)],
+    trail: &[([Vec3; 2], f32)],
     capacity: usize,
-    spec: &EftDynamicStrip,
-    cur_scale: Vec3,
+    life: f32,
     color_rgba: [f32; 4],
-    cam_right: Vec3,
-    cam_up: Vec3,
 ) {
     let seg_count = trail.len().saturating_sub(1).min(capacity);
     if seg_count == 0 {
@@ -3670,14 +3662,7 @@ fn update_dynamic_strip_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    // Camera forward = cam_right × cam_up
-    let cam_fwd = Vec3::new(
-        cam_right.y * cam_up.z - cam_right.z * cam_up.y,
-        cam_right.z * cam_up.x - cam_right.x * cam_up.z,
-        cam_right.x * cam_up.y - cam_right.y * cam_up.x,
-    );
-    let half_w = (spec.width * 0.5 * cur_scale.x).clamp(1.0, 140.0);
-    let life = spec.life.max(0.05);
+    let life = life.max(0.05);
     let base_alpha = if color_rgba[3] <= 0.01 {
         1.0
     } else {
@@ -3690,24 +3675,8 @@ fn update_dynamic_strip_quad_mesh(
                 clear_quad_vertices(&mut vb, i);
                 continue;
             }
-            let (p0, age0) = trail[i];
-            let (p1, age1) = trail[i + 1];
-            let dir = Vec3::new(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
-            let mut side = Vec3::new(
-                dir.y * cam_fwd.z - dir.z * cam_fwd.y,
-                dir.z * cam_fwd.x - dir.x * cam_fwd.z,
-                dir.x * cam_fwd.y - dir.y * cam_fwd.x,
-            );
-            let slen = (side.x * side.x + side.y * side.y + side.z * side.z).sqrt();
-            if slen > 1e-4 {
-                side = Vec3::new(
-                    side.x / slen * half_w,
-                    side.y / slen * half_w,
-                    side.z / slen * half_w,
-                );
-            } else {
-                side = Vec3::new(cam_up.x * half_w, cam_up.y * half_w, cam_up.z * half_w);
-            }
+            let ([left0, right0], age0) = trail[i];
+            let ([left1, right1], age1) = trail[i + 1];
             let a0 = ((1.0 - (age0 / life).clamp(0.0, 1.0)) * base_alpha).clamp(0.0, 1.0);
             let a1 = ((1.0 - (age1 / life).clamp(0.0, 1.0)) * base_alpha).clamp(0.0, 1.0);
             let col0 = pack_argb_f32([color_rgba[0], color_rgba[1], color_rgba[2], a0]);
@@ -3715,26 +3684,10 @@ fn update_dynamic_strip_quad_mesh(
             let u0 = i as f32 / seg_count as f32;
             let u1 = (i + 1) as f32 / seg_count as f32;
             let corners = [
-                (
-                    Vec3::new(p0.x + side.x, p0.y + side.y, p0.z + side.z),
-                    col0,
-                    Vec2::new(u0, 0.0),
-                ),
-                (
-                    Vec3::new(p1.x + side.x, p1.y + side.y, p1.z + side.z),
-                    col1,
-                    Vec2::new(u1, 0.0),
-                ),
-                (
-                    Vec3::new(p0.x - side.x, p0.y - side.y, p0.z - side.z),
-                    col0,
-                    Vec2::new(u0, 1.0),
-                ),
-                (
-                    Vec3::new(p1.x - side.x, p1.y - side.y, p1.z - side.z),
-                    col1,
-                    Vec2::new(u1, 1.0),
-                ),
+                (left0, col0, Vec2::new(u0, 0.0)),
+                (left1, col1, Vec2::new(u1, 0.0)),
+                (right0, col0, Vec2::new(u0, 1.0)),
+                (right1, col1, Vec2::new(u1, 1.0)),
             ];
             for (c, (pos, argb, uv)) in corners.into_iter().enumerate() {
                 let vi = i * 4 + c;
@@ -8127,7 +8080,6 @@ mod tests {
             life: 0.5,
             ..Default::default()
         };
-        let origin = Vec3::new(0.0, 0.0, 0.0);
         for (y, roll, dt, samples) in [
             (0.0, 0.0, 0.0, 1),
             (0.00005, 0.0, 0.0, 1),
@@ -8145,13 +8097,6 @@ mod tests {
             );
             trail.update(true, &frame, &spec, 8, dt);
             assert_eq!(trail.samples.len(), samples, "y={y}, roll={roll}, dt={dt}");
-            if samples == 4 {
-                let (position, _) = trail.samples[3];
-                assert_eq!(
-                    [position.x, position.y, position.z],
-                    [origin.x, origin.y, origin.z]
-                );
-            }
         }
     }
 
@@ -8203,15 +8148,52 @@ mod tests {
             player.update(dt);
             let trail = &player.active[0].objects[0].trail.samples;
             assert_eq!(trail.len(), expected.len());
-            for ((pos, _), z) in trail.iter().zip(expected) {
-                assert_eq!([pos.x, pos.y, pos.z], [0.0, 50.0, *z]);
+            for ((endpoints, _), z) in trail.iter().zip(expected) {
+                for pos in endpoints {
+                    assert_eq!([pos.y, pos.z], [50.0, *z]);
+                }
             }
         }
         restart_instance(&mut player.active[0]);
         player.update(0.0);
         let trail = &player.active[0].objects[0].trail.samples;
         assert_eq!(trail.len(), 1);
-        assert_eq!(trail[0].0.z, 0.0);
+        assert_eq!(trail[0].0.map(|pos| pos.z), [0.0; 2]);
+    }
+
+    #[test]
+    fn eft_dynamic_strip_mesh_preserves_the_edges_of_each_sample() {
+        let mut trail = EftDynamicStripTrail::default();
+        let spec = EftDynamicStrip {
+            width: 2.0,
+            life: 0.5,
+            ..Default::default()
+        };
+        for (z, roll, scale_x) in [(0.0, 0.0, 1.0), (3.0, 90.0, 2.0)] {
+            let frame = particle_emitter_matrix(
+                Vec3::new(0.0, 0.0, z),
+                Vec3::new(0.0, 0.0, roll),
+                Vec3::new(scale_x, 1.0, 1.0),
+            );
+            trail.update(true, &frame, &spec, 2, 0.0);
+        }
+        let entity = CoreEntity::create("dynamic-strip-edges".into(), false);
+        let draw = capture_quad_mesh(&entity, 1);
+        update_dynamic_strip_quad_mesh(&entity, &trail.samples, 1, spec.life, [1.0; 4]);
+        assert!(entity.visible());
+        let vertices = draw.0.borrow();
+        // Compare in native pair order; Yaobow's quad interleaves the pairs.
+        for (index, expected) in [
+            (0, [-1.0, 0.0, 0.0]),
+            (2, [1.0, 0.0, 0.0]),
+            (1, [0.0, -2.0, 3.0]),
+            (3, [0.0, 2.0, 3.0]),
+        ] {
+            let pos = vertices.position(index).unwrap();
+            for (actual, expected) in [pos.x, pos.y, pos.z].into_iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-5, "{actual} vs {expected}");
+            }
+        }
     }
 
     #[test]

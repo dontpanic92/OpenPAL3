@@ -9073,11 +9073,16 @@ native loop with supplied frame translations confirmed both directions
 at the threshold, motion at only one endpoint, and no automatic
 resampling after expiration. Combat now tests both transformed edges
 of the authored width, including rotation without center movement.
-This changes admission only: the mesh still reconstructs ribbon edges
-from stored centers. Native first-sample age, attachment mode, positive
-FPS gating and exact ribbon geometry remain separate gaps. All 301
-authored `Attr_StripSystem_Fps` properties in the 499 shipped EFTs were
-zero; this count excludes weapon HEFs.
+The native draw loop (`0x00648e6c`–`0x006490aa`) submits the stored
+endpoint pair from each adjacent sample. Yaobow now retains both edges
+through rendering rather than rebuilding a camera-facing ribbon from
+the sample centers and current scale. An emulated draw with a wider,
+rotated second pair verified all four vertex positions at the native
+submission boundary. The mesh regression checks those positions in
+Yaobow's quad order. UVs, alpha, first-sample age, attachment mode
+and positive FPS gating remain separate gaps. All 301 authored
+`Attr_StripSystem_Fps` properties in the 499 shipped EFTs were zero;
+this count excludes weapon HEFs.
 
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
