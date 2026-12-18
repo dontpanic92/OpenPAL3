@@ -323,32 +323,42 @@ impl IComponentImpl for StaticMeshComponent {
     fn on_loading(&self) -> crosscom::Void {
         self.pal3_blend_draws.borrow_mut().take();
         let mut objects = vec![];
-        for geometry in self.geometries.borrow().iter() {
-            if geometry.indices.len() != 0 {
-                let ro = self.component_factory.create_render_object(
-                    geometry.vertices.clone(),
-                    geometry.indices.clone(),
-                    &geometry.material,
-                    false,
-                );
-                if !ro.as_dyn().set_alpha_override(self.alpha_override.get()) {
-                    log::warn!("Static mesh backend rejected model alpha");
-                }
-                if !ro.as_dyn().set_tint_override(self.tint_override.get()) {
-                    log::warn!("Static mesh backend rejected model tint");
-                }
-                if !ro.as_dyn().set_color_override(self.color_override.get()) {
-                    log::warn!("Static mesh backend rejected model color");
-                }
-                if let Some(distance) = self.camera_clip_distance.get() {
-                    ro.as_dyn()
-                        .set_camera_clip(Some((self.model_sphere_center.get().unwrap(), distance)));
-                }
-
-                objects.push(ro);
+        let geometries = self.geometries.borrow();
+        let mut drawable = geometries
+            .iter()
+            .filter(|g| !g.indices.is_empty())
+            .peekable();
+        let batch = drawable
+            .peek()
+            .is_some()
+            .then(|| UploadBatchGuard::new(&self.component_factory));
+        for geometry in drawable {
+            let ro = self.component_factory.create_render_object(
+                geometry.vertices.clone(),
+                geometry.indices.clone(),
+                &geometry.material,
+                false,
+            );
+            if !ro.as_dyn().set_alpha_override(self.alpha_override.get()) {
+                log::warn!("Static mesh backend rejected model alpha");
             }
+            if !ro.as_dyn().set_tint_override(self.tint_override.get()) {
+                log::warn!("Static mesh backend rejected model tint");
+            }
+            if !ro.as_dyn().set_color_override(self.color_override.get()) {
+                log::warn!("Static mesh backend rejected model color");
+            }
+            if let Some(distance) = self.camera_clip_distance.get() {
+                ro.as_dyn()
+                    .set_camera_clip(Some((self.model_sphere_center.get().unwrap(), distance)));
+            }
+
+            objects.push(ro);
         }
 
+        drop(geometries);
+        // Keep the destination buffers alive through the flush.
+        drop(batch);
         let component = self.component_factory.create_rendering_component(objects);
         self.entity
             .set_rendering_component(Some(Rc::new(component)));
@@ -378,6 +388,7 @@ mod tests {
     struct ClipFactory {
         calls: Rc<RefCell<Vec<Option<([f32; 3], f32)>>>>,
         blend_calls: Option<BlendCalls>,
+        uploads: RefCell<Vec<&'static str>>,
     }
 
     struct ClipObject {
@@ -402,6 +413,12 @@ mod tests {
     }
 
     impl ComponentFactory for ClipFactory {
+        fn begin_upload_batch(&self) {
+            self.uploads.borrow_mut().push("begin");
+        }
+        fn end_upload_batch(&self) {
+            self.uploads.borrow_mut().push("flush");
+        }
         fn supports_camera_clip(&self) -> bool {
             true
         }
@@ -415,6 +432,7 @@ mod tests {
             material: &MaterialDef,
             _: bool,
         ) -> RenderObjectHandle {
+            self.uploads.borrow_mut().push("upload");
             RenderObjectHandle::from_dyn(Rc::new(ClipObject {
                 calls: self.calls.clone(),
                 blend: material.blend(),
@@ -425,6 +443,7 @@ mod tests {
             &self,
             objects: Vec<RenderObjectHandle>,
         ) -> RenderingComponent {
+            self.uploads.borrow_mut().push("install");
             let mut component = RenderingComponent::new();
             for object in objects {
                 component.push_render_object(object);
@@ -453,6 +472,31 @@ mod tests {
         fn create_render_target(&self, _: u32, _: u32) -> Box<dyn RenderTarget> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn static_mesh_batches_drawable_geometry_and_flushes_before_install() {
+        let entity = crate::scene::CoreEntity::create("static upload".into(), true);
+        let factory = Rc::new(ClipFactory::default());
+        let geometry = |indices| Geometry {
+            vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
+            indices,
+            material: MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
+        };
+        StaticMeshComponent::new(entity.clone(), vec![geometry(vec![])], factory.clone())
+            .on_loading();
+        assert_eq!(factory.uploads.take(), ["install"]);
+
+        StaticMeshComponent::new(
+            entity,
+            vec![geometry(vec![0]), geometry(vec![]), geometry(vec![0])],
+            factory.clone(),
+        )
+        .on_loading();
+        assert_eq!(
+            factory.uploads.take(),
+            ["begin", "upload", "upload", "flush", "install"]
+        );
     }
 
     #[test]

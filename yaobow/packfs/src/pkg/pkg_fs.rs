@@ -25,8 +25,6 @@ impl Store for PkgFs {
     type File = MemoryFile;
 
     fn open_path(&self, path: &Path) -> std::io::Result<Self::File> {
-        let path = path.to_string_lossy().replace("/", r"\");
-        let path = Path::new(path.chars().as_str());
         self.pkg_archive
             .borrow_mut()
             .open(path)
@@ -35,7 +33,7 @@ impl Store for PkgFs {
 
     fn entries_path(&self, p: &Path) -> io::Result<Entries<'_>> {
         let archive = self.pkg_archive.borrow();
-        let list = archive.entries.root_entry.list_content(p)?;
+        let list = archive.entries().root_entry.list_content(p)?;
         let entries = list.into_iter().map(|e| {
             Ok(Entry {
                 name: OsString::from(e.name()),

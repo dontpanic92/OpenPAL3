@@ -6,7 +6,7 @@ fn main() {
     let f = std::fs::File::open("F:/PAL5/Map.pkg").unwrap();
     let mut ar = PkgArchive::load(Box::new(std::io::BufReader::new(f)), "Y%H^uz6i").unwrap();
     let envs: Vec<String> = ar
-        .entries
+        .entries()
         .file_entries
         .iter()
         .map(|e| e.fullpath.clone())

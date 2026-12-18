@@ -29,7 +29,7 @@ fn clean_len(buf: &[u8]) -> usize {
 fn find_length_field() {
     let mut ar = PkgArchive::load(reader(), "Y%H^uz6i").unwrap();
     let entries: Vec<_> = ar
-        .entries
+        .entries()
         .file_entries
         .iter()
         .filter(|e| e.fullpath.to_lowercase().ends_with(".lua"))

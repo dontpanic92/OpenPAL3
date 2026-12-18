@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     io::{Cursor, Read},
     path::Path,
 };
@@ -13,7 +14,8 @@ use crate::memory_file::MemoryFile;
 pub struct PkgArchive {
     reader: Box<dyn SeekRead>,
     _header: PkgHeader,
-    pub entries: PkgEntries,
+    entries: PkgEntries,
+    file_index: HashMap<String, usize>,
 }
 
 impl PkgArchive {
@@ -21,12 +23,24 @@ impl PkgArchive {
         let _header = PkgHeader::read(&mut reader)?;
         reader.seek(std::io::SeekFrom::Start(_header.entries_start as u64))?;
 
-        let entries = PkgEntries::read(&mut reader, &decrypt_key)?;
+        let entries = PkgEntries::read(&mut reader, decrypt_key)?;
+        let mut file_index = HashMap::with_capacity(entries.file_entries.len());
+        for (index, entry) in entries.file_entries.iter().enumerate() {
+            // Keep the first match when archive names differ only by case.
+            file_index
+                .entry(entry.fullpath.to_lowercase())
+                .or_insert(index);
+        }
         Ok(Self {
             reader,
             _header,
             entries,
+            file_index,
         })
+    }
+
+    pub fn entries(&self) -> &PkgEntries {
+        &self.entries
     }
 
     pub fn open<P: AsRef<Path>>(&mut self, path: P) -> anyhow::Result<MemoryFile> {
@@ -36,28 +50,27 @@ impl PkgArchive {
             path = format!("\\{}", path);
         }
 
-        for entry in &self.entries.file_entries {
-            if entry.fullpath.to_lowercase() == path {
-                self.reader
-                    .seek(std::io::SeekFrom::Start(entry.start_position as u64))?;
-                let mut data = self.reader.read_u8_vec(entry.size as usize)?;
-                if entry.decompressed_size != entry.size {
-                    data = miniz_oxide::inflate::decompress_to_vec_zlib(&data).map_err(|_| {
-                        PkgReadError::DecompressionError("Unable to decompress file".to_string())
-                    })?;
-                }
-                // PAL5 stores its lua scripts as SDFA-wrapped, encrypted blobs.
-                // Decrypt transparently so every consumer (game runtime + the
-                // editor previewer) sees plaintext. Gated on the `SDFA` magic,
-                // so non-PAL5 pkg entries are untouched.
-                if fileformats::pal5::is_sdfa(&data) {
-                    data = fileformats::pal5::decrypt_sdfa_script(&data);
-                }
-                return Ok(MemoryFile::new(Cursor::new(data)));
-            }
+        let index = *self
+            .file_index
+            .get(&path)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+        let entry = &self.entries.file_entries[index];
+        self.reader
+            .seek(std::io::SeekFrom::Start(entry.start_position as u64))?;
+        let mut data = self.reader.read_u8_vec(entry.size as usize)?;
+        if entry.decompressed_size != entry.size {
+            data = miniz_oxide::inflate::decompress_to_vec_zlib(&data).map_err(|_| {
+                PkgReadError::DecompressionError("Unable to decompress file".to_string())
+            })?;
         }
-
-        Err(std::io::Error::from(std::io::ErrorKind::NotFound))?
+        // PAL5 stores its lua scripts as SDFA-wrapped, encrypted blobs.
+        // Decrypt transparently so every consumer (game runtime + the
+        // editor previewer) sees plaintext. Gated on the `SDFA` magic,
+        // so non-PAL5 pkg entries are untouched.
+        if fileformats::pal5::is_sdfa(&data) {
+            data = fileformats::pal5::decrypt_sdfa_script(&data);
+        }
+        Ok(MemoryFile::new(Cursor::new(data)))
     }
 }
 
@@ -334,5 +347,71 @@ impl PkgEntries {
 
             Self::create_entry_for(file_entry, children.unwrap(), path_components);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use miniz_oxide::deflate::compress_to_vec_zlib;
+
+    #[test]
+    fn indexed_open_preserves_case_insensitive_first_match_and_missing_paths() {
+        let key = "test-key";
+        let payload = b"compressed payload";
+        let compressed = compress_to_vec_zlib(payload, 6);
+        let mut pkg = Vec::new();
+        pkg.extend(0x4b50u16.to_le_bytes());
+        pkg.extend(0x00302e33u32.to_le_bytes());
+        pkg.extend([0; 10]);
+        let entries_start = 26 + compressed.len() as u32;
+        pkg.extend(entries_start.to_le_bytes());
+        pkg.extend([0; 4]);
+        pkg.extend(b"12");
+        pkg.extend(&compressed);
+
+        let mut entries = Vec::new();
+        for (name, offset, decoded_size, size) in [
+            ("\\Map\\\u{c4}.dat", 24u32, 1u32, 1u32),
+            ("\\map\\\u{e4}.DAT", 25, 1, 1),
+            (
+                r"\Map\Other.dat",
+                26,
+                payload.len() as u32,
+                compressed.len() as u32,
+            ),
+        ] {
+            entries.extend((name.len() as u32).to_le_bytes());
+            entries.extend(name.as_bytes());
+            entries.extend(offset.to_le_bytes());
+            entries.extend(decoded_size.to_le_bytes());
+            entries.extend(size.to_le_bytes());
+        }
+        let table = compress_to_vec_zlib(&entries, 6);
+        pkg.extend((table.len() as u32).to_le_bytes());
+        pkg.extend([0xa4; 32]);
+        let mask = PkgEntries::preprocess_decrypt_key(key);
+        pkg.extend(
+            table
+                .iter()
+                .zip(mask.iter().cycle())
+                .map(|(byte, mask)| byte ^ mask),
+        );
+
+        let mut archive = PkgArchive::load(Box::new(Cursor::new(pkg)), key).unwrap();
+        for (path, expected) in [
+            ("map/\u{e4}.dat", b"1".as_slice()),
+            ("\\MAP\\\u{c4}.DAT", b"1".as_slice()),
+            ("/map/other.dat", payload.as_slice()),
+        ] {
+            let mut data = Vec::new();
+            archive.open(path).unwrap().read_to_end(&mut data).unwrap();
+            assert_eq!(data, expected);
+        }
+        let error = archive.open("/map/missing.dat").err().unwrap();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
     }
 }
