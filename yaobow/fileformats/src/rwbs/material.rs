@@ -87,6 +87,8 @@ pub struct Material {
     pub env_map: Option<Texture>,
     /// Secondary texture for MatFX UV-transform + dual-texture effects (type 6).
     pub dual_uv_texture: Option<Texture>,
+    /// RenderWare source and destination blend factors for the dual stage.
+    pub dual_uv_blend: Option<[u32; 2]>,
 }
 
 impl Material {
@@ -122,12 +124,12 @@ impl Material {
         let userdata_name = userdata_name_from_extensions(&extensions)
             .or_else(|| uv_anim_name_from_extensions(&extensions));
         let (lightmap, bump_map, env_map) = matfx_textures_from_extensions(&extensions);
-        let dual_uv_texture = extensions.iter().find_map(|extension| match extension {
-            Extension::LightMapPlugin(plugin) if plugin.matfx_type() == Some(6) => {
-                plugin.texture.clone()
-            }
+        let dual_uv = extensions.iter().find_map(|extension| match extension {
+            Extension::LightMapPlugin(plugin) if plugin.matfx_type() == Some(6) => Some(plugin),
             _ => None,
         });
+        let dual_uv_texture = dual_uv.and_then(|plugin| plugin.texture.clone());
+        let dual_uv_blend = dual_uv.and_then(|plugin| plugin.dual_uv_blend());
 
         Ok(Self {
             unknown,
@@ -142,6 +144,7 @@ impl Material {
             bump_map,
             env_map,
             dual_uv_texture,
+            dual_uv_blend,
         })
     }
 
@@ -430,9 +433,14 @@ mod tests {
         );
         texture_chunk.extend(&tex_body);
 
-        // 0x120 body: 6-u32 preamble + TEXTURE chunk.
+        // 0x120 body: type 6 has a UV-transform stage then a dual stage.
         let mut plugin_body: Vec<u8> = Vec::new();
-        for v in [effect_type, 4, 1, 3, 1, 6] {
+        let preamble: [u32; 6] = if effect_type == 6 {
+            [6, 5, 4, 2, 2, 1]
+        } else {
+            [effect_type, 4, 1, 3, 1, 6]
+        };
+        for v in preamble {
             plugin_body.extend(&v.to_le_bytes());
         }
         plugin_body.extend(&texture_chunk);
@@ -479,6 +487,7 @@ mod tests {
         assert!(mat.lightmap.is_none());
         assert!(mat.bump_map.is_none());
         assert!(mat.env_map.is_none());
+        assert_eq!(mat.dual_uv_blend, Some([2, 2]));
         let texture = mat.dual_uv_texture.expect("dual UV texture");
         assert_eq!(texture.name, "Cylinder1746LightingMap");
         assert_eq!(texture.filter_mode, 6);

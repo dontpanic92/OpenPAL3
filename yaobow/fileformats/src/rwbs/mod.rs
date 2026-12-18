@@ -33,6 +33,7 @@ impl ChunkType {
     pub const STRUCT: Self = Self(0x1);
     pub const STRING: Self = Self(0x2);
     pub const EXTENSION: Self = Self(0x3);
+    pub const CAMERA: Self = Self(0x5);
     pub const TEXTURE: Self = Self(0x6);
     pub const MATERIAL: Self = Self(0x7);
     pub const MATERIAL_LIST: Self = Self(0x8);
@@ -42,6 +43,7 @@ impl ChunkType {
     pub const FRAME_LIST: Self = Self(0xe);
     pub const GEOMETRY: Self = Self(0xf);
     pub const CLUMP: Self = Self(0x10);
+    pub const LIGHT: Self = Self(0x12);
     pub const ATOMIC: Self = Self(0x14);
     pub const GEOMETRY_LIST: Self = Self(0x1a);
     pub const ANIM_ANIMATION: Self = Self(0x1b);

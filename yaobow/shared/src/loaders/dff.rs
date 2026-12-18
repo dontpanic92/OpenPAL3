@@ -79,9 +79,8 @@ pub struct DffLoaderConfig<'a> {
     /// Default `false` so PAL3/PAL4/SWD keep their existing unlit/baked look.
     pub dynamic_lighting: bool,
 
-    /// PAL5 resolves `<texture>_N.dds` as a tangent-space normal-map sidecar
-    /// outside the RW material fields. Keep this opt-in so other titles retain
-    /// their existing single-texture material paths.
+    /// Enable PAL5's implicit `<texture>_N.dds` sidecars and prelit-mesh path.
+    /// Explicit MatFX normal textures do not need this opt-in.
     pub normal_maps: bool,
     /// Original PAL5 title's unshadowed gloss/normal lighting, not gameplay CSM shading.
     pub pal5_title_lighting: bool,
@@ -242,7 +241,7 @@ fn load_clump(
             if let Some(prt) = frame_prt(f) {
                 entity.add_tag(&prt);
             }
-            let mut m = create_matrix(f);
+            let mut m = frame_transform(f);
             // For clump-root frames, optionally strip the translation
             // column. PAL4 game-object DFFs bake a small world-rest
             // pivot into the root frame that the original engine
@@ -459,6 +458,9 @@ fn load_clump(
             .extensions
             .iter()
             .any(|e| matches!(e, Extension::SkinPlugin(_)));
+        if !is_skinned && !atomic.contains_right_to_render() && is_prt_socket_box(frame, geometry) {
+            continue;
+        }
         let entity = if is_skinned && hanim_bone.is_some() {
             skin_root_entity.clone()
         } else {
@@ -467,9 +469,8 @@ fn load_clump(
 
         // PAL5 foliage cards are single quads (render two-sided) and
         // wind-leaf clusters are flat footprint quads that must face the
-        // camera each frame (billboard). Both are detected purely from
-        // the frame's `prt` tag, which only PAL5 ships — so non-PAL5
-        // DFFs are unaffected.
+        // camera each frame (billboard). Both are detected from the frame's
+        // `prt` metadata rather than from the game identity.
         let two_sided = is_foliage_frame(frame);
         let billboard = is_billboard_frame(frame);
         // Texture-less PAL5 wind-billboard leaves. Some trees (e.g.
@@ -574,10 +575,7 @@ fn geometry_has_texture(geometry: &fileformats::rwbs::geometry::Geometry) -> boo
 /// leaf clusters are tagged `[W]{t..}{s..}gushuye..`). We now skip only
 /// the helper categories (`^`, `~`, `S`) and render everything else.
 ///
-/// Non-PAL5 DFFs (PAL3/PAL4/SWD) carry no `prt` UserData, so this is a
-/// no-op for them.
-/// Read a frame's `prt` UserData string (PAL5 stamps these; other games
-/// don't carry the plugin).
+/// Read a frame's `prt` UserData string when present.
 fn frame_prt(frame: &Frame) -> Option<String> {
     for e in frame.extensions() {
         if let Extension::UserDataPlugin(plugin) = e {
@@ -606,18 +604,32 @@ fn check_frame_name(frame: &Frame) -> bool {
     false
 }
 
+fn is_prt_socket_box(frame: &Frame, geometry: &fileformats::rwbs::geometry::Geometry) -> bool {
+    // The [@…] tag is also used on visible weapons. Only suppress the
+    // untextured box primitive, not other geometry on the socket frame.
+    geometry.vertices_count == 24
+        && geometry.triangles.len() == 12
+        && geometry.texcoord_sets.is_empty()
+        && geometry.materials.iter().all(|m| m.texture.is_none())
+        && frame_prt(frame).is_some_and(|tag| {
+            tag.split_once(']')
+                .is_some_and(|(flags, _)| flags.starts_with("[@"))
+        })
+}
+
 /// Whether a frame is renderable PAL5 foliage: a bracketed `prt` tag
 /// that survived [`check_frame_name`] (wind foliage `[W]`/`[w]`,
 /// billboard plants `[(]`/`[$(]`/`[($]`, …). These are single-quad
 /// cards that must render two-sided so the back-facing half is not
-/// culled. Texture-animated effect tags containing `*` are not foliage.
-/// Non-PAL5 DFFs have no `prt`, so this is always `false`.
+/// culled. Texture-animated effect tags containing `*` and socket tags
+/// starting with `[@` are not foliage.
+/// Frames with no `prt` are never treated as foliage.
 fn is_foliage_frame(frame: &Frame) -> bool {
     frame_prt(frame)
         .map(|p| {
-            p.split_once(']')
-                .is_some_and(|(flags, _)| flags.starts_with('[') && !flags.contains('*'))
-                && !check_frame_name(frame)
+            p.split_once(']').is_some_and(|(flags, _)| {
+                flags.starts_with('[') && !flags.contains('*') && !flags.starts_with("[@")
+            }) && !check_frame_name(frame)
         })
         .unwrap_or(false)
 }
@@ -1135,7 +1147,7 @@ pub(crate) fn create_geometry_internal(
                     } else {
                         load_material_texture(
                             texture,
-                            material.bump_map.as_ref().map(|t| t.name.as_str()),
+                            material.bump_map.as_ref(),
                             vfs,
                             path.as_ref(),
                             texture_resolver,
@@ -1197,7 +1209,14 @@ pub(crate) fn create_geometry_internal(
                 let md = material
                     .dual_uv_texture
                     .as_ref()
-                    .filter(|_| normal_maps && has_normals)
+                    .filter(|_| {
+                        // This shader implements the ONE/ONE additive profile,
+                        // not arbitrary RenderWare dual-pass blending.
+                        const RW_BLEND_ONE: u32 = 2;
+                        material.dual_uv_blend == Some([RW_BLEND_ONE; 2])
+                            && has_normals
+                            && texcoord_sets.len() >= 2
+                    })
                     .and_then(|secondary| {
                         material.texture.as_ref().map(|primary| {
                             load_dual_uv_material(
@@ -1365,7 +1384,7 @@ pub(crate) fn create_geometry_internal(
             let duplicated;
             let geom_texcoords: &[Vec<radiance::components::mesh::TexCoord>] = if needs_second_uv {
                 if r_texcoords.len() >= 2 {
-                    &r_texcoords
+                    &r_texcoords[..2]
                 } else {
                     log::warn!(
                         "[ltmap] lightmap material with only {} UV set(s) for {:?}; duplicating UV0 → UV1 (lightmap will sample diffuse atlas coords and likely look wrong)",
@@ -1536,7 +1555,7 @@ fn generate_tangents(
         .collect()
 }
 
-fn create_matrix(frame: &Frame) -> Mat44 {
+pub fn frame_transform(frame: &Frame) -> Mat44 {
     let mut mat = Mat44::new_identity();
     mat.floats_mut()[0][0] = frame.right.x;
     mat.floats_mut()[1][0] = frame.right.y;
@@ -1709,23 +1728,27 @@ fn decode_texture_bytes(bytes: &[u8]) -> Option<image::RgbaImage> {
         .map(|img| img.to_rgba8())
 }
 
-fn resolve_pal5_normal_map(
-    texture_name: &str,
-    explicit_bump_name: Option<&str>,
+fn resolve_normal_map(
+    diffuse: &fileformats::rwbs::material::Texture,
+    explicit_bump: Option<&fileformats::rwbs::material::Texture>,
+    allow_sidecar: bool,
     vfs: &MiniFs,
     model_path: &Path,
     texture_resolver: &dyn TextureResolver,
-) -> Option<(String, NormalMapLookup)> {
-    if let Some(bump_name) = explicit_bump_name.filter(|s| !s.is_empty()) {
-        match try_resolve_normal_map(vfs, model_path, bump_name, texture_resolver) {
+) -> Option<(String, NormalMapLookup, SamplerDef)> {
+    if let Some(bump) = explicit_bump.filter(|t| !t.name.is_empty()) {
+        match try_resolve_normal_map(vfs, model_path, &bump.name, texture_resolver) {
             NormalMapLookup::Missing => {}
-            found => return Some((bump_name.to_string(), found)),
+            found => return Some((bump.name.clone(), found, rw_sampler_def(bump))),
         }
     }
-    let fallback = format!("{texture_name}_N");
+    if !allow_sidecar {
+        return None;
+    }
+    let fallback = format!("{}_N", diffuse.name);
     match try_resolve_normal_map(vfs, model_path, &fallback, texture_resolver) {
         NormalMapLookup::Missing => None,
-        found => Some((fallback, found)),
+        found => Some((fallback, found, rw_sampler_def(diffuse))),
     }
 }
 
@@ -1763,7 +1786,7 @@ fn load_dual_uv_material(
 
 fn load_material_texture(
     texture: &fileformats::rwbs::material::Texture,
-    explicit_bump_name: Option<&str>,
+    explicit_bump: Option<&fileformats::rwbs::material::Texture>,
     vfs: &MiniFs,
     model_path: &Path,
     texture_resolver: &dyn TextureResolver,
@@ -1772,31 +1795,32 @@ fn load_material_texture(
 ) -> MaterialDef {
     let sampler = rw_sampler_def(texture);
     if texture.mask_name.is_empty() {
-        if dynamic_lighting && normal_maps {
-            if let Some((normal_name, lookup)) = resolve_pal5_normal_map(
-                &texture.name,
-                explicit_bump_name,
+        if dynamic_lighting {
+            if let Some((normal_name, lookup, normal_sampler)) = resolve_normal_map(
+                texture,
+                explicit_bump,
+                normal_maps,
                 vfs,
                 model_path,
                 texture_resolver,
             ) {
                 return match lookup {
                     NormalMapLookup::Cached => {
-                        radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                        radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_samplers(
                             &texture.name,
                             &normal_name,
                             || decode_texture(vfs, model_path, &texture.name, texture_resolver),
                             || decode_texture(vfs, model_path, &normal_name, texture_resolver),
-                            sampler.clone(),
+                            [sampler, normal_sampler],
                         )
                     }
                     NormalMapLookup::Bytes(normal_bytes) => {
-                        radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                        radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_samplers(
                             &texture.name,
                             &normal_name,
                             || decode_texture(vfs, model_path, &texture.name, texture_resolver),
                             move || decode_texture_bytes(&normal_bytes),
-                            sampler.clone(),
+                            [sampler, normal_sampler],
                         )
                     }
                     NormalMapLookup::Missing => unreachable!(),
@@ -1852,31 +1876,32 @@ fn load_material_texture(
             }
         }
     };
-    if dynamic_lighting && normal_maps {
-        if let Some((normal_name, lookup)) = resolve_pal5_normal_map(
-            &texture.name,
-            explicit_bump_name,
+    if dynamic_lighting {
+        if let Some((normal_name, lookup, normal_sampler)) = resolve_normal_map(
+            texture,
+            explicit_bump,
+            normal_maps,
             vfs,
             model_path,
             texture_resolver,
         ) {
             return match lookup {
                 NormalMapLookup::Cached => {
-                    radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                    radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_samplers(
                         &composite_name,
                         &normal_name,
                         build_composite,
                         || decode_texture(vfs, model_path, &normal_name, texture_resolver),
-                        sampler,
+                        [sampler, normal_sampler],
                     )
                 }
                 NormalMapLookup::Bytes(normal_bytes) => {
-                    radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                    radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_samplers(
                         &composite_name,
                         &normal_name,
                         build_composite,
                         move || decode_texture_bytes(&normal_bytes),
-                        sampler,
+                        [sampler, normal_sampler],
                     )
                 }
                 NormalMapLookup::Missing => unreachable!(),
@@ -2542,23 +2567,124 @@ mod lightmap_cache_key_tests {
         assert_eq!(material.textures().len(), 2);
         assert_eq!(material.textures()[1].name(), "parity_actor_N");
 
-        let explicit = load_material_texture(
-            &RwTexture {
-                name: "CTJp5_d".to_string(),
-                ..RwTexture::default()
-            },
-            Some("CTJp5_n"),
-            &vfs,
-            Path::new("/Model/ArmsP5/JYF/CTJ.dff"),
-            &resolver,
-            true,
-            true,
-        );
-        assert_eq!(
-            explicit.program(),
-            radiance::rendering::ShaderProgram::Pal5NormalLit
-        );
-        assert_eq!(explicit.textures()[1].name(), "CTJp5_n");
+        let sampler = rw_sampler_def(&texture);
+        assert_eq!(material.samplers(), &[sampler.clone(), sampler]);
+    }
+
+    #[test]
+    fn authored_matfx_normal_map_uses_its_sampler_without_sidecar_opt_in() {
+        let vfs = MiniFs::new(false);
+        let resolver = ConstResolver(one_by_one_png());
+        let normal = RwTexture {
+            name: "CTJp5_n".into(),
+            address_mode_u: 3,
+            address_mode_v: 2,
+            filter_mode: 1,
+            ..Default::default()
+        };
+        for mask_name in ["", "matfx-regression-mask"] {
+            let diffuse = RwTexture {
+                name: "CTJp5_d".into(),
+                mask_name: mask_name.into(),
+                ..Default::default()
+            };
+            let material = load_material_texture(
+                &diffuse,
+                Some(&normal),
+                &vfs,
+                Path::new("/Model/ArmsP5/JYF/CTJ.dff"),
+                &resolver,
+                true,
+                false,
+            );
+            assert_eq!(
+                material.program(),
+                radiance::rendering::ShaderProgram::Pal5NormalLit
+            );
+            assert_eq!(material.textures()[1].name(), "CTJp5_n");
+            assert_eq!(
+                material.samplers(),
+                &[rw_sampler_def(&diffuse), rw_sampler_def(&normal)]
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn authored_dual_uv_material_does_not_depend_on_normal_map_sidecars() {
+        use radiance::rendering::ShaderProgram;
+
+        let vfs = MiniFs::new(false);
+        let resolver = ConstResolver(one_by_one_png());
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let vertices = vec![
+            Vec3f {
+                x: 0.,
+                y: 0.,
+                z: 1.
+            };
+            3
+        ];
+        let triangles = [Triangle {
+            index: [0, 1, 2],
+            material: 0,
+        }];
+        let uvs = vec![
+            vec![TexCoord { u: 0., v: 0. }; 3],
+            vec![TexCoord { u: 1., v: 1. }; 3],
+        ];
+        let mut materials = [RwMaterial {
+            color: u32::MAX,
+            texture: Some(RwTexture {
+                name: "dual-uv-mask".into(),
+                ..Default::default()
+            }),
+            dual_uv_texture: Some(RwTexture {
+                name: "dual-uv-color".into(),
+                ..Default::default()
+            }),
+            dual_uv_blend: Some([2, 2]),
+            ..Default::default()
+        }];
+
+        for (texcoords, blend, dual) in [
+            (&uvs[..], [2, 2], true),
+            (&uvs[..1], [2, 2], false),
+            (&uvs[..], [5, 6], false),
+        ] {
+            materials[0].dual_uv_blend = Some(blend);
+            let entity = CoreEntity::create("dual UV".into(), true);
+            create_geometry_internal(
+                entity.clone(),
+                &factory,
+                &vertices,
+                Some(&vertices),
+                None,
+                &triangles,
+                texcoords,
+                &materials,
+                None,
+                &vfs,
+                Path::new("dual.dff"),
+                &resolver,
+                false,
+                None,
+                false,
+                true,
+                false,
+                false,
+                false,
+                false,
+            );
+            let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
+            let meshes = component.inner::<StaticMeshComponent>().get_geometries();
+            let material = &meshes[0].material;
+            assert_eq!(material.program() == ShaderProgram::TexturedDualUv, dual);
+            if dual {
+                assert_eq!(material.blend(), BlendMode::Additive);
+                assert_eq!(material.textures()[1].name(), "dual-uv-color");
+            }
+        }
     }
 
     #[test]
@@ -2777,40 +2903,86 @@ mod bond_pose_tests {
 #[cfg(test)]
 mod foliage_tag_tests {
     use super::parse_prt_texture_id;
+    use fileformats::rwbs::{ChunkHeader, ChunkType, extension::UserDataPlugin, frame::Frame};
+    use std::io::Cursor;
+
+    fn frame_with_prt(tag: &str) -> Frame {
+        let mut data = 1u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&3u32.to_le_bytes());
+        data.extend_from_slice(b"prt");
+        data.extend_from_slice(&3u32.to_le_bytes());
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+        data.extend_from_slice(tag.as_bytes());
+        let header = ChunkHeader {
+            ty: ChunkType::PLUGIN_USERDATA,
+            length: data.len() as u32,
+            build_number: 0,
+            version: 0,
+        };
+        let mut frame = Frame::read(&mut Cursor::new([0u8; 56])).unwrap();
+        frame.extensions.push(super::Extension::UserDataPlugin(
+            UserDataPlugin::read(&mut Cursor::new(data), header).unwrap(),
+        ));
+        frame
+    }
 
     #[test]
-    fn animated_effect_tags_do_not_enable_foliage_culling_or_lighting() {
-        use fileformats::rwbs::{ChunkHeader, ChunkType, extension::UserDataPlugin, frame::Frame};
-        use std::io::Cursor;
-
+    fn effects_and_sockets_do_not_enable_foliage_culling_or_lighting() {
         for (tag, foliage) in [
             ("[*]Cylinder05", false),
             ("[*(]Plane08", false),
             ("[(*]Plane04", false),
+            ("[@1]Bip01 Prop1", false),
             ("[W]{t42}leaf", true),
             ("[(]plant", true),
             ("[$(]plant", true),
             ("[^]collision", false),
         ] {
-            let mut data = 1u32.to_le_bytes().to_vec();
-            data.extend_from_slice(&3u32.to_le_bytes());
-            data.extend_from_slice(b"prt");
-            data.extend_from_slice(&3u32.to_le_bytes());
-            data.extend_from_slice(&1u32.to_le_bytes());
-            data.extend_from_slice(&(tag.len() as u32).to_le_bytes());
-            data.extend_from_slice(tag.as_bytes());
-            let header = ChunkHeader {
-                ty: ChunkType::PLUGIN_USERDATA,
-                length: data.len() as u32,
-                build_number: 0,
-                version: 0,
-            };
-            let mut frame = Frame::read(&mut Cursor::new([0u8; 56])).unwrap();
-            frame.extensions.push(super::Extension::UserDataPlugin(
-                UserDataPlugin::read(&mut Cursor::new(data), header).unwrap(),
-            ));
-            assert_eq!(super::is_foliage_frame(&frame), foliage, "{tag}");
+            assert_eq!(
+                super::is_foliage_frame(&frame_with_prt(tag)),
+                foliage,
+                "{tag}"
+            );
         }
+    }
+
+    #[test]
+    fn hides_socket_boxes_without_hiding_authored_geometry() {
+        use fileformats::rwbs::{FormatFlag, Triangle, geometry::Geometry, material::Material};
+
+        let mut geometry = Geometry {
+            flags: FormatFlag::POSITIONS,
+            vertices_count: 24,
+            prelit: None,
+            texcoord_sets: vec![],
+            triangles: (0..12)
+                .map(|_| Triangle {
+                    index: [0, 1, 2],
+                    material: 0,
+                })
+                .collect(),
+            materials: vec![Material::default()],
+            morph_targets: vec![],
+            extensions: vec![],
+        };
+        let socket = frame_with_prt("[@1]Bip01 Prop1");
+        assert!(super::is_prt_socket_box(&socket, &geometry));
+        assert!(!super::is_prt_socket_box(
+            &frame_with_prt("[W]{t42}leaf"),
+            &geometry
+        ));
+        geometry.vertices_count = 649;
+        assert!(!super::is_prt_socket_box(&socket, &geometry));
+        geometry.vertices_count = 24;
+        geometry.materials[0].texture = Some(fileformats::rwbs::material::Texture {
+            filter_mode: 0,
+            address_mode_u: 0,
+            address_mode_v: 0,
+            name: "TJp5_d".into(),
+            mask_name: String::new(),
+        });
+        assert!(!super::is_prt_socket_box(&socket, &geometry));
     }
 
     #[test]

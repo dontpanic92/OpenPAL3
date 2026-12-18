@@ -13,6 +13,7 @@ use radiance::math::{Mat44, Quaternion, Vec3};
 use radiance::rendering::ComponentFactory;
 use radiance::scene::{Bloom, CoreScene, DirectionalLight, Fog, ISceneExt, SceneLighting};
 use shared::loaders::anm::load_anm;
+use shared::loaders::dff::frame_transform;
 use shared::openpal5::asset_loader::AssetLoader;
 
 pub struct TitleScene {
@@ -297,62 +298,23 @@ fn title_camera_fov43(aspect: f32) -> f32 {
 }
 
 fn parse_camera_dff(raw: &[u8]) -> anyhow::Result<CameraDff> {
-    let root_type = read_u32(raw, 0)?;
-    let root_size = read_u32(raw, 4)? as usize;
-    if root_type != 0x10 {
-        anyhow::bail!("camera DFF root is not a clump");
-    }
-    let root_end = 12usize
-        .checked_add(root_size)
-        .ok_or_else(|| anyhow::anyhow!("camera DFF root size overflow"))?;
-    if root_end > raw.len() {
-        anyhow::bail!("camera DFF clump is truncated");
-    }
-
-    let mut chunk = 12usize;
-    while chunk + 12 <= root_end {
-        let chunk_type = read_u32(raw, chunk)?;
-        let chunk_size = read_u32(raw, chunk + 4)? as usize;
-        let payload = chunk + 12;
-        let end = payload
-            .checked_add(chunk_size)
-            .ok_or_else(|| anyhow::anyhow!("camera DFF chunk size overflow"))?;
-        if end > root_end {
-            anyhow::bail!("camera DFF chunk is truncated");
-        }
-        if chunk_type == 0x0e && chunk_size >= 12 {
-            let struct_size = read_u32(raw, payload + 4)? as usize;
-            let struct_payload = payload + 12;
-            if read_u32(raw, payload)? == 1 && struct_size >= 60 {
-                let frame_count = read_u32(raw, struct_payload)? as usize;
-                if frame_count < 2 {
-                    anyhow::bail!("camera DFF has no animated camera frame");
-                }
-                let root_offset = struct_payload + 4;
-                let right = read_vec3(raw, root_offset)?;
-                let up = read_vec3(raw, root_offset + 12)?;
-                let at = read_vec3(raw, root_offset + 24)?;
-                let position = read_vec3(raw, root_offset + 36)?;
-                let mut matrix = Mat44::new_identity();
-                for row in 0..3 {
-                    matrix[row][0] = [right.x, right.y, right.z][row];
-                    matrix[row][1] = [up.x, up.y, up.z][row];
-                    matrix[row][2] = [at.x, at.y, at.z][row];
-                }
-                matrix[0][3] = position.x;
-                matrix[1][3] = position.y;
-                matrix[2][3] = position.z;
-                let animated = root_offset + 2 * 56;
-                let local_position = read_vec3(raw, animated + 36)?;
-                return Ok(CameraDff {
-                    parent: matrix,
-                    local_position,
-                });
-            }
-        }
-        chunk = end;
-    }
-    anyhow::bail!("camera DFF has no frame list")
+    let clumps = fileformats::rwbs::read_dff(raw)?;
+    let (clump, frame) = clumps
+        .iter()
+        .find_map(|clump| Some((clump, *clump.camera_frames.first()?)))
+        .ok_or_else(|| anyhow::anyhow!("camera DFF has no camera"))?;
+    let root = clump
+        .frames
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("camera DFF has no rig root"))?;
+    let frame = clump
+        .frames
+        .get(frame as usize)
+        .ok_or_else(|| anyhow::anyhow!("camera DFF has an invalid camera frame index"))?;
+    Ok(CameraDff {
+        parent: frame_transform(root),
+        local_position: Vec3::new(frame.pos.x, frame.pos.y, frame.pos.z),
+    })
 }
 
 #[cfg(test)]
@@ -366,29 +328,6 @@ fn camera_track_distance(track: &[AnimKeyFrame], expected: Vec3) -> f32 {
             dx * dx + dy * dy + dz * dz
         })
         .unwrap_or(f32::MAX)
-}
-
-fn read_u32(raw: &[u8], offset: usize) -> anyhow::Result<u32> {
-    Ok(u32::from_le_bytes(
-        raw.get(offset..offset + 4)
-            .ok_or_else(|| anyhow::anyhow!("camera DFF read beyond EOF"))?
-            .try_into()?,
-    ))
-}
-
-fn read_vec3(raw: &[u8], offset: usize) -> anyhow::Result<Vec3> {
-    let component = |offset: usize| -> anyhow::Result<f32> {
-        Ok(f32::from_le_bytes(
-            raw.get(offset..offset + 4)
-                .ok_or_else(|| anyhow::anyhow!("camera DFF read beyond EOF"))?
-                .try_into()?,
-        ))
-    };
-    Ok(Vec3::new(
-        component(offset)?,
-        component(offset + 4)?,
-        component(offset + 8)?,
-    ))
 }
 
 fn load_title_model(
@@ -779,6 +718,16 @@ mod tests {
 
     #[test]
     fn parses_camera_dff_root_frame() {
+        use fileformats::rwbs::ChunkType;
+
+        fn chunk(ty: ChunkType, payload: &[u8]) -> Vec<u8> {
+            let mut raw = ty.0.to_le_bytes().to_vec();
+            raw.extend((payload.len() as u32).to_le_bytes());
+            raw.extend(0x1c02002du32.to_le_bytes());
+            raw.extend(payload);
+            raw
+        }
+
         let mut struct_payload = Vec::new();
         struct_payload.extend_from_slice(&3u32.to_le_bytes());
         for value in [
@@ -809,36 +758,38 @@ mod tests {
             struct_payload.extend_from_slice(&0u32.to_le_bytes());
         }
 
-        let mut frame_list_payload = Vec::new();
-        frame_list_payload.extend_from_slice(&1u32.to_le_bytes());
-        frame_list_payload.extend_from_slice(&(struct_payload.len() as u32).to_le_bytes());
-        frame_list_payload.extend_from_slice(&0x1c02002du32.to_le_bytes());
-        frame_list_payload.extend_from_slice(&struct_payload);
-        let mut root_payload = Vec::new();
-        root_payload.extend_from_slice(&0x0eu32.to_le_bytes());
-        root_payload.extend_from_slice(&(frame_list_payload.len() as u32).to_le_bytes());
-        root_payload.extend_from_slice(&0x1c02002du32.to_le_bytes());
-        root_payload.extend_from_slice(&frame_list_payload);
-        let mut raw = Vec::new();
-        raw.extend_from_slice(&0x10u32.to_le_bytes());
-        raw.extend_from_slice(&(root_payload.len() as u32).to_le_bytes());
-        raw.extend_from_slice(&0x1c02002du32.to_le_bytes());
-        raw.extend_from_slice(&root_payload);
+        let mut frames = chunk(ChunkType::STRUCT, &struct_payload);
+        for _ in 0..3 {
+            frames.extend(chunk(ChunkType::EXTENSION, &[]));
+        }
+        let mut clump = chunk(ChunkType::STRUCT, &[0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
+        clump.extend(chunk(ChunkType::FRAME_LIST, &frames));
+        clump.extend(chunk(
+            ChunkType::GEOMETRY_LIST,
+            &chunk(ChunkType::STRUCT, &0u32.to_le_bytes()),
+        ));
+        clump.extend(chunk(ChunkType::STRUCT, &2u32.to_le_bytes()));
+        clump.extend(chunk(ChunkType::CAMERA, &[]));
+        clump.extend(chunk(ChunkType::EXTENSION, &[]));
+        let raw = chunk(ChunkType::CLUMP, &clump);
 
-        let matrix = parse_camera_dff(&raw).unwrap().parent;
+        let camera = parse_camera_dff(&raw).unwrap();
+        let matrix = camera.parent;
         assert_eq!(
             [matrix[0][3], matrix[1][3], matrix[2][3]],
             [1102.0, 1335.0, 685.0]
         );
         assert_eq!(matrix[2][2], 1.0);
+        let pos = camera.local_position;
+        assert_eq!([pos.x, pos.y, pos.z], [0.696, 8.115, -0.260]);
     }
 
     #[test]
     #[ignore = "requires PAL5_ASSET_PATH to point at a local PAL5 installation"]
-    fn parses_installed_camera_parent_transform() {
+    fn parses_installed_camera_dff_parent_transform() {
         let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
-        let raw = std::fs::read(std::path::Path::new(&root).join("Model/load/jiemianxiangji.dff"))
-            .unwrap();
+        let vfs = crate::openpal5::start_menu::create_menu_vfs(&root, shared::GameType::PAL5);
+        let raw = vfs.read_to_end("/Model/load/jiemianxiangji.dff").unwrap();
         let matrix = parse_camera_dff(&raw).unwrap().parent;
         let position = [matrix[0][3], matrix[1][3], matrix[2][3]];
         assert!((position[0] - 1102.632).abs() < 0.01);
@@ -885,6 +836,7 @@ mod tests {
             material.dual_uv_texture.as_ref().unwrap().name,
             "xingxiangtu"
         );
+        assert_eq!(material.dual_uv_blend, Some([2, 2]));
         assert!(material.lightmap.is_none());
         assert!(material.userdata_name.is_some());
         let circle = Pal5TextureResolver

@@ -141,6 +141,14 @@ fn make_recording_component(
     name: &'static str,
     events: Rc<RefCell<Vec<Event>>>,
 ) -> ComRc<IComponent> {
+    make_recording_component_with_hooks(name, events, ComponentHooks::default())
+}
+
+fn make_recording_component_with_hooks(
+    name: &'static str,
+    events: Rc<RefCell<Vec<Event>>>,
+    hooks: ComponentHooks,
+) -> ComRc<IComponent> {
     let component = Box::new(RecordingComponent {
         vtable: &RECORDING_COMPONENT_VTBL as *const StubComponentVtbl
             as *const IComponentVirtualTable,
@@ -148,7 +156,7 @@ fn make_recording_component(
         state: Rc::new(RecordingState {
             name,
             events,
-            hooks: RefCell::new(ComponentHooks::default()),
+            hooks: RefCell::new(hooks),
         }),
     });
     let raw = Box::into_raw(component);
@@ -233,9 +241,80 @@ fn component_bag_dispatch_each_skips_pending_removal() {
     );
     bag.mark_pending_removal(test_uuid(2));
 
-    bag.dispatch_each(|component| component.on_updating(0.0));
+    bag.dispatch_each(|_, component| component.on_updating(0.0));
 
     assert_eq!(snapshot(&events), vec![Event::Updating("keep")]);
+}
+
+#[test]
+fn descendant_skin_update_reads_the_same_pose_as_the_socket() {
+    use crate::comdef::{IArmatureComponent, IEntityExt, IHAnimBoneComponent};
+    use crate::components::mesh::skinned_mesh::{
+        AnimKeyFrame, ArmatureComponent, HAnimBoneComponent, IArmatureComponentExt,
+    };
+    use crate::math::{Quaternion, Transform, Vec3};
+    use crate::scene::CoreEntity;
+
+    let actor = CoreEntity::create("actor".into(), true);
+    let bone = CoreEntity::create("bone".into(), false);
+    let socket = CoreEntity::create("socket".into(), true);
+    let body = CoreEntity::create("skin".into(), true);
+    actor.attach(socket.clone());
+    actor.attach(body.clone());
+    bone.add_component(
+        IHAnimBoneComponent::uuid(),
+        ComRc::<IComponent>::from_object(HAnimBoneComponent::new(bone.clone(), 1)),
+    );
+    let armature = ComRc::<IArmatureComponent>::from_object(ArmatureComponent::new(
+        actor.clone(),
+        bone.clone(),
+        vec![bone.clone()],
+    ));
+    armature.set_frame_mirrors(vec![(bone.clone(), socket.clone())]);
+    armature.set_animation(
+        vec![vec![
+            AnimKeyFrame {
+                rotation: Quaternion::new(0., 0., 0., 1.),
+                position: Vec3::new(0., 0., 0.),
+                timestamp: 0.,
+            },
+            AnimKeyFrame {
+                rotation: Quaternion::new(0., 0., 1., 0.),
+                position: Vec3::new(8., 0., 0.),
+                timestamp: 1.,
+            },
+        ]],
+        vec![],
+    );
+    actor.add_component(
+        IArmatureComponent::uuid(),
+        armature.query_interface::<IComponent>().unwrap(),
+    );
+
+    let sampled = Rc::new(RefCell::new(None));
+    body.add_component(
+        test_uuid(1),
+        make_recording_component_with_hooks(
+            "read bone pose as skinning would",
+            Rc::new(RefCell::new(vec![])),
+            ComponentHooks {
+                on_updating: Some(Box::new({
+                    let sampled = sampled.clone();
+                    move |_| {
+                        sampled.replace(Some(*bone.world_transform().matrix()));
+                    }
+                })),
+                ..Default::default()
+            },
+        ),
+    );
+
+    actor.update(0.5);
+    actor.update_world_transform(&Transform::new());
+    let pose = sampled.borrow().unwrap();
+    assert!((pose[0][3] - 4.0).abs() < 1e-5);
+    assert!((pose[1][0].abs() - 1.0).abs() < 1e-5);
+    assert_eq!(pose.floats(), socket.world_transform().matrix().floats());
 }
 
 #[test]

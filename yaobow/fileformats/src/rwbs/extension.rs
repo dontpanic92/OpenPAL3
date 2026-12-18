@@ -2,12 +2,12 @@ use std::{collections::HashMap, io::Read};
 
 use byteorder::{LittleEndian, ReadBytesExt};
 use common::read_ext::ReadExt;
-use encoding::{types::Encoding, DecoderTrap};
+use encoding::{DecoderTrap, types::Encoding};
 use serde::Serialize;
 
-use crate::rwbs::{check_ty, ChunkHeader, ChunkType};
+use crate::rwbs::{ChunkHeader, ChunkType, check_ty};
 
-use super::{material::Texture, plugins::hanim::HAnimPlugin, Matrix44f};
+use super::{Matrix44f, material::Texture, plugins::hanim::HAnimPlugin};
 
 #[derive(Debug, Serialize)]
 pub enum Extension {
@@ -377,6 +377,18 @@ impl LightMapPlugin {
         } else {
             None
         }
+    }
+
+    pub fn dual_uv_blend(&self) -> Option<[u32; 2]> {
+        let mut words = self
+            .raw_preamble
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+        // Dual-UV stream: effect type 6, UV-transform stage 5, dual stage 4.
+        if words.next()? != 6 || words.next()? != 5 || words.next()? != 4 {
+            return None;
+        }
+        Some([words.next()?, words.next()?])
     }
 
     pub fn read(cursor: &mut dyn Read, header: ChunkHeader) -> anyhow::Result<Self> {

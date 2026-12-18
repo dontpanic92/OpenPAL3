@@ -138,13 +138,13 @@ impl ComponentBag {
             .collect()
     }
 
-    pub(crate) fn dispatch_each<F: FnMut(ComRc<IComponent>)>(&self, mut f: F) {
+    pub(crate) fn dispatch_each<F: FnMut(Uuid, ComRc<IComponent>)>(&self, mut f: F) {
         if !self.has_updatable() {
             return;
         }
         let len = self.len();
         for i in 0..len {
-            let component = {
+            let (uuid, component) = {
                 let components = self.components.borrow();
                 let (uuid, entry) = match components.get_index(i) {
                     Some(entry) => entry,
@@ -153,9 +153,9 @@ impl ComponentBag {
                 if entry.pending_removal || !is_updatable_component(*uuid) {
                     continue;
                 }
-                entry.component.clone()
+                (*uuid, entry.component.clone())
             };
-            f(component);
+            f(uuid, component);
         }
     }
 }

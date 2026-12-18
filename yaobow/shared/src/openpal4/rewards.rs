@@ -511,6 +511,7 @@ mod tests {
             },
             light_count: 0,
             camera_count: 0,
+            camera_frames: vec![],
             frames: vec![frame(-1, 1000., 2000.), parent, frame(1, 2., 0.)],
             geometries: vec![geometry(0., 2.), geometry(0., 2.), geometry(4., 1.)],
             atomics: vec![atomic(0, 0), atomic(2, 1), atomic(0, 2)],

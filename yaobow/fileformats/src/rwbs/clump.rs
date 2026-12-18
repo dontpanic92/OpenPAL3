@@ -12,6 +12,7 @@ pub struct Clump {
     pub header: ChunkHeader,
     pub light_count: u32,
     pub camera_count: u32,
+    pub camera_frames: Vec<u32>,
     pub frames: Vec<Frame>,
     pub geometries: Vec<Geometry>,
     pub atomics: Vec<Atomic>,
@@ -46,17 +47,39 @@ impl Clump {
             atomics.push(atomic);
         }
 
+        // Lights and cameras each follow a STRUCT containing their frame index.
+        for _ in 0..light_count {
+            Self::read_framed_object(cursor, ChunkType::LIGHT)?;
+        }
+        let camera_frames = (0..camera_count)
+            .map(|_| Self::read_framed_object(cursor, ChunkType::CAMERA))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+
         let extensions = Extension::read(cursor, 0)?;
 
         Ok(Self {
             header,
             light_count,
             camera_count,
+            camera_frames,
             frames,
             geometries,
             atomics,
             extensions,
         })
+    }
+
+    fn read_framed_object(cursor: &mut dyn Read, ty: ChunkType) -> anyhow::Result<u32> {
+        let header = ChunkHeader::read(cursor)?;
+        check_ty!(header.ty, ChunkType::STRUCT);
+        anyhow::ensure!(header.length == 4, "invalid clump object frame index size");
+        let frame = cursor.read_u32_le()?;
+        let header = ChunkHeader::read(cursor)?;
+        check_ty!(header.ty, ty);
+        let length = u64::from(header.length);
+        let copied = std::io::copy(&mut cursor.take(length), &mut std::io::sink())?;
+        anyhow::ensure!(copied == length, "truncated clump object");
+        Ok(frame)
     }
 
     fn read_frame_list(cursor: &mut dyn Read) -> anyhow::Result<Vec<Frame>> {
@@ -94,5 +117,37 @@ impl Clump {
         }
 
         Ok(geometries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rwbs::read_dff;
+
+    fn chunk(ty: ChunkType, body: &[u8]) -> Vec<u8> {
+        let mut bytes = ty.0.to_le_bytes().to_vec();
+        bytes.extend((body.len() as u32).to_le_bytes());
+        bytes.extend(0x1c020024u32.to_le_bytes());
+        bytes.extend(body);
+        bytes
+    }
+
+    #[test]
+    fn reads_dff_light_and_camera_records_before_clump_extensions() {
+        let frames = chunk(ChunkType::STRUCT, &0u32.to_le_bytes());
+        let mut clump = chunk(ChunkType::STRUCT, &[0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+        clump.extend(chunk(ChunkType::FRAME_LIST, &frames));
+        clump.extend(chunk(ChunkType::GEOMETRY_LIST, &frames));
+        clump.extend(chunk(ChunkType::STRUCT, &1u32.to_le_bytes()));
+        clump.extend(chunk(ChunkType::LIGHT, &[0; 48]));
+        clump.extend(chunk(ChunkType::STRUCT, &2u32.to_le_bytes()));
+        clump.extend(chunk(ChunkType::CAMERA, &[0; 106]));
+        clump.extend(chunk(ChunkType::EXTENSION, &[]));
+
+        let dff = chunk(ChunkType::CLUMP, &clump).repeat(2);
+        let clumps = read_dff(&dff).unwrap();
+        assert_eq!(clumps.len(), 2);
+        assert_eq!(clumps[0].camera_frames, [2]);
     }
 }

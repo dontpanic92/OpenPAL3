@@ -406,7 +406,7 @@ impl ISceneImpl for CoreScene {
             }
         });
         self.components
-            .dispatch_each(|component| component.on_updating(delta_sec));
+            .dispatch_each(|_, component| component.on_updating(delta_sec));
         drop(guard);
         if !self.mutations.is_iterating() {
             self.drain_pending();

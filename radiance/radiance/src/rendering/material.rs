@@ -919,9 +919,7 @@ impl LitMaterialDef {
     }
 }
 
-/// Builds PAL5's diffuse + tangent-space-normal material. PAL5 keeps the
-/// `<texture>_N.dds` normal map outside the RenderWare material fields; the DFF
-/// loader opts into this material only after resolving that sidecar.
+/// Builds the diffuse + tangent-space-normal material used by PAL5.
 pub struct Pal5NormalLitMaterialDef;
 impl Pal5NormalLitMaterialDef {
     pub fn create_with_images_and_sampler(
@@ -941,11 +939,27 @@ impl Pal5NormalLitMaterialDef {
         load_normal: impl FnOnce() -> Option<image::RgbaImage>,
         sampler: SamplerDef,
     ) -> MaterialDef {
+        Self::create_lazy_with_samplers(
+            texture_name,
+            normal_name,
+            load_diffuse,
+            load_normal,
+            [sampler.clone(), sampler],
+        )
+    }
+
+    pub fn create_lazy_with_samplers(
+        texture_name: &str,
+        normal_name: &str,
+        load_diffuse: impl FnOnce() -> Option<image::RgbaImage>,
+        load_normal: impl FnOnce() -> Option<image::RgbaImage>,
+        samplers: [SamplerDef; 2],
+    ) -> MaterialDef {
         let diffuse = TextureStore::get_or_update(texture_name, load_diffuse);
         let normal = TextureStore::get_or_update_straight(normal_name, load_normal);
         MaterialDef::builder(ShaderProgram::Pal5NormalLit)
             .debug_name("pal5_normal_lit_material")
-            .textures_with_samplers(vec![diffuse, normal], vec![sampler.clone(), sampler])
+            .textures_with_samplers(vec![diffuse, normal], samplers.into())
             .build()
     }
 }

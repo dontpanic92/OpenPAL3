@@ -1,7 +1,10 @@
 use crosscom::ComRc;
 use uuid::Uuid;
 
-use crate::comdef::{IComponent, IComponentContainerImpl, IEntity, IEntityImpl};
+use crate::comdef::{
+    IArmatureComponent, IComponent, IComponentContainerImpl, IEntity, IEntityImpl,
+};
+use crate::components::mesh::armature::ArmatureComponent;
 use crate::math::{Mat44, Transform, Vec3};
 use crate::rendering::RenderingComponent;
 use std::cell::{Cell, Ref, RefCell, RefMut};
@@ -223,13 +226,39 @@ impl CoreEntity {
         }
 
         let guard = self.mutations.iter_guard();
+        let armature = if has_updatable {
+            self.components
+                .get(IArmatureComponent::uuid())
+                .and_then(|component| component.query_interface::<IArmatureComponent>())
+                .filter(|armature| !armature.inner::<ArmatureComponent>().is_frame_driven())
+        } else {
+            None
+        };
+        // Skin meshes live on descendants. Publish the detached pose before
+        // either they or the mirrored attachment frames consume it.
+        let notify = armature.as_ref().is_some_and(|armature| {
+            armature
+                .inner::<ArmatureComponent>()
+                .advance_pose(delta_sec)
+        });
         for i in 0..children_len {
             let child = { self.props().children[i].clone() };
             child.inner::<CoreEntity>().update_fast(delta_sec);
         }
         if has_updatable {
-            self.components
-                .dispatch_each(|component| component.on_updating(delta_sec));
+            self.components.dispatch_each(|id, component| {
+                if id == IArmatureComponent::uuid()
+                    && let Some(armature) = &armature
+                {
+                    if notify {
+                        armature
+                            .inner::<ArmatureComponent>()
+                            .dispatch_events(delta_sec);
+                    }
+                } else {
+                    component.on_updating(delta_sec);
+                }
+            });
         }
         drop(guard);
         if !self.mutations.is_iterating() {

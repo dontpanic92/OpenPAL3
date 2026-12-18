@@ -287,14 +287,12 @@ impl IArmatureComponentExt for ComRc<crate::comdef::IArmatureComponent> {
     }
 }
 
-impl IComponentImpl for ArmatureComponent {
-    fn on_loading(&self) {}
-
-    fn on_unloading(&self) {
-        self.event_manager.borrow_mut().clear_observers();
+impl ArmatureComponent {
+    pub(crate) fn is_frame_driven(&self) -> bool {
+        self.frame_driven
     }
 
-    fn on_updating(&self, delta_sec: f32) {
+    pub(crate) fn advance_pose(&self, delta_sec: f32) -> bool {
         if self.animation_state() == AnimationState::Playing {
             let new_tick = *self.animation_tick.borrow() + delta_sec;
             if new_tick > *self.animation_length.borrow() {
@@ -354,8 +352,27 @@ impl IComponentImpl for ArmatureComponent {
                     let mat = bone.transform().borrow().matrix().clone();
                     frame.transform().borrow_mut().set_matrix(mat);
                 }
-                self.event_manager.borrow_mut().tick(delta_sec);
+                return true;
             }
+        }
+        false
+    }
+
+    pub(crate) fn dispatch_events(&self, delta_sec: f32) {
+        self.event_manager.borrow_mut().tick(delta_sec);
+    }
+}
+
+impl IComponentImpl for ArmatureComponent {
+    fn on_loading(&self) {}
+
+    fn on_unloading(&self) {
+        self.event_manager.borrow_mut().clear_observers();
+    }
+
+    fn on_updating(&self, delta_sec: f32) {
+        if self.advance_pose(delta_sec) {
+            self.dispatch_events(delta_sec);
         }
     }
 }
