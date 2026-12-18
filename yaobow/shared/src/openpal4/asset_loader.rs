@@ -75,6 +75,11 @@ pub struct AssetLoader {
     actor_local_bounds: RefCell<HashMap<String, (Vec3, Vec3)>>,
 }
 
+pub(super) struct CombatPickAtomic {
+    pub mesh: RayCaster,
+    pub sphere_center: Vec3,
+}
+
 struct SoundEngine {
     engine: Rc<dyn AudioEngine>,
     mix: std::sync::Arc<crate::audio_mix::AudioMix>,
@@ -382,8 +387,8 @@ impl AssetLoader {
         entity_name: &str,
         actor_name: &str,
         default_act: Option<&str>,
-    ) -> anyhow::Result<(ComRc<IEntity>, RayCaster)> {
-        let mut pick_mesh = RayCaster::new();
+    ) -> anyhow::Result<(ComRc<IEntity>, Vec<CombatPickAtomic>)> {
+        let mut pick_mesh = Vec::new();
         let entity =
             self.load_actor_impl(entity_name, actor_name, default_act, Some(&mut pick_mesh))?;
         Ok((entity, pick_mesh))
@@ -394,7 +399,7 @@ impl AssetLoader {
         entity_name: &str,
         actor_name: &str,
         default_act: Option<&str>,
-        pick_mesh: Option<&mut RayCaster>,
+        pick_mesh: Option<&mut Vec<CombatPickAtomic>>,
     ) -> anyhow::Result<ComRc<IEntity>> {
         let model_path = format!("/gamedata/PALActor/{}/{}.dff", actor_name, actor_name);
         let bytes = self
@@ -537,17 +542,16 @@ impl AssetLoader {
         min.y.is_finite().then_some((min, max))
     }
 
-    fn add_actor_pick_meshes(pick_mesh: &mut RayCaster, chunks: &[Clump]) {
+    fn add_actor_pick_meshes(pick_mesh: &mut Vec<CombatPickAtomic>, chunks: &[Clump]) {
         for clump in chunks {
-            for atomic in &clump.atomics {
+            for atomic in clump.atomics.iter().rev() {
                 let Some(geometry) = clump.geometries.get(atomic.geometry as usize) else {
                     continue;
                 };
-                let Some(vertices) = geometry
-                    .morph_targets
-                    .first()
-                    .and_then(|t| t.vertices.as_ref())
-                else {
+                let Some(target) = geometry.morph_targets.first() else {
+                    continue;
+                };
+                let Some(vertices) = target.vertices.as_ref() else {
                     continue;
                 };
                 let indices: Vec<_> = geometry
@@ -562,7 +566,17 @@ impl AssetLoader {
                         .iter()
                         .map(|v| Vec3::crossed_mat(&Vec3::new(v.x, v.y, v.z), &transform))
                         .collect();
-                    pick_mesh.add_mesh(vertices, indices);
+                    let mut mesh = RayCaster::new();
+                    mesh.add_mesh(vertices, indices);
+                    let center = Vec3::new(
+                        target.bounding_sphere_x,
+                        target.bounding_sphere_y,
+                        target.bounding_sphere_z,
+                    );
+                    pick_mesh.push(CombatPickAtomic {
+                        mesh,
+                        sphere_center: Vec3::crossed_mat(&center, &transform),
+                    });
                 }
             }
         }

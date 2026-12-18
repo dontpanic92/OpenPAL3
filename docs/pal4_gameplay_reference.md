@@ -8375,8 +8375,15 @@ clears the marker when leaving target selection. Pointer hit geometry
 uses atomic triangle intersections (`0x005f9180` → `0x007a4bd0`), not
 a fixed cylinder. Yaobow casts through the rendered camera projection
 against the loaded clump triangles, with a clump-local bounds precheck.
-Overlapping actor priority and pointer behavior still need a live
-original comparison.
+For overlapping targets, the selector first finds each eligible clump's
+frontmost hit atomic (`0x005f9180`), then ranks actors by squared camera
+distance to that **atomic's sphere center**, not by ray-hit depth
+(`0x0053bda3..0x0053bdca` → `0x005f9540`). The comparison replaces the
+winner only on a strictly smaller score; exact ties keep the earlier
+candidate. Native instruction probes confirmed both the score for
+translated centers and the strict comparison. The projected status label
+reports the selection rather than overriding the triangle hit. Pointer
+and confirmation timing still need a live original comparison.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

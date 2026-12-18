@@ -15,7 +15,6 @@ use radiance::{
         VertexBuffer, VertexComponents,
     },
     scene::{Camera, CoreEntity, CoreScene},
-    utils::ray_casting::RayCaster,
 };
 
 use super::{
@@ -31,7 +30,7 @@ use crate::{
     },
     openpal4::{
         actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
-        asset_loader::AssetLoader,
+        asset_loader::{AssetLoader, CombatPickAtomic},
         comdef::IPal4ActorAnimationController,
         gameplay::EquipmentType,
     },
@@ -348,7 +347,7 @@ struct ActorVisual {
     model_name: String,
     last_clip: String,
     entity: ComRc<IEntity>,
-    pick_mesh: RayCaster,
+    pick_mesh: Vec<CombatPickAtomic>,
     anim: Option<ComRc<IPal4ActorAnimationController>>,
     /// Active alternate action model created by native `cbRole::playAction`
     /// (`pal4_dump.exe` `0x5391e0..0x539390`) when `<clip>.anm` lives in
@@ -2539,13 +2538,14 @@ impl CombatPresentation {
         self.project_world_to_norm_aspect(Vec3::new(pos.x, pos.y + y_offset, pos.z), aspect)
     }
 
-    /// Returns the first eligible clump hit in selector order (`0x53b5f0`).
+    /// Picks each clump's frontmost atomic, then ranks actors by that atomic's
+    /// sphere-center distance to the camera (`0x53bc90` → `0x5f9540`).
     pub fn pick_actor_at_screen(
         &self,
         norm_x: f32,
         norm_y: f32,
         aspect: f32,
-        mut candidates: impl Iterator<Item = CombatantId>,
+        candidates: impl Iterator<Item = CombatantId>,
     ) -> Option<CombatantId> {
         let (right, up, forward) = self.camera_axes();
 
@@ -2565,25 +2565,37 @@ impl CombatPresentation {
         );
         let next = Vec3::add(&start, &ray_dir);
 
-        candidates.find(|id| {
-            let Some(actor) = self.actors.get(id) else {
-                return false;
-            };
-            let inverse = Mat44::inversed(actor.entity.transform().borrow().matrix());
-            let origin = Vec3::crossed_mat(&start, &inverse);
-            let dir = Vec3::sub(&Vec3::crossed_mat(&next, &inverse), &origin);
-            if self
-                .loader
-                .actor_local_bounds(&actor.model_name)
-                .is_some_and(|(lo, hi)| !pick_ray_intersects_bounds(origin, dir, lo, hi, length))
-            {
-                return false;
-            }
-            actor
-                .pick_mesh
-                .cast_ray(&origin, &dir)
-                .is_some_and(|t| t <= length)
-        })
+        candidates
+            .filter_map(|id| {
+                let actor = self.actors.get(&id)?;
+                let transform = *actor.entity.transform().borrow().matrix();
+                let inverse = Mat44::inversed(&transform);
+                let origin = Vec3::crossed_mat(&start, &inverse);
+                let dir = Vec3::sub(&Vec3::crossed_mat(&next, &inverse), &origin);
+                if self
+                    .loader
+                    .actor_local_bounds(&actor.model_name)
+                    .is_some_and(|(lo, hi)| {
+                        !pick_ray_intersects_bounds(origin, dir, lo, hi, length)
+                    })
+                {
+                    return None;
+                }
+                let (atomic, _) = actor
+                    .pick_mesh
+                    .iter()
+                    .filter_map(|atomic| {
+                        let t = atomic.mesh.cast_ray(&origin, &dir)?;
+                        (t <= length).then_some((atomic, t))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))?;
+                let center = Vec3::crossed_mat(&atomic.sphere_center, &transform);
+                let to_camera = Vec3::sub(&self.cam_pos, &center);
+                let score = dot3(to_camera, to_camera);
+                score.is_finite().then_some((id, score))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
     }
 
     fn update_target_ring(&mut self) {
@@ -4665,10 +4677,13 @@ mod tests {
         actor.hp = 0;
         actor.stats.max_hp = 100;
         actor.model = "101".into();
+        let mut overlapping = actor.clone();
+        overlapping.id = 2;
+        overlapping.slot = 1;
         let sim = BattleSimulation::from_combatants(
             Rc::new(GameplayCatalog::default()),
             Rc::new(CombatCatalog::default()),
-            vec![actor],
+            vec![actor, overlapping],
             BattleConfig {
                 camera: Some("missing_test_intro".into()),
                 ..BattleConfig::default()
@@ -4677,6 +4692,7 @@ mod tests {
         let mut presentation =
             CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
         let actor = presentation.actors[&1].entity.clone();
+        let overlapping = presentation.actors[&2].entity.clone();
         actor
             .transform()
             .borrow_mut()
@@ -4702,6 +4718,41 @@ mod tests {
             presentation.pick_actor_at_screen(screen_x, 0.5, 4. / 3., [1].into_iter()),
             Some(1),
             "picking must use the rendered horizontal field of view"
+        );
+
+        presentation.cam_pos.x = 10.;
+        presentation.cam_target.x = 10.;
+        let actor_matrix = *actor.transform().borrow().matrix();
+        overlapping
+            .transform()
+            .borrow_mut()
+            .set_matrix(actor_matrix)
+            .set_position(&Vec3::new(10., 25., 30.));
+        assert_eq!(
+            presentation.pick_actor_at_screen(0.5, 0.5, 4. / 3., [1, 2].into_iter()),
+            Some(2),
+            "the first intersected actor in roster order does not automatically win"
+        );
+        overlapping
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(10., 25., -30.));
+        assert_eq!(
+            presentation.pick_actor_at_screen(0.5, 0.5, 4. / 3., [2, 1].into_iter()),
+            Some(2),
+            "equal sphere-center scores keep the first candidate"
+        );
+        overlapping
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(10., 25., 30.));
+        for atomic in &mut presentation.actors.get_mut(&2).unwrap().pick_mesh {
+            atomic.sphere_center.x += 200.;
+        }
+        assert_eq!(
+            presentation.pick_actor_at_screen(0.5, 0.5, 4. / 3., [2, 1].into_iter()),
+            Some(1),
+            "the hit triangle gates selection, but its intersection depth is not the actor score"
         );
 
         presentation.set_highlighted_target(Some(1));

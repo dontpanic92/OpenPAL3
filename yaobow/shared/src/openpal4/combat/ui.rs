@@ -767,6 +767,7 @@ pub fn render_combat_hud(
     // only fall back to `render_enemy_strip` during target selection if no alive enemy projects
     // on screen (never while `CA43.eft` is intentionally facing the active hero).
     if !ending
+        && picked_target.is_none()
         && selecting_enemy
         && sim
             .alive_ids(CombatSide::Enemy)
@@ -1382,7 +1383,9 @@ fn render_world_enemy_labels(
         let y0 = cy - label_h;
         let x1 = x0 + label_w;
         let y1 = cy;
-        let box_hover = mx >= x0 && mx <= x1 && my >= y0 && my <= y1;
+        // In the native selector this panel reports the target; it does not pick it.
+        let box_hover =
+            !target_mode && !selecting_ally && mx >= x0 && mx <= x1 && my >= y0 && my <= y1;
         let is_highlighted = box_hover || ray_hovered == Some(c.id);
         if box_hover {
             hovered_id = Some(c.id);
@@ -1395,7 +1398,6 @@ fn render_world_enemy_labels(
         // + `guaiwuxuantingkuan9`, `0x54c6b0..0x54c887`): single floating tooltip shown only
         // above the currently hovered/selected monster (never simultaneously over all enemies),
         // with NO monster HP bar or numeric HP.
-        let _ = target_mode;
         if is_highlighted {
             if let Some(ch) = chrome {
                 ch.draw_nine_slice(ui, x0, y0, x1, y1, "guaiwuxuantingkuang", 11.0, 9.0);
