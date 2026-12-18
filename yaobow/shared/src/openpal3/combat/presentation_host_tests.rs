@@ -6,6 +6,190 @@ use crate::openpal3::{
 };
 use std::rc::Rc;
 
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH for shipped combat animations"]
+fn shipped_enemy_escape_finishes_before_victory_during_a_party_attack() {
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let mut host = Box::new(live_admission_host(assets, 5, 1));
+    let battle = host.commands.battle_mut_for_test();
+    battle.actor_mut_for_test(5).unwrap().turn_escape_chance = 100;
+    let other = battle.actor_mut_for_test(10).unwrap();
+    other.vitals.enabled = false;
+    other.vitals.removed = true;
+    host.arena.actor(10).unwrap().set_visible(false);
+
+    host.queue_attack_command(0, 5).unwrap();
+    let enemy = host.arena.actor(5).unwrap();
+    let start = enemy.transform().borrow().position();
+    let mut terminal = BattleTerminal::new(Default::default());
+    let mut overlapped = false;
+    let mut moved = false;
+    let mut departed = false;
+    for _ in 0..600 {
+        host.advance_trial(1. / 60., &mut terminal).unwrap();
+        assert!(host.blocked().is_none(), "{:?}", host.blocked());
+        let battle = host.commands.battle();
+        if battle.actor(5).unwrap().escaped {
+            assert!(!host.commands.ready_actors().any(|slot| slot == 5));
+            assert!(battle.actor(5).unwrap().death_credit.is_none());
+            let marker_visible = host
+                .ui
+                .timeline
+                .markers(battle, [false; ACTOR_SLOTS], 0.)
+                .iter()
+                .any(|marker| marker.slot == 5);
+            assert_eq!(marker_visible, enemy.visible());
+            if enemy.visible() {
+                overlapped |= host.melees[0].is_some();
+                assert_eq!(terminal.phase(), TerminalPhase::Fighting);
+                moved |= super::super::movement::length(radiance::math::Vec3::sub(
+                    &enemy.transform().borrow().position(),
+                    &start,
+                )) > 2.;
+            } else {
+                departed = true;
+            }
+        }
+        if terminal.phase() == TerminalPhase::Victory {
+            break;
+        }
+        host.arena.scene.update(1. / 60.);
+    }
+    assert!(overlapped && moved && departed);
+    assert_eq!(terminal.phase(), TerminalPhase::Victory);
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH for shipped melee animations"]
+fn shipped_overlapping_melees_keep_a_surviving_enemy_visible_and_return_it_to_rest() {
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for (order, delay) in [
+        ([0, 5], 0),
+        ([5, 0], 0),
+        ([0, 5], 10),
+        ([5, 0], 10),
+        ([0, 5], 28),
+        ([5, 0], 28),
+    ] {
+        let mut host = Box::new(live_admission_host(assets.clone(), 0, 0));
+        host.commands.set_running(true);
+        for (index, slot) in order.into_iter().enumerate() {
+            host.turns_allowed = true;
+            host.commands
+                .battle_mut_for_test()
+                .timeline_mut()
+                .set_progress(slot, super::super::timeline::READY_THRESHOLD, 0, false);
+            host.queue_attack_command(slot, if slot == 0 { 5 } else { 0 })
+                .unwrap();
+            host.turns_allowed = false;
+            if index == 0 {
+                for _ in 0..delay {
+                    host.advance(1. / 60.).unwrap();
+                    host.arena.scene.update(1. / 60.);
+                }
+            }
+        }
+        let mut overlapped = false;
+        let mut hit_enemy = false;
+        let mut completed = [false; ACTOR_SLOTS];
+        for _ in 0..600 {
+            let report = host.advance(1. / 60.).unwrap();
+            assert!(
+                host.blocked().is_none(),
+                "{order:?}/{delay}: {:?}",
+                host.blocked()
+            );
+            overlapped |= host.melees[0].is_some() && host.melees[5].is_some();
+            for (slot, step) in report.melees {
+                completed[slot] |= step.finished;
+                hit_enemy |= step.hits.iter().any(|hit| hit.recipient == Some(5));
+            }
+            assert!(host.arena.actor(5).unwrap().visible(), "{order:?}/{delay}");
+            if completed[0] && completed[5] {
+                break;
+            }
+            host.arena.scene.update(1. / 60.);
+        }
+        assert!(
+            overlapped && hit_enemy && completed[0] && completed[5],
+            "{order:?}/{delay}"
+        );
+        assert!(host.arena.actor_at_rest(5).unwrap(), "{order:?}/{delay}");
+        host.arena.scene.unload();
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH for shipped melee and death animations"]
+fn shipped_normalized_death_during_overlapping_melees_retires_only_the_dying_source() {
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let mut host = Box::new(live_admission_host(assets, 0, 0));
+    host.commands.set_running(true);
+    for (source, target) in [(0, 10), (5, 0)] {
+        host.commands
+            .battle_mut_for_test()
+            .timeline_mut()
+            .set_progress(source, super::super::timeline::READY_THRESHOLD, 0, false);
+        host.queue_attack_command(source, target).unwrap();
+    }
+    host.turns_allowed = false;
+    host.advance(1. / 60.).unwrap();
+    assert!(host.melees[0].is_some() && host.melees[5].is_some());
+
+    // Model an earlier callback's fatal hit and a normalization pass before
+    // the hit notification is delivered to the enemy's action owner.
+    host.commands
+        .battle_mut_for_test()
+        .mutate_hp_for_test(5, -10000);
+    assert!(host.commands.normalize_resources()[5]);
+    let mut released = false;
+    let mut hidden = false;
+    let mut party_hit = false;
+    for _ in 0..600 {
+        let report = host.advance(1. / 60.).unwrap();
+        assert!(host.blocked().is_none(), "{:?}", host.blocked());
+        for (slot, step) in report.melees {
+            if slot == 5 {
+                released |= step.released_reaction == Some(5);
+                assert!(step.hits.is_empty());
+            } else if slot == 0 {
+                party_hit |= step.hits.iter().any(|hit| hit.recipient == Some(10));
+            }
+        }
+        hidden |= report
+            .reactions
+            .iter()
+            .any(|(slot, step)| *slot == 5 && step.hidden);
+        if hidden && party_hit && host.melees[0].is_none() {
+            break;
+        }
+        host.arena.scene.update(1. / 60.);
+    }
+    assert!(released && hidden && party_hit);
+    assert!(!host.arena.actor(5).unwrap().visible());
+    assert!(host.arena.actor(10).unwrap().visible());
+    host.arena.scene.unload();
+}
+
 fn casting_host(assets: Rc<AssetManager>, source: usize) -> Box<BattlePresentationHost> {
     let mut host = Box::new(live_admission_host(assets.clone(), source, 0));
     let actors = std::array::from_fn(|slot| {
@@ -7053,7 +7237,7 @@ fn shipped_live_casting_binds_effect_world_and_gates_unsupported_kinds() {
         .expect("enemy role has an authored spell");
     let mut saw_visuals = false;
     let mut finished = false;
-    host.queue_enemy_spell_for_test(5, enemy_spell);
+    host.queue_enemy_spell_for_test(5, enemy_spell, 0);
     for _ in 0..1200 {
         host.arena.scene.update(1. / 60.);
         let step = host.advance(1. / 60.).unwrap();

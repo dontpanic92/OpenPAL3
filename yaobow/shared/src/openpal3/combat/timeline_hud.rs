@@ -58,17 +58,23 @@ pub(super) struct TimelineMarker {
 
 pub(super) struct TimelineHud {
     order: [usize; ACTOR_SLOTS],
+    departing: [Option<InitiativeMeter>; ACTOR_SLOTS],
 }
 
 impl Default for TimelineHud {
     fn default() -> Self {
         Self {
             order: std::array::from_fn(|slot| slot),
+            departing: [None; ACTOR_SLOTS],
         }
     }
 }
 
 impl TimelineHud {
+    pub(super) fn set_departing(&mut self, slot: usize, meter: Option<InitiativeMeter>) {
+        self.departing[slot] = meter;
+    }
+
     pub(super) fn markers(
         &mut self,
         battle: &BattleState,
@@ -76,9 +82,10 @@ impl TimelineHud {
         now: f32,
     ) -> Vec<TimelineMarker> {
         let visible: [bool; ACTOR_SLOTS] = std::array::from_fn(|slot| {
-            battle
-                .actor(slot)
-                .is_some_and(|actor| actor.vitals.enabled && !actor.vitals.removed)
+            self.departing[slot].is_some()
+                || battle
+                    .actor(slot)
+                    .is_some_and(|actor| actor.vitals.enabled && !actor.vitals.removed)
         });
         for slot in 0..ACTOR_SLOTS {
             if visible[slot] && selected[slot] {
@@ -95,7 +102,12 @@ impl TimelineHud {
             .filter_map(|slot| {
                 Some(TimelineMarker {
                     slot,
-                    rect: marker_rect_for_game(battle.game(), battle.timeline().meter(slot)?),
+                    rect: marker_rect_for_game(
+                        battle.game(),
+                        self.departing[slot]
+                            .as_ref()
+                            .or_else(|| battle.timeline().meter(slot))?,
+                    ),
                     tint: if selected[slot] {
                         selection_tint(slot, now)
                     } else {

@@ -656,25 +656,18 @@ impl MeleePresentation {
             }
             return Ok(report);
         }
-        if !commands
-            .battle()
-            .actor(self.source)
-            .is_some_and(|actor| actor.vitals.enabled)
-        {
-            return Ok(self.cancel(commands));
-        }
-        if commands
-            .battle()
-            .actor(self.source)
-            .unwrap()
-            .vitals
-            .current
-            .hp
-            == 0
-            && !matches!(self.active_phase(), Phase::Attack(_))
+        let actor = commands.battle().actor(self.source).unwrap();
+        // An earlier group can normalize HP before the deferred hit notification.
+        // Keep the command alive for its death handoff on the next scan.
+        if actor.vitals.current.hp == 0
+            && !actor.vitals.removed
+            && (!actor.vitals.enabled || !matches!(self.active_phase(), Phase::Attack(_)))
         {
             self.phase = Phase::SourceDeath;
             return Ok(MeleeStep::default());
+        }
+        if !actor.vitals.enabled {
+            return Ok(self.cancel(commands));
         }
         let stop_sound = self.travel_sound();
         let mut report = MeleeStep::default();

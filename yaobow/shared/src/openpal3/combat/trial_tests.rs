@@ -458,7 +458,7 @@ fn run_trials(native_ui: bool) {
                             .timeline_mut();
                         timeline.hold_actor(10, true);
                         timeline.set_progress(5, READY_THRESHOLD, 0, false);
-                        active.host.queue_enemy_spell_for_test(5, 207);
+                        active.host.queue_enemy_spell_for_test(5, 207, 0);
                         cast_queued = true;
                     }
                     if cast_queued
@@ -1119,6 +1119,7 @@ fn run_shipped_ordinary_world_encounter_trial(
         .scn_roles()
         .iter()
         .filter(|r| r.b1 == 2 && r.dw74 != 0)
+        .filter(|r| game != crate::GameType::PAL3 || r.dw74 == 7303)
         .filter_map(|r| scn.get_role_entity(r.index as i32))
         .find(|e| !std::ptr::eq(&**e, &*monster_entity));
 
@@ -1237,6 +1238,64 @@ fn run_shipped_ordinary_world_encounter_trial(
             other.visible(),
             "{game_name} other uninvolved monsters must remain active"
         );
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&other.transform().borrow().position());
+        let next = scn
+            .poll_world_encounter(&player, state.role_input_counter(), 0)
+            .expect("second monster must trigger after restoring adventure");
+        let next_id = state
+            .request_ordinary_encounter(next.count, next.palette, next.approach, next.owner)
+            .unwrap();
+        let mut initial_mp = None;
+        for _ in 0..1200 {
+            if game == crate::GameType::PAL3
+                && initial_mp.is_none()
+                && let Some(active) = &mut driver.active
+                && active.host.entry_finished()
+            {
+                let battle = active.host.commands_mut_for_test().battle_mut_for_test();
+                let caster = battle.actor_mut_for_test(10).unwrap();
+                assert_eq!(caster.role_id, Some(7303));
+                caster.vitals.maximum.mp = 100;
+                caster.vitals.current.mp = 100;
+                initial_mp = Some(caster.vitals.current.mp);
+                battle.timeline_mut().set_progress(
+                    10,
+                    super::super::timeline::READY_THRESHOLD,
+                    0,
+                    false,
+                );
+                active.host.queue_enemy_spell_for_test(10, 202, 10);
+            }
+            assert!(driver.update(&mut state, &scenes, context.frame(), 1. / 60.));
+            context.render();
+            assert!(
+                driver.blocked.is_none(),
+                "second encounter {:?}: {:?}",
+                next.palette,
+                driver.blocked
+            );
+            scenes.scene().unwrap().update(1. / 60.);
+        }
+        assert_eq!(driver.active.as_ref().unwrap().id, next_id);
+        if game == crate::GameType::PAL3 {
+            let caster = driver
+                .active
+                .as_ref()
+                .unwrap()
+                .host
+                .commands()
+                .battle()
+                .actor(10)
+                .unwrap();
+            assert_eq!(caster.role_id, Some(7303));
+            assert!(
+                caster.vitals.current.mp < initial_mp.unwrap(),
+                "second encounter's enemy must cast without its missing x1 pose"
+            );
+        }
     }
     scenes.unload_all_scenes();
 }
@@ -1247,7 +1306,7 @@ fn shipped_pal3_ordinary_world_encounter_polls_battles_and_retires_monster() {
     run_shipped_ordinary_world_encounter_trial(
         crate::GameType::PAL3,
         std::env::var("PAL3_ASSET_PATH").unwrap(),
-        "m02",
+        "m01",
         "1",
     );
 }

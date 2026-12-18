@@ -30,7 +30,7 @@ use super::{
     guard_presentation::{GuardPresentation, GuardStep},
     lifecycle::{BattleTerminal, TerminalPhase, TerminalSignals},
     melee_presentation::{MeleePresentation, MeleeStep, Phase},
-    movement::apply_heading,
+    movement::{StandardTravel, apply_heading, reflected},
     reaction_presentation::{
         HitReaction, ReactionStep, idle_clip_with, restore_death_opacity, restore_status_opacity,
     },
@@ -563,6 +563,7 @@ pub struct BattlePresentationHost {
     actor_tasks: [ActorTaskQueue<Phase>; ACTOR_SLOTS],
     reaction_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     idle_reactions: [Option<HitReaction>; ACTOR_SLOTS],
+    enemy_escapes: [Option<StandardTravel>; ACTOR_SLOTS],
     guard_idle_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     preparation_idle_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     ending: Option<BattleEndingHost>,
@@ -646,6 +647,7 @@ impl BattlePresentationHost {
             actor_tasks: std::array::from_fn(|_| ActorTaskQueue::default()),
             reaction_playback: [None; ACTOR_SLOTS],
             idle_reactions: std::array::from_fn(|_| None),
+            enemy_escapes: std::array::from_fn(|_| None),
             guard_idle_playback: [None; ACTOR_SLOTS],
             preparation_idle_playback: [None; ACTOR_SLOTS],
             ending: None,
@@ -804,6 +806,8 @@ impl BattlePresentationHost {
         entity: crosscom::ComRc<radiance::comdef::IEntity>,
     ) -> Result<()> {
         self.arena.replace_enemy_actor(slot, entity)?;
+        self.enemy_escapes[slot] = None;
+        self.ui.timeline.set_departing(slot, None);
         self.ui.set_slot_model(slot, model);
         self.effect_action_starts[slot] = None;
         self.queued[slot] = None;
@@ -998,8 +1002,13 @@ impl BattlePresentationHost {
                 .context("Missing caster controller")?;
                 let animation = enemy_cast_animation(&data, profile.role_id, spell_id)
                     .map_err(|error| anyhow::anyhow!("Unsupported trial cast pose: {error:?}"))?;
-                CastingAnimation::new(controller, animation)
-                    .map_err(|error| anyhow::anyhow!("Cannot preload trial casting: {error:?}"))?;
+                let model = controller.inner::<RoleController>().model_name();
+                CastingAnimation::new_for_source(controller, animation, true).map_err(|error| {
+                    anyhow::anyhow!(
+                        "Cannot preload trial casting: {error:?} ({model}/{animation}, enemy {}, spell {spell_id}, slot {source})",
+                        profile.role_id
+                    )
+                })?;
             }
         }
         if self.commands.battle().party_magic().is_some() {
@@ -1046,7 +1055,7 @@ impl BattlePresentationHost {
     }
 
     #[cfg(test)]
-    pub(super) fn queue_enemy_spell_for_test(&mut self, source: usize, spell: u32) {
+    pub(super) fn queue_enemy_spell_for_test(&mut self, source: usize, spell: u32, target: usize) {
         let (data, _) = self.trial_casting.as_ref().unwrap();
         let role = self
             .commands
@@ -1062,7 +1071,7 @@ impl BattlePresentationHost {
                     source,
                     &profile,
                     spell,
-                    super::magic::SpellTargets::Single(0),
+                    super::magic::SpellTargets::Single(target),
                     data,
                 )
                 .unwrap(),
@@ -1680,6 +1689,7 @@ impl BattlePresentationHost {
                 .any(|pose| pose.as_ref().is_some_and(|pose| pose.animation.is_some()))
             || self.actor_tasks.iter().any(|tasks| !tasks.is_idle())
             || self.idle_reactions.iter().any(Option::is_some)
+            || self.enemy_escapes.iter().any(Option::is_some)
     }
 
     /// Native 0x4f7910 does not wait for enemy group14. The basic trial
@@ -1700,6 +1710,7 @@ impl BattlePresentationHost {
                 .any(|pose| pose.as_ref().is_some_and(|pose| pose.animation.is_some()))
             || self.actor_tasks.iter().any(|tasks| !tasks.is_idle())
             || self.idle_reactions.iter().any(Option::is_some)
+            || self.enemy_escapes.iter().any(Option::is_some)
     }
 
     fn pending_ending_handoffs(&self) -> [bool; 5] {
@@ -3421,8 +3432,22 @@ impl BattlePresentationHost {
     fn accept_rendered_turns(&mut self, report: &mut PresentationHostStep) -> Result<()> {
         if self.blocked.is_none() {
             let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
+            let mut actor_idle = self.actor_idle();
+            for (slot, idle) in actor_idle.iter_mut().enumerate().skip(5) {
+                if self
+                    .commands
+                    .battle()
+                    .actor(slot)
+                    .is_some_and(|actor| actor.turn_escape_chance > 0)
+                {
+                    // An empty task queue can still belong to an action group between callbacks.
+                    *idle &= self.queued[slot].is_none()
+                        && self.melees[slot].is_none()
+                        && self.casts[slot].is_none();
+                }
+            }
             let gates = TurnGates {
-                actor_idle: self.actor_idle(),
+                actor_idle,
                 ui_open: self.ui.is_open(),
                 external_mode_allows_turns: self.turns_allowed,
             };
@@ -3442,6 +3467,18 @@ impl BattlePresentationHost {
                 report.disabled[slot] |= disabled;
             }
             for turn in &turns.turns {
+                if let Some(meter) = turn.escape_meter {
+                    let slot = turn.source;
+                    let entity = self.arena.actor(slot).context("Missing escaping enemy")?;
+                    // PAL3 0x5011b0 / 0x50f590: retire only after running to native (800, 0, 800).
+                    self.enemy_escapes[slot] = Some(StandardTravel::new(
+                        slot,
+                        entity.transform().borrow().position(),
+                        reflected(radiance::math::Vec3::new(800., 0., 800.)),
+                    )?);
+                    self.ui.timeline.set_departing(slot, Some(meter));
+                    continue;
+                }
                 for tick in &turn.poison {
                     if tick.hp_change < 0 {
                         self.receive_damage(turn.source)?;
@@ -3564,8 +3601,39 @@ impl BattlePresentationHost {
             return Ok(());
         }
         self.apply_melee_hit_reactions(report)?;
+        self.advance_enemy_escapes(delta_sec)?;
         for restore in self.victory_opacity.iter_mut().flatten().flatten() {
             restore.advance_to(self.time, false)?;
+        }
+        Ok(())
+    }
+
+    fn advance_enemy_escapes(&mut self, delta_sec: f64) -> Result<()> {
+        for (slot, travel) in self.enemy_escapes.iter_mut().enumerate() {
+            let Some(motion) = travel else { continue };
+            let entity = self.arena.actor(slot).context("Missing escaping enemy")?;
+            let step = motion.advance(delta_sec, true)?;
+            if step.start_animation {
+                let controller = RoleController::get_role_controller(entity.clone())
+                    .context("Missing escaping enemy controller")?;
+                if !controller
+                    .inner::<RoleController>()
+                    .try_play_anim("z3", RoleAnimationRepeatMode::Loop)
+                {
+                    bail!("Cannot play enemy retreat animation z3 at slot {slot}");
+                }
+            }
+            let transform = entity.transform();
+            let mut transform = transform.borrow_mut();
+            if let Some(yaw) = step.yaw_degrees {
+                apply_heading(&mut transform, yaw);
+            }
+            transform.set_position(&step.position);
+            if step.finished {
+                entity.set_visible(false);
+                self.ui.timeline.set_departing(slot, None);
+                *travel = None;
+            }
         }
         Ok(())
     }

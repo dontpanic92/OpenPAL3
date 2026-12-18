@@ -258,10 +258,12 @@ impl CastingPresentation {
                     if callback.presentation.start_animation {
                         let controller =
                             RoleController::get_role_controller(entity.clone()).unwrap();
-                        let animation =
-                            CastingAnimation::new(controller, plan.animation).map_err(|error| {
-                                anyhow::anyhow!("Cannot queue casting pose: {error:?}")
-                            })?;
+                        let animation = CastingAnimation::new_for_source(
+                            controller,
+                            plan.animation,
+                            source >= 5,
+                        )
+                        .map_err(|error| anyhow::anyhow!("Cannot queue casting pose: {error:?}"))?;
                         tasks
                             .push(owner, ActorTaskMode::Append, Phase::Casting(animation))
                             .map_err(|error| {

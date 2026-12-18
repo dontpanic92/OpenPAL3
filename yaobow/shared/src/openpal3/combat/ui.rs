@@ -120,7 +120,7 @@ pub struct BattleUi {
     pending: Option<BattleUiCommand>,
     skin: Option<Rc<BattleUiSkin>>,
     party: Option<PartyHud>,
-    timeline: TimelineHud,
+    pub(super) timeline: TimelineHud,
     models: [String; ACTOR_SLOTS],
     now: f32,
     audio: Vec<super::audio_playback::AudioCue>,

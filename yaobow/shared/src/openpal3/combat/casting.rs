@@ -18,7 +18,7 @@ pub struct CastingAnimationStep {
 /// timed spell/effect callbacks; animation completion never applies a spell.
 pub struct CastingAnimation {
     controller: ComRc<IRoleController>,
-    name: &'static str,
+    name: Option<&'static str>,
     animation: Option<ActorAnimation>,
 }
 
@@ -27,6 +27,14 @@ impl CastingAnimation {
         controller: ComRc<IRoleController>,
         name: &'static str,
     ) -> Result<Self, ActorAnimationError> {
+        Self::new_for_source(controller, name, false)
+    }
+
+    pub(super) fn new_for_source(
+        controller: ComRc<IRoleController>,
+        name: &'static str,
+        enemy: bool,
+    ) -> Result<Self, ActorAnimationError> {
         let role = controller.inner::<RoleController>();
         if !role.is_active() {
             return Err(ActorAnimationError::Inactive);
@@ -34,9 +42,17 @@ impl CastingAnimation {
         if role.auto_play_idle() {
             return Err(ActorAnimationError::AutomaticIdle);
         }
-        if !matches!(name, "z06" | "z08" | "x1" | "x2" | "x3") || !role.prepare_anim(name) {
+        if !matches!(name, "z06" | "z08" | "x1" | "x2" | "x3") {
             return Err(ActorAnimationError::MissingAnimation);
         }
+        let name = if role.prepare_anim(name) {
+            Some(name)
+        } else if enemy && matches!(name, "x1" | "x2" | "x3") {
+            // PAL3 0x50ef60 keeps the cast task when 0x5371b0 cannot select an enemy clip.
+            None
+        } else {
+            return Err(ActorAnimationError::MissingAnimation);
+        };
         Ok(Self {
             controller,
             name,
@@ -50,7 +66,10 @@ impl CastingAnimation {
         actor_enabled: bool,
     ) -> Result<CastingAnimationStep, ActorAnimationError> {
         if !*initialized {
-            self.animation = Some(ActorAnimation::start(self.controller.clone(), self.name)?);
+            self.animation = self
+                .name
+                .map(|name| ActorAnimation::start(self.controller.clone(), name))
+                .transpose()?;
             *initialized = true;
             return Ok(CastingAnimationStep {
                 callback: ActorTaskCallback {
@@ -59,17 +78,14 @@ impl CastingAnimation {
                     promote_dispatched: true,
                     ..Default::default()
                 },
-                started: true,
+                started: self.animation.is_some(),
                 footstep_volume: Some(0.01),
             });
         }
-        let finished = self
-            .animation
-            .as_mut()
-            .ok_or(ActorAnimationError::Invalidated)?
-            .poll()?
-            .finished
-            || !actor_enabled;
+        let finished = match &mut self.animation {
+            Some(animation) => animation.poll()?.finished,
+            None => true,
+        } || !actor_enabled;
         Ok(CastingAnimationStep {
             callback: ActorTaskCallback {
                 finished,

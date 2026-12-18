@@ -184,6 +184,7 @@ pub struct AcceptedTurn {
     pub processed: i32,
     pub poison: Vec<PoisonTick>,
     pub summoned: Option<(usize, u32)>,
+    pub(super) escape_meter: Option<super::timeline::InitiativeMeter>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2050,6 +2051,11 @@ impl BattleCommands {
                 if slot == 10 {
                     self.rounds = self.rounds.wrapping_add(1);
                 }
+                let escape_meter = if slot >= 5 && !self.battle.actor(slot).unwrap().escaped {
+                    self.battle.timeline().meter(slot).copied()
+                } else {
+                    None
+                };
                 let queue = &mut self.queue;
                 let (poison, summoned) = self
                     .battle
@@ -2065,6 +2071,7 @@ impl BattleCommands {
                     processed: self.processed_turns[slot],
                     poison,
                     summoned,
+                    escape_meter: escape_meter.filter(|_| self.battle.actor(slot).unwrap().escaped),
                 });
             }
         }
