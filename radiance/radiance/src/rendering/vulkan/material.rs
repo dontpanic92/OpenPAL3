@@ -7,6 +7,7 @@ use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
 use crate::rendering::{
     BlendMode, DepthMode, MaterialDef, MaterialKey, MaterialParams, ShaderProgram,
 };
+use ash::vk;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -18,6 +19,7 @@ pub struct VulkanMaterial {
     textures: Vec<Rc<VulkanTexture>>,
     texture_names: Vec<String>,
     samplers: Vec<Rc<Sampler>>,
+    texture_animation: Option<Rc<TextureAnimationBindings>>,
     /// Current per-material parameters. The `tint` / `misc` fields are
     /// frozen at construction; `uv_scale` / `uv_offset` may be updated at
     /// runtime via [`update_uv_xform`] to drive UV animation (PAL4
@@ -25,6 +27,20 @@ pub struct VulkanMaterial {
     params: Cell<MaterialParams>,
 
     revision: Cell<u64>,
+}
+
+struct TextureAnimationBindings {
+    frame_ms: std::num::NonZeroU32,
+    frames: Vec<(vk::DescriptorSet, Rc<VulkanTexture>, Rc<Sampler>)>,
+    descriptors: Rc<DescriptorManager>,
+}
+
+impl Drop for TextureAnimationBindings {
+    fn drop(&mut self) {
+        for (set, _, _) in &self.frames {
+            self.descriptors.free_per_object_descriptor_set(*set);
+        }
+    }
 }
 
 impl std::fmt::Debug for VulkanMaterial {
@@ -56,6 +72,7 @@ impl VulkanMaterial {
             textures: self.textures.clone(),
             texture_names: self.texture_names.clone(),
             samplers: self.samplers.clone(),
+            texture_animation: self.texture_animation.clone(),
             params: Cell::new(self.params()),
             revision: Cell::new(0),
         }
@@ -136,16 +153,57 @@ impl VulkanMaterial {
             })
             .collect();
 
-        Self {
+        let mut material = Self {
             debug_name: def.debug_name().to_string(),
             key: def.key(),
             shader,
             textures,
             texture_names,
             samplers,
+            texture_animation: None,
             params: Cell::new(*def.params()),
             revision: Cell::new(0),
+        };
+        if let Some(animation) = def.texture_animation() {
+            let mut bindings = TextureAnimationBindings {
+                frame_ms: animation.frame_ms,
+                frames: Vec::with_capacity(animation.frames.len()),
+                descriptors: descriptor_manager.clone(),
+            };
+            let mut binding_material = material.clone();
+            for frame in animation.frames.iter() {
+                let texture = texture_store.get_or_update(frame.cache_key(), || {
+                    VulkanTexture::new(frame, device, allocator, command_runner).unwrap()
+                });
+                let sampler = descriptor_manager
+                    .sampler_cache()
+                    .get_or_create_for(&def.samplers()[animation.slot], texture.mip_levels());
+                binding_material.textures[animation.slot] = texture.clone();
+                binding_material.samplers[animation.slot] = sampler.clone();
+                match descriptor_manager.allocate_per_object_descriptor_set(&binding_material) {
+                    Ok(set) => bindings.frames.push((set, texture, sampler)),
+                    Err(error) => {
+                        log::warn!(
+                            "Unable to allocate animated texture frames for {}: {error}",
+                            def.debug_name()
+                        );
+                        return material;
+                    }
+                }
+            }
+            material.texture_animation = Some(Rc::new(bindings));
         }
+        material
+    }
+
+    pub(super) fn animated_texture_set(&self, elapsed_ms: u64) -> Option<vk::DescriptorSet> {
+        let animation = self.texture_animation.as_ref()?;
+        let frame = (elapsed_ms / u64::from(animation.frame_ms.get()))
+            % (animation.frames.len() as u64 + 1);
+        animation
+            .frames
+            .get(frame.checked_sub(1)? as usize)
+            .map(|(set, _, _)| *set)
     }
 
     pub fn debug_name(&self) -> &str {

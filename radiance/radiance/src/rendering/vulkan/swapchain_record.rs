@@ -130,7 +130,7 @@ impl SwapChain {
                         last_layout,
                         2,
                         &[
-                            object.vk_descriptor_set(),
+                            dub_manager.texture_set(object),
                             dub_manager.material_descriptor_set(object.material()),
                         ],
                         &[],
@@ -289,7 +289,10 @@ impl SwapChain {
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline_layout,
                 1,
-                &[dub_manager.descriptor_set(), object.vk_descriptor_set()],
+                &[
+                    dub_manager.descriptor_set(),
+                    dub_manager.texture_set(object),
+                ],
                 &[dub_manager.get_offset(object.dub_index()) as u32],
             );
             self.device

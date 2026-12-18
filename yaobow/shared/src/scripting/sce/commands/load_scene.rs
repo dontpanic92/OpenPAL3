@@ -77,6 +77,7 @@ impl SceCommand for SceCommandLoadScene {
             if progress < 1. {
                 return false;
             }
+            state.apply_pal3_fog(&scene_manager);
         }
         if let Some(scene) = scene_manager.scn_scene() {
             scene

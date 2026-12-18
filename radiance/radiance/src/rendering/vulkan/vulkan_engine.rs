@@ -38,14 +38,17 @@ pub const MAX_FRAMES_IN_FLIGHT: usize = 2;
 /// large period so the `f32` keeps sub-millisecond precision over a long
 /// session. Uses a process-wide monotonic clock initialized on first use,
 /// avoiding threading a frame clock through the whole render path.
-fn engine_time_seconds() -> f32 {
+fn engine_elapsed() -> std::time::Duration {
     use std::sync::OnceLock;
     use std::time::Instant;
     static START: OnceLock<Instant> = OnceLock::new();
-    let start = START.get_or_init(Instant::now);
+    START.get_or_init(Instant::now).elapsed()
+}
+
+fn shader_time_seconds(elapsed: std::time::Duration) -> f32 {
     // Wrap at 3600s: well within f32 precision and a multiple of common wind
     // periods, so the looping animation has no visible discontinuity.
-    (start.elapsed().as_secs_f64() % 3600.0) as f32
+    (elapsed.as_secs_f64() % 3600.0) as f32
 }
 
 /// Snapshot of a scene's lighting environment in the shape the per-frame UBO
@@ -64,6 +67,7 @@ type SceneLightsSnapshot = (
     Option<crate::scene::Bloom>,
     Vec<SceneLightShading>,
     f32,
+    Option<crate::scene::Pal3Fog>,
 );
 
 pub struct VulkanRenderingEngine {
@@ -291,8 +295,12 @@ impl RenderingEngine for VulkanRenderingEngine {
         // Editor render-target preview doesn't run a shadow pass.
         self.scratch
             .bucketize_visible(&entities, &scene.camera(), false);
-        let (ambient, gpu_lights, sun, fog, _, _, pal3_lights, pal3_emissive_factor) =
+        let (ambient, gpu_lights, sun, fog, _, _, pal3_lights, pal3_emissive_factor, pal3_fog) =
             Self::collect_scene_lights(&scene);
+        let elapsed = engine_elapsed();
+        target
+            .draw_frame_mut()
+            .set_elapsed_ms(elapsed.as_millis() as u64);
         target.draw_frame_mut().prepare_visible_with_quads(
             &self.scratch.visible_for_prepare,
             &[],
@@ -305,8 +313,9 @@ impl RenderingEngine for VulkanRenderingEngine {
         ubo.set_lighting(ambient, &gpu_lights);
         ubo.set_sun(sun);
         ubo.set_fog(fog);
+        ubo.set_pal3_fog(pal3_fog);
         ubo.set_pal3_emissive_factor(pal3_emissive_factor);
-        ubo.set_time(engine_time_seconds());
+        ubo.set_time(shader_time_seconds(elapsed));
         target.uniform_buffer_mut().copy_memory_from(&[ubo]);
 
         // Record + submit the offscreen pass.
@@ -752,6 +761,7 @@ impl VulkanRenderingEngine {
                 .filter_map(|light| light.shading)
                 .collect(),
             lighting.pal3_emissive_factor,
+            lighting.pal3_fog,
         )
     }
 
@@ -818,6 +828,8 @@ impl VulkanRenderingEngine {
                 (draw, material)
             })
             .collect::<Vec<_>>();
+        let elapsed = engine_elapsed();
+        self.draw_frames[frame].set_elapsed_ms(elapsed.as_millis() as u64);
         let updated_vros = crate::perf::time("vulkan.render.ubo_update_total_ns", || {
             self.draw_frames[frame].prepare_visible_with_quads(
                 &self.scratch.visible_for_prepare,
@@ -862,7 +874,7 @@ impl VulkanRenderingEngine {
             Some(cam) => {
                 let view = Mat44::inversed(cam.transform().matrix());
                 let proj = cam.projection_matrix();
-                let time_s = engine_time_seconds();
+                let time_s = shader_time_seconds(elapsed);
                 let shadow_tuple = cascade_data.map(|(matrices, splits)| {
                     (
                         matrices,
@@ -879,6 +891,7 @@ impl VulkanRenderingEngine {
                 ubo.set_lighting(lighting.0, &lighting.1);
                 ubo.set_sun(lighting.2);
                 ubo.set_fog(lighting.3);
+                ubo.set_pal3_fog(lighting.8);
                 ubo.set_pal3_emissive_factor(lighting.7);
                 ubo.set_time(time_s);
                 if let Some(s) = shadow_tuple {
@@ -891,6 +904,7 @@ impl VulkanRenderingEngine {
                     r.set_lighting(lighting.0, &lighting.1);
                     r.set_sun(lighting.2);
                     r.set_fog(lighting.3);
+                    r.set_pal3_fog(lighting.8);
                     r.set_pal3_emissive_factor(lighting.7);
                     r.set_time(time_s);
                     if let Some(s) = shadow_tuple {

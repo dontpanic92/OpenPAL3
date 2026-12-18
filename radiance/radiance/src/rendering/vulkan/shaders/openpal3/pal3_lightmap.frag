@@ -16,6 +16,9 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 shadowParams;
     vec4 fogColor;
     vec4 fogParams;
+    vec4 timeParams;
+    vec4 pal3FogParams;
+    vec4 pal3FogColor;
 } perFrameUbo;
 
 layout(set = 2, binding = 0) uniform sampler2D texSampler[2];
@@ -30,6 +33,7 @@ layout(location = 1) in vec2 lightmapUv;
 layout(location = 2) in vec3 worldPos;
 layout(location = 3) in vec3 pointColor;
 layout(location = 4) flat in vec2 pointCoverage;
+layout(location = 5) in float fogVisibility;
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -45,7 +49,9 @@ void main() {
     // _1L adds Gouraud color to the atlas in stage 0. D3D clamps that
     // result before stage 1 modulates it with the diffuse texture.
     vec3 rgb = clamp(2.0 * min(lightmap.rgb + pointColor, 1.0) * diffuse.rgb, 0.0, 1.0);
-    if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
+    if (perFrameUbo.pal3FogParams.x > 0.0 && mat.misc.w < 0.5) {
+        rgb = mix(perFrameUbo.pal3FogColor.rgb, rgb, fogVisibility);
+    } else if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
         float distance = -(vec4(worldPos, 1.0) * perFrameUbo.view).z;
         float start = perFrameUbo.fogParams.y;
         float end = perFrameUbo.fogParams.z;

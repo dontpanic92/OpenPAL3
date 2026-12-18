@@ -115,6 +115,32 @@ fn material_cache_separates_straight_and_premultiplied_textures() {
 }
 
 #[test]
+fn material_cache_separates_pol_sequences_with_the_same_first_frame() {
+    use crate::rendering::{SamplerDef, ShaderProgram, TextureAnimation, TextureStore};
+
+    let texture =
+        |name| TextureStore::get_or_update_straight(name, || Some(image::RgbaImage::new(1, 1)));
+    let first = texture("test::pol-cache-first");
+    let second = texture("test::pol-cache-second");
+    let third = texture("test::pol-cache-third");
+    let base = MaterialDef::builder(ShaderProgram::Pal3Lightmap)
+        .textures_with_samplers(vec![first.clone(), first], vec![SamplerDef::DEFAULT; 2])
+        .build();
+    let animation = |slot, ms: u32, frames: Vec<_>| {
+        MaterialIdentity::from(&base.clone().with_texture_animation(TextureAnimation {
+            slot,
+            frame_ms: ms.try_into().unwrap(),
+            frames: frames.into(),
+        }))
+    };
+    let baseline = animation(1, 50, vec![second.clone(), third.clone()]);
+    assert!(MaterialIdentity::from(&base) != baseline);
+    assert!(animation(0, 50, vec![second.clone(), third.clone()]) != baseline);
+    assert!(animation(1, 100, vec![second.clone(), third.clone()]) != baseline);
+    assert!(animation(1, 50, vec![third, second]) != baseline);
+}
+
+#[test]
 fn cvd_material_preserves_straight_color_for_native_two_pass_shader() {
     let mut tga = vec![0u8; 18];
     tga[2] = 2;

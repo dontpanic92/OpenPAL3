@@ -988,12 +988,12 @@ impl SceProcContext {
                 command!(self, SceCommandStopMusic)
             }
             135 => {
-                // RoleFadeOut
-                nop_command!(self, RoleFadeOut, i32)
+                let role = data_read::i32(self);
+                Some(Box::new(SceCommandRoleFade::new(role, false)))
             }
             136 => {
-                // RoleFadeIn
-                nop_command!(self, RoleFadeIn, i32)
+                let role = data_read::i32(self);
+                Some(Box::new(SceCommandRoleFade::new(role, true)))
             }
             137 => {
                 // IfInTeam
@@ -1002,6 +1002,9 @@ impl SceProcContext {
             138 => {
                 // Enable_SwordSkill
                 nop_command!(self, Enable_SwordSkill, i32)
+            }
+            139 => {
+                command!(self, SceCommandPal3Fog, plane_offset: f32, red: u32, green: u32, blue: u32)
             }
             140 => {
                 // Snow
@@ -1069,6 +1072,18 @@ impl SceProcContext {
             159 => {
                 // InitFlower
                 nop_command!(self, InitFlower)
+            }
+            162 => {
+                let alpha = data_read::f32(self);
+                let blue = data_read::f32(self);
+                let green = data_read::f32(self);
+                let red = data_read::f32(self);
+                let strength = data_read::f32(self);
+                let end = data_read::f32(self);
+                let start = data_read::f32(self);
+                Some(Box::new(SceCommandPal3Fog::depth(
+                    start, end, strength, red, green, blue, alpha,
+                )))
             }
             201 => {
                 // RolePathOut
@@ -1199,6 +1214,57 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn native_fog_and_fade_commands_decode_in_stack_order() {
+        let mut inst = Vec::new();
+        let mut push = |opcode: u16, operands: &[u32]| {
+            inst.extend_from_slice(&opcode.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            for value in operands {
+                inst.extend_from_slice(&value.to_le_bytes());
+            }
+        };
+        push(135, &[42]);
+        push(136, &[43]);
+        push(139, &[255, 128, 0, (-20.0f32).to_bits()]);
+        push(
+            162,
+            &[255., 0., 128., 255., 2., 200., 40.].map(f32::to_bits),
+        );
+        push(162, &[255., 0., 0., 0., 0., 200., 40.].map(f32::to_bits));
+        push(2, &[1]);
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader {
+                id: 1701,
+                offset: 0,
+                name: "test".into(),
+            }],
+            procs: HashMap::from([(
+                1701,
+                SceProc {
+                    id: 1701,
+                    name: "test".into(),
+                    local_vars: vec![],
+                    inst,
+                },
+            )]),
+        });
+        let mut context = SceProcContext::new_from_id(sce, 1701);
+        context.enable_native_pal3();
+        for expected in [
+            "SceCommandRoleFade { role_id: 42, fade_in: false }",
+            "SceCommandRoleFade { role_id: 43, fade_in: true }",
+            "SceCommandPal3Fog(Some(Height { color: [0.0, 0.5019608, 1.0], plane_offset: -20.0, affects_vertex_color: false }))",
+            "SceCommandPal3Fog(Some(Depth { color: [1.0, 0.5019608, 0.0], start: 40.0, end: 200.0, strength: 1.0 }))",
+            "SceCommandPal3Fog(None)",
+            "SceCommandScriptRunMode { mode: Literal(1) }",
+        ] {
+            assert_eq!(context.get_next_cmd().unwrap().debug(), expected);
+        }
+        assert!(context.get_next_cmd().is_none());
+    }
 
     #[test]
     fn native_comparison_operands_preserve_following_commands() {

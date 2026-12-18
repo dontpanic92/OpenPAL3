@@ -17,6 +17,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 fogColor;
     vec4 fogParams;
     vec4 timeParams;
+    vec4 pal3FogParams;
 } perFrameUbo;
 
 layout(set = 1, binding = 0) uniform PerInstanceUbo {
@@ -47,6 +48,7 @@ layout(location = 2) in vec2 inTexCoord;
 layout(location = 0) out vec2 fragTexCoord;
 layout(location = 1) out vec3 fragWorldPos;
 layout(location = 2) out vec3 fragColor;
+layout(location = 3) out float fogVisibility;
 
 mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
                  vec4(0.0, -1.0, 0.0, 0.0),
@@ -56,6 +58,14 @@ mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
 void main() {
     vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
     gl_Position = world * perFrameUbo.view * perFrameUbo.proj * clip;
+    vec4 fog = perFrameUbo.pal3FogParams;
+    fogVisibility = 1.0;
+    if (fog.x == 2.0) {
+        fogVisibility = clamp(1.0 - (world.y + fog.y) / fog.z, 0.0, 1.0);
+    } else if (fog.x == 1.0) {
+        float depth = -(world * perFrameUbo.view).z;
+        fogVisibility = clamp((fog.z - depth) / (fog.z - fog.y) * fog.w, 0.0, 1.0) * fog.w;
+    }
 
     vec3 base = perFrameUbo.ambient.rgb * mat.ambient.rgb
               + perFrameUbo.timeParams.y * mat.emissive.rgb;

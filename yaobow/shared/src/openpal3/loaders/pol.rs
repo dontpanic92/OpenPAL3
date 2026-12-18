@@ -7,7 +7,7 @@ use radiance::comdef::{IEntity, IStaticMeshComponent};
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::{Mat44, Vec3};
 #[cfg(vulkan)]
-use radiance::rendering::{AlphaKind, ShaderProgram};
+use radiance::rendering::{AlphaKind, ShaderProgram, TextureAnimation};
 use radiance::rendering::{
     BlendMode, ComponentFactory, LightMapMaterialDef, MaterialDef, Pal3ActorMaterialDef,
     Pal3GeomMaterialDef, SimpleMaterialDef,
@@ -136,6 +136,61 @@ mod tests {
             assert_eq!(coverage.params().alpha_ref, 245. / 255.);
             assert_eq!(coverage.depth(), DepthMode::TestWrite);
             assert_eq!(passes[1].material.depth(), DepthMode::TestOnly);
+        }
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_pol_animation_uses_numbered_diffuse_frames_and_native_interval() {
+        for (root, path) in [
+            ("PAL3_ASSET_PATH", "/scene/m01/2/2.pol"),
+            ("PAL3A_ASSET_PATH", "/scene/m19/1/1.pol"),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(root).unwrap(), None);
+            let (geometry, _, _) = load_pol_model(&vfs, path).unwrap();
+            let material = geometry
+                .iter()
+                .map(|g| &g.material)
+                .find(|m| {
+                    m.texture_animation().is_some_and(|animation| {
+                        m.textures()[animation.slot]
+                            .name()
+                            .to_ascii_lowercase()
+                            .ends_with("/w0001.dds")
+                    })
+                })
+                .unwrap_or_else(|| panic!("{path} has authored animated POL diffuse textures"));
+            let animation = material.texture_animation().unwrap();
+            assert_eq!(material.program(), ShaderProgram::Pal3Lightmap);
+            assert_eq!(animation.slot, 1);
+            assert_eq!(animation.frame_ms.get(), 50);
+            assert_eq!(animation.frames.len(), 29);
+            assert!(animation.frames[0].name().ends_with("/w0002.dds"));
+            assert!(animation.frames[28].name().ends_with("/w0030.dds"));
+
+            let mut pol = read_pol(&mut BufReader::new(vfs.open(path).unwrap())).unwrap();
+            let subset = pol
+                .meshes
+                .iter_mut()
+                .flat_map(|mesh| &mut mesh.material_info)
+                .find(|subset| {
+                    subset.texture_names.get(1).is_some_and(|name| {
+                        name.as_str()
+                            .unwrap()
+                            .to_ascii_lowercase()
+                            .starts_with("w0001.")
+                    })
+                })
+                .unwrap();
+            subset.use_alpha = 3;
+            let material = load_material(subset, false, &vfs, path);
+            assert!(material.texture_animation().is_some());
+            assert_eq!(
+                material.blend(),
+                BlendMode::AlphaTest,
+                "{root}: animated DXT3 overrides additive"
+            );
         }
     }
 
@@ -366,6 +421,7 @@ fn pol_alpha_blend_pass(coverage: &Geometry) -> Option<Geometry> {
     };
     if material.blend() != BlendMode::AlphaTest
         || (!params.pal3_vertex_color
+            && material.texture_animation().is_none()
             && params.tint[3] >= opaque_threshold
             && coverage
                 .material
@@ -451,8 +507,15 @@ fn load_material<P: AsRef<Path>>(
         .collect();
 
     #[cfg(vulkan)]
+    let (animation, dxt3) = load_texture_animation(vfs, &texture_paths)
+        .map_or((None, false), |(animation, dxt3)| (Some(animation), dxt3));
+    let alpha = material.use_alpha;
+    #[cfg(vulkan)]
+    let alpha = if dxt3 { 1 } else { alpha };
+
+    #[cfg(vulkan)]
     if let [atlas, diffuse] = texture_paths.as_slice()
-        && material.use_alpha <= 3
+        && alpha <= 3
     {
         let baked = LightMapMaterialDef::create_pal3(
             [atlas.to_str().unwrap(), diffuse.to_str().unwrap()],
@@ -466,7 +529,12 @@ fn load_material<P: AsRef<Path>>(
         params
             .emissive
             .copy_from_slice(&material.unknown_68[12..16]);
-        return match material.use_alpha {
+        let baked = if let Some(animation) = animation {
+            baked.with_texture_animation(animation)
+        } else {
+            baked
+        };
+        return match alpha {
             1 => {
                 params.alpha_ref = 245. / 255.;
                 baked.with_blend(BlendMode::AlphaTest).with_params(params)
@@ -477,7 +545,7 @@ fn load_material<P: AsRef<Path>>(
         };
     }
 
-    let blend = if material.use_alpha == 0 {
+    let blend = if alpha == 0 {
         BlendMode::Opaque
     } else {
         BlendMode::AlphaTest
@@ -492,6 +560,11 @@ fn load_material<P: AsRef<Path>>(
         return geom.with_blend(blend);
         #[cfg(vulkan)]
         {
+            let geom = if let Some(animation) = animation {
+                geom.with_texture_animation(animation)
+            } else {
+                geom
+            };
             let mut params = *geom.params();
             // Standard POL subsets retain their initialized local origin (+0x9c).
             params.pal3_light_sample = Some([0.; 3]);
@@ -521,6 +594,53 @@ fn load_material<P: AsRef<Path>>(
         // for PAL4's dark caves; PAL3 opts out via ambient_floor = 0.0.)
         .with_lightmap_params(1.333, 0.0)
     }
+}
+
+#[cfg(vulkan)]
+fn load_texture_animation(vfs: &MiniFs, textures: &[PathBuf]) -> Option<(TextureAnimation, bool)> {
+    use std::{io::Read, num::NonZeroU32};
+
+    let (slot, texture) = match textures {
+        [texture] => (0, texture),
+        [_, texture] => (1, texture),
+        _ => return None,
+    };
+    let prefix = texture.file_stem()?.to_str()?.strip_suffix("01")?;
+    let cfg_path = texture.with_file_name(format!("{prefix}_cfg.txt"));
+    let cfg = vfs.read_to_end(cfg_path).ok()?;
+    let mut fields = std::str::from_utf8(&cfg).ok()?.split_ascii_whitespace();
+    let count: u16 = fields.next()?.parse().ok()?;
+    let frame_ms: NonZeroU32 = fields.next()?.parse().ok()?;
+    if count == 0 {
+        return None;
+    }
+
+    let mut header = [0; 88];
+    let dxt3 = vfs.open(texture).ok()?.read_exact(&mut header).is_ok()
+        && &header[..4] == b"DDS "
+        && &header[84..] == b"DXT3";
+    let frames = (2..=count)
+        .map(|index| {
+            let dds = texture.with_file_name(format!("{prefix}{index:02}.dds"));
+            let tga = dds.with_extension("tga");
+            let frame = if vfs.open(&dds).is_ok() { dds } else { tga };
+            let reader = vfs.open(&frame).ok()?;
+            let material = Pal3GeomMaterialDef::create(frame.to_str()?, |_| Some(reader));
+            let texture = material.textures().first()?;
+            texture
+                .with_image(|image| image.is_some())
+                .then(|| texture.clone())
+        })
+        .collect::<Option<Vec<_>>>()?;
+
+    Some((
+        TextureAnimation {
+            slot,
+            frame_ms,
+            frames: frames.into(),
+        },
+        dxt3,
+    ))
 }
 
 fn create_geometry(

@@ -14,6 +14,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 fogColor;
     vec4 fogParams;
     vec4 timeParams; // y = scene emissive factor
+    vec4 pal3FogParams;
 } scene;
 
 layout(set = 1, binding = 0) uniform PerInstanceUbo {
@@ -41,6 +42,7 @@ layout(location = 1) out vec2 lightmapUv;
 layout(location = 2) out vec3 worldPos;
 layout(location = 3) out vec3 pointColor;
 layout(location = 4) flat out vec2 pointCoverage; // x = present, y = COLOR.a
+layout(location = 5) out float fogVisibility;
 
 const mat4 clip = mat4(vec4(1, 0, 0, 0), vec4(0, -1, 0, 0),
                        vec4(0, 0, 0.5, 0.5), vec4(0, 0, 0, 1));
@@ -48,6 +50,14 @@ const mat4 clip = mat4(vec4(1, 0, 0, 0), vec4(0, -1, 0, 0),
 void main() {
     vec4 world = vec4(position, 1.0) * instance.model;
     gl_Position = world * scene.view * scene.proj * clip;
+    vec4 fog = scene.pal3FogParams;
+    fogVisibility = 1.0;
+    if (fog.x == 2.0) {
+        fogVisibility = clamp(1.0 - (world.y + fog.y) / fog.z, 0.0, 1.0);
+    } else if (fog.x == 1.0) {
+        float depth = -(world * scene.view).z;
+        fogVisibility = clamp((fog.z - depth) / (fog.z - fog.y) * fog.w, 0.0, 1.0) * fog.w;
+    }
     worldPos = world.xyz;
     diffuseUv = diffuseIn * mat.uv_xform.xy + mat.uv_xform.zw;
     lightmapUv = lightmapIn;

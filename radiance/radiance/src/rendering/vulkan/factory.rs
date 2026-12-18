@@ -77,6 +77,7 @@ struct MaterialIdentity {
     key: MaterialKey,
     texture_names: Vec<String>,
     samplers: Vec<crate::rendering::SamplerDef>,
+    texture_animation: Option<(usize, u32, Vec<String>)>,
     params: MaterialParamsBits,
     /// When `Some`, this material was explicitly opted out of cache
     /// de-duplication via `MaterialDef::make_unique`. The nonce is part
@@ -96,6 +97,17 @@ impl MaterialIdentity {
                 .map(|t| t.cache_key().to_string())
                 .collect(),
             samplers: def.samplers().to_vec(),
+            texture_animation: def.texture_animation().map(|animation| {
+                (
+                    animation.slot,
+                    animation.frame_ms.get(),
+                    animation
+                        .frames
+                        .iter()
+                        .map(|texture| texture.cache_key().to_string())
+                        .collect(),
+                )
+            }),
             params: MaterialParamsBits::from(def.params()),
             unique_nonce: def.unique_nonce(),
         }

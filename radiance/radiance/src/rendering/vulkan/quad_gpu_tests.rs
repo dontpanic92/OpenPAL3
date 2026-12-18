@@ -1165,7 +1165,7 @@ fn check_pal3_pol(
     use crate::{
         math::{Mat44, Vec3},
         rendering::LightMapMaterialDef,
-        scene::SceneLightShading,
+        scene::{Pal3Fog, SceneLightShading},
     };
     use image::{DynamicImage, ImageFormat, RgbaImage};
     use std::io::Cursor;
@@ -1201,8 +1201,12 @@ fn check_pal3_pol(
     let mut per_frame = PerFrameUniformBuffer::new(&identity, &identity);
     per_frame.set_lighting([0.1, 0., 0.], &[]);
     per_frame.set_pal3_emissive_factor(0.5);
-    let ubo =
-        Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame]).unwrap();
+    let mut ubo = Buffer::new_dynamic_buffer_with_data(
+        allocator,
+        BufferType::Uniform,
+        std::slice::from_ref(&per_frame),
+    )
+    .unwrap();
     let frame_sets = descriptors
         .allocate_per_frame_descriptor_sets(std::slice::from_ref(&ubo))
         .unwrap();
@@ -1227,7 +1231,9 @@ fn check_pal3_pol(
         ..strongest
     });
     lights.push(strongest);
-    let mut render = |base: &MaterialDef, mode, u, normal_z, lights: &[SceneLightShading]| {
+    let mut render = |base: &MaterialDef, mode, u, normal_z, lights: &[_], (elapsed_ms, fog)| {
+        per_frame.set_pal3_fog(fog);
+        ubo.copy_memory_from(std::slice::from_ref(&per_frame));
         let baked = base.program() == ShaderProgram::Pal3Lightmap;
         let mut world = identity;
         if !baked {
@@ -1314,6 +1320,7 @@ fn check_pal3_pol(
             objects.push((material, object));
         }
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
+        frame.set_elapsed_ms(elapsed_ms);
         let visible: Vec<_> = objects
             .iter()
             .map(|(_, object)| (object.clone(), world))
@@ -1336,7 +1343,7 @@ fn check_pal3_pol(
                     &[
                         frame_sets[0],
                         frame.descriptor_set(),
-                        object.vk_descriptor_set(),
+                        frame.texture_set(object),
                         frame.material_descriptor_set(material),
                     ],
                     &[frame.get_offset(object.dub_index()) as u32],
@@ -1361,63 +1368,168 @@ fn check_pal3_pol(
         (1.625, BlendMode::Screen, true, 1., [112, 107, 121, 168]),
         (1.625, BlendMode::Additive, true, 1., [120, 120, 140, 208]),
     ] {
-        let pixels = render(&base, mode, u, normal_z, if lit { &lights } else { &[] });
+        let pixels = render(
+            &base,
+            mode,
+            u,
+            normal_z,
+            if lit { &lights } else { &[] },
+            (0, None),
+        );
         for pixel in pixels.chunks_exact(4) {
             assert!(
                 pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
                 "u={u} mode={mode:?} lit={lit} normal={normal_z} actual={pixel:?} expected={expected:?}"
             );
         }
+    }
 
-        let unbaked = MaterialDef::builder(ShaderProgram::Pal3Geom)
-            .textures_with_samplers(vec![base.textures()[1].clone()], vec![SamplerDef::DEFAULT])
-            .params(crate::rendering::MaterialParams {
-                emissive: [0.1, 0.2, 0.3, 1.],
-                pal3_light_sample: Some([0.; 3]),
-                ..*base.params()
-            })
-            .build()
-            .with_cull(CullMode::None);
-        let scene_lights = [
-            SceneLightShading {
-                // Distance is 500 in the scaled mesh's space, giving attenuation 1/2.
-                attenuation: [1., 0., 4e-6],
-                affects_pal3_lightmap: false,
-                ..strongest
-            },
-            SceneLightShading {
-                diffuse: [0., 0.2, 0.],
-                ambient: [0., 0., 0.2],
-                attenuation: [1., 0., 0.],
-                affects_pal3_lightmap: false,
-                ..strongest
-            },
-        ];
-        for (u, count, vertex_color, expected) in [
-            (1.125, 0, false, [20_u8, 8, 6, 250]),
-            (1.125, 1, false, [35, 24, 10, 250]),
-            (1.125, 2, false, [55, 40, 20, 250]),
-            (1.375, 0, false, [20, 24, 33, 168]),
-            (1.875, 0, false, [20, 40, 60, 80]),
-            (1.125, 2, true, [100, 20, 30, 250]),
+    let unbaked = MaterialDef::builder(ShaderProgram::Pal3Geom)
+        .textures_with_samplers(vec![base.textures()[1].clone()], vec![SamplerDef::DEFAULT])
+        .params(crate::rendering::MaterialParams {
+            emissive: [0.1, 0.2, 0.3, 1.],
+            pal3_light_sample: Some([0.; 3]),
+            ..*base.params()
+        })
+        .build()
+        .with_cull(CullMode::None);
+    let scene_lights = [
+        SceneLightShading {
+            // Distance is 500 in the scaled mesh's space, giving attenuation 1/2.
+            attenuation: [1., 0., 4e-6],
+            affects_pal3_lightmap: false,
+            ..strongest
+        },
+        SceneLightShading {
+            diffuse: [0., 0.2, 0.],
+            ambient: [0., 0., 0.2],
+            attenuation: [1., 0., 0.],
+            affects_pal3_lightmap: false,
+            ..strongest
+        },
+    ];
+    for (u, count, vertex_color, expected) in [
+        (1.125, 0, false, [20_u8, 8, 6, 250]),
+        (1.125, 1, false, [35, 24, 10, 250]),
+        (1.125, 2, false, [55, 40, 20, 250]),
+        (1.375, 0, false, [20, 24, 33, 168]),
+        (1.875, 0, false, [20, 40, 60, 80]),
+        (1.125, 2, true, [100, 20, 30, 250]),
+    ] {
+        let material = unbaked
+            .clone()
+            .with_params(crate::rendering::MaterialParams {
+                pal3_vertex_color: vertex_color,
+                ..*unbaked.params()
+            });
+        let pixels = render(
+            &material,
+            BlendMode::AlphaTest,
+            u,
+            0.5,
+            &scene_lights[..count],
+            (0, None),
+        );
+        for pixel in pixels.chunks_exact(4) {
+            assert!(
+                pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "u={u} count={count} vertex_color={vertex_color} actual={pixel:?} expected={expected:?}"
+            );
+        }
+    }
+    let second = TextureStore::get_or_update_straight("test::pal3-animated-diffuse", || {
+        RgbaImage::from_raw(1, 1, vec![100, 200, 40, 128])
+    });
+    let animated = unbaked
+        .clone()
+        .with_texture_animation(crate::rendering::TextureAnimation {
+            slot: 0,
+            frame_ms: 50.try_into().unwrap(),
+            frames: vec![second].into(),
+        });
+    for (time, expected) in [
+        (49, [20_u8, 8, 6, 250]),
+        (50, [15, 30, 33, 168]),
+        (100, [20, 8, 6, 250]),
+    ] {
+        let pixels = render(
+            &animated,
+            BlendMode::AlphaTest,
+            1.125,
+            0.5,
+            &[],
+            (time, None),
+        );
+        for pixel in pixels.chunks_exact(4) {
+            assert!(
+                pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "at {time} ms: actual={pixel:?} expected={expected:?}"
+            );
+        }
+    }
+
+    let height = Pal3Fog::Height {
+        color: [1., 0., 0.],
+        plane_offset: 50.,
+        affects_vertex_color: false,
+    };
+    let depth = Pal3Fog::Depth {
+        color: [1., 0., 0.],
+        start: -100.,
+        end: 100.,
+        strength: 0.5,
+    };
+    for (definition, clear) in [(&base, [100u8, 80, 80]), (&unbaked, [20, 8, 6])] {
+        for (fog, exempt, visibility) in [
+            (Some(height), false, 0.5),
+            (Some(depth), false, 0.125),
+            (Some(depth), true, 1.),
+            (None, false, 1.),
         ] {
-            let material = unbaked
+            let material = definition
                 .clone()
                 .with_params(crate::rendering::MaterialParams {
-                    pal3_vertex_color: vertex_color,
-                    ..*unbaked.params()
+                    fog_exempt: exempt,
+                    ..*definition.params()
                 });
+            let pixels = render(&material, BlendMode::AlphaTest, 1.125, 0.5, &[], (0, fog));
+            let rgb = std::array::from_fn::<_, 3, _>(|channel| {
+                let fog = if channel == 0 { 255. } else { 0. };
+                (fog * (1. - visibility) + f32::from(clear[channel]) * visibility).round() as u8
+            });
+            for pixel in pixels.chunks_exact(4) {
+                assert!(
+                    pixel[..3].iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 3) && pixel[3] == 250,
+                    "{fog:?} exempt={exempt}: {pixel:?} != {rgb:?}"
+                );
+            }
+        }
+        let colored = unbaked
+            .clone()
+            .with_params(crate::rendering::MaterialParams {
+                pal3_vertex_color: true,
+                ..*unbaked.params()
+            });
+        for (affects_vertex_color, expected) in
+            [(false, [100u8, 20, 30, 250]), (true, [178, 10, 15, 250])]
+        {
+            let fog = Pal3Fog::Height {
+                color: [1., 0., 0.],
+                plane_offset: 50.,
+                affects_vertex_color,
+            };
             let pixels = render(
-                &material,
+                &colored,
                 BlendMode::AlphaTest,
-                u,
+                1.125,
                 0.5,
-                &scene_lights[..count],
+                &[],
+                (0, Some(fog)),
             );
             for pixel in pixels.chunks_exact(4) {
                 assert!(
-                    pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
-                    "u={u} count={count} vertex_color={vertex_color} actual={pixel:?} expected={expected:?}"
+                    pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 2),
+                    "vertex color fog={affects_vertex_color}: {pixel:?} != {expected:?}"
                 );
             }
         }
@@ -1767,7 +1879,7 @@ fn check_actor_sampling(
         comdef::IEntityExt,
         math::{Mat44, Vec3},
         rendering::Pal3ActorMaterialDef,
-        scene::{CoreEntity, SceneLightShading},
+        scene::{CoreEntity, Pal3Fog, SceneLightShading},
     };
     use std::io::Cursor;
 
@@ -1814,7 +1926,16 @@ fn check_actor_sampling(
     let dark_ubo =
         Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[unlit_scene])
             .unwrap();
-    let ubos = [ubo, dark_ubo];
+    let mut fog_scene = PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
+    fog_scene.set_lighting([1.; 3], &[]);
+    fog_scene.set_pal3_fog(Some(Pal3Fog::Height {
+        color: [0., 1., 0.],
+        plane_offset: 101.,
+        affects_vertex_color: false,
+    }));
+    let fog_ubo =
+        Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[fog_scene]).unwrap();
+    let ubos = [ubo, dark_ubo, fog_ubo];
     let frame_sets = descriptors
         .allocate_per_frame_descriptor_sets(&ubos)
         .unwrap();
@@ -1855,15 +1976,16 @@ fn check_actor_sampling(
             ..scene_lights[16]
         },
     ];
-    for (u, alpha, native_light_count, expected) in [
-        (0.25f32, None, None, [255, 0, 0, 255]),
-        (0.5, None, None, [74, 20, 94, 168]),
-        (0.75, None, None, [20, 40, 60, 80]),
-        (0.5, Some(0.5), None, [47, 30, 77, 124]),
-        (0.25, None, Some(0), [26, 0, 0, 255]),
-        (0.25, None, Some(1), [121, 0, 0, 255]),
-        (0.25, None, Some(2), [147, 0, 0, 255]),
-        (0.25, None, Some(3), [198, 0, 0, 255]),
+    for (u, alpha, native_light_count, fog, expected) in [
+        (0.25f32, None, None, false, [255, 0, 0, 255]),
+        (0.5, None, None, false, [74, 20, 94, 168]),
+        (0.75, None, None, false, [20, 40, 60, 80]),
+        (0.5, Some(0.5), None, false, [47, 30, 77, 124]),
+        (0.25, None, Some(0), false, [26, 0, 0, 255]),
+        (0.25, None, Some(1), false, [121, 0, 0, 255]),
+        (0.25, None, Some(2), false, [147, 0, 0, 255]),
+        (0.25, None, Some(3), false, [198, 0, 0, 255]),
+        (0.5, None, None, true, [10, 148, 30, 168]),
     ] {
         let authored = native_light_count.is_some();
         let material = if authored {
@@ -1943,7 +2065,7 @@ fn check_actor_sampling(
                 pipeline.pipeline_layout().vk_pipeline_layout(),
                 0,
                 &[
-                    frame_sets[usize::from(authored)],
+                    frame_sets[if fog { 2 } else { usize::from(authored) }],
                     frame.descriptor_set(),
                     object.vk_descriptor_set(),
                     frame.material_descriptor_set(&material),

@@ -118,6 +118,21 @@ impl Fog {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pal3Fog {
+    Height {
+        color: [f32; 3],
+        plane_offset: f32,
+        affects_vertex_color: bool,
+    },
+    Depth {
+        color: [f32; 3],
+        start: f32,
+        end: f32,
+        strength: f32,
+    },
+}
+
 /// Per-scene post-process bloom ("Glow"), modeled on PAL5's `glow.psh`
 /// pipeline: bright-pass `max(color - threshold, 0) / (1 - threshold)` into a
 /// 512×512 target, `blur_iterations` symmetric ping-pong bilinear 2×2 box-blur
@@ -165,6 +180,7 @@ pub struct SceneLighting {
     /// blend their result toward [`Fog::color`] with view-space depth. `None`
     /// (the default) disables fog entirely, leaving PAL3/PAL4 unchanged.
     pub fog: Option<Fog>,
+    pub pal3_fog: Option<Pal3Fog>,
     /// Optional post-process bloom applied to the 3D scene before UI/ImGui.
     pub bloom: Option<Bloom>,
 }
@@ -178,6 +194,7 @@ impl SceneLighting {
             sun: None,
             sun_casts_shadows: true,
             fog: None,
+            pal3_fog: None,
             bloom: None,
         }
     }
@@ -192,6 +209,7 @@ impl SceneLighting {
             sun: Some(sun),
             sun_casts_shadows: true,
             fog: None,
+            pal3_fog: None,
             bloom: None,
         }
     }

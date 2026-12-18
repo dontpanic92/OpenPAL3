@@ -82,6 +82,7 @@ pub(super) struct DrawFrame {
     used_objects: HashSet<usize>,
     used_materials: HashSet<usize>,
     instances: Vec<(usize, PerInstanceUniformBuffer)>,
+    elapsed_ms: u64,
     #[cfg(test)]
     pub(super) quad_failure: Option<QuadPrepareFailure>,
 }
@@ -116,9 +117,21 @@ impl DrawFrame {
             used_objects: HashSet::new(),
             used_materials: HashSet::new(),
             instances: Vec::new(),
+            elapsed_ms: 0,
             #[cfg(test)]
             quad_failure: None,
         }
+    }
+
+    pub(super) fn set_elapsed_ms(&mut self, elapsed_ms: u64) {
+        self.elapsed_ms = elapsed_ms;
+    }
+
+    pub(super) fn texture_set(&self, object: &VulkanRenderObject) -> vk::DescriptorSet {
+        object
+            .material()
+            .animated_texture_set(self.elapsed_ms)
+            .unwrap_or_else(|| object.vk_descriptor_set())
     }
 
     #[cfg(test)]

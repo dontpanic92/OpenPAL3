@@ -13,6 +13,7 @@ use radiance::{
     input::{InputEngine, Key},
     math::{Mat44, Vec3},
     radiance::UiManager,
+    scene::Pal3Fog,
 };
 use radiance_scripting::UiManagerImmediateExt;
 
@@ -105,6 +106,7 @@ pub struct SceState {
     context: SceExecutionContext,
     run_mode: i32,
     curtain: f32,
+    pal3_fog: Option<Pal3Fog>,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -188,6 +190,14 @@ fn damage_number_alpha(elapsed: f32) -> f32 {
 }
 
 impl SceState {
+    fn apply_pal3_fog(&self, manager: &ISceneManager) {
+        if let Some(scene) = manager.scene() {
+            let mut lighting = scene.lighting().clone();
+            lighting.pal3_fog = self.pal3_fog;
+            scene.set_lighting(lighting);
+        }
+    }
+
     pub fn new(
         input_engine: Rc<RefCell<dyn InputEngine>>,
         audio_engine: Rc<dyn AudioEngine>,
@@ -229,6 +239,7 @@ impl SceState {
             reward_notices: vec![],
             hazard_damage_feedback: vec![],
             emotion_marks: emote::EmotionMarks::default(),
+            pal3_fog: None,
             pending_hide_and_seek_entry: false,
             pending_appraisal_entry: false,
             appraisal_active: false,

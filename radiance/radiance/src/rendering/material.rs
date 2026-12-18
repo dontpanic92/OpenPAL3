@@ -173,6 +173,14 @@ pub struct MaterialKey {
 }
 
 #[derive(Clone)]
+pub struct TextureAnimation {
+    pub slot: usize,
+    pub frame_ms: std::num::NonZeroU32,
+    /// Additional frames; the material's slot texture is frame zero.
+    pub frames: Arc<[Arc<TextureDef>]>,
+}
+
+#[derive(Clone)]
 pub struct MaterialDef {
     debug_name: String,
     program: ShaderProgram,
@@ -182,6 +190,7 @@ pub struct MaterialDef {
     blend: BlendMode,
     depth: DepthMode,
     cull: CullMode,
+    texture_animation: Option<TextureAnimation>,
     /// Optional nonce that opts this material out of the renderer's
     /// `MaterialIdentity` cache. When `Some`, two `MaterialDef`s that
     /// are otherwise identical (same textures, same params) still
@@ -224,6 +233,16 @@ impl MaterialDef {
 
     pub fn textures(&self) -> &[Arc<TextureDef>] {
         &self.textures
+    }
+
+    pub fn texture_animation(&self) -> Option<&TextureAnimation> {
+        self.texture_animation.as_ref()
+    }
+
+    pub fn with_texture_animation(mut self, animation: TextureAnimation) -> Self {
+        assert!(animation.slot < self.textures.len());
+        self.texture_animation = Some(animation);
+        self
     }
 
     /// Per-texture-binding sampler descriptions. Always the same length
@@ -477,6 +496,7 @@ impl MaterialDefBuilder {
             blend: self.blend,
             depth: self.depth,
             cull: self.cull,
+            texture_animation: None,
             unique_nonce: None,
         }
     }

@@ -167,6 +167,8 @@ pub struct PerFrameUniformBuffer {
     /// pre-existing field — which the lit/terrain/simple shaders declare up
     /// to `fogParams` — are unchanged.
     time_params: [f32; 4],
+    pal3_fog_params: [f32; 4],
+    pal3_fog_color: [f32; 4],
 }
 
 /// Maximum point lights exposed through the generic per-frame array. PAL3's
@@ -189,6 +191,8 @@ impl PerFrameUniformBuffer {
             fog_color: [0.0; 4],
             fog_params: [0.0; 4],
             time_params: [0.0; 4],
+            pal3_fog_params: [0.0; 4],
+            pal3_fog_color: [0.0; 4],
         }
     }
 
@@ -277,6 +281,34 @@ impl PerFrameUniformBuffer {
 
     pub fn set_pal3_emissive_factor(&mut self, factor: f32) {
         self.time_params[1] = factor;
+    }
+
+    pub fn set_pal3_fog(&mut self, fog: Option<crate::scene::Pal3Fog>) {
+        use crate::scene::Pal3Fog;
+        let (params, color) = match fog {
+            Some(Pal3Fog::Height {
+                color,
+                plane_offset,
+                affects_vertex_color,
+            }) => (
+                [
+                    2.,
+                    plane_offset,
+                    100.,
+                    if affects_vertex_color { 1. } else { 0. },
+                ],
+                color,
+            ),
+            Some(Pal3Fog::Depth {
+                color,
+                start,
+                end,
+                strength,
+            }) => ([1., start, end, strength], color),
+            None => ([0.; 4], [0.; 3]),
+        };
+        self.pal3_fog_params = params;
+        self.pal3_fog_color = [color[0], color[1], color[2], 0.];
     }
 }
 
