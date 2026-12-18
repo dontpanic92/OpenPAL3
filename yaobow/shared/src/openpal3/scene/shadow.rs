@@ -14,8 +14,7 @@ use radiance::scene::CoreEntity;
 /// Entity name of the attached blob shadow child.
 pub const ROLE_SHADOW_ENTITY_NAME: &str = "ROLE_SHADOW";
 
-/// Half-width of the shadow quad, in role local space. The blob spans
-/// `2 * RADIUS` on each axis; tuned to roughly cover a character footprint.
+/// Reference half-width of the mesh before the role or stage sizes it.
 const RADIUS: f32 = 30.0;
 
 /// Small upward bias so the disc renders just above the ground plane and
@@ -67,6 +66,18 @@ pub fn build_role_shadow(
     Some(entity)
 }
 
+/// Model bind (PAL3 0x41262c, PAL3A 0x410877) caches 0.4 times the horizontal
+/// collision diagonal. The adventure draw caps that value at 24, then scales by 2.5.
+pub(super) fn fit_world_role_shadow(shadow: &ComRc<IEntity>, min: Vec3, max: Vec3) {
+    let extent_x = max.x - min.x;
+    let extent_z = max.z - min.z;
+    if !extent_x.is_finite() || !extent_z.is_finite() || extent_x < 0. || extent_z < 0. {
+        return;
+    }
+    let radius = (0.4 * extent_x.hypot(extent_z)).min(24.) * 2.5;
+    set_blob_radius(shadow, radius);
+}
+
 /// Stage setup (PAL3 0x511fc0, PAL3A 0x505ed6) uses full OBBox widths as inputs.
 /// The absent-slot default is not a minimum for an occupied slot.
 pub(crate) fn fit_battle_role_shadow(shadow: &ComRc<IEntity>, min: Vec3, max: Vec3) {
@@ -75,7 +86,11 @@ pub(crate) fn fit_battle_role_shadow(shadow: &ComRc<IEntity>, min: Vec3, max: Ve
     if !extent_x.is_finite() || !extent_z.is_finite() || extent_x < 0. || extent_z < 0. {
         return;
     }
-    let scale = extent_x.min(extent_z) / RADIUS;
+    set_blob_radius(shadow, extent_x.min(extent_z));
+}
+
+fn set_blob_radius(shadow: &ComRc<IEntity>, radius: f32) {
+    let scale = radius / RADIUS;
     let mut matrix = Mat44::new_identity();
     matrix[0][0] = scale;
     matrix[2][2] = scale;
@@ -113,5 +128,55 @@ mod tests {
         assert!((matrix[0][0] * RADIUS - 0.2).abs() < 1e-6);
         assert!((matrix[2][2] * RADIUS - 0.2).abs() < 1e-6);
         assert_eq!(matrix[1][3] + matrix[1][1] * Y_BIAS, 20.5);
+    }
+
+    #[test]
+    fn world_shadow_uses_the_bound_diagonal_and_caps_large_roles() {
+        let shadow = CoreEntity::create(ROLE_SHADOW_ENTITY_NAME.to_string(), true);
+        for (extent_x, extent_z, expected) in [(12., 16., 20.), (80., 60., 60.)] {
+            fit_world_role_shadow(
+                &shadow,
+                Vec3::new(0., 0., 0.),
+                Vec3::new(extent_x, 100., extent_z),
+            );
+            let m = *shadow.transform().borrow().matrix();
+            assert!((m[0][0] * RADIUS - expected).abs() < 1e-5);
+            assert!((m[2][2] * RADIUS - expected).abs() < 1e-5);
+            assert_eq!(m[1][1] * Y_BIAS + m[1][3], 1.);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_world_roles_keep_their_bind_shadow_when_the_clip_changes() {
+        use super::super::{RoleController, create_mv3_entity, mechanism_tests::UnusedFactory};
+        use crate::{GameType, openpal3::asset_manager::AssetManager};
+
+        for (game, path) in [
+            (GameType::PAL3, "PAL3_ASSET_PATH"),
+            (GameType::PAL3A, "PAL3A_ASSET_PATH"),
+        ] {
+            let assets = Rc::new(AssetManager::new_for_game(
+                Rc::new(UnusedFactory),
+                Rc::new(packfs::init_virtual_fs(std::env::var(path).unwrap(), None)),
+                game,
+            ));
+            let entity = create_mv3_entity(assets, "101", "c01", "player".into(), true).unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            let (min, max) = role.collision_bounds().unwrap();
+            let expected = (max.x - min.x).hypot(max.z - min.z).min(60.);
+            let shadow = entity
+                .children()
+                .into_iter()
+                .find(|child| child.name() == ROLE_SHADOW_ENTITY_NAME)
+                .expect("shipped blob texture");
+            let radius = || shadow.transform().borrow().matrix()[0][0] * RADIUS;
+            assert!((radius() - expected).abs() < 1e-5, "{path}");
+            role.set_active(true);
+            role.walk();
+            assert_eq!(role.active_animation_name(), "c02");
+            assert!((radius() - expected).abs() < 1e-5, "{path}");
+        }
     }
 }

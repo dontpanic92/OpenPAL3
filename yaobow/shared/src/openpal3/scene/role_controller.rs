@@ -57,18 +57,21 @@ pub fn create_mv3_entity(
     visible: bool,
 ) -> Result<ComRc<IEntity>, EntityError> {
     let entity = CoreEntity::create(name, visible);
+    let controller = RoleController::new(entity.clone(), asset_mgr.clone(), role_name, idle_anim)?;
 
+    // The originals cache the contact radius at initial role setup, not on clip selection.
+    let shadow = asset_mgr.build_role_shadow();
+    if let Some(shadow) = &shadow
+        && asset_mgr.game().is_pal3_family()
+        && let Some((min, max)) = controller.collision_bounds()
+    {
+        super::shadow::fit_world_role_shadow(shadow, min, max);
+    }
     entity.add_component(
         IRoleController::uuid(),
-        crosscom::ComRc::from_object(RoleController::new(
-            entity.clone(),
-            asset_mgr.clone(),
-            role_name,
-            idle_anim,
-        )?),
+        crosscom::ComRc::from_object(controller),
     );
-
-    if let Some(shadow) = asset_mgr.build_role_shadow() {
+    if let Some(shadow) = shadow {
         entity.attach(shadow);
     }
 
