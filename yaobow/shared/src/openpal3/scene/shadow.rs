@@ -8,8 +8,14 @@ use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{IEntity, IEntityExt, IStaticMeshComponent};
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::{Mat44, Vec3};
-use radiance::rendering::{BlendMode, ComponentFactory, SimpleMaterialDef};
+use radiance::rendering::{
+    BlendMode, ComponentFactory, MaterialDef, ShaderProgram, SimpleMaterialDef, TextureStore,
+};
+#[cfg(vulkan)]
+use radiance::rendering::{CullMode, MaterialParams, RenderingComponent, UploadBatchGuard};
 use radiance::scene::CoreEntity;
+
+use crate::GameType;
 
 /// Entity name of the attached blob shadow child.
 pub const ROLE_SHADOW_ENTITY_NAME: &str = "ROLE_SHADOW";
@@ -30,6 +36,7 @@ pub fn build_role_shadow(
     factory: &Rc<dyn ComponentFactory>,
     vfs: &MiniFs,
     basedata_path: &Path,
+    game: GameType,
 ) -> Option<ComRc<IEntity>> {
     let image = load_texture(vfs, &basedata_path.join("shadow.tga"))
         .or_else(|| load_texture(vfs, &basedata_path.join("shadow.dds")))?;
@@ -49,9 +56,21 @@ pub fn build_role_shadow(
     // Double-sided so the disc shows regardless of cull winding / facing.
     let indices: Vec<u32> = vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2];
 
-    let material = SimpleMaterialDef::create_with_image("role_shadow", Some(image))
-        .with_blend(BlendMode::Multiply)
-        .make_unique();
+    let material = if game == GameType::PAL3A {
+        let texture = TextureStore::get_or_update_straight("pal3a_role_shadow", || Some(image));
+        #[cfg(vulkan)]
+        let program = ShaderProgram::Pal3aShadow;
+        #[cfg(not(vulkan))]
+        let program = ShaderProgram::TexturedNoLight;
+        MaterialDef::builder(program)
+            .textures(vec![texture])
+            .blend(BlendMode::InverseAlphaBlend)
+            .build()
+    } else {
+        SimpleMaterialDef::create_with_image("role_shadow", Some(image))
+            .with_blend(BlendMode::Multiply)
+    }
+    .make_unique();
     let geometry = Geometry::new(
         &verts,
         None,
@@ -64,6 +83,128 @@ pub fn build_role_shadow(
     let mesh = StaticMeshComponent::new(entity.clone(), vec![geometry], factory.clone());
     entity.add_component(IStaticMeshComponent::uuid(), ComRc::from_object(mesh));
     Some(entity)
+}
+
+/// One Ghost Hunt action 6705. The frame effect replaces the controlled role's
+/// blob until it expires, and uses the same quad and inherited role transform.
+#[cfg(vulkan)]
+pub struct Pal3aShadowFrames {
+    shadow: ComRc<IEntity>,
+    authored: Option<Rc<RenderingComponent>>,
+    draws: [Rc<RenderingComponent>; 8],
+    frame: usize,
+    frame_elapsed: f32,
+    remaining: f32,
+}
+
+#[cfg(vulkan)]
+impl Pal3aShadowFrames {
+    pub(crate) fn start(
+        factory: &Rc<dyn ComponentFactory>,
+        vfs: &MiniFs,
+        basedata_path: &Path,
+        role: &ComRc<IEntity>,
+    ) -> Option<Self> {
+        let shadow = role
+            .children()
+            .into_iter()
+            .find(|child| child.name() == ROLE_SHADOW_ENTITY_NAME)?;
+        let authored = shadow.get_rendering_component()?;
+        let mesh = shadow.get_component(IStaticMeshComponent::uuid())?;
+        let geometries = mesh.inner::<StaticMeshComponent>().get_geometries();
+        let quad = geometries.first()?;
+        let indices = quad.indices.get(..6)?;
+        let frame_dir = basedata_path.join("ui/cg_FrameShadow");
+        let first = usize::from(vfs.open(frame_dir.join("0.tga")).is_err());
+        let textures = (first..first + 8)
+            .map(|index| {
+                let path = frame_dir.join(format!("{index}.tga"));
+                let image = load_texture(vfs, &path)?;
+                Some(TextureStore::get_or_update_straight(
+                    &path.to_string_lossy(),
+                    || Some(image),
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+
+        let _batch = UploadBatchGuard::new(factory);
+        let draws = std::array::from_fn(|frame| {
+            let material = MaterialDef::builder(ShaderProgram::Pal3aShadow)
+                .textures(vec![textures[frame].clone()])
+                .blend(BlendMode::AlphaBlend)
+                .cull(CullMode::None)
+                .params(MaterialParams {
+                    fog_exempt: true,
+                    ..Default::default()
+                })
+                .build();
+            let object = factory.create_render_object(
+                quad.vertices.clone(),
+                indices.to_vec(),
+                &material,
+                false,
+            );
+            Rc::new(factory.create_rendering_component(vec![object]))
+        });
+        shadow.set_rendering_component(Some(draws[0].clone()));
+        Some(Self {
+            shadow,
+            authored: Some(authored),
+            draws,
+            frame: 0,
+            frame_elapsed: 0.,
+            remaining: 2.5,
+        })
+    }
+
+    /// Advance the minigame's simulation clock; false means the blob is restored.
+    pub fn update(&mut self, delta_sec: f32) -> bool {
+        if self.authored.is_none() {
+            return false;
+        }
+        if !self.owns_current_draw() {
+            self.authored = None;
+            return false;
+        }
+        if !delta_sec.is_finite() || delta_sec <= 0. {
+            return true;
+        }
+        self.remaining -= delta_sec;
+        if self.remaining <= 0. {
+            self.restore();
+            return false;
+        }
+        self.frame_elapsed += delta_sec;
+        // Native 0x41d0f6 advances once above the interval and discards overshoot.
+        if self.frame_elapsed > 0.1 {
+            self.frame_elapsed = 0.;
+            self.frame = (self.frame + 1) % self.draws.len();
+            self.shadow
+                .set_rendering_component(Some(self.draws[self.frame].clone()));
+        }
+        true
+    }
+
+    fn owns_current_draw(&self) -> bool {
+        self.shadow
+            .get_rendering_component()
+            .is_some_and(|current| Rc::ptr_eq(&current, &self.draws[self.frame]))
+    }
+
+    fn restore(&mut self) {
+        if let Some(authored) = self.authored.take()
+            && self.owns_current_draw()
+        {
+            self.shadow.set_rendering_component(Some(authored));
+        }
+    }
+}
+
+#[cfg(vulkan)]
+impl Drop for Pal3aShadowFrames {
+    fn drop(&mut self) {
+        self.restore();
+    }
 }
 
 /// Model bind (PAL3 0x41262c, PAL3A 0x410877) caches 0.4 times the horizontal
@@ -146,15 +287,77 @@ mod tests {
         }
     }
 
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_ghost_hunt_frames_replace_and_restore_the_player_blob() {
+        use super::super::alpha_test_factory;
+        use crate::openpal3::asset_manager::AssetManager;
+
+        let assets = AssetManager::new_for_game(
+            alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
+            GameType::PAL3A,
+        );
+        let role = CoreEntity::create("player".into(), true);
+        let shadow = assets.build_role_shadow().unwrap();
+        role.attach(shadow.clone());
+        role.load();
+        let authored = shadow.get_rendering_component().unwrap();
+        let mut frames = assets
+            .start_ghost_hunt_shadow(&role)
+            .expect("all eight frames");
+        let first = shadow.get_rendering_component().unwrap();
+        assert!(!Rc::ptr_eq(&first, &authored));
+        assert!(frames.update(0.1));
+        assert!(Rc::ptr_eq(
+            &first,
+            &shadow.get_rendering_component().unwrap()
+        ));
+        // A long tick still advances one frame; seven further ticks wrap to frame zero.
+        assert!(frames.update(0.3));
+        assert!(!Rc::ptr_eq(
+            &first,
+            &shadow.get_rendering_component().unwrap()
+        ));
+        for _ in 0..7 {
+            assert!(frames.update(0.11));
+        }
+        assert!(Rc::ptr_eq(
+            &first,
+            &shadow.get_rendering_component().unwrap()
+        ));
+        assert!(!frames.update(2.));
+        assert!(Rc::ptr_eq(
+            &authored,
+            &shadow.get_rendering_component().unwrap()
+        ));
+
+        let frames = assets.start_ghost_hunt_shadow(&role).unwrap();
+        drop(frames);
+        assert!(Rc::ptr_eq(
+            &authored,
+            &shadow.get_rendering_component().unwrap()
+        ));
+        role.unload();
+    }
+
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
     fn shipped_world_roles_keep_their_bind_shadow_when_the_clip_changes() {
         use super::super::{RoleController, create_mv3_entity, mechanism_tests::UnusedFactory};
-        use crate::{GameType, openpal3::asset_manager::AssetManager};
+        use crate::openpal3::asset_manager::AssetManager;
 
-        for (game, path) in [
-            (GameType::PAL3, "PAL3_ASSET_PATH"),
-            (GameType::PAL3A, "PAL3A_ASSET_PATH"),
+        for (game, path, blend) in [
+            (GameType::PAL3, "PAL3_ASSET_PATH", BlendMode::Multiply),
+            (
+                GameType::PAL3A,
+                "PAL3A_ASSET_PATH",
+                BlendMode::InverseAlphaBlend,
+            ),
         ] {
             let assets = Rc::new(AssetManager::new_for_game(
                 Rc::new(UnusedFactory),
@@ -171,6 +374,13 @@ mod tests {
                 .into_iter()
                 .find(|child| child.name() == ROLE_SHADOW_ENTITY_NAME)
                 .expect("shipped blob texture");
+            let mesh = shadow.get_component(IStaticMeshComponent::uuid()).unwrap();
+            let geometries = mesh.inner::<StaticMeshComponent>().get_geometries();
+            assert_eq!(geometries[0].material.blend(), blend);
+            assert_eq!(
+                geometries[0].material.depth(),
+                radiance::rendering::DepthMode::TestOnly
+            );
             let radius = || shadow.transform().borrow().matrix()[0][0] * RADIUS;
             assert!((radius() - expected).abs() < 1e-5, "{path}");
             role.set_active(true);

@@ -1272,9 +1272,17 @@ mod tests {
         use crate::openpal3::scene::{create_mv3_entity, mechanism_tests::UnusedFactory};
         use std::rc::Rc;
 
-        for (game, path) in [
-            (crate::GameType::PAL3, "PAL3_ASSET_PATH"),
-            (crate::GameType::PAL3A, "PAL3A_ASSET_PATH"),
+        for (game, path, blend) in [
+            (
+                crate::GameType::PAL3,
+                "PAL3_ASSET_PATH",
+                BlendMode::Multiply,
+            ),
+            (
+                crate::GameType::PAL3A,
+                "PAL3A_ASSET_PATH",
+                BlendMode::InverseAlphaBlend,
+            ),
         ] {
             let assets = Rc::new(AssetManager::new_for_game(
                 Rc::new(UnusedFactory),
@@ -1289,6 +1297,9 @@ mod tests {
             arena.add_actor(0, actor.clone()).unwrap();
 
             let shadow = arena.shadows[0].as_ref().expect("shipped shadow texture");
+            let mesh = shadow.get_component(IStaticMeshComponent::uuid()).unwrap();
+            let geometries = mesh.inner::<StaticMeshComponent>().get_geometries();
+            assert_eq!(geometries[0].material.blend(), blend);
             assert!(
                 arena
                     .scene

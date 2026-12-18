@@ -430,7 +430,7 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
         ShaderProgram::Pal3Quad | ShaderProgram::Pal3Particle | ShaderProgram::Pal4Effect => {
             VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD
         }
-        ShaderProgram::TexturedNoLight | ShaderProgram::Pal5Water => {
+        ShaderProgram::TexturedNoLight | ShaderProgram::Pal5Water | ShaderProgram::Pal3aShadow => {
             VertexComponents::POSITION | VertexComponents::TEXCOORD
         }
         ShaderProgram::TexturedLightmap => {

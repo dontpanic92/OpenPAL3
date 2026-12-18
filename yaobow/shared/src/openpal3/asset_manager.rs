@@ -374,7 +374,21 @@ impl AssetManager {
     /// Build the fixed circle blob shadow child entity (`shadow.tga`) attached
     /// under each role. Returns `None` if the texture is unavailable.
     pub fn build_role_shadow(&self) -> Option<ComRc<IEntity>> {
-        super::scene::build_role_shadow(&self.factory, &self.vfs, &self.basedata_path)
+        super::scene::build_role_shadow(&self.factory, &self.vfs, &self.basedata_path, self.game)
+    }
+
+    /// Start the presentation for Ghost Hunt pickup 6705. The caller owns
+    /// the returned playback and drops it before restarting the effect or
+    /// when the minigame or scene ends.
+    #[cfg(vulkan)]
+    pub fn start_ghost_hunt_shadow(
+        &self,
+        role: &ComRc<IEntity>,
+    ) -> Option<super::scene::Pal3aShadowFrames> {
+        if self.game != GameType::PAL3A {
+            return None;
+        }
+        super::scene::Pal3aShadowFrames::start(&self.factory, &self.vfs, &self.basedata_path, role)
     }
 
     pub fn load_role_anim_config(&self, role_name: &str) -> Ini {

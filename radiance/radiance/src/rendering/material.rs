@@ -22,6 +22,8 @@ pub enum BlendMode {
     Multiply,
     /// `src + dst * (1 - src)`; the source RGB is not weighted by alpha.
     Screen,
+    /// `src * (1 - src.a) + dst * src.a`; requires straight source RGB.
+    InverseAlphaBlend,
 }
 
 /// Depth test/write configuration for a material.
@@ -55,9 +57,11 @@ pub enum CullMode {
 fn depth_for_blend(blend: BlendMode) -> DepthMode {
     match blend {
         BlendMode::Opaque | BlendMode::AlphaTest => DepthMode::TestWrite,
-        BlendMode::AlphaBlend | BlendMode::Additive | BlendMode::Multiply | BlendMode::Screen => {
-            DepthMode::TestOnly
-        }
+        BlendMode::AlphaBlend
+        | BlendMode::Additive
+        | BlendMode::Multiply
+        | BlendMode::Screen
+        | BlendMode::InverseAlphaBlend => DepthMode::TestOnly,
     }
 }
 

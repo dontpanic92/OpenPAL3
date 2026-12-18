@@ -261,6 +261,12 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
             SIMPLE_TRIANGLE_FRAG,
             VertexComponents::POSITION | VertexComponents::TEXCOORD,
         ),
+        ShaderProgram::Pal3aShadow => ShaderProgramData::new(
+            "pal3a_shadow",
+            SIMPLE_TRIANGLE_VERT,
+            SIMPLE_TRIANGLE_FRAG,
+            VertexComponents::POSITION | VertexComponents::TEXCOORD,
+        ),
         ShaderProgram::Pal3Lightmap => ShaderProgramData::new(
             "pal3_lightmap",
             include_bytes!(concat!(env!("OUT_DIR"), "/pal3_lightmap.vert.spv")),

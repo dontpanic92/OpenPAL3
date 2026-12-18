@@ -7,6 +7,9 @@ pub trait Shader {
 #[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
 pub enum ShaderProgram {
     TexturedNoLight,
+    /// PAL3A's straight-alpha blob with optional native depth fog.
+    #[cfg(vulkan)]
+    Pal3aShadow,
     TexturedLightmap,
     /// Lit secondary UV texture, alpha-masked by the animated primary UV texture.
     #[cfg(not(vita))]

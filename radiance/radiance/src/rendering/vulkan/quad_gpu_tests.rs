@@ -128,7 +128,7 @@ fn dual_uv_gpu_preserves_mask_lighting_and_read_only_scene_depth() {
 
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
-fn pal3_pol_gpu_matches_baked_and_unbaked_lighting_and_blend_modes() {
+fn pal3_geometry_gpu_matches_lighting_blend_modes_and_fog() {
     check_quad_gpu(None, Some(ShaderProgram::Pal3Lightmap));
 }
 
@@ -286,7 +286,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &mut target,
             );
         } else if opacity == Some(ShaderProgram::Pal3Lightmap) {
-            check_pal3_pol(
+            check_pal3_geometry(
                 &device,
                 &allocator,
                 &runner,
@@ -1152,7 +1152,7 @@ impl QuadReadback<'_> {
     }
 }
 
-fn check_pal3_pol(
+fn check_pal3_geometry(
     device: &Rc<Device>,
     allocator: &Rc<vk_mem::Allocator>,
     runner: &Rc<AdhocCommandRunner>,
@@ -1235,18 +1235,27 @@ fn check_pal3_pol(
         per_frame.set_pal3_fog(fog);
         ubo.copy_memory_from(std::slice::from_ref(&per_frame));
         let baked = base.program() == ShaderProgram::Pal3Lightmap;
+        let packed = base.program() == ShaderProgram::Pal3Geom;
+        let lit = !matches!(
+            base.program(),
+            ShaderProgram::TexturedNoLight | ShaderProgram::Pal3aShadow
+        );
         let mut world = identity;
         if !baked {
             world[2][2] = 2.;
         }
-        let components =
-            VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
+        let mut components = VertexComponents::POSITION | VertexComponents::TEXCOORD;
+        if lit {
+            components |= VertexComponents::NORMAL;
+        }
         let mut vertices = VertexBuffer::new(
             components
                 | if baked {
                     VertexComponents::TEXCOORD2
-                } else {
+                } else if packed {
                     VertexComponents::DIFFUSE_ARGB
+                } else {
+                    VertexComponents::empty()
                 },
             6,
         );
@@ -1265,9 +1274,11 @@ fn check_pal3_pol(
             vertices.set_component(i, VertexComponents::POSITION, |out: &mut Vec3| {
                 *out = Vec3::new(x, y, 0.)
             });
-            vertices.set_component(i, VertexComponents::NORMAL, |out: &mut Vec3| {
-                *out = Vec3::new(0., 0., normal_z)
-            });
+            if lit {
+                vertices.set_component(i, VertexComponents::NORMAL, |out: &mut Vec3| {
+                    *out = Vec3::new(0., 0., normal_z)
+                });
+            }
             vertices.set_component(i, VertexComponents::TEXCOORD, |out: &mut Vec2| {
                 *out = Vec2::new(u, 0.5)
             });
@@ -1275,7 +1286,7 @@ fn check_pal3_pol(
                 vertices.set_component(i, VertexComponents::TEXCOORD2, |out: &mut Vec2| {
                     *out = Vec2::new(-0.25, 0.5)
                 });
-            } else {
+            } else if packed {
                 vertices.set_component(i, VertexComponents::DIFFUSE_ARGB, |out: &mut u32| {
                     *out = 0xff8040c0
                 });
@@ -1522,7 +1533,19 @@ fn check_pal3_pol(
         end: 100.,
         strength: 0.5,
     };
-    for (definition, clear) in [(&base, [100u8, 80, 80]), (&unbaked, [20, 8, 6])] {
+    let cvd = MaterialDef::builder(ShaderProgram::Pal3Prop)
+        .textures_with_samplers(vec![base.textures()[1].clone()], vec![SamplerDef::DEFAULT])
+        .params(crate::rendering::MaterialParams {
+            emissive: [0.05, 0.1, 0.15, 1.],
+            ..*base.params()
+        })
+        .build()
+        .with_cull(CullMode::None);
+    for (definition, clear) in [
+        (&base, [100u8, 80, 80]),
+        (&unbaked, [20, 8, 6]),
+        (&cvd, [20, 8, 6]),
+    ] {
         for (fog, exempt, visibility) in [
             (Some(height), false, 0.5),
             (Some(depth), false, 0.125),
@@ -1547,34 +1570,96 @@ fn check_pal3_pol(
                 );
             }
         }
-        let colored = unbaked
-            .clone()
-            .with_params(crate::rendering::MaterialParams {
-                pal3_vertex_color: true,
-                ..*unbaked.params()
-            });
-        for (affects_vertex_color, expected) in
-            [(false, [100u8, 20, 30, 250]), (true, [178, 10, 15, 250])]
-        {
-            let fog = Pal3Fog::Height {
-                color: [1., 0., 0.],
-                plane_offset: 50.,
-                affects_vertex_color,
-            };
-            let pixels = render(
-                &colored,
-                BlendMode::AlphaTest,
-                1.125,
-                0.5,
-                &[],
-                (0, Some(fog)),
+    }
+    let blended_cvd = render(
+        &cvd,
+        BlendMode::AlphaTest,
+        1.375,
+        0.5,
+        &[],
+        (0, Some(height)),
+    );
+    let expected = [79u8, 22, 33, 168];
+    for pixel in blended_cvd.chunks_exact(4) {
+        assert!(
+            pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 2),
+            "fogged CVD coverage: {pixel:?} != {expected:?}"
+        );
+    }
+    let shadow_texture = TextureStore::get_or_update_straight("test::pal3a-blob", || {
+        RgbaImage::from_raw(2, 1, vec![90, 120, 150, 0, 210, 160, 40, 255])
+    });
+    let shadow = MaterialDef::builder(ShaderProgram::Pal3aShadow)
+        .textures(vec![shadow_texture])
+        .cull(CullMode::None)
+        .build();
+    for (u, fog, expected) in [
+        (0.25, None, [90u8, 120, 150, 0]),
+        (0.5, None, [85, 90, 78, 104]),
+        (0.75, None, [20, 40, 60, 80]),
+        (0.25, Some(height), [90, 120, 150, 0]),
+        (0.25, Some(depth), [234, 15, 19, 0]),
+        (0.5, Some(depth), [131, 29, 36, 104]),
+        (0.75, Some(depth), [20, 40, 60, 80]),
+    ] {
+        let pixels = render(&shadow, BlendMode::InverseAlphaBlend, u, 1., &[], (0, fog));
+        for pixel in pixels.chunks_exact(4) {
+            assert!(
+                pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "PAL3A blob at u={u}: {pixel:?} != {expected:?}"
             );
-            for pixel in pixels.chunks_exact(4) {
-                assert!(
-                    pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 2),
-                    "vertex color fog={affects_vertex_color}: {pixel:?} != {expected:?}"
-                );
-            }
+        }
+    }
+    let overlay = shadow
+        .clone()
+        .with_params(crate::rendering::MaterialParams {
+            fog_exempt: true,
+            ..*shadow.params()
+        });
+    for (u, expected) in [(0.25, [20u8, 40, 60, 80]), (0.75, [210, 160, 40, 255])] {
+        let pixels = render(
+            &overlay,
+            BlendMode::AlphaBlend,
+            u,
+            1.,
+            &[],
+            (0, Some(depth)),
+        );
+        for pixel in pixels.chunks_exact(4) {
+            assert!(
+                pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "PAL3A frame blend under fog: {pixel:?} != {expected:?}"
+            );
+        }
+    }
+
+    let colored = unbaked
+        .clone()
+        .with_params(crate::rendering::MaterialParams {
+            pal3_vertex_color: true,
+            ..*unbaked.params()
+        });
+    for (affects_vertex_color, expected) in
+        [(false, [100u8, 20, 30, 250]), (true, [178, 10, 15, 250])]
+    {
+        let fog = Pal3Fog::Height {
+            color: [1., 0., 0.],
+            plane_offset: 50.,
+            affects_vertex_color,
+        };
+        let pixels = render(
+            &colored,
+            BlendMode::AlphaTest,
+            1.125,
+            0.5,
+            &[],
+            (0, Some(fog)),
+        );
+        for pixel in pixels.chunks_exact(4) {
+            assert!(
+                pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 2),
+                "vertex color fog={affects_vertex_color}: {pixel:?} != {expected:?}"
+            );
         }
     }
     descriptors.free_per_frame_descriptor_sets(&frame_sets);

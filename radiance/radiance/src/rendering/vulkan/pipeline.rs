@@ -64,7 +64,8 @@ impl Pipeline {
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(shader.vk_vert_shader_module());
 
-        // Specialization: 0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 2 -> TITLE_LIGHTING.
+        // Specialization: 0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 2 -> TITLE_LIGHTING,
+        // 3 -> PAL3A_SHADOW.
         // Set to 1 only for `BlendMode::AlphaTest`; every other mode runs the
         // opaque variant so early-Z is preserved.
         let alpha_test_value: u32 = match key.blend {
@@ -76,6 +77,7 @@ impl Pipeline {
             alpha_test_value.to_ne_bytes(),
             alpha_blend_value.to_ne_bytes(),
             u32::from(key.program == ShaderProgram::Pal5TitleNormalLit).to_ne_bytes(),
+            u32::from(key.program == ShaderProgram::Pal3aShadow).to_ne_bytes(),
         ]
         .concat();
         let spec_map_entries = [
@@ -90,6 +92,10 @@ impl Pipeline {
             vk::SpecializationMapEntry::default()
                 .constant_id(2)
                 .offset(8)
+                .size(std::mem::size_of::<u32>()),
+            vk::SpecializationMapEntry::default()
+                .constant_id(3)
+                .offset(12)
                 .size(std::mem::size_of::<u32>()),
         ];
         let spec_info = vk::SpecializationInfo::default()
@@ -212,6 +218,13 @@ impl Pipeline {
                 vk::BlendFactor::ONE,
                 vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
             ),
+            BlendMode::InverseAlphaBlend => (
+                true,
+                vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+                vk::BlendFactor::SRC_ALPHA,
+                vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+                vk::BlendFactor::SRC_ALPHA,
+            ),
         };
         // Native quads sample straight RGB and use SRCALPHA for alpha too.
         let (src_color, src_alpha) = match (key.program, key.blend) {
@@ -219,7 +232,7 @@ impl Pipeline {
                 ShaderProgram::Pal3Quad | ShaderProgram::Pal4Effect,
                 BlendMode::AlphaBlend | BlendMode::Additive,
             )
-            | (ShaderProgram::Pal3Particle, BlendMode::AlphaBlend) => {
+            | (ShaderProgram::Pal3Particle | ShaderProgram::Pal3aShadow, BlendMode::AlphaBlend) => {
                 (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
             }
             (ShaderProgram::Pal3Particle | ShaderProgram::Pal3Lightmap, BlendMode::Additive) => {

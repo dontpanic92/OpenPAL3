@@ -19,6 +19,9 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 shadowParams;
     vec4 fogColor;           // rgb = linear fog color
     vec4 fogParams;          // x = enabled, y = start depth, z = end depth
+    vec4 timeParams;
+    vec4 pal3FogParams;
+    vec4 pal3FogColor;
 } perFrameUbo;
 
 layout(set = 2, binding = 0) uniform sampler2D texSampler;
@@ -37,6 +40,7 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in vec3 fragWorldPos;
 layout(location = 2) in vec3 fragColor;
+layout(location = 3) in float fogVisibility;
 
 layout(location = 0) out vec4 outColor;
 
@@ -53,7 +57,10 @@ void main() {
     }
     outColor = vec4(rgb, alpha);
 
-    if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
+    if (perFrameUbo.pal3FogParams.x > 0.0 && mat.misc.w < 0.5) {
+        vec3 fog = perFrameUbo.pal3FogColor.rgb * (ALPHA_BLEND ? alpha : 1.0);
+        outColor.rgb = mix(fog, outColor.rgb, fogVisibility);
+    } else if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
         float dist = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;
         float fStart = perFrameUbo.fogParams.y;
         float fEnd = perFrameUbo.fogParams.z;
