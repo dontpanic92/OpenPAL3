@@ -1,5 +1,6 @@
 mod actor_tags;
 mod adventure_camera;
+mod adventure_jump;
 mod bee;
 mod collision;
 pub(super) mod cvd_entity;

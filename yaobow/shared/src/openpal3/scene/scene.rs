@@ -1,4 +1,5 @@
 use super::{
+    adventure_jump::{JumpFlight, capped_target, landing_fallback, pick_world},
     collision::OrientedBox,
     cvd_entity,
     mechanism::{
@@ -6,7 +7,10 @@ use super::{
         SwitchInteraction, SwitchPhase, TransportPhase,
     },
     script_footprint::{ScriptPathBox, script_box_size},
-    script_movement::{ScriptFollowPath, ScriptFollowPlanner, ScriptStraight},
+    script_movement::{
+        ScriptFollowPath, ScriptFollowPlanner, ScriptMotionMode, ScriptMotionPose, ScriptStraight,
+        ScriptStraightMotion, ScriptVelocity,
+    },
     script_object_queue::{ScriptObjectEvent, ScriptObjectQueue, ScriptObjectTask},
     script_path::{
         ScriptInitialLayer, ScriptInitialNavigation, ScriptLoadedModel, ScriptMutableNavigation,
@@ -16,6 +20,7 @@ use super::{
     script_route::ScriptRoute,
 };
 use crate::openpal3::asset_manager::AssetManager;
+use crate::openpal3::combat::target_picking::PickRay;
 use crate::openpal3::comdef::IRoleController;
 use crate::openpal3::loaders::nav_loader::{NavFile, NavMapPoint};
 use crate::openpal3::loaders::scn_loader::{ScnFile, ScnNode};
@@ -28,7 +33,7 @@ use crosscom::ComRc;
 use radiance::comdef::{
     IComponentImpl, IEntity, IEntityExt, IScene, ISceneExt, IStaticMeshComponent,
 };
-use radiance::components::mesh::StaticMeshComponent;
+use radiance::components::mesh::{AnimatedMeshComponent, MorphAnimationState, StaticMeshComponent};
 use radiance::math::Vec3;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashSet};
@@ -48,6 +53,8 @@ pub struct ScnScene {
     item_triggers: RefCell<Vec<SceItemTrigger>>,
     ladder_triggers: RefCell<Vec<LadderTrigger>>,
     climb: RefCell<Option<LadderClimb>>,
+    jump: RefCell<Option<AdventureJump>>,
+    carry: RefCell<Option<CarryPlatform>>,
     mechanisms: RefCell<Vec<Mechanism>>,
     mechanism_procs: RefCell<Vec<u32>>,
     pickup_rewards: RefCell<Vec<(i32, i32)>>,
@@ -95,6 +102,8 @@ impl IComponentImpl for ScnScene {
         self.source_role_entities.borrow_mut().fill(None);
         self.adventure_camera.borrow_mut().take();
         self.climb.borrow_mut().take();
+        self.jump.borrow_mut().take();
+        self.carry.borrow_mut().take();
         for queue in self.script_object_queues.borrow_mut().iter_mut() {
             queue.clear();
         }
@@ -132,6 +141,16 @@ impl ScnScene {
         } else {
             vec![]
         };
+        let script_mutable_navigation = Rc::new(RefCell::new(None));
+        let mut nav = Nav::new(nav_file, asset_mgr.game().is_pal3_family());
+        if asset_mgr.game() == crate::GameType::PAL3
+            && scn_file
+                .nodes
+                .iter()
+                .any(|n| n.node_type == ScnNodeTypes::CARRY_PLATFORM)
+        {
+            nav.carry_navigation = Some(script_mutable_navigation.clone());
+        }
         let scene = Self {
             scene,
             adventure_camera: RefCell::new(None),
@@ -139,12 +158,14 @@ impl ScnScene {
             cpk_name: cpk_name.to_string(),
             scn_name: scn_name.to_string(),
             scn_file,
-            nav: Rc::new(Nav::new(nav_file, asset_mgr.game().is_pal3_family())),
+            nav: Rc::new(nav),
             nav_triggers: RefCell::new(vec![]),
             aabb_triggers: RefCell::new(vec![]),
             item_triggers: RefCell::new(vec![]),
             ladder_triggers: RefCell::new(vec![]),
             climb: RefCell::new(None),
+            jump: RefCell::new(None),
+            carry: RefCell::new(None),
             mechanisms: RefCell::new(mechanisms),
             mechanism_procs: RefCell::new(vec![]),
             pickup_rewards: RefCell::new(vec![]),
@@ -166,7 +187,7 @@ impl ScnScene {
             script_object_models: RefCell::new(script_object_models),
             type37_global_switch: Cell::new(None),
             script_initial_navigation: OnceCell::new(),
-            script_mutable_navigation: Rc::new(RefCell::new(None)),
+            script_mutable_navigation,
             source_role_entities: RefCell::new(source_role_entities),
             bee: OnceCell::new(),
             mouse: OnceCell::new(),
@@ -1032,7 +1053,7 @@ impl ScnScene {
     }
 
     pub fn mechanism_input_locked(&self) -> bool {
-        self.climb.borrow().is_some()
+        self.traversal_in_progress()
             || self.mechanisms.borrow().iter().any(|m| {
                 m.action_locked()
                     || m.state.interaction.is_some()
@@ -1051,6 +1072,10 @@ impl ScnScene {
 
     pub(crate) fn climb_in_progress(&self) -> bool {
         self.climb.borrow().is_some()
+    }
+
+    pub(crate) fn traversal_in_progress(&self) -> bool {
+        self.climb_in_progress() || self.jump.borrow().is_some() || self.carry.borrow().is_some()
     }
 
     fn capture_platform_rider(&self, mechanism: &mut Mechanism) {
@@ -1388,7 +1413,15 @@ impl ScnScene {
     }
 
     pub fn update_mechanisms(&self, delta_sec: f32) -> Vec<u32> {
+        // A traversal that retires this frame must not immediately trigger boarding.
+        let was_traversing = self.traversal_in_progress();
         self.update_climb(delta_sec);
+        self.update_jump(delta_sec);
+        if was_traversing {
+            self.update_carry_platform(delta_sec);
+        } else if delta_sec > 0. {
+            self.try_board_carry_platform();
+        }
         if let Some(Some(bee)) = self.bee.get() {
             bee.borrow_mut().update(delta_sec);
         }
@@ -3074,7 +3107,7 @@ impl ScnScene {
         )
     }
 
-    fn script_climb_can_snap(&self, layer: usize, target: Vec3) -> bool {
+    fn script_straight_can_snap(&self, layer: usize, target: Vec3) -> bool {
         let Some((x, z)) = self.nav.role_cell(layer, &target) else {
             return false;
         };
@@ -3084,6 +3117,180 @@ impl ScnScene {
                 .nav
                 .get(layer, x, z)
                 .is_some_and(|point| point.distance_to_border > 1),
+        }
+    }
+
+    pub(crate) fn begin_mouse_jump(
+        &self,
+        player: ComRc<IEntity>,
+        size: [f32; 2],
+        mouse: [f32; 2],
+    ) -> bool {
+        if self.mechanism_input_locked() || self.treasure_mouse_active() || self.scene_type() != 2 {
+            return false;
+        }
+        let Some(owner) = RoleController::get_role_controller(player.clone()) else {
+            return false;
+        };
+        let controller = owner.inner::<RoleController>();
+        if !controller.is_active() {
+            return false;
+        }
+        let start = player.transform().borrow().position();
+        let layer = controller.nav_layer();
+        let Some((source, navigation)) = self
+            .nav
+            .role_cell(layer, &start)
+            .zip(self.script_mutable_navigation().ok())
+        else {
+            return false;
+        };
+        let kind_at = |cell| {
+            let slot = navigation.grid(layer)?.object_at(cell)?;
+            Some(navigation.object(usize::from(slot))?.predicate.kind)
+        };
+        if !matches!(kind_at(source), Some(44))
+            && !(kind_at(source) == Some(38) && self.asset_mgr.game() == crate::GameType::PAL3)
+        {
+            return false;
+        }
+        let camera = self.scene.camera();
+        let Some((picked_layer, picked)) =
+            PickRay::from_screen(&camera, size, mouse).and_then(|ray| {
+                pick_world(
+                    &ray,
+                    &self.nav.nav_file.unknown2,
+                    camera.far_clip(),
+                    start.y,
+                )
+            })
+        else {
+            return false;
+        };
+        if picked_layer != layer {
+            return false;
+        }
+        let mut target = capped_target(start, picked);
+        let Some(target_cell) = self.nav.role_cell(layer, &target) else {
+            return false;
+        };
+        let map = &self.nav.nav_file.maps[layer];
+        let fence = |cell: (i32, i32)| {
+            let (x, z) = cell;
+            map.map
+                .get(z as usize)
+                .and_then(|row| row.get(x as usize))
+                .is_some_and(|point| {
+                    let raw = point.distance_to_border;
+                    raw as u8 > 1 || (raw >> 8) as u8 == 1 || kind_at(cell) == Some(44)
+                })
+        };
+        let walkable = |(x, z)| {
+            navigation
+                .cell(layer, x, z)
+                .is_some_and(|cell| cell.walkable)
+        };
+        if let Some(last) = landing_fallback(source, target_cell, fence, walkable) {
+            let Some(center) = self.nav.role_grid_position(layer, last) else {
+                return false;
+            };
+            target = center;
+        }
+        target.y = self.nav.role_ground_height(layer, &target);
+        drop(navigation);
+
+        let clip = if self.asset_mgr.game() == crate::GameType::PAL3A {
+            "c05"
+        } else {
+            "c04"
+        };
+        if !controller.try_play_anim(clip, RoleAnimationRepeatMode::Repeat(1)) {
+            return false;
+        }
+        let auto_idle = controller.auto_play_idle();
+        controller.set_auto_play_idle(false);
+        let anim = controller.active_animation();
+        let anim = anim.inner::<AnimatedMeshComponent>();
+        anim.set_capture_animation_events(true);
+        anim.set_playback_rate(4.);
+        let aim = Vec3::new(target.x, start.y, target.z);
+        if aim.x != start.x || aim.z != start.z {
+            player.transform().borrow_mut().look_at(&aim);
+        }
+        *self.jump.borrow_mut() = Some(AdventureJump {
+            player,
+            clip,
+            layer,
+            flight: JumpFlight::new(start, target),
+            phase: JumpPhase::Takeoff(0.),
+            auto_idle,
+            hold_seen: false,
+        });
+        true
+    }
+
+    fn update_jump(&self, dt: f32) {
+        if dt <= 0. {
+            return;
+        }
+        let mut work = self.jump.borrow_mut();
+        let Some(jump) = work.as_mut() else { return };
+        let Some(owner) = RoleController::get_role_controller(jump.player.clone()) else {
+            *work = None;
+            return;
+        };
+        let controller = owner.inner::<RoleController>();
+        let anim = controller.active_animation();
+        let anim = anim.inner::<AnimatedMeshComponent>();
+        if !controller.is_active() || controller.active_animation_name() != jump.clip {
+            if controller.active_animation_name() == jump.clip {
+                anim.set_capture_animation_events(false);
+                anim.set_playback_rate(1.);
+            }
+            controller.set_auto_play_idle(jump.auto_idle);
+            *work = None;
+            return;
+        }
+        let mut takeoff_seen = false;
+        while let Some(event) = anim.pop_animation_event() {
+            takeoff_seen |= event.name == "holds";
+            jump.hold_seen |= event.name == "hold";
+        }
+        let transform = jump.player.transform();
+        let mut position = transform.borrow().position();
+        match jump.phase {
+            JumpPhase::Takeoff(elapsed) => {
+                if takeoff_seen || elapsed > 0.5 {
+                    anim.set_playback_rate(1.);
+                    jump.phase = JumpPhase::Airborne;
+                } else {
+                    jump.phase = JumpPhase::Takeoff(elapsed + dt);
+                }
+            }
+            JumpPhase::Airborne => {
+                if jump.hold_seen {
+                    anim.set_playback_paused(true);
+                }
+                if jump.flight.advance(&mut position, dt) {
+                    anim.set_playback_paused(false);
+                    anim.set_playback_rate(2.);
+                    jump.phase = JumpPhase::Recovery;
+                }
+                transform.borrow_mut().set_position(&position);
+                controller.sync_carried_position(position);
+            }
+            JumpPhase::Recovery => {
+                if anim.morph_animation_state() == MorphAnimationState::Finished {
+                    anim.set_capture_animation_events(false);
+                    anim.set_playback_rate(1.);
+                    position.y = self.nav.role_ground_height(jump.layer, &position) + 1.;
+                    transform.borrow_mut().set_position(&position);
+                    controller.sync_carried_position(position);
+                    controller.set_auto_play_idle(jump.auto_idle);
+                    controller.stop_script_work();
+                    *work = None;
+                }
+            }
         }
     }
 
@@ -3146,7 +3353,7 @@ impl ScnScene {
         ascending: bool,
         goal: ClimbGoal,
     ) -> Option<()> {
-        if self.climb_in_progress() || !controller.is_active() {
+        if self.traversal_in_progress() || !controller.is_active() {
             return None;
         }
         let facing = Self::climb_facing(node);
@@ -3210,7 +3417,7 @@ impl ScnScene {
                     if let Some(walk) = approach {
                         let target = walk.target();
                         // Scripted straight work can retire without installing a blocked endpoint.
-                        if !scripted || self.script_climb_can_snap(climb.layer, target) {
+                        if !scripted || self.script_straight_can_snap(climb.layer, target) {
                             ground = self.nav.role_ground_height(climb.layer, &target);
                             position = Vec3::new(target.x, ground + 1., target.z);
                         }
@@ -3283,6 +3490,215 @@ impl ScnScene {
         }
         drop(transform);
         controller.sync_carried_position(position);
+    }
+
+    fn try_board_carry_platform(&self) -> Option<()> {
+        if self.asset_mgr.game() != crate::GameType::PAL3
+            || self.nav.layer_count() != 2
+            || self.mechanism_script_running.get()
+            || self.mechanism_input_locked()
+            || self.treasure_mouse_active()
+        {
+            return None;
+        }
+        let (player, layer) = self.mechanism_player.borrow().clone()?;
+        let owner = RoleController::get_role_controller(player.clone())?;
+        let controller = owner.inner::<RoleController>();
+        if !controller.is_active() {
+            return None;
+        }
+        let position = player.transform().borrow().position();
+        let nav = self.script_mutable_navigation().ok()?;
+        let cell = self.nav.role_cell(layer, &position)?;
+        let slot = usize::from(nav.grid(layer)?.object_at(cell)?);
+        let object = nav.object(slot)?;
+        let node = &self.scn_file.nodes[slot];
+        if node.node_type != ScnNodeTypes::CARRY_PLATFORM
+            || !object.predicate.active
+            || object.layer != layer
+            || node.remaining_triggers == 0
+            || !self.script_object_queues.borrow()[slot].is_empty()
+        {
+            return None;
+        }
+        let destination = 1 - layer;
+        let landing_cell = if destination == 0 {
+            node.ladder_nav_coord1
+        } else {
+            node.ladder_nav_coord2
+        };
+        nav.cell(destination, landing_cell.0, landing_cell.1)?;
+        let landing = self.nav.role_grid_position(destination, landing_cell)?;
+        let (start, yaw, _) = self.script_object_pose(slot)?;
+        let model_height = object.model_box.as_ref()?.size.y;
+        drop(nav);
+        let top = self.nav.role_ground_height(destination, &landing) + model_height;
+        let end = Vec3::new(start.x, top, start.z);
+        let transfer = super::ScriptPathLayerTransfer {
+            source_layer: layer,
+            destination_layer: destination,
+            erase: super::ScriptPathRestorePose {
+                position: start,
+                yaw,
+            },
+            publish: super::ScriptPathRestorePose { position: end, yaw },
+        };
+        let mut motion = ScriptObjectQueue::default();
+        motion
+            .push(ScriptObjectTask::Move {
+                start: [start.x, start.y, start.z],
+                end: [end.x, end.y, end.z],
+                duration: 8.,
+                elapsed: 0.,
+            })
+            .ok()?;
+
+        let walk = Self::carry_walk(controller, position, start)?;
+        controller.stop_script_work();
+        if walk.active() {
+            controller.walk();
+        }
+        *self.carry.borrow_mut() = Some(CarryPlatform {
+            player,
+            slot,
+            landing,
+            transfer,
+            motion,
+            phase: CarryPhase::Board(walk),
+        });
+        Some(())
+    }
+
+    fn carry_walk(
+        controller: &RoleController,
+        from: Vec3,
+        target: Vec3,
+    ) -> Option<ScriptStraightMotion> {
+        let (speed, force) = controller.script_speed_force(1);
+        let mut walk = ScriptStraightMotion::new(ScriptVelocity {
+            current: Vec3::new_zeros(),
+            desired: Vec3::new_zeros(),
+            acceleration: Vec3::new_zeros(),
+        });
+        walk.request(Vec3::new(from.x, 0., from.z), target, speed, force)
+            .ok()?;
+        Some(walk)
+    }
+
+    fn update_carry_platform(&self, dt: f32) {
+        if !dt.is_finite() || dt <= 0. {
+            return;
+        }
+        let mut work = self.carry.borrow_mut();
+        let Some(carry) = work.as_mut() else {
+            return;
+        };
+        let node = &self.scn_file.nodes[carry.slot];
+        let Some(owner) = RoleController::get_role_controller(carry.player.clone()) else {
+            *work = None;
+            return;
+        };
+        let controller = owner.inner::<RoleController>();
+        let transform = carry.player.transform();
+        let mut position = transform.borrow().position();
+        let transfer = &carry.transfer;
+        let mut done = false;
+        let boarding = matches!(carry.phase, CarryPhase::Board(_));
+        match &mut carry.phase {
+            CarryPhase::Board(walk) | CarryPhase::Exit(walk) => {
+                let physical = Vec3::new(position.x, 0., position.z);
+                let layer = controller.nav_layer();
+                let mut pose = ScriptMotionPose {
+                    physical,
+                    ground: position,
+                    logical: position,
+                    previous: physical,
+                };
+                if walk.active() {
+                    // Kind 40 queues work4 with both collision and height flags clear.
+                    // M15/A starts its upper dismount outside the destination grid.
+                    walk.advance_with_height_guard(
+                        &mut pose,
+                        ScriptMotionMode::Party,
+                        dt,
+                        true,
+                        false,
+                        |_| true,
+                        |_| unreachable!(),
+                    );
+                    let snapped =
+                        !walk.active() && self.script_straight_can_snap(layer, pose.physical);
+                    if walk.active() || snapped {
+                        position.x = pose.physical.x;
+                        position.z = pose.physical.z;
+                    }
+                    if snapped {
+                        position.y = self.nav.role_ground_height(layer, &position) + 1.;
+                    }
+                    let direction = Vec3::new(position.x - physical.x, 0., position.z - physical.z);
+                    if direction.norm2() > 0. {
+                        transform
+                            .borrow_mut()
+                            .set_position(&position)
+                            .look_at(&Vec3::add(&position, &direction));
+                    }
+                }
+                if !walk.active() {
+                    controller.stop_script_work();
+                    if boarding {
+                        carry.phase = CarryPhase::Ride;
+                    } else {
+                        done = true;
+                    }
+                }
+            }
+            CarryPhase::Ride => {
+                let (platform, complete) = carry.motion.advance_move(dt).unwrap();
+                let mut platform = platform;
+                if complete {
+                    let transfer_result =
+                        self.script_mutable_navigation_mut().and_then(|mut nav| {
+                            let object = nav.object(carry.slot).ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "Missing PAL3 carry platform at slot {}",
+                                    carry.slot
+                                )
+                            })?;
+                            let plan = super::ScriptPathLayerRestoration {
+                                transfer: Some(*transfer),
+                                object: object.predicate,
+                                final_position: platform,
+                            };
+                            nav.apply_layer_restoration(carry.slot, node, &plan)
+                        });
+                    if let Err(error) = transfer_result {
+                        log::warn!("PAL3 carry platform {}: {error:#}", node.index);
+                        platform = transfer.erase.position;
+                        done = true;
+                    } else {
+                        controller.set_nav_layer(transfer.destination_layer);
+                        if let Some(walk) = Self::carry_walk(controller, platform, carry.landing) {
+                            if walk.active() {
+                                controller.walk();
+                            }
+                            carry.phase = CarryPhase::Exit(walk);
+                        } else {
+                            done = true;
+                        }
+                    }
+                }
+                if let Ok(mut nav) = self.script_mutable_navigation_mut() {
+                    nav.set_object_position(carry.slot, platform);
+                }
+                self.publish_script_object_position(node.index, platform);
+                position = platform;
+            }
+        }
+        transform.borrow_mut().set_position(&position);
+        controller.sync_carried_position(position);
+        if done {
+            *work = None;
+        }
     }
 
     pub fn test_ladder(&self, layer: usize, coord: &Vec3) -> Option<LadderTestResult> {
@@ -4593,16 +5009,12 @@ impl ScnScene {
         }
 
         match obj.node_type {
-            ScnNodeTypes::LADDER | ScnNodeTypes::LADDER2
-                if obj.node_type == ScnNodeTypes::LADDER2
-                    || !self.asset_mgr.game().is_pal3_family() =>
-            {
+            ScnNodeTypes::LADDER if !self.asset_mgr.game().is_pal3_family() => {
                 self.ladder_triggers.borrow_mut().push(LadderTrigger {
                     position: obj.position,
                     nav_coord1: obj.ladder_nav_coord1,
                     nav_coord2: obj.ladder_nav_coord2,
-                    switch_layer: obj.ladder_switch_layer != obj.nav_layer as i32
-                        || obj.node_type == ScnNodeTypes::LADDER2, // ?? should be obj.ladder_target_layer?
+                    switch_layer: obj.ladder_switch_layer != obj.nav_layer as i32,
                     sce_proc_id: obj.sce_proc_id,
                 })
             }
@@ -5010,10 +5422,11 @@ impl ScnNodeTypes {
     pub const ITEM_TRIGGER3: u16 = 33;
 
     // Elevators
-    pub const LADDER2: u16 = 40;
+    pub const CARRY_PLATFORM: u16 = 40;
 }
 
 pub struct Nav {
+    carry_navigation: Option<Rc<RefCell<Option<ScriptMutableNavigation>>>>,
     nav_file: NavFile,
     block_sizes: Vec<(f32, f32)>,
     native: bool,
@@ -5150,6 +5563,18 @@ impl Nav {
         if !x.is_finite() || !z.is_finite() {
             return 0.;
         }
+        if let Some(nav) = &self.carry_navigation
+            && let Ok(nav) = nav.try_borrow()
+            && let Some(nav) = nav.as_ref()
+            && let Some(slot) = nav
+                .grid(layer)
+                .and_then(|grid| grid.object_at((x as i32, z as i32)))
+            && let Some(object) = nav.object(usize::from(slot))
+            && object.predicate.active
+            && u16::from(object.predicate.kind) == ScnNodeTypes::CARRY_PLATFORM
+        {
+            return object.position.y;
+        }
         self.get_with_floor_block(layer, x as i32, z as i32, (block, block))
             .map_or(0., |point| point.height)
     }
@@ -5189,6 +5614,7 @@ impl Nav {
             vec![]
         };
         Self {
+            carry_navigation: None,
             nav_file,
             block_sizes,
             native,
@@ -5446,6 +5872,37 @@ struct LadderClimb {
     ascending: bool,
     speed: f32,
     phase: ClimbPhase,
+}
+
+struct AdventureJump {
+    player: ComRc<IEntity>,
+    clip: &'static str,
+    layer: usize,
+    flight: JumpFlight,
+    phase: JumpPhase,
+    auto_idle: bool,
+    hold_seen: bool,
+}
+
+struct CarryPlatform {
+    player: ComRc<IEntity>,
+    slot: usize,
+    landing: Vec3,
+    transfer: super::ScriptPathLayerTransfer,
+    motion: ScriptObjectQueue,
+    phase: CarryPhase,
+}
+
+enum CarryPhase {
+    Board(ScriptStraightMotion),
+    Ride,
+    Exit(ScriptStraightMotion),
+}
+
+enum JumpPhase {
+    Takeoff(f32),
+    Airborne,
+    Recovery,
 }
 
 enum ClimbPhase {

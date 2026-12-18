@@ -8150,6 +8150,317 @@ fn shipped_scripted_climb_releases_at_height_without_a_ladder_exit() {
     assert_eq!((at().x, at().z), (approach_end.x, approach_end.z));
 }
 
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_adventure_jump_crosses_an_authored_gap_and_releases_control() {
+    use crate::GameType::{PAL3, PAL3A};
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    for (game, path, map, block, source, gap, destination, clip) in [
+        (
+            PAL3,
+            "PAL3_ASSET_PATH",
+            "m01",
+            "1",
+            (241, 160),
+            (240, 164),
+            (239, 170),
+            "c04",
+        ),
+        (
+            PAL3A,
+            "PAL3A_ASSET_PATH",
+            "m16",
+            "3",
+            (12, 174),
+            (13, 178),
+            (13, 181),
+            "c05",
+        ),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(std::env::var(path).unwrap(), None)),
+            game,
+        ));
+        let root = assets.load_scn(map, block);
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        component.on_loading();
+        let component = component.query_interface::<IScnSceneComponent>().unwrap();
+        let scene = component.inner::<ScnScene>();
+        let player = scene.get_role_entity(0).unwrap();
+        let controller = super::RoleController::get_role_controller(player.clone()).unwrap();
+        let controller = controller.inner::<super::RoleController>();
+        controller.set_active(true);
+        player.load();
+        {
+            let nav = scene.script_mutable_navigation().unwrap();
+            let slot = nav.grid(0).unwrap().object_at(source);
+            assert_eq!(
+                slot.and_then(|slot| nav.object(usize::from(slot)))
+                    .map(|object| object.predicate.kind),
+                Some(44),
+                "{map}/{block} source cell {source:?}"
+            );
+            assert!(!nav.cell(0, gap.0, gap.1).unwrap().walkable);
+        }
+        let mut start = scene.nav().role_grid_position(0, source).unwrap();
+        start.y += 1.;
+        player.transform().borrow_mut().set_position(&start);
+        controller.sync_external_position(start);
+        let target = scene.nav().role_grid_position(0, destination).unwrap();
+        root.camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(target.x, target.y + 250., target.z - 1.))
+            .look_at(&target);
+        let size = [800., 600.];
+        let mouse = [400., 300.];
+        assert!(
+            scene.begin_mouse_jump(player.clone(), size, mouse),
+            "{map}/{block}: model={}, layer={}",
+            controller.model_name(),
+            controller.nav_layer(),
+        );
+        assert_eq!(controller.active_animation_name(), clip);
+        assert!(!scene.begin_mouse_jump(player.clone(), size, mouse));
+        let mut peak = start.y;
+        for _ in 0..180 {
+            scene.update_mechanisms(1. / 60.);
+            player.update(1. / 60.);
+            peak = peak.max(player.transform().borrow().position().y);
+            if !scene.traversal_in_progress() {
+                break;
+            }
+        }
+        assert!(!scene.mechanism_input_locked(), "{map}/{block}");
+        assert!(peak > start.y.max(target.y) + 40., "{map}/{block}: {peak}");
+        let end = player.transform().borrow().position();
+        assert_eq!(controller.nav_layer(), 0);
+        assert!(
+            (end.x - target.x).hypot(end.z - target.z) < 1. && (end.y - target.y - 1.).abs() < 0.1,
+            "{map}/{block}: {end:?}, wanted {target:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_m15_carry_platform_boards_on_contact_and_returns_on_the_other_layer() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let root = assets.load_scn("m15", "c1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let player = scene.get_role_entity(0).unwrap();
+    let controller = super::RoleController::get_role_controller(player.clone()).unwrap();
+    let controller = controller.inner::<super::RoleController>();
+    controller.set_active(true);
+    player.load();
+    let platform = scene.get_root_object(37).unwrap();
+    let initial = platform.transform().borrow().position();
+    let cell_at = |layer, pos: Vec3| {
+        let origin = scene.nav_origin(layer).unwrap();
+        (
+            ((pos.x - origin.x) / 12.) as i32,
+            ((pos.z - origin.z) / 12.) as i32,
+        )
+    };
+    let slot = scene
+        .script_mutable_navigation()
+        .unwrap()
+        .grid(0)
+        .unwrap()
+        .object_at(cell_at(0, initial))
+        .unwrap();
+    for (layer, landing_cell) in [(0, (75, 95)), (1, (45, 107))] {
+        let start = platform.transform().borrow().position();
+        let source_cell = cell_at(layer, start);
+        let destination = 1 - layer;
+        let landing = scene
+            .nav()
+            .role_grid_position(destination, landing_cell)
+            .unwrap();
+        let dest_cell = cell_at(destination, start);
+        let contact = {
+            let nav = scene.script_mutable_navigation().unwrap();
+            let grid = nav.grid(layer).unwrap();
+            let (x, z) = source_cell;
+            assert_eq!(grid.object_at(source_cell), Some(slot));
+            ((x - 4)..=(x + 4))
+                .map(|x| (x, z))
+                .find(|&c| (x - c.0).abs() >= 2 && grid.object_at(c) == Some(slot))
+                .unwrap()
+        };
+        let tick = |dt| {
+            scene.set_mechanism_player(Some((player.clone(), controller.nav_layer())));
+            scene.update_mechanisms(dt);
+            player.update(dt);
+        };
+        let mut source = scene.nav().role_grid_position(layer, contact).unwrap();
+        source.y = start.y;
+        controller.set_nav_layer(layer);
+        player.transform().borrow_mut().set_position(&source);
+        controller.sync_external_position(source);
+        assert!(scene.test_ladder(layer, &source).is_none());
+        tick(0.);
+        assert!(!scene.traversal_in_progress());
+        tick(1. / 60.);
+        assert!(scene.mechanism_input_locked());
+        for _ in 0..90 {
+            tick(1. / 60.);
+            let role = player.transform().borrow().position();
+            if (role.x - start.x).hypot(role.z - start.z) < 0.01 {
+                break;
+            }
+        }
+        assert!((player.transform().borrow().position().x - start.x).abs() < 0.01);
+        tick(4.);
+        let halfway = platform.transform().borrow().position();
+        assert!((halfway.y - start.y).abs() > 100.);
+        assert_eq!(player.transform().borrow().position().y, halfway.y);
+        assert_eq!(controller.nav_layer(), layer);
+        {
+            let nav = scene.script_mutable_navigation().unwrap();
+            assert_eq!(nav.grid(layer).unwrap().object_at(source_cell), Some(slot));
+            assert_ne!(
+                nav.grid(destination).unwrap().object_at(dest_cell),
+                Some(slot)
+            );
+        }
+        tick(4.);
+        let end = platform.transform().borrow().position();
+        assert!((halfway.y - (start.y + end.y) * 0.5).abs() < 0.01);
+        assert_eq!(controller.nav_layer(), destination);
+        assert!(scene.mechanism_input_locked());
+        {
+            let nav = scene.script_mutable_navigation().unwrap();
+            assert_ne!(nav.grid(layer).unwrap().object_at(source_cell), Some(slot));
+            assert_eq!(
+                nav.grid(destination).unwrap().object_at(dest_cell),
+                Some(slot)
+            );
+        }
+        for _ in 0..180 {
+            tick(1. / 60.);
+            if !scene.traversal_in_progress() {
+                break;
+            }
+        }
+        assert!(!scene.mechanism_input_locked());
+        let role = player.transform().borrow().position();
+        assert!(
+            (role.x - landing.x).hypot(role.z - landing.z) < 0.01,
+            "{role:?} != {landing:?}"
+        );
+        assert!((role.y - landing.y - 1.).abs() < 0.01);
+        tick(1. / 60.);
+        assert!(!scene.traversal_in_progress());
+    }
+    assert!((platform.transform().borrow().position().y - initial.y).abs() < 10.);
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_m15_carry_platforms_reach_both_landings() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for (block, id, initial_layer, landings) in [
+        ("a", 4, 0, [(47, 46), (3, 15)]),
+        ("c", 3, 1, [(13, 76), (28, 106)]),
+        ("c1", 7, 1, [(12, 46), (29, 16)]),
+    ] {
+        let root = assets.load_scn("m15", block);
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        component.on_loading();
+        let scene = component.inner::<ScnScene>();
+        let player = scene.get_role_entity(0).unwrap();
+        let owner = super::RoleController::get_role_controller(player.clone()).unwrap();
+        let controller = owner.inner::<super::RoleController>();
+        controller.set_active(true);
+        player.load();
+        let platform = scene.get_root_object(id).unwrap();
+        for layer in [initial_layer, 1 - initial_layer] {
+            let center = platform.transform().borrow().position();
+            let origin = scene.nav_origin(layer).unwrap();
+            let x = ((center.x - origin.x) / 12.) as i32;
+            let z = ((center.z - origin.z) / 12.) as i32;
+            let nav = scene.script_mutable_navigation().unwrap();
+            let grid = nav.grid(layer).unwrap();
+            let contact = (-8..=8)
+                .flat_map(|dx| (-8..=8).map(move |dz| (dx, dz)))
+                .filter(|&(dx, dz)| {
+                    grid.object_at((x + dx, z + dz))
+                        .and_then(|slot| nav.object(usize::from(slot)))
+                        .is_some_and(|object| {
+                            object.predicate.kind == 40
+                                && object.position.x == center.x
+                                && object.position.z == center.z
+                        })
+                })
+                .min_by_key(|&(dx, dz)| dx * dx + dz * dz)
+                .expect("platform should intersect its live NAV layer");
+            drop(nav);
+            let mut start = scene
+                .nav()
+                .role_grid_position(layer, (x + contact.0, z + contact.1))
+                .unwrap();
+            start.y = center.y + 1.;
+            controller.set_nav_layer(layer);
+            controller.sync_carried_position(start);
+            player.transform().borrow_mut().set_position(&start);
+            let mut crossed_outside_grid = false;
+            for frame in 0..900 {
+                scene.set_mechanism_player(Some((player.clone(), controller.nav_layer())));
+                scene.update_mechanisms(1. / 60.);
+                player.update(1. / 60.);
+                if frame == 0 {
+                    assert!(scene.traversal_in_progress(), "M15/{block} layer {layer}");
+                } else if !scene.traversal_in_progress() {
+                    break;
+                }
+                if block == "a" && layer == 0 && controller.nav_layer() == 1 {
+                    let pos = player.transform().borrow().position();
+                    if pos.x < scene.nav_origin(1).unwrap().x {
+                        crossed_outside_grid = true;
+                        assert_eq!(pos.y, platform.transform().borrow().position().y);
+                    }
+                }
+            }
+            if block == "a" && layer == 0 {
+                assert!(crossed_outside_grid);
+            }
+            assert!(!scene.traversal_in_progress(), "M15/{block} layer {layer}");
+            assert_eq!(controller.nav_layer(), 1 - layer, "M15/{block}");
+            let landing = scene
+                .nav()
+                .role_grid_position(1 - layer, landings[1 - layer])
+                .unwrap();
+            let pos = player.transform().borrow().position();
+            assert!(
+                (pos.x - landing.x).hypot(pos.z - landing.z) < 0.1
+                    && (pos.y - landing.y - 1.).abs() < 0.1,
+                "M15/{block} layer {layer}: {pos:?} != {landing:?} + 1"
+            );
+        }
+    }
+}
+
 fn scene(nodes: Vec<ScnNode>) -> ScnScene {
     scene_with_nav(
         nodes,

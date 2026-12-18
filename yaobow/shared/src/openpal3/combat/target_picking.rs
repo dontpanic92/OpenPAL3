@@ -11,6 +11,10 @@ pub(in super::super) struct PickRay {
 }
 
 impl PickRay {
+    pub(crate) fn direction(&self) -> Vec3 {
+        self.direction
+    }
+
     pub fn point_at(&self, distance: f32) -> Vec3 {
         Vec3::add(&self.origin, &Vec3::scalar_mul(distance, &self.direction))
     }

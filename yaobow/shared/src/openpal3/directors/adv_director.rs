@@ -569,12 +569,16 @@ impl AdventureDirector {
     }
 
     #[cfg(feature = "agent")]
-    pub(crate) fn is_climbing(&self) -> bool {
+    pub(crate) fn traversal_in_progress(&self) -> bool {
         self.props
             .borrow()
             .scene_manager
             .scn_scene()
-            .is_some_and(|scene| scene.inner::<crate::openpal3::scene::ScnScene>().climb_in_progress())
+            .is_some_and(|scene| {
+                scene
+                    .inner::<crate::openpal3::scene::ScnScene>()
+                    .traversal_in_progress()
+            })
     }
 
     /// Resolve the currently-controlled role entity (player slot
@@ -1820,7 +1824,17 @@ impl AdventureDirectorProps {
                     .members()
                     .count(),
             );
+            let was_traversing = scene.traversal_in_progress();
             let procs = scene.update_mechanisms(delta_sec);
+            if was_traversing
+                && !scene.traversal_in_progress()
+                && let Some((entity, _)) = &player
+                && let Some(controller) = RoleController::get_role_controller(entity.clone())
+            {
+                let mut persistent = self.sce_vm.global_state_mut().persistent_state_mut();
+                persistent.set_position(entity.transform().borrow().position());
+                persistent.set_nav_layer(controller.inner::<RoleController>().nav_layer());
+            }
             scene.update_treasure_mouse(delta_sec);
             let game = self.sce_vm.state().asset_mgr().game();
             // PAL3A character initialization/growth is not PAL3's hard-coded stat model.
@@ -1894,13 +1908,24 @@ impl AdventureDirectorProps {
             for proc_id in procs {
                 self.sce_vm.call_proc(proc_id);
             }
+            if adv_enabled
+                && game.is_pal3_family()
+                && delta_sec > 0.
+                && !self.sce_vm.state().context().is_running()
+                && let Some((entity, _)) = &player
+            {
+                let ui = self.ui.ui();
+                if !ui.io().want_capture_mouse && ui.is_mouse_clicked(imgui::MouseButton::Right) {
+                    scene.begin_mouse_jump(entity.clone(), ui.io().display_size, ui.io().mouse_pos);
+                }
+            }
             if !adv_enabled || scene.mechanism_input_locked() {
                 if let Some((entity, _)) = player {
                     let position = entity.transform().borrow().position();
                     if game == crate::GameType::PAL3 {
                         scene.update_locked_camera(position, delta_sec);
                     } else if adv_enabled
-                        && scene.climb_in_progress()
+                        && scene.traversal_in_progress()
                         && !scene.treasure_mouse_active()
                     {
                         self.update_legacy_camera(position);

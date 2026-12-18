@@ -256,7 +256,7 @@ impl ScriptPathRestoration {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ScriptPathLayerTransfer {
     pub source_layer: usize,
     pub destination_layer: usize,
@@ -544,6 +544,12 @@ pub struct ScriptMutableNavigation {
 }
 
 impl ScriptMutableNavigation {
+    pub(super) fn set_object_position(&mut self, slot: usize, position: Vec3) {
+        if let Some(Some(object)) = self.objects.get_mut(slot) {
+            object.position = position;
+        }
+    }
+
     pub fn object(&self, source_ordinal: usize) -> Option<&ScriptMutableObject> {
         self.objects.get(source_ordinal)?.as_ref()
     }

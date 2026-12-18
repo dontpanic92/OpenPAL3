@@ -297,7 +297,7 @@ fn handle_save_slot(ctx: &Pal3DispatchCtx, params: SlotParams) -> AgentResponse 
             "PAL3 script is running; wait for player control before saving",
         ));
     }
-    if director.is_climbing() {
+    if director.traversal_in_progress() {
         return AgentResponse::err(AgentError::conflict(
             "PAL3 traversal is in progress; wait for landing before saving",
         ));

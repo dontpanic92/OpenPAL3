@@ -516,8 +516,10 @@ unsupported graphics remain gated for both titles.
 
 ### PAL3 / PAL3A adventure jump reference
 
-Adventure jumping is not yet exposed by Yaobow. The originals use a separate
-actor action, not a ladder or an ordinary movement step:
+Right-click a landing point from an authored jump zone to jump in PAL3 or
+PAL3A. Yaobow implements the normal same-layer field route, not the originals'
+separate runtime override. The jump owns movement until landing recovery;
+agent saves return 409 during traversal.
 
 - **Admission:** The pointer dispatchers (`PAL3 0x41e2d7`, `PAL3A 0x41bec7`)
   require an initial press in the secondary mouse input slot and a world pick
@@ -537,14 +539,41 @@ actor action, not a ladder or an ordinary movement step:
   uses the fallback cell center and its floor height. Local replay exercised
   605 native rays per game with stubbed cell predicates, covering all octants,
   same-cell targets, blocked endpoints, and intermediate fences.
-- **Actor work:** The original plays the takeoff clip at 4x and waits for its
-  `holds` marker or a timeout before integrating the arc. Airborne work can
+- **Actor work:** The original requests action 4 (`c04` in PAL3, `c05` in
+  PAL3A, where `datascript/action.txt` maps `ACT_JUMP` to `c05`). It plays
+  takeoff at 4x and waits for `holds` or a timeout before integrating the arc.
+  Airborne work can
   pause the clip at `hold` without pausing motion. Both games use gravity 490
   and a 50-unit launch-height constant. The integrator advances position
   before subtracting gravity, and after the apex it snaps to the landing
   point only once Y falls strictly below the target floor. It then plays out
   the landing animation at 2x before returning control (`PAL3 0x415a55`,
   `PAL3A 0x4135f4`). This is separate from opcode 74 scripted climbing.
+
+### PAL3 M15 carry platforms
+
+Walk onto a kind-40 platform to board; `F` is not needed. The original
+controlled-role update (`0x423085` -> `0x420b40`) dispatches the active object
+from live NAV occupancy. The kind-40 handler (`0x4269cb`) queues a boarding
+walk, an eight-second cosine ride, a footprint transfer and a dismount walk
+to the opposite layer's authored exit. The rider follows the exact platform
+pose during the ride. The original keeps source-layer occupancy until the
+ride finishes, and occupied kind-40 cells sample the live deck height.
+Both kind-40 walks pass `(0, 0)` to `0x42cb70`: per-step walkability and ground
+updates in the type-2 task are disabled, but work4 still validates and samples
+the final snap. On M15/A, the upper dismount starts outside the destination NAV
+grid and crosses onto it at deck height. Applying ordinary player collision
+to those steps strands the rider on the platform.
+
+Native CPU replay checks activation and queue arguments in both directions
+with queue insertion and ground lookup stubbed, plus the actual ride task
+and rider-pose publication. Shipped-asset regressions cover both directions
+on all four M15 platforms, including the M15/A grid boundary. Live arrow input
+verified both M15/C1 object 37 directions and the M15/A ascent into its
+authored story scene.
+The camera follows and agent saves return 409 during traversal. Settled
+scene reentry/save restoration was not validated. No kind-40 nodes were found
+in the shipped PAL3A scene data.
 
 ### Experimental PAL3 story combat
 
@@ -6672,7 +6701,7 @@ Differences from PAL4:
 | `POST /v1/player/teleport`            | **Supported**      | Teleports `GlobalState::role_controlled` and mirrors to `PersistentState` |
 | `POST /v1/dialog/advance`             | **Supported**      | Synthesises a `Space` tap |
 | `POST /v1/dialog/choose`              | **not_implemented**| Deferred; needs an injection point in the SCE dialog system. (Under fast-forward, PAL3 auto-picks the first option so runs don't stall.) |
-| `POST /v1/save`                       | **Supported**      | Checked `PersistentState::try_save`; **409** while loading or running an SCE script |
+| `POST /v1/save`                       | **Supported**      | Checked `PersistentState::try_save`; **409** while loading, running an SCE script, or traversing |
 | `POST /v1/load`                       | **Supported**      | Rebuilds the `AdventureDirector` from the slot (PAL3 has no in-place restore, so the menu/in-game auto-route resolves to the same fresh boot) |
 | `GET  /v1/script/globals`             | **Supported**      | Dense window over `PersistentState::get_global(i16)` |
 | `POST /v1/menu/new_game` / `/v1/menu/exit` | **Supported** | Routed through `Pal3Service`; `--pal3 --agent-port` must have been the launch flag so the asset path is known |
