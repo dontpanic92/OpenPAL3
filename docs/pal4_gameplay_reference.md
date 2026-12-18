@@ -7977,7 +7977,11 @@ Clean-room disassembly of the owned `pal4_dump.exe` establishes:
   when `Smooth` is false. When true, it obtains a delay from slot `+0x14`;
   update (`0x00623e30`) accumulates elapsed time and stops at or beyond that
   delay. Its completion getter (`0x00623dd0`) uses that stop-complete flag,
-  rather than the ordinary task's authored expected duration.
+  rather than the ordinary task's authored expected duration. The update
+  stores elapsed time as f32 but compares the unrounded x87 sum. In a
+  native probe, the saved time rounded up to the 0.8-second delay without
+  triggering Stop; the following update with zero delta triggered it.
+  The combat player preserves that boundary for smooth stops.
 
 The smooth-stop delay getter (`0x0060fdd0`) is not a passive duration query:
 it calls the object's main vtable slots `+0x30` / `+0x34`
