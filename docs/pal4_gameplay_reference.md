@@ -9473,6 +9473,26 @@ RenderWare frame setters and executes the original attachment,
 synchronization and scalar multiply. Cylinder tessellation, local
 dimension bounds, UVs and materials are outside this transform change.
 
+### EFT SequenceAnim atlas playback
+
+The native `SequnceAnimObject` reader uses the integer property accessor
+for FPS (default 60; floating values truncate) and defaults both cell
+dimensions to 16 pixels. Texture size divided by cell size is truncated
+for the row and column counts. UV increments use the actual cell/texture
+ratios, so unused pixels at the atlas edge are not folded into each cell.
+Playback starts at column zero of the bottom complete row.
+
+The object's update (`0x00615490`) only advances enabled playback. It
+stores the rounded elapsed sum but compares the unrounded sum against
+the stored frame period. At or above the period it advances exactly
+one cell and clears the accumulator, discarding any excess time. Columns
+increase; on wrap, the row decreases and wraps back to the bottom.
+Reset (`0x00615360`) restores the initial cell, UVs, and elapsed time.
+An emulated 100x80 atlas with 40x30 cells verified partial ticks, a
+multi-period tick, hidden ticks, row order and reset with graphics calls
+stubbed. The mesh regression checks the corresponding UV rectangles.
+Billboard alignment, rendering and live-original comparison remain open.
+
 ### EFT DecressTask particle emission controls
 
 Clean-room inspection of the owned `pal4_dump.exe` establishes that

@@ -109,8 +109,7 @@ struct EftObjectRuntime {
     particles: Vec<LiveParticle>,
     /// Motion trail samples `(world_pos, age)` for `DynamicStripObject`.
     trail: Vec<(Vec3, f32)>,
-    /// Sprite-sheet `(cols, rows)` for `SequnceAnimObject`.
-    seq_grid: (u32, u32),
+    sequence: EftSequencePlayback,
     /// Cached lightning bolt points and refresh timer for `ThunderObject`.
     thunder_points: Vec<Vec3>,
     thunder_timer: f32,
@@ -1257,7 +1256,7 @@ impl EftCombatPlayer {
             const CYLINDER_SEGMENTS: usize = 12;
             const DYNAMIC_STRIP_SEGMENTS: usize = 24;
             const THUNDER_SEGMENTS: usize = 12;
-            let mut seq_grid = (1u32, 1u32);
+            let mut sequence = EftSequencePlayback::default();
             let (quad_entity, quad_capacity) = match &obj.kind {
                 EftObjectKind::Particle(p) => {
                     let cap = p.max_prt.max(0) as usize;
@@ -1302,9 +1301,7 @@ impl EftCombatPlayer {
                         sa.alpha_blend,
                         1,
                     );
-                    let cols = ((dims.0 as f32) / sa.sub_tex_width.max(1.0)).round() as u32;
-                    let rows = ((dims.1 as f32) / sa.sub_tex_height.max(1.0)).round() as u32;
-                    seq_grid = (cols.max(1), rows.max(1));
+                    sequence = EftSequencePlayback::new(dims, sa);
                     (ent, 1)
                 }
                 EftObjectKind::Thunder(th) => {
@@ -1399,7 +1396,7 @@ impl EftCombatPlayer {
                 rump_accum: 0.0,
                 particles: Vec::new(),
                 trail: Vec::new(),
-                seq_grid,
+                sequence,
                 thunder_points: Vec::new(),
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -1722,6 +1719,8 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
             _ => 0.0,
         };
         obj.rump_accum = 0.0;
+        obj.sequence.frame = 0;
+        obj.sequence.elapsed = 0.0;
         obj.thunder_timer = 0.0;
         if let Some(sub) = obj.sub_instance.as_deref_mut() {
             restart_instance(sub);
@@ -2827,13 +2826,15 @@ fn update_instance(
                 );
             }
         } else if let EftObjectKind::SequenceAnim(sa) = &def.kind {
+            if obj_rt.visible && sa.fps >= 0.0 {
+                obj_rt.sequence.advance(dt, sa.fps);
+            }
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_sequence_anim_quad_mesh(
                     qe,
-                    obj_rt.visible,
+                    obj_rt.visible && sa.fps >= 0.0,
                     sa,
-                    obj_rt.seq_grid,
-                    inst.age,
+                    obj_rt.sequence.uv_rect(),
                     world_pos,
                     eff_scale,
                     obj_rt.cur_color,
@@ -3737,13 +3738,68 @@ fn update_dynamic_strip_quad_mesh(
     });
 }
 
+struct EftSequencePlayback {
+    grid: (u32, u32),
+    uv_step: (f32, f32),
+    frame: u32,
+    elapsed: f32,
+}
+
+impl Default for EftSequencePlayback {
+    fn default() -> Self {
+        Self {
+            grid: (1, 1),
+            uv_step: (1.0, 1.0),
+            frame: 0,
+            elapsed: 0.0,
+        }
+    }
+}
+
+impl EftSequencePlayback {
+    fn new((width, height): (u32, u32), spec: &EftSequenceAnim) -> Self {
+        let width = width.max(1) as f32;
+        let height = height.max(1) as f32;
+        Self {
+            grid: (
+                ((f64::from(width) / f64::from(spec.sub_tex_width)) as u32).max(1),
+                ((f64::from(height) / f64::from(spec.sub_tex_height)) as u32).max(1),
+            ),
+            uv_step: (spec.sub_tex_width / width, spec.sub_tex_height / height),
+            ..Self::default()
+        }
+    }
+
+    fn advance(&mut self, dt: f32, fps: f32) {
+        // Native stores the rounded sum, but compares the unrounded sum.
+        let elapsed = f64::from(self.elapsed) + f64::from(dt);
+        if elapsed >= f64::from(1.0_f32 / fps) {
+            self.frame = (self.frame + 1) % (self.grid.0 * self.grid.1);
+            self.elapsed = 0.0;
+        } else {
+            self.elapsed = elapsed as f32;
+        }
+    }
+
+    fn uv_rect(&self) -> [f32; 4] {
+        let col = self.frame % self.grid.0;
+        let row = self.grid.1 - 1 - self.frame / self.grid.0;
+        let (du, dv) = (f64::from(self.uv_step.0), f64::from(self.uv_step.1));
+        [
+            (f64::from(col) * du) as f32,
+            (f64::from(row) * dv) as f32,
+            (f64::from(col + 1) * du) as f32,
+            (f64::from(row + 1) * dv) as f32,
+        ]
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_sequence_anim_quad_mesh(
     entity: &ComRc<IEntity>,
     visible: bool,
     spec: &EftSequenceAnim,
-    grid: (u32, u32),
-    age: f32,
+    [u0, v0, u1, v1]: [f32; 4],
     world_pos: Vec3,
     cur_scale: Vec3,
     color_rgba: [f32; 4],
@@ -3761,17 +3817,6 @@ fn update_sequence_anim_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let cols = grid.0.max(1);
-    let rows = grid.1.max(1);
-    let total_frames = cols * rows;
-    let frame = ((age.max(0.0) * spec.fps.max(1.0)).floor() as u32) % total_frames;
-    let col = frame % cols;
-    let row = frame / cols;
-    let u0 = col as f32 / cols as f32;
-    let u1 = (col + 1) as f32 / cols as f32;
-    let v0 = row as f32 / rows as f32;
-    let v1 = (row + 1) as f32 / rows as f32;
-
     let half_w = (spec.sub_tex_width * cur_scale.x * 0.5).clamp(2.0, 160.0);
     let half_h = (spec.sub_tex_height * cur_scale.y * 0.5).clamp(2.0, 160.0);
     let up = if spec.axis_billboard {
@@ -4524,7 +4569,7 @@ mod tests {
                 rump_accum: 0.0,
                 particles: vec![],
                 trail: vec![],
-                seq_grid: (1, 1),
+                sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -4559,7 +4604,7 @@ mod tests {
                 rump_accum: 0.0,
                 particles: vec![],
                 trail: vec![],
-                seq_grid: (1, 1),
+                sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -4594,7 +4639,7 @@ mod tests {
                 rump_accum: 0.0,
                 particles: vec![],
                 trail: vec![],
-                seq_grid: (1, 1),
+                sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -4747,7 +4792,7 @@ mod tests {
                 rump_accum: 0.0,
                 particles: vec![],
                 trail: vec![],
-                seq_grid: (1, 1),
+                sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -4843,7 +4888,7 @@ mod tests {
                 rump_accum: 0.0,
                 particles: vec![],
                 trail: vec![],
-                seq_grid: (1, 1),
+                sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -4964,7 +5009,7 @@ mod tests {
                 rump_accum: 0.0,
                 particles: vec![],
                 trail: vec![],
-                seq_grid: (1, 1),
+                sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -5772,7 +5817,7 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 trail: vec![],
-                seq_grid: (1, 1),
+                sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -5888,7 +5933,7 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 trail: vec![],
-                seq_grid: (1, 1),
+                sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -6095,7 +6140,7 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 trail: vec![],
-                seq_grid: (1, 1),
+                sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -6151,7 +6196,7 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 trail: vec![],
-                seq_grid: (1, 1),
+                sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
                 camera_active: false,
@@ -7863,6 +7908,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn eft_sequence_atlas_steps_once_per_visible_tick_and_restarts_at_bottom() {
+        let mut player = nested_sub_effect_player();
+        let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
+        instance.duration = 0.0;
+        Rc::make_mut(&mut instance.effect).tasks.clear();
+        instance.task_clocks.clear();
+        let spec = EftSequenceAnim {
+            sub_tex_width: 40.0,
+            sub_tex_height: 30.0,
+            fps: 8.0,
+            ..Default::default()
+        };
+        let object = &mut instance.objects[0];
+        object.sequence = EftSequencePlayback::new((100, 80), &spec);
+        Rc::make_mut(&mut instance.effect).objects[0].kind = EftObjectKind::SequenceAnim(spec);
+        let entity = CoreEntity::create("sequence-atlas".into(), false);
+        let draw = capture_quad_mesh(&entity, 1);
+        object.quad_entity = Some(entity.clone());
+        player.active[0] = *instance;
+
+        let first = [0.0, 0.375, 0.4, 0.75];
+        let second = [0.4, 0.375, 0.8, 0.75];
+        let third = [0.0, 0.0, 0.4, 0.375];
+        let fourth = [0.4, 0.0, 0.8, 0.375];
+        let below_half_period = f32::from_bits(0.0625_f32.to_bits() - 1);
+        for (visible, dt, expected) in [
+            (false, 0.5, None),
+            (true, 0.0625, Some(first)),
+            (true, below_half_period, Some(first)),
+            (true, 0.0, Some(second)),
+            (true, 0.5, Some(third)),
+            (true, 0.0625, Some(third)),
+            (false, 0.5, None),
+            (true, 0.0625, Some(fourth)),
+            (true, 0.125, Some(first)),
+            (true, 0.125, Some(second)),
+        ] {
+            player.active[0].objects[0].visible = visible;
+            player.update(dt);
+            assert_eq!(entity.visible(), visible);
+            if let Some(expected) = expected {
+                let vertices = draw.0.borrow();
+                let tl = vertices.tex_coord(0).unwrap();
+                let br = vertices.tex_coord(3).unwrap();
+                assert_eq!([tl.x, tl.y, br.x, br.y], expected);
+            }
+        }
+        restart_instance(&mut player.active[0]);
+        player.active[0].objects[0].visible = true;
+        player.update(0.0);
+        let vertices = draw.0.borrow();
+        let tl = vertices.tex_coord(0).unwrap();
+        let br = vertices.tex_coord(3).unwrap();
+        assert_eq!([tl.x, tl.y, br.x, br.y], first);
     }
 
     #[test]

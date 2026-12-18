@@ -603,18 +603,14 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             texture: prop_str(node, "Attr_SequenceAnim_Texture"),
             position: prop_vec3(node, "Attr_SequenceAnim_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_SequenceAnim_Rotate", [0.0; 3]),
-            sub_tex_width: prop_f32(node, "Attr_SequenceAnim_SubTexWidth", 64.0).max(1.0),
-            sub_tex_height: prop_f32(node, "Attr_SequenceAnim_SubTexHeight", 64.0).max(1.0),
+            sub_tex_width: prop_f32(node, "Attr_SequenceAnim_SubTexWidth", 16.0).max(1.0),
+            sub_tex_height: prop_f32(node, "Attr_SequenceAnim_SubTexHeight", 16.0).max(1.0),
             scale_width: prop_f32(node, "Attr_SequenceAnim_Scale_SubTexWidth", 1.0),
             scale_height: prop_f32(node, "Attr_SequenceAnim_Scale_SubTexHeight", 1.0),
-            fps: {
-                let f = prop_f32(node, "Attr_SequenceAnim_FPS", 0.0);
-                if f > 0.0 {
-                    f
-                } else {
-                    prop_i32(node, "Attr_SequenceAnim_FPS", 10).max(1) as f32
-                }
-            },
+            fps: node
+                .get_property_by_name("Attr_SequenceAnim_FPS")
+                .and_then(|p| p.i32().or_else(|| p.f32().map(|value| value as i32)))
+                .unwrap_or(60) as f32,
             axis_billboard: prop_i32(node, "Attr_SequenceAnim_AxisBillbord", 0) != 0,
             color_rgba: prop_rgba(node, "Attr_SequenceAnim_Color", [255, 255, 255, 255]),
             alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
@@ -2075,6 +2071,23 @@ mod tests {
         // wait_mode == 1 waits 0.25s after predecessor (end=2.5) -> start=2.75
         assert!((sched[1].start_time - 2.75).abs() < 1e-5);
         assert!((sched[2].start_time - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sequence_animation_reads_signed_integer_fps() {
+        for (properties, expected) in [
+            (vec![], 60.0),
+            (vec![integer("Attr_SequenceAnim_FPS", 0)], 0.0),
+            (vec![integer("Attr_SequenceAnim_FPS", -2)], -2.0),
+            (vec![float_prop("Attr_SequenceAnim_FPS", 8.75)], 8.0),
+        ] {
+            let EftObjectKind::SequenceAnim(spec) =
+                decode_oxn_object(&node("SequnceAnimObject", properties, vec![])).kind
+            else {
+                panic!("expected a SequenceAnim object");
+            };
+            assert_eq!(spec.fps, expected);
+        }
     }
 
     #[test]
