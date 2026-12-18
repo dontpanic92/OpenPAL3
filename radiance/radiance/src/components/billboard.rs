@@ -1,29 +1,8 @@
 //! Camera-facing billboard component.
 //!
-//! [`BillboardComponent`] rewrites its owning entity's *local* transform
-//! every frame so that a flat quad authored in the entity's local XZ
-//! plane (normal `+Y`) stands up, faces the active scene camera, and is
-//! scaled by a per-instance factor.
-//!
-//! PAL5 wind foliage motivates this: each leaf cluster is a single
-//! 4-vertex horizontal quad (`prt` tag `[W]{t<id>}{s<pct>}<name>`)
-//! placed at a canopy point inside the tree's frame hierarchy. Rendered
-//! as authored they lie flat like little floor tiles; the original
-//! engine erects each into a camera-facing card scaled by the `{s..}`
-//! percentage. We reproduce that by, each frame:
-//!
-//!   1. taking the entity's world position `P` and the camera position
-//!      `C` (fed once per frame via [`set_camera_position`]);
-//!   2. building a world rotation whose local `+Y` (the quad normal)
-//!      points at the camera, with the card kept upright relative to
-//!      world-up, and the in-plane axes scaled by the instance factor;
-//!   3. converting that world orientation back through the parent's
-//!      world rotation into the local transform the entity must carry,
-//!      while preserving the entity's local translation (canopy offset).
-//!
-//! The component self-ticks via [`IComponent::on_updating`], which the
-//! scene dispatches *before* `update_world_transform`, so the transform
-//! set here is reflected in the same frame's render.
+//! Generated PAL5 leaf cards retain their authored anchors and expand in
+//! the active render view. Legacy cards face the camera cylindrically by
+//! updating their local transform during the scene tick.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -35,14 +14,7 @@ use crate::math::{Mat44, Vec3};
 
 ComObject_BillboardComponent!(super::BillboardComponent);
 
-/// Multiplier converting the `{s<pct>}` percentage into an in-plane card
-/// scale. PAL5's leaf cards are authored as small "footprint" quads (their
-/// per-tree size lives in the DFF geometry — e.g. `zw_gushu` ≈ 34×34,
-/// `zw_shulin_07` ≈ 10.6×21.2 — and the per-leaf `{s<pct>}` tag scales it);
-/// the original engine enlarges those footprints by a global factor so the
-/// canopy fills out. That factor is **not** stored per-asset, so it is a
-/// single global constant here, overridable at runtime via the
-/// `PAL5_LEAF_SIZE_GAIN` env var for calibration against the original game.
+/// Legacy multiplier for authored cards without a resolved foliage sprite.
 fn billboard_size_gain() -> f32 {
     use std::sync::OnceLock;
     static GAIN: OnceLock<f32> = OnceLock::new();
@@ -120,8 +92,7 @@ pub fn billboard_shadow_matrix(world: &Mat44, local: &Mat44) -> Mat44 {
 
 pub struct BillboardComponent {
     entity: ComRc<IEntity>,
-    /// In-plane card scale = `scale_pct / 100 * BILLBOARD_SIZE_GAIN`.
-    scale: f32,
+    scale: CardScale,
     /// Authored local translation captured once on first tick so wind sway
     /// oscillates around the true canopy anchor without drifting.
     base_local_pos: Cell<Option<Vec3>>,
@@ -130,6 +101,12 @@ pub struct BillboardComponent {
     /// Tree origin in the leaf parent's bind space, plus a world-space lift.
     crown: Option<(Vec3, f32)>,
     static_lod: bool,
+}
+
+#[derive(Clone, Copy)]
+enum CardScale {
+    ParentRelative(f32),
+    World(f32),
 }
 
 #[derive(Clone, Copy)]
@@ -146,10 +123,17 @@ impl BillboardComponent {
         scale_pct: f32,
         crown: Option<(Mat44, f32)>,
         static_lod: bool,
+        placement_height_scale: Option<f32>,
     ) -> ComRc<crate::comdef::IBillboardComponent> {
+        let fraction = scale_pct / 100.0;
         ComRc::from_object(Self {
             entity,
-            scale: scale_pct / 100.0 * billboard_size_gain(),
+            // Retail sizes the square card by the tree placement's Y scale,
+            // not by its width/depth or by the DFF marker dimensions.
+            scale: match placement_height_scale {
+                Some(height) => CardScale::World(fraction * height.abs()),
+                None => CardScale::ParentRelative(fraction * billboard_size_gain()),
+            },
             base_local_pos: Cell::new(None),
             wind_time: Cell::new(0.0),
             static_lod,
@@ -162,7 +146,13 @@ impl BillboardComponent {
 
     pub(crate) fn crown_direction(&self, world: &Mat44, local: &Mat44) -> Option<Vec3> {
         let (origin, lift) = self.crown?;
-        crown_direction(world, local, self.base_local_pos.get()?, origin, lift)
+        crown_direction(world, local, self.anchor_in_parent(local)?, origin, lift)
+    }
+
+    fn anchor_in_parent(&self, local: &Mat44) -> Option<Vec3> {
+        self.base_local_pos
+            .get()
+            .or_else(|| matches!(self.scale, CardScale::World(_)).then(|| matrix_column(local, 3)))
     }
 
     pub(crate) fn static_lod(&self) -> bool {
@@ -181,7 +171,7 @@ impl BillboardComponent {
         let (root, _) = self.crown?;
         let parent = Mat44::multiplied(world, &affine_inverse(local)?);
         let root = Vec3::crossed_mat(&root, &parent);
-        let anchor = Vec3::crossed_mat(&self.base_local_pos.get()?, &parent);
+        let anchor = Vec3::crossed_mat(&self.anchor_in_parent(local)?, &parent);
         let offset = Vec3::sub(&anchor, &root);
         let (x, y) = tree_waves(root, offset, self.wind_time.get(), f32::cos);
         let right = Vec3::normalized(&Vec3::new(card[0][0], card[1][0], card[2][0]));
@@ -196,7 +186,31 @@ impl BillboardComponent {
         })
     }
 
+    pub(crate) fn view_matrix(&self, world: &Mat44, local: &Mat44, camera: &Mat44) -> Mat44 {
+        self.generated_card(world, local, camera).unwrap_or(*world)
+    }
+
+    fn generated_card(&self, world: &Mat44, local: &Mat44, view_to_world: &Mat44) -> Option<Mat44> {
+        let CardScale::World(scale) = self.scale else {
+            return None;
+        };
+        let anchor = matrix_column(world, 3);
+        let wind = self
+            .crown
+            .filter(|_| !self.static_lod)
+            .and_then(|(root, _)| {
+                let parent = Mat44::multiplied(world, &affine_inverse(local)?);
+                Some((Vec3::crossed_mat(&root, &parent), self.wind_time.get()))
+            });
+        // Both retail tree passes expand in their own camera's view plane
+        // with reversed right; the basis is shared by all cards in a draw.
+        Some(face_card(view_to_world, anchor, [scale; 2], wind, true))
+    }
+
     pub(crate) fn shadow_matrix(&self, world: &Mat44, local: &Mat44, light: &Mat44) -> Mat44 {
+        if let Some(card) = self.generated_card(world, local, light) {
+            return card;
+        }
         let Some((root, _)) = self.crown else {
             return billboard_shadow_matrix(world, local);
         };
@@ -207,10 +221,19 @@ impl BillboardComponent {
         let anchor = Vec3::crossed_mat(&anchor, &parent);
         let root = Vec3::crossed_mat(&root, &parent);
         let wind = (!self.static_lod).then_some((root, self.wind_time.get()));
-        light_facing_shadow_card(world, light, anchor, wind)
+        let size = [
+            matrix_column(world, 0).norm(),
+            matrix_column(world, 2).norm(),
+        ];
+        face_card(light, anchor, size, wind, false)
     }
 
     fn apply(&self, delta_sec: f32) {
+        let t = self.wind_time.get() + delta_sec.max(0.0);
+        self.wind_time.set(t);
+        if cfg!(vulkan) && matches!(self.scale, CardScale::World(_)) {
+            return;
+        }
         let cam = camera_position();
         let world = self.entity.world_transform().matrix().clone();
         let local = self.entity.transform().borrow().matrix().clone();
@@ -223,8 +246,6 @@ impl BillboardComponent {
                 p
             }
         };
-        let t = self.wind_time.get() + delta_sec.max(0.0);
-        self.wind_time.set(t);
         if let Some(m) = billboard_local_matrix_with_wind(
             &world,
             &local,
@@ -239,18 +260,23 @@ impl BillboardComponent {
     }
 }
 
-fn light_facing_shadow_card(
-    world: &Mat44,
-    light: &Mat44,
+fn matrix_column(m: &Mat44, column: usize) -> Vec3 {
+    Vec3::new(m[0][column], m[1][column], m[2][column])
+}
+
+fn face_card(
+    view_to_world: &Mat44,
     anchor: Vec3,
+    size: [f32; 2],
     wind: Option<(Vec3, f32)>,
+    flip_x: bool,
 ) -> Mat44 {
-    let axis = |m: &Mat44, i| Vec3::new(m[0][i], m[1][i], m[2][i]);
-    let right = axis(light, 0);
-    let up = axis(light, 1);
-    let normal = axis(light, 2);
-    // The local XZ card uses the shadow camera's right/up axes, not the
-    // gameplay camera's. Apply wind in that same basis around the bind anchor.
+    let right = Vec3::scalar_mul(
+        if flip_x { -1.0 } else { 1.0 },
+        &matrix_column(view_to_world, 0),
+    );
+    let up = matrix_column(view_to_world, 1);
+    let normal = matrix_column(view_to_world, 2);
     let p = if let Some((root, time)) = wind {
         let offset = Vec3::sub(&anchor, &root);
         let (x, y) = tree_wind(root, offset, offset, time, 1.0, f32::cos);
@@ -261,16 +287,16 @@ fn light_facing_shadow_card(
     } else {
         anchor
     };
-    let right = Vec3::scalar_mul(axis(world, 0).norm(), &right);
-    let up = Vec3::scalar_mul(axis(world, 2).norm(), &up);
-    let mut shadow = Mat44::new_identity();
-    *shadow.floats_mut() = [
+    let right = Vec3::scalar_mul(size[0], &right);
+    let up = Vec3::scalar_mul(size[1], &up);
+    let mut card = Mat44::new_identity();
+    *card.floats_mut() = [
         [right.x, normal.x, up.x, p.x],
         [right.y, normal.y, up.y, p.y],
         [right.z, normal.z, up.z, p.z],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    shadow
+    card
 }
 
 fn tree_wind(
@@ -348,7 +374,15 @@ impl IComponentImpl for BillboardComponent {
 /// camera direction.
 #[cfg_attr(not(test), allow(dead_code))]
 fn billboard_local_matrix(world: &Mat44, local: &Mat44, cam: Vec3, scale: f32) -> Option<Mat44> {
-    billboard_local_matrix_with_wind(world, local, cam, scale, None, 0.0, None)
+    billboard_local_matrix_with_wind(
+        world,
+        local,
+        cam,
+        CardScale::ParentRelative(scale),
+        None,
+        0.0,
+        None,
+    )
 }
 
 /// Like [`billboard_local_matrix`], plus optional PAL5 `tree.vsh` dual-harmonic
@@ -358,7 +392,7 @@ fn billboard_local_matrix_with_wind(
     world: &Mat44,
     local: &Mat44,
     cam: Vec3,
-    scale: f32,
+    scale: CardScale,
     base_local_pos: Option<Vec3>,
     wind_time: f32,
     tree_origin_in_parent: Option<Vec3>,
@@ -398,19 +432,14 @@ fn billboard_local_matrix_with_wind(
     let up = Vec3::UP; // local +Z -> world up
     let right = Vec3::normalized(&Vec3::cross(&up, &d)); // local +X
 
-    // Preserve the tree's placement scale. The parent transform carries the
-    // `.nod` node scale (and any DFF frame scale above the leaf); cancelling
-    // it via `parent_inv` keeps the card facing the camera, but it would also
-    // strip the tree's scale from the card size — a tree placed at 0.5x/2x in
-    // the `.nod` would keep full-size leaves. Re-introduce the parent's
-    // *uniform* (geometric-mean) scale into the card so leaf size tracks the
-    // tree, while the non-uniform part stays cancelled (it would shear the
-    // card's normal off the camera direction). This makes the rendered size
-    // fully asset-driven: leaf-quad geometry × `{s<pct>}` × node scale.
+    // Authored fallback cards retain uniform parent scale without inheriting shear.
     let col_norm =
         |c: usize| (pf[0][c] * pf[0][c] + pf[1][c] * pf[1][c] + pf[2][c] * pf[2][c]).sqrt();
     let parent_scale = (col_norm(0) * col_norm(1) * col_norm(2)).cbrt().max(1e-4);
-    let s = scale * parent_scale;
+    let s = match scale {
+        CardScale::ParentRelative(factor) => factor * parent_scale,
+        CardScale::World(factor) => factor,
+    };
 
     // PAL5 `tree.vsh` dual-harmonic wind sway in billboard (right, up) space:
     //   extent = (0.5 * |leaf.x - tree.x| + |leaf.y - tree.y|) * 0.01
@@ -504,6 +533,123 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pal5_generated_card_uses_height_scale_for_color_and_shadow() {
+        let parent = mat([
+            [1., 0., 0., 4000.],
+            [0., 1.4, 0., 600.],
+            [0., 0., 1., 2500.],
+            [0., 0., 0., 1.],
+        ]);
+        let mut local = Mat44::new_identity();
+        local[1][3] = 100.;
+        let entity = crate::scene::CoreEntity::create("leaf".into(), true);
+        let component = BillboardComponent::create(
+            entity,
+            68.,
+            Some((Mat44::new_identity(), 20.)),
+            true,
+            Some(1.4),
+        );
+        let component = component.inner::<BillboardComponent>();
+        let world = Mat44::multiplied(&parent, &local);
+        let visible = component.view_matrix(&world, &local, &Mat44::new_identity());
+        let shadow = component.shadow_matrix(&world, &local, &Mat44::new_identity());
+        for card in [&visible, &shadow] {
+            for axis in [0, 2] {
+                let width = 200. * Vec3::new(card[0][axis], card[1][axis], card[2][axis]).norm();
+                assert!((width - 190.4).abs() < 1e-3);
+            }
+            for row in 0..3 {
+                assert!((card[row][3] - world[row][3]).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn pal5_generated_cards_match_retail_color_and_shadow_axes_at_different_anchors() {
+        // Basis recovered from the Kuangfengzhai leaf draw's view projection.
+        let camera = mat([
+            [0.998193, -0.033171, 0.050111, 3702.041],
+            [0.0, 0.833866, 0.551966, 723.919],
+            [-0.060095, -0.550969, 0.832359, 3233.151],
+            [0., 0., 0., 1.],
+        ]);
+        let expected = [
+            Vec3::new(-0.998275, 0., 0.060100),
+            Vec3::new(0.050113, 0.551979, 0.832378),
+            Vec3::new(-0.033173, 0.833916, -0.551001),
+        ];
+        let light = mat([
+            [0.754709, -0.636571, 0.158715, 0.],
+            [0.0, 0.241922, 0.970296, 0.],
+            [-0.656059, -0.732291, 0.182581, 0.],
+            [0., 0., 0., 1.],
+        ]);
+        let shadow_expected = [
+            Vec3::new(-0.754709, 0., 0.656059),
+            Vec3::new(0.158715, 0.970296, 0.182581),
+            Vec3::new(-0.636571, 0.241922, -0.732291),
+        ];
+        let entity = crate::scene::CoreEntity::create("leaf".into(), true);
+        let component = BillboardComponent::create(entity, 100., None, true, Some(1.));
+        let component = component.inner::<BillboardComponent>();
+        for anchor in [
+            Vec3::new(3257.57, 944.33, 2569.64),
+            Vec3::new(4296.91, 814.26, 2835.92),
+        ] {
+            let mut world = Mat44::new_identity();
+            world[0][3] = anchor.x;
+            world[1][3] = anchor.y;
+            world[2][3] = anchor.z;
+            for (card, axes) in [
+                (component.view_matrix(&world, &world, &camera), &expected),
+                (
+                    component.shadow_matrix(&world, &world, &light),
+                    &shadow_expected,
+                ),
+            ] {
+                assert!(Vec3::sub(&matrix_column(&card, 3), &anchor).norm() < 1e-4);
+                for (i, expected) in axes.iter().enumerate() {
+                    assert!(Vec3::sub(&matrix_column(&card, i), expected).norm() < 1e-4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pal5_generated_card_wind_uses_each_pass_plane() {
+        let entity = crate::scene::CoreEntity::create("leaf".into(), true);
+        let component = BillboardComponent::create(
+            entity,
+            100.,
+            Some((Mat44::new_identity(), 20.)),
+            false,
+            Some(1.),
+        );
+        let component = component.inner::<BillboardComponent>();
+        component.wind_time.set(1.);
+        let anchor = Vec3::new(25., 100., 0.);
+        let mut leaf = crate::math::Transform::new();
+        leaf.set_position(&anchor);
+        let world = leaf.matrix();
+        let mut light = crate::math::Transform::new();
+        light
+            .set_position(&Vec3::new(1., 2., 3.))
+            .look_at(&Vec3::new_zeros());
+        let color = component.view_matrix(world, world, &Mat44::new_identity());
+        let shadow = component.shadow_matrix(world, world, light.matrix());
+        for card in [&color, &shadow] {
+            let wind = component.vertex_wind(world, world, card).unwrap();
+            let displacement = Vec3::sub(&matrix_column(card, 3), &anchor);
+            assert!(displacement.norm() > 0.1);
+            assert!(Vec3::dot(&displacement, &matrix_column(card, 1)).abs() < 1e-4);
+            let expected = Vec3::scalar_mul(wind.anchor_extent, &wind.direction);
+            assert!(Vec3::sub(&displacement, &expected).norm() < 1e-4);
+        }
+        assert!(Vec3::sub(&matrix_column(&color, 3), &matrix_column(&shadow, 3)).norm() > 1e-3);
+    }
+
+    #[test]
     fn pal5_shadow_faces_light_ignores_camera_sway_and_uses_tree_lod() {
         let anchor = Vec3::new(0., 100., 0.);
         let authored = mat([
@@ -517,7 +663,7 @@ mod tests {
         light.set_position(&sun).look_at(&Vec3::new_zeros());
         let full = BillboardComponent {
             entity: crate::scene::CoreEntity::create("leaf".into(), true),
-            scale: 2.,
+            scale: CardScale::ParentRelative(2.),
             base_local_pos: Cell::new(Some(anchor)),
             wind_time: Cell::new(0.0),
             crown: Some((Vec3::new_zeros(), 20.)),
@@ -583,7 +729,7 @@ mod tests {
                 &world,
                 &local,
                 Vec3::new(0.0, 0.0, 100.0),
-                1.0,
+                CardScale::ParentRelative(1.0),
                 Some(Vec3::new(0.0, anchor_y, 0.0)),
                 1.25,
                 Some(Vec3::new(0.0, root_y, 0.0)),
@@ -624,7 +770,7 @@ mod tests {
                 &world,
                 &local,
                 camera,
-                1.0,
+                CardScale::ParentRelative(1.0),
                 Some(leaf),
                 time,
                 Some(root),
@@ -754,7 +900,7 @@ mod tests {
                 &world,
                 &local,
                 cam,
-                1.0,
+                CardScale::ParentRelative(1.0),
                 Some(base_local),
                 t,
                 None,

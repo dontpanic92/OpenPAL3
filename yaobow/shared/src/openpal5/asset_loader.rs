@@ -13,6 +13,7 @@ use mini_fs::{MiniFs, StoreExt};
 use radiance::{
     comdef::{IComponent, IEntity, IEntityExt, ISkyboxComponent, IStaticMeshComponent},
     components::{mesh::StaticMeshComponent, skybox::SkyboxComponent},
+    math::Vec3,
     rendering::{ComponentFactory, DepthMode},
     utils::SeekRead,
 };
@@ -94,7 +95,7 @@ pub struct AssetLoader {
     vfs: Rc<MiniFs>,
     component_factory: Rc<dyn ComponentFactory>,
     pub index: HashMap<u32, AssetItem>,
-    npc_models: HashMap<i32, i32>,
+    npc_models: HashMap<i32, (i32, Vec3)>,
     npc_names: HashMap<i32, String>,
     map_names: HashMap<i32, String>,
     map_scripts: HashMap<i32, u32>,
@@ -370,7 +371,7 @@ impl AssetLoader {
         Ok(self.vfs.read_to_end(path)?)
     }
 
-    pub fn npc_model_id(&self, npc_id: i32) -> Option<i32> {
+    pub fn npc_model(&self, npc_id: i32) -> Option<(i32, Vec3)> {
         self.npc_models.get(&npc_id).copied()
     }
 
@@ -464,7 +465,7 @@ impl AssetLoader {
     }
 
     pub fn load_model(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_model_ex(model_path, false, false)
+        self.load_model_ex(model_path, false, false, 1.0)
     }
 
     pub fn weapon_models(&self, item_id: i32) -> Option<[u32; 2]> {
@@ -502,12 +503,21 @@ impl AssetLoader {
         Ok(entity)
     }
 
-    pub(super) fn load_static_prop(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_model_ex(model_path, false, self.retail_pal5_scene)
+    pub(super) fn load_static_prop(
+        &self,
+        model_path: &str,
+        placement_height_scale: f32,
+    ) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_model_ex(
+            model_path,
+            false,
+            self.retail_pal5_scene,
+            placement_height_scale,
+        )
     }
 
     pub fn load_model_fog_exempt(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_model_ex(model_path, true, false)
+        self.load_model_ex(model_path, true, false, 1.0)
     }
 
     /// Like [`load_model`](Self::load_model) but lets the caller opt the
@@ -566,6 +576,7 @@ impl AssetLoader {
         model_path: &str,
         fog_exempt: bool,
         static_prop: bool,
+        placement_height_scale: f32,
     ) -> anyhow::Result<ComRc<IEntity>> {
         // PAL5's `role_*.bin` stores Windows backslash separators in
         // `file_path`; normalise to forward slashes so downstream log
@@ -609,10 +620,12 @@ impl AssetLoader {
                     },
                 ),
                 fog_exempt,
-                foliage_resolver: self
-                    .foliage_resolver
-                    .as_ref()
-                    .map(|r| r as &dyn FoliageResolver),
+                foliage_resolver: self.foliage_resolver.as_ref().map(|resolver| {
+                    crate::loaders::dff::FoliageCards {
+                        resolver,
+                        placement_height_scale,
+                    }
+                }),
             },
             &chunks,
         );
@@ -690,19 +703,33 @@ fn xml_attr(row: &str, name: &str) -> Option<String> {
     Some(rest.split_once('"')?.0.to_string())
 }
 
-fn load_npc_models(vfs: &MiniFs) -> HashMap<i32, i32> {
+fn load_npc_models(vfs: &MiniFs) -> HashMap<i32, (i32, Vec3)> {
     let Ok(raw) = vfs.read_to_end("/Config/Data/npcdata.xml") else {
         return HashMap::new();
     };
     decode_gbk(raw)
         .lines()
-        .filter_map(|line| {
-            let row = line.trim();
-            let id = xml_attr(row, "编号")?.parse().ok()?;
-            let model_id = xml_attr(row, "模型id")?.parse().ok()?;
-            Some((id, model_id))
-        })
+        .filter_map(parse_npc_model)
         .collect()
+}
+
+fn parse_npc_model(row: &str) -> Option<(i32, (i32, Vec3))> {
+    let id = xml_attr(row, "编号")?.parse().ok()?;
+    let model_id = xml_attr(row, "模型id")?.parse().ok()?;
+    let scale = |attr| {
+        xml_attr(row, attr)
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(100.0)
+            / 100.0
+    };
+    Some((
+        id,
+        (
+            model_id,
+            Vec3::new(scale("x缩放"), scale("y缩放"), scale("z缩放")),
+        ),
+    ))
 }
 
 fn load_npc_names(vfs: &MiniFs) -> HashMap<i32, String> {
@@ -1042,6 +1069,15 @@ fn load_role_table(
 mod tests {
     use super::*;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
+
+    #[test]
+    fn npc_model_parses_axis_percentages_with_independent_defaults() {
+        let (_, (model, scale)) =
+            parse_npc_model(r#"<row 编号="3565" 模型id="6506" x缩放="30" z缩放="75" y缩放="" />"#)
+                .unwrap();
+        assert_eq!(model, 6506);
+        assert_eq!([scale.x, scale.y, scale.z], [0.3, 1.0, 0.75]);
+    }
 
     #[test]
     fn reads_pal5_grass_options_only_from_video_section() {

@@ -66,13 +66,10 @@ impl Pipeline {
 
         // Specialization: 0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 2 -> TITLE_LIGHTING,
         // 3 -> PAL3A_SHADOW, 4 -> PAL3_SCENE_SPRITE, 5 -> VERTEX_GLOSS, 6 -> PAL5_SKIN.
-        // Set to 1 only for `BlendMode::AlphaTest`; every other mode runs the
-        // opaque variant so early-Z is preserved.
-        let alpha_test_value: u32 = match key.blend {
-            BlendMode::AlphaTest => 1,
-            _ => 0,
-        };
-        let alpha_blend_value = u32::from(key.blend == BlendMode::AlphaBlend);
+        let alpha_blend = key.blend == BlendMode::AlphaBlend;
+        let depth_writing_blend = alpha_blend && key.depth == DepthMode::TestWriteLessEqual;
+        let alpha_test_value = u32::from(key.blend == BlendMode::AlphaTest || depth_writing_blend);
+        let alpha_blend_value = u32::from(alpha_blend);
         let alpha_test_bytes = [
             alpha_test_value.to_ne_bytes(),
             alpha_blend_value.to_ne_bytes(),
@@ -282,6 +279,9 @@ impl Pipeline {
             (ShaderProgram::Pal3Particle | ShaderProgram::Pal3Lightmap, BlendMode::Additive) => {
                 (vk::BlendFactor::ONE, vk::BlendFactor::ONE)
             }
+            (_, BlendMode::AlphaBlend) if depth_writing_blend => {
+                (src_color, vk::BlendFactor::SRC_ALPHA)
+            }
             _ => (src_color, src_alpha),
         };
         // PAL3's opaque coverage pass is a real, non-blended alpha test.
@@ -314,18 +314,20 @@ impl Pipeline {
                 .attachments(&attachments);
 
         let (depth_test, depth_write) = match key.depth {
-            DepthMode::TestWrite => (true, true),
+            DepthMode::TestWrite | DepthMode::TestWriteLessEqual => (true, true),
             DepthMode::TestOnly | DepthMode::Skybox => (true, false),
             DepthMode::Disabled => (false, false),
         };
         let depth_stencil_state_create_info = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(depth_test)
             .depth_write_enable(depth_write)
-            .depth_compare_op(if key.depth == DepthMode::Skybox {
-                vk::CompareOp::LESS_OR_EQUAL
-            } else {
-                vk::CompareOp::LESS
-            })
+            .depth_compare_op(
+                if matches!(key.depth, DepthMode::Skybox | DepthMode::TestWriteLessEqual) {
+                    vk::CompareOp::LESS_OR_EQUAL
+                } else {
+                    vk::CompareOp::LESS
+                },
+            )
             .depth_bounds_test_enable(false)
             .stencil_test_enable(false);
 

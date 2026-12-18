@@ -466,14 +466,19 @@ impl Pal5ScriptContext {
 
     pub fn npc_create(&mut self, npc_id: f64, handle: f64, x: f64, z: f64) {
         let npc_id = npc_id as i32;
-        let model_id = self.asset_loader.npc_model_id(npc_id).unwrap_or(npc_id);
+        let (model_id, model_scale) = self
+            .asset_loader
+            .npc_model(npc_id)
+            .unwrap_or((npc_id, Vec3::new(1.0, 1.0, 1.0)));
         if let Some(e) = self.spawn_model(model_id, x as f32, z as f32) {
+            e.transform().borrow_mut().scale_local(&model_scale);
             self.npcs.insert(
                 handle as i32,
                 Npc {
                     entity: e,
                     model_id,
                     source_id: npc_id,
+                    model_scale,
                     facing: Vec3::new(0.0, 0.0, 1.0),
                     turn_target: None,
                     move_target: None,
@@ -803,7 +808,8 @@ fn set_npc_facing(npc: &mut Npc, x: f32, z: f32) {
         npc.entity
             .transform()
             .borrow_mut()
-            .look_at(&actor_look_target(&pos, &npc.facing));
+            .look_at(&actor_look_target(&pos, &npc.facing))
+            .scale_local(&npc.model_scale);
     }
 }
 
@@ -852,6 +858,7 @@ mod tests {
             entity: CoreEntity::create("actor".into(), true),
             model_id: 0,
             source_id: 0,
+            model_scale: Vec3::new(0.3, 0.4, 0.5),
             facing: Vec3::new(0.0, 0.0, 1.0),
             turn_target: Some((-170.0f32).to_radians()),
             move_target: None,
@@ -868,6 +875,13 @@ mod tests {
         assert!(advance_npc_turn(&mut npc, 15.0f32.to_radians()));
         assert!(npc.turn_target.is_none());
         assert!((npc.facing.x - (-170.0f32).to_radians().sin()).abs() < 1e-5);
+        let transform = npc.entity.transform();
+        let transform = transform.borrow();
+        let matrix = transform.matrix();
+        for (i, scale) in [0.3, 0.4, 0.5].into_iter().enumerate() {
+            let length = Vec3::new(matrix[0][i], matrix[1][i], matrix[2][i]).norm();
+            assert!((length - scale).abs() < 1e-5);
+        }
     }
 
     #[test]

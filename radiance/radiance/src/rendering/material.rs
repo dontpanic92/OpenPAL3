@@ -43,6 +43,8 @@ pub enum DepthMode {
     Disabled,
     /// Unlit sky geometry at the far depth, without writing the depth buffer.
     Skybox,
+    /// Test and write depth, accepting equal depths.
+    TestWriteLessEqual,
 }
 
 /// Cull mode for a material.

@@ -116,7 +116,7 @@ impl FrameScratch {
                 continue;
             };
             let world = *entity.world_transform().matrix();
-            let (crown, tree_lod, wind, shadow_mat, shadow_wind, billboard_caster) =
+            let (world, crown, tree_lod, wind, shadow_mat, shadow_wind, billboard_caster) =
                 if let Some(billboard) = entity.get_component(IBillboardComponent::uuid()) {
                     let transform = entity.transform();
                     let local = transform.borrow();
@@ -124,13 +124,15 @@ impl FrameScratch {
                     let crown = billboard
                         .crown_direction(&world, local.matrix())
                         .unwrap_or(Vec3::UP);
+                    let visible = billboard.view_matrix(&world, local.matrix(), camera_matrix);
                     let shadow = shadow_basis.as_ref().map_or(world, |light| {
                         billboard.shadow_matrix(&world, local.matrix(), light.matrix())
                     });
                     (
+                        visible,
                         crown,
                         billboard.static_lod(),
-                        billboard.vertex_wind(&world, local.matrix(), &world),
+                        billboard.vertex_wind(&world, local.matrix(), &visible),
                         shadow,
                         shadow_basis
                             .as_ref()
@@ -138,7 +140,7 @@ impl FrameScratch {
                         true,
                     )
                 } else {
-                    (Vec3::UP, false, None, world, None, false)
+                    (world, Vec3::UP, false, None, world, None, false)
                 };
             let shadow_instance =
                 PerInstanceUniformBuffer::_new(&shadow_mat).with_tree_wind(shadow_wind);
@@ -247,8 +249,16 @@ impl FrameScratch {
                             self.primary_water_y = Some(wy);
                         }
                         self.visible_for_prepare.push((vro.clone(), instance));
+                        // Depth-writing leaf draws retain scene order instead of
+                        // swapping as their camera distances cross.
+                        let sort_distance = if material.key().depth == DepthMode::TestWriteLessEqual
+                        {
+                            0.0
+                        } else {
+                            dist_sq
+                        };
                         self.transparent
-                            .push((dist_sq, entity_idx, ro_idx, vro.clone()));
+                            .push((sort_distance, entity_idx, ro_idx, vro.clone()));
                     }
                 }
             }
@@ -276,10 +286,16 @@ impl FrameScratch {
         self.cutout.sort_unstable_by_key(|o| material_sort_key(o));
 
         self.transparent.sort_by(|a, b| {
-            a.3.material()
-                .params()
-                .render_last
-                .cmp(&b.3.material().params().render_last)
+            let a_material = a.3.material();
+            let b_material = b.3.material();
+            (a_material.key().depth != DepthMode::TestWriteLessEqual)
+                .cmp(&(b_material.key().depth != DepthMode::TestWriteLessEqual))
+                .then_with(|| {
+                    a_material
+                        .params()
+                        .render_last
+                        .cmp(&b_material.params().render_last)
+                })
                 .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
                 .then(a.1.cmp(&b.1))
                 .then(a.2.cmp(&b.2))

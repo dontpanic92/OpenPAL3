@@ -11,6 +11,7 @@
 //   point lights, and premultiplied-alpha saturation before linear fog.
 
 layout(constant_id = 0) const bool ALPHA_TEST = true;
+layout(constant_id = 1) const bool ALPHA_BLEND = false;
 layout(constant_id = 5) const bool VERTEX_GLOSS = false;
 layout(constant_id = 6) const bool PAL5_SKIN = false;
 
@@ -108,7 +109,8 @@ float sunVisibility(vec3 worldPos) {
 
 void main() {
     vec4 sampled = texture(texSampler, fragTexCoord);
-    if (ALPHA_TEST && sampled.a < mat.misc.x) {
+    float outAlpha = sampled.a * mat.tint.a;
+    if (ALPHA_TEST && (ALPHA_BLEND ? outAlpha : sampled.a) < mat.misc.x) {
         discard;
     }
 
@@ -205,7 +207,6 @@ void main() {
     // Premultiplied-alpha invariant: `sampled.rgb` is premultiplied by
     // `sampled.a`, so clamping to `vec3(outAlpha)` saturates straight RGB to
     // `[0, 1]` without distorting translucent/cutout edges.
-    float outAlpha = sampled.a * mat.tint.a;
     vec3 rgb = min(sampled.rgb * (diffLit + specTerm) * mat.tint.a, vec3(outAlpha));
     outColor = vec4(rgb, outAlpha);
 
@@ -218,7 +219,7 @@ void main() {
         float fStart = perFrameUbo.fogParams.y;
         float fEnd = perFrameUbo.fogParams.z;
         float vis = clamp((fEnd - d) / max(fEnd - fStart, 1e-4), 0.0, 1.0);
-        vec3 fogRgb = ALPHA_TEST ? perFrameUbo.fogColor.rgb : perFrameUbo.fogColor.rgb * outColor.a;
+        vec3 fogRgb = ALPHA_TEST && !ALPHA_BLEND ? perFrameUbo.fogColor.rgb : perFrameUbo.fogColor.rgb * outColor.a;
         outColor.rgb = mix(fogRgb, outColor.rgb, vis);
     }
 }

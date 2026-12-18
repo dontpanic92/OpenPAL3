@@ -64,6 +64,7 @@ struct Npc {
     entity: ComRc<IEntity>,
     model_id: i32,
     source_id: i32,
+    model_scale: Vec3,
     facing: Vec3,
     turn_target: Option<f32>,
     move_target: Option<Vec3>,

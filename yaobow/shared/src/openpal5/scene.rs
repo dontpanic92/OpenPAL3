@@ -252,7 +252,7 @@ impl Pal5Scene {
             // model must not abort the whole scene (foliage is
             // interleaved with buildings, so an early `?` would hide
             // everything after the first bad node).
-            let model = match asset_loader.load_static_prop(&file_path) {
+            let model = match asset_loader.load_static_prop(&file_path, node.scale[1]) {
                 Ok(model) => model,
                 Err(err) => {
                     failed += 1;

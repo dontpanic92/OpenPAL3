@@ -95,14 +95,15 @@ pub struct DffLoaderConfig<'a> {
     /// read as a constant far-distance fog wash. Default `false`.
     pub fog_exempt: bool,
 
-    /// PAL5 leaf/sprite-card resolver. Many PAL5 tree-leaf quads are tagged
-    /// `[W]/[w]{t<id>}` and ship with **no texture and no UV set** — the engine
-    /// supplies both at load time from `Config/uvlist.tb`, keyed by `{t<id>}`.
-    /// When set, such quads are textured + UV-mapped from the resolved
-    /// [`FoliageCard`] instead of being dropped. Only PAL5 wires this; other
-    /// games leave it `None` (their DFFs carry no `prt` tag, so the path is a
-    /// no-op for them anyway). See `generated/pal5_leaf_re.md`.
-    pub foliage_resolver: Option<&'a dyn FoliageResolver>,
+    /// Generates PAL5 wind cards from `[W]/[w]{t<id>}` frame tags and the
+    /// corresponding `Config/uvlist.tb` sprite, not the DFF marker mesh.
+    pub foliage_resolver: Option<FoliageCards<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct FoliageCards<'a> {
+    pub resolver: &'a dyn FoliageResolver,
+    pub placement_height_scale: f32,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -494,17 +495,13 @@ fn load_clump(
             entities[atomic.frame as usize].0.clone()
         };
 
-        // PAL5 foliage cards are single quads (render two-sided) and
-        // wind-leaf clusters are flat footprint quads that must face the
-        // camera each frame (billboard). Both are detected from the frame's
-        // `prt` metadata rather than from the game identity.
         let two_sided = is_foliage_frame(frame);
         let billboard = is_billboard_frame(frame);
         let foliage_shadow = config
             .billboard_lighting
             .filter(|_| billboard)
             .map(|lighting| lighting.shadow_alpha_ref);
-        let attach_billboard = || {
+        let attach_billboard = |placement_height_scale| {
             let crown = config.billboard_lighting.and_then(|lighting| {
                 let parent_to_tree =
                     billboard_parent_to_tree(&chunk.frames, &entities, atomic.frame as usize)?;
@@ -517,48 +514,44 @@ fn load_clump(
                 config
                     .billboard_lighting
                     .is_some_and(|lighting| lighting.static_lod),
+                placement_height_scale,
             );
             entity.add_component(
                 IBillboardComponent::uuid(),
                 component.query_interface::<IComponent>().unwrap(),
             );
         };
-        // Texture-less PAL5 wind-billboard leaves. Some trees (e.g.
-        // `zw_shulin`, `zw_dongzhu`) ship `[w]/[W]` leaf quads whose
-        // material carries no texture (RW `textured=0`) and no UV set —
-        // PAL5's engine supplies the leaf texture+UVs at load time from the
-        // sprite/foliage subsystem, keyed by the frame's `{t<id>}` tag into
-        // `Config/uvlist.tb` (see `generated/pal5_leaf_re.md`). When a
-        // `foliage_resolver` is wired (PAL5), resolve the card and render it
-        // with a synthesized texture + UVs; otherwise drop the quad rather
-        // than render the magenta "missing" placeholder. Textured leaves are
-        // unaffected.
-        if billboard && !geometry_has_texture(geometry) {
-            match config
+        if billboard {
+            // Retail expands wind tags even when the marker has its own texture.
+            if let Some((card, placement_height_scale)) = config
                 .foliage_resolver
                 .zip(prt_texture_id(frame))
-                .and_then(|(r, id)| r.resolve_card(id))
+                .and_then(|(foliage, id)| {
+                    foliage
+                        .resolver
+                        .resolve_card(id)
+                        .map(|card| (card, foliage.placement_height_scale))
+                })
             {
-                Some(card) => {
-                    create_foliage_geometry(
-                        entity.clone(),
-                        component_factory,
-                        geometry,
-                        &card,
-                        vfs,
-                        &path,
-                        config.texture_resolver,
-                        config.force_unique_materials,
-                        config.dynamic_lighting,
-                        config.normal_maps,
-                        config.fog_exempt,
-                        foliage_shadow.unwrap_or(0.0),
-                    );
-                    attach_billboard();
-                }
-                None => {}
+                create_foliage_geometry(
+                    entity.clone(),
+                    component_factory,
+                    geometry,
+                    &card,
+                    vfs,
+                    &path,
+                    config.texture_resolver,
+                    config.force_unique_materials,
+                    config.dynamic_lighting,
+                    config.fog_exempt,
+                    foliage_shadow.unwrap_or(0.0),
+                );
+                attach_billboard(Some(placement_height_scale));
+                continue;
             }
-            continue;
+            if !geometry_has_texture(geometry) {
+                continue;
+            }
         }
 
         create_geometry(
@@ -587,7 +580,7 @@ fn load_clump(
         );
 
         if billboard {
-            attach_billboard();
+            attach_billboard(None);
         }
     }
 }
@@ -709,9 +702,7 @@ fn is_foliage_frame(frame: &Frame) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether a frame is a PAL5 wind-billboard leaf cluster (`[W]`/`[w]`):
-/// a flat footprint quad that must be oriented toward the camera each
-/// frame by a [`BillboardComponent`].
+/// Whether a frame marks a PAL5 wind-billboard leaf cluster (`[W]`/`[w]`).
 fn is_billboard_frame(frame: &Frame) -> bool {
     frame_prt(frame)
         .map(|p| p.starts_with("[W]") || p.starts_with("[w]"))
@@ -751,38 +742,42 @@ fn parse_prt_texture_id(prt: &str) -> Option<u32> {
     num.trim().parse::<u32>().ok()
 }
 
-/// Footprint-to-card enlargement for untextured PAL5 leaf sprites, overridable
-/// via the `PAL5_LEAF_FOOTPRINT_GAIN` env var.
-///
-/// PAL5's untextured leaf quads are a **uniform 10.6×21.2 "footprint" marker**
-/// (identical across `zw_shulin_07/002A/008A/…`), not the real leaf size — the
-/// engine draws the uvlist sprite larger than the marker. Trees whose leaf
-/// cards carry an embedded full-size texture instead author them at canopy
-/// scale (`zw_gushu` ≈ 34, `zw_rongshu` ≈ 20–41). The default `4.0` lifts the
-/// 10.6 marker into that textured-card range so footprint trees fill out to
-/// match; validated visually on `--pal5 kuangfengzhai` (the ginkgo/`yinxingqiu`
-/// forest trees render as full canopies rather than sparse poles).
-fn foliage_footprint_gain() -> f32 {
-    use std::sync::OnceLock;
-    static GAIN: OnceLock<f32> = OnceLock::new();
-    *GAIN.get_or_init(|| {
-        std::env::var("PAL5_LEAF_FOOTPRINT_GAIN")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .filter(|v: &f32| *v > 0.0)
-            .unwrap_or(4.0)
-    })
+fn foliage_card_mesh(uv: [f32; 4]) -> ([Vec3f; 5], Vec<Vec3f>, [Triangle; 4], Vec<TexCoord>) {
+    // The retail mesh spans 200 units at 100% scale. Map its XY fan to
+    // the billboard component's XZ plane, centered on the frame anchor.
+    let corners = [(-1., 1.), (-1., -1.), (1., 1.), (1., -1.), (0., 0.)];
+    let vertices = corners.map(|(x, z)| Vec3f {
+        x: 100. * x,
+        y: 0.,
+        z: 100. * z,
+    });
+    let normals = corners
+        .into_iter()
+        .map(|(x, z)| {
+            let n = Vec3::normalized(&Vec3::new(x, if x == 0. { 1. } else { 0.2 }, z));
+            Vec3f {
+                x: n.x,
+                y: n.y,
+                z: n.z,
+            }
+        })
+        .collect();
+    let triangles =
+        [[0, 1, 4], [1, 3, 4], [3, 2, 4], [0, 4, 2]].map(|index| Triangle { index, material: 0 });
+    let [u0, u1, v0, v1] = uv;
+    let texcoords = [
+        (u0, v0),
+        (u0, v1),
+        (u1, v0),
+        (u1, v1),
+        ((u0 + u1) * 0.5, (v0 + v1) * 0.5),
+    ]
+    .into_iter()
+    .map(|(u, v)| TexCoord { u, v })
+    .collect();
+    (vertices, normals, triangles, texcoords)
 }
 
-/// Render a texture-less PAL5 leaf quad using a resolved [`FoliageCard`]: stamp
-/// the card's atlas texture onto the quad's material(s) and synthesize
-/// per-vertex UVs from the card's UV rectangle, then build the mesh.
-///
-/// The leaf quad lies flat in its frame's local XZ plane (the engine erects it
-/// toward the camera via [`BillboardComponent`]). We map `x → u` and `z → v`
-/// across the quad's bounding box, with `+z` at the top of the atlas, so the
-/// whole `(u0,u1,v0,v1)` sub-rect covers the card. Leaf cards always render
-/// two-sided so the back-facing half is not culled.
 fn create_foliage_geometry(
     entity: ComRc<IEntity>,
     component_factory: &Rc<dyn ComponentFactory>,
@@ -793,111 +788,36 @@ fn create_foliage_geometry(
     texture_resolver: &dyn TextureResolver,
     force_unique_materials: bool,
     dynamic_lighting: bool,
-    normal_maps: bool,
     fog_exempt: bool,
     shadow_alpha_ref: f32,
 ) {
-    let Some(vertices) = geometry
-        .morph_targets
-        .get(0)
-        .and_then(|m| m.vertices.as_ref())
-    else {
-        return;
-    };
-    let normals = geometry.morph_targets[0].normals.as_ref();
-
-    let atlas_texture = fileformats::rwbs::material::Texture {
+    let mut material = geometry
+        .materials
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Material {
+            color: 0xffff_ffff,
+            ..Default::default()
+        });
+    material.texture = Some(fileformats::rwbs::material::Texture {
         // Wrap addressing + linear filtering for the atlas sample.
         filter_mode: 2,
         address_mode_u: 1,
         address_mode_v: 1,
         name: card.atlas.clone(),
         mask_name: String::new(),
-    };
-    // Keep each original material's color (per-leaf tint) but point it at the
-    // resolved leaf atlas. The quad ships at least one material; guard the
-    // empty case so an odd export still renders.
-    let mut materials: Vec<Material> = geometry
-        .materials
-        .iter()
-        .map(|m| {
-            let mut m = m.clone();
-            m.texture = Some(atlas_texture.clone());
-            m
-        })
-        .collect();
-    if materials.is_empty() {
-        materials.push(Material {
-            color: 0xffff_ffff,
-            texture: Some(atlas_texture),
-            ..Default::default()
-        });
-    }
-
-    let [u0, u1, v0, v1] = card.uv;
-    let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
-    let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
-    for v in vertices {
-        min_x = min_x.min(v.x);
-        max_x = max_x.max(v.x);
-        min_z = min_z.min(v.z);
-        max_z = max_z.max(v.z);
-    }
-    let span_x = (max_x - min_x).max(1e-6);
-    let span_z = (max_z - min_z).max(1e-6);
-    let texcoords: Vec<Vec<TexCoord>> = vec![
-        vertices
-            .iter()
-            .map(|v| {
-                let fx = (v.x - min_x) / span_x;
-                let fz = (max_z - v.z) / span_z; // +z → top of atlas
-                TexCoord {
-                    u: u0 + fx * (u1 - u0),
-                    v: v0 + fz * (v1 - v0),
-                }
-            })
-            .collect(),
-    ];
-
-    // PAL5's untextured leaf quads are small "footprint" markers (a uniform
-    // 10.6×21.2 across `zw_shulin_*`) — much smaller than trees whose leaf
-    // cards carry an embedded full-size texture (`zw_gushu` ≈ 34×34). Rendered
-    // at their footprint size they look sparse, so the original engine draws
-    // the uvlist sprite larger than the marker quad. Scale the footprint about
-    // its own centroid by `foliage_footprint_gain()` (see there for the value).
-    let footprint_gain = foliage_footprint_gain();
-    let scaled;
-    let vertices: &[Vec3f] = if (footprint_gain - 1.0).abs() < 1e-3 {
-        vertices
-    } else {
-        let cx = 0.5 * (min_x + max_x);
-        let cz = 0.5 * (min_z + max_z);
-        let cy = 0.5
-            * (vertices.iter().map(|v| v.y).fold(f32::INFINITY, f32::min)
-                + vertices
-                    .iter()
-                    .map(|v| v.y)
-                    .fold(f32::NEG_INFINITY, f32::max));
-        scaled = vertices
-            .iter()
-            .map(|v| Vec3f {
-                x: cx + (v.x - cx) * footprint_gain,
-                y: cy + (v.y - cy) * footprint_gain,
-                z: cz + (v.z - cz) * footprint_gain,
-            })
-            .collect::<Vec<_>>();
-        &scaled
-    };
+    });
+    let (vertices, normals, triangles, texcoords) = foliage_card_mesh(card.uv);
 
     create_geometry_internal(
         entity,
         component_factory,
-        vertices,
-        normals,
+        &vertices,
+        Some(&normals),
         None,
-        &geometry.triangles,
-        &texcoords,
-        &materials,
+        &triangles,
+        &[texcoords],
+        &[material],
         None,
         vfs,
         path,
@@ -906,9 +826,10 @@ fn create_foliage_geometry(
         None,
         true, // two_sided
         dynamic_lighting,
-        normal_maps,
+        false,
         fog_exempt,
         Some(shadow_alpha_ref),
+        true,
         DffGlossLighting::Default,
     );
 }
@@ -1098,6 +1019,7 @@ fn create_geometry(
         normal_maps,
         fog_exempt,
         foliage_shadow,
+        false,
         if gloss_lighting == DffGlossLighting::StaticVertex && !light {
             DffGlossLighting::Default
         } else {
@@ -1148,6 +1070,7 @@ pub(crate) fn create_geometry_internal(
     normal_maps: bool,
     fog_exempt: bool,
     foliage_shadow: Option<f32>,
+    generated_foliage: bool,
     gloss_lighting: DffGlossLighting,
 ) {
     let mut r_vertices = vec![];
@@ -1313,7 +1236,11 @@ pub(crate) fn create_geometry_internal(
                         })
                     })
                     .unwrap_or(md);
-                let mut blend = detect_blend(material, &md);
+                let mut blend = if generated_foliage {
+                    BlendMode::AlphaBlend
+                } else {
+                    detect_blend(material, &md)
+                };
                 #[cfg(not(vita))]
                 match md.program() {
                     radiance::rendering::ShaderProgram::TexturedDualUv => {
@@ -1323,6 +1250,14 @@ pub(crate) fn create_geometry_internal(
                     _ => {}
                 }
                 let mut md = md.with_blend(blend);
+                if generated_foliage {
+                    let mut params = *md.params();
+                    // The retail test rounds alpha to 8 bits, then accepts >= 200.
+                    params.alpha_ref = 199.5 / 255.0;
+                    md = md
+                        .with_depth(radiance::rendering::DepthMode::TestWriteLessEqual)
+                        .with_params(params);
+                }
                 if md.program() == radiance::rendering::ShaderProgram::Pal5NormalLit {
                     let mut p = *md.params();
                     p.tint = [
@@ -2471,7 +2406,7 @@ mod lightmap_cache_key_tests {
             }),
             ..Default::default()
         };
-        let make_material = |foliage_shadow| {
+        let make_material = |foliage_shadow, generated| {
             let entity = CoreEntity::create("leaf".into(), true);
             create_geometry_internal(
                 entity.clone(),
@@ -2496,6 +2431,7 @@ mod lightmap_cache_key_tests {
                 false,
                 false,
                 foliage_shadow,
+                generated,
                 DffGlossLighting::Default,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
@@ -2503,8 +2439,8 @@ mod lightmap_cache_key_tests {
                 .material
                 .clone()
         };
-        let default = make_material(None);
-        let retail = make_material(Some(0.8));
+        let default = make_material(None, false);
+        let retail = make_material(Some(0.8), false);
         assert_eq!(retail.blend(), BlendMode::AlphaBlend);
         assert_eq!(retail.blend(), default.blend());
         assert_eq!(
@@ -2515,6 +2451,16 @@ mod lightmap_cache_key_tests {
         assert!(!default.params().casts_shadow);
         assert!(retail.params().casts_shadow);
         assert_eq!(retail.params().shadow_alpha_ref, 0.8);
+
+        let generated = make_material(Some(0.8), true);
+        assert_eq!(generated.blend(), BlendMode::AlphaBlend);
+        assert_eq!(
+            generated.depth(),
+            radiance::rendering::DepthMode::TestWriteLessEqual
+        );
+        assert_eq!(generated.cull(), CullMode::None);
+        assert_eq!(generated.params().alpha_ref * 255.0, 199.5);
+        assert_eq!(generated.params().shadow_alpha_ref, 0.8);
     }
 
     struct UnrenderedFactory;
@@ -2615,6 +2561,42 @@ mod lightmap_cache_key_tests {
                         .is_some_and(|component| component.bone_id() == id)
                 }));
             }
+        }
+    }
+
+    #[cfg(feature = "pal5-runtime")]
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
+    fn installed_pal5_wind_tags_expand_textured_and_untextured_markers() {
+        fn count_cards(entity: &ComRc<IEntity>) -> usize {
+            let mut count = 0;
+            if entity.get_component(IBillboardComponent::uuid()).is_some() {
+                let mesh = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
+                let geometries = mesh.inner::<StaticMeshComponent>().get_geometries();
+                assert_eq!(geometries.len(), 1);
+                let card = &geometries[0];
+                assert_eq!(card.vertices.count(), 5);
+                assert_eq!(card.indices.len(), 12);
+                assert!(card.vertices.position(4).unwrap().norm() < 1e-5);
+                count += 1;
+            }
+            count + entity.children().iter().map(count_cards).sum::<usize>()
+        }
+
+        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
+        let loader = crate::openpal5::asset_loader::AssetLoader::new(
+            Rc::new(UnrenderedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                &root,
+                crate::GameType::PAL5.pkg_key(),
+            )),
+            crate::GameType::PAL5,
+        );
+        for (name, cards) in [("zw_gushu", 123), ("zw_shulin_07", 13)] {
+            let tree = loader
+                .load_model(&format!("BuildingP5/zhiwu/{name}.dff"))
+                .unwrap();
+            assert_eq!(count_cards(&tree), cards, "{name}");
         }
     }
 
@@ -3000,6 +2982,7 @@ mod lightmap_cache_key_tests {
                 false,
                 false,
                 None,
+                false,
                 DffGlossLighting::Default,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
@@ -3262,6 +3245,35 @@ mod foliage_tag_tests {
     use super::parse_prt_texture_id;
     use fileformats::rwbs::{ChunkHeader, ChunkType, extension::UserDataPlugin, frame::Frame};
     use std::io::Cursor;
+
+    #[test]
+    fn pal5_foliage_is_a_centered_square_fan_with_atlas_uvs() {
+        let (vertices, _, triangles, uv) = super::foliage_card_mesh([0.25, 0.75, 0.125, 0.375]);
+        assert_eq!(
+            vertices.map(|v| [v.x, v.y, v.z]),
+            [
+                [-100., 0., 100.],
+                [-100., 0., -100.],
+                [100., 0., 100.],
+                [100., 0., -100.],
+                [0., 0., 0.],
+            ]
+        );
+        assert_eq!(
+            triangles.map(|t| t.index),
+            [[0, 1, 4], [1, 3, 4], [3, 2, 4], [0, 4, 2]]
+        );
+        assert_eq!(
+            uv.iter().map(|t| [t.u, t.v]).collect::<Vec<_>>(),
+            [
+                [0.25, 0.125],
+                [0.25, 0.375],
+                [0.75, 0.125],
+                [0.75, 0.375],
+                [0.5, 0.25]
+            ]
+        );
+    }
 
     fn frame_with_prt(tag: &str) -> Frame {
         let mut data = 1u32.to_le_bytes().to_vec();
