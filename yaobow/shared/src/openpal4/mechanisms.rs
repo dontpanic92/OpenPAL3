@@ -17,31 +17,33 @@ use radiance::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::scripting::angelscript::{ScriptModule, ScriptVm};
+
 use super::{
     flat_motion::{FlatMotion, FlatMotionProgress},
     object_component::Pal4ObjectComponent,
     platform_motion::{SequentialMotion, SequentialProgress},
     quake_motion::{QuakeMotion, QuakeMotionProgress},
     random::Pal4CrtRandom,
-    scene::{RngWorldObject, TAG_OBJECT, object_armature, object_component, play_object_animation},
+    scene::{TAG_OBJECT, WorldGob, object_armature, object_component, play_object_animation},
     vm_context::Pal4VmContext,
 };
 
-fn tick_rng_world_objects(
-    objects: Vec<RngWorldObject>,
+fn visit_world_gobs(
+    objects: Vec<WorldGob>,
     sound_delta_sec: f32,
-    mut obstacle_tick: impl FnMut(ComRc<IEntity>),
+    mut object_tick: impl FnMut(ComRc<IEntity>),
 ) {
     for object in objects {
         match object {
-            RngWorldObject::Sound(entity, sound) if entity.enabled() => {
+            WorldGob::Sound(entity, sound) if entity.enabled() => {
                 if sound_delta_sec.is_finite() && sound_delta_sec >= 0.0 {
                     sound
                         .inner::<AudioSourceComponent>()
                         .advance_schedule(sound_delta_sec);
                 }
             }
-            RngWorldObject::Obstacle(entity) if entity.enabled() => obstacle_tick(entity),
+            WorldGob::Object(entity) => object_tick(entity),
             _ => {}
         }
     }
@@ -2088,25 +2090,34 @@ impl Pal4VmContext {
             }
         }
     }
+}
 
-    pub(crate) fn tick_world_rng_objects(&mut self, delta_sec: f32, sound_delta_sec: f32) {
+impl ScriptVm<Pal4VmContext> {
+    pub(crate) fn tick_world_gobs(
+        &mut self,
+        delta_sec: f32,
+        sound_delta_sec: f32,
+        task_delta_sec: f32,
+        script_present: bool,
+    ) {
         let advance_obstacles = delta_sec.is_finite() && delta_sec > 0.0;
-        let objects: Vec<_> = self
-            .scene
-            .borrow()
-            .rng_world_objects
-            .values()
-            .cloned()
-            .collect();
-        let player_locked = self.session_handle().borrow().state().player_locked();
-        let leader = self.session_handle().borrow().state().leader();
+        let app = self.vm_context();
+        let (objects, module) = {
+            let scene = app.scene.borrow();
+            (
+                scene.world_gobs.values().cloned().collect(),
+                scene.module.clone(),
+            )
+        };
+        let player_locked = app.is_player_locked();
+        let leader = app.session_handle().borrow().state().leader();
 
-        let random = self.loader.crt_random();
+        let random = app.loader.crt_random();
         let mut total_disp = Vec3::new(0.0, 0.0, 0.0);
         let mut triggered_effects = Vec::new();
 
         let (player_pos, player_radius, player_height) = if !player_locked {
-            let scene = self.scene.borrow();
+            let scene = app.scene.borrow();
             let pos = scene.get_player(leader).world_transform().position();
             let diameter = scene
                 .player_interaction_diameters
@@ -2118,21 +2129,49 @@ impl Pal4VmContext {
             (Vec3::new(0.0, 0.0, 0.0), 10.0, 40.0)
         };
 
-        tick_rng_world_objects(objects, sound_delta_sec, |entity| {
-            if !advance_obstacles {
-                return;
-            }
+        visit_world_gobs(objects, sound_delta_sec, |entity| {
             let Some(component) = object_component(&entity) else {
                 return;
             };
-            let Some(obstacle) = component.inner::<Pal4ObjectComponent>().obstacle.as_ref() else {
+            let component = component.inner::<Pal4ObjectComponent>();
+            let Some(obstacle) = &component.obstacle else {
+                if let Some(module) = &module {
+                    if entity.enabled() {
+                        self.tick_platform_script(
+                            component,
+                            module,
+                            task_delta_sec,
+                            script_present,
+                        );
+                        if let Some(timer) = &component.timer {
+                            self.tick_timer_task(
+                                &entity,
+                                timer,
+                                module,
+                                task_delta_sec,
+                                script_present,
+                            );
+                        }
+                    }
+                    self.tick_item_activation(
+                        &entity,
+                        component,
+                        module,
+                        task_delta_sec,
+                        script_present,
+                    );
+                }
                 return;
             };
+            if !entity.enabled() || !advance_obstacles {
+                return;
+            }
+            let app = self.vm_context_mut();
             let linked_touches = obstacle
                 .borrow_mut()
                 .advance_tasks(&entity, delta_sec, &random);
             for target in linked_touches {
-                self.touch_object_motion(&target);
+                app.touch_object_motion(&target);
             }
             if !player_locked {
                 let impact = obstacle.borrow_mut().apply_player_interaction(
@@ -2152,7 +2191,7 @@ impl Pal4VmContext {
             else {
                 return;
             };
-            let proj = self.scene.borrow().get_object(&launch_name);
+            let proj = app.scene.borrow().get_object(&launch_name);
             if let Some(proj) = proj {
                 proj.transform().borrow_mut().set_position(&pos);
                 proj.set_enabled(true);
@@ -2166,25 +2205,28 @@ impl Pal4VmContext {
         });
 
         if advance_obstacles && !player_locked {
+            let app = self.vm_context_mut();
             if total_disp.x.abs() > 1e-4 || total_disp.z.abs() > 1e-4 {
-                let player = self.scene.borrow().get_player(leader);
+                let player = app.scene.borrow().get_player(leader);
                 let cur = player.transform().borrow().position();
                 let next = Vec3::new(cur.x + total_disp.x, cur.y, cur.z + total_disp.z);
                 player.transform().borrow_mut().set_position(&next);
             }
-            let session_handle = self.session_handle();
+            let session_handle = app.session_handle();
             let mut session = session_handle.borrow_mut();
             let player_state = session.state_mut().player_mut(leader);
             let max_hp = player_state.max_hp;
             for effect in triggered_effects {
-                self.obstacle_damage
+                app.obstacle_damage
                     .trigger(effect, &mut player_state.hp, max_hp);
             }
-            self.obstacle_damage
+            app.obstacle_damage
                 .advance(delta_sec, &mut player_state.hp, max_hp);
         }
     }
+}
 
+impl Pal4VmContext {
     pub(crate) fn move_script_object(
         &self,
         name: &str,
@@ -2666,37 +2708,25 @@ impl Pal4VmContext {
     }
 }
 
-impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
-    pub(crate) fn tick_timer_tasks(&mut self, delta_sec: f32, script_present: bool) {
-        let (entities, module) = {
-            let scene = self.vm_context().scene.borrow();
-            (
-                scene.scene.find_entities_by_tag(TAG_OBJECT),
-                scene.module.clone(),
-            )
-        };
-        let Some(module) = module else { return };
+impl ScriptVm<Pal4VmContext> {
+    fn tick_timer_task(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        timer: &RefCell<ObjectTimer>,
+        module: &Rc<RefCell<ScriptModule>>,
+        delta_sec: f32,
+        script_present: bool,
+    ) {
         let random = self.vm_context().loader.crt_random();
-        for entity in entities {
-            if !entity.enabled() {
-                continue;
-            }
-            let Some(component) = object_component(&entity) else {
-                continue;
-            };
-            let Some(timer) = component.inner::<Pal4ObjectComponent>().timer.as_ref() else {
-                continue;
-            };
-            let actions = timer.borrow_mut().advance_tasks(delta_sec, &random);
-            for action in actions {
-                match action {
-                    TimerAction::Script(script) => {
-                        self.start_gob_task_script(module.clone(), &script, script_present);
-                    }
-                    TimerAction::Activate(target) => {
-                        if self.vm_context().activate_object(&target, true) {
-                            log::debug!("PAL4 timer activation: {} -> {}", entity.name(), target);
-                        }
+        let actions = timer.borrow_mut().advance_tasks(delta_sec, &random);
+        for action in actions {
+            match action {
+                TimerAction::Script(script) => {
+                    self.start_gob_task_script(module.clone(), &script, script_present);
+                }
+                TimerAction::Activate(target) => {
+                    if self.vm_context().activate_object(&target, true) {
+                        log::debug!("PAL4 timer activation: {} -> {}", entity.name(), target);
                     }
                 }
             }

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use crosscom::ComRc;
 use fileformats::pal4::gob::{
@@ -1020,42 +1020,38 @@ mod tests {
 }
 
 impl ScriptVm<Pal4VmContext> {
-    pub(crate) fn tick_item_activations(&mut self, delta: f32, script_present: bool) {
-        let (entities, module) = {
-            let scene = self.vm_context().scene.borrow();
-            (scene.object_entities(), scene.module.clone())
+    pub(crate) fn tick_item_activation(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        component: &Pal4ObjectComponent,
+        module: &Rc<RefCell<ScriptModule>>,
+        delta: f32,
+        script_present: bool,
+    ) {
+        let Some(controller) = &component.item_activation else {
+            return;
         };
-        let Some(module) = module else { return };
-        for entity in entities {
-            let Some(component) = object_component(&entity) else {
-                continue;
-            };
-            let component = component.inner::<Pal4ObjectComponent>();
-            let Some(controller) = &component.item_activation else {
-                continue;
-            };
-            if !entity.enabled() || !component.active.get() {
-                controller.borrow_mut().cancel();
-                continue;
-            }
-            let actions = controller.borrow_mut().advance(delta);
-            for action in actions {
-                let success = match action {
-                    Action::Activate(index) => {
-                        let name = controller.borrow().targets[index].clone();
-                        self.vm_context().activate_object(&name, true)
-                    }
-                    Action::Script => self.start_gob_task_script(
-                        module.clone(),
-                        &controller.borrow().script,
-                        script_present,
-                    ),
-                };
-                if !success {
-                    controller.borrow_mut().cancel();
-                    log::warn!("PAL4 item activation dependency lost: {}", entity.name());
-                    break;
+        if !entity.enabled() || !component.active.get() {
+            controller.borrow_mut().cancel();
+            return;
+        }
+        let actions = controller.borrow_mut().advance(delta);
+        for action in actions {
+            let success = match action {
+                Action::Activate(index) => {
+                    let name = controller.borrow().targets[index].clone();
+                    self.vm_context().activate_object(&name, true)
                 }
+                Action::Script => self.start_gob_task_script(
+                    module.clone(),
+                    &controller.borrow().script,
+                    script_present,
+                ),
+            };
+            if !success {
+                controller.borrow_mut().cancel();
+                log::warn!("PAL4 item activation dependency lost: {}", entity.name());
+                break;
             }
         }
     }

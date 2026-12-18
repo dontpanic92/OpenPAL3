@@ -922,11 +922,9 @@ impl IDirectorImpl for OpenPAL4Director {
             }
             menu_state.update_preview(session.borrow().menu_tab());
             if session.borrow().menu_tab().is_some() {
-                {
-                    let mut vm = self.vm.borrow_mut();
-                    vm.vm_context_mut().update(delta_sec);
-                    vm.vm_context().tick_world_effects(delta_sec);
-                }
+                self.vm
+                    .borrow_mut()
+                    .update_world(delta_sec, delta_sec, false);
                 #[cfg(feature = "agent")]
                 self.end_agent_frame();
                 return None;
@@ -1003,16 +1001,9 @@ impl IDirectorImpl for OpenPAL4Director {
             .borrow()
             .advance_world_mechanisms(effective_dt);
 
-        self.vm.borrow_mut().vm_context_mut().update(effective_dt);
-
-        {
-            let mut vm = self.vm.borrow_mut();
-            vm.tick_platform_scripts(motion_dt, script_present);
-            vm.tick_timer_tasks(motion_dt, script_present);
-            vm.tick_item_activations(motion_dt, script_present);
-            // The scene's EFT manager runs after the GOB updates (0x519930 -> 0x5199a8).
-            vm.vm_context().tick_world_effects(effective_dt);
-        }
+        self.vm
+            .borrow_mut()
+            .update_world(effective_dt, motion_dt, script_present);
 
         if can_start_scene_script {
             // Establish the scene's default ("baseline") BGM before any

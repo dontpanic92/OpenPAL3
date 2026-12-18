@@ -304,17 +304,17 @@ pub struct Pal4Scene {
     pub(crate) npc_functions: HashMap<String, String>,
     pub(crate) field_monsters: Vec<FieldMonster>,
     pub(crate) platform_rider: RefCell<Option<super::platforms::PlatformRide>>,
-    pub(crate) rng_world_objects: RngWorldObjects,
+    pub(crate) world_gobs: WorldGobs,
     applied_clip_distance: Cell<f32>,
 }
 
 #[derive(Clone)]
-pub(crate) enum RngWorldObject {
+pub(crate) enum WorldGob {
     Sound(ComRc<IEntity>, ComRc<IAudioSourceComponent>),
-    Obstacle(ComRc<IEntity>),
+    Object(ComRc<IEntity>),
 }
 
-type RngWorldObjects = BTreeMap<(Vec<u8>, usize), RngWorldObject>;
+type WorldGobs = BTreeMap<(Vec<u8>, usize), WorldGob>;
 
 fn gob_name_key(name: &fileformats::utils::SizedString) -> Vec<u8> {
     name.data()
@@ -456,7 +456,7 @@ impl Pal4Scene {
             npc_functions: HashMap::new(),
             field_monsters: Vec::new(),
             platform_rider: RefCell::new(None),
-            rng_world_objects: BTreeMap::new(),
+            world_gobs: BTreeMap::new(),
             applied_clip_distance: Cell::new(1200.),
         }
     }
@@ -541,7 +541,7 @@ pub struct Pal4SceneLoader {
     npc_functions: HashMap<String, String>,
     /// Field monsters loaded from `mstInfo.mst` during `stage_npcs`.
     field_monsters: Vec<FieldMonster>,
-    rng_world_objects: RngWorldObjects,
+    world_gobs: WorldGobs,
 }
 
 /// One stage's outcome: the cumulative post-stage progress fraction
@@ -579,7 +579,7 @@ impl Pal4SceneLoader {
             module: None,
             npc_functions: HashMap::new(),
             field_monsters: Vec::new(),
-            rng_world_objects: BTreeMap::new(),
+            world_gobs: BTreeMap::new(),
         }
     }
 
@@ -1198,9 +1198,9 @@ impl Pal4SceneLoader {
                     component
                         .inner::<AudioSourceComponent>()
                         .set_manual_schedule(true);
-                    self.rng_world_objects.insert(
+                    self.world_gobs.insert(
                         (gob_name_key(&entry.name), i),
-                        RngWorldObject::Sound(entity.clone(), component.clone()),
+                        WorldGob::Sound(entity.clone(), component.clone()),
                     );
                     entity.add_component(
                         IAudioSourceComponent::uuid(),
@@ -1332,9 +1332,15 @@ impl Pal4SceneLoader {
                         obstacle
                             .borrow_mut()
                             .sample_launch_interval(&self.asset_loader.crt_random());
-                        self.rng_world_objects.insert(
+                    }
+                    if object.obstacle.is_some()
+                        || object.timer.is_some()
+                        || object.platform_script.is_some()
+                        || object.item_activation.is_some()
+                    {
+                        self.world_gobs.insert(
                             (gob_name_key(&entry.name), i),
-                            RngWorldObject::Obstacle(entity.clone()),
+                            WorldGob::Object(entity.clone()),
                         );
                     }
                     *object.effect.borrow_mut() = effect;
@@ -1565,7 +1571,7 @@ impl Pal4SceneLoader {
             npc_functions: std::mem::take(&mut self.npc_functions),
             field_monsters: std::mem::take(&mut self.field_monsters),
             platform_rider: RefCell::new(None),
-            rng_world_objects: std::mem::take(&mut self.rng_world_objects),
+            world_gobs: std::mem::take(&mut self.world_gobs),
             applied_clip_distance: Cell::new(1200.),
         })
     }
@@ -1634,8 +1640,8 @@ impl Pal4Scene {
     /// their role tags — so they stay alive for the lifetime of the
     /// returned `IScene`.
     pub fn into_inner_scene(self) -> ComRc<IScene> {
-        for object in self.rng_world_objects.values() {
-            if let RngWorldObject::Sound(_, sound) = object {
+        for object in self.world_gobs.values() {
+            if let WorldGob::Sound(_, sound) = object {
                 sound
                     .inner::<AudioSourceComponent>()
                     .set_manual_schedule(false);

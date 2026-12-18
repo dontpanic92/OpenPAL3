@@ -15,7 +15,7 @@ use super::{
     object_component::Pal4ObjectComponent,
     scene::{Pal4Scene, object_component},
 };
-use crate::scripting::angelscript::ScriptVm;
+use crate::scripting::angelscript::{ScriptModule, ScriptVm};
 
 const BOARD_HEIGHT: f32 = 15.;
 
@@ -218,10 +218,7 @@ impl Pal4VmContext {
     }
 }
 
-pub(crate) fn examine_available(
-    entry: &GobEntry,
-    module: &crate::scripting::angelscript::ScriptModule,
-) -> bool {
+pub(crate) fn examine_available(entry: &GobEntry, module: &ScriptModule) -> bool {
     entry.research_function.to_string().is_ok_and(|name| {
         name.is_empty()
             || module
@@ -448,26 +445,14 @@ pub(crate) fn enable_camera_clip(entity: &ComRc<IEntity>) -> bool {
 }
 
 impl ScriptVm<Pal4VmContext> {
-    pub(crate) fn tick_platform_scripts(&mut self, delta_sec: f32, script_present: bool) {
-        let (entities, module) = {
-            let scene = self.vm_context().scene.borrow();
-            (
-                scene.scene.find_entities_by_tag(super::scene::TAG_OBJECT),
-                scene.module.clone(),
-            )
-        };
-        let Some(module) = module else { return };
-        for entity in entities {
-            if !entity.enabled() {
-                continue;
-            }
-            let Some(component) = object_component(&entity) else {
-                continue;
-            };
-            let component = component.inner::<Pal4ObjectComponent>();
-            if !component.platform.get() {
-                continue;
-            }
+    pub(crate) fn tick_platform_script(
+        &mut self,
+        component: &Pal4ObjectComponent,
+        module: &Rc<RefCell<ScriptModule>>,
+        delta_sec: f32,
+        script_present: bool,
+    ) {
+        if component.platform.get() {
             if let Some(program) = component.platform_script.as_ref() {
                 let function = program.borrow_mut().advance(delta_sec);
                 if let Some(function) = function {
@@ -612,3 +597,4 @@ impl Pal4Scene {
 #[cfg(test)]
 #[path = "platforms_tests.rs"]
 mod tests;
+use std::{cell::RefCell, rc::Rc};

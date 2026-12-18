@@ -266,6 +266,18 @@ impl TimeScript {
 }
 
 impl ScriptVm<Pal4VmContext> {
+    pub(crate) fn update_world(&mut self, delta_sec: f32, task_dt: f32, script_present: bool) {
+        let _timer = radiance::perf::timer("pal4.app_context.update_total_ns");
+        let world_dt = self.vm_context_mut().begin_world_update(delta_sec);
+        if let Some(world_dt) = world_dt {
+            self.tick_world_gobs(world_dt, delta_sec, task_dt, script_present);
+        }
+        let app = self.vm_context_mut();
+        app.finish_world_update(delta_sec, world_dt.is_some());
+        // The scene's EFT manager runs after the GOB updates (0x519930 -> 0x5199a8).
+        app.tick_world_effects(delta_sec);
+    }
+
     pub(crate) fn start_gob_task_script(
         &mut self,
         module: Rc<RefCell<ScriptModule>>,
@@ -347,8 +359,7 @@ impl Pal4VmContext {
         }
     }
 
-    pub fn update(&mut self, delta_sec: f32) {
-        let _timer = radiance::perf::timer("pal4.app_context.update_total_ns");
+    fn begin_world_update(&mut self, delta_sec: f32) -> Option<f32> {
         let notice_dt = if self.fast_forward() {
             delta_sec * MOTION_FAST_FORWARD_SCALE
         } else {
@@ -356,16 +367,22 @@ impl Pal4VmContext {
         };
         self.session.borrow_mut().advance_reward_notice(notice_dt);
         self.tick_object_reward();
-        if self.session.borrow().menu_tab().is_none() {
-            self.tick_object_blends(notice_dt);
-            self.player_blends
-                .retain(|_, blend| !blend.advance(notice_dt));
-            let leader = self.session.borrow().state().leader();
-            self.scene.borrow().prepare_platform_rider(leader);
-            self.tick_object_motions(notice_dt);
-            self.tick_object_switches(notice_dt);
-            self.tick_object_links(notice_dt);
-            self.tick_world_rng_objects(notice_dt, delta_sec);
+        if self.session.borrow().menu_tab().is_some() {
+            return None;
+        }
+        self.tick_object_blends(notice_dt);
+        self.player_blends
+            .retain(|_, blend| !blend.advance(notice_dt));
+        let leader = self.session.borrow().state().leader();
+        self.scene.borrow().prepare_platform_rider(leader);
+        self.tick_object_motions(notice_dt);
+        self.tick_object_switches(notice_dt);
+        self.tick_object_links(notice_dt);
+        Some(notice_dt)
+    }
+
+    fn finish_world_update(&mut self, delta_sec: f32, advance_world: bool) {
+        if advance_world {
             self.tick_traversal_controller(delta_sec);
             self.scene.borrow().carry_platform_rider();
         }
@@ -400,7 +417,7 @@ impl Pal4VmContext {
         self.tick_camera_quake(delta_sec);
     }
 
-    pub(crate) fn tick_world_effects(&self, delta_sec: f32) {
+    fn tick_world_effects(&self, delta_sec: f32) {
         let (camera_right, camera_up) = {
             let scene = self.scene.borrow();
             let camera = scene.scene.camera();

@@ -1172,7 +1172,7 @@ use radiance::audio::AudioSource;
 use std::sync::{Arc, Mutex};
 
 #[test]
-fn world_rng_pass_interleaves_ambient_sounds_and_obstacles_without_engine_double_ticks() {
+fn world_gob_pass_interleaves_sound_obstacle_and_timer_draws() {
     use radiance::{
         audio::SoftwareAudioEngine, comdef::IAudioSourceComponent,
         components::audio::AudioNodeConfig,
@@ -1211,7 +1211,7 @@ fn world_rng_pass_interleaves_ambient_sounds_and_obstacles_without_engine_double
             sound.query_interface::<IComponent>().unwrap(),
         );
         scene.scene.add_entity(entity.clone());
-        RngWorldObject::Sound(entity, sound)
+        WorldGob::Sound(entity, sound)
     };
     let objects = [
         ((b"z_sound".to_vec(), 0), sound("z_sound", true)),
@@ -1219,19 +1219,46 @@ fn world_rng_pass_interleaves_ambient_sounds_and_obstacles_without_engine_double
         ((b"M_disabled".to_vec(), 2), sound("M_disabled", false)),
         (
             (b"b_launch".to_vec(), 3),
-            RngWorldObject::Obstacle(CoreEntity::create("b_launch".into(), true)),
+            WorldGob::Object(CoreEntity::create("b_launch".into(), true)),
+        ),
+        (
+            (b"c_timer".to_vec(), 4),
+            WorldGob::Object(CoreEntity::create("timer".into(), true)),
         ),
     ];
-    scene.rng_world_objects.extend(objects);
+    scene.world_gobs.extend(objects);
+
+    let mut timer = ObjectTimer {
+        tasks: vec![TimerTask {
+            kind: TimerTaskKind::Wait {
+                duration: 1.,
+                max_duration: 1.,
+            },
+            wait: 0.,
+        }],
+        sampled_durations: vec![],
+        stored: false,
+        auto_touch: true,
+        clocks: None,
+        automatic_pending: true,
+        settling: false,
+        render_ready: true,
+        action_ready: true,
+    };
 
     scene.scene.load();
     assert_eq!(random.script_integer(0, 100), 41);
-    tick_rng_world_objects(
-        scene.rng_world_objects.values().cloned().collect(),
+    visit_world_gobs(
+        scene.world_gobs.values().cloned().collect(),
         0.25,
         |entity| {
             seen.borrow_mut().push((entity.name(), *random.state()));
-            random.tick_seeded_range(1.0, 1.0);
+            if entity.name() == "timer" {
+                assert!(timer.advance_tasks(0.25, &random).is_empty());
+                assert!(timer.clocks.is_some());
+            } else {
+                random.tick_seeded_range(1.0, 1.0);
+            }
         },
     );
     scene.scene.update(0.25);
@@ -1240,10 +1267,11 @@ fn world_rng_pass_interleaves_ambient_sounds_and_obstacles_without_engine_double
         [
             ("a_sound".into(), 0x0029e2c0),
             ("b_launch".into(), 0xc823f683),
-            ("z_sound".into(), 0x18be873a),
+            ("timer".into(), 0x18be873a),
+            ("z_sound".into(), 0xe7847115),
         ]
     );
-    assert_eq!(random.script_integer(0, 100), 69);
+    assert_eq!(random.script_integer(0, 100), 24);
     scene.scene.unload();
 }
 

@@ -8344,8 +8344,13 @@ A native traversal probe bracketed the registry with `giRandInt(0,100)`;
 from CRT state 1 the script returned 41, the active hooks consumed three
 range draws in SOUND/OBSTACLE/SOUND order, and the next script returned
 69. The update virtuals were stubbed to draw, so this establishes dispatch
-order, not the internal update sequence. A Yaobow regression matches that
-sequence and verifies that the subsequent engine tick does not draw again.
+order, not the internal update sequence. The MACHINE update (`0x0059f000`)
+also occupies the `+0x34` slot. A mixed registry probe with a MACHINE
+timer between OBSTACLE and the last SOUND produced script rolls 41 and 24
+around four world draws. Yaobow now registers supported MACHINE timers,
+FLOAT boarding callbacks, and item-activation tasks in that same raw-name
+pass. The regression uses an actual timer startup draw and verifies that
+the subsequent engine tick does not advance ambient RNG again.
 Yaobow resumes the main VM and existing task contexts before the
 world pass, then checks the opt-in periodic timer. Both a newly queued
 periodic function and a newly queued GOB task 2 function wait until the
@@ -8373,8 +8378,9 @@ The hooks exercised the real CRT routines with synthetic consumers, not
 all the original task implementations. The scene's skip flag bypassed
 both native passes; the mapping of that flag to all adventure modes has
 not been established. Yaobow preserves its existing menu behavior.
-Mixed-family GOB ordering, EFT manager registration order, late
-interaction scripts, and complete live mixed-frame comparison remain open.
+Remaining gaps include the GOB families outside this traversal, EFT manager
+registration order, late interaction scripts, and a live mixed-frame
+comparison against the original.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame
