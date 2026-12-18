@@ -4502,7 +4502,21 @@ mod tests {
         let mut presentation =
             CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
         let tag = status_eft_tag(1, status.skill_id);
+        let random = loader.crt_random();
+        random.set_seed_override(Some(41));
+        *random.state() = 99;
         presentation.sync_status_effects(&sim, &catalog);
+        assert_eq!(*random.state(), 41, "a cold root constructs its emitters");
+        *random.state() = 99;
+        let vfx = &catalog.skill_vfx[&status.skill_id];
+        let overlapping_status = 100_001;
+        presentation.start_status_effect(1, overlapping_status, &vfx.ef, &vfx.bind);
+        assert_eq!(
+            *random.state(),
+            41,
+            "a live root is not available for reuse"
+        );
+        presentation.stop_status_effect(1, overlapping_status);
         // An alternate action model may hide the base model without changing ownership.
         let entity = presentation.actors[&1].entity.clone();
         entity.set_visible(false);
@@ -4517,8 +4531,7 @@ mod tests {
         assert_eq!(presentation.eft_player.pending_sounds, ["WE160.wav"]);
 
         for (skill_id, cue_count) in [(7446, 1), (status.skill_id, 2)] {
-            let random = loader.crt_random();
-            let seed = *random.state();
+            *random.state() = 99;
             presentation.on_events(
                 &[CombatEvent::StatusApplied {
                     target: 1,
@@ -4531,8 +4544,12 @@ mod tests {
             );
             if skill_id == 7446 {
                 assert!(!presentation.active_status_efts.contains_key(&(1, skill_id)));
-                assert_eq!(*random.state(), seed, "unresolved EFT must not consume RNG");
             }
+            assert_eq!(
+                *random.state(),
+                99,
+                "missing or reused owned effects must not reseed during registration"
+            );
             for _ in 0..10 {
                 presentation.eft_player.update(0.1);
             }

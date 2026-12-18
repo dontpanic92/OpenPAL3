@@ -8404,8 +8404,10 @@ monster insertion set this index via the actor virtual at `+0x18`
 (`0x005413e6..0x005418ed`). This is separate from the initial roster scan.
 Yaobow keeps its existing eligibility checks for all four arrows;
 the original Right branch skips the selector's explicit alive check
-(`0x00541440..0x00541474`), so iterator filtering and its behavior on
-fallen actors still need verification.
+(`0x00541440..0x00541474`). Both roster iterator vtables read the current
+pointer and advance four bytes (`0x005edce0`, `0x00430610`): the iterator
+itself does not filter. Whether particular actors remain in the roster
+and what confirming one does still need verification.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
@@ -8447,9 +8449,22 @@ before `0x00629810` and the actor inserts only a valid handle
 (`0x0052e4a1..0x0052e4a8`). Trying shipped skill `7446` leaves the
 shared CRT state unchanged. The three resolved asset trees all use
 `CameraStart = 1` (authored or default), so camera preparation does not
-draw, but their nested standard-particle objects can reseed on actual
-construction. Exact construction versus reuse on a status refresh is
-still open.
+draw. Their nested standard-particle objects reseed on construction
+(`0x00611cc3` → `0x00643f70`, seed at `0x0064420b`).
+Hard stop returns the root to the named cache
+(`0x00639af3..0x00639b23` → `0x0062c3d1..0x0062c452`); a cache hit
+reuses the existing object tree (`0x0062c0d3..0x0062c120`), and
+particle preparation resets the existing emitter (`0x00613370` →
+`0x00644830`). In the native instruction probe the constructor replaced
+CRT state 99 with the fixed clock value 41, while reset cleared active
+emitter state and left CRT state at 99.
+
+Yaobow records released owner-managed roots by effect name and skips
+nested constructor reseeds when reacquiring one. Playback state is
+still rebuilt from the definition. The shipped `H_TM05.3` fixture checks
+that a cold start and an overlapping instance reseed, that a refresh
+reuses a released root without reseeding, and that its entry cue still
+plays again. Global cache eviction and cross-owner reuse are not modeled.
 
 On ordinary death the actor walks its skill-ID effect tree in ascending
 order, hard-stops each handle, then erases the tree

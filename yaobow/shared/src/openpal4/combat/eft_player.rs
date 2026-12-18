@@ -128,6 +128,7 @@ struct EftObjectRuntime {
 
 struct ActiveEftInstance {
     tag: Option<String>,
+    cached_root_key: Option<String>,
     non_blocking: bool,
     looping: bool,
     effect: Rc<EftEffect>,
@@ -146,6 +147,13 @@ struct ActiveEftInstance {
     /// releasing the combat action lock while lingering trail particles finish playing.
     end_act_fired: bool,
     drain: Option<EftDrain>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EftLifetime {
+    Once,
+    Loop,
+    Owned,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -605,6 +613,7 @@ struct ActiveWeaponTrail {
 /// Manages decoded `.eft` caches and active playback instances in a combat scene.
 pub struct EftCombatPlayer {
     cache: HashMap<String, Option<Rc<EftEffect>>>,
+    released_owned_roots: HashMap<String, usize>,
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     active: Vec<ActiveEftInstance>,
@@ -628,6 +637,7 @@ impl Default for EftCombatPlayer {
     fn default() -> Self {
         Self {
             cache: HashMap::new(),
+            released_owned_roots: HashMap::new(),
             hef_cache: HashMap::new(),
             clump_pool: HashMap::new(),
             active: Vec::new(),
@@ -667,7 +677,7 @@ impl EftCombatPlayer {
             anchor_pos,
             target_pos,
             false,
-            false,
+            EftLifetime::Once,
             scene,
             loader,
         )
@@ -689,7 +699,7 @@ impl EftCombatPlayer {
             anchor_pos,
             target_pos,
             true,
-            false,
+            EftLifetime::Once,
             scene,
             loader,
         )
@@ -727,7 +737,7 @@ impl EftCombatPlayer {
             anchor_pos,
             anchor_pos,
             non_blocking,
-            false,
+            EftLifetime::Once,
             scene,
             loader,
         ) {
@@ -771,7 +781,7 @@ impl EftCombatPlayer {
             anchor_pos,
             target_pos,
             true,
-            true,
+            EftLifetime::Loop,
             scene,
             loader,
         )
@@ -788,20 +798,16 @@ impl EftCombatPlayer {
         loader: &AssetLoader,
     ) -> bool {
         self.stop_tag(tag);
-        if !self.play_internal(
+        self.play_internal(
             Some(tag),
             effect_name,
             anchor_pos,
             target_pos,
             true,
-            false,
+            EftLifetime::Owned,
             scene,
             loader,
-        ) {
-            return false;
-        }
-        self.active.last_mut().unwrap().duration = f32::INFINITY;
-        true
+        )
     }
 
     /// Updates the anchor position of all active instances matching `tag`.
@@ -922,7 +928,7 @@ impl EftCombatPlayer {
         anchor_pos: Vec3,
         target_pos: Vec3,
         non_blocking: bool,
-        looping: bool,
+        lifetime: EftLifetime,
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
@@ -933,7 +939,7 @@ impl EftCombatPlayer {
         }
         let cached = self
             .cache
-            .entry(key)
+            .entry(key.clone())
             .or_insert_with(|| loader.load_effect_script(effect_name).map(Rc::new))
             .clone();
 
@@ -966,7 +972,19 @@ impl EftCombatPlayer {
             0.0
         };
 
-        let instance = self.build_instance(
+        let owned = lifetime == EftLifetime::Owned;
+        let reuse_emitters = owned
+            && self
+                .released_owned_roots
+                .get_mut(&key)
+                .is_some_and(|count| {
+                    if *count == 0 {
+                        return false;
+                    }
+                    *count -= 1;
+                    true
+                });
+        let mut instance = self.build_instance(
             tag.map(str::to_string),
             effect,
             anchor_pos,
@@ -974,11 +992,16 @@ impl EftCombatPlayer {
             yaw_rad,
             Vec3::new(1.0, 1.0, 1.0),
             non_blocking,
-            looping,
+            lifetime == EftLifetime::Loop,
             scene,
             loader,
             0,
+            reuse_emitters,
         );
+        if owned {
+            instance.cached_root_key = Some(key);
+            instance.duration = f32::INFINITY;
+        }
         self.active.push(instance);
         true
     }
@@ -997,6 +1020,7 @@ impl EftCombatPlayer {
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
         depth: usize,
+        reuse_emitters: bool,
     ) -> ActiveEftInstance {
         const MAX_SUBEFFECT_DEPTH: usize = 8;
         // Native effect preparation samples before building the runtime objects.
@@ -1004,7 +1028,7 @@ impl EftCombatPlayer {
             sample_camera_permission(effect.camera_start, &mut loader.crt_random().state());
         let mut runtimes = Vec::with_capacity(effect.objects.len());
         for (idx, obj) in effect.objects.iter().enumerate() {
-            if matches!(obj.kind, EftObjectKind::Particle(_)) {
+            if !reuse_emitters && matches!(obj.kind, EftObjectKind::Particle(_)) {
                 loader.crt_random().construct_emitter();
             }
             let (base_pos, base_rot, base_scale, entity, clump_slot, cam_pos, cam_look) =
@@ -1246,6 +1270,7 @@ impl EftCombatPlayer {
                             scene,
                             loader,
                             depth + 1,
+                            reuse_emitters,
                         ))
                     })
                 } else {
@@ -1300,6 +1325,7 @@ impl EftCombatPlayer {
         let task_count = effect.tasks.len();
         ActiveEftInstance {
             tag,
+            cached_root_key: None,
             non_blocking,
             looping,
             effect,
@@ -1511,6 +1537,10 @@ impl EftCombatPlayer {
 
     fn release_instance(&mut self, mut inst: ActiveEftInstance) {
         stop_instance_cameras(&mut inst, &mut self.pending_camera_restore);
+        // The native name cache retains the whole object tree, including nested emitters.
+        if let Some(key) = inst.cached_root_key {
+            *self.released_owned_roots.entry(key).or_default() += 1;
+        }
         for obj in inst.objects {
             if let Some(model) = obj.clump_color {
                 model.set_color(None);
@@ -4258,6 +4288,7 @@ mod tests {
 
         player.active.push(ActiveEftInstance {
             tag: None,
+            cached_root_key: None,
             non_blocking: false,
             looping: false,
             duration: effect.total_duration(),
@@ -4355,6 +4386,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
+            cached_root_key: None,
             non_blocking: false,
             looping: false,
             duration: 1.5,
@@ -4450,6 +4482,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
+            cached_root_key: None,
             non_blocking: false,
             looping: false,
             duration: 2.0,
@@ -4570,6 +4603,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
+            cached_root_key: None,
             non_blocking: false,
             looping: false,
             duration: 1.5,
@@ -4643,6 +4677,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: Some("target_pick".to_string()),
+            cached_root_key: None,
             non_blocking: true,
             looping: true,
             duration: 1.0,
@@ -5207,6 +5242,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: Some("ui_control".into()),
+            cached_root_key: None,
             non_blocking: true,
             looping: true,
             duration: 12.0,
@@ -5320,6 +5356,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
+            cached_root_key: None,
             non_blocking: true,
             looping: false,
             duration: 4.0,
@@ -5526,6 +5563,7 @@ mod tests {
 
         let sub_instance = ActiveEftInstance {
             tag: None,
+            cached_root_key: None,
             non_blocking: true,
             looping: false,
             duration: 2.0,
@@ -5581,6 +5619,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: Some("target_pick".into()),
+            cached_root_key: None,
             non_blocking: true,
             looping: false,
             duration: 2.0,
