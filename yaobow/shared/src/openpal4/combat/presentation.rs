@@ -2230,16 +2230,7 @@ impl CombatPresentation {
                     Vec3::new(0.0, 48.0, 135.0),
                 )
             } else {
-                // Subtle idle sway on the overview camera.
-                let sway = (self.elapsed * 0.4).sin() * 14.0;
-                (
-                    Vec3::new(
-                        self.overview_cam_pos.x + sway,
-                        self.overview_cam_pos.y,
-                        self.overview_cam_pos.z,
-                    ),
-                    self.overview_cam_target,
-                )
+                (self.overview_cam_pos, self.overview_cam_target)
             };
 
             let lerp_t = (dt * 4.5).clamp(0.0, 1.0);
@@ -4726,6 +4717,41 @@ mod tests {
                     Vec3::sub(&presentation.cam_target, &presentation.overview_cam_target).norm()
                         < 1e-4
                 );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn default_ground_cameras_hold_their_authored_eye_while_idle() {
+        use super::super::state::BattleConfig;
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        for ground in ["CA9", "CA10", "CA11"] {
+            let script = loader.load_effect_script(ground).unwrap();
+            let eye = script.objects.iter().find_map(|obj| match &obj.kind {
+                fileformats::pal4::eft::EftObjectKind::Camera(camera) => Some(camera.position),
+                _ => None,
+            });
+            let [x, y, z] = eye.unwrap();
+            let expected = Vec3::new(x, y, z);
+            let sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                Rc::new(CombatCatalog::default()),
+                Vec::new(),
+                BattleConfig {
+                    camera: Some("missing_test_intro".into()),
+                    ground_camera: Some(ground.into()),
+                    ..Default::default()
+                },
+            );
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            for _ in 0..10 {
+                pres.update(0.1, false, &sim);
+                let eye = pres.scene.camera().transform().position();
+                assert!(Vec3::sub(&eye, &expected).norm() < 1e-4);
             }
         }
     }

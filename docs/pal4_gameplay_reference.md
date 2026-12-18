@@ -8603,6 +8603,12 @@ path (`0x00556690`, `0x00555df0`); the `ef1` handler loads the named
 EFT (`0x005562f9`). Yaobow preserves authored camera and wobble tasks
 without adding a cut or shake simply because a cast started.
 
+The default ground tracks CA9–CA11 contain a `CameraObject` and
+show/start tasks, but no position, rotation, or wobble timeline.
+The native camera update (`0x00607020`) publishes the resulting
+frame without reading frame delta. Yaobow holds the overview eye
+steady rather than adding a sinusoidal idle drift.
+
 The `summon` subscriber (`0x0057a360`) requests a monster insertion
 for each requested reinforcement; it does not operate the camera.
 When a monster enters the stage, `me_join_stage` (`0x0053d3a0`)
