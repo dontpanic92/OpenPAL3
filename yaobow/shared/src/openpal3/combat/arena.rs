@@ -16,7 +16,10 @@ use std::path::Path;
 use crate::openpal3::{
     asset_manager::AssetManager,
     loaders::pol::try_create_entity_from_pol_model,
-    scene::{RoleAnimationRepeatMode, RoleController, try_create_entity_from_cvd_model},
+    scene::{
+        ROLE_SHADOW_ENTITY_NAME, RoleAnimationRepeatMode, RoleController, fit_battle_role_shadow,
+        place_battle_role_shadow, try_create_entity_from_cvd_model,
+    },
 };
 
 use super::{
@@ -422,6 +425,20 @@ pub(crate) fn target_pointer_matrix(anchor: Vec3, slot: usize, elapsed: f32) -> 
     matrix
 }
 
+// PAL3 0x5120e1..0x512112 and PAL3A 0x505fc2..0x506001.
+fn battle_shadow_visible(
+    game: crate::GameType,
+    slot: usize,
+    present: bool,
+    model_visible: bool,
+    hp: i32,
+    alpha: f32,
+) -> bool {
+    present
+        && (game != crate::GameType::PAL3A || alpha >= 0.5)
+        && (model_visible || (slot < 5 && hp > 0))
+}
+
 pub struct BattleArena {
     pub scene: ComRc<IScene>,
     pub selection: ArenaSelection,
@@ -432,6 +449,7 @@ pub struct BattleArena {
     visual_anchors: SpellVisualAnchors,
     action_clips: super::action_clips::CombatActionClips,
     actors: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
+    shadows: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
     target_pointers: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
     five_lineup_quads: [Option<(ComRc<IEntity>, ComRc<IStaticMeshComponent>)>; 2],
     enemy_five_lineup_quad: Option<(ComRc<IEntity>, ComRc<IStaticMeshComponent>)>,
@@ -459,6 +477,7 @@ impl BattleArena {
             },
             action_clips: super::action_clips::CombatActionClips::for_game(crate::GameType::PAL3),
             actors: std::array::from_fn(|_| None),
+            shadows: std::array::from_fn(|_| None),
             target_pointers: std::array::from_fn(|_| None),
             five_lineup_quads: [None, None],
             enemy_five_lineup_quad: None,
@@ -609,6 +628,7 @@ impl BattleArena {
             visual_anchors,
             action_clips: super::action_clips::CombatActionClips::for_game(assets.game()),
             actors: std::array::from_fn(|_| None),
+            shadows: std::array::from_fn(|_| None),
             target_pointers,
             five_lineup_quads,
             enemy_five_lineup_quad,
@@ -838,7 +858,6 @@ impl BattleArena {
             .animation_bounds(clip)
             .context("Missing battle rest collision bounds")?;
         contact_radius_for_game(self.game_type, slot, min, max)?;
-        crate::openpal3::scene::fit_battle_role_shadow(&entity, min, max);
         // Ordinary native 0x5096d0 captures this yaw before any reversed-entry
         // facing adjustment. Special entry modes are not implemented here.
         role.set_auto_play_idle(false);
@@ -849,6 +868,7 @@ impl BattleArena {
         transform.clear_rotation().set_position(&position);
         apply_heading(&mut transform, rest_yaw(slot));
         drop(transform);
+        self.install_actor_shadow(slot, &entity, Some((min, max)));
         self.scene.add_entity(entity.clone());
         self.actors[slot] = Some(entity);
         Ok(())
@@ -882,21 +902,76 @@ impl BattleArena {
             old.set_visible(false);
         }
         if let Some(matrix) = preserved {
-            if let Some(controller) = RoleController::get_role_controller(entity.clone()) {
-                let role = controller.inner::<RoleController>();
-                if role.prepare_anim(self.action_clips.pre_attack)
-                    && let Some((min, max)) = role.animation_bounds(self.action_clips.pre_attack)
-                {
-                    crate::openpal3::scene::fit_battle_role_shadow(&entity, min, max);
-                }
-            }
+            let bounds =
+                RoleController::get_role_controller(entity.clone()).and_then(|controller| {
+                    let role = controller.inner::<RoleController>();
+                    role.prepare_anim(self.action_clips.pre_attack)
+                        .then(|| role.animation_bounds(self.action_clips.pre_attack))
+                        .flatten()
+                });
             entity.transform().borrow_mut().set_matrix(matrix);
+            self.install_actor_shadow(slot, &entity, bounds);
             self.scene.add_entity(entity.clone());
             self.actors[slot] = Some(entity);
         } else {
             self.add_actor(slot, entity)?;
         }
         Ok(())
+    }
+
+    fn install_actor_shadow(
+        &mut self,
+        slot: usize,
+        actor: &ComRc<IEntity>,
+        bounds: Option<(Vec3, Vec3)>,
+    ) {
+        let child = actor
+            .inner::<CoreEntity>()
+            .detach_first(ROLE_SHADOW_ENTITY_NAME);
+        if self.shadows[slot].is_none()
+            && let Some(child) = child
+        {
+            self.scene.add_entity(child.clone());
+            self.shadows[slot] = Some(child);
+        }
+        if let Some(shadow) = &self.shadows[slot] {
+            if let Some((min, max)) = bounds {
+                fit_battle_role_shadow(shadow, min, max);
+            }
+            place_battle_role_shadow(shadow, actor.transform().borrow().position());
+            shadow.set_visible(actor.visible());
+        }
+    }
+
+    pub(super) fn sync_actor_shadows(&self, battle: &super::battle::BattleState) {
+        for (slot, shadow) in self.shadows.iter().enumerate() {
+            let Some(shadow) = shadow else { continue };
+            let visible = self.actors[slot]
+                .as_ref()
+                .zip(battle.actor(slot))
+                .is_some_and(|(entity, actor)| {
+                    let alpha = if self.game_type == crate::GameType::PAL3A {
+                        RoleController::get_role_controller(entity.clone())
+                            .and_then(|ctl| ctl.inner::<RoleController>().model_alpha())
+                            .unwrap_or(1.)
+                    } else {
+                        1.
+                    };
+                    let visible = battle_shadow_visible(
+                        self.game_type,
+                        slot,
+                        actor.vitals.enabled && !actor.vitals.removed,
+                        entity.visible(),
+                        actor.vitals.current.hp,
+                        alpha,
+                    );
+                    if visible {
+                        place_battle_role_shadow(shadow, entity.transform().borrow().position());
+                    }
+                    visible
+                });
+            shadow.set_visible(visible);
+        }
     }
 
     pub fn actor(&self, slot: usize) -> Option<ComRc<IEntity>> {
@@ -1112,6 +1187,124 @@ fn resolve_melee_contact_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battle_shadow_follows_the_slot_without_inheriting_the_model_pose() {
+        use crate::openpal3::combat::{
+            battle::{BattleState, PhysicalActor},
+            timeline::Opening,
+        };
+        use crate::openpal3::states::stats::{Attributes, Resources};
+
+        let mut arena = BattleArena::empty_for_test();
+        let actor = CoreEntity::create("actor".into(), true);
+        let shadow = CoreEntity::create(ROLE_SHADOW_ENTITY_NAME.into(), true);
+        actor.attach(shadow.clone());
+        arena.install_actor_shadow(
+            5,
+            &actor,
+            Some((Vec3::new(-45., 0., -30.), Vec3::new(45., 80., 30.))),
+        );
+        arena.scene.add_entity(actor.clone());
+        arena.actors[5] = Some(actor.clone());
+        assert!(actor.children().is_empty());
+        arena.scene.set_active(true);
+        actor
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle(&Vec3::new(1., 0., 0.), 1.)
+            .scale_local(&Vec3::new(3., 2., 4.))
+            .set_position(&Vec3::new(10., 20., 30.));
+        let battle = BattleState::new(
+            std::array::from_fn(|slot| {
+                (slot == 5).then(|| {
+                    PhysicalActor::new(
+                        1,
+                        Attributes {
+                            hp: 100,
+                            ..Default::default()
+                        },
+                        Resources {
+                            hp: 100,
+                            ..Default::default()
+                        },
+                    )
+                })
+            }),
+            Opening::Normal,
+            0,
+            0,
+        );
+        arena.sync_actor_shadows(&battle);
+        arena.scene.update(0.);
+        assert!(shadow.visible());
+        assert_eq!(
+            shadow.world_transform().matrix().floats(),
+            &[
+                [2., 0., 0., 10.],
+                [0., 1., 0., 19.5],
+                [0., 0., 2., 30.],
+                [0., 0., 0., 1.],
+            ]
+        );
+        actor.set_visible(false);
+        arena.sync_actor_shadows(&battle);
+        assert!(
+            !shadow.visible(),
+            "hidden enemies do not cast a stage shadow"
+        );
+    }
+
+    #[test]
+    fn battle_shadow_admission_uses_party_hp_and_pal3a_alpha() {
+        use crate::GameType::{PAL3, PAL3A};
+
+        assert!(battle_shadow_visible(PAL3, 0, true, false, 1, 0.1));
+        assert!(!battle_shadow_visible(PAL3, 0, true, false, 0, 1.));
+        assert!(!battle_shadow_visible(PAL3, 5, false, true, 1, 1.));
+        assert!(battle_shadow_visible(PAL3A, 5, true, true, 1, 0.5));
+        assert!(!battle_shadow_visible(PAL3A, 5, true, true, 1, 0.49));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_battle_roles_install_the_blob_as_a_stage_entity() {
+        use crate::openpal3::scene::{create_mv3_entity, mechanism_tests::UnusedFactory};
+        use std::rc::Rc;
+
+        for (game, path) in [
+            (crate::GameType::PAL3, "PAL3_ASSET_PATH"),
+            (crate::GameType::PAL3A, "PAL3A_ASSET_PATH"),
+        ] {
+            let assets = Rc::new(AssetManager::new_for_game(
+                Rc::new(UnusedFactory),
+                Rc::new(packfs::init_virtual_fs(std::env::var(path).unwrap(), None)),
+                game,
+            ));
+            let mut arena = BattleArena::empty_for_test();
+            arena.action_clips = super::super::action_clips::CombatActionClips::for_game(game);
+            arena.game_type = game;
+            arena.rest_positions[0] = Some(Vec3::new(10., 0., 20.));
+            let actor = create_mv3_entity(assets, "101", "z1", "party".into(), true).unwrap();
+            arena.add_actor(0, actor.clone()).unwrap();
+
+            let shadow = arena.shadows[0].as_ref().expect("shipped shadow texture");
+            assert!(
+                arena
+                    .scene
+                    .entities()
+                    .iter()
+                    .any(|e| std::ptr::eq(&**e, &**shadow))
+            );
+            assert!(
+                !actor
+                    .children()
+                    .iter()
+                    .any(|e| e.name() == ROLE_SHADOW_ENTITY_NAME)
+            );
+            assert!(shadow.visible());
+        }
+    }
 
     #[test]
     fn party_battle_models_match_native_pal3_and_pal3a() {

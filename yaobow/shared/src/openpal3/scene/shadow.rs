@@ -1,13 +1,4 @@
-//! PAL3 character blob shadow.
-//!
-//! The original game (`roleshadow.cpp` / `shadowquad.gbf` in basedata.cpk)
-//! draws a fixed, soft-edged circle (`shadow.tga`) as a flat ground quad
-//! under every role rather than computing real lighting. We reproduce that
-//! faithful blob: a horizontal, double-sided, alpha-blended quad parented to
-//! the role entity at its feet (local y ≈ 0). Because it is a child entity it
-//! inherits the role's world transform but does not deform with the MV3
-//! animation, and the scene renderer only collects children of a visible
-//! parent, so the blob hides automatically when the role is hidden.
+//! Character blob shared by adventure roles and battle-stage shadows.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -33,9 +24,6 @@ const Y_BIAS: f32 = 1.0;
 
 /// Native `CCBStageShadow::FillShadowQuad` (`0x512240`) ground clearance (`0.5`).
 const BATTLE_Y_BIAS: f32 = 0.5;
-
-/// Native `CCBStageShadow::Init` (`0x511ffd`) minimum / fallback shadow radius (`0.5`).
-const MIN_BATTLE_RADIUS: f32 = 0.5;
 
 /// Build a flat circle blob shadow child entity from `shadow.tga` (or `.dds`). Returns
 /// `None` if the texture can't be loaded, so roles still render shadowless.
@@ -79,27 +67,25 @@ pub fn build_role_shadow(
     Some(entity)
 }
 
-/// Native `CCBStageShadow::Init` (`0x511fc0`) & `FillShadowQuad` (`0x512240`):
-/// rescales a role's attached `ROLE_SHADOW` child to match its battle OBBox
-/// footprint (`min(obbox_x, obbox_z)`, floored to `0.5`) at `Y = 0.5`.
-pub fn fit_battle_role_shadow(entity: &ComRc<IEntity>, min: Vec3, max: Vec3) -> Option<f32> {
+/// Stage setup (PAL3 0x511fc0, PAL3A 0x505ed6) uses full OBBox widths as inputs.
+/// The absent-slot default is not a minimum for an occupied slot.
+pub(crate) fn fit_battle_role_shadow(shadow: &ComRc<IEntity>, min: Vec3, max: Vec3) {
     let extent_x = max.x - min.x;
     let extent_z = max.z - min.z;
-    if !extent_x.is_finite() || !extent_z.is_finite() {
-        return None;
+    if !extent_x.is_finite() || !extent_z.is_finite() || extent_x < 0. || extent_z < 0. {
+        return;
     }
-    let radius = extent_x.min(extent_z).max(MIN_BATTLE_RADIUS);
-    let shadow = entity
-        .children()
-        .into_iter()
-        .find(|child| child.name() == ROLE_SHADOW_ENTITY_NAME)?;
-    let scale = radius / RADIUS;
+    let scale = extent_x.min(extent_z) / RADIUS;
     let mut matrix = Mat44::new_identity();
     matrix[0][0] = scale;
     matrix[2][2] = scale;
-    matrix[1][3] = BATTLE_Y_BIAS - Y_BIAS;
     shadow.transform().borrow_mut().set_matrix(matrix);
-    Some(radius)
+}
+
+/// Stage drawing adds only the slot's position to its cached, axis-aligned quad.
+pub(crate) fn place_battle_role_shadow(shadow: &ComRc<IEntity>, mut position: Vec3) {
+    position.y += BATTLE_Y_BIAS - Y_BIAS;
+    shadow.transform().borrow_mut().set_position(&position);
 }
 
 /// Decode a PAL3 `.tga` texture upright (PAL3 textures are bottom-up D3D9).
@@ -119,39 +105,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fit_battle_role_shadow_uses_min_obbox_xz_and_battle_y_bias() {
-        let actor = CoreEntity::create("actor".to_string(), true);
+    fn battle_shadow_does_not_clamp_small_occupied_slots() {
         let shadow = CoreEntity::create(ROLE_SHADOW_ENTITY_NAME.to_string(), true);
-        actor.attach(shadow.clone());
-
-        // Large boss footprint: X=90, Z=60 -> min(90, 60) = 60 -> scale = 2.0
-        let radius = fit_battle_role_shadow(
-            &actor,
-            Vec3::new(-45.0, 0.0, -30.0),
-            Vec3::new(45.0, 80.0, 30.0),
-        );
-        assert_eq!(radius, Some(60.0));
-        let m = *shadow.transform().borrow().matrix();
-        assert!((m[0][0] - 2.0).abs() < 1e-6);
-        assert!((m[1][1] - 1.0).abs() < 1e-6);
-        assert!((m[2][2] - 2.0).abs() < 1e-6);
-        assert!((m[1][3] - (BATTLE_Y_BIAS - Y_BIAS)).abs() < 1e-6);
-
-        // Tiny footprint floors to native 0.5 minimum.
-        let tiny =
-            fit_battle_role_shadow(&actor, Vec3::new(-0.1, 0.0, -0.1), Vec3::new(0.1, 1.0, 0.1));
-        assert_eq!(tiny, Some(MIN_BATTLE_RADIUS));
-        let m2 = *shadow.transform().borrow().matrix();
-        assert!((m2[0][0] - (MIN_BATTLE_RADIUS / RADIUS)).abs() < 1e-6);
-
-        // Non-finite bounds return None without panicking.
-        assert_eq!(
-            fit_battle_role_shadow(
-                &actor,
-                Vec3::new(f32::NAN, 0.0, 0.0),
-                Vec3::new(1.0, 1.0, 1.0)
-            ),
-            None
-        );
+        fit_battle_role_shadow(&shadow, Vec3::new(-0.2, 0., -0.1), Vec3::new(0.2, 1., 0.1));
+        place_battle_role_shadow(&shadow, Vec3::new(10., 20., 30.));
+        let matrix = *shadow.transform().borrow().matrix();
+        assert!((matrix[0][0] * RADIUS - 0.2).abs() < 1e-6);
+        assert!((matrix[2][2] * RADIUS - 0.2).abs() < 1e-6);
+        assert_eq!(matrix[1][3] + matrix[1][1] * Y_BIAS, 20.5);
     }
 }

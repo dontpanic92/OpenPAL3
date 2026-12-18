@@ -2176,6 +2176,7 @@ impl BattlePresentationHost {
             }
         }
         self.ui.update_imbibe_orbs(delta_sec as f32);
+        self.arena.sync_actor_shadows(self.commands.battle());
         Ok(report)
     }
 

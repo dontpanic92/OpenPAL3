@@ -62,4 +62,7 @@ pub use script_route::{
 pub use script_switch::{
     ScriptSwitchLinked, ScriptSwitchNavigation, ScriptSwitchObject, ScriptSwitchRaster,
 };
-pub use shadow::{ROLE_SHADOW_ENTITY_NAME, build_role_shadow, fit_battle_role_shadow};
+pub use shadow::build_role_shadow;
+pub(crate) use shadow::{
+    ROLE_SHADOW_ENTITY_NAME, fit_battle_role_shadow, place_battle_role_shadow,
+};
