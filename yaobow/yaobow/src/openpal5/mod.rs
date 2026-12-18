@@ -148,7 +148,7 @@ fn create_story_director_with_slot(
             return None;
         }
     };
-    let asset_loader = AssetLoader::new(component_factory.clone(), vfs);
+    let asset_loader = AssetLoader::new(component_factory.clone(), vfs, game);
 
     // Empty initial scene so the VM's first tick has a valid scene
     // manager (scripts push the real scene via BeginScene/ChangeMap).

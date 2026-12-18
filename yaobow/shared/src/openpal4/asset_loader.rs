@@ -203,6 +203,7 @@ impl AssetLoader {
         let bsp_config = DffLoaderConfig {
             texture_resolver: &self.texture_resolver,
             keep_right_to_render_only: false,
+            hide_tagged_part_meshes: false,
             force_unique_materials: false,
             ignore_root_frame_translation: false,
             bsp_lightmap_tint: None,
@@ -229,6 +230,7 @@ impl AssetLoader {
         let overlay_config = DffLoaderConfig {
             texture_resolver: &self.texture_resolver,
             keep_right_to_render_only: false,
+            hide_tagged_part_meshes: false,
             force_unique_materials: true,
             ignore_root_frame_translation: false,
             bsp_lightmap_tint: None,
@@ -337,6 +339,7 @@ impl AssetLoader {
         let config = DffLoaderConfig {
             texture_resolver: &self.texture_resolver,
             keep_right_to_render_only: false,
+            hide_tagged_part_meshes: false,
             force_unique_materials: false,
             ignore_root_frame_translation: true,
             bsp_lightmap_tint: None,
@@ -417,6 +420,7 @@ impl AssetLoader {
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
                 keep_right_to_render_only: true,
+                hide_tagged_part_meshes: false,
                 force_unique_materials: false,
                 ignore_root_frame_translation: false,
                 bsp_lightmap_tint: None,
@@ -773,6 +777,7 @@ impl AssetLoader {
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
                 keep_right_to_render_only: false,
+                hide_tagged_part_meshes: false,
                 force_unique_materials: false,
                 ignore_root_frame_translation: false,
                 bsp_lightmap_tint,
@@ -880,6 +885,7 @@ impl AssetLoader {
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
                 keep_right_to_render_only: false,
+                hide_tagged_part_meshes: false,
                 force_unique_materials: false,
                 ignore_root_frame_translation: false,
                 bsp_lightmap_tint,
@@ -1147,6 +1153,7 @@ impl AssetLoader {
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
                 keep_right_to_render_only: false,
+                hide_tagged_part_meshes: false,
                 // Water materials are mutated per-frame by a UvAnimationComponent.
                 // Opt them out of the shared material cache so the UV
                 // transform doesn't leak onto unrelated geometry that
@@ -1264,6 +1271,7 @@ impl AssetLoader {
                 &DffLoaderConfig {
                     texture_resolver: &self.texture_resolver,
                     keep_right_to_render_only: false,
+                    hide_tagged_part_meshes: false,
                     force_unique_materials: false,
                     ignore_root_frame_translation: false,
                     bsp_lightmap_tint: None,

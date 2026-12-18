@@ -34,6 +34,9 @@ use radiance::comdef::{IEntityExt, IHAnimBoneComponentExt};
 pub struct DffLoaderConfig<'a> {
     pub texture_resolver: &'a dyn TextureResolver,
     pub keep_right_to_render_only: bool,
+    /// Omit meshes on authored `@` part slots from the normal scene draw,
+    /// without removing their frames or HAnim tracks.
+    pub hide_tagged_part_meshes: bool,
     /// When `true`, every `MaterialDef` built from this DFF is stamped
     /// with [`MaterialDef::make_unique`], opting it out of the
     /// renderer's identity-keyed material cache. Required for DFFs
@@ -108,6 +111,7 @@ impl<'a> DffLoaderConfig<'a> {
         Self {
             texture_resolver,
             keep_right_to_render_only: false,
+            hide_tagged_part_meshes: false,
             force_unique_materials: false,
             ignore_root_frame_translation: false,
             bsp_lightmap_tint: None,
@@ -437,7 +441,10 @@ fn load_clump(
         }
 
         let frame = &chunk.frames[atomic.frame as usize];
-        if check_frame_name(frame) {
+        if check_frame_name(frame)
+            || (config.hide_tagged_part_meshes
+                && frame_prt(frame).is_some_and(|tag| has_part_slot(&tag)))
+        {
             continue;
         }
 
@@ -604,9 +611,15 @@ fn check_frame_name(frame: &Frame) -> bool {
     false
 }
 
+fn has_part_slot(tag: &str) -> bool {
+    // The retail decoder reads one character after a leading `[@`.
+    // Only 1-9 and lowercase a-z set a nonzero slot in the low six bits.
+    matches!(tag.as_bytes(), [b'[', b'@', b'1'..=b'9' | b'a'..=b'z', ..])
+}
+
 fn is_prt_socket_box(frame: &Frame, geometry: &fileformats::rwbs::geometry::Geometry) -> bool {
-    // The [@…] tag is also used on visible weapons. Only suppress the
-    // untextured box primitive, not other geometry on the socket frame.
+    // The fallback only infers that untextured box primitives are
+    // helpers, not arbitrary geometry.
     geometry.vertices_count == 24
         && geometry.triangles.len() == 12
         && geometry.texcoord_sets.is_empty()
@@ -2374,6 +2387,59 @@ mod lightmap_cache_key_tests {
     }
 
     #[test]
+    #[ignore = "requires packfs/pkg support and PAL5_ASSET_PATH with a local PAL5 installation"]
+    fn installed_pal5_opening_hides_sword_meshes_without_removing_prop_frames() {
+        fn tagged_frame(entity: &ComRc<IEntity>, tag: &str) -> Option<ComRc<IEntity>> {
+            if entity.has_tag(tag) {
+                return Some(entity.clone());
+            }
+            entity
+                .children()
+                .iter()
+                .find_map(|child| tagged_frame(child, tag))
+        }
+
+        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, crate::GameType::PAL5.pkg_key());
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let resolver = ConstResolver(one_by_one_png());
+        let mut config = DffLoaderConfig::new(&resolver);
+        for hide in [false, true] {
+            config.hide_tagged_part_meshes = hide;
+            let entity = create_entity_from_dff_model(
+                &factory,
+                &vfs,
+                "/Model/NpcP5/JYF/JYF.dff",
+                "JYF".into(),
+                true,
+                &config,
+            )
+            .unwrap();
+            let armature = entity
+                .get_component(IArmatureComponent::uuid())
+                .unwrap()
+                .query_interface::<IArmatureComponent>()
+                .unwrap();
+            let bones = armature.bones();
+            for tag in ["[@1]Bip01 Prop1", "[@2]Bip01 Prop2"] {
+                let frame = tagged_frame(&entity, tag).expect("animated prop frame");
+                assert_eq!(
+                    frame.get_component(IStaticMeshComponent::uuid()).is_none(),
+                    hide,
+                    "{tag}"
+                );
+            }
+            for id in [2077, 2078] {
+                assert!(bones.iter().any(|bone| {
+                    bone.get_component(IHAnimBoneComponent::uuid())
+                        .and_then(|component| component.query_interface::<IHAnimBoneComponent>())
+                        .is_some_and(|component| component.bone_id() == id)
+                }));
+            }
+        }
+    }
+
+    #[test]
     fn pal5_unlit_prelit_mesh_preserves_vertex_fades_and_uv_animation_identity() {
         use fileformats::rwbs::{FormatFlag, geometry::GeometryMorphTarget};
         use radiance::rendering::{DepthMode, ShaderProgram, VertexComponents};
@@ -2983,6 +3049,16 @@ mod foliage_tag_tests {
             mask_name: String::new(),
         });
         assert!(!super::is_prt_socket_box(&socket, &geometry));
+    }
+
+    #[test]
+    fn part_slots_use_the_native_single_lowercase_or_digit_selector() {
+        for tag in ["[@1]Bip01 Prop1", "[@2]Bip01 Prop2", "[@z]helper"] {
+            assert!(super::has_part_slot(tag), "{tag}");
+        }
+        for tag in ["[@0]body", "[@Z]body", "[@]body", "body[@1]", "[W]leaf"] {
+            assert!(!super::has_part_slot(tag), "{tag}");
+        }
     }
 
     #[test]

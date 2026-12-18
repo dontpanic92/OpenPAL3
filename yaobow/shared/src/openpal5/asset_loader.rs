@@ -103,6 +103,7 @@ pub struct AssetLoader {
     animation_paths: AnimationPaths,
     texture_resolver: Pal5TextureResolver,
     title_lighting: bool,
+    hide_tagged_part_meshes: bool,
     foliage_resolver: Option<Pal5FoliageResolver>,
     /// Parsed `.dff` clump cache keyed by normalised VFS path. PAL5 `.nod`
     /// scenes instantiate the same trees/rocks/props dozens to hundreds of
@@ -115,18 +116,23 @@ pub struct AssetLoader {
 }
 
 impl AssetLoader {
-    pub fn new(component_factory: Rc<dyn ComponentFactory>, vfs: Rc<MiniFs>) -> Rc<Self> {
-        Self::new_with_title_lighting(component_factory, vfs, false)
+    pub fn new(
+        component_factory: Rc<dyn ComponentFactory>,
+        vfs: Rc<MiniFs>,
+        game: crate::GameType,
+    ) -> Rc<Self> {
+        Self::new_with_options(component_factory, vfs, false, game == crate::GameType::PAL5)
     }
 
     pub fn new_for_title(component_factory: Rc<dyn ComponentFactory>, vfs: Rc<MiniFs>) -> Rc<Self> {
-        Self::new_with_title_lighting(component_factory, vfs, true)
+        Self::new_with_options(component_factory, vfs, true, false)
     }
 
-    fn new_with_title_lighting(
+    fn new_with_options(
         component_factory: Rc<dyn ComponentFactory>,
         vfs: Rc<MiniFs>,
         title_lighting: bool,
+        hide_tagged_part_meshes: bool,
     ) -> Rc<Self> {
         let (index, animation_paths) = load_role_tables(&vfs);
         let foliage_resolver = load_foliage_resolver(&vfs);
@@ -152,6 +158,7 @@ impl AssetLoader {
             animation_paths,
             texture_resolver: Pal5TextureResolver {},
             title_lighting,
+            hide_tagged_part_meshes,
             foliage_resolver,
             dff_cache: RefCell::new(HashMap::new()),
             uva_cache: RefCell::new(HashMap::new()),
@@ -524,6 +531,7 @@ impl AssetLoader {
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
                 keep_right_to_render_only: false,
+                hide_tagged_part_meshes: self.hide_tagged_part_meshes,
                 force_unique_materials: uva.is_some(),
                 ignore_root_frame_translation: false,
 

@@ -93,9 +93,13 @@ impl IAppServiceImpl for AppService {
                     raw_vfs,
                 ))
             }
-            GameType::PAL5 => DevToolsAssetLoader::Pal5(
-                shared::openpal5::asset_loader::AssetLoader::new(factory.clone(), Rc::new(raw_vfs)),
-            ),
+            GameType::PAL5 => {
+                DevToolsAssetLoader::Pal5(shared::openpal5::asset_loader::AssetLoader::new(
+                    factory.clone(),
+                    Rc::new(raw_vfs),
+                    game,
+                ))
+            }
             GameType::SWD5 | GameType::SWDHC | GameType::SWDCF => {
                 DevToolsAssetLoader::Swd5(shared::openswd5::asset_loader::AssetLoader::new(
                     factory.clone(),
