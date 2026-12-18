@@ -135,6 +135,7 @@ struct ActiveEftInstance {
     target_pos: Vec3,
     camera_target: Option<ComRc<IEntity>>,
     camera_allowed: bool,
+    prepared: bool,
     yaw_rad: f32,
     parent_scale: Vec3,
     age: f32,
@@ -1251,6 +1252,7 @@ impl EftCombatPlayer {
             target_pos,
             camera_target: None,
             camera_allowed,
+            prepared: true,
             yaw_rad,
             parent_scale,
             age: 0.0,
@@ -1512,6 +1514,18 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         if let Some(sub) = obj.sub_instance.as_deref_mut() {
             restart_instance(sub);
         }
+    }
+}
+
+fn prepare_embedded_playback(inst: &mut ActiveEftInstance, seed: &mut u32) {
+    inst.prepared = true;
+    inst.camera_allowed = sample_camera_permission(inst.effect.camera_start, seed);
+    for sub in inst
+        .objects
+        .iter_mut()
+        .filter_map(|obj| obj.sub_instance.as_deref_mut())
+    {
+        prepare_embedded_playback(sub, seed);
     }
 }
 
@@ -1797,6 +1811,9 @@ fn update_instance(
                     if let Some(ref mut sub) = obj_rt.sub_instance {
                         stop_instance_cameras(sub, out.active_camera);
                         restart_instance(sub);
+                        if !sub.prepared {
+                            prepare_embedded_playback(sub, out.task_random_seed);
+                        }
                         sub.camera_allowed = inst.camera_allowed;
                     }
                 }
@@ -1826,6 +1843,7 @@ fn update_instance(
                     if let Some(ref mut sub) = obj_rt.sub_instance {
                         stop_instance_cameras(sub, out.active_camera);
                         hide_instance(sub);
+                        sub.prepared = false;
                     }
                 }
             }
@@ -2439,6 +2457,18 @@ fn update_instance(
                 sub.yaw_rad = inst.yaw_rad + obj_rt.cur_rot.y.to_radians();
                 sub.parent_scale = eff_scale;
                 sub.looping = obj_rt.sub_looping;
+                if !sub.prepared {
+                    // Native completion destroys the task group. A looping child
+                    // prepares on its next object update, without ticking that group yet.
+                    if sub.looping {
+                        restart_instance(sub);
+                        prepare_embedded_playback(sub, out.task_random_seed);
+                        sub.camera_allowed = inst.camera_allowed;
+                    } else {
+                        obj_rt.sub_playing = false;
+                    }
+                    continue;
+                }
                 let camera_start = out.camera_writes.len();
                 update_instance(
                     sub,
@@ -2448,16 +2478,8 @@ fn update_instance(
                     out,
                     Some((&object_local, &object_frame)),
                 );
-                if sub.drain.is_none() && sub.looping {
-                    if sub.duration > 0.0
-                        && sub.age >= sub.duration
-                        && tasks_allow_retirement(sub)
-                        && !has_draining_children(sub)
-                    {
-                        sub.age %= sub.duration;
-                        sub.task_clocks.fill(EftTaskClock::default());
-                    }
-                } else if sub.drain.is_none()
+                if sub.drain.is_none()
+                    && (!sub.looping || sub.duration > 0.0)
                     && sub.age >= sub.duration
                     && tasks_allow_retirement(sub)
                     && !has_draining_children(sub)
@@ -2465,7 +2487,7 @@ fn update_instance(
                     stop_instance_cameras(sub, out.active_camera);
                     out.camera_writes.truncate(camera_start);
                     hide_instance(sub);
-                    obj_rt.sub_playing = false;
+                    sub.prepared = false;
                 }
             } else {
                 stop_instance_cameras(sub, out.active_camera);
@@ -4120,6 +4142,7 @@ mod tests {
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
             camera_allowed: true,
+            prepared: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4216,6 +4239,7 @@ mod tests {
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
             camera_allowed: true,
+            prepared: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4310,6 +4334,7 @@ mod tests {
             target_pos: Vec3::new(10.0, 0.0, 20.0),
             camera_target: None,
             camera_allowed: true,
+            prepared: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4429,6 +4454,7 @@ mod tests {
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
             camera_allowed: true,
+            prepared: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4501,6 +4527,7 @@ mod tests {
             target_pos: Vec3::new(0.0, 0.0, 10.0),
             camera_target: None,
             camera_allowed: true,
+            prepared: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5064,6 +5091,7 @@ mod tests {
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
             camera_allowed: true,
+            prepared: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5176,6 +5204,7 @@ mod tests {
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
             camera_allowed: true,
+            prepared: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5381,6 +5410,7 @@ mod tests {
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
             camera_allowed: true,
+            prepared: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5435,6 +5465,7 @@ mod tests {
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
             camera_allowed: true,
+            prepared: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5532,6 +5563,52 @@ mod tests {
 
         player.stop_tag("target_pick");
         assert!(player.collect_sprites().is_empty());
+    }
+
+    #[test]
+    fn eft_embedded_replay_draws_only_when_repreparing_on_the_shared_stream() {
+        let random = Rc::new(crate::openpal4::random::Pal4CrtRandom::new());
+        random.set_seed_override(Some(0));
+        *random.state() = 1;
+        let mut player = nested_sub_effect_player();
+        player.shared_random = Some(random.clone());
+        let parent = &mut player.active[0];
+        parent.camera_allowed = false;
+        let child = parent.objects[0].sub_instance.as_deref_mut().unwrap();
+        Rc::make_mut(&mut child.effect).camera_start = 0.5;
+        child.duration = 0.5;
+        child.camera_allowed =
+            sample_camera_permission(child.effect.camera_start, &mut random.state());
+        assert_eq!(*random.state(), 0x0029e2c0); // load
+
+        player.update(0.25); // first Play reuses preparation
+        assert!(
+            !player.active[0].objects[0]
+                .sub_instance
+                .as_ref()
+                .unwrap()
+                .camera_allowed
+        );
+        assert_eq!(random.script_integer(0, 100), 67);
+        player.update(0.25); // duplicate Play, then child finishes
+        assert_eq!(*random.state(), 0xc823f683);
+        assert!(player.collect_sprites().is_empty());
+
+        random.tick_seeded_range(1.0, 1.0);
+        player.update(0.125); // loop prepares, but does not publish child output yet
+        assert_eq!(*random.state(), 0xe7847115);
+        assert!(player.collect_sprites().is_empty());
+        player.update(0.125);
+        assert_eq!(player.collect_sprites().len(), 1);
+        player.update(0.25); // Stop unloads without drawing
+        assert_eq!(*random.state(), 0xe7847115);
+        assert!(player.collect_sprites().is_empty());
+
+        assert_eq!(random.script_integer(0, 100), 69);
+        player.update(0.25); // explicit Play prepares before the object update
+        assert_eq!(*random.state(), 0x3d6c1037);
+        assert_eq!(player.collect_sprites().len(), 1);
+        assert_eq!(random.script_integer(0, 100), 78);
     }
 
     #[test]

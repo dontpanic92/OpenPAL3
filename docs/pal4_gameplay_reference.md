@@ -8284,8 +8284,38 @@ permission with the parent effect's result. The child does not get
 an independent vote. Native probes verified allow/deny and the CRT
 advance; the original `H_TH01.1` asset verifies both outcomes in Yaobow
 using fixed seeds. The shipped corpus contains 21 effects with a
-root probability of 0.5. Exact CRT ordering on native child unload
-and re-preparation remains part of the effect lifecycle investigation.
+root probability of 0.5.
+
+The prepared task-group pointer at child `+8` separates first Play from
+replay. A first Play with a prepared group and a duplicate Play while
+active both skip the draw. Stop (`0x0060fdb2`) and natural completion
+(`0x00629c7e`) tear down the group without drawing. Explicit Play after
+Stop prepares synchronously (`0x0060fcc1`), whereas a looping child
+prepares on its **next object update** (`0x0060faf9`) and does not advance
+the new group on that update. An enclosing effect reset can also
+re-prepare the child through its reset virtual (`0x0060f9d4`). Each
+preparation applies the child's authored `CameraStart` draw even though
+Play subsequently copies the parent's permission. Native callback
+execution verified these boundaries with task-group operations stubbed.
+A shared-stream regression puts script and world timer draws between
+the child lifecycle steps. This does not establish top-level scene,
+script VM, and effect manager frame order or native pool allocation
+order.
+
+The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
+(`0x0058e0e4`) and dispatches `TimeScript` (`0x0058e0f5`) before its
+conditional scene update (`0x0058e13f`). Within that scene path,
+`0x00519930` updates the GOB registry before `0x005199a8` calls the
+scene's EFT manager. The GOB update (`0x005a6480`) walks its registry
+in ascending, case-sensitive name-byte order (`0x005a7570`/`0x00406260`;
+verified by executing both lookup and traversal). It calls the `+0x34`
+Update virtual only on active objects,
+and therefore visits SOUND and OBSTACLE in one traversal. This establishes
+the outer phase order, not the ordering of script callbacks initiated
+inside a world update. Yaobow still groups several mechanism types,
+ticks ambient SOUND through engine scene components, and runs its main
+VM continuation after the world-effect pass. The mixed-frame ordering
+task remains open.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame

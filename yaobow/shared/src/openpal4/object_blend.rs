@@ -899,6 +899,7 @@ mod tests {
         use radiance::{math::Vec3, scene::CoreScene};
 
         let (_, loader) = original_eft_test_loader();
+        loader.crt_random().set_seed_override(Some(1));
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
         assert!(player.play_looping_tagged(
