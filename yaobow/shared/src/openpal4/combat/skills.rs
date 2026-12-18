@@ -1633,14 +1633,7 @@ fn splash_neighbor_ids(sim: &BattleSimulation, target: CombatantId) -> Vec<Comba
     };
     // Both splash callbacks read the actor's position after damage. Ordinary
     // monsters are removed even without a reserve; only their snapshot remains.
-    if source.fled
-        || (source.side == CombatSide::Enemy
-            && !source.alive()
-            && !sim
-                .config
-                .vip_monster_id
-                .is_some_and(|vip| source.monster_id == Some(vip)))
-    {
+    if !sim.is_on_field(source) {
         return Vec::new();
     }
     let adj = adjacent_formation_slots(source.slot);

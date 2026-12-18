@@ -22,6 +22,39 @@ use super::state::{
 pub const MAX_ACTIVE_PLAYERS: usize = 3;
 pub const MAX_ENEMIES: usize = 6;
 
+enum ActionTargets {
+    Single(Option<CombatantId>),
+    Group { side: CombatSide, index: usize },
+}
+
+impl ActionTargets {
+    fn group(side: CombatSide) -> Self {
+        Self::Group { side, index: 0 }
+    }
+
+    fn next(&mut self, sim: &BattleSimulation) -> Option<CombatantId> {
+        match self {
+            Self::Single(id) => id.take(),
+            Self::Group { side, index } => {
+                // Native +0x24 (0x430610) advances the cursor, not the actor.
+                // Removal shifts later entries; a reserve is appended to the live vector.
+                let mut roster = sim
+                    .combatants
+                    .iter()
+                    .filter(|c| c.side == *side && sim.is_on_field(c))
+                    .skip(*index);
+                for c in &mut roster {
+                    *index += 1;
+                    if c.alive() {
+                        return Some(c.id);
+                    }
+                }
+                None
+            }
+        }
+    }
+}
+
 /// Deterministic PAL4 ATB battle simulation core.
 pub struct BattleSimulation {
     pub gameplay: Rc<GameplayCatalog>,
@@ -33,7 +66,7 @@ pub struct BattleSimulation {
     pub total_waves: usize,
     pending_waves: Vec<Vec<i32>>,
     next_combatant_id: CombatantId,
-    /// Enemies defeated in earlier chain-battle waves (included in settlement).
+    /// Defeated enemies removed from active combat (included in settlement).
     pub defeated_monsters: Vec<Combatant>,
     /// Off-field reserve monsters (`pal4_dump.exe` `0x57a410` / `0x57a690`, `[m + 0x33c] == 0`):
     /// overflow monsters (`#7+`) from chained encounters or `>6` `giAddCombatMonster` calls
@@ -495,6 +528,17 @@ impl BattleSimulation {
             .filter(|c| c.side == side && c.alive())
             .map(|c| c.id)
             .collect()
+    }
+
+    pub(super) fn is_on_field(&self, c: &Combatant) -> bool {
+        // Ordinary defeated monsters can remain as snapshots, not roster entries.
+        !c.fled
+            && (c.alive()
+                || c.side == CombatSide::Player
+                || self
+                    .config
+                    .vip_monster_id
+                    .is_some_and(|vip| c.monster_id == Some(vip)))
     }
 
     pub fn outcome(&self) -> BattleOutcome {
@@ -1295,16 +1339,13 @@ impl BattleSimulation {
                         CombatSide::Player => CombatSide::Enemy,
                         CombatSide::Enemy => CombatSide::Player,
                     });
-            // `pal4_dump.exe` `0x557006`: AoE basic attack calls `0x5844e0` (`isNotConcealed`)
-            // before invoking `0x557080` (`resolve_basic_attack_inner`) for each target.
-            let targets: Vec<CombatantId> = self
-                .alive_ids(target_side)
-                .into_iter()
-                .filter(|&id| self.combatant(id).is_some_and(Combatant::is_targetable))
-                .collect();
-            for tid in targets {
+            let mut targets = ActionTargets::group(target_side);
+            while let Some(tid) = targets.next(self) {
                 if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
                     break;
+                }
+                if !self.combatant(tid).is_some_and(Combatant::is_targetable) {
+                    continue;
                 }
                 self.resolve_basic_attack_inner(
                     attacker_id,
@@ -2032,7 +2073,7 @@ impl BattleSimulation {
             mp_cost: magic.consumed_mp,
         });
 
-        let targets = self.expand_targets(caster_id, target);
+        let mut targets = self.action_targets(caster_id, target);
         let hit_extra = self
             .catalog
             .magic_meta
@@ -2046,7 +2087,7 @@ impl BattleSimulation {
         // `ESTT_HITTED_BY_MAGIC` + `ESTT_HITTED_BY_<ELEMENT>` (`0x558620`) and (when offensive)
         // `ESTT_HITTED_AND_REACT` (`12`). Does NOT skip dead targets here so revive magics work.
         let offensive = matches!(magic.target, 2 | 4);
-        for tid in targets {
+        while let Some(tid) = targets.next(self) {
             let Some(tgt) = self.combatant(tid).cloned() else {
                 continue;
             };
@@ -2146,14 +2187,14 @@ impl BattleSimulation {
             rage_cost: stunt.consumed_rage,
         });
 
-        let targets = self.expand_targets(caster_id, target);
+        let mut targets = self.action_targets(caster_id, target);
         // `pal4_dump.exe` `cbStuntAction` (`0x55b180..0x55b210`):
         // per-target flow checks `canBeTargeted` (`Conceal`) and `alive()` (`0x52df90`),
         // skips self for offensive stunts (`target == 2 || 4`), executes `attached_skill` with
         // no `roll_hit` miss check, and fires `ESTT_HITTED_AND_REACT` (`12`) when offensive.
         let offensive = matches!(stunt.target, 2 | 4);
         if let Some(meta) = meta {
-            for tid in targets {
+            while let Some(tid) = targets.next(self) {
                 let Some(tgt) = self.combatant(tid).cloned() else {
                     continue;
                 };
@@ -2215,10 +2256,10 @@ impl BattleSimulation {
             item_id,
         });
 
-        let targets = self.expand_targets(actor_id, target);
+        let mut targets = self.action_targets(actor_id, target);
         // `pal4_dump.exe` `cbItemAction` (`0x55c602..0x55c656`): checks `canBeTargeted` (`Conceal`),
         // calls `vtable[+0x1f0]` -> `0x52bae0` (cross-team Sleep wake-up), then runs `skill_id`.
-        for tid in targets {
+        while let Some(tid) = targets.next(self) {
             let Some(tgt) = self.combatant(tid) else {
                 continue;
             };
@@ -2258,7 +2299,7 @@ impl BattleSimulation {
         }
     }
 
-    fn expand_targets(&self, actor_id: CombatantId, target: CombatTarget) -> Vec<CombatantId> {
+    fn action_targets(&self, actor_id: CombatantId, target: CombatTarget) -> ActionTargets {
         let side = self
             .combatant(actor_id)
             .map(|c| c.side)
@@ -2268,12 +2309,12 @@ impl BattleSimulation {
             CombatSide::Enemy => CombatSide::Player,
         };
         match target {
-            CombatTarget::Single(id) => vec![id],
-            CombatTarget::AllEnemies => self.alive_ids(opp),
+            CombatTarget::Single(id) => ActionTargets::Single(Some(id)),
+            CombatTarget::AllEnemies => ActionTargets::group(opp),
             // Group magic and items check life state before applying each skill
             // (0x5584e1, 0x55c7e1); only the single-target path can reach a fallen ally.
-            CombatTarget::AllAllies => self.alive_ids(side),
-            CombatTarget::SelfOnly => vec![actor_id],
+            CombatTarget::AllAllies => ActionTargets::group(side),
+            CombatTarget::SelfOnly => ActionTargets::Single(Some(actor_id)),
         }
     }
 
@@ -5988,6 +6029,48 @@ mod tests {
             .map(|c| c.slot)
             .collect();
         assert_eq!(player_slots, vec![0, 1]);
+    }
+
+    #[test]
+    fn group_attack_skips_the_shifted_enemy_and_hits_the_appended_reserve() {
+        use crate::openpal4::combat::catalog::MonsterDefinition;
+
+        for with_reserve in [false, true] {
+            let mut catalog = CombatCatalog::default();
+            catalog.monsters.insert(2007, MonsterDefinition::default());
+            let mut attacker = make_combatant(0, CombatSide::Player, 10_000, 1000, 100);
+            attacker.physical_atk_target = 1;
+            attacker.stats.additional_hitting = 10.0;
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                Rc::new(catalog),
+                vec![
+                    attacker,
+                    make_combatant(1, CombatSide::Enemy, 10, 1, 10),
+                    make_combatant(2, CombatSide::Enemy, 10, 1, 10),
+                    make_combatant(3, CombatSide::Enemy, 10, 100_000, 10),
+                ],
+                BattleConfig::default(),
+            );
+            if with_reserve {
+                sim.reserve_enemies.push_back(2007);
+            }
+            let events = sim
+                .execute_command(0, CombatCommand::Attack { target: 1 })
+                .unwrap();
+            let hit_order: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    CombatEvent::AttackPerformed {
+                        target, hit: true, ..
+                    } => Some(*target),
+                    _ => None,
+                })
+                .collect();
+            let expected: &[_] = if with_reserve { &[1, 3, 4] } else { &[1, 3] };
+            assert_eq!(hit_order, expected, "{events:?}");
+            assert_eq!(sim.combatant(2).unwrap().hp, 1);
+        }
     }
 
     #[test]

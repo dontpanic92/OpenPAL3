@@ -25,7 +25,7 @@ use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
     eft_player::{EftCameraPose, EftCombatPlayer},
-    state::{CombatEvent, CombatSide, CombatantId, StatusKind},
+    state::{CombatEvent, CombatSide, Combatant, CombatantId, StatusKind},
 };
 use crate::{
     loaders::{
@@ -687,10 +687,18 @@ impl CombatPresentation {
     }
 
     fn spawn_side_actors(&mut self, sim: &BattleSimulation, side_filter: CombatSide) {
+        self.spawn_actors(sim, sim.combatants.iter().filter(|c| c.side == side_filter));
+    }
+
+    fn spawn_actors<'a>(
+        &mut self,
+        sim: &BattleSimulation,
+        combatants: impl IntoIterator<Item = &'a Combatant>,
+    ) {
         const FALLBACK_ROLE_MODELS: [&str; 4] = ["101", "103", "106", "105"];
 
-        for c in &sim.combatants {
-            if c.side != side_filter || self.actors.contains_key(&c.id) {
+        for c in combatants {
+            if self.actors.contains_key(&c.id) {
                 continue;
             }
             let (home_pos, facing_target) = match c.side {
@@ -925,7 +933,11 @@ impl CombatPresentation {
                     self.cam_focus_timer = 0.0;
                 }
                 CombatEvent::ReserveEnemyEntered { spawned_id, .. } => {
-                    self.spawn_side_actors(sim, CombatSide::Enemy);
+                    self.spawn_actors(
+                        sim,
+                        sim.combatant(*spawned_id)
+                            .or_else(|| sim.defeated_monsters.iter().find(|c| c.id == *spawned_id)),
+                    );
                     // Original PAL4 `me_join_stage` (`0x53d3a0`) plays `EFF7.eft` when a reserve monster joins.
                     self.play_authored_eft("EFF7", *spawned_id, Some(*spawned_id));
                 }
@@ -4457,7 +4469,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn reserve_entry_keeps_the_outgoing_monster_as_the_final_hit_anchor() {
+    fn reserve_that_enters_and_leaves_in_one_batch_still_anchors_its_final_hit() {
         use super::super::catalog::MonsterDefinition;
         use super::super::state::{BattleConfig, Combatant};
         use crate::openpal4::gameplay::GameplayCatalog;
@@ -4483,15 +4495,17 @@ mod tests {
             vec![attacker, outgoing],
             BattleConfig::default(),
         );
-        sim.reserve_enemies.push_back(2);
+        sim.reserve_enemies.extend([2, 2]);
         let mut presentation =
             CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
         let outgoing_pos = presentation.actors[&1].home_pos;
         let mut events = Vec::new();
         assert!(sim.apply_damage(1, 1, Some(0), &mut events));
+        let hp = sim.combatant(2).unwrap().hp;
+        assert!(sim.apply_damage(2, hp, Some(0), &mut events));
         events.push(CombatEvent::AttackPerformed {
             attacker: 0,
-            target: 1,
+            target: 2,
             protected_by: None,
             hit: true,
             blocked: false,
@@ -4509,7 +4523,8 @@ mod tests {
             (outgoing_pos.x, outgoing_pos.y, outgoing_pos.z)
         );
         assert!(!presentation.actors.contains_key(&1));
-        assert!(presentation.actors.contains_key(&2));
+        assert!(!presentation.actors.contains_key(&2));
+        assert!(presentation.actors.contains_key(&3));
     }
 
     #[test]

@@ -8475,6 +8475,15 @@ can still be the splash origin. Both callbacks skip concealed splash
 recipients before applying damage (`0x0057f995..0x0057f9ae`,
 `0x0057fb81..0x0057fb9a`).
 
+Group basic attacks, magic, stunts, and items walk the live active
+roster (`0x00556fdd`, `0x005584b3`, `0x0055b0fc`, `0x0055c7b8`).
+The cursor reads the actor at its current vector position
+(`0x005edce0`) and advances after the hit (`0x00430610`). In a native
+probe starting at `[A, B, C]`, removing `A` after its hit visited
+`A, C`; appending reserve `R` before advancing visited `A, C, R`.
+The original skips the actor shifted into the cursor's current
+position; it does not resume from a pre-action list of target IDs.
+
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
 relinquishes the selection handle. The strip trail tasks lose their
