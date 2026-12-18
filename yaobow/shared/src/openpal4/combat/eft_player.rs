@@ -161,6 +161,7 @@ enum EftLifetime {
 
 #[derive(Clone, Copy, Default)]
 struct EftTaskClock {
+    position_target: Option<[f32; 3]>,
     elapsed: Option<f32>,
     finished_at: Option<f32>,
     stop_delay: Option<f32>,
@@ -168,6 +169,15 @@ struct EftTaskClock {
     color: Option<EftColorTaskState>,
     camera_motion: Option<(Vec3, Option<Vec3>)>,
     camera_orbit: Option<EftCameraOrbit>,
+}
+
+impl EftTaskClock {
+    fn reset_progress(&mut self) {
+        *self = Self {
+            position_target: self.position_target,
+            ..Self::default()
+        };
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -595,6 +605,7 @@ struct EftUpdateOutputs<'a> {
     pending_sounds: &'a mut Vec<String>,
     pending_messages: &'a mut Vec<(String, Vec3)>,
     task_random_seed: &'a mut u32,
+    bias_random: Option<&'a crate::openpal4::random::EftBiasRandom>,
 }
 
 /// Decoded PAL4 `.hef` weapon blade-trail (`Attr_StripSystem`, e.g. `DG-01.hef..DG-27.hef`,
@@ -702,6 +713,7 @@ pub struct EftCombatPlayer {
     active_trails: Vec<ActiveWeaponTrail>,
     task_random_seed: u32,
     shared_random: Option<Rc<crate::openpal4::random::Pal4CrtRandom>>,
+    bias_random: Option<Rc<crate::openpal4::random::EftBiasRandom>>,
     pub active_camera: Option<EftCameraPose>,
     pending_camera_restore: Option<EftCameraPose>,
     next_camera_order: u64,
@@ -725,6 +737,7 @@ impl Default for EftCombatPlayer {
             active_trails: Vec::new(),
             task_random_seed: 1,
             shared_random: None,
+            bias_random: None,
             active_camera: None,
             pending_camera_restore: None,
             next_camera_order: 0,
@@ -1023,6 +1036,7 @@ impl EftCombatPlayer {
         loader: &AssetLoader,
     ) -> bool {
         self.shared_random = Some(loader.crt_random());
+        self.bias_random = Some(loader.eft_bias_random.clone());
         let leaf = effect_name.trim().rsplit(['/', '\\']).next().unwrap();
         let key = leaf
             .trim_end_matches(".eft")
@@ -1399,7 +1413,8 @@ impl EftCombatPlayer {
         }
 
         let duration = effect.total_duration();
-        let task_count = effect.tasks.len();
+        let mut task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
+        sample_position_targets(&effect, &mut task_clocks, &loader.eft_bias_random);
         ActiveEftInstance {
             tag,
             cached_root: None,
@@ -1416,7 +1431,7 @@ impl EftCombatPlayer {
             age: 0.0,
             duration,
             objects: runtimes,
-            task_clocks: vec![EftTaskClock::default(); task_count],
+            task_clocks,
             end_act_fired: false,
             drain: None,
         }
@@ -1452,6 +1467,7 @@ impl EftCombatPlayer {
                 Some(seed) => &mut **seed,
                 None => &mut self.task_random_seed,
             },
+            bias_random: self.bias_random.as_deref(),
         };
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
@@ -1481,7 +1497,7 @@ impl EftCombatPlayer {
                 if !inst.prepared {
                     if inst.looping {
                         restart_instance(inst);
-                        prepare_playback(inst, out.task_random_seed);
+                        prepare_playback(inst, out.task_random_seed, out.bias_random);
                     } else {
                         finished_indices.push(inst_idx);
                     }
@@ -1503,7 +1519,9 @@ impl EftCombatPlayer {
                     && !has_draining_children(inst)
                 {
                     inst.age %= inst.duration;
-                    inst.task_clocks.fill(EftTaskClock::default());
+                    for clock in &mut inst.task_clocks {
+                        clock.reset_progress();
+                    }
                 }
             } else if !poll_group
                 && auto_retire
@@ -1682,7 +1700,9 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
     inst.age = 0.0;
     inst.end_act_fired = false;
     inst.drain = None;
-    inst.task_clocks.fill(EftTaskClock::default());
+    for clock in &mut inst.task_clocks {
+        clock.reset_progress();
+    }
     for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
         obj.cur_pos = obj.base_pos;
         obj.cur_rot = obj.base_rot;
@@ -1707,7 +1727,11 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
     }
 }
 
-fn prepare_playback(inst: &mut ActiveEftInstance, seed: &mut u32) {
+fn prepare_playback(
+    inst: &mut ActiveEftInstance,
+    seed: &mut u32,
+    bias_random: Option<&crate::openpal4::random::EftBiasRandom>,
+) {
     inst.prepared = true;
     inst.camera_allowed = sample_camera_permission(inst.effect.camera_start, seed);
     for sub in inst
@@ -1715,7 +1739,38 @@ fn prepare_playback(inst: &mut ActiveEftInstance, seed: &mut u32) {
         .iter_mut()
         .filter_map(|obj| obj.sub_instance.as_deref_mut())
     {
-        prepare_playback(sub, seed);
+        prepare_playback(sub, seed, bias_random);
+    }
+    if let Some(random) = bias_random {
+        sample_position_targets(&inst.effect, &mut inst.task_clocks, random);
+    }
+}
+
+fn sample_position_targets(
+    effect: &EftEffect,
+    clocks: &mut [EftTaskClock],
+    random: &crate::openpal4::random::EftBiasRandom,
+) {
+    for (task, clock) in effect.tasks.iter().zip(clocks) {
+        if let EftTaskKind::Position {
+            target,
+            modifiers,
+            is_absolute_target,
+            ..
+        } = &task.kind
+        {
+            clock.position_target = is_absolute_target.then(|| {
+                std::array::from_fn(|i| random.offset(target[i], modifiers.position_bias[i]))
+            });
+            // The native reader always draws for fixed rotation, even with facing disabled.
+            for (base, bias) in modifiers
+                .fixed_rotation
+                .into_iter()
+                .zip(modifiers.rotation_bias)
+            {
+                random.offset(base, bias);
+            }
+        }
     }
 }
 
@@ -2056,7 +2111,7 @@ fn update_instance(
                         stop_instance_cameras(sub, out.active_camera);
                         restart_instance(sub);
                         if !sub.prepared {
-                            prepare_playback(sub, out.task_random_seed);
+                            prepare_playback(sub, out.task_random_seed, out.bias_random);
                         }
                         sub.camera_allowed = inst.camera_allowed;
                     }
@@ -2140,8 +2195,11 @@ fn update_instance(
                 is_absolute_target,
                 ..
             } => {
+                let target = clock.position_target.unwrap_or(*target);
                 if has_persistent_position(&inst.effect.objects[task.object_index].kind) {
-                    let params = EftVectorTaskParams::from_task(task);
+                    let mut params = EftVectorTaskParams::from_task(task);
+                    params.target = target;
+                    params.stop_target = target;
                     if just_started {
                         clock.vector = Some(EftVectorTaskState::new(
                             &params,
@@ -2161,7 +2219,9 @@ fn update_instance(
                 if let EftObjectKind::Camera(camera) = &inst.effect.objects[task.object_index].kind
                 {
                     if *rollback {
-                        let params = EftVectorTaskParams::from_task(task);
+                        let mut params = EftVectorTaskParams::from_task(task);
+                        params.target = target;
+                        params.stop_target = target;
                         if just_started {
                             let start = if obj_rt.camera_active && !camera.inherit_current {
                                 obj_rt.cam_cur_pos
@@ -2195,7 +2255,7 @@ fn update_instance(
                         } else {
                             obj_rt.cam_cur_pos
                         };
-                        let target = vec3_from(*target);
+                        let target = vec3_from(target);
                         let velocity = if *is_absolute_target && task.expect_time > 0.0 {
                             let velocity = |target: f32, start: f32| {
                                 ((f64::from(target) - f64::from(start))
@@ -2248,7 +2308,7 @@ fn update_instance(
                         if obj_rt.camera_active {
                             obj_rt.cam_cur_pos = if just_completed && *is_absolute_target {
                                 // Native Stop overwrites the additive update in the same poll.
-                                vec3_from(*target)
+                                vec3_from(target)
                             } else {
                                 let displacement = |v: f32| (f64::from(v) * step) as f32;
                                 let delta = Vec3::new(
@@ -2793,7 +2853,7 @@ fn update_instance(
                     // prepares on its next object update, without ticking that group yet.
                     if sub.looping {
                         restart_instance(sub);
-                        prepare_playback(sub, out.task_random_seed);
+                        prepare_playback(sub, out.task_random_seed, out.bias_random);
                         sub.camera_allowed = inst.camera_allowed;
                     } else {
                         obj_rt.sub_playing = false;
@@ -6133,6 +6193,56 @@ mod tests {
         root.task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
         player.task_random_seed = 1;
         player
+    }
+
+    #[test]
+    fn absolute_position_bias_is_sampled_at_prepare_and_used_for_the_stop_snap() {
+        use crate::openpal4::random::EftBiasRandom;
+        use fileformats::pal4::eft::EftPositionModifiers;
+
+        let position = |is_absolute_target, target, position_bias| EftTask {
+            object_index: 0,
+            wait_mode: 3,
+            wait_time: 0.0,
+            expect_time: 0.5,
+            kind: EftTaskKind::Position {
+                target,
+                end_velocity: None,
+                modifiers: EftPositionModifiers {
+                    position_bias,
+                    ..Default::default()
+                },
+                rollback: false,
+                time_bias: 0.0,
+                interval: 0.0,
+                interval2: 0.0,
+                is_absolute_target,
+            },
+        };
+        let mut player = nested_position_player(
+            [0.0; 3],
+            vec![
+                position(false, [0.0; 3], [40.0; 3]),
+                position(true, [1.0, 2.0, 3.0], [3.0, 0.0, -12.0]),
+            ],
+        );
+        let random = EftBiasRandom::seeded(1);
+        for expected in [[0.09152222, 2.0, -5.5792236], [2.7704468, 2.0, 13.022461]] {
+            let root = &mut player.active[0];
+            restart_instance(root);
+            prepare_playback(root, &mut player.task_random_seed, Some(&random));
+            assert!(root.task_clocks[1].position_target.is_none());
+            player.update(0.0);
+            player.update(0.25);
+            let partial = player.active[0].objects[0].cur_pos;
+            assert_eq!(
+                [partial.x, partial.y, partial.z],
+                expected.map(|axis| axis * 0.5)
+            );
+            player.update(0.25);
+            let finish = player.active[0].objects[0].cur_pos;
+            assert_eq!([finish.x, finish.y, finish.z], expected);
+        }
     }
 
     #[test]

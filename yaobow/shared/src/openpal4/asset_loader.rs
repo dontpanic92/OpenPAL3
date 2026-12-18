@@ -55,6 +55,7 @@ const ZJM_TRANS_UVA: &str = "/gamedata/ui/uiWorld/zjm/ZJM_trans.uva";
 
 pub struct AssetLoader {
     crt_random: Rc<super::random::Pal4CrtRandom>,
+    pub(super) eft_bias_random: Rc<super::random::EftBiasRandom>,
     pub(super) released_effect_roots: Rc<RefCell<super::effect_cache::ReleasedEffectRoots>>,
     combat_random: super::combat::rng::LiveCombatRandom,
     audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
@@ -111,6 +112,7 @@ impl AssetLoader {
         let vfs = Rc::new(vfs);
         Rc::new(Self {
             crt_random: Rc::new(super::random::Pal4CrtRandom::new()),
+            eft_bias_random: Rc::new(super::random::EftBiasRandom::new()),
             released_effect_roots: Default::default(),
             combat_random: super::combat::rng::LiveCombatRandom::new(),
             audio_mix: std::sync::Arc::new(crate::audio_mix::AudioMix::load()),

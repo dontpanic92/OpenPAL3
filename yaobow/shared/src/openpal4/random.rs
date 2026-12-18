@@ -10,6 +10,32 @@ pub(crate) fn next_effect_rand(seed: &mut u32) -> u32 {
     (*seed >> 16) & 0x7fff
 }
 
+pub(super) struct EftBiasRandom(Cell<u32>);
+
+impl EftBiasRandom {
+    pub(super) fn new() -> Self {
+        Self(Cell::new(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as u32,
+        ))
+    }
+
+    pub(super) fn offset(&self, base: f32, bias: f32) -> f32 {
+        let state = self.0.get().wrapping_mul(0x472e396d).wrapping_add(12345);
+        self.0.set(state);
+        let unit = f64::from(state & 0xffff) / 65536.0;
+        let bias = f64::from(bias);
+        (f64::from(base) + (unit * (bias * 2.0) - bias)) as f32
+    }
+
+    #[cfg(test)]
+    pub(super) fn seeded(seed: u32) -> Self {
+        Self(Cell::new(seed))
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn multimedia_ticks() -> u32 {
     #[link(name = "winmm")]
