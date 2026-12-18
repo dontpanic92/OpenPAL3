@@ -569,8 +569,6 @@ pub struct CombatPresentation {
     overview_cam_target: Vec3,
     cam_pos: Vec3,
     cam_target: Vec3,
-    cam_shake_timer: f32,
-    cam_shake_intensity: f32,
     pub(crate) elapsed: f32,
     sfx_ring: Vec<Box<dyn AudioMemorySource>>,
     pub popups: Vec<CombatPopup>,
@@ -640,8 +638,6 @@ impl CombatPresentation {
             overview_cam_target: overview_target,
             cam_pos: overview_pos,
             cam_target: overview_target,
-            cam_shake_timer: 0.0,
-            cam_shake_intensity: 0.0,
             elapsed: 0.0,
             sfx_ring: Vec::new(),
             popups: Vec::new(),
@@ -1941,9 +1937,6 @@ impl CombatPresentation {
         if self.entry_fade > 0.0 {
             self.entry_fade = (self.entry_fade - raw_dt * 2.2).max(0.0);
         }
-        if self.cam_shake_timer > 0.0 {
-            self.cam_shake_timer = (self.cam_shake_timer - raw_dt).max(0.0);
-        }
 
         // Advance 3-phase `RunTask(Z02) -> ActionHold(Z03/stunt) -> RunBack(Z02)` movement
         // (`pal4_dump.exe` `0x559b60..0x559c92`) & idle recovery.
@@ -2189,18 +2182,11 @@ impl CombatPresentation {
                 self.play_sfx_first(&[stem]);
             }
         }
-        let eft_messages: Vec<(String, Vec3)> =
-            self.eft_player.pending_messages.drain(..).collect();
-        let mut eft_atk_fired = false;
-        for (what, _target_pos) in eft_messages {
-            if what.eq_ignore_ascii_case("ATK") {
-                // Authored `.eft` `MessageTask` `"ATK"` beat (`0x5592d6`/`0x55bd66`):
-                // trigger impact camera punch and flush all waiting hit cues on this frame.
-                eft_atk_fired = true;
-                self.cam_shake_timer = self.cam_shake_timer.max(0.14);
-                self.cam_shake_intensity = self.cam_shake_intensity.max(3.5);
-            }
-        }
+        let eft_atk_fired = self
+            .eft_player
+            .pending_messages
+            .drain(..)
+            .any(|(what, _)| what.eq_ignore_ascii_case("ATK"));
         // Advance pending hit cues and fire any whose countdown elapsed or whose `.eft` `"ATK"` fired.
         let mut ready_hit_cues = Vec::new();
         self.pending_hit_cues.retain_mut(|cue| {
@@ -2251,17 +2237,6 @@ impl CombatPresentation {
             self.cam_target = lerp_vec3(self.cam_target, goal_target, lerp_t);
         }
 
-        let effective_cam_pos = if self.cam_shake_timer > 0.0 {
-            let amp = self.cam_shake_intensity * (self.cam_shake_timer / 0.3).clamp(0.0, 1.0);
-            Vec3::new(
-                self.cam_pos.x + (self.elapsed * 55.0).sin() * amp,
-                self.cam_pos.y + (self.elapsed * 73.0).cos() * amp * 0.6,
-                self.cam_pos.z,
-            )
-        } else {
-            self.cam_pos
-        };
-
         {
             let authored_axes = self
                 .eft_player
@@ -2278,10 +2253,10 @@ impl CombatPresentation {
                     frame[1][column] = axis.y;
                     frame[2][column] = axis.z;
                 }
-                transform.set_matrix(frame).set_position(&effective_cam_pos);
+                transform.set_matrix(frame).set_position(&self.cam_pos);
             } else {
                 transform
-                    .set_position(&effective_cam_pos)
+                    .set_position(&self.cam_pos)
                     .look_at(&self.cam_target);
             }
         }
@@ -4687,7 +4662,6 @@ mod tests {
             assert_eq!(immediate, ["-17"]);
             if joint {
                 assert!(presentation.joint_attack_hint_timer > 0.0);
-                assert_eq!(presentation.cam_shake_timer, 0.0);
                 presentation.update(0.1, false, &sim);
                 assert!(
                     Vec3::sub(&presentation.cam_target, &presentation.overview_cam_target).norm()
@@ -4998,6 +4972,55 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn authored_atk_fires_the_hit_cue_without_moving_the_camera() {
+        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![Combatant::from_monster(0, 0, &def, 0.0)],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        assert!(pres.play_authored_eft("H_401_X01_1", 0, None));
+        pres.pending_hit_cues.push(PendingHitCue {
+            delay_sec: 5.0,
+            wait_for_eft_atk: true,
+            target_id: 0,
+            react_clip: None,
+            popup: Some(("-28".into(), PopupKind::Damage)),
+            vfx: None,
+            effect_3d: None,
+            authored_eft: None,
+            screen_flash: None,
+            sfx_candidates: Vec::new(),
+        });
+
+        pres.update(0.1, false, &sim);
+        assert!(pres.popups.is_empty());
+        let before = *pres.scene.camera().transform().matrix();
+        pres.update(0.1, false, &sim);
+        assert!(pres.pending_hit_cues.is_empty());
+        assert_eq!(pres.popups[0].text, "-28");
+        assert_eq!(
+            pres.scene.camera().transform().matrix().floats(),
+            before.floats()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn spell_and_stunt_casts_only_use_authored_camera_effects() {
         use super::super::catalog::{CombatMagicMeta, CombatStuntMeta, MonsterDefinition};
         use super::super::state::{BattleConfig, Combatant};
@@ -5051,7 +5074,6 @@ mod tests {
                 let mut pres =
                     CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
                 pres.on_events(&[event], &sim, &catalog);
-                assert_eq!(pres.cam_shake_timer, 0.0);
                 if effect.is_empty() {
                     pres.update(0.1, false, &sim);
                     assert!(Vec3::sub(&pres.cam_target, &pres.overview_cam_target).norm() < 1e-4);
@@ -5152,7 +5174,6 @@ mod tests {
             assert!(sim.apply_damage(1, 1, Some(0), &mut events));
             assert!(sim.alive_ids(CombatSide::Enemy).is_empty());
             pres.on_events(&events, &sim, &catalog);
-            assert_eq!(pres.cam_shake_timer, 0.0);
             assert!(pres.screen_flash.is_none());
             assert_eq!(
                 pres.eft_player.active_count(),

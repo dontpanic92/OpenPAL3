@@ -8309,6 +8309,20 @@ publication, not as a global XY shake. Non-Windows uses an elapsed
 monotonic millisecond clock with a local epoch; its live phase is not
 expected to coincide with a particular Windows boot clock.
 
+`MessageTask` `ATK` is an impact cue, not a camera write. The spell
+and stunt receivers (`0x005592a0`, `0x0055bd30`) compare the
+message's `cbAttachCast` or `cbCast` owner to the receiving action.
+An attach match enters the attach-cast callback (`0x00558b80` /
+`0x0055b610`); a cast match enters the area or target impact path
+(`0x00558420` / `0x00558540` for magic, `0x0055b070` /
+`0x0055b180` for stunts). The dispatch probe verified attach priority,
+area-cast dispatch, and no dispatch on owner mismatch. The callbacks
+route to authored effects and actor impact; there is no generic camera
+shake on the `ATK` beat. Combat no longer layers an XY shake over the
+authored camera when it delivers that cue. The `H_401_X01_1` regression
+verifies the hit cue at 0.2s with an unchanged view. Exact owner matching
+for overlapping Yaobow hit cues is a separate follow-up.
+
 `SlowMotionTask` reads an unclamped float (default 0) and dispatches
 only from Start (`0x00623180`, reader `0x006231f0`). The CameraObject
 adapter (`0x00607f80`) forwards an object-name/ID pair and the scale to
