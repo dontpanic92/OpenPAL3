@@ -4731,6 +4731,45 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn preview_clumps_do_not_force_intro_camera_timeout() {
+        use super::super::state::{BattleConfig, EncounterAdvantage};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        for (intro, advantage, teardown_tick) in [
+            ("CA1", EncounterAdvantage::PlayerSneak, 12),
+            ("CA2", EncounterAdvantage::EnemyAmbush, 16),
+            ("CA49", EncounterAdvantage::Normal, 37),
+        ] {
+            let sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                Rc::new(CombatCatalog::default()),
+                Vec::new(),
+                BattleConfig {
+                    camera: Some(intro.into()),
+                    ground_camera: Some("CA50".into()),
+                    advantage,
+                    ..Default::default()
+                },
+            );
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+
+            // Quarter-second polls exercise the strict predecessor waits, then
+            // the separate teardown and retirement polls after the final StopCamera.
+            for tick in 1..=teardown_tick {
+                pres.eft_player.update(0.25);
+                assert!(pres.eft_player.has_blocking_effect(), "{intro} poll {tick}");
+            }
+            pres.eft_player.update(0.25);
+            assert!(!pres.eft_player.has_blocking_effect(), "{intro}");
+            assert_eq!(pres.eft_player.active_count(), 1, "{intro}");
+            assert!(pres.eft_player.has_tag("ground_camera"), "{intro}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn moving_ground_camera_keeps_running_under_the_intro() {
         use super::super::state::BattleConfig;
         use crate::openpal4::gameplay::GameplayCatalog;

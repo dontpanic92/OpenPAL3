@@ -9153,14 +9153,37 @@ through `PALActor`.
 
 The decoder now preserves the positive-only dummy flag, and the combat
 player skips model acquisition and pool allocation for dummy clumps.
-Object slots and task bindings are retained rather than removing entries
-and shifting subsequent task indices. This also suppresses preview
-models whose files exist: original `H_078.eft` references an available
+Object slots are retained so surviving task bindings keep their original
+indices. This also suppresses preview models whose files exist: original
+`H_078.eft` references an available
 `HY/JQ02/JQ02` dummy, which previously could become an extra rendered
 model. An owned-asset regression plays it through the real asset loader,
 effect player and scene loading/update lifecycle and checks that no
 `eft_JQ02` entity is created. Original `OM03.eft` provides the non-dummy
 control, which still creates and updates its model.
+
+Normal gameplay also excludes dummy-bound tasks. At `0x00629100` native
+task preparation resolves the bound object's slot and calls vtable `+8`.
+For Clump, this is `0x0041aef0`, which reads the dummy byte at `+5`.
+A positive result jumps to `0x00629324`, clears the runtime task
+pointer and advances to the next authored entry without insertion.
+A two-case native emulation using the original Clump vtable confirmed
+that a dummy takes this skip branch while a regular clump reaches task
+construction at `0x00629119`. Task-group insertion at `0x005ec010`
+links each inserted task to the previous member of the group, not the
+previous authored entry.
+
+Yaobow now removes dummy-bound tasks before allocating task clocks or
+estimating runtime duration. In CA1, CA2 and CA49 the excluded `ShowObj`
+tasks were the only indefinite tasks; the surviving camera tasks now
+retire through the normal completion polls instead of the estimated
+timeout. A shipped-asset regression checks all three release their ATB
+hold after task-group teardown while the non-dummy CA50 ground camera
+keeps running. Emulating the original world manager's `0x0053c5f0`
+callback up to event dispatch confirmed that `combat_start` requires
+both words of the intro handle to match and reason 0.
+This establishes the task admission and retirement path offline, not
+frame-for-frame camera or ATB timing in a live original run.
 
 This refines the previous section's unclassified resource count. Across
 the 499 decoded EFTs there are 615 playback-bound clump occurrences,

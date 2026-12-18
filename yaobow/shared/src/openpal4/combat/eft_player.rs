@@ -998,7 +998,7 @@ impl EftCombatPlayer {
     fn build_instance(
         &mut self,
         tag: Option<String>,
-        effect: Rc<EftEffect>,
+        mut effect: Rc<EftEffect>,
         anchor_pos: Vec3,
         target_pos: Vec3,
         yaw_rad: f32,
@@ -1011,6 +1011,20 @@ impl EftCombatPlayer {
         reuse_emitters: bool,
     ) -> ActiveEftInstance {
         const MAX_SUBEFFECT_DEPTH: usize = 8;
+        // Gameplay omits dummy-bound tasks before linking each task to its predecessor.
+        if effect
+            .objects
+            .iter()
+            .any(|object| matches!(&object.kind, EftObjectKind::Clump(clump) if clump.dummy))
+        {
+            let EftEffect { objects, tasks, .. } = Rc::make_mut(&mut effect);
+            tasks.retain(|task| {
+                !matches!(
+                    objects.get(task.object_index).map(|object| &object.kind),
+                    Some(EftObjectKind::Clump(clump)) if clump.dummy
+                )
+            });
+        }
         // Native effect preparation samples before building the runtime objects.
         let camera_allowed =
             sample_camera_permission(effect.camera_start, &mut loader.crt_random().state());
@@ -1686,8 +1700,8 @@ fn task_runs_until_stopped(task: &fileformats::pal4::eft::EftTask) -> bool {
 }
 
 fn tasks_allow_retirement(inst: &ActiveEftInstance) -> bool {
-    // Keep the host's existing lifetime fallback for owner-managed indefinite
-    // effects (e.g. CA1), until native combat ownership/cleanup is implemented.
+    // Keep the host's lifetime fallback for indefinite effects whose native
+    // combat owner has not been implemented.
     inst.task_clocks
         .iter()
         .all(|clock| clock.finished_at.is_some())
