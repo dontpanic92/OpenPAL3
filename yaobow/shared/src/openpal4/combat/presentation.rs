@@ -1054,11 +1054,6 @@ impl CombatPresentation {
                     };
                     let atk_tick = self.amf_atk_tick(*attacker, "Z03").unwrap_or(0.26);
                     let hit_delay = run_out_dur + atk_tick;
-                    self.focus_camera_on(
-                        *attacker,
-                        Some(effective_target),
-                        (hit_delay + 0.65).max(0.9),
-                    );
 
                     let mut sfx = Vec::new();
                     if let Some(s) = self.resolve_attack_impact_sfx(*attacker, sim, catalog) {
@@ -3163,10 +3158,6 @@ impl CombatPresentation {
         }
     }
 
-    fn focus_camera_on(&mut self, actor: CombatantId, target: Option<CombatantId>, duration: f32) {
-        self.focus_cinematic_shot(CinematicShot::Melee, actor, target, duration);
-    }
-
     fn focus_cinematic_shot(
         &mut self,
         shot: CinematicShot,
@@ -4699,6 +4690,58 @@ mod tests {
             player.update(0.1);
         }
         assert_eq!(player.pending_sounds, vec!["WE160.wav"; 8]);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn basic_attacks_keep_the_camera_unless_protection_dispatches_its_effect() {
+        use super::super::catalog::MonsterDefinition;
+        use super::super::state::{BattleConfig, Combatant};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            id: 2,
+            model: "101".into(),
+            ..Default::default()
+        };
+        let catalog = Rc::new(CombatCatalog::default());
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            catalog.clone(),
+            (0..3)
+                .map(|slot| Combatant::from_monster(slot as CombatantId, slot, &def, 0.0))
+                .collect(),
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ..Default::default()
+            },
+        );
+        for protector in [None, Some(2)] {
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            let before = pres.eft_player.active_count();
+            pres.on_events(
+                &[CombatEvent::AttackPerformed {
+                    attacker: 0,
+                    target: 1,
+                    protected_by: protector,
+                    hit: true,
+                    blocked: protector.is_some(),
+                    crit: false,
+                    damage: 1,
+                    reflect_damage: 0,
+                }],
+                &sim,
+                &catalog,
+            );
+            assert!(pres.actors[&0].lunge.is_some());
+            assert_eq!(pres.cam_focus_timer, 0.0);
+            assert_eq!(
+                pres.eft_player.active_count(),
+                before + usize::from(protector.is_some())
+            );
+        }
     }
 
     #[test]

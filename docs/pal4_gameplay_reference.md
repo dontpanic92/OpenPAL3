@@ -8563,6 +8563,20 @@ native sprite draw centered the shipped 86x54 rectangle at
 Pixel quantization at other viewport sizes and live camera framing
 remain open.
 
+An ordinary physical attack does not request a procedural close-up.
+The `Z03` attack-message path (`0x005574b0` → `0x00556f20`)
+plays the impact audio and resolves the hit. Its `ae_physical_attack`
+notification has a no-op battle-event subscriber (`0x0053f0c4`
+→ `0x0057a850`) and a settlement counter (`0x00573870`).
+Executing the world manager registration routine (`0x0053c2a0`)
+found no ordinary-attack subscription. The same manager subscribes
+protection, critical and block events: protector `CA46` has a real
+CameraObject, while the shipped `EFF3` and `EFF4` roots have no
+CameraObject or camera start/stop tasks. Yaobow no longer overlays
+an automatic melee close-up, and keeps the separate authored
+protection camera. Joint attacks, spells, stunts and finishing hits
+remain separate camera investigations.
+
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
 relinquishes the selection handle. The strip trail tasks lose their
