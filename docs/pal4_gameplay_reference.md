@@ -8372,8 +8372,18 @@ In the owned database, the three resolved status EFTs (`H_B19_X03.1`,
 `H_TM03.2`, and `H_TM05.3`) all have an indefinite root task. `H_TM05.3`
 also plays the entry cue `WE160.wav`. Yaobow now leaves these roots with
 the status owner rather than restarting their tasks on an estimated
-timer and replaying entry cues. Same-skill refresh notification and
-the unresolved `H_TY05_3` reference are separate from this root fix.
+timer and replaying entry cues.
+
+A successful same-ID refresh is a new attachment, not an ordinary tick.
+For ungrouped timed states the original clears the old matching row
+(`0x00588b64..0x00588ba0`), installs the new row, then invokes
+`onAddState` (`0x0058851f`). A native probe with modifier/presentation
+callbacks stubbed confirmed that a same-ID application clears the old
+row before the add callback, while an unrelated ID leaves it in place.
+Yaobow now carries the accepted skill ID on `StatusApplied` so it can
+stop the old matching attachment and prepare a new one even when the
+status ID and duration in the final snapshot did not change.
+`H_TY05_3` remains an unresolved asset reference.
 
 The original weapon owner also passes repeat 1 for `Equip.EA_EF3`
 (`0x00529d55`), and hard-stops its previous handle when rebuilding or

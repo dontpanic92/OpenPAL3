@@ -1533,7 +1533,21 @@ impl CombatPresentation {
                         self.push_popup(*target, format!("+{}", delta), PopupKind::MpHeal, sim);
                     }
                 }
-                CombatEvent::StatusApplied { target, kind, .. } => {
+                CombatEvent::StatusApplied {
+                    target,
+                    skill_id,
+                    kind,
+                    ..
+                } => {
+                    // A refresh can leave the final status snapshot unchanged.
+                    if self
+                        .active_status_efts
+                        .remove(&(*target, *skill_id))
+                        .is_some()
+                    {
+                        self.eft_player
+                            .stop_tag(&status_eft_tag(*target, *skill_id));
+                    }
                     if let (Some(caster), Some((item_ef, item_bind))) =
                         (last_offensive_item_caster, last_offensive_item_target_ef)
                     {
@@ -4338,7 +4352,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn original_status_entry_sound_plays_once_per_attachment() {
+    fn original_status_entry_sound_plays_once_per_attachment_or_refresh() {
         use super::super::state::{ActiveStatus, BattleConfig, Combatant};
         use crate::openpal4::{gameplay::GameplayCatalog, object_blend::tests::eft_fixture_loader};
 
@@ -4388,6 +4402,28 @@ mod tests {
         assert!(!presentation.eft_player.has_blocking_effect());
         assert_eq!(presentation.eft_player.pending_sounds, ["WE160.wav"]);
 
+        for (skill_id, cue_count) in [(7446, 1), (status.skill_id, 2)] {
+            presentation.on_events(
+                &[CombatEvent::StatusApplied {
+                    target: 1,
+                    skill_id,
+                    kind: status.kind,
+                    duration: status.remaining_turns,
+                }],
+                &sim,
+                &catalog,
+            );
+            for _ in 0..10 {
+                presentation.eft_player.update(0.1);
+            }
+            assert!(presentation.eft_player.has_tag(&tag));
+            assert_eq!(presentation.eft_player.active_count(), 1);
+            assert_eq!(
+                presentation.eft_player.pending_sounds,
+                vec!["WE160.wav"; cue_count]
+            );
+        }
+
         sim.combatants[0].statuses.clear();
         presentation.sync_status_effects(&sim, &catalog);
         assert!(!presentation.eft_player.has_tag(&tag));
@@ -4398,7 +4434,7 @@ mod tests {
         }
         assert_eq!(
             presentation.eft_player.pending_sounds,
-            ["WE160.wav", "WE160.wav"]
+            ["WE160.wav", "WE160.wav", "WE160.wav"]
         );
     }
 

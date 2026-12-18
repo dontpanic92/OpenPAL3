@@ -1361,6 +1361,7 @@ fn attach_status(
     status: ActiveStatus,
     events: &mut Vec<CombatEvent>,
 ) {
+    let skill_id = status.skill_id;
     let kind = status.kind;
     let dur = status.remaining_turns;
     if let Some(tgt) = sim.combatant_mut(target_id) {
@@ -1380,6 +1381,7 @@ fn attach_status(
         tgt.statuses.push(status);
         events.push(CombatEvent::StatusApplied {
             target: target_id,
+            skill_id,
             kind,
             duration: dur,
         });

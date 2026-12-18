@@ -900,6 +900,7 @@ pub enum CombatEvent {
     },
     StatusApplied {
         target: CombatantId,
+        skill_id: i32,
         kind: StatusKind,
         duration: i32,
     },
