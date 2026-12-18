@@ -2,7 +2,9 @@
 #extension GL_ARB_separate_shader_objects : enable
 #extension GL_GOOGLE_include_directive : require
 #include "tree_wind.glsl"
+#include "pal5_point_light.glsl"
 layout(constant_id = 2) const bool TITLE_LIGHTING = false;
+layout(constant_id = 6) const bool PAL5_SKIN = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -38,6 +40,7 @@ layout(location = 2) out vec3 fragNormal;
 layout(location = 3) out vec3 fragTangent;
 layout(location = 4) out vec3 fragBitangent;
 layout(location = 5) out vec3 fragViewDirection;
+layout(location = 6) out vec3 fragPointLight;
 
 mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
                  vec4(0.0, -1.0, 0.0, 0.0),
@@ -57,6 +60,13 @@ void main() {
         fragTangent = normalize(cross(-perFrameUbo.sunDir.xyz, fragNormal));
         fragBitangent = normalize(cross(fragNormal, fragTangent));
         fragViewDirection = normalize(-(world * perFrameUbo.view).xyz);
+    }
+    if (PAL5_SKIN) {
+        fragPointLight = vec3(0);
+        for (int i = 0; i < int(perFrameUbo.ambient.w); ++i) {
+            fragPointLight += pal5PointLight(fragNormal, world.xyz, perFrameUbo.lightPos[i],
+                                           perFrameUbo.lightColor[i].rgb);
+        }
     }
     fragTexCoord = inTexCoord * mat.uv_xform.xy + mat.uv_xform.zw;
 }

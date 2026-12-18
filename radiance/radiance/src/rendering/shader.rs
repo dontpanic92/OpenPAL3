@@ -44,6 +44,9 @@ pub enum ShaderProgram {
     /// material convention supplies outside the RW texture fields. It uses
     /// tangent stream generated from bind-pose position/UV triangles.
     Pal5NormalLit,
+    /// PAL5 gameplay normal-mapped skin, with vertex local lighting.
+    #[cfg(not(vita))]
+    Pal5SkinNormalLit,
     /// PAL5 title's unshadowed per-vertex gloss / skinned Lambert lighting.
     #[cfg(not(vita))]
     Pal5TitleLit,

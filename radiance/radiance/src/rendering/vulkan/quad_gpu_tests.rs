@@ -159,6 +159,12 @@ fn pal5_skin_gpu_interpolates_vertex_lambert_and_keeps_points_in_shadow() {
 }
 
 #[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn pal5_skin_normal_gpu_uses_geometric_vertex_normals_for_points() {
+    check_quad_gpu(None, Some(ShaderProgram::Pal5SkinNormalLit));
+}
+
+#[test]
 #[ignore = "requires a Vulkan device"]
 fn pal5_tree_lod_gpu_uses_constant_diffuse_even_in_shadow() {
     check_quad_gpu(None, Some(ShaderProgram::TexturedDynamicLit));
@@ -376,6 +382,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
             program @ (ShaderProgram::TerrainSplat
             | ShaderProgram::StaticVertexGloss
             | ShaderProgram::Pal5SkinLit
+            | ShaderProgram::Pal5SkinNormalLit
             | ShaderProgram::TexturedDynamicLit),
         ) = opacity
         {
@@ -2267,6 +2274,7 @@ fn check_vertex_lighting(
     let terrain = program == ShaderProgram::TerrainSplat;
     let foliage = program == ShaderProgram::TexturedDynamicLit;
     let skin = program == ShaderProgram::Pal5SkinLit;
+    let skin_normal = program == ShaderProgram::Pal5SkinNormalLit;
     let solid_texture = |name, rgba| {
         TextureStore::get_or_update_raw(name, || {
             Some(image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba)))
@@ -2279,6 +2287,8 @@ fn check_vertex_lighting(
         "test::tree_lod::base"
     } else if skin {
         "test::pal5_skin::base"
+    } else if skin_normal {
+        "test::pal5_skin_normal::base"
     } else {
         "test::static_gloss::base"
     };
@@ -2289,6 +2299,12 @@ fn check_vertex_lighting(
             let second = solid_texture("test::terrain::overlay", [20, 40, 80, 0]);
             let weights = solid_texture("test::terrain::weights", [128, 127, 0, 0]);
             vec![first.clone(), second.clone(), first, second, weights]
+        } else if skin_normal {
+            // Face the texel normal sideways: only geometry faces the point.
+            vec![
+                first,
+                solid_texture("test::pal5_skin_normal::map", [255, 128, 128, 255]),
+            ]
         } else {
             vec![first]
         })
@@ -2327,16 +2343,19 @@ fn check_vertex_lighting(
         if terrain {
             bytes.extend(prelight.to_le_bytes());
         }
-        bytes.extend(
-            [0.0, 0.0, nz, 0.5, 0.5]
-                .into_iter()
-                .flat_map(f32::to_le_bytes),
-        );
+        bytes.extend([0.0, 0.0, nz].into_iter().flat_map(f32::to_le_bytes));
+        if skin_normal {
+            bytes.extend([1.0, 0.0, 0.0].into_iter().flat_map(f32::to_le_bytes));
+        }
+        bytes.extend([0.5, 0.5].into_iter().flat_map(f32::to_le_bytes));
     }
     let mut components =
         VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
     if terrain {
         components |= VertexComponents::DIFFUSE_ARGB;
+    }
+    if skin_normal {
+        components |= VertexComponents::TANGENT;
     }
     let object = Rc::new(
         VulkanRenderObject::new(
@@ -2413,8 +2432,11 @@ fn check_vertex_lighting(
         }
         let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &projection);
         let point = point_radius.map(|radius| ([0., 0., -0.5], [0.6, 0.3, 0.1], [0., radius]));
-        per_frame.set_lighting([0.2; 3], point.as_slice());
-        per_frame.set_sun(Some(([0., 0., -1.], sun)));
+        per_frame.set_lighting([if skin_normal { 0.8 } else { 0.2 }; 3], point.as_slice());
+        per_frame.set_sun(Some((
+            [0., 0., -1.],
+            if skin_normal { [0.; 3] } else { sun },
+        )));
         if shadow_path {
             let mut light = Mat44::new_identity();
             if !occluded {
@@ -2514,6 +2536,13 @@ fn check_vertex_lighting(
                         0.2 + 0.6 * sun[c] * (1.0 - t) + point_rgb
                     };
                     [100., 60., 30.][c] * light * tint[c]
+                } else if skin_normal {
+                    let light = if shadow_path {
+                        0.8 * 0.62 * tint[c] + point_rgb
+                    } else {
+                        (0.8 + point_rgb).min(1.0) * tint[c]
+                    };
+                    [100., 60., 30.][c] * light
                 } else {
                     let spec = spec * 0.6 * sun[c];
                     let factor = if shadow_path {

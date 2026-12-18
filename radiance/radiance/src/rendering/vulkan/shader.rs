@@ -320,7 +320,9 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
             PAL5_TITLE_LIT_FRAG,
             VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD,
         ),
-        ShaderProgram::Pal5NormalLit | ShaderProgram::Pal5TitleNormalLit => ShaderProgramData::new(
+        ShaderProgram::Pal5NormalLit
+        | ShaderProgram::Pal5SkinNormalLit
+        | ShaderProgram::Pal5TitleNormalLit => ShaderProgramData::new(
             "pal5_normal_lit",
             PAL5_NORMAL_LIT_VERT,
             PAL5_NORMAL_LIT_FRAG,

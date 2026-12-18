@@ -470,13 +470,16 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
         | ShaderProgram::StaticVertexGloss
         | ShaderProgram::Pal5SkinLit
         | ShaderProgram::Pal5NormalLit
+        | ShaderProgram::Pal5SkinNormalLit
         | ShaderProgram::Pal5TitleLit
         | ShaderProgram::Pal5TitleNormalLit => {
             let mut components =
                 VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
             if matches!(
                 program,
-                ShaderProgram::Pal5NormalLit | ShaderProgram::Pal5TitleNormalLit
+                ShaderProgram::Pal5NormalLit
+                    | ShaderProgram::Pal5SkinNormalLit
+                    | ShaderProgram::Pal5TitleNormalLit
             ) {
                 components |= VertexComponents::TANGENT;
             }

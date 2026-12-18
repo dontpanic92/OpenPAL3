@@ -3,6 +3,7 @@
 
 layout(constant_id = 0) const bool ALPHA_TEST = true;
 layout(constant_id = 2) const bool TITLE_LIGHTING = false;
+layout(constant_id = 6) const bool PAL5_SKIN = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -35,6 +36,7 @@ layout(location = 2) in vec3 fragNormal;
 layout(location = 3) in vec3 fragTangent;
 layout(location = 4) in vec3 fragBitangent;
 layout(location = 5) in vec3 fragViewDirection;
+layout(location = 6) in vec3 fragPointLight;
 
 layout(location = 0) out vec4 outColor;
 
@@ -168,10 +170,16 @@ void main() {
         }
     }
 
-    // Saturate ambient + directional sun to [0, 1] before adding local point
-    // lights (matches `min(r2 * v0, 1.0) + v6` in `normalmap.psh`).
-    lit = clamp(lit * mat.tint.rgb, vec3(0.0), vec3(1.0));
-    int count = int(perFrameUbo.ambient.w);
+    if (PAL5_SKIN && perFrameUbo.shadowParams.x < 0.5) {
+        // The unshadowed point variant saturates the sum before tinting.
+        lit = clamp(lit + fragPointLight, 0.0, 1.0) * mat.tint.rgb;
+    } else {
+        lit = clamp(lit * mat.tint.rgb, 0.0, 1.0);
+        if (PAL5_SKIN) {
+            lit += fragPointLight;
+        }
+    }
+    int count = PAL5_SKIN ? 0 : int(perFrameUbo.ambient.w);
     for (int i = 0; i < count; i++) {
         vec3 d = perFrameUbo.lightPos[i].xyz - fragWorldPos;
         float dist = length(d);

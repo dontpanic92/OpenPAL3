@@ -1344,6 +1344,10 @@ pub(crate) fn create_geometry_internal(
                     };
                     p.ambient = [1.0, 1.0, spec_scale, 32.0];
                     md = md.with_params(p);
+                    #[cfg(not(vita))]
+                    if gloss_lighting == DffGlossLighting::Pal5Skin && skin_info.is_some() {
+                        md = md.with_program(radiance::rendering::ShaderProgram::Pal5SkinNormalLit);
+                    }
                 }
                 #[cfg(not(vita))]
                 if md.program() == radiance::rendering::ShaderProgram::TexturedDynamicLit
@@ -1509,7 +1513,11 @@ pub(crate) fn create_geometry_internal(
             };
             let normal_mapped = v.material.program() == radiance::rendering::ShaderProgram::Pal5NormalLit;
             #[cfg(not(vita))]
-            let normal_mapped = normal_mapped || v.material.program() == radiance::rendering::ShaderProgram::Pal5TitleNormalLit;
+            let normal_mapped = normal_mapped || matches!(
+                v.material.program(),
+                radiance::rendering::ShaderProgram::Pal5SkinNormalLit
+                    | radiance::rendering::ShaderProgram::Pal5TitleNormalLit
+            );
             if v.material.program() == radiance::rendering::ShaderProgram::Pal4Effect {
                 let colors: Vec<_> = prelit
                     .unwrap()

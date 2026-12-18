@@ -80,7 +80,11 @@ impl Pipeline {
             u32::from(key.program == ShaderProgram::Pal3aShadow).to_ne_bytes(),
             u32::from(key.program == ShaderProgram::Pal3SceneSprite).to_ne_bytes(),
             u32::from(key.program == ShaderProgram::StaticVertexGloss).to_ne_bytes(),
-            u32::from(key.program == ShaderProgram::Pal5SkinLit).to_ne_bytes(),
+            u32::from(matches!(
+                key.program,
+                ShaderProgram::Pal5SkinLit | ShaderProgram::Pal5SkinNormalLit
+            ))
+            .to_ne_bytes(),
         ]
         .concat();
         let spec_map_entries = [
