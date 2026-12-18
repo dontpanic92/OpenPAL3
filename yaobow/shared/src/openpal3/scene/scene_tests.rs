@@ -7,14 +7,13 @@ use radiance::{
 };
 
 #[cfg(not(vita))]
-#[test]
-#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
-fn shipped_class_four_emitters_follow_title_specific_deactivation() {
-    use crate::openpal3::comdef::IScnSceneComponent;
+mod emitter_tests {
+    use super::*;
+    pub(super) use crate::openpal3::comdef::IScnSceneComponent;
     use radiance::rendering::{ComponentFactory, Pal3QuadDraw, RenderTarget, RenderingEngine};
 
     #[derive(Default)]
-    struct Sink(usize);
+    pub(super) struct Sink(pub usize);
 
     impl RenderingEngine for Sink {
         fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
@@ -35,9 +34,82 @@ fn shipped_class_four_emitters_follow_title_specific_deactivation() {
             (800, 600)
         }
         fn component_factory(&self) -> Rc<dyn ComponentFactory> {
-            super::super::alpha_test_factory()
+            crate::openpal3::scene::alpha_test_factory()
         }
     }
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn pal3a_direct_scene_effect_starts_once_only_if_authored_active() {
+    use emitter_tests::{IScnSceneComponent, Sink};
+
+    let game = crate::GameType::PAL3A;
+    let assets = Rc::new(AssetManager::new_for_game(
+        super::super::alpha_test_factory(),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        game,
+    ));
+    let root = assets.load_scn("m06", "3");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    let scene = component.inner::<ScnScene>();
+    let mut node = scene.scn_file.nodes[0].clone();
+    node.name = "$one_shot".into();
+    node.b[..4].copy_from_slice(&294i32.to_le_bytes());
+    node.b49[..4].copy_from_slice(&161f32.to_le_bytes());
+    assert_eq!(node.direct_scene_effect(game), Some(294));
+    assert_eq!(node.scene_emitter_effect(game), None);
+    assert_eq!(node.direct_scene_effect(crate::GameType::PAL3), None);
+
+    node.active = 0;
+    let (anchor, _) = scene.load_object_model(&node, &node.name, false);
+    let anchor = anchor.unwrap();
+    assert!(!anchor.visible());
+    anchor.set_visible(true);
+    for _ in 0..15 {
+        scene.emitters.borrow_mut().update(&assets, &root, 1. / 60.);
+    }
+    let mut sink = Sink::default();
+    assert_eq!(
+        scene
+            .emitters
+            .borrow_mut()
+            .submit(&root, &mut sink)
+            .unwrap(),
+        0
+    );
+
+    node.active = 1;
+    let (anchor, _) = scene.load_object_model(&node, &node.name, true);
+    let anchor = anchor.unwrap();
+    assert!(anchor.visible());
+    let mut emitters = scene.emitters.borrow_mut();
+    for _ in 0..15 {
+        emitters.update(&assets, &root, 1. / 60.);
+    }
+    assert_eq!(emitters.submit(&root, &mut sink).unwrap(), 2);
+
+    // Nothing repeats after retirement, even if the script changes the object state.
+    anchor.set_visible(false);
+    emitters.update(&assets, &root, 0.01);
+    assert_eq!(emitters.submit(&root, &mut sink).unwrap(), 2);
+    emitters.update(&assets, &root, 110.);
+    anchor.set_visible(true);
+    for _ in 0..15 {
+        emitters.update(&assets, &root, 1. / 60.);
+    }
+    assert_eq!(emitters.submit(&root, &mut sink).unwrap(), 0);
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_class_four_emitters_follow_title_specific_deactivation() {
+    use emitter_tests::{IScnSceneComponent, Sink};
 
     for (game, env, map, block, id, effect) in [
         (crate::GameType::PAL3, "PAL3_ASSET_PATH", "m25", "1", 6, 275),

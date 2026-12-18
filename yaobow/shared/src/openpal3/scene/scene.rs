@@ -3872,6 +3872,21 @@ impl ScnScene {
         name: &str,
         visible: bool,
     ) -> (Option<ComRc<IEntity>>, u32) {
+        #[cfg(not(vita))]
+        if name.starts_with('$') && self.asset_mgr.game() == crate::GameType::PAL3A {
+            let anchor = radiance::scene::CoreEntity::create(
+                format!("OBJECT_{}", obj.index),
+                obj.active != 0,
+            );
+            if obj.active != 0
+                && let Some(effect) = obj.direct_scene_effect(self.asset_mgr.game())
+            {
+                self.emitters
+                    .borrow_mut()
+                    .register_once(obj.position, effect);
+            }
+            return (Some(anchor), 4);
+        }
         if name.as_bytes()[0] as char == '_' {
             match self.asset_mgr.load_scn_pol(
                 &self.cpk_name,

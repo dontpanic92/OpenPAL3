@@ -1,6 +1,7 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
+    math::Vec3,
     rendering::RenderingEngine,
 };
 
@@ -12,6 +13,7 @@ use crate::openpal3::{
 #[derive(Default)]
 pub(super) struct SceneEmitters {
     nodes: Vec<Emitter>,
+    pending_direct: Vec<(Vec3, i32)>,
     playback: Option<EffectRuntime>,
     time: f32,
     faulted: bool,
@@ -44,6 +46,10 @@ impl SceneEmitters {
         });
     }
 
+    pub(super) fn register_once(&mut self, position: Vec3, effect: i32) {
+        self.pending_direct.push((position, effect));
+    }
+
     pub(super) fn update(
         &mut self,
         assets: &AssetManager,
@@ -70,7 +76,9 @@ impl SceneEmitters {
         delta: f32,
     ) -> anyhow::Result<Vec<AudioCue>> {
         if self.playback.is_none() {
-            if !self.nodes.iter().any(|node| node.anchor.visible()) {
+            if self.pending_direct.is_empty()
+                && !self.nodes.iter().any(|node| node.anchor.visible())
+            {
                 return Ok(vec![]);
             }
             self.playback = Some(EffectRuntime::new(
@@ -96,6 +104,10 @@ impl SceneEmitters {
             .world
             .advance_to(self.time)
             .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        // The '$' loader calls the effect manager once; it creates no +4 updater.
+        for (position, effect) in self.pending_direct.drain(..) {
+            Self::spawn(playback, position, effect);
+        }
         for node in self
             .nodes
             .iter_mut()
@@ -115,19 +127,14 @@ impl SceneEmitters {
                     .map_err(|error| anyhow::anyhow!("{error:?}"))?,
             };
             if spawn {
-                let pos = node.anchor.transform().borrow().position();
-                let group = playback.spawn_effect_at(node.effect, [-pos.x, pos.y, -pos.z]);
-                node.group = match group {
-                    Ok(Some(group)) => playback
+                let position = node.anchor.transform().borrow().position();
+                node.group = match Self::spawn(playback, position, node.effect) {
+                    Some(group) => playback
                         .world
                         .group_active(group)
                         .map_err(|error| anyhow::anyhow!("{error:?}"))?
                         .then_some(group),
-                    Ok(None) => None,
-                    Err(error) => {
-                        log::warn!("Cannot start scene effect {}: {error:#}", node.effect);
-                        None
-                    }
+                    None => None,
                 };
                 node.unsupported = node.group.is_none();
                 node.elapsed = 0.;
@@ -135,6 +142,16 @@ impl SceneEmitters {
         }
         playback.sync_models(scene);
         Ok(cues)
+    }
+
+    fn spawn(playback: &mut EffectRuntime, pos: Vec3, effect: i32) -> Option<u32> {
+        match playback.spawn_effect_at(effect, [-pos.x, pos.y, -pos.z]) {
+            Ok(group) => group,
+            Err(error) => {
+                log::warn!("Cannot start scene effect {effect}: {error:#}");
+                None
+            }
+        }
     }
 
     pub(super) fn submit(

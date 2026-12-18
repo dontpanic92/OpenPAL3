@@ -70,6 +70,16 @@ impl ScnNode {
         self.special_effect_parameter(game, 4).filter(|id| *id >= 0)
     }
 
+    #[cfg(not(vita))]
+    pub(crate) fn direct_scene_effect(&self, game: GameType) -> Option<i32> {
+        if game != GameType::PAL3A || !self.name.starts_with('$') {
+            return None;
+        }
+        // PAL3A 0x424424 reads the whole effect ID at SCN +0x19c.
+        let id = i32::from_le_bytes(self.b.get(..4)?.try_into().ok()?);
+        (id >= 0).then_some(id)
+    }
+
     /// PAL3 41fb47 clamps only the low layer byte before object registration.
     pub(crate) fn script_nav_layer(&self, map_count: usize) -> u16 {
         if usize::from(self.nav_layer as u8) < map_count {
