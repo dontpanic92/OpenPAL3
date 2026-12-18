@@ -411,12 +411,30 @@ impl ScnScene {
                     .collect(),
             );
         }
+        if self.nav.carry_navigation.is_some()
+            && self.carry.borrow().is_none()
+            && let Ok(nav) = self.script_mutable_navigation()
+        {
+            let layers = self
+                .scn_file
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| node.node_type == ScnNodeTypes::CARRY_PLATFORM)
+                .filter_map(|(slot, node)| {
+                    let layer = nav.object(slot)?.layer as u16;
+                    (layer != node.nav_layer).then_some((node.index, layer))
+                })
+                .collect();
+            state.set_carry_platform_layers(self.name(), self.sub_name(), layers);
+        }
         if let Some(enabled) = self.type37_global_switch.get() {
             state.set_type37_global_switch(Some(enabled));
         }
     }
 
     pub fn restore_mechanisms(&self, state: &PersistentState) {
+        self.carry.take();
         self.mechanism_procs.borrow_mut().clear();
         self.pickup_rewards.borrow_mut().clear();
         self.chest_rewards.borrow_mut().clear();
@@ -551,7 +569,61 @@ impl ScnScene {
                 }
             }
         }
+        if self.nav.carry_navigation.is_some()
+            && let Some(layers) = state.carry_platform_layers(self.name(), self.sub_name())
+        {
+            for (slot, node) in self.scn_file.nodes.iter().enumerate() {
+                if node.node_type == ScnNodeTypes::CARRY_PLATFORM
+                    && let Some(&layer) = layers.get(&node.index)
+                    && let Err(error) = self.restore_carry_platform_layer(slot, node, layer)
+                {
+                    log::warn!("PAL3 carry platform {} restore: {error:#}", node.index);
+                }
+            }
+        }
         self.sync_platform_objects();
+    }
+
+    fn restore_carry_platform_layer(
+        &self,
+        slot: usize,
+        node: &ScnNode,
+        layer: u16,
+    ) -> anyhow::Result<()> {
+        let (model_height, predicate) = {
+            let nav = self.script_mutable_navigation()?;
+            let object = nav
+                .object(slot)
+                .ok_or_else(|| anyhow::anyhow!("Missing live carry platform"))?;
+            let model = object
+                .model_box
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Missing carry platform model box"))?;
+            (model.size.y, object.predicate)
+        };
+        let mut restored = node.clone();
+        restored.nav_layer = layer;
+        let mut plan = super::ScriptPathLayerRestoration::new(
+            node,
+            &restored,
+            super::ScriptPathRestorePose {
+                position: node.position,
+                yaw: node.rotation,
+            },
+            model_height,
+            |layer, cell| {
+                let landing = self
+                    .nav
+                    .role_grid_position(layer, cell)
+                    .ok_or_else(|| anyhow::anyhow!("Missing carry platform landing layer"))?;
+                Ok(self.nav.role_ground_height(layer, &landing))
+            },
+        )?;
+        plan.object = predicate;
+        self.script_mutable_navigation_mut()?
+            .apply_layer_restoration(slot, node, &plan)?;
+        self.publish_script_object_position(node.index, plan.final_position);
+        Ok(())
     }
 
     fn apply_mechanism_pose(&self, mechanism: &Mechanism, end: bool) {

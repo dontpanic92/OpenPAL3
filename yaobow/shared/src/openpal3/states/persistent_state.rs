@@ -1,7 +1,7 @@
 use radiance::math::Vec3;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -220,6 +220,8 @@ pub struct PersistentState {
     scene_object_visibility: HashMap<String, HashMap<u16, bool>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     scene_object_positions: HashMap<String, HashMap<u16, Vec3>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    scene_carry_platform_layers: HashMap<String, BTreeMap<u16, u16>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     type37_global_switch: Option<bool>,
 }
@@ -258,6 +260,7 @@ impl PersistentState {
             scene_mechanisms: HashMap::new(),
             scene_object_visibility: HashMap::new(),
             scene_object_positions: HashMap::new(),
+            scene_carry_platform_layers: HashMap::new(),
             type37_global_switch: None,
         }
     }
@@ -843,6 +846,29 @@ impl PersistentState {
     pub fn object_visibility(&self, scene: &str, sub_scene: &str) -> Option<&HashMap<u16, bool>> {
         self.scene_object_visibility
             .get(&format!("{}/{}", scene, sub_scene).to_lowercase())
+    }
+
+    pub(crate) fn carry_platform_layers(
+        &self,
+        scene: &str,
+        sub_scene: &str,
+    ) -> Option<&BTreeMap<u16, u16>> {
+        self.scene_carry_platform_layers
+            .get(&format!("{scene}/{sub_scene}").to_lowercase())
+    }
+
+    pub(crate) fn set_carry_platform_layers(
+        &mut self,
+        scene: &str,
+        sub_scene: &str,
+        layers: BTreeMap<u16, u16>,
+    ) {
+        let key = format!("{scene}/{sub_scene}").to_lowercase();
+        if layers.is_empty() {
+            self.scene_carry_platform_layers.remove(&key);
+        } else {
+            self.scene_carry_platform_layers.insert(key, layers);
+        }
     }
 
     pub fn set_object_visibility(

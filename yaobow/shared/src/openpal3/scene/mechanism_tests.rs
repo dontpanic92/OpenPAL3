@@ -8267,6 +8267,7 @@ fn shipped_m15_carry_platform_boards_on_contact_and_returns_on_the_other_layer()
     player.load();
     let platform = scene.get_root_object(37).unwrap();
     let initial = platform.transform().borrow().position();
+    let mut saved = PersistentState::new("OpenPAL3".into());
     let cell_at = |layer, pos: Vec3| {
         let origin = scene.nav_origin(layer).unwrap();
         (
@@ -8364,6 +8365,38 @@ fn shipped_m15_carry_platform_boards_on_contact_and_returns_on_the_other_layer()
         assert!((role.y - landing.y - 1.).abs() < 0.01);
         tick(1. / 60.);
         assert!(!scene.traversal_in_progress());
+        scene.snapshot_mechanisms(&mut saved);
+        let restored_state: PersistentState =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let restored_root = assets.load_scn("m15", "c1");
+        let restored_component = restored_root
+            .get_component(IScnSceneComponent::uuid())
+            .unwrap();
+        restored_component.on_loading();
+        let restored = restored_component.inner::<ScnScene>();
+        restored.restore_mechanisms(&restored_state);
+        let restored_position = restored
+            .get_root_object(37)
+            .unwrap()
+            .transform()
+            .borrow()
+            .position();
+        let restored_nav = restored.script_mutable_navigation().unwrap();
+        assert_eq!(
+            restored_nav.object(usize::from(slot)).unwrap().layer,
+            destination
+        );
+        assert_eq!(
+            restored_nav.grid(destination).unwrap().object_at(dest_cell),
+            Some(slot)
+        );
+        assert_ne!(
+            restored_nav.grid(layer).unwrap().object_at(source_cell),
+            Some(slot)
+        );
+        let expected = if destination == 0 { initial } else { end };
+        assert!((restored_position.y - expected.y).abs() < 0.01);
+        assert!(!restored.traversal_in_progress());
     }
     assert!((platform.transform().borrow().position().y - initial.y).abs() < 10.);
 }

@@ -571,9 +571,17 @@ and rider-pose publication. Shipped-asset regressions cover both directions
 on all four M15 platforms, including the M15/A grid boundary. Live arrow input
 verified both M15/C1 object 37 directions and the M15/A ascent into its
 authored story scene.
-The camera follows and agent saves return 409 during traversal. Settled
-scene reentry/save restoration was not validated. No kind-40 nodes were found
-in the shipped PAL3A scene data.
+The camera follows and agent saves return 409 during traversal.
+
+The original snapshot admits kind 40 (`0x42c3a0`) and copies its live layer
+into the saved SCN record (`0x5392c0`); both routines were replayed for each
+layer. All four shipped platforms leave the trailing saved-pose override
+clear. Yaobow stores settled layer changes separately from `ObjectMove`
+positions, and rebuilds the deck height and destination footprint when a
+fresh scene is restored. A shipped M15/C1 save round-trip verifies both
+layer states. A live M15/C1 run saved after the ascent, loaded a separate
+lower-layer save, then reloaded the upper save and rode back down.
+No kind-40 nodes were found in the shipped PAL3A scene data.
 
 ### Experimental PAL3 story combat
 

@@ -1824,17 +1824,7 @@ impl AdventureDirectorProps {
                     .members()
                     .count(),
             );
-            let was_traversing = scene.traversal_in_progress();
             let procs = scene.update_mechanisms(delta_sec);
-            if was_traversing
-                && !scene.traversal_in_progress()
-                && let Some((entity, _)) = &player
-                && let Some(controller) = RoleController::get_role_controller(entity.clone())
-            {
-                let mut persistent = self.sce_vm.global_state_mut().persistent_state_mut();
-                persistent.set_position(entity.transform().borrow().position());
-                persistent.set_nav_layer(controller.inner::<RoleController>().nav_layer());
-            }
             scene.update_treasure_mouse(delta_sec);
             let game = self.sce_vm.state().asset_mgr().game();
             // PAL3A character initialization/growth is not PAL3's hard-coded stat model.
