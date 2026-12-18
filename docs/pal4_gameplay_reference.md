@@ -8347,6 +8347,9 @@ The bounds use the atomics' first morph-target vertices in clump-local
 space (`0x005f8b10`), then transform the local box into world space
 (`0x005f8e20`). Upper Y is a coordinate, not a height: a vertical
 translation contributes to both the actor position and the bound.
+A probe executing `0x0052b396..0x0052b3d5` with model position Y=25
+and published upper Y=98.89609 put the cursor at Y=143.89609; Y=-12
+and upper Y=22.5 yielded Y=30.5.
 Yaobow keeps this snapshot until deselection, including for a fallen
 ally selected by a revival command.
 
@@ -8412,6 +8415,10 @@ does not touch the previous attachment.
 
 All three resolved status effects use `hook_ef_pos`, so their roots
 snapshot the actor's current X/Z, world Y=2, and actor yaw at application.
+In `pick` and all three status scripts (including nested effects),
+`T1` occurs only in target declarations. None of their position or
+rotation tasks enables target-facing or look-at locking. A live
+comparison is still needed for movement and teardown timing.
 The status `7446` instead names `H_TY05_3` at `hook_ef_bottom`. Neither
 the packed `Effect.cpk` nor its extraction contains that name.
 `H_TY05_1` and `H_TY05.1` are different entries; the original attachment
