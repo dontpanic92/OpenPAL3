@@ -727,6 +727,20 @@ impl EftCombatPlayer {
         true
     }
 
+    pub(crate) fn play_final_hit(
+        &mut self,
+        effect_name: &str,
+        actor: &ComRc<IEntity>,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) {
+        // cbFinalHitTask sets root translation and binds T1 without rotating the root.
+        let anchor = actor.transform().borrow().position();
+        if self.play(effect_name, anchor, anchor, scene, loader) {
+            self.active.last_mut().unwrap().camera_target = Some(actor.clone());
+        }
+    }
+
     /// Plays a non-blocking, looping tagged `.eft` script (replacing any existing
     /// instance with the same `tag`). Used for persistent UI/selection markers
     /// such as `pick.eft` and `OM03.eft` (`pal4_dump.exe` `0x52b354` / `0x52b3fb`)

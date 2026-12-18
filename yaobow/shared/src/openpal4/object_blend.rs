@@ -767,6 +767,51 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_final_hit_camera_tracks_the_defeated_actor_without_rotating_the_rig() {
+        use crate::openpal4::combat::eft_player::EftCombatPlayer;
+        use radiance::{
+            math::Vec3,
+            scene::{CoreEntity, CoreScene},
+        };
+
+        let (_, loader) = original_eft_test_loader();
+        let scene = CoreScene::create();
+        let monster = CoreEntity::create("defeated monster".into(), false);
+        monster
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, 1.0);
+
+        for (name, eye, aim) in [
+            ("CA43", [-182.0, 121.0, 390.0], [52.0, 92.0, -76.0]),
+            ("CA44", [129.0, 121.0, 429.0], [52.0, 92.0, -76.0]),
+            ("CA45", [-267.0, 22.0, 334.0], [52.0, 150.0, -12.0]),
+        ] {
+            monster
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(50.0, 5.0, 80.0));
+            let mut player = EftCombatPlayer::new();
+            player.play_final_hit(name, &monster, &scene, &loader);
+            monster
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(60.0, 25.0, 85.0));
+            player.update(0.0);
+            let pose = player
+                .active_camera
+                .unwrap_or_else(|| panic!("{name} camera did not start"));
+            assert_eq!([pose.eye.x, pose.eye.y, pose.eye.z], eye, "{name}");
+            assert_eq!(
+                [pose.look_at.x, pose.look_at.y, pose.look_at.z],
+                aim,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_eft_particles_emit_on_the_first_zero_delta_visible_update() {
         use crate::openpal4::combat::eft_player::EftCombatPlayer;
         use fileformats::pal4::eft::{EftFile, EftObjectKind};

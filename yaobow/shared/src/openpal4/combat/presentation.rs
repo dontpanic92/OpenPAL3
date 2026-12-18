@@ -1764,14 +1764,19 @@ impl CombatPresentation {
                         // Original PAL4 `FinalHitPipeline` (`0x56a837..0x56a8c8`) runs
                         // `cbFinalHitTask` with the monster's `EFF_FINAL_HIT` script bound to `T1`
                         // before `DeadEffectTask` (`EFF6.eft`, `0x55a7a7`).
-                        if let Some(eff_final_hit) = sim
+                        let eff_final_hit = sim
                             .combatant(*id)
                             .and_then(|c| c.monster_id)
                             .and_then(|mid| sim.catalog.monsters.get(&mid))
-                            .map(|m| m.eff_final_hit.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                        {
-                            self.play_authored_eft(&eff_final_hit, *id, Some(*id));
+                            .map(|m| m.eff_final_hit.trim())
+                            .filter(|s| !s.is_empty());
+                        if let (Some(effect), Some(actor)) = (eff_final_hit, self.actors.get(id)) {
+                            self.eft_player.play_final_hit(
+                                effect,
+                                &actor.entity,
+                                &self.scene,
+                                &self.loader,
+                            );
                         }
                         self.play_authored_eft("EFF6", *id, Some(*id));
                         self.play_sfx_first(&["WD01", "WD02", "WA14"]);

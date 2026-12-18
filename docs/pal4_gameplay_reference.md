@@ -8205,6 +8205,15 @@ plus 180 degrees (`0x0053cf7b..0x0053d021`, `0x0053d16c..0x0053d205`).
 The camera eye keeps that root while the locked target can follow
 later actor movement.
 
+`Monster.EFF_FINAL_HIT` assigns CA43, CA44 or CA45 to 23 entries in
+`Pal4db.db`. `FinalHitPipeline` supplies the defeated monster to
+`cbFinalHitTask` (`0x0056a837..0x0056a8c8`), which binds it to `T1`
+(`0x0055ac35`), sets root translation from its current position
+(`0x0055ac67..0x0055ac7c`), and starts the effect without setting root
+rotation. The camera rig therefore keeps its authored orientation rather
+than facing the actor's current heading. All three shipped tracks use
+the target reference `[8, 0, 156]`.
+
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame
 with `0x006677d0` before applying the write. Rotate Stop (`0x00620ea0`)
