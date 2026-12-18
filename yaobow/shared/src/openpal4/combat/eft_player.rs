@@ -1289,13 +1289,7 @@ impl EftCombatPlayer {
                     (ent, 1)
                 }
                 EftObjectKind::Cylinder(c) => {
-                    let cap = if c.star {
-                        12
-                    } else if (3..=128).contains(&c.sides) {
-                        c.sides as usize
-                    } else {
-                        0
-                    };
+                    let cap = cylinder_quad_count(c);
                     if cap == 0 {
                         (None, 0)
                     } else {
@@ -3491,6 +3485,13 @@ fn billboard_basis(
     )
 }
 
+fn cylinder_quad_count(cylinder: &EftCylinder) -> usize {
+    if !(3..=128).contains(&cylinder.sides) {
+        return 0;
+    }
+    cylinder.sides as usize * if cylinder.star { 4 } else { 1 }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_cylinder_quad_mesh(
     entity: &ComRc<IEntity>,
@@ -3513,64 +3514,59 @@ fn update_cylinder_quad_mesh(
         return;
     };
     let argb = pack_argb_f32(color_rgba);
-    let (top, bottom, upper_y, lower_y, step) = if cylinder.star {
-        (
-            (cylinder.bottom_radius - cylinder.shrink_size).clamp(0.5, 180.0),
-            cylinder.bottom_radius.clamp(1.0, 180.0),
-            cylinder.height.clamp(2.0, 320.0),
-            0.0,
-            std::f32::consts::TAU / segments as f32,
-        )
+    let (upper_y, lower_y) = if cylinder.centered {
+        (cylinder.height * 0.5, cylinder.height * -0.5)
     } else {
-        let lower_y = if cylinder.centered {
-            -cylinder.height * 0.5
-        } else {
-            0.0
-        };
-        (
-            cylinder.top_radius,
-            cylinder.bottom_radius,
-            if cylinder.centered {
-                cylinder.height * 0.5
-            } else {
-                cylinder.height
-            },
-            lower_y,
-            (f64::from(cylinder.angle) * f64::from(std::f32::consts::PI / 180.0) / segments as f64)
-                as f32,
-        )
+        (cylinder.height, 0.0)
     };
+    // Star mode walks twice the authored arc at half the normal angular step.
+    let arc_steps = if cylinder.star {
+        segments / 2
+    } else {
+        segments
+    } as f64;
+    let step =
+        (f64::from(cylinder.angle) * f64::from(std::f32::consts::PI / 180.0) / arc_steps) as f32;
     let half_u = 0.5 / texture_dims.0 as f32;
     let half_v = 0.5 / texture_dims.1 as f32;
     ro.as_dyn().update_vertices(&|mut vb| {
         for i in 0..segments {
             for corner in 0..4 {
-                let (pair, upper) = if cylinder.star {
-                    (i + corner % 2, corner < 2)
-                } else {
-                    (i + corner / 2, corner % 2 == 0)
-                };
+                let pair = i + corner / 2;
+                let upper = corner % 2 == 0;
+                let inset = cylinder.star && pair % 2 != 0;
                 let (sin, cos) = f64::from(pair as f32 * step).sin_cos();
                 let (radius, y) = if upper {
-                    (top, upper_y)
+                    (cylinder.top_radius, upper_y)
                 } else {
-                    (bottom, lower_y)
+                    (cylinder.bottom_radius, lower_y)
                 };
-                let pos = Vec3::new(cos as f32 * radius, y, sin as f32 * radius);
+                let radius = f64::from(radius)
+                    - if inset {
+                        f64::from(cylinder.shrink_size)
+                    } else {
+                        0.0
+                    };
+                let pos = Vec3::new(
+                    (f64::from(cos as f32) * radius) as f32,
+                    y,
+                    (f64::from(sin as f32) * radius) as f32,
+                );
                 let vi = i * 4 + corner;
                 vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
                     *p = transform_particle_point(frame, pos);
                 });
-                if !cylinder.star {
-                    let along = pair as f64 / segments as f64;
-                    let across = if upper { 0.0 } else { 1.0 };
-                    let uv = if cylinder.flip_uv {
-                        Vec2::new(half_u + across, (f64::from(half_v) + along) as f32)
-                    } else {
-                        Vec2::new((f64::from(half_u) + along) as f32, half_v + across)
-                    };
-                    vb.set_component(vi, VertexComponents::TEXCOORD, |out: &mut Vec2| *out = uv);
-                }
+                let along = pair as f64 / arc_steps;
+                let across = if upper { 0.0 } else { 1.0 };
+                let uv = if cylinder.star && upper && !inset {
+                    // Unshrunken upper vertices keep this UV in both orientations.
+                    Vec2::new(0.0, along as f32)
+                } else if cylinder.flip_uv {
+                    Vec2::new(half_u + across, (f64::from(half_v) + along) as f32)
+                } else {
+                    Vec2::new((f64::from(half_u) + along) as f32, half_v + across)
+                };
+                vb.set_component(vi, VertexComponents::TEXCOORD, |out: &mut Vec2| *out = uv);
                 vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
                     *col = argb;
                 });
@@ -8238,6 +8234,71 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn eft_star_cylinder_repeats_arc_and_preserves_alternating_native_uvs() {
+        let mut spec = EftCylinder {
+            top_radius: 10.0,
+            bottom_radius: 2.0,
+            height: 20.0,
+            sides: 3,
+            angle: 195,
+            centered: true,
+            star: true,
+            shrink_size: 2.5,
+            ..Default::default()
+        };
+        let quads = cylinder_quad_count(&spec);
+        assert_eq!(quads, 12);
+        let entity = CoreEntity::create("star-cylinder".into(), false);
+        let draw = capture_quad_mesh(&entity, quads);
+        for flip in [false, true] {
+            spec.flip_uv = flip;
+            update_cylinder_quad_mesh(
+                &entity,
+                true,
+                quads,
+                (64, 32),
+                &Mat44::new_identity(),
+                &spec,
+                [1.0; 4],
+            );
+            let vertices = draw.0.borrow();
+            let upper_odd_uv = if flip {
+                [0.0078125, 0.18229167]
+            } else {
+                [0.17447917, 0.015625]
+            };
+            let lower_end_uv = if flip {
+                [1.0078125, 2.015625]
+            } else {
+                [2.0078125, 1.015625]
+            };
+            for (index, position, uv) in [
+                (0, [10.0, 10.0, 0.0], [0.0, 0.0]),
+                (2, [6.3254356, 10.0, 4.029747], upper_odd_uv),
+                (4, [6.3254356, 10.0, 4.029747], upper_odd_uv),
+                (6, [4.2261825, 10.0, 9.063078], [0.0, 1.0 / 3.0]),
+                (22, [-9.659258, 10.0, -2.5881908], [0.0, 1.0]),
+                (46, [8.660254, 10.0, 5.0], [0.0, 2.0]),
+                (47, [1.7320508, -10.0, 1.0], lower_end_uv),
+            ] {
+                let v = vertices.position(index).unwrap();
+                for (actual, expected) in [v.x, v.y, v.z].into_iter().zip(position) {
+                    assert!((actual - expected).abs() < 0.00001, "vertex {index}");
+                }
+                let t = vertices.tex_coord(index).unwrap();
+                assert_eq!([t.x, t.y], uv, "vertex {index}");
+            }
+            let inset_lower = vertices.position(3).unwrap();
+            assert!((inset_lower.x + 0.4216957).abs() < 0.00001);
+            assert!((inset_lower.z + 0.2686498).abs() < 0.00001);
+        }
+        spec.sides = 4;
+        assert_eq!(cylinder_quad_count(&spec), 16);
+        spec.sides = 2;
+        assert_eq!(cylinder_quad_count(&spec), 0);
     }
 
     #[test]

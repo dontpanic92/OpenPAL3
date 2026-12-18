@@ -9609,7 +9609,17 @@ lower vertex changes from `(0.0078125, 1.015625)` to
 radius, not at the first pair. Combat regressions use original
 `H_082` (centered and flipped) and `H_090` (uncentered and unflipped,
 height 500). The strict H_077 world-effect admission is unchanged.
-Combat star geometry retains its legacy approximation.
+
+The unshipped star branch uses the same uncapped quad topology but
+allocates four quads per authored side. The angular step is
+`angle / (2 * sides)`, so the final pair is at twice the authored arc.
+Odd pairs subtract `Shrink_Size` from both radii, including negative
+results. UV progress runs from 0 to 2. Even upper vertices always
+write `(0, progress)` with no half-texel offset; lower vertices and
+odd upper vertices use the regular UV rules in either orientation.
+Emulation captured the original pair stream for both UV modes and
+a 195-degree arc; the mesh regression checks the odd/negative
+radii, duplicate side edges, and the final pair at 390 degrees.
 
 The Cylinder reader (`0x0060bde0`) defaults `Attr_Auto_AlphaBlend` to
 1 and tests the converted integer for positivity. Native draw
