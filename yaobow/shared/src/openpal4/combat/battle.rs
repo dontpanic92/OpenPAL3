@@ -636,9 +636,19 @@ impl BattleSimulation {
             // Enemy turn or auto-controlled player turn (`pal4_dump.exe` `onRoleReady` `0x57b500..0x57b5d7`:
             // both `combatMgr::isAutoBattle()` (`auto_fight` / QuickCombat) and Mad/Disorder
             // (`0x56ce20` -> aiType 98, `0x56ce60` -> aiType 99) dispatch through `cbActorAi::takeAction`).
-            let cmd = super::ai::choose_enemy_command(self, actor_id);
-            if let Ok(mut step_events) = self.execute_command(actor_id, cmd) {
+            if let Some(cmd) = super::ai::choose_enemy_command(self, actor_id)
+                && let Ok(mut step_events) = self.execute_command(actor_id, cmd)
+            {
                 events.append(&mut step_events);
+            } else {
+                // Native readiness clears ATB even when AI enqueues no action.
+                if let Some(actor) = self.combatant_mut(actor_id) {
+                    actor.atb_progress = 0.0;
+                }
+                if let Some(outcome) = self.check_round_limit_outcome(actor_id) {
+                    self.phase = BattlePhase::Ended(outcome);
+                    events.push(CombatEvent::BattleEnded { outcome });
+                }
             }
         }
 
@@ -3516,6 +3526,30 @@ mod tests {
             periodic_hp_delta: 0,
             periodic_hp_ratio: 0.0,
         };
+        use super::super::ai::{AI_TYPE_MAD, EAES_NORMAL, EATS_NORMAL};
+        use super::super::catalog::{AiConfigDefinition, AiPropertyDefinition};
+        let mut catalog = CombatCatalog::default();
+        catalog.ai_configs.insert(
+            AI_TYPE_MAD,
+            AiConfigDefinition {
+                ai_type: AI_TYPE_MAD,
+                mate_dead: 1.0,
+                enemy_dead: 1.0,
+                ..Default::default()
+            },
+        );
+        catalog.ai_properties.insert(
+            (AI_TYPE_MAD, EATS_NORMAL, EAES_NORMAL),
+            AiPropertyDefinition {
+                ai_type: AI_TYPE_MAD,
+                team_state: EATS_NORMAL,
+                enemy_state: EAES_NORMAL,
+                normal_atk_rate: 1.0,
+                for_random: 1.0,
+                ..Default::default()
+            },
+        );
+        let catalog = Rc::new(catalog);
 
         // Case 1: Mad enemy must NOT cast spells and can hit its own enemy ally.
         let mut p0 = make_combatant(0, CombatSide::Player, 1, 50_000, 10);
@@ -3528,7 +3562,7 @@ mod tests {
 
         let mut sim = BattleSimulation::from_combatants(
             Rc::new(GameplayCatalog::default()),
-            Rc::new(CombatCatalog::default()),
+            catalog.clone(),
             vec![p0, e0, e1],
             BattleConfig::default(),
         );
@@ -3576,7 +3610,7 @@ mod tests {
 
         let mut sim2 = BattleSimulation::from_combatants(
             Rc::new(GameplayCatalog::default()),
-            Rc::new(CombatCatalog::default()),
+            catalog,
             vec![p_mad, p_ally, e_dummy],
             BattleConfig::default(),
         );
@@ -5206,11 +5240,11 @@ mod tests {
             let cmd = super::super::ai::choose_enemy_command(&mut sim, 2);
             assert_ne!(
                 cmd,
-                CombatCommand::Attack { target: 0 },
+                Some(CombatCommand::Attack { target: 0 }),
                 "AI must not target Concealed player 0"
             );
         }
-        // If all players are concealed, AI defends instead of attacking concealed actors.
+        // If all players are concealed, AI has no attack target.
         sim.combatant_mut(1).unwrap().statuses.push(ActiveStatus {
             skill_id: 15,
             status_id: 15,
@@ -5219,10 +5253,7 @@ mod tests {
             remaining_turns: 2,
             ..Default::default()
         });
-        assert_eq!(
-            super::super::ai::choose_enemy_command(&mut sim, 2),
-            CombatCommand::Defend
-        );
+        assert_eq!(super::super::ai::choose_enemy_command(&mut sim, 2), None);
     }
 
     #[test]
@@ -5516,6 +5547,8 @@ mod tests {
             0,
             AiConfigDefinition {
                 ai_type: 0,
+                mate_dead: 1.0,
+                enemy_dead: 1.0,
                 ..Default::default()
             },
         );

@@ -252,11 +252,9 @@ impl BattleSettlement {
         let enemy_ids: Vec<(i32, i32)> = sim
             .defeated_monsters
             .iter()
-            .chain(
-                sim.combatants
-                    .iter()
-                    .filter(|c| c.side == CombatSide::Enemy && !c.alive() && !c.fled),
-            )
+            .chain(sim.combatants.iter())
+            // Native settlement admits Dying and Dead, not Fleeing or Fled.
+            .filter(|c| c.side == CombatSide::Enemy && !c.alive() && !c.fled)
             .filter_map(|c| c.monster_id.map(|mid| (mid, c.experience_reward)))
             .collect();
 
@@ -714,6 +712,11 @@ mod tests {
         sim.submit_command(0, CombatCommand::Attack { target: 1 })
             .unwrap();
         assert_eq!(sim.outcome(), BattleOutcome::Victory);
+
+        let mut fled = sim.combatant(1).unwrap().clone();
+        fled.fled = true;
+        fled.hp = 1;
+        sim.defeated_monsters.push(fled);
 
         sim.rng = CombatRng::new(1);
         let mut settlement = BattleSettlement::compute(&mut sim);

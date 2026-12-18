@@ -9337,7 +9337,13 @@ cure, special attack, other, normal attack, flee, summon, revive,
 and assigned skill. It adds authored weights as-is. Native execution
 matched 10,000 branch selections; 2,022 differed from the previous
 f32 accumulation and negative-weight clamp in the same probe.
-Yaobow's fallback when the selected action cannot execute is unchanged.
+Native action lookup (`0x560270`, `0x560440`) requires the actual AI
+type and state row. No match draws nothing; a roll outside all
+intervals draws once but selects nothing. The readiness caller does
+not synthesize a replacement action and clears ATB regardless of the
+return value (`0x57b5b9`, `0x57b685`, `0x5293f0`). This is separate
+from the normal-attack fallback explicitly used by selected handlers
+such as cure (`0x55f7f3`) and assigned skill (`0x560267`).
 
 The settlement loop (`0x570741..0x57083c`) takes one MT draw for money
 even when both endpoints are equal. It sorts the f32 endpoints,
@@ -9348,4 +9354,8 @@ item when the wide sample is less than or equal to the f32 rate.
 A zero-rate slot can pass on a zero sample; an empty slot draws
 nothing. Tests executed 10,000 original per-monster loops with
 double and extended x87 precision, matching money, item IDs, and
-MT state. Monster admission and grade multipliers were not changed.
+MT state. The original state table (`0x52c1a8`) labels eligible states
+3 and 4 as Dying and Dead. Fleeing and Fled (5 and 6) are excluded.
+Yaobow applies the same filter to both current and archived actors:
+a fled monster archived when its slot is reused earns no EXP, money,
+drops, or defeated-monster credit and consumes no reward draws.

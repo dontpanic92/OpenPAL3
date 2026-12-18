@@ -42,10 +42,11 @@ pub const AI_TYPE_DISORDER: i32 = 99;
 
 /// Chooses an action for an AI-controlled combatant (enemies, or Mad/Disordered actors of either
 /// side) using its `effective_ai_type()` rows in `AiConfig`/`AiProperty`.
-pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -> CombatCommand {
-    let Some(actor) = sim.combatant(actor_id).cloned() else {
-        return CombatCommand::Defend;
-    };
+pub fn choose_enemy_command(
+    sim: &mut BattleSimulation,
+    actor_id: CombatantId,
+) -> Option<CombatCommand> {
+    let actor = sim.combatant(actor_id).cloned()?;
     let opp_side = match actor.side {
         CombatSide::Player => CombatSide::Enemy,
         CombatSide::Enemy => CombatSide::Player,
@@ -53,30 +54,18 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
     let alive_opponents = sim.alive_ids(opp_side);
     let lose_control = actor.has_status(StatusKind::Mad) || actor.has_status(StatusKind::Disorder);
     if alive_opponents.is_empty() && !lose_control {
-        return CombatCommand::Defend;
+        return None;
     }
 
-    let (team_state, enemy_state) = classify_states(sim, &actor);
     let ai_type = actor.effective_ai_type();
+    sim.catalog.ai_configs.get(&ai_type)?;
+    let (team_state, enemy_state) = classify_states(sim, &actor);
+    // The native lookup does not substitute a normal-state or type-zero row.
     let prop = sim
         .catalog
         .ai_properties
         .get(&(ai_type, team_state, enemy_state))
-        .or_else(|| {
-            sim.catalog
-                .ai_properties
-                .get(&(ai_type, EATS_NORMAL, EAES_NORMAL))
-        })
-        .or_else(|| {
-            sim.catalog
-                .ai_properties
-                .get(&(0, EATS_NORMAL, EAES_NORMAL))
-        })
-        .cloned();
-
-    let Some(prop) = prop else {
-        return fallback_attack(sim, &actor, &alive_opponents);
-    };
+        .cloned()?;
 
     // Original PAL4 `cbActorAi::takeAction` (`0x55ed89..0x55f5e2`):
     // The sample is stored to f32, but the inclusive cumulative cutoffs stay wide.
@@ -96,8 +85,7 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
     .find_map(|(action, weight)| {
         cutoff += weight as f64;
         (roll <= cutoff).then_some(action)
-    })
-    .unwrap_or("normal");
+    })?;
 
     let attack_candidates = attack_target_candidates(sim, &actor, &alive_opponents);
     let chosen_cmd = match chosen {
@@ -128,14 +116,11 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
         _ => None,
     };
 
-    chosen_cmd.unwrap_or_else(|| {
-        if let Some(target_id) =
-            select_target_from_list(sim, &attack_candidates, AI_CMD_ATTACK, &prop)
-        {
-            CombatCommand::Attack { target: target_id }
-        } else {
-            CombatCommand::Defend
-        }
+    // A selected handler can fall back to normal attack, but a normal attack
+    // with no target does not enqueue a substitute command.
+    chosen_cmd.or_else(|| {
+        select_target_from_list(sim, &attack_candidates, AI_CMD_ATTACK, &prop)
+            .map(|target| CombatCommand::Attack { target })
     })
 }
 
@@ -499,21 +484,6 @@ fn resolve_ability_target(
     }
 }
 
-fn fallback_attack(
-    sim: &mut BattleSimulation,
-    actor: &Combatant,
-    alive_players: &[CombatantId],
-) -> CombatCommand {
-    let candidates = attack_target_candidates(sim, actor, alive_players);
-    if candidates.is_empty() {
-        return CombatCommand::Defend;
-    }
-    let idx = (sim.rng.next_u32() as usize) % candidates.len();
-    CombatCommand::Attack {
-        target: candidates[idx],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
@@ -738,6 +708,7 @@ mod tests {
     #[test]
     fn action_roll_compares_rounded_sample_against_wide_cumulative_weights() {
         let prop = AiPropertyDefinition {
+            ai_type: 1,
             team_state: EATS_NORMAL,
             enemy_state: EAES_NORMAL,
             cure_rate: f32::from_bits(0x3ea7983d),
@@ -746,10 +717,63 @@ mod tests {
             for_random: 1.0,
             ..Default::default()
         };
-        let mut sim = make_sim_with_ai(AiConfigDefinition::default(), prop);
+        let mut sim = make_sim_with_ai(normal_ai_config(), prop);
         sim.rng = crate::openpal4::combat::CombatRng::new(1);
-        assert_eq!(choose_enemy_command(&mut sim, 2), CombatCommand::Flee);
+        assert_eq!(choose_enemy_command(&mut sim, 2), Some(CombatCommand::Flee));
         assert_eq!(sim.rng.next_u32(), 4_182_529_786);
+    }
+
+    #[test]
+    fn uncovered_action_roll_consumes_readiness_without_attacking_or_defending() {
+        use crate::openpal4::combat::{CombatEvent, CombatRng};
+
+        let prop = AiPropertyDefinition {
+            ai_type: 1,
+            team_state: EATS_NORMAL,
+            enemy_state: EAES_NORMAL,
+            normal_atk_rate: 0.1,
+            for_random: 1.0,
+            ..Default::default()
+        };
+        let mut sim = make_sim_with_ai(normal_ai_config(), prop.clone());
+        sim.rng = CombatRng::new(1);
+        sim.combatant_mut(2).unwrap().atb_progress = 1.0;
+        let events = sim.tick(0.01);
+        assert!(matches!(
+            events.as_slice(),
+            [CombatEvent::TurnReady { actor: 2 }]
+        ));
+        let actor = sim.combatant(2).unwrap();
+        assert_eq!(actor.atb_progress, 0.0);
+        assert!(!actor.defending);
+        assert_eq!(sim.rng.next_u32(), 4_182_529_786);
+
+        Rc::make_mut(&mut sim.catalog).ai_properties.clear();
+        sim.rng = CombatRng::new(1);
+        assert_eq!(choose_enemy_command(&mut sim, 2), None);
+        assert_eq!(sim.rng.next_u32(), 3_796_174_982);
+
+        Rc::make_mut(&mut sim.catalog).ai_properties.insert(
+            (1, EATS_NORMAL, EAES_NORMAL),
+            AiPropertyDefinition {
+                special_atk_rate: 1.0,
+                normal_atk_rate: 0.0,
+                ..prop
+            },
+        );
+        assert!(matches!(
+            choose_enemy_command(&mut sim, 2),
+            Some(CombatCommand::Attack { .. })
+        ));
+    }
+
+    fn normal_ai_config() -> AiConfigDefinition {
+        AiConfigDefinition {
+            ai_type: 1,
+            mate_dead: 1.0,
+            enemy_dead: 1.0,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -833,7 +857,7 @@ mod tests {
             id: 99,
             ai_type: AI_TYPE_DISORDER,
             team_state: EATS_NORMAL,
-            enemy_state: EAES_NORMAL,
+            enemy_state: EAES_ENEMY_WOUNDED,
             cure_rate: 0.0,
             special_atk_rate: 1.0,
             other_rate: 0.0,
@@ -934,7 +958,7 @@ mod tests {
         );
         let cmd = choose_enemy_command(&mut sim, 0);
         assert!(
-            matches!(cmd, CombatCommand::Magic { magic_id: 6001, .. }),
+            matches!(cmd, Some(CombatCommand::Magic { magic_id: 6001, .. })),
             "expected Disordered player to use AI_TYPE 99 magic, got {cmd:?}"
         );
     }
@@ -950,7 +974,7 @@ mod tests {
             min_self_hp: 0.3,
             max_self_hp: 0.7,
             mate_in_danger: 0.2,
-            mate_dead: 0.5,
+            mate_dead: 1.0,
             min_mate_hp: 0.3,
             max_mate_hp: 0.7,
             enemy_dead: 0.5,
@@ -1023,8 +1047,8 @@ mod tests {
             BattleConfig::default(),
         );
 
-        // 1. All opponents Concealed with an AiProperty row -> enemy must Defend, not attack.
-        assert_eq!(choose_enemy_command(&mut sim, 1), CombatCommand::Defend);
+        // 1. All opponents Concealed -> no normal attack target.
+        assert_eq!(choose_enemy_command(&mut sim, 1), None);
 
         // 2. assign_skill with AI_CMD_REVIVE + target_code 3 -> AllAllies (ignores fled e1, sees dead e2).
         let mut prop_assign = prop.clone();
@@ -1035,20 +1059,20 @@ mod tests {
             .insert((1, EATS_NORMAL, EAES_NORMAL), prop_assign);
         assert_eq!(
             choose_enemy_command(&mut sim, 1),
-            CombatCommand::Magic {
+            Some(CombatCommand::Magic {
                 magic_id: 6010,
                 target: CombatTarget::AllAllies,
-            }
+            })
         );
 
         // 3. When e2 is alive (only e1 fled), AI_CMD_REVIVE must not trigger.
         sim.combatant_mut(3).unwrap().hp = 100;
-        assert_eq!(choose_enemy_command(&mut sim, 1), CombatCommand::Defend);
+        assert_eq!(choose_enemy_command(&mut sim, 1), None);
 
         // 4. Forbidden skill is excluded from AI/auto-fight selection for player role_slot.
         sim.combatant_mut(3).unwrap().hp = 0;
         sim.combatant_mut(1).unwrap().role_slot = Some(0);
         sim.config.forbidden_skills.insert((0, 6010));
-        assert_eq!(choose_enemy_command(&mut sim, 1), CombatCommand::Defend);
+        assert_eq!(choose_enemy_command(&mut sim, 1), None);
     }
 }
