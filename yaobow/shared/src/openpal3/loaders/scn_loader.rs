@@ -349,6 +349,12 @@ fn read_scn_node(reader: &mut dyn Read, game: GameType) -> ScnNode {
     let sce_proc_id = reader.read_u32::<LittleEndian>().unwrap();
     let d84 = reader.read_u32::<LittleEndian>().unwrap();
     let b88 = reader.read_u8_vec(192).unwrap();
+    // PAL3A stores the procedure binding at 0x88, not PAL3's 0x80.
+    let sce_proc_id = if game == GameType::PAL3A {
+        u32::from_le_bytes(b88[..4].try_into().unwrap())
+    } else {
+        sce_proc_id
+    };
     let path_waypoints = decode_node_path(d84, &b88);
     let w148 = reader.read_u16::<LittleEndian>().unwrap();
     let b14a = reader.read_u8_vec(34).unwrap();
@@ -569,6 +575,18 @@ mod tests {
             assert_eq!(node.switch_state, 1);
             assert_eq!(node.node_type, 23);
             assert_eq!(node.w148, 3);
+            assert_eq!(reader.position(), size as u64);
+        }
+    }
+
+    #[test]
+    fn node_script_binding_uses_the_game_specific_offset() {
+        for (game, size, expected) in [(GameType::PAL3, 620, 500), (GameType::PAL3A, 604, 1006)] {
+            let mut data = vec![0; size];
+            data[0x80..0x84].copy_from_slice(&500_u32.to_le_bytes());
+            data[0x88..0x8c].copy_from_slice(&1006_u32.to_le_bytes());
+            let mut reader = Cursor::new(data);
+            assert_eq!(read_scn_node(&mut reader, game).sce_proc_id, expected);
             assert_eq!(reader.position(), size as u64);
         }
     }

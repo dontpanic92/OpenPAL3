@@ -523,18 +523,53 @@ mode on a fresh direction. Both shipped `datascript/scene.txt` files specify
 100/200 for player walk/run. PAL3 `0x41e421` and PAL3A `0x41c052` dispatch
 the same policy; their wall handlers (`0x414350` / `0x412150`) share the
 four ordered probes and full-length retry. Yaobow only uses that collision
-path with a verified live NAV grid.
+path with a verified live NAV grid. Both originals cap a movement step at
+18 units and reject a sampled logical-height change greater than 45 units.
+Before the wall handler, PAL3A `0x412623` also rejects out-of-grid destinations
+and unoccupied cells with live clearance of at least 2 whose raw floor differs
+from the current logical Y by more than 28 units. Exactly 28 is accepted.
+This extra check does not apply to PAL3 or replace the later height guard.
 
 Ordinary layer switches pair NAV rectangles by slot, project to the closest
 destination cell, and test the actor's facing, not the requested arrow
-direction (`0x41b6c0` / `0x41892e`). Yaobow checks on directional input
-and updates follow from the new floor in the same frame.
+direction (`0x41b6c0` / `0x41892e`). Releasing the arrows clears velocity
+but keeps ground-control mode 3. The actor update checks that mode, not
+velocity (`0x4121f3` / `0x410423`), so an idle, previously controlled
+actor can finish the handoff. A control lock or a different controlled
+actor clears Yaobow's ground-control state. Follow uses the new floor
+in the same frame.
 
 PAL3 and PAL3A share the preset orbit, 20-unit follow radius with gain 4.6,
 and eased field yaw on A/D. Their ordinary camera updates are `0x41c280`
 and `0x419a40`; town follow raises the anchor and clamps XZ inside the
-scene bounds. PAL3A's scripted camera commands still use the legacy
-command path and are not overwritten by ordinary follow during a script.
+scene bounds. Scripted camera commands in both games update the same
+orbit state as ordinary follow. `CameraFree` controls whether follow
+runs, and `CameraDefault` reselects the leader and enables follow.
+PAL3A's map-load preset (`0x4235ca`) leaves the follow flag unchanged,
+so a cutscene that disables follow before loading a map keeps it disabled.
+
+PAL3 Q01/yn09a procedure 1002 uses `CameraSet` followed by a three-second
+cosine `CameraPush` from radius 688 to 498. It continues to Q01/yn09 after
+the tween. PAL3A camera opcodes 32–35 are not byte-compatible with PAL3:
+they have one additional script operand, ahead of easing in bytecode order.
+On the original PAL3A command path this operand selects the blocking task
+list when positive (`0x43d721`) or the non-blocking list otherwise
+(`0x43d754`). Both branches issue the same task at `0xf72c40`. PAL3A opcode
+360 has no extra flag and always registers on the blocking path. The native
+PAL3A scheduler (`0x43af1b`) can tick a non-blocking tween on its issue frame
+after bytecode runs, but doesn't tick it if the procedure returns that frame.
+A blocking tween first ticks on the next frame. Yaobow keeps PAL3A tween
+registrations on the issuing procedure and drops them when it ends or its
+scene is replaced. `CameraSet` and `CameraDefault` clear the issuing
+procedure's detached camera registrations (`0x43d787`). PAL3A quake
+(118) always blocks and encodes duration before amplitude, unlike PAL3.
+The PAL3A M14/3 and M14/2 NAV triggers bind procedures 1006 and 2002
+at SCN node offset `0x88`; PAL3 uses offset `0x80`.
+In the live M14/3 → M14/4 transition, procedure 1006 keeps follow disabled
+and its blocking two-second `CameraMove` takes 20 updates at 0.1 seconds
+each, starting on the frame after issue. M14/2 procedure 2002's detached
+1.5-second `CameraMove` takes 15 such updates while actor path commands
+run.
 
 ### PAL3 / PAL3A adventure jump reference
 

@@ -1030,12 +1030,19 @@ impl AdventureDirectorProps {
     }
 
     fn update_combat_trial(&mut self, delta_sec: f32) -> bool {
-        self.combat_trial.update(
+        let scene = self.scene_manager.scn_scene();
+        let owns_control = self.combat_trial.update(
             self.sce_vm.global_state_mut(),
             &self.scene_manager,
             self.ui.ui(),
             delta_sec,
-        )
+        );
+        if owns_control && let Some(scene) = scene {
+            scene
+                .inner::<crate::openpal3::scene::ScnScene>()
+                .clear_ground_control();
+        }
+        owns_control
     }
 
     /// Native PAL3 `0x406ff0`: unlock `S_GAME_A` (`0xDBA250`), run global proc `99` (`0x63`),
@@ -1667,7 +1674,7 @@ impl AdventureDirectorProps {
         scene_manager: ComRc<ISceneManager>,
         delta_sec: f32,
         scene: ComRc<IScene>,
-    ) -> Vec3 {
+    ) -> bool {
         let role = scene_manager
             .get_resolved_role(self.sce_vm.state(), -1)
             .unwrap();
@@ -1678,9 +1685,7 @@ impl AdventureDirectorProps {
         let scn = scn.inner::<crate::openpal3::scene::ScnScene>();
         let game = self.sce_vm.state().asset_mgr().game();
         let keyboard = if game.is_pal3_family() {
-            if !scn.treasure_mouse_active()
-                && (game == crate::GameType::PAL3 || !self.sce_vm.has_active_script())
-            {
+            if !scn.treasure_mouse_active() {
                 scn.initialize_player_camera(position);
             }
             pal3_keyboard_motion(
@@ -1708,9 +1713,8 @@ impl AdventureDirectorProps {
             Some(controller),
         );
 
-        if moving_direction.norm() > 0.5
-            && let Some(target_position) = target_position
-        {
+        let has_movement_input = moving_direction.norm() > 0.5;
+        if has_movement_input && let Some(target_position) = target_position {
             if walking {
                 controller.walk();
             } else {
@@ -1730,7 +1734,7 @@ impl AdventureDirectorProps {
         } else {
             controller.idle();
         }
-        moving_direction
+        has_movement_input
     }
 
     #[cfg(not(vita))]
@@ -1913,13 +1917,11 @@ impl AdventureDirectorProps {
                 }
             }
             if !adv_enabled || scene.mechanism_input_locked() {
+                scene.clear_ground_control();
                 if let Some((entity, _)) = player {
                     let position = entity.transform().borrow().position();
                     if game.is_pal3_family() {
-                        // PAL3A camera opcodes still publish directly to the render camera.
-                        if game == crate::GameType::PAL3 || !self.sce_vm.has_active_script() {
-                            scene.update_locked_camera(position, delta_sec);
-                        }
+                        scene.update_locked_camera(position, delta_sec);
                     } else if adv_enabled
                         && scene.traversal_in_progress()
                         && !scene.treasure_mouse_active()
@@ -1940,7 +1942,7 @@ impl AdventureDirectorProps {
 
         self.test_save();
 
-        let moving_direction = self.move_role(
+        let has_movement_input = self.move_role(
             self.scene_manager.clone(),
             delta_sec,
             self.scene_manager.scene().unwrap(),
@@ -2106,49 +2108,30 @@ impl AdventureDirectorProps {
                 get_camera_rotation(self.input_engine.clone(), self.camera_rotation, delta_sec);
         }
 
-        let (mut position, mut nav_layer, facing) = {
-            let role = self
-                .scene_manager
-                .get_resolved_role(self.sce_vm.state(), -1)
-                .unwrap();
-            let r = RoleController::get_role_controller(role.clone()).unwrap();
-            let controller = r.inner::<RoleController>();
-            (
-                role.transform().borrow().position(),
-                controller.nav_layer(),
-                controller.horizontal_facing(),
-            )
-        };
-
+        let player = self
+            .scene_manager
+            .get_resolved_role(self.sce_vm.state(), -1)
+            .unwrap();
+        let controller = RoleController::get_role_controller(player.clone()).unwrap();
+        let controller = controller.inner::<RoleController>();
         let scene_rc = self.scene_manager.scn_scene().unwrap();
-        let transition = if moving_direction.norm() > 0.5 {
-            let s = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
-            s.player_layer_transition(nav_layer, position, facing)
-        } else {
-            None
-        };
-        if let Some((new_layer, new_position)) = transition {
-            let entity = self
-                .scene_manager
-                .get_resolved_role(self.sce_vm.state(), -1)
-                .unwrap();
-            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
-            let controller = controller.inner::<RoleController>();
-            controller.set_nav_layer(new_layer);
-            entity.transform().borrow_mut().set_position(&new_position);
-            controller.sync_external_position(new_position);
-            position = entity.transform().borrow().position();
-            nav_layer = new_layer;
+        let scn = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
+        if let Some((new_layer, new_position)) =
+            scn.update_player_layer(&player, controller, has_movement_input)
+        {
             let state = self.sce_vm.global_state_mut();
             let mut persistent = state.persistent_state_mut();
-            persistent.set_position(position);
+            persistent.set_position(new_position);
             persistent.set_nav_layer(new_layer);
         }
-        let scn = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
+        let position = player.transform().borrow().position();
+        let nav_layer = controller.nav_layer();
         if !scn.treasure_mouse_active() {
             if !native_camera {
                 self.update_legacy_camera(position);
-            } else if game == crate::GameType::PAL3 || !self.sce_vm.has_active_script() {
+            } else if game == crate::GameType::PAL3A && self.sce_vm.has_active_script() {
+                scn.update_locked_camera(position, delta_sec);
+            } else {
                 let input = self.input_engine.borrow();
                 let turn = if input.get_key_state(Key::A).pressed() {
                     Some(0.08)

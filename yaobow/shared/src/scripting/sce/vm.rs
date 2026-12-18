@@ -1,7 +1,11 @@
 use crate::openpal3::asset_manager::AssetManager;
 use crate::openpal3::loaders::sce_loader::SceFile;
-use crate::openpal3::scene::CameraTweenTarget;
 use crate::openpal3::states::global_state::{FopState, GlobalState};
+use crate::openpal3::{
+    comdef::IScnSceneComponent,
+    directors::SceneManagerExtensions,
+    scene::{CameraTweenTarget, ScnScene},
+};
 use crate::scripting::sce::SceCommandDebug;
 
 use super::{SceCommand, SceState, commands::*, emote::SceCommandRoleEmote};
@@ -202,7 +206,14 @@ impl SceVm {
             return None;
         }
 
-        if self.active_commands.len() == 0 {
+        let pal3a = self.state.asset_mgr().game() == crate::GameType::PAL3A;
+        if pal3a {
+            self.state
+                .context_mut()
+                .retain_pal3a_camera_scene(self.scene_manager.scn_scene().as_ref());
+        }
+        let camera_blocked = pal3a && self.state.context().pal3a_camera_blocks_script();
+        if self.active_commands.is_empty() && !camera_blocked {
             loop {
                 match self.state.get_next_cmd() {
                     Some(mut cmd) => {
@@ -223,7 +234,9 @@ impl SceVm {
                     }
                 };
 
-                if self.state.run_mode() == 1 && !self.active_commands.is_empty() {
+                if (pal3a && self.state.context().pal3a_camera_blocks_script())
+                    || (self.state.run_mode() == 1 && !self.active_commands.is_empty())
+                {
                     break;
                 }
             }
@@ -249,6 +262,17 @@ impl SceVm {
             }
         }
 
+        if pal3a {
+            let scene = self.scene_manager.scn_scene();
+            let delta = if self.state.fast_forward() {
+                f32::INFINITY
+            } else {
+                delta_sec
+            };
+            self.state
+                .context_mut()
+                .tick_pal3a_camera_tasks(scene.as_ref(), camera_blocked, delta);
+        }
         None
     }
 
@@ -382,6 +406,7 @@ pub struct SceProcContext {
     native_pal3: bool,
     fop_state: FopState,
     run_mode: u8,
+    pal3a_camera_tasks: Vec<(ComRc<IScnSceneComponent>, bool)>,
 }
 
 #[cfg(test)]
@@ -503,18 +528,142 @@ mod camera_tests {
         ]);
         assert_eq!(
             context.get_next_cmd().unwrap().debug(),
-            format!(
-                "SceCommandCameraTween {{ target: Orbit {{ yaw: {:?}, pitch: {:?} }}, duration: 2.0, easing: 1, issued: false }}",
-                -33.54_f32.to_radians(),
-                -42.68_f32.to_radians(),
+            SceCommandCameraTween::new(
+                CameraTweenTarget::Orbit {
+                    yaw: -33.54_f32.to_radians(),
+                    pitch: -42.68_f32.to_radians(),
+                },
+                2.,
+                1,
             )
+            .debug()
         );
         assert_eq!(context.program_counter, 20);
         assert_eq!(
             context.get_next_cmd().unwrap().debug(),
-            "SceCommandCameraTween { target: Distance(1268.0), duration: 5.0, easing: 1, issued: false }"
+            SceCommandCameraTween::new(CameraTweenTarget::Distance(1268.), 5., 1).debug()
         );
         assert!(context.get_next_cmd().is_none());
+    }
+
+    #[test]
+    fn pal3a_camera_tweens_consume_wait_flag_before_easing() {
+        for (opcode, operands, target) in [
+            (32_i16, &[400.][..], CameraTweenTarget::Distance(400.)),
+            (
+                33,
+                &[-15., 30.],
+                CameraTweenTarget::Orbit {
+                    yaw: 30_f32.to_radians(),
+                    pitch: -15_f32.to_radians(),
+                },
+            ),
+            (
+                34,
+                &[6., 5., 4.],
+                CameraTweenTarget::Eye(Vec3::new(4., 5., 6.)),
+            ),
+            (
+                35,
+                &[-15., 30.],
+                CameraTweenTarget::Wag {
+                    yaw: 30_f32.to_radians(),
+                    pitch: -15_f32.to_radians(),
+                },
+            ),
+        ] {
+            for wait in [-1_i32, 0, 1] {
+                let mut inst = Vec::new();
+                inst.extend(opcode.to_le_bytes());
+                inst.extend(0_i16.to_le_bytes());
+                inst.extend(wait.to_le_bytes());
+                inst.extend(1_i32.to_le_bytes());
+                inst.extend(2.5_f32.to_le_bytes());
+                for value in operands {
+                    inst.extend(f32::to_le_bytes(*value));
+                }
+                let next = inst.len();
+                inst.extend([27, 0, 0, 0, 1, 0, 0, 0]);
+                let mut context = pal3_context(inst);
+                assert_eq!(
+                    context.decode_next_cmd(true).unwrap().debug(),
+                    SceCommandCameraTween::new(target, 2.5, 1)
+                        .with_pal3a_wait(Some(wait > 0))
+                        .debug()
+                );
+                assert_eq!(context.program_counter, next);
+                assert_eq!(
+                    context.decode_next_cmd(true).unwrap().debug(),
+                    "SceCommandRoleInput { enable_input: 1 }"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pal3a_camera_work_waits_only_when_registered_blocking_and_keeps_its_owner() {
+        use crate::{GameType, openpal3::scene::encounter_owner_fixture};
+
+        let scene: ComRc<IScnSceneComponent> =
+            ComRc::from_object(encounter_owner_fixture(GameType::PAL3A).0);
+        let camera = scene.inner::<ScnScene>();
+        let start = || {
+            camera.start_camera_tween(Vec3::new_zeros(), CameraTweenTarget::Distance(400.), 0.5, 0);
+        };
+        let owner = pal3_context(vec![]);
+        let sce = owner.sce.clone();
+        let mut context = SceExecutionContext::new(sce.clone(), "camera".into(), None, true);
+        context.proc_stack.push(owner);
+
+        start();
+        context.register_pal3a_camera_task(scene.clone(), true);
+        assert!(context.pal3a_camera_blocks_script());
+        context.tick_pal3a_camera_tasks(Some(&scene), false, 0.5);
+        context.tick_pal3a_camera_tasks(Some(&scene), true, 0.5);
+        assert!(context.pal3a_camera_blocks_script());
+        context.tick_pal3a_camera_tasks(Some(&scene), true, 0.5);
+        assert!(!context.pal3a_camera_blocks_script());
+
+        start();
+        context.register_pal3a_camera_task(scene.clone(), false);
+        assert!(!context.pal3a_camera_blocks_script());
+        context
+            .proc_stack
+            .push(SceProcContext::new_from_id(sce.clone(), 1602));
+        context.clear_pal3a_detached_camera_tasks();
+        context.tick_pal3a_camera_tasks(Some(&scene), false, 0.5);
+        assert!(!camera.step_camera_tween(0.));
+        context.proc_stack.pop();
+
+        start();
+        context.register_pal3a_camera_task(scene.clone(), false);
+        context.proc_stack.pop();
+        context.tick_pal3a_camera_tasks(Some(&scene), false, 0.5);
+        assert!(camera.step_camera_tween(0.));
+
+        context
+            .proc_stack
+            .push(SceProcContext::new_from_id(sce, 1602));
+        context.register_pal3a_camera_task(scene.clone(), true);
+        let replacement = ComRc::from_object(encounter_owner_fixture(GameType::PAL3A).0);
+        context.tick_pal3a_camera_tasks(Some(&replacement), true, 0.5);
+        assert!(!context.pal3a_camera_blocks_script());
+        assert!(camera.step_camera_tween(0.));
+    }
+
+    #[test]
+    fn pal3a_quake_reads_duration_first_and_blocks() {
+        let mut inst = vec![118, 0, 0, 0];
+        inst.extend(2_f32.to_le_bytes());
+        inst.extend(15_f32.to_le_bytes());
+        let mut context = pal3_context(inst);
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandCameraTween::new(CameraTweenTarget::Quake(15.), 2., 0)
+                .with_pal3a_wait(Some(true))
+                .debug()
+        );
+        assert!(context.proc_completed());
     }
 }
 
@@ -553,6 +702,7 @@ impl SceProcContext {
             native_pal3: false,
             fop_state: FopState::new(),
             run_mode: 1,
+            pal3a_camera_tasks: Vec::new(),
         }
     }
 
@@ -800,6 +950,7 @@ impl SceProcContext {
                 ))))
             }
             32..=35 if self.native_pal3 => {
+                let wait = pal3a.then(|| data_read::i32(self) > 0);
                 let easing = data_read::i32(self);
                 let duration = data_read::f32(self);
                 let target = match cmd {
@@ -820,9 +971,9 @@ impl SceProcContext {
                         CameraTweenTarget::Eye(Vec3::new(x, y, z))
                     }
                 };
-                Some(Box::new(SceCommandCameraTween::new(
-                    target, duration, easing,
-                )))
+                Some(Box::new(
+                    SceCommandCameraTween::new(target, duration, easing).with_pal3a_wait(wait),
+                ))
             }
             32 => {
                 // CameraPush
@@ -1077,13 +1228,17 @@ impl SceProcContext {
                 nop_command!(self, Rotate, i32, i32, i32)
             }
             118 if self.native_pal3 => {
-                let amplitude = data_read::f32(self);
-                let duration = data_read::f32(self);
-                Some(Box::new(SceCommandCameraTween::new(
-                    CameraTweenTarget::Quake(amplitude),
-                    duration,
-                    0,
-                )))
+                let first = data_read::f32(self);
+                let second = data_read::f32(self);
+                let (amplitude, duration) = if pal3a {
+                    (second, first)
+                } else {
+                    (first, second)
+                };
+                Some(Box::new(
+                    SceCommandCameraTween::new(CameraTweenTarget::Quake(amplitude), duration, 0)
+                        .with_pal3a_wait(pal3a.then_some(true)),
+                ))
             }
             118 => {
                 // Quake
@@ -1341,7 +1496,10 @@ impl SceProcContext {
                     pitch,
                     distance,
                 };
-                Some(Box::new(SceCommandCameraTween::new(target, duration, 1)))
+                Some(Box::new(
+                    SceCommandCameraTween::new(target, duration, 1)
+                        .with_pal3a_wait(pal3a.then_some(true)),
+                ))
             }
             default => {
                 error!("Unsupported command: {}", default);
@@ -2254,6 +2412,56 @@ impl SceExecutionContext {
         self.proc_stack
             .last_mut()
             .and_then(|p| p.decode_next_cmd(pal3a))
+    }
+
+    pub(super) fn register_pal3a_camera_task(
+        &mut self,
+        scene: ComRc<IScnSceneComponent>,
+        wait: bool,
+    ) {
+        if let Some(proc) = self.proc_stack.last_mut() {
+            proc.pal3a_camera_tasks.push((scene, wait));
+        }
+    }
+
+    pub(super) fn clear_pal3a_detached_camera_tasks(&mut self) {
+        if let Some(proc) = self.proc_stack.last_mut() {
+            proc.pal3a_camera_tasks.retain(|(_, wait)| *wait);
+        }
+    }
+
+    fn pal3a_camera_blocks_script(&self) -> bool {
+        self.proc_stack
+            .iter()
+            .any(|proc| proc.pal3a_camera_tasks.iter().any(|(_, wait)| *wait))
+    }
+
+    fn retain_pal3a_camera_scene(&mut self, current: Option<&ComRc<IScnSceneComponent>>) {
+        for proc in &mut self.proc_stack {
+            proc.pal3a_camera_tasks.retain(|(scene, _)| {
+                current.is_some_and(|current| std::ptr::eq(&**current, &**scene))
+            });
+        }
+    }
+
+    fn tick_pal3a_camera_tasks(
+        &mut self,
+        scene: Option<&ComRc<IScnSceneComponent>>,
+        tick_blocking: bool,
+        delta: f32,
+    ) {
+        self.retain_pal3a_camera_scene(scene);
+        let Some(scene) = scene else { return };
+        let scene = scene.inner::<ScnScene>();
+        for proc in &mut self.proc_stack {
+            // PAL3A 43af1b visits blocking work first, then the detached list.
+            if tick_blocking {
+                proc.pal3a_camera_tasks
+                    .retain(|(_, wait)| !*wait || scene.step_camera_tween(delta));
+            }
+            proc.pal3a_camera_tasks
+                .retain(|(_, wait)| *wait || scene.step_camera_tween(delta));
+        }
     }
 
     fn proc_begin(&self, proc_id: u32, global_state: &mut GlobalState) {

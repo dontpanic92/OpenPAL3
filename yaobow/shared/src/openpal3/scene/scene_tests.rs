@@ -919,6 +919,59 @@ fn player_layer_transition_uses_paired_cells_facing_and_strict_distance() {
 }
 
 #[test]
+fn player_layer_handoff_survives_arrow_release_but_not_loss_of_control() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (2, 2, 2, 2),
+            (3, 2, 3, 2),
+            10.,
+            0,
+        ));
+        let (player, controller) = &actors[0];
+        let controller = controller.inner::<RoleController>();
+        let (other, other_controller) = &actors[1];
+        let other_controller = other_controller.inner::<RoleController>();
+        let update = |has_input| scene.update_player_layer(player, controller, has_input);
+        let stage = |entity: &ComRc<IEntity>, x: f32| {
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(x, 1., 30.))
+                .look_at(&Vec3::new(x + 1., 1., 30.));
+        };
+
+        stage(player, 30.);
+        assert!(update(false).is_none());
+        stage(player, 18.);
+        assert!(update(true).is_none());
+        stage(other, 30.);
+        assert!(
+            scene
+                .update_player_layer(other, other_controller, false)
+                .is_none()
+        );
+
+        assert!(update(true).is_none());
+        stage(player, 30.);
+        scene.clear_ground_control();
+        assert!(update(false).is_none());
+
+        stage(player, 18.);
+        assert!(update(true).is_none());
+        stage(player, 30.);
+        let (layer, position) = update(false).unwrap();
+        assert_eq!(
+            (layer, position.x, position.y, position.z),
+            (1, 42., 11., 30.)
+        );
+        assert_eq!(controller.nav_layer(), 1);
+        assert!(update(false).is_none());
+    }
+}
+
+#[test]
 fn player_movement_uses_live_occupancy_native_cells_step_cap_and_height_guard() {
     let (mut scene, _) = fixture(crate::GameType::PAL3);
     scene.nav = Rc::new(player_navigation_fixture(
@@ -979,6 +1032,68 @@ fn player_movement_uses_live_occupancy_native_cells_step_cap_and_height_guard() 
             )
             .is_none()
     );
+}
+
+#[test]
+fn player_movement_respects_pal3a_steep_step_guard_in_a_narrow_ramp() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        let mut nav = player_navigation_fixture((0., 0.), (0, 0, 4, 4), (3, 2, 4, 3), 0., 0);
+        let map = &mut nav.nav_file.maps[0].map;
+        map[2][3].height = 25.;
+        map[2][4].height = 54.;
+        map[2][5].height = 84.;
+        scene.nav = Rc::new(nav);
+        scene.finish_script_initial_navigation();
+        let mut clearances = vec![0; 256];
+        clearances[2 * 16 + 2..2 * 16 + 6].fill(2);
+        for row in clearances.chunks_exact_mut(16) {
+            row[15] = 2;
+        }
+        scene
+            .script_mutable_navigation_mut()
+            .unwrap()
+            .sync_layer_clearances(0, &clearances);
+        let (entity, role) = &actors[0];
+        let controller = role.inner::<RoleController>();
+        let mut position = Vec3::new(30., 1., 30.);
+        let advance = |position: Vec3, direction: Vec3, delta, pass| {
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&position)
+                .look_at(&Vec3::add(&position, &direction));
+            scene.player_movement_target(
+                0,
+                position,
+                direction,
+                delta,
+                Some(200.),
+                pass,
+                Some(controller),
+            )
+        };
+
+        let direction = Vec3::new(1., 0., 0.);
+        for (delta, x, y) in [(0.02, 34., 1.), (0.04, 42., 26.), (0.04, 50., 55.)] {
+            position = advance(position, direction, delta, false).unwrap();
+            assert_eq!((position.x, position.y, position.z), (x, y, 30.));
+        }
+
+        // A long frame still only attempts 18 units. Both ordinary height
+        // guards would accept the result, but PAL3A rejects before wall probes.
+        let xyz = |point: Vec3| (point.x, point.y, point.z);
+        let expected = (game == crate::GameType::PAL3).then_some((68., 85., 30.));
+        assert_eq!(advance(position, direction, 0.15, false).map(xyz), expected);
+        assert_eq!(
+            advance(position, direction, 0.15, true).map(xyz),
+            Some((68., 85., 30.))
+        );
+
+        let edge = Vec3::new(186., 1., 30.);
+        let expected = (game == crate::GameType::PAL3).then_some((186., 1., 48.));
+        assert_eq!(advance(edge, direction, 0.15, false).map(xyz), expected);
+    }
 }
 
 #[test]

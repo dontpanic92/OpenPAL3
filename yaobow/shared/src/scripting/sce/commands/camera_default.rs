@@ -24,6 +24,9 @@ impl SceCommand for SceCommandCameraDefault {
         _delta_sec: f32,
     ) -> bool {
         if let Some((scene, position)) = camera_scene(&scene_manager, state) {
+            if state.asset_mgr().game() == crate::GameType::PAL3A {
+                state.context_mut().clear_pal3a_detached_camera_tasks();
+            }
             scene
                 .inner::<ScnScene>()
                 .set_camera_preset(position, self.preset);

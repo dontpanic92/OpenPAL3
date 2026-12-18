@@ -80,6 +80,10 @@ impl AdventureCamera {
         self.following = following;
     }
 
+    pub(super) fn is_following(&self) -> bool {
+        self.following
+    }
+
     pub(super) fn set_preset(&mut self, position: Vec3, preset: i32) {
         self.anchor = CameraAnchor::Player;
         self.anchor_position = Self::raise_anchor(position, self.town);

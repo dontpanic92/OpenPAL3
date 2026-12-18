@@ -1,5 +1,4 @@
 use crate::{
-    GameType,
     openpal3::{comdef::IScnSceneComponent, directors::SceneManagerExtensions, scene::ScnScene},
     scripting::sce::{SceCommand, SceState},
 };
@@ -14,7 +13,7 @@ pub(super) fn camera_scene(
     manager: &ComRc<ISceneManager>,
     state: &SceState,
 ) -> Option<(ComRc<IScnSceneComponent>, Vec3)> {
-    if state.asset_mgr().game() != GameType::PAL3 {
+    if !state.asset_mgr().game().is_pal3_family() {
         return None;
     }
     let scene = manager.scn_scene()?;

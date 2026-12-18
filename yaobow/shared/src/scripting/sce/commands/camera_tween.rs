@@ -13,6 +13,7 @@ pub(crate) struct SceCommandCameraTween {
     duration: f32,
     easing: i32,
     issued: bool,
+    pal3a_wait: Option<bool>,
 }
 
 impl SceCommandCameraTween {
@@ -22,7 +23,13 @@ impl SceCommandCameraTween {
             duration,
             easing,
             issued: false,
+            pal3a_wait: None,
         }
+    }
+
+    pub(crate) fn with_pal3a_wait(mut self, wait: Option<bool>) -> Self {
+        self.pal3a_wait = wait;
+        self
     }
 }
 
@@ -37,9 +44,17 @@ impl SceCommand for SceCommandCameraTween {
         let Some((scene, player)) = camera_scene(&scene_manager, state) else {
             return true;
         };
-        let scene = scene.inner::<ScnScene>();
         if !self.issued {
-            scene.start_camera_tween(player, self.target, self.duration, self.easing);
+            scene.inner::<ScnScene>().start_camera_tween(
+                player,
+                self.target,
+                self.duration,
+                self.easing,
+            );
+            if let Some(wait) = self.pal3a_wait {
+                state.context_mut().register_pal3a_camera_task(scene, wait);
+                return true;
+            }
             self.issued = true;
             return false;
         }
@@ -48,6 +63,6 @@ impl SceCommand for SceCommandCameraTween {
         } else {
             delta_sec
         };
-        !scene.step_camera_tween(delta)
+        !scene.inner::<ScnScene>().step_camera_tween(delta)
     }
 }

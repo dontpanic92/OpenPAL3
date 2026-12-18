@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 pub struct ScnScene {
     scene: ComRc<IScene>,
     adventure_camera: RefCell<Option<super::adventure_camera::AdventureCamera>>,
+    ground_controlled_player: RefCell<Option<ComRc<IEntity>>>,
     asset_mgr: Rc<AssetManager>,
     cpk_name: String,
     scn_name: String,
@@ -102,6 +103,7 @@ impl IComponentImpl for ScnScene {
         self.emitters.take();
         self.source_role_entities.borrow_mut().fill(None);
         self.adventure_camera.borrow_mut().take();
+        self.clear_ground_control();
         self.climb.borrow_mut().take();
         self.jump.borrow_mut().take();
         self.carry.borrow_mut().take();
@@ -156,6 +158,7 @@ impl ScnScene {
         let scene = Self {
             scene,
             adventure_camera: RefCell::new(None),
+            ground_controlled_player: RefCell::new(None),
             asset_mgr: asset_mgr.clone(),
             cpk_name: cpk_name.to_string(),
             scn_name: scn_name.to_string(),
@@ -2669,6 +2672,13 @@ impl ScnScene {
         }
     }
 
+    pub(crate) fn camera_following(&self) -> bool {
+        self.adventure_camera
+            .borrow()
+            .as_ref()
+            .is_none_or(super::adventure_camera::AdventureCamera::is_following)
+    }
+
     pub(crate) fn set_camera_preset(&self, player: Vec3, preset: i32) {
         self.initialize_player_camera(player);
         if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
@@ -2834,6 +2844,17 @@ impl ScnScene {
             acceleration: Vec3::new_zeros(),
         };
         let mut target = velocity.candidate(position, delta_sec)?;
+        if self.asset_mgr.game() == crate::GameType::PAL3A && !pass_through_wall {
+            let (x, z) = self.nav.role_cell(layer, &target)?;
+            let cell = nav.cell(layer, x, z)?;
+            // PAL3A 412623 rejects plain-terrain cliffs before wall sliding.
+            if cell.clearance >= 2 && nav.grid(layer)?.object_at((x, z)).is_none() {
+                let raw_height = self.nav.nav_file.maps[layer].map[z as usize][x as usize].height;
+                if (f64::from(raw_height) - f64::from(position.y)).abs() > 28. {
+                    return None;
+                }
+            }
+        }
         let walkable = |position| {
             self.nav
                 .role_cell(layer, &position)
@@ -2853,14 +2874,38 @@ impl ScnScene {
         Some(target)
     }
 
-    pub fn player_layer_transition(
+    pub(crate) fn clear_ground_control(&self) {
+        self.ground_controlled_player.borrow_mut().take();
+    }
+
+    pub(crate) fn update_player_layer(
         &self,
-        layer: usize,
-        position: Vec3,
-        facing: Vec3,
+        player: &ComRc<IEntity>,
+        controller: &RoleController,
+        has_movement_input: bool,
     ) -> Option<(usize, Vec3)> {
-        let (next_layer, mut target) = self.nav.player_layer_transition(layer, position, facing)?;
+        {
+            let mut active = self.ground_controlled_player.borrow_mut();
+            if !active
+                .as_ref()
+                .is_some_and(|role| std::ptr::eq(&**role, &**player))
+            {
+                // Both originals keep ground control (mode 3) after clearing velocity on release.
+                *active = has_movement_input.then(|| player.clone());
+            }
+            active.as_ref()?;
+        }
+
+        let position = player.transform().borrow().position();
+        let (next_layer, mut target) = self.nav.player_layer_transition(
+            controller.nav_layer(),
+            position,
+            controller.horizontal_facing(),
+        )?;
         target.y = self.nav.role_ground_height(next_layer, &target) + 1.;
+        controller.set_nav_layer(next_layer);
+        player.transform().borrow_mut().set_position(&target);
+        controller.sync_external_position(target);
         Some((next_layer, target))
     }
 

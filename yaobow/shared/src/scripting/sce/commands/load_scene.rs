@@ -4,7 +4,7 @@ use crate::{
 };
 use crosscom::ComRc;
 use imgui::Ui;
-use radiance::comdef::ISceneManager;
+use radiance::comdef::{IEntityExt, ISceneManager};
 use std::rc::Rc;
 
 #[derive(Debug, Clone)]
@@ -14,6 +14,7 @@ pub struct SceCommandLoadScene {
     painted: bool,
     started: bool,
     cpk_changed: bool,
+    camera_follow_disabled: bool,
 }
 
 impl SceCommand for SceCommandLoadScene {
@@ -41,9 +42,11 @@ impl SceCommand for SceCommandLoadScene {
         if !self.started {
             let last_scene = scene_manager.scn_scene();
             if let Some(scene) = &last_scene {
-                scene
-                    .inner::<crate::openpal3::scene::ScnScene>()
-                    .snapshot_mechanisms(&mut state.global_state_mut().persistent_state_mut());
+                let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
+                scene.snapshot_mechanisms(&mut state.global_state_mut().persistent_state_mut());
+                // PAL3A 4235ca resets the scene preset, not the global follow flag.
+                self.camera_follow_disabled =
+                    state.asset_mgr().game() == crate::GameType::PAL3A && !scene.camera_following();
             }
             self.cpk_changed = last_scene
                 .and_then(|s| {
@@ -93,9 +96,11 @@ impl SceCommand for SceCommandLoadScene {
             .persistent_state_mut()
             .set_scene_name(self.name.clone(), self.sub_name.clone());
         if let Some(scene) = scene_manager.scn_scene() {
-            scene
-                .inner::<crate::openpal3::scene::ScnScene>()
-                .bind_role_presence(&mut state.global_state_mut().persistent_state_mut());
+            let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
+            scene.bind_role_presence(&mut state.global_state_mut().persistent_state_mut());
+            if self.camera_follow_disabled {
+                scene.set_camera_following(e.transform().borrow().position(), false);
+            }
         }
         if self.cpk_changed
             || (staged && !state.context().sce_name().eq_ignore_ascii_case(&self.name))
@@ -122,6 +127,7 @@ impl SceCommandLoadScene {
             painted: false,
             started: false,
             cpk_changed: false,
+            camera_follow_disabled: false,
         }
     }
 }
