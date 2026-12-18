@@ -33,7 +33,10 @@ mod panels;
 mod scene;
 
 use audio::MenuAudio;
-use flash::{DISSOLVE_LEVELS, FlashTimeline, MENU_READY_SEC, SCENE_REVEAL_SEC};
+use flash::{
+    DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, MENU_READY_SEC, SCENE_REVEAL_SEC,
+    StartupSplash,
+};
 use layout::{MenuAction, MenuLayout, PanelKind, Rect};
 use scene::TitleScene;
 
@@ -193,6 +196,7 @@ pub struct Pal5StartMenuDirector {
     logo: Option<SpriteFrame>,
     button_masks: HashMap<u32, ButtonHitMask>,
     flash: Option<FlashTimeline>,
+    splash: Option<StartupSplash>,
     intro_elapsed: Cell<Option<f32>>,
     sprites: HashMap<u32, SpriteSequence>,
     _textures: Vec<UploadedTexture>,
@@ -265,6 +269,9 @@ impl Pal5StartMenuDirector {
         let flash = FlashTimeline::load(&vfs)
             .map_err(|error| log::warn!("PAL5 start menu: title intro unavailable: {error}"))
             .ok();
+        let splash = StartupSplash::load(&vfs)
+            .map_err(|error| log::debug!("PAL5 start menu: startup splash unavailable: {error}"))
+            .ok();
         let cg_available = std::array::from_fn(|id| vfs.open(&format!("/Movie/{id}.bik")).is_ok());
         let dlc_chapters = panels::load_dlc(&vfs);
         if let Some(font) = shared::load_game_font(game, asset_path) {
@@ -278,10 +285,19 @@ impl Pal5StartMenuDirector {
                     cache,
                     [&standard_layout, &widescreen_layout],
                     flash.as_ref(),
+                    splash.as_ref(),
                     &dlc_chapters,
                 ),
                 _ => (None, HashMap::new(), Vec::new(), HashMap::new()),
             };
+        let splash = splash.filter(|splash| {
+            splash.tracks.iter().all(|track| {
+                track
+                    .sprite_id
+                    .checked_sub(1)
+                    .is_some_and(|id| sprites.contains_key(&id))
+            })
+        });
 
         log::info!(
             "PAL5 start menu loaded: {} controls, {} sprite sequences, {} textures",
@@ -310,6 +326,7 @@ impl Pal5StartMenuDirector {
             logo,
             button_masks,
             flash,
+            splash,
             intro_elapsed: Cell::new(None),
             sprites,
             _textures: textures,
@@ -345,22 +362,105 @@ impl Pal5StartMenuDirector {
         (layout, scale, offset_x, offset_y)
     }
 
+    fn skip_intro_requested(&self, ui: &ComRc<IUiHost>) -> bool {
+        let input = self.input.borrow();
+        input.get_key_state(Key::Space).pressed()
+            || input.get_key_state(Key::Escape).pressed()
+            || input.get_key_state(Key::GamePadEast).pressed()
+            || ui.mouse_clicked(0)
+    }
+
+    fn draw_flash<'a>(
+        &self,
+        ui: &ComRc<IUiHost>,
+        scale: f32,
+        samples: impl Iterator<Item = (&'a FlashTrack, FlashFrame, usize)>,
+    ) {
+        let mut kinds = Vec::new();
+        let mut textures = Vec::new();
+        let mut commands = Vec::new();
+        let center_x = ui.display_size_x() as f32 * 0.5;
+        let center_y = ui.display_size_y() as f32 * 0.5;
+        for (track, frame, level) in samples {
+            let Some(sprite) = track
+                .sprite_id
+                .checked_sub(1)
+                .and_then(|id| self.sprites.get(&id))
+                .and_then(|frames| frames.get(level).or_else(|| frames.first()))
+            else {
+                continue;
+            };
+            let x0 = center_x + frame.x0 * scale;
+            let y0 = center_y + frame.y0 * scale;
+            let x1 = center_x + frame.x1 * scale;
+            let y1 = center_y + frame.y1 * scale;
+            if track.additive {
+                ui.image_rect_additive(
+                    sprite.texture_com_id,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    sprite.u0,
+                    sprite.v0,
+                    sprite.u1,
+                    sprite.v1,
+                    1.0,
+                    1.0,
+                    1.0,
+                    frame.alpha,
+                );
+                continue;
+            }
+            kinds.push(i32::from(frame.rotation.abs() > f32::EPSILON));
+            textures.push(sprite.texture_com_id);
+            commands.extend_from_slice(&[
+                x0,
+                y0,
+                x1,
+                y1,
+                sprite.u0,
+                sprite.v0,
+                sprite.u1,
+                sprite.v1,
+                (x0 + x1) * 0.5,
+                (y0 + y1) * 0.5,
+                frame.rotation,
+                frame.alpha,
+            ]);
+        }
+        ui.image_batch(&kinds, &textures, &commands);
+    }
+
     fn render_menu(&self, ui: &ComRc<IUiHost>, delta_sec: f32) {
         let (layout, scale, offset_x, offset_y) = self.transform(ui);
-        let mut elapsed = self
-            .intro_elapsed
-            .get()
-            .map_or(0.0, |time| time + delta_sec.max(0.0));
-        if self.intro_elapsed.get().is_none() {
+        let previous = self.intro_elapsed.get();
+        let starting_splash = previous.is_none() && self.splash.is_some();
+        if previous.is_none() {
+            if let Some(splash) = &self.splash
+                && let Some(elapsed) = splash.advance(delta_sec, self.skip_intro_requested(ui))
+            {
+                ui.fill_rect(
+                    0.0,
+                    0.0,
+                    ui.display_size_x() as f32,
+                    ui.display_size_y() as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                );
+                self.draw_flash(ui, scale, splash.sample(elapsed));
+                return;
+            }
             log::debug!("PAL5 title first UI frame (startup delta: {delta_sec:.3}s)");
+            self.audio.play_music(100);
         }
-        let skipped = self.flash.is_some() && elapsed < MENU_READY_SEC && {
-            let input = self.input.borrow();
-            input.get_key_state(Key::Space).pressed()
-                || input.get_key_state(Key::Escape).pressed()
-                || input.get_key_state(Key::GamePadEast).pressed()
-                || ui.mouse_clicked(0)
-        };
+        let mut elapsed = previous.map_or(0.0, |time| time + delta_sec.max(0.0));
+        let skipped = !starting_splash
+            && self.flash.is_some()
+            && elapsed < MENU_READY_SEC
+            && self.skip_intro_requested(ui);
         if skipped {
             elapsed = MENU_READY_SEC;
         }
@@ -373,60 +473,7 @@ impl Pal5StartMenuDirector {
             self.screen.set(MenuScreen::Root);
         }
         if let Some(flash) = &self.flash {
-            let mut kinds = Vec::new();
-            let mut textures = Vec::new();
-            let mut commands = Vec::new();
-            let center_x = ui.display_size_x() as f32 * 0.5;
-            let center_y = ui.display_size_y() as f32 * 0.5;
-            for (track, frame, level) in flash.sample(elapsed) {
-                let Some(sprite) = track
-                    .sprite_id
-                    .checked_sub(1)
-                    .and_then(|id| self.sprites.get(&id))
-                    .and_then(|frames| frames.get(level).or_else(|| frames.first()))
-                else {
-                    continue;
-                };
-                let x0 = center_x + frame.x0 * scale;
-                let y0 = center_y + frame.y0 * scale;
-                let x1 = center_x + frame.x1 * scale;
-                let y1 = center_y + frame.y1 * scale;
-                if track.additive {
-                    ui.image_rect_additive(
-                        sprite.texture_com_id,
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        sprite.u0,
-                        sprite.v0,
-                        sprite.u1,
-                        sprite.v1,
-                        1.0,
-                        1.0,
-                        1.0,
-                        frame.alpha,
-                    );
-                    continue;
-                }
-                kinds.push(i32::from(frame.rotation.abs() > f32::EPSILON));
-                textures.push(sprite.texture_com_id);
-                commands.extend_from_slice(&[
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    sprite.u0,
-                    sprite.v0,
-                    sprite.u1,
-                    sprite.v1,
-                    (x0 + x1) * 0.5,
-                    (y0 + y1) * 0.5,
-                    frame.rotation,
-                    frame.alpha,
-                ]);
-            }
-            ui.image_batch(&kinds, &textures, &commands);
+            self.draw_flash(ui, scale, flash.sample(elapsed));
             if elapsed < SCENE_REVEAL_SEC || skipped {
                 return;
             }
@@ -446,6 +493,9 @@ impl Pal5StartMenuDirector {
                 logo.u1,
                 logo.v1,
             );
+        }
+        if starting_splash {
+            return;
         }
         let mouse_x = ui.mouse_pos_x();
         let mouse_y = ui.mouse_pos_y();
@@ -809,6 +859,7 @@ fn load_assets(
     cache: &Rc<std::cell::RefCell<ImguiTextureCache>>,
     layouts: [&MenuLayout; 2],
     flash: Option<&FlashTimeline>,
+    splash: Option<&StartupSplash>,
     dlc_chapters: &[panels::DlcChapter],
 ) -> (
     Option<SpriteFrame>,
@@ -851,6 +902,23 @@ fn load_assets(
                 }
                 continue;
             }
+            ensure_sprite(
+                id,
+                vfs,
+                uvlist,
+                cache,
+                &mut uploaded,
+                &mut textures,
+                &mut sprites,
+            );
+        }
+    }
+    if let Some(splash) = splash {
+        for id in splash
+            .tracks
+            .iter()
+            .filter_map(|track| track.sprite_id.checked_sub(1))
+        {
             ensure_sprite(
                 id,
                 vfs,
@@ -990,7 +1058,6 @@ impl IDirectorImpl for Pal5StartMenuDirector {
     fn activate(&self) {
         log::info!("PAL5 start menu activated");
         self.scene_frame_started.set(false);
-        self.audio.play_music(100);
     }
 
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
@@ -1097,6 +1164,7 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
     let widescreen = load_layout(vfs, layout::LayoutVariant::Widescreen.path()).unwrap();
     let uvlist = UvListFile::read(&vfs.read_to_end("/Config/uvlist.tb").unwrap()).unwrap();
     let flash = FlashTimeline::load(vfs).unwrap();
+    let splash = StartupSplash::load(vfs).unwrap();
     let cache = Rc::new(RefCell::new(ImguiTextureCache::new(factory)));
     let dlc = panels::load_dlc(vfs);
     let (logo, sprites, _textures, masks) = load_assets(
@@ -1105,6 +1173,7 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
         &cache,
         [&standard, &widescreen],
         Some(&flash),
+        Some(&splash),
         &dlc,
     );
     assert!(logo.is_some());
@@ -1121,6 +1190,12 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
     }
     assert!(masks.contains_key(&2721));
     assert_eq!(sprites[&2722].len(), 30);
+    for id in splash.tracks.iter().map(|track| track.sprite_id - 1) {
+        assert!(
+            sprites.contains_key(&id),
+            "missing startup splash sprite {id}"
+        );
+    }
     for id in [2623, 2653, 2375, 2376, 2315, 2822, 9218] {
         assert!(sprites.contains_key(&id), "missing panel sprite {id}");
     }

@@ -1,9 +1,14 @@
+use std::cell::Cell;
+
 use common::store_ext::StoreExt2;
 use mini_fs::MiniFs;
 
 pub const SCENE_REVEAL_SEC: f32 = 14.1;
 pub const MENU_READY_SEC: f32 = SCENE_REVEAL_SEC + 45.0 * FRAME_INTERVAL_SEC;
 const FRAME_INTERVAL_SEC: f32 = 0.030;
+const STARTUP_EFFECT: u32 = 37;
+// Includes the black hold after the final card fades at frame 616.
+const STARTUP_HANDOFF_SEC: f32 = 20.6;
 const TITLE_EFFECTS: &[u32] = &[20, 21, 22, 23, 25, 27, 28, 29, 30, 31, 32];
 pub const DISSOLVE_LEVELS: usize = 16;
 
@@ -45,6 +50,44 @@ pub struct FlashTrack {
 #[derive(Debug, Clone)]
 pub struct FlashTimeline {
     pub tracks: Vec<FlashTrack>,
+}
+
+pub struct StartupSplash {
+    pub tracks: Vec<FlashTrack>,
+    elapsed: Cell<Option<f32>>,
+}
+
+impl StartupSplash {
+    pub fn load(vfs: &MiniFs) -> anyhow::Result<Self> {
+        let ini = vfs.read_to_end("/Config/Data/flash.ini")?;
+        let file = flash_file_for_id(&String::from_utf8_lossy(&ini), STARTUP_EFFECT)
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("startup effect {STARTUP_EFFECT} missing"))?;
+        let bytes = vfs.read_to_end(format!("/flash/{file}"))?;
+        let tracks = parse_tracks(&String::from_utf8_lossy(&bytes), STARTUP_EFFECT)?;
+        anyhow::ensure!(!tracks.is_empty(), "startup effect has no drawable tracks");
+        Ok(Self {
+            tracks,
+            elapsed: Cell::new(None),
+        })
+    }
+
+    pub fn advance(&self, delta_sec: f32, skip: bool) -> Option<f32> {
+        let elapsed = self
+            .elapsed
+            .get()
+            .map_or(0.0, |time| time + delta_sec.max(0.0));
+        self.elapsed.set(Some(elapsed));
+        (!skip && elapsed < STARTUP_HANDOFF_SEC).then_some(elapsed)
+    }
+
+    pub fn sample(&self, elapsed: f32) -> impl Iterator<Item = (&FlashTrack, FlashFrame, usize)> {
+        let frame = (elapsed / FRAME_INTERVAL_SEC).round() + 1.0;
+        self.tracks.iter().rev().filter_map(move |track| {
+            let sample = sample_track(track, frame)?;
+            (sample.alpha > 0.0).then_some((track, sample, 0))
+        })
+    }
 }
 
 impl FlashTimeline {
@@ -289,6 +332,40 @@ fn sample_track(track: &FlashTrack, frame: f32) -> Option<FlashFrame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_clock_ignores_loading_time_and_allows_skip() {
+        let splash = StartupSplash {
+            tracks: Vec::new(),
+            elapsed: Cell::new(None),
+        };
+        assert_eq!(splash.advance(60.0, false), Some(0.0));
+        assert_eq!(splash.advance(0.5, false), Some(0.5));
+        assert_eq!(splash.advance(0.1, true), None);
+        assert_eq!(splash.advance(21.0, false), None);
+    }
+
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH to point at a local PAL5 installation"]
+    fn installed_startup_plays_the_four_cards_before_the_black_handoff() {
+        let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
+        let vfs = super::super::create_menu_vfs(&root, shared::GameType::PAL5);
+        let splash = StartupSplash::load(&vfs).unwrap();
+        assert!(splash.sample(0.0).next().is_none());
+        for (elapsed, sprite_id) in [(2.0, 10525), (7.0, 10526), (12.0, 10644), (16.0, 10527)] {
+            let mut cards = splash.sample(elapsed);
+            let (track, frame, _) = cards.next().unwrap();
+            assert_eq!(track.sprite_id, sprite_id);
+            assert_eq!(frame.alpha, 1.0);
+            assert!(cards.next().is_none());
+        }
+        let (_, frame, _) = splash.sample(0.72).next().unwrap();
+        assert!((frame.alpha - 0.5).abs() < 0.01);
+        assert_eq!(splash.advance(0.0, false), Some(0.0));
+        assert_eq!(splash.advance(19.0, false), Some(19.0));
+        assert!(splash.sample(19.0).next().is_none());
+        assert_eq!(splash.advance(2.0, false), None);
+    }
 
     #[test]
     fn parses_and_interpolates_flash_track() {
