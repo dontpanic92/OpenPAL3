@@ -8411,15 +8411,27 @@ therefore appends new particle entries rather than preserving the old
 positions. Disable instead detaches the playback for draining
 (`0x00639b60` → `0x00629b60`); the particle virtual sets the no-birth
 flag passed to `0x006447c0`. A draining particle object can stay in the
-class list without drawing birth randomness.
+class list without drawing birth randomness. The drain duration is the
+maximum child lifetime reported by the child virtual `+0x34`
+(`0x00629c01`); standard particles return authored life plus bias
+(`0x006108e0`). The manager checks the stored countdown before the object
+pass (`0x0062f462` → `0x006312a0`): a positive value is decremented and the
+object still gets that frame, whereas zero or less releases it before
+object updates. Native execution with stubbed leaf calls confirmed both
+expiry branches and confirmed that the no-birth flag runs aging and
+publication but bypasses both emission and births.
 
 Yaobow orders the bounded scene particle hosts by playback activation,
 including repeat enables and re-enables using an existing draw pool. The
 sequence belongs to the scene and is initialized at load. A two-host
 `H_077` test reverses playback order without changing owner order and
 checks the per-host particle samples and the following script roll.
-Native drain lifetime, unsupported EFT classes, other GOB families, late
-interaction scripts, and a live mixed-frame comparison remain open.
+The bounded `H_187` walls keep their detached particles at the frame
+captured on disable and do not recycle their draw pool until the native
+expiry boundary. A replay during drain starts a separate playback. Drain
+behavior for mixed effects such as `H_077`, unsupported EFT classes,
+other GOB families, late interaction scripts, and a live mixed-frame
+comparison remain open.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame

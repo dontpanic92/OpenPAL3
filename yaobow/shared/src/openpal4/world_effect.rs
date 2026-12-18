@@ -1167,6 +1167,7 @@ struct WallHost {
     definition: Rc<WallDefinition>,
     factory: Rc<dyn ComponentFactory>,
     active: Option<WallInstance>,
+    draining: Vec<(WallInstance, Mat44, f32)>,
     idle: Vec<WallInstance>,
     serial: usize,
 }
@@ -1176,14 +1177,31 @@ impl Drop for WallHost {
         for instance in self.active.iter_mut().chain(&mut self.idle) {
             instance.hide();
         }
+        for (instance, _, _) in &mut self.draining {
+            instance.hide();
+        }
     }
 }
 
 impl WallHost {
     fn set_active(&mut self, scene: &ComRc<IScene>, owner: &ComRc<IEntity>, active: bool) {
         if let Some(mut instance) = self.active.take() {
-            instance.hide();
-            self.idle.push(instance);
+            if active {
+                instance.hide();
+                self.idle.push(instance);
+            } else {
+                let duration = self
+                    .definition
+                    .particles
+                    .iter()
+                    .map(|p| p.prt_life + p.prt_life_bias)
+                    .fold(0., f32::max);
+                for slot in &mut instance.particles {
+                    slot.runtime.stop_emitting();
+                }
+                self.draining
+                    .push((instance, *owner.transform().borrow().matrix(), duration));
+            }
         }
         if active {
             let mut instance = self.idle.pop().unwrap_or_else(|| {
@@ -1204,6 +1222,20 @@ impl WallHost {
     fn advance(&mut self, delta: f32, owner: &ComRc<IEntity>, camera_right: Vec3, camera_up: Vec3) {
         if !delta.is_finite() || delta < 0. {
             return;
+        }
+        // The native manager polls the stored countdown before subtracting this frame.
+        let mut i = 0;
+        while i < self.draining.len() {
+            let (instance, frame, remaining) = &mut self.draining[i];
+            if *remaining <= 0. {
+                let (mut instance, _, _) = self.draining.remove(i);
+                instance.hide();
+                self.idle.push(instance);
+            } else {
+                *remaining -= delta;
+                instance.advance(delta, *frame, camera_right, camera_up);
+                i += 1;
+            }
         }
         if let Some(instance) = &mut self.active {
             instance.advance(
@@ -1325,6 +1357,7 @@ impl ObjectEffect {
                     definition: Rc::new(definition),
                     factory: loader.component_factory(),
                     active: None,
+                    draining: Vec::new(),
                     idle: Vec::new(),
                     serial: 0,
                 })),
@@ -2149,10 +2182,11 @@ mod tests {
         let mut effect = ObjectEffect {
             playback_order: 0,
             kind: EffectKind::Wall(Box::new(WallHost {
-                random,
+                random: random.clone(),
                 definition: Rc::new(definition),
                 factory: factory.clone(),
                 active: None,
+                draining: Vec::new(),
                 idle: Vec::new(),
                 serial: 0,
             })),
@@ -2177,32 +2211,51 @@ mod tests {
                 .all(|slot| slot.entity.visible() && !slot.runtime.particles().is_empty())
         );
 
-        // Deactivation immediately hides all 3 emitters and parks the instance for reuse.
+        let before = *random.state();
         effect.set_active(&scene, &owner, false);
         assert!(effect.wall().active.is_none());
-        assert_eq!(effect.wall().idle.len(), 1);
-        assert!(
-            effect.wall().idle[0]
-                .particles
-                .iter()
-                .all(|slot| !slot.entity.visible() && !slot.entity.enabled())
+        assert!(effect.wall().idle.is_empty());
+        let draining = &effect.wall().draining[0].0.particles;
+        let entities: Vec<_> = draining.iter().map(|slot| slot.entity.clone()).collect();
+        let counts = draining
+            .each_ref()
+            .map(|slot| slot.runtime.particles().len());
+        assert!(entities.iter().all(|e| e.visible()));
+
+        effect.advance_with_camera(0.05, &owner, Vec3::EAST, Vec3::UP);
+        for (slot, count) in effect.wall().draining[0].0.particles.iter().zip(counts) {
+            assert_eq!(slot.runtime.particles().len(), count);
+            assert!(slot.runtime.particles().iter().all(|p| p.age == 0.1));
+        }
+        let remaining = effect.wall().draining[0].2;
+        effect.advance_with_camera(remaining, &owner, Vec3::EAST, Vec3::UP);
+        assert_eq!(*random.state(), before);
+        assert_eq!(
+            effect.wall().draining.len(),
+            1,
+            "poll expiry on the next tick"
         );
 
-        // Re-enabling reuses the 3 GPU draws without allocating new ones.
+        // A replay cannot recycle a root that has not passed the retirement poll yet.
         effect.set_active(&scene, &owner, true);
-        assert_eq!(factory.0.borrow().len(), 3);
+        assert_eq!(factory.0.borrow().len(), 6);
         effect.advance_with_camera(0.05, &owner, Vec3::EAST, Vec3::UP);
-        let entities: Vec<_> = effect
-            .wall()
-            .active
-            .as_ref()
-            .unwrap()
-            .particles
-            .iter()
-            .map(|slot| slot.entity.clone())
-            .collect();
-        drop(effect);
+        assert!(effect.wall().draining.is_empty());
+        assert_eq!(effect.wall().idle.len(), 1);
         assert!(entities.iter().all(|e| !e.visible() && !e.enabled()));
+
+        effect.set_active(&scene, &owner, false);
+        effect.set_active(&scene, &owner, true);
+        assert_eq!(factory.0.borrow().len(), 6);
+        assert_eq!(
+            effect.wall().active.as_ref().unwrap().particles[0]
+                .entity
+                .name(),
+            entities[0].name()
+        );
+        let still_draining = effect.wall().draining[0].0.particles[0].entity.clone();
+        drop(effect);
+        assert!(!still_draining.visible() && !still_draining.enabled());
 
         // Mutating a ShowobjTask parameter fails closed.
         let mut mutated = EftFile::read(&bytes).unwrap().root;

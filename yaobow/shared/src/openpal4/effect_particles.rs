@@ -768,6 +768,10 @@ impl ParticleRuntime {
             .apply_task(true, false, time, self.definition.max_prt);
     }
 
+    pub(crate) fn stop_emitting(&mut self) {
+        self.emission.stopped = true;
+    }
+
     pub fn reset(&mut self) {
         self.particles.clear();
         self.emission.reset();
