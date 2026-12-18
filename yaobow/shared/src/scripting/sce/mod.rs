@@ -141,6 +141,7 @@ pub struct SceState {
     hazard_damage_feedback: Vec<HazardDamageFeedback>,
     emotion_marks: emote::EmotionMarks,
     pending_hide_and_seek_entry: bool,
+    pending_ghost_hunt_entry: bool,
     pending_appraisal_entry: bool,
     appraisal_active: bool,
     pending_skiing_entry: Option<i32>,
@@ -241,6 +242,7 @@ impl SceState {
             emotion_marks: emote::EmotionMarks::default(),
             pal3_fog: None,
             pending_hide_and_seek_entry: false,
+            pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,
             appraisal_active: false,
             pending_skiing_entry: None,
@@ -250,6 +252,14 @@ impl SceState {
 
     pub fn request_hide_and_seek_entry(&mut self) {
         self.pending_hide_and_seek_entry = true;
+    }
+
+    pub(crate) fn request_ghost_hunt_entry(&mut self) {
+        self.pending_ghost_hunt_entry = true;
+    }
+
+    pub(crate) fn take_ghost_hunt_entry(&mut self) -> bool {
+        std::mem::take(&mut self.pending_ghost_hunt_entry)
     }
 
     pub(crate) fn set_emote_uploader(

@@ -4304,7 +4304,11 @@ impl Nav {
             .map_or(0., |point| point.height)
     }
 
-    pub(super) fn role_grid_position(&self, layer: usize, cell: (i32, i32)) -> Option<Vec3> {
+    pub(in crate::openpal3) fn role_grid_position(
+        &self,
+        layer: usize,
+        cell: (i32, i32),
+    ) -> Option<Vec3> {
         let map = self.nav_file.maps.get(layer)?;
         let height = if cell.0 >= 0 && cell.1 >= 0 {
             map.map

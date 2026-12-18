@@ -514,6 +514,10 @@ impl SceProcContext {
     }
 
     fn get_next_cmd(&mut self) -> Option<Box<dyn SceCommand>> {
+        self.decode_next_cmd(false)
+    }
+
+    fn decode_next_cmd(&mut self, pal3a: bool) -> Option<Box<dyn SceCommand>> {
         if self.proc_completed() {
             return None;
         }
@@ -1073,6 +1077,7 @@ impl SceProcContext {
                 // InitFlower
                 nop_command!(self, InitFlower)
             }
+            160 if pal3a => Some(Box::new(SceCommandGhostHuntEntry::default())),
             162 => {
                 let alpha = data_read::f32(self);
                 let blue = data_read::f32(self);
@@ -1214,6 +1219,36 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_ghost_hunt_entry_decodes_without_consuming_the_return_jump() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = crate::openpal3::loaders::sce_loader::sce_load_from_file(
+            &vfs,
+            "/scene/sce/Sce/q09.sce",
+        );
+        let mut context = SceProcContext::new_from_id(Rc::new(sce), 1801);
+        while context.program_counter < 0x13c {
+            context.decode_next_cmd(true).unwrap();
+        }
+        assert_eq!(context.program_counter, 0x13c);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                context.decode_next_cmd(false)
+            }))
+            .is_err()
+        );
+        let entry = context.decode_next_cmd(true).unwrap();
+        assert!(entry.debug().starts_with("SceCommandGhostHuntEntry"));
+        assert!(entry.blocks_script());
+        assert_eq!(context.program_counter, 0x140);
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            "SceCommandGoto { addr: 328 }"
+        );
+        assert!(context.proc_completed());
+    }
 
     #[test]
     fn native_fog_and_fade_commands_decode_in_stack_order() {
@@ -1991,7 +2026,10 @@ impl SceExecutionContext {
             }
         }
 
-        self.proc_stack.last_mut().and_then(|p| p.get_next_cmd())
+        let pal3a = global_state.asset_mgr().game() == crate::GameType::PAL3A;
+        self.proc_stack
+            .last_mut()
+            .and_then(|p| p.decode_next_cmd(pal3a))
     }
 
     fn proc_begin(&self, proc_id: u32, global_state: &mut GlobalState) {

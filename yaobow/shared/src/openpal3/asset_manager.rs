@@ -24,7 +24,7 @@ use super::loaders::nav_loader::nav_load_from_file;
 use super::loaders::pol::create_entity_from_pol_model;
 use super::loaders::sce_loader::SceFile;
 use super::loaders::sce_loader::sce_load_from_file;
-use super::loaders::scn_loader::scn_load_from_file;
+use super::loaders::scn_loader::{ScnFile, scn_load_from_file};
 use super::loaders::stats::StatsData;
 use super::scene::ScnScene;
 use super::scene::create_animated_mesh_from_mv3;
@@ -193,6 +193,12 @@ impl AssetManager {
     }
 
     pub fn load_ghost_hunt_data(&self) -> std::io::Result<super::ghost_hunt::GhostHuntData> {
+        self.read_ghost_hunt_assets().map(|(data, _)| data)
+    }
+
+    fn read_ghost_hunt_assets(
+        &self,
+    ) -> std::io::Result<(super::ghost_hunt::GhostHuntData, ScnFile)> {
         use super::ghost_hunt::{ARENA, GhostHuntData};
         use fileformats::pal3::ghost_hunt::GhostHuntCatalog;
 
@@ -212,7 +218,28 @@ impl AssetManager {
         let path = self.scn_path(ARENA.0, ARENA.1);
         self.vfs.open(&path)?;
         let arena = scn_load_from_file(&self.vfs, path, self.game);
-        Ok(GhostHuntData::from_scene(catalog, &arena))
+        let scene_config = self
+            .vfs
+            .read_to_end_from_gbk(self.basedata_path.join("datascript/scene.txt"))
+            .unwrap_or_default();
+        Ok((GhostHuntData::from_scene(catalog, &arena, &scene_config), arena))
+    }
+
+    pub(crate) fn load_ghost_hunt_arena(
+        self: &Rc<Self>,
+    ) -> std::io::Result<(ComRc<IScene>, super::ghost_hunt::GhostHuntData)> {
+        let (data, scn) = self.read_ghost_hunt_assets()?;
+        let nav_path = self.nav_path(&scn.cpk_name, &scn.scn_base_name);
+        self.vfs.open(&nav_path)?;
+        let nav = nav_load_from_file(&self.vfs, nav_path);
+        if nav.maps.is_empty() || data.regions.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Ghost Hunt arena has no navigation map or marked regions",
+            ));
+        }
+        let (cpk, block) = super::ghost_hunt::ARENA;
+        Ok((self.build_scn(cpk, block, scn, nav), data))
     }
 
     pub fn load_scn(self: &Rc<Self>, cpk_name: &str, scn_name: &str) -> ComRc<IScene> {
@@ -220,7 +247,16 @@ impl AssetManager {
 
         let scn_file = scn_load_from_file(&self.vfs, scene_path, self.game);
         let nav_file = self.load_nav(&scn_file.cpk_name, &scn_file.scn_base_name);
+        self.build_scn(cpk_name, scn_name, scn_file, nav_file)
+    }
 
+    fn build_scn(
+        self: &Rc<Self>,
+        cpk_name: &str,
+        scn_name: &str,
+        scn_file: ScnFile,
+        nav_file: NavFile,
+    ) -> ComRc<IScene> {
         let scene = CoreScene::create();
         scene.set_lighting(self.load_lgt(cpk_name, &scn_file.scn_base_name, scn_file.is_night));
         let component = ScnScene::new(scene.clone(), &self, cpk_name, scn_name, scn_file, nav_file);
@@ -365,7 +401,11 @@ impl AssetManager {
     }
 
     pub fn load_nav(&self, cpk_name: &str, scn_name: &str) -> NavFile {
-        let nav_path = match self.game {
+        nav_load_from_file(&self.vfs, self.nav_path(cpk_name, scn_name))
+    }
+
+    fn nav_path(&self, cpk_name: &str, scn_name: &str) -> PathBuf {
+        match self.game {
             GameType::PAL3A => self
                 .scene_path
                 .join("scn")
@@ -380,8 +420,7 @@ impl AssetManager {
                 .join(scn_name)
                 .join(scn_name)
                 .with_extension("nav"),
-        };
-        nav_load_from_file(&self.vfs, nav_path)
+        }
     }
 
     pub fn load_role(

@@ -11,6 +11,7 @@ use crate::{
             trial::{self, StoryBattleTrial},
         },
         directors::SceneManagerExtensions,
+        ghost_hunt::{GhostHuntArena, SHADOW_TOOL},
         loaders::stats::StatsData,
         minigames::{
             APPRAISAL_PAIRS, AppraisalPhase, AppraisalSession, HideAndSeekOutcome,
@@ -238,6 +239,7 @@ impl AdventureDirector {
                 appraisal_return_to_cover: false,
                 skiing: None,
                 skiing_return_to_cover: false,
+                ghost_hunt: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -367,6 +369,7 @@ impl AdventureDirector {
                 appraisal_return_to_cover: false,
                 skiing: None,
                 skiing_return_to_cover: false,
+                ghost_hunt: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -556,6 +559,10 @@ impl IDirectorImpl for AdventureDirector {
         #[cfg(not(feature = "agent"))]
         let (effective_dt, fast_forward, advance) = (delta_sec, false, true);
         let mut props = self.props_mut();
+        if props.ghost_hunt.is_some() {
+            props.update_ghost_hunt(advance, effective_dt);
+            return None;
+        }
         if !advance && !props.sce_vm.global_state().story_battle().suspended() {
             let scenes = props.scene_manager.clone();
             props.sce_vm.state_mut().draw_emotes(&scenes);
@@ -585,7 +592,7 @@ impl IDirectorImpl for AdventureDirector {
             .state_mut()
             .advance_emotes(&scenes, effective_dt);
         let next = props.do_update(effective_dt);
-        if !was_loading && !props.sce_vm.is_loading() {
+        if props.ghost_hunt.is_none() && !was_loading && !props.sce_vm.is_loading() {
             props.sce_vm.state_mut().draw_emotes(&scenes);
             #[cfg(not(vita))]
             props.submit_scene_emitters();
@@ -598,11 +605,9 @@ impl IDirectorImpl for AdventureDirector {
     }
 
     fn deactivate(&self) {
-        self.props
-            .borrow_mut()
-            .sce_vm
-            .global_state_mut()
-            .stop_combat_travel_sounds();
+        let mut props = self.props_mut();
+        props.leave_ghost_hunt();
+        props.sce_vm.global_state_mut().stop_combat_travel_sounds();
     }
 }
 
@@ -624,6 +629,7 @@ struct AdventureDirectorProps {
     appraisal_return_to_cover: bool,
     skiing: Option<SkiingSession>,
     skiing_return_to_cover: bool,
+    ghost_hunt: Option<GhostHuntArena>,
     /// Agent-server bridge. `None` when the embedded HTTP listener
     /// is not running; `Some(_)` gates pause/step + provides the
     /// synthetic-input overlay backing `/v1/input/*`.
@@ -639,6 +645,81 @@ enum SaveLoadPhase {
 }
 
 impl AdventureDirectorProps {
+    fn update_ghost_hunt(&mut self, advance: bool, delta_sec: f32) {
+        let arena = self.ghost_hunt.as_mut().unwrap();
+        if !arena.owns_current_scene(&self.scene_manager) {
+            self.leave_ghost_hunt();
+            return;
+        }
+        let scene = arena.scene();
+        scene.set_active(advance);
+        let started = arena.started();
+        let held = self
+            .sce_vm
+            .global_state()
+            .persistent_state()
+            .inventory()
+            .quantity(SHADOW_TOOL)
+            .max(0);
+        let ui = self.ui.ui();
+        let mut start = false;
+        let mut use_tool = false;
+        let exit = ui
+            .window("捉鬼小游戏（操作预览）")
+            .always_auto_resize(true)
+            .build(|| {
+                if started {
+                    let stats = self.sce_vm.state().asset_mgr().stats_data();
+                    let name = stats
+                        .item(SHADOW_TOOL)
+                        .map_or("6705", |item| item.name.as_str());
+                    ui.disabled(held == 0 || !cfg!(vulkan), || {
+                        use_tool = ui.button(format!("使用{name}（{held}）"));
+                    });
+                } else {
+                    start = ui.button("开始");
+                }
+                ui.same_line();
+                ui.button("返回")
+            })
+            .unwrap_or(false)
+            || self
+                .input_engine
+                .borrow()
+                .get_key_state(Key::Escape)
+                .pressed();
+        if !advance {
+            return;
+        }
+        self.sce_vm.global_state_mut().update(delta_sec);
+        if exit {
+            self.leave_ghost_hunt();
+            return;
+        }
+        if start {
+            if let Err(error) = arena.start(self.sce_vm.state().asset_mgr().clone()) {
+                log::warn!("Cannot start PAL3A Ghost Hunt: {error:#}");
+                self.leave_ghost_hunt();
+            }
+        } else if started {
+            let direction = get_moving_direction(self.input_engine.clone(), scene);
+            arena.update_player(direction, delta_sec);
+            if use_tool {
+                let state = self.sce_vm.global_state_mut();
+                let spent = arena.use_shadow_tool(state.persistent_state_mut().inventory_mut());
+                if spent {
+                    let _ = state.play_sound_with_count("wd048", 1);
+                }
+            }
+        }
+    }
+
+    fn leave_ghost_hunt(&mut self) {
+        if let Some(arena) = self.ghost_hunt.take() {
+            arena.leave(&self.scene_manager);
+        }
+    }
+
     fn update_combat_trial(&mut self, delta_sec: f32) -> bool {
         self.combat_trial.update(
             self.sce_vm.global_state_mut(),
@@ -1368,6 +1449,15 @@ impl AdventureDirectorProps {
         }
         let was_loading = self.sce_vm.is_loading();
         self.sce_vm.update(delta_sec);
+        if self.sce_vm.state_mut().take_ghost_hunt_entry() {
+            match GhostHuntArena::enter(self.sce_vm.state().asset_mgr(), &self.scene_manager) {
+                Ok(arena) => {
+                    self.ghost_hunt = Some(arena);
+                    return None;
+                }
+                Err(error) => log::warn!("Cannot enter PAL3A Ghost Hunt: {error:#}"),
+            }
+        }
         if self.sce_vm.state_mut().take_hide_and_seek_entry() {
             self.start_hide_and_seek(false);
         }
