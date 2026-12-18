@@ -7904,8 +7904,20 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   before resampling at `0x005a4537`. Loading and successful launches both
   use the `timeGetTime`-seeded range helper. Verified the load branch for
   empty/nonempty launch names and the direct launch expiry/lookup gates by
-  executing the original routines with an injected clock. The launch-effect
-  callback path and obstacle task-wait preparation remain separate gaps.
+  executing the original routines with an injected clock. A direct launch
+  also calls the projectile's virtual `ReadProperties` before repositioning,
+  activation and touch (`0x005a44aa` onward). For an obstacle projectile,
+  that contributes a property-read draw before its waits and the launcher's
+  resample. The launch-effect callback path remains a separate gap.
+- **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
+  machine path (`0x005a1400`), which rejects busy and exhausted objects before
+  the task builder (`0x0059f2e0`). The builder samples each wait in authored
+  order using the shared CRT, including fixed waits; defaults are `0, 1`.
+  Waits complete only after elapsed time exceeds the sampled duration.
+  Rollback uses that same duration (`0x00598640`); only a fresh group,
+  including a repeat after settlement, samples again. Native execution
+  verified busy/exhausted rejection and the strict expiry boundary. Yaobow
+  still approximates full obstacle task-group frame scheduling.
 - **Proximity physics & damage (`0x005a3fd0`, `0x00426500`):** Horizontal range
   `<= trigger_distance` and vertical `|player.y - obj.y| <= player_height`
   applies `suction` pull (stopping within `0.8 * combined_radius`), `thrust`

@@ -14,14 +14,16 @@ use std::cell::RefCell;
 
 use crosscom::ComRc;
 use fileformats::pal4::gob::{
-    GobEntry, GobGomTaskProperty as Task, GobMachineProperty as Machine, GobObjectType,
-    GobObstacleProperty as Obstacle, GobProperty,
+    GobCommonProperties, GobEntry, GobGomTaskProperty as Task, GobMachineProperty as Machine,
+    GobObjectType, GobObstacleProperty as Obstacle, GobProperty,
 };
 use radiance::{
     comdef::IEntity,
     math::{Transform, Vec3},
     scene::IEntityExt,
 };
+
+use super::random::Pal4CrtRandom;
 
 const SELF_ROT_EPS: f32 = 1e-4;
 const THRUST_DECAY: f32 = 0.75;
@@ -60,12 +62,6 @@ pub(crate) struct ObstacleEffectSpec {
     pub(crate) eff_time: f32,
     pub(crate) eff_duration: f32,
     pub(crate) eff_hurt: f32,
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ObstacleStep {
-    pub(crate) linked_touches: Vec<String>,
-    pub(crate) launch_target: Option<(String, Vec3)>,
 }
 
 #[derive(Clone, Debug)]
@@ -177,7 +173,11 @@ pub(crate) struct ObjectObstacle {
     pub(crate) tasks: Vec<ObstacleTask>,
 
     // Runtime state
+    research_count: i32,
+    research_remaining: i32,
+    start_pending: bool,
     running: bool,
+    sampled_waits: Vec<f32>,
     task_index: usize,
     task_elapsed: f32,
     task_duration: f32,
@@ -195,7 +195,6 @@ pub(crate) struct ObjectObstacle {
     touching: bool,
     active_thrust: f32,
     thrust_dir: Vec3,
-    rng_state: u64,
 }
 
 impl ObjectObstacle {
@@ -283,8 +282,8 @@ impl ObjectObstacle {
                         ),
                     }),
                     19 => {
-                        let min_sec = tf(Task::TIME_WAIT_MINVAL, 0.0).max(0.0);
-                        let max_sec = tf(Task::TIME_WAIT_MAXVAL, min_sec).max(min_sec);
+                        let min_sec = tf(Task::TIME_WAIT_MINVAL, 0.0);
+                        let max_sec = tf(Task::TIME_WAIT_MAXVAL, 1.0);
                         tasks.push(ObstacleTask::Wait { min_sec, max_sec });
                     }
                     0 => {
@@ -332,15 +331,14 @@ impl ObjectObstacle {
             }
         }
 
-        let seed = entry
-            .name
-            .to_string()
-            .unwrap_or_default()
-            .bytes()
-            .fold(0x9e37_79b9_7f4a_7c15u64, |acc, b| {
-                acc.wrapping_mul(0x1000_0000_01b3) ^ u64::from(b)
+        let research_count = entry
+            .get_common_property(GobCommonProperties::ResearchNum)
+            .and_then(|property| {
+                property
+                    .value_i32()
+                    .or_else(|| property.value_f32().map(|value| value as i32))
             })
-            | 1;
+            .unwrap_or(1);
 
         Some(RefCell::new(Self {
             self_visible,
@@ -361,7 +359,11 @@ impl ObjectObstacle {
             repeat,
             auto_touch,
             tasks,
+            research_count,
+            research_remaining: research_count,
+            start_pending: auto_touch,
             running: false,
+            sampled_waits: Vec::new(),
             task_index: 0,
             task_elapsed: 0.0,
             task_duration: 0.0,
@@ -379,40 +381,34 @@ impl ObjectObstacle {
             touching: false,
             active_thrust: 0.0,
             thrust_dir: Vec3::new(0.0, 0.0, 0.0),
-            rng_state: seed,
         }))
     }
 
-    pub(crate) fn sample_launch_interval(&mut self, random: &super::random::Pal4CrtRandom) {
+    pub(crate) fn sample_launch_interval(&mut self, random: &Pal4CrtRandom) {
         self.launch_countdown =
             Some(random.tick_seeded_range(self.launch_t_min, self.launch_t_max));
-    }
-
-    fn sample_unit(&mut self) -> f32 {
-        let mut x = self.rng_state;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.rng_state = x;
-        ((x >> 40) as f32) / ((1u32 << 24) as f32)
-    }
-
-    fn sample_range(&mut self, min: f32, max: f32) -> f32 {
-        if max <= min {
-            min
-        } else {
-            min + (max - min) * self.sample_unit()
-        }
     }
 
     pub(crate) fn running(&self) -> bool {
         self.running
     }
 
-    pub(crate) fn start(&mut self, entity: &ComRc<IEntity>) -> bool {
-        if self.tasks.is_empty() {
+    pub(crate) fn start(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) -> bool {
+        if self.running || self.research_remaining == 0 || self.tasks.is_empty() {
             return false;
         }
+        if self.research_remaining > 0 {
+            self.research_remaining -= 1;
+        }
+        self.sampled_waits.clear();
+        self.sampled_waits
+            .extend(self.tasks.iter().map(|task| match task {
+                ObstacleTask::Wait { min_sec, max_sec } => {
+                    random.tick_seeded_range(*min_sec, *max_sec)
+                }
+                _ => 0.0,
+            }));
+        self.start_pending = false;
         self.running = true;
         self.rolling_back = false;
         self.task_index = 0;
@@ -422,6 +418,7 @@ impl ObjectObstacle {
     }
 
     pub(crate) fn cancel(&mut self) {
+        self.start_pending = false;
         self.running = false;
         self.rolling_back = false;
         self.touching = false;
@@ -429,9 +426,16 @@ impl ObjectObstacle {
     }
 
     pub(crate) fn set_active(&mut self, active: bool) {
-        if !active {
-            self.cancel();
-        }
+        self.cancel();
+        self.start_pending = active && self.auto_touch;
+    }
+
+    pub(crate) fn relaunch(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) {
+        // The launcher calls the projectile's ReadProperties before activation and touch.
+        self.sample_launch_interval(random);
+        self.research_remaining = self.research_count;
+        self.cancel();
+        self.start(entity, random);
     }
 
     fn begin_current_task(&mut self, entity: &ComRc<IEntity>) {
@@ -452,8 +456,8 @@ impl ObjectObstacle {
                 apply_pose(entity, pos, rot_deg);
                 self.task_duration = 0.0;
             }
-            ObstacleTask::Wait { min_sec, max_sec } => {
-                self.task_duration = self.sample_range(min_sec, max_sec);
+            ObstacleTask::Wait { .. } => {
+                self.task_duration = self.sampled_waits[self.task_index];
             }
             ObstacleTask::Move { duration, .. } | ObstacleTask::MoveAndSelfRot { duration, .. } => {
                 self.task_duration = duration;
@@ -502,50 +506,60 @@ impl ObjectObstacle {
                 ObstacleTask::StartPose { pos, rot_deg } => {
                     apply_pose(entity, *pos, *rot_deg);
                 }
-                ObstacleTask::Wait { .. }
-                | ObstacleTask::TouchOther { .. }
-                | ObstacleTask::Rollback => {}
+                ObstacleTask::Wait { .. } => {
+                    self.rollback_duration = self.sampled_waits[idx];
+                    self.rollback_elapsed = 0.0;
+                    return;
+                }
+                ObstacleTask::TouchOther { .. } | ObstacleTask::Rollback => {}
             }
         }
-        // Rollback finished: loop back to task 0 (cyclic hazards like lava* and cookie*_1).
         self.rolling_back = false;
-        self.task_index = 0;
-        self.begin_current_task(entity);
+        self.finish_group();
+    }
+
+    pub(crate) fn advance_launch(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        delta_sec: f32,
+    ) -> Option<(String, Vec3)> {
+        let countdown = self.launch_countdown.as_mut()?;
+        if self.launch_name.is_empty() || *countdown <= 0.0 {
+            return None;
+        }
+        *countdown -= delta_sec;
+        if *countdown > 0.0 {
+            return None;
+        }
+        self.launch_countdown = None;
+        Some((
+            self.launch_name.clone(),
+            entity.transform().borrow().position(),
+        ))
     }
 
     pub(crate) fn advance_tasks(
         &mut self,
         entity: &ComRc<IEntity>,
         delta_sec: f32,
-    ) -> ObstacleStep {
-        let mut step = ObstacleStep::default();
+        random: &Pal4CrtRandom,
+    ) -> Vec<String> {
+        let mut linked_touches = Vec::new();
         if !delta_sec.is_finite() || delta_sec <= 0.0 {
-            return step;
-        }
-
-        if !self.launch_name.is_empty()
-            && let Some(countdown) = self.launch_countdown.as_mut()
-            && *countdown > 0.0
-        {
-            *countdown -= delta_sec;
-            if *countdown <= 0.0 {
-                let pos = entity.transform().borrow().position();
-                step.launch_target = Some((self.launch_name.clone(), pos));
-                self.launch_countdown = None;
-            }
+            return linked_touches;
         }
 
         if !self.running {
-            if self.auto_touch && !self.tasks.is_empty() {
-                self.start(entity);
-            } else {
-                return step;
+            if self.start_pending {
+                self.start_pending = false;
+                self.start(entity, random);
             }
+            return linked_touches;
         }
 
         if self.rolling_back {
             self.advance_rollback(entity, delta_sec);
-            return step;
+            return linked_touches;
         }
 
         let mut remaining = delta_sec;
@@ -563,16 +577,16 @@ impl ObjectObstacle {
                     self.advance_to_next_task(entity);
                 }
                 ObstacleTask::TouchOther { target } => {
-                    step.linked_touches.push(target);
+                    linked_touches.push(target);
                     self.advance_to_next_task(entity);
                 }
                 ObstacleTask::Wait { .. } => {
-                    let left = (self.task_duration - self.task_elapsed).max(0.0);
-                    if remaining < left {
-                        self.task_elapsed += remaining;
+                    let elapsed = f64::from(self.task_elapsed) + f64::from(remaining);
+                    if elapsed <= f64::from(self.task_duration) {
+                        self.task_elapsed = elapsed as f32;
                         break;
                     }
-                    remaining -= left;
+                    remaining -= (self.task_duration - self.task_elapsed).max(0.0);
                     self.advance_to_next_task(entity);
                 }
                 ObstacleTask::Move { target, .. } => {
@@ -639,10 +653,18 @@ impl ObjectObstacle {
                 }
             }
         }
-        step
+        linked_touches
     }
 
     fn advance_rollback(&mut self, entity: &ComRc<IEntity>, delta_sec: f32) {
+        if matches!(self.tasks[self.rollback_index], ObstacleTask::Wait { .. }) {
+            let elapsed = f64::from(self.rollback_elapsed) + f64::from(delta_sec);
+            self.rollback_elapsed = elapsed as f32;
+            if elapsed > f64::from(self.rollback_duration) {
+                self.begin_next_rollback_step(entity);
+            }
+            return;
+        }
         self.rollback_elapsed = (self.rollback_elapsed + delta_sec).min(self.rollback_duration);
         let t = if self.rollback_duration > 0.0 {
             (self.rollback_elapsed / self.rollback_duration).clamp(0.0, 1.0)
@@ -664,15 +686,15 @@ impl ObjectObstacle {
     fn advance_to_next_task(&mut self, entity: &ComRc<IEntity>) {
         self.task_index += 1;
         if self.task_index >= self.tasks.len() {
-            if self.repeat {
-                self.task_index = 0;
-                self.begin_current_task(entity);
-            } else {
-                self.running = false;
-            }
+            self.finish_group();
         } else {
             self.begin_current_task(entity);
         }
+    }
+
+    fn finish_group(&mut self) {
+        self.running = false;
+        self.start_pending = self.repeat && self.research_remaining != 0;
     }
 
     /// Evaluates proximity suction, thrust (with 0.75 decay), and effect triggers
@@ -898,14 +920,80 @@ mod tests {
             .unwrap()
             .into_inner();
         let entity = CoreEntity::create("proj".to_owned(), true);
-        assert!(obs.start(&entity));
-        obs.advance_tasks(&entity, 0.5);
+        let random = Pal4CrtRandom::new();
+        assert!(obs.start(&entity, &random));
+        obs.advance_tasks(&entity, 0.5, &random);
         let pos = entity.transform().borrow().position();
         assert!((pos.z - 50.0).abs() < 1e-3, "direct mode moves along +Z");
-        obs.advance_tasks(&entity, 0.5);
+        obs.advance_tasks(&entity, 0.5, &random);
         let pos = entity.transform().borrow().position();
         assert!((pos.z - 100.0).abs() < 1e-3);
         assert!(!obs.running());
+    }
+
+    #[test]
+    fn obstacle_waits_sample_at_group_start_and_reuse_samples_during_rollback() {
+        let random = Pal4CrtRandom::new();
+        random.set_seed_override(Some(0));
+        *random.state() = 1;
+        let entry = sample_obstacle_entry(vec![]);
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        obstacle.research_remaining = 2;
+        obstacle.repeat = true;
+        obstacle.tasks = vec![
+            ObstacleTask::Wait {
+                min_sec: 1.0,
+                max_sec: 1.0,
+            },
+            ObstacleTask::Wait {
+                min_sec: 2.0,
+                max_sec: 2.0,
+            },
+            ObstacleTask::Rollback,
+        ];
+        let entity = CoreEntity::create("wait_obstacle".to_owned(), true);
+        assert!(obstacle.start(&entity, &random));
+        assert_eq!(*random.state(), 0xc823_f683);
+        assert!(!obstacle.start(&entity, &random));
+        obstacle.advance_tasks(&entity, 1.0, &random);
+        assert_eq!(obstacle.task_index, 0, "equality does not finish a wait");
+        obstacle.advance_tasks(&entity, 2.25, &random);
+        assert!(obstacle.rolling_back);
+        obstacle.advance_tasks(&entity, 2.0, &random);
+        assert_eq!(obstacle.rollback_index, 1);
+        obstacle.advance_tasks(&entity, 0.25, &random);
+        obstacle.advance_tasks(&entity, 1.25, &random);
+        assert!(!obstacle.running());
+        assert_eq!(
+            *random.state(),
+            0xc823_f683,
+            "rollback only copies durations"
+        );
+        obstacle.advance_tasks(&entity, 0.25, &random);
+        assert!(obstacle.running());
+        assert_eq!(*random.state(), 0xe784_7115, "repeat builds a fresh group");
+        obstacle.cancel();
+        assert!(!obstacle.start(&entity, &random));
+        assert_eq!(
+            *random.state(),
+            0xe784_7115,
+            "exhausted touch does not draw"
+        );
+
+        obstacle.relaunch(&entity, &random);
+        assert!(obstacle.running());
+        let reference = Pal4CrtRandom::new();
+        *reference.state() = 0xe784_7115;
+        for _ in 0..3 {
+            reference.script_integer(0, 100);
+        }
+        assert_eq!(
+            *random.state(),
+            *reference.state(),
+            "target property read precedes its two waits"
+        );
     }
 
     #[test]
@@ -922,7 +1010,7 @@ mod tests {
         let mut obs = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
             .unwrap()
             .into_inner();
-        let random = super::super::random::Pal4CrtRandom::new();
+        let random = Pal4CrtRandom::new();
         random.set_seed_override(Some(1));
         obs.sample_launch_interval(&random);
         assert_eq!(*random.state(), 0x0029_e2c0);
@@ -932,17 +1020,17 @@ mod tests {
             .borrow_mut()
             .set_position(&Vec3::new(10.0, 0.0, 20.0));
 
-        assert!(obs.advance_tasks(&entity, 1.0).launch_target.is_none());
-        let fired = obs.advance_tasks(&entity, 1.0).launch_target.unwrap();
+        assert!(obs.advance_launch(&entity, 1.0).is_none());
+        let fired = obs.advance_launch(&entity, 1.0).unwrap();
         assert_eq!(fired.0, "cookie01_2");
         assert!((fired.1.x - 10.0).abs() < 1e-3 && (fired.1.z - 20.0).abs() < 1e-3);
         assert_eq!(random.script_integer(0, 100), 67);
         obs.set_active(false);
         obs.set_active(true);
-        assert!(obs.advance_tasks(&entity, 2.0).launch_target.is_none());
+        assert!(obs.advance_launch(&entity, 2.0).is_none());
         obs.sample_launch_interval(&random);
         assert_eq!(random.script_integer(0, 100), 67);
-        assert!(obs.advance_tasks(&entity, 2.0).launch_target.is_some());
+        assert!(obs.advance_launch(&entity, 2.0).is_some());
 
         let hit =
             obs.apply_player_interaction(&entity, Vec3::new(10.0, 0.0, 30.0), 10.0, 50.0, 0.5);
@@ -975,7 +1063,8 @@ mod tests {
         ];
         let mut total = 0usize;
         let mut saw_cookie_launcher = false;
-        let random = super::super::random::Pal4CrtRandom::new();
+        let mut saw_wait = false;
+        let random = Pal4CrtRandom::new();
         random.set_seed_override(Some(1));
         for (scene, block) in blocks {
             let gob = GobFile::read(&mut std::io::Cursor::new(
@@ -994,17 +1083,26 @@ mod tests {
                 *random.state() = 0x1234_5678;
                 obstacle.sample_launch_interval(&random);
                 assert_eq!(*random.state(), 0x0029_e2c0, "{scene}/{block}/{name}");
+                if !saw_wait
+                    && obstacle.research_remaining != 0
+                    && obstacle
+                        .tasks
+                        .iter()
+                        .any(|task| matches!(task, ObstacleTask::Wait { .. }))
+                {
+                    let entity = CoreEntity::create(name.clone(), true);
+                    *random.state() = 0x1234_5678;
+                    assert!(obstacle.start(&entity, &random));
+                    assert_eq!(random.script_integer(0, 100), 67);
+                    saw_wait = true;
+                }
                 if scene == "M17" && block == "1" && name == "cookie01_1" {
                     saw_cookie_launcher = true;
                     let entity = CoreEntity::create(name, true);
                     let duration = obstacle.launch_countdown.unwrap();
                     assert!(duration > 0.0);
                     assert_eq!(
-                        obstacle
-                            .advance_tasks(&entity, duration)
-                            .launch_target
-                            .unwrap()
-                            .0,
+                        obstacle.advance_launch(&entity, duration).unwrap().0,
                         "cookie01_2"
                     );
                 }
@@ -1013,5 +1111,6 @@ mod tests {
         }
         assert_eq!(total, 237);
         assert!(saw_cookie_launcher);
+        assert!(saw_wait);
     }
 }

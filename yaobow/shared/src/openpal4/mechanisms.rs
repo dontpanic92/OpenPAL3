@@ -2088,8 +2088,7 @@ impl Pal4VmContext {
         let player_locked = self.session_handle().borrow().state().player_locked();
         let leader = self.session_handle().borrow().state().leader();
 
-        let mut pending_touches = Vec::new();
-        let mut pending_launches = Vec::new();
+        let random = self.loader.crt_random();
         let mut total_disp = Vec3::new(0.0, 0.0, 0.0);
         let mut triggered_effects = Vec::new();
 
@@ -2116,14 +2115,14 @@ impl Pal4VmContext {
             let Some(obstacle) = component.inner::<Pal4ObjectComponent>().obstacle.as_ref() else {
                 continue;
             };
-            let mut obstacle = obstacle.borrow_mut();
-            let step = obstacle.advance_tasks(&entity, delta_sec);
-            pending_touches.extend(step.linked_touches);
-            if let Some(launch) = step.launch_target {
-                pending_launches.push((component.clone(), launch));
+            let linked_touches = obstacle
+                .borrow_mut()
+                .advance_tasks(&entity, delta_sec, &random);
+            for target in linked_touches {
+                self.touch_object_motion(&target);
             }
             if !player_locked {
-                let impact = obstacle.apply_player_interaction(
+                let impact = obstacle.borrow_mut().apply_player_interaction(
                     &entity,
                     player_pos,
                     player_radius,
@@ -2136,25 +2135,20 @@ impl Pal4VmContext {
                     triggered_effects.push(effect);
                 }
             }
-        }
-
-        for target in pending_touches {
-            self.touch_object_motion(&target);
-        }
-        let random = self.loader.crt_random();
-        for (launcher, (launch_name, pos)) in pending_launches {
+            let Some((launch_name, pos)) = obstacle.borrow_mut().advance_launch(&entity, delta_sec)
+            else {
+                continue;
+            };
             let proj = self.scene.borrow().get_object(&launch_name);
             if let Some(proj) = proj {
                 proj.transform().borrow_mut().set_position(&pos);
                 proj.set_enabled(true);
                 if let Some(comp) = object_component(&proj) {
                     if let Some(obs) = comp.inner::<Pal4ObjectComponent>().obstacle.as_ref() {
-                        obs.borrow_mut().start(&proj);
+                        obs.borrow_mut().relaunch(&proj, &random);
                     }
                 }
-                if let Some(obstacle) = launcher.inner::<Pal4ObjectComponent>().obstacle.as_ref() {
-                    obstacle.borrow_mut().sample_launch_interval(&random);
-                }
+                obstacle.borrow_mut().sample_launch_interval(&random);
             }
         }
 
@@ -2331,7 +2325,7 @@ impl Pal4VmContext {
         }
         if let Some(obstacle) = component.obstacle.as_ref() {
             let mut obstacle = obstacle.borrow_mut();
-            return entity.enabled() && obstacle.start(&entity);
+            return entity.enabled() && obstacle.start(&entity, &self.loader.crt_random());
         }
         if component.object_type() == GobObjectType::FLOAT && !component.platform.get() {
             return false;
