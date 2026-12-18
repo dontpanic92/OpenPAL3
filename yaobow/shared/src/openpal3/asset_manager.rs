@@ -13,7 +13,7 @@ use radiance::rendering::ComponentFactory;
 use radiance::scene::{CoreScene, ISceneExt, SceneLight, SceneLighting};
 use radiance::utils::SeekRead;
 use std::io::BufReader;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{cell::OnceCell, io, rc::Rc};
 
 use crate::GameType;
@@ -236,42 +236,8 @@ impl AssetManager {
 
         let (path, lights) = candidate_paths
             .iter()
-            .find_map(|path| {
-                let mut reader = self.vfs.open(path).ok()?;
-                let mut buf = Vec::new();
-                if io::Read::read_to_end(&mut reader, &mut buf).is_err() {
-                    return None;
-                }
-                match fileformats::pal3::lgt::read_lgt(&mut io::Cursor::new(buf)) {
-                    Ok(lgt) => Some((
-                        path.clone(),
-                        lgt.lights
-                            .iter()
-                            .map(|l| {
-                                let p = l.position();
-                                let mut light = SceneLight::with_range(
-                                    Vec3::new(p[0], p[1], p[2]),
-                                    l.color,
-                                    l.range,
-                                );
-                                let p = l.shader_position();
-                                light.shading = Some(radiance::scene::SceneLightShading {
-                                    position: Vec3::new(p[0], p[1], p[2]),
-                                    diffuse: l.diffuse_color(),
-                                    ambient: l.ambient_color(),
-                                    attenuation: l.attenuation(),
-                                });
-                                light
-                            })
-                            .collect::<Vec<_>>(),
-                    )),
-                    Err(e) => {
-                        log::warn!("Failed to parse {}: {}", path.display(), e);
-                        None
-                    }
-                }
-            })
-            .unwrap_or_else(|| (base_folder.clone(), vec![]));
+            .find_map(|path| self.read_lgt_lights(path).map(|lights| (path, lights)))
+            .unwrap_or_else(|| (&base_folder, vec![]));
 
         let lighting = SceneLighting::new(ambient, lights);
         log::info!(
@@ -282,6 +248,47 @@ impl AssetManager {
         );
         lighting
     }
+
+    pub(crate) fn load_battle_lighting(&self, arena_model_path: &Path) -> SceneLighting {
+        let path = arena_model_path.with_extension("lgt");
+        let Some(lights) = self.read_lgt_lights(&path) else {
+            return SceneLighting::default();
+        };
+        SceneLighting {
+            lights,
+            ..SceneLighting::default()
+        }
+    }
+
+    fn read_lgt_lights(&self, path: &Path) -> Option<Vec<SceneLight>> {
+        let bytes = self.vfs.read_to_end(path).ok()?;
+        let lgt = match fileformats::pal3::lgt::read_lgt(&mut io::Cursor::new(bytes)) {
+            Ok(lgt) => lgt,
+            Err(error) => {
+                log::warn!("Failed to parse {}: {error}", path.display());
+                return None;
+            }
+        };
+        Some(
+            lgt.lights
+                .iter()
+                .map(|l| {
+                    let p = l.position();
+                    let mut light =
+                        SceneLight::with_range(Vec3::new(p[0], p[1], p[2]), l.color, l.range);
+                    let p = l.shader_position();
+                    light.shading = Some(radiance::scene::SceneLightShading {
+                        position: Vec3::new(p[0], p[1], p[2]),
+                        diffuse: l.diffuse_color(),
+                        ambient: l.ambient_color(),
+                        attenuation: l.attenuation(),
+                    });
+                    light
+                })
+                .collect(),
+        )
+    }
+
     pub fn load_sce(&self, cpk_name: &str) -> SceFile {
         // PAL3 keeps each scene's `.sce` in its scene cpk
         // (`/scene/<cpk>/<cpk>.sce`); PAL3A collects them in `sce.cpk`

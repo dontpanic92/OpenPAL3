@@ -11,6 +11,7 @@ use radiance::{
     rendering::{BlendMode, CullMode, DepthMode, SimpleMaterialDef},
     scene::{Camera, CoreEntity, CoreScene},
 };
+use std::path::Path;
 
 use crate::openpal3::{
     asset_manager::AssetManager,
@@ -515,6 +516,8 @@ impl BattleArena {
         )
         .with_context(|| format!("Loading battle arena {}", selection.name))?;
         let scene = CoreScene::create();
+        // Native arena construction loads the light table alongside the POL.
+        scene.set_lighting(assets.load_battle_lighting(Path::new(&path)));
         *scene.camera_mut() = camera;
         scene.set_active(false);
         scene.add_entity(ground);
@@ -1446,6 +1449,38 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_arenas_install_their_full_light_tables() {
+        use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+        use std::rc::Rc;
+
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let config = ArenaConfig::load(&assets).unwrap();
+        for (name, count) in [("z01", 3), ("z12", 19)] {
+            let arena = BattleArena::load(
+                &assets,
+                &config,
+                ArenaSelection {
+                    name: name.into(),
+                    element: 0,
+                },
+                &[None; ACTOR_SLOTS],
+                Camera::new(),
+            )
+            .unwrap();
+            let lighting = arena.scene.lighting();
+            assert_eq!(lighting.lights.len(), count, "{name}");
+            assert!(lighting.lights.iter().all(|light| light.shading.is_some()));
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]
     fn shipped_pal3a_arena_config_and_entry_load() {
         use crate::openpal3::scene::mechanism_tests::UnusedFactory;
@@ -1469,6 +1504,7 @@ mod tests {
                 .expect("PAL3A BattleArena ordinary entry must load");
         assert!(arena.rest_positions[0].is_some());
         assert!(arena.rest_positions[5].is_some());
+        assert!(!arena.scene.lighting().lights.is_empty());
         assert!(entry.advance_to(0.).is_ok());
     }
 }
