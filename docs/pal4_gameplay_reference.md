@@ -8426,12 +8426,19 @@ including repeat enables and re-enables using an existing draw pool. The
 sequence belongs to the scene and is initialized at load. A two-host
 `H_077` test reverses playback order without changing owner order and
 checks the per-host particle samples and the following script roll.
-The bounded `H_187` walls keep their detached particles at the frame
-captured on disable and do not recycle their draw pool until the native
-expiry boundary. A replay during drain starts a separate playback. Drain
-behavior for mixed effects such as `H_077`, unsupported EFT classes,
-other GOB families, late interaction scripts, and a live mixed-frame
-comparison remain open.
+The bounded `H_187` walls and `H_077` dust keep their detached particles
+at the frame captured on disable and do not recycle their draw pool until
+the native expiry boundary. A replay during drain starts a separate
+playback. For `H_077`, disable also cancels the scale and color tasks.
+The cylinder captures its current alpha divided by 0.8 seconds
+(`0x0060bd70`), and each update subtracts that fixed rate from the
+**current byte alpha** (`0x0060c5c0`), truncating and clamping at zero.
+An original cylinder probe with mocked color access and publishing
+produced 123 → 121 → 119 over two 0.01-second ticks with unchanged RGB.
+The shipped `H_077` regression checks the detached fade, stopped scale
+and particle births, overlapping replay, and eventual pool retirement.
+Unsupported EFT classes, other GOB families, late interaction scripts,
+and a live mixed-frame comparison remain open.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame

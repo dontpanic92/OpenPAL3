@@ -898,11 +898,18 @@ impl DustInstance {
     }
 }
 
+struct DrainingDust {
+    instance: DustInstance,
+    remaining: f32,
+    alpha_rate: f32,
+}
+
 struct DustHost {
     random: Rc<super::random::Pal4CrtRandom>,
     definition: Rc<DustDefinition>,
     factory: Rc<dyn ComponentFactory>,
     active: Option<DustInstance>,
+    draining: Vec<DrainingDust>,
     idle: Vec<DustInstance>,
     serial: usize,
 }
@@ -912,6 +919,9 @@ impl Drop for DustHost {
         for instance in self.active.iter_mut().chain(&mut self.idle) {
             instance.hide();
         }
+        for drain in &mut self.draining {
+            drain.instance.hide();
+        }
     }
 }
 
@@ -920,8 +930,25 @@ impl DustHost {
         let frame = *owner.transform().borrow().matrix();
         if let Some(mut instance) = self.active.take() {
             instance.tasks.stop();
-            instance.hide();
-            self.idle.push(instance);
+            if active {
+                instance.hide();
+                self.idle.push(instance);
+            } else {
+                instance.objects.attach(frame);
+                for slot in &mut instance.objects.particles {
+                    slot.runtime.stop_emitting();
+                }
+                self.draining.push(DrainingDust {
+                    remaining: self
+                        .definition
+                        .particles
+                        .iter()
+                        .map(|p| p.prt_life + p.prt_life_bias)
+                        .fold(FADE_TIME, f32::max),
+                    alpha_rate: instance.objects.cylinder.color[3] as f32 / FADE_TIME,
+                    instance,
+                });
+            }
         }
         if active {
             let mut instance = self.idle.pop().unwrap_or_else(|| {
@@ -946,6 +973,27 @@ impl DustHost {
     }
 
     fn advance_particles(&mut self, delta: f32, camera_right: Vec3, camera_up: Vec3) {
+        let mut i = 0;
+        while i < self.draining.len() {
+            let drain = &mut self.draining[i];
+            if drain.remaining <= 0. {
+                let mut instance = self.draining.remove(i).instance;
+                instance.hide();
+                self.idle.push(instance);
+            } else {
+                drain.remaining -= delta;
+                let cylinder = &mut drain.instance.objects.cylinder;
+                if cylinder.visible {
+                    let mut color = cylinder.color;
+                    color[3] = (color[3] as f64 - drain.alpha_rate as f64 * delta as f64) as u8;
+                    cylinder.set_color(color);
+                }
+                drain
+                    .instance
+                    .advance_particles(delta, camera_right, camera_up);
+                i += 1;
+            }
+        }
         let Some(instance) = &mut self.active else {
             return;
         };
@@ -1337,6 +1385,7 @@ impl ObjectEffect {
                     definition: Rc::new(definition),
                     factory: loader.component_factory(),
                     active: None,
+                    draining: Vec::new(),
                     idle: Vec::new(),
                     serial: 0,
                 })),
@@ -2006,6 +2055,7 @@ mod tests {
                 definition: Rc::new(definition),
                 factory: factory.clone(),
                 active: None,
+                draining: Vec::new(),
                 idle: Vec::new(),
                 serial: 0,
             })),
@@ -2068,6 +2118,7 @@ mod tests {
                 definition: effect.dust().definition.clone(),
                 factory: factory.clone(),
                 active: None,
+                draining: Vec::new(),
                 idle: Vec::new(),
                 serial: 0,
             })),
@@ -2118,13 +2169,64 @@ mod tests {
         assert!(a_samples == first && b_samples == second);
         assert_eq!(script, next_script);
 
+        activate(&a, &owner, true);
+        for _ in 0..80 {
+            if a.borrow().dust().active.as_ref().is_some_and(|instance| {
+                instance.objects.cylinder.visible && instance.objects.cylinder.color[3] > 0
+            }) {
+                break;
+            }
+            a.borrow_mut().advance(0.05, &owner);
+        }
         activate(&b, &other_owner, true);
         activate(&a, &owner, false);
+        let before = *random.state();
+        let (color, scale, particle_count) = {
+            let a = a.borrow();
+            let objects = &a.dust().draining[0].instance.objects;
+            assert!(objects.cylinder.visible);
+            assert_eq!(objects.cylinder.color, [251, 238, 0, 254]);
+            (
+                objects.cylinder.color,
+                objects.cylinder.scale,
+                objects
+                    .particles
+                    .each_ref()
+                    .map(|slot| slot.runtime.particles().len()),
+            )
+        };
+        assert!(particle_count.iter().any(|&count| count > 0));
+        a.borrow_mut().advance(0.01, &owner);
+        {
+            let a = a.borrow();
+            let objects = &a.dust().draining[0].instance.objects;
+            assert_eq!(objects.cylinder.scale, scale);
+            assert_eq!(objects.cylinder.color, [color[0], color[1], color[2], 250]);
+            assert_eq!(
+                objects
+                    .particles
+                    .each_ref()
+                    .map(|slot| slot.runtime.particles().len()),
+                particle_count
+            );
+            assert_eq!(*random.state(), before);
+        }
         activate(&a, &owner, true);
         let (a_samples, b_samples, script) = run();
         assert!(a_samples == second && b_samples == first);
         assert_eq!(script, next_script);
-        assert_eq!(factory.0.borrow().len(), 6, "replays reuse both draw pools");
+        assert_eq!(
+            factory.0.borrow().len(),
+            9,
+            "a live drain needs its own draws"
+        );
+
+        let remaining = a.borrow().dust().draining[0].remaining;
+        a.borrow_mut().advance(remaining, &owner);
+        assert_eq!(a.borrow().dust().draining.len(), 1);
+        a.borrow_mut().advance(0., &owner);
+        assert!(a.borrow().dust().draining.is_empty());
+        assert!(!a.borrow().dust().idle[0].objects.cylinder.entity.visible());
     }
 
     #[test]
