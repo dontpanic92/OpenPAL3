@@ -8341,6 +8341,27 @@ is not implied by the cursor fix. Yaobow now starts `OM03` once as a
 nonblocking effect and bypasses the estimated timeout while its owner
 holds it.
 
+The separate `pick` marker also starts once. The `push 1` at
+`0x0052b2f6` is consumed by string allocation, not by the actor virtual.
+Slot `+0x180` (`0x0052dff0`) passes the repeat count of 1 itself to
+attached registration `0x00630170`, which stores it at `0x006303ce`.
+Executing the highlight and virtual instructions with allocation and
+context leaves stubbed confirmed the `pick` name, count 1 and flag 0.
+The shipped root indefinitely plays `pick_1`, which owns three
+`StripObject`s. On a target switch the original deselects the old actor
+before selecting the new one (`0x0053b7f9`, `0x0053b805`).
+
+Deselection detaches `pick` at its last world frame (`0x00639b60`).
+The root destroys its tasks, recursively drains `pick_1`, and immediately
+relinquishes the selection handle. The strip trail tasks lose their
+afterimages on teardown; the source strips retain their pose and fade for
+the 0.8-second manager tail. The native strip callbacks (`0x00617d00`,
+`0x00618c80`) turned alpha 100 into 87, 74, and 0 over updates of 0.1,
+0.1, and 0.6 seconds without changing RGB. The manager polls the stored
+countdown before updating objects (`0x006312a0`), allowing the final object
+tick before releasing on the next poll. Yaobow now lets the detached
+marker tail coexist with a replacement rather than stopping it abruptly.
+
 The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
 (`0x0058e0e4`) and dispatches `TimeScript` (`0x0058e0f5`) before its
 conditional scene update (`0x0058e13f`). `TimeScript` accumulates time

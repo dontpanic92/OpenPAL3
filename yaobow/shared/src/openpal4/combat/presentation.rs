@@ -2577,7 +2577,7 @@ impl CombatPresentation {
 
         let Some((target_id, pos, facing_target)) = target_info else {
             if self.highlighted_eft_target.take().is_some() {
-                self.eft_player.stop_tag(TARGET_PICK_TAG);
+                self.eft_player.drain_tag(TARGET_PICK_TAG);
                 self.eft_player.stop_tag(TARGET_CURSOR_TAG);
             }
             if let Some(ref ring) = self.target_ring {
@@ -2589,7 +2589,9 @@ impl CombatPresentation {
         let cursor_pos = native_target_cursor_pos(pos, DEFAULT_ACTOR_HEAD_HEIGHT);
         if self.highlighted_eft_target != Some(target_id) {
             self.highlighted_eft_target = Some(target_id);
-            let _ = self.eft_player.play_looping_tagged(
+            self.eft_player.drain_tag(TARGET_PICK_TAG);
+            self.eft_player.stop_tag(TARGET_CURSOR_TAG);
+            let _ = self.eft_player.play_owner_managed_tagged(
                 TARGET_PICK_TAG,
                 "pick",
                 pos,

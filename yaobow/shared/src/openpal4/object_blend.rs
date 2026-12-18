@@ -1011,6 +1011,54 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_pick_strips_drain_alongside_a_replacement_marker() {
+        use crate::openpal4::combat::eft_player::EftCombatPlayer;
+        use radiance::{
+            math::Vec3,
+            scene::{CoreScene, ISceneExt},
+        };
+
+        let (_, loader) = original_eft_test_loader();
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let old_pos = Vec3::new(0., 20., 0.);
+        let new_pos = Vec3::new(100., 20., 0.);
+        assert!(
+            player.play_owner_managed_tagged("pick", "pick", old_pos, old_pos, &scene, &loader)
+        );
+        scene.load();
+        for _ in 0..4 {
+            player.update(0.1);
+        }
+        let old_strips = scene.root_entities();
+        assert_eq!(old_strips.len(), 3);
+        assert!(old_strips.iter().any(|strip| strip.visible()));
+
+        player.drain_tag("pick");
+        assert!(!player.has_tag("pick"));
+        assert!(
+            player.play_owner_managed_tagged("pick", "pick", new_pos, new_pos, &scene, &loader)
+        );
+        player.update(0.2);
+        assert!(old_strips.iter().any(|strip| strip.visible()));
+        assert!(player.has_visible_tag_geometry("pick"));
+        assert!(!player.has_blocking_effect());
+
+        player.update(0.6);
+        assert_eq!(
+            player.active_count(),
+            2,
+            "expiry is checked before the update"
+        );
+        player.update(0.0);
+        assert_eq!(player.active_count(), 1);
+        assert!(old_strips.iter().all(|strip| !strip.visible()));
+        assert!(player.has_visible_tag_geometry("pick"));
+        scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_m17_callback_models_support_native_color_without_changing_shared_materials() {
         use crate::loaders::{
             Pal4TextureResolver,

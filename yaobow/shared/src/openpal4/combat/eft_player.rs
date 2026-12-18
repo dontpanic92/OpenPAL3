@@ -755,7 +755,7 @@ impl EftCombatPlayer {
 
     /// Plays a non-blocking, looping tagged `.eft` script (replacing any existing
     /// instance with the same `tag`). Used for persistent UI/selection markers
-    /// such as `pick.eft` and per-actor status/weapon auras.
+    /// such as per-actor status/weapon auras.
     pub fn play_looping_tagged(
         &mut self,
         tag: &str,
@@ -895,6 +895,17 @@ impl EftCombatPlayer {
         }
     }
 
+    /// Detach the owner and let the existing objects drain at their last anchor.
+    pub(crate) fn drain_tag(&mut self, tag: &str) {
+        for inst in &mut self.active {
+            if inst.tag.as_deref() == Some(tag) {
+                inst.tag = None;
+                stop_instance_cameras(inst, &mut self.pending_camera_restore);
+                begin_instance_drain(inst);
+            }
+        }
+    }
+
     fn play_internal(
         &mut self,
         tag: Option<&str>,
@@ -922,8 +933,17 @@ impl EftCombatPlayer {
         };
 
         // Keep untagged VFX instances bounded so heavy AoE spells never stall rendering.
-        if tag.is_none() && self.active.iter().filter(|i| i.tag.is_none()).count() >= 6 {
-            if let Some(pos) = self.active.iter().position(|i| i.tag.is_none()) {
+        let is_untagged_one_shot =
+            |inst: &ActiveEftInstance| inst.tag.is_none() && inst.drain.is_none();
+        if tag.is_none()
+            && self
+                .active
+                .iter()
+                .filter(|i| is_untagged_one_shot(i))
+                .count()
+                >= 6
+        {
+            if let Some(pos) = self.active.iter().position(is_untagged_one_shot) {
                 let oldest = self.active.remove(pos);
                 self.release_instance(oldest);
             }
@@ -1323,6 +1343,16 @@ impl EftCombatPlayer {
         };
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
+            if let Some(drain) = inst.drain.as_mut() {
+                // Native manager polls the stored countdown before the object pass.
+                if drain.duration <= 0.0 {
+                    finished_indices.push(inst_idx);
+                    continue;
+                }
+                drain.duration -= dt;
+                update_instance(inst, dt, cam_right, cam_up, &mut out, None);
+                continue;
+            }
             let has_looping_track = inst
                 .effect
                 .tasks
@@ -1335,7 +1365,7 @@ impl EftCombatPlayer {
                 } else {
                     auto_retire
                 };
-            if poll_group && inst.drain.is_none() {
+            if poll_group {
                 if !inst.prepared {
                     if inst.looping {
                         restart_instance(inst);
@@ -1354,13 +1384,7 @@ impl EftCombatPlayer {
             let camera_start = out.camera_writes.len();
             update_instance(inst, dt, cam_right, cam_up, &mut out, None);
 
-            if inst.drain.is_some() {
-                if drain_finished(inst) {
-                    stop_instance_cameras(inst, out.active_camera);
-                    out.camera_writes.truncate(camera_start);
-                    finished_indices.push(inst_idx);
-                }
-            } else if !poll_group && inst.looping {
+            if !poll_group && inst.looping {
                 if inst.duration > 0.0
                     && inst.age >= inst.duration
                     && tasks_allow_retirement(inst)
@@ -1602,7 +1626,14 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
             _ => EFT_OBJECT_FADE_DURATION,
         };
         duration = duration.max(tail);
-        alpha_rates.push(obj.cur_color[3] / EFT_OBJECT_FADE_DURATION);
+        let alpha = if matches!(def.kind, EftObjectKind::Strip(_)) {
+            // The strip's trail task owns its clones; destroying it leaves only the source strip.
+            obj.particles.clear();
+            (obj.cur_color[3] * 255.0).round()
+        } else {
+            obj.cur_color[3]
+        };
+        alpha_rates.push(alpha / EFT_OBJECT_FADE_DURATION);
         if matches!(def.kind, EftObjectKind::DynamicStrip(_)) {
             obj.visible = false;
         }
@@ -1614,10 +1645,6 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         alpha_rates,
     });
     duration
-}
-
-fn drain_finished(inst: &ActiveEftInstance) -> bool {
-    inst.drain.as_ref().is_some_and(|d| d.elapsed >= d.duration)
 }
 
 fn task_runs_until_stopped(task: &fileformats::pal4::eft::EftTask) -> bool {
@@ -1765,7 +1792,13 @@ fn update_instance(
     // this frame spawns new ones.
     for (obj_idx, obj) in inst.objects.iter_mut().enumerate() {
         if let Some(drain) = inst.drain.as_ref() {
-            if !matches!(
+            if matches!(inst.effect.objects[obj_idx].kind, EftObjectKind::Strip(_)) {
+                let alpha = (obj.cur_color[3] * 255.0).round() as f64;
+                obj.cur_color[3] = (alpha - f64::from(drain.alpha_rates[obj_idx]) * f64::from(dt))
+                    .max(0.0)
+                    .trunc() as f32
+                    / 255.0;
+            } else if !matches!(
                 inst.effect.objects[obj_idx].kind,
                 EftObjectKind::Particle(_)
                     | EftObjectKind::DynamicStrip(_)
