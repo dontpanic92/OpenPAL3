@@ -1763,7 +1763,7 @@ impl CombatPresentation {
                     }
                 }
                 CombatEvent::CombatantDefeated { id, .. } => {
-                    // onDie walks the skill-ID tree in order before clearing its handles.
+                    // Exact row removals arrived above; full removal sweeps residual handles.
                     self.active_status_efts.retain(|&(actor_id, skill_id), _| {
                         if actor_id != *id {
                             return true;

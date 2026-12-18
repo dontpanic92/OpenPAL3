@@ -635,18 +635,7 @@ impl Combatant {
         }
         // `cbActionSequence::onActionTakerDead` (`0x00527e30`) /
         // `cbActionSequence::onActionTakerAlive` (`0x00527da0`): reset ATB on death and revive.
-        // `cbActor::onDie` (`0x0052db50..0x0052dc93`): dying clears all active timed statuses
-        // (`[ebp + 0x344]`, preserving everlasting `remaining_turns < 0` passive buffs) and
-        // clears defending/action flags (`[ebp + 0x340] = 0`).
-        // When `EAST_F == 1` (`0x52ea80..0x52eaf0`), `setStateE(3)` intercepts death before
-        // `onDie`, so skip death cleanup here and let `try_auto_revive` restore full HP.
-        if before > 0 && self.hp == 0 {
-            if !self.has_auto_revive() {
-                self.atb_progress = 0.0;
-                self.defending = false;
-                self.statuses.retain(|s| s.remaining_turns < 0);
-            }
-        } else if before == 0 && self.hp > 0 {
+        if before == 0 && self.hp > 0 {
             self.atb_progress = 0.0;
         }
         self.hp - before

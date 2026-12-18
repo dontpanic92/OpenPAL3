@@ -2301,11 +2301,7 @@ impl BattleSimulation {
     /// Skill `7432` (`0x1d08`); also records `PrizeCategory::Revive`
     /// (`0x573e00` -> `0x573e30(9, 1)`) for Player actors. Returns `true` if death was
     /// intercepted (actor remains alive with ATB and other buffs intact).
-    pub(super) fn try_auto_revive(
-        &mut self,
-        target_id: CombatantId,
-        events: &mut Vec<CombatEvent>,
-    ) -> bool {
+    fn try_auto_revive(&mut self, target_id: CombatantId, events: &mut Vec<CombatEvent>) -> bool {
         let Some(tgt) = self.combatant_mut(target_id) else {
             return false;
         };
@@ -2347,11 +2343,21 @@ impl BattleSimulation {
         attacker_id: Option<CombatantId>,
         events: &mut Vec<CombatEvent>,
     ) -> bool {
+        self.apply_hp_change(target_id, -damage, attacker_id, events)
+    }
+
+    pub(super) fn apply_hp_change(
+        &mut self,
+        target_id: CombatantId,
+        delta: i32,
+        attacker_id: Option<CombatantId>,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
         let Some(tgt) = self.combatant_mut(target_id) else {
             return false;
         };
         let was_alive = tgt.alive();
-        let delta = tgt.apply_hp_delta(-damage);
+        let delta = tgt.apply_hp_delta(delta);
         let new_hp = tgt.hp;
         let side = tgt.side;
         events.push(CombatEvent::HpChanged {
@@ -2362,6 +2368,21 @@ impl BattleSimulation {
         if was_alive && new_hp <= 0 {
             if self.try_auto_revive(target_id, events) {
                 return false;
+            }
+            if let Some(tgt) = self.combatant_mut(target_id) {
+                // Knockout (0x52bef0 -> 0x5889b0) drains timed rows, then
+                // everlasting rows, before publishing defeat. Retain the
+                // passive modifiers that the game rebuilds after the drain.
+                for everlasting in [false, true] {
+                    for status in &tgt.statuses {
+                        if (status.remaining_turns < 0) == everlasting {
+                            events.push(super::skills::status_expired(target_id, status));
+                        }
+                    }
+                }
+                tgt.statuses.retain(|s| s.remaining_turns < 0);
+                tgt.atb_progress = 0.0;
+                tgt.defending = false;
             }
             if side == CombatSide::Enemy {
                 self.prize_tracker.record(PrizeCategory::MonsterDead);
@@ -2476,13 +2497,8 @@ impl BattleSimulation {
                         }
                     }
                 }
-            } else if let Some(c) = self.combatant_mut(actor_id) {
-                let applied = c.apply_hp_delta(delta);
-                events.push(CombatEvent::HpChanged {
-                    target: actor_id,
-                    delta: applied,
-                    new_hp: c.hp,
-                });
+            } else {
+                self.apply_hp_change(actor_id, delta, None, events);
             }
         }
         events.extend(expired);
@@ -3116,32 +3132,80 @@ mod tests {
     }
 
     #[test]
-    fn death_and_revive_reset_atb_to_zero() {
+    fn lethal_reversed_heal_expires_statuses_before_defeat_and_resets_atb() {
         use crate::openpal4::combat::state::ActiveStatus;
+        use crate::openpal4::gameplay::SkillDefinition;
         let mut c = make_combatant(0, CombatSide::Player, 50, 200, 30);
         c.atb_progress = 0.85;
         c.defending = true;
         c.rage = 45;
-        c.statuses.push(ActiveStatus {
-            kind: StatusKind::FirePoison,
-            remaining_turns: 3,
-            ..Default::default()
-        });
-        c.statuses.push(ActiveStatus {
-            kind: StatusKind::StatMod,
-            remaining_turns: -1, // everlasting equipment passive
-            ..Default::default()
-        });
-        // Death resets ATB to 0.0 (`0x527e30`), clears timed statuses and defending
-        // (`cbActor::onDie`, `0x52db50`), and preserves everlasting passives and rage.
-        c.apply_hp_delta(-200);
+        for (skill_id, kind, remaining_turns) in [
+            (30, StatusKind::AirPoison, 3),
+            (20, StatusKind::StatMod, -1),
+            (10, StatusKind::StatMod, 2),
+        ] {
+            c.statuses.push(ActiveStatus {
+                skill_id,
+                kind,
+                remaining_turns,
+                ..Default::default()
+            });
+        }
+        let mut gameplay = GameplayCatalog::default();
+        gameplay.skills.insert(
+            7200,
+            SkillDefinition {
+                kind: 0,
+                function: 9118,
+                trigger: 2,
+                duration: 0,
+                parameters: [1.0, 0.0, 0.0, 2.0, 300.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(CombatCatalog::default()),
+            vec![c, make_combatant(1, CombatSide::Player, 50, 200, 30)],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        sim.apply_skill_chain(1, 7200, None, 0.0, &[0], &mut events);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                CombatEvent::HpChanged {
+                    target: 0,
+                    new_hp: 0,
+                    ..
+                },
+                CombatEvent::StatusExpired {
+                    target: 0,
+                    skill_id: 30,
+                    ..
+                },
+                CombatEvent::StatusExpired {
+                    target: 0,
+                    skill_id: 10,
+                    ..
+                },
+                CombatEvent::StatusExpired {
+                    target: 0,
+                    skill_id: 20,
+                    ..
+                },
+                CombatEvent::CombatantDefeated { id: 0, by: None },
+            ]
+        ));
+        let c = sim.combatant_mut(0).unwrap();
         assert_eq!(c.hp, 0);
         assert_eq!(c.atb_progress, 0.0);
         assert!(!c.defending);
         assert_eq!(c.rage, 45);
-        assert!(!c.has_status(StatusKind::FirePoison));
         assert_eq!(c.statuses.len(), 1);
-        assert_eq!(c.statuses[0].remaining_turns, -1);
+        assert_eq!(c.statuses[0].skill_id, 20);
 
         // Even if ATB had any stale value while dead, revive resets ATB to 0.0 (`onActionTakerAlive`, `0x527da0`).
         c.atb_progress = 0.5;

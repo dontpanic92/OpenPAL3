@@ -8508,10 +8508,17 @@ manager shutdown (`0x005b5549` → `0x006359b0`) separately clears the
 cache. The original's special cache reset entry (`0x00635880`) and its
 invocation conditions still need verification.
 
-On ordinary death the actor walks its skill-ID effect tree in ascending
-order, hard-stops each handle, then erases the tree
-(`0x0052db59..0x0052dc4c`). Auto-revive bypasses that sweep: it clears
-`EAST_F`, restores HP, then removes only skill `7432` by ID
+Ordinary knockout (`0x0052bef0`) drains the timed status list and then
+the everlasting list, in vector order within each
+(`0x0053949e` → `0x005889b0`). Each removed row invokes `0x0052c320`
+→ `0x0052e5f0` to stop its exact attachment before the knockout
+notification. A probe of the native drain with synthetic rows
+confirmed that it does not sort by skill ID. Full actor removal
+separately sweeps remaining handles in ascending skill-ID order
+(`0x0052db59..0x0052dc4c`). Yaobow emits the ordered removals but retains
+passive modifiers rather than replaying native equipment reapplication.
+Auto-revive bypasses the drain: it clears `EAST_F`, restores HP, then
+removes only skill `7432` by ID
 (`0x0052ea90..0x0052eae1` → `0x00588540`).
 
 All three resolved status effects use `hook_ef_pos`, so their roots

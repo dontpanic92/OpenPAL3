@@ -265,20 +265,7 @@ fn execute_single_skill(
                             } else {
                                 amount.round() as i32
                             };
-                            let mut hit_zero = false;
-                            if let Some(t) = sim.combatant_mut(tid) {
-                                let was_alive = t.alive();
-                                let applied = t.apply_hp_delta(delta);
-                                hit_zero = was_alive && t.hp <= 0;
-                                events.push(CombatEvent::HpChanged {
-                                    target: tid,
-                                    delta: applied,
-                                    new_hp: t.hp,
-                                });
-                            }
-                            if hit_zero {
-                                sim.try_auto_revive(tid, events);
-                            }
+                            sim.apply_hp_change(tid, delta, None, events);
                             instant_applied = true;
                         }
                         3 => {
@@ -435,14 +422,7 @@ fn execute_single_skill(
                     let drain = (tgt.stats.max_hp as f32 * p[1]) as i32;
                     if drain > 0 {
                         sim.apply_damage(tid, drain, Some(caster_id), events);
-                        if let Some(c) = sim.combatant_mut(caster_id) {
-                            let healed = c.apply_hp_delta(drain);
-                            events.push(CombatEvent::HpChanged {
-                                target: caster_id,
-                                delta: healed,
-                                new_hp: c.hp,
-                            });
-                        }
+                        sim.apply_hp_change(caster_id, drain, None, events);
                     }
                 }
                 if p[2] > 0.0 {
@@ -752,14 +732,7 @@ fn execute_single_skill(
                     // `9116`, HP loss is inverted into HP recovery (`cur_hp + |dmg|`).
                     let heal = out.target_damage.max(0);
                     if heal > 0 {
-                        if let Some(t) = sim.combatant_mut(tid) {
-                            let applied = t.apply_hp_delta(heal);
-                            events.push(CombatEvent::HpChanged {
-                                target: tid,
-                                delta: applied,
-                                new_hp: t.hp,
-                            });
-                        }
+                        sim.apply_hp_change(tid, heal, None, events);
                     }
                 } else {
                     sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
@@ -1284,16 +1257,8 @@ pub(super) fn apply_9118_direct(
                     };
                     let scaled = raw_delta * tgt.heal_hp_mult();
                     let delta = scaled.round() as i32;
-                    if delta < 0 {
-                        sim.apply_damage(tid, -delta, None, events);
-                    } else if delta > 0 {
-                        let applied = tgt.apply_hp_delta(delta);
-                        let new_hp = tgt.hp;
-                        events.push(CombatEvent::HpChanged {
-                            target: tid,
-                            delta: applied,
-                            new_hp,
-                        });
+                    if delta != 0 {
+                        sim.apply_hp_change(tid, delta, None, events);
                     }
                 } else if stat_code == 6 {
                     let raw_delta = match mode {
