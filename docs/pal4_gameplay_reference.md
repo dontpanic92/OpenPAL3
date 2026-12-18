@@ -8328,9 +8328,18 @@ following frame and can delay its own authored restore. Yaobow uses
 the sampled scale for combat presentation timers, EFT playback, and
 simulation ticks. `H_TY06.1` starts at `0.04` and explicitly restores
 `1.0` after its predecessor completes and the scaled delay elapses.
+Combat actor skeletal playback uses the same sampled delta.
+`0x00575333` reaches the active actor model through `0x0052b6a0`;
+the model callback (`0x0052a960`) forwards the delta to both its
+model update (`0x006668d0`) and skeletal animation/marker update
+(`0x00668280`). A native dispatch probe captured both arguments at
+normal, slowed, and zero delta. Alternate action models replace the
+updated model pointer (`0x005393bd`). In Yaobow, the scene updates
+after the director, so base and alternate combat armatures share the
+director's frame-start rate; bones, mirrored sockets, and markers
+advance together. World actors and frame-driven props are unchanged.
 The separate native `tms`/`rtm` message handler (`0x00556570` /
-`0x0055659d`) and skeletal playback integration are not covered by
-this EFT task implementation.
+`0x0055659d`) remains outside this EFT implementation.
 
 `CameraStart` is a permission probability for the effect, not a task
 start time. The reader (`0x00628d57..0x00628dd9`) defaults it to 1 and

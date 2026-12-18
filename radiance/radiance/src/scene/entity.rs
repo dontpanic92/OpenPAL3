@@ -236,7 +236,7 @@ impl CoreEntity {
         };
         // Skin meshes live on descendants. Publish the detached pose before
         // either they or the mirrored attachment frames consume it.
-        let notify = armature.as_ref().is_some_and(|armature| {
+        let animation_delta = armature.as_ref().and_then(|armature| {
             armature
                 .inner::<ArmatureComponent>()
                 .advance_pose(delta_sec)
@@ -250,10 +250,10 @@ impl CoreEntity {
                 if id == IArmatureComponent::uuid()
                     && let Some(armature) = &armature
                 {
-                    if notify {
+                    if let Some(animation_delta) = animation_delta {
                         armature
                             .inner::<ArmatureComponent>()
-                            .dispatch_events(delta_sec);
+                            .dispatch_events(animation_delta);
                     }
                 } else {
                     component.on_updating(delta_sec);

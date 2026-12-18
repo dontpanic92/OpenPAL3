@@ -315,6 +315,15 @@ fn descendant_skin_update_reads_the_same_pose_as_the_socket() {
     assert!((pose[0][3] - 4.0).abs() < 1e-5);
     assert!((pose[1][0].abs() - 1.0).abs() < 1e-5);
     assert_eq!(pose.floats(), socket.world_transform().matrix().floats());
+
+    armature
+        .inner::<ArmatureComponent>()
+        .bind_playback_rate(Rc::new(Cell::new(0.25)));
+    actor.update(0.5);
+    actor.update_world_transform(&Transform::new());
+    let pose = sampled.borrow().unwrap();
+    assert!((pose[0][3] - 5.0).abs() < 1e-5);
+    assert_eq!(pose.floats(), socket.world_transform().matrix().floats());
 }
 
 #[test]

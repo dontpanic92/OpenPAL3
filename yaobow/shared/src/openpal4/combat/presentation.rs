@@ -1,6 +1,7 @@
 //! 3D combat arena presentation, actor animations, dynamic camera, and SFX/VFX.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashMap},
     path::Path,
     rc::Rc,
@@ -12,7 +13,8 @@ use fileformats::rwbs::read_dff;
 use mini_fs::MiniFs;
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, Codec},
-    comdef::{IEntity, IEntityExt, IScene, ISceneExt},
+    comdef::{IArmatureComponent, IEntity, IEntityExt, IScene, ISceneExt},
+    components::mesh::skinned_mesh::ArmatureComponent,
     math::{Mat44, Transform, Vec2, Vec3},
     rendering::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram, TextureStore,
@@ -562,6 +564,7 @@ pub struct CombatPresentation {
     /// Active command-input party member driving `CA15..CA18` (`re_start_ui_control` `0x53cdf0`).
     ui_control_actor: Option<CombatantId>,
     pub eft_player: EftCombatPlayer,
+    actor_playback_rate: Rc<Cell<f32>>,
     overview_cam_pos: Vec3,
     overview_cam_target: Vec3,
     cam_pos: Vec3,
@@ -632,6 +635,7 @@ impl CombatPresentation {
             highlighted_eft_target: None,
             ui_control_actor: None,
             eft_player: EftCombatPlayer::new(),
+            actor_playback_rate: Rc::new(Cell::new(1.0)),
             overview_cam_pos: overview_pos,
             overview_cam_target: overview_target,
             cam_pos: overview_pos,
@@ -871,6 +875,7 @@ impl CombatPresentation {
                 entity.attach(shadow);
             }
 
+            bind_actor_playback_rate(&entity, &self.actor_playback_rate);
             self.scene.add_entity(entity.clone());
 
             let anim = entity
@@ -1929,6 +1934,8 @@ impl CombatPresentation {
     pub fn update(&mut self, delta_sec: f32, ending: bool, sim: &BattleSimulation) -> f32 {
         let raw_dt = delta_sec.clamp(0.0, 0.1);
         let time_scale = self.eft_player.time_scale;
+        // The scene ticks after the director. Keep this frame's sample even if an EFT writes a new scale.
+        self.actor_playback_rate.set(time_scale);
         let dt = raw_dt * time_scale;
         self.elapsed += dt;
         if self.entry_fade > 0.0 {
@@ -3046,6 +3053,7 @@ impl CombatPresentation {
                     }
                     let alt_ent_name = format!("combat_alt_{}_{}", id, alt_name);
                     if let Ok(alt_ent) = self.loader.load_actor(&alt_ent_name, &alt_name, None) {
+                        bind_actor_playback_rate(&alt_ent, &self.actor_playback_rate);
                         alt_ent.load();
                         self.scene.add_entity(alt_ent.clone());
                         let alt_ctrl = alt_ent
@@ -3470,6 +3478,17 @@ fn select_ui_control_camera_eft(role_slot: usize) -> Option<&'static str> {
         2 => Some("CA17"),
         3 => Some("CA18"),
         _ => None,
+    }
+}
+
+fn bind_actor_playback_rate(entity: &ComRc<IEntity>, rate: &Rc<Cell<f32>>) {
+    if let Some(armature) = entity
+        .get_component(IArmatureComponent::uuid())
+        .and_then(|component| component.query_interface::<IArmatureComponent>())
+    {
+        armature
+            .inner::<ArmatureComponent>()
+            .bind_playback_rate(rate.clone());
     }
 }
 
@@ -4889,6 +4908,92 @@ mod tests {
             previous_tick = tick;
         }
         assert!(!pres.eft_player.has_blocking_effect());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn combat_rate_reaches_base_and_alternate_skeletons_without_scaling_world_actors() {
+        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+        use crate::openpal4::gameplay::GameplayCatalog;
+        use radiance::components::mesh::{event::AnimationEvent, skinned_mesh::AnimationState};
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        let mut role = Combatant::from_monster(0, 0, &def, 0.0);
+        role.side = CombatSide::Player;
+        role.hp = 1;
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![role],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        let world = loader.load_actor("world", "101", Some("Z01")).unwrap();
+        world.load();
+        let armature = |entity: &ComRc<IEntity>| {
+            entity
+                .get_component(IArmatureComponent::uuid())
+                .unwrap()
+                .query_interface::<IArmatureComponent>()
+                .unwrap()
+        };
+        let base = armature(&pres.actors[&0].entity);
+        let world_pose = armature(&world);
+
+        pres.eft_player.time_scale = 0.25;
+        pres.update(0.1, false, &sim);
+        pres.scene.update(0.1);
+        world.update(0.1);
+        assert_eq!(base.inner::<ArmatureComponent>().animation_tick(), 0.025);
+        assert_eq!(
+            world_pose.inner::<ArmatureComponent>().animation_tick(),
+            0.1
+        );
+
+        pres.update(0.1, false, &sim);
+        // An alternate action can be started by the director after sampling the frame.
+        pres.play_actor_clip(0, "T01", Pal4ActorAnimationConfig::PauseOnHold);
+        let (name, entity, controller) = pres.actors[&0].alt_model.as_ref().unwrap();
+        assert_eq!(name, "101T01");
+        let alternate = armature(entity);
+        controller.as_ref().unwrap().play_animation(
+            loader.load_anm(name, "T01").unwrap(),
+            vec![AnimationEvent::new("hold".into(), 0.05)],
+            Pal4ActorAnimationConfig::PauseOnHold,
+        );
+
+        // Emulate an EFT restoring speed after the director has sampled this frame.
+        pres.eft_player.time_scale = 1.0;
+        pres.scene.update(0.1);
+        assert_eq!(
+            alternate.inner::<ArmatureComponent>().animation_tick(),
+            0.025
+        );
+        assert_eq!(
+            alternate.inner::<ArmatureComponent>().animation_state(),
+            AnimationState::Playing
+        );
+
+        pres.update(0.1, false, &sim);
+        pres.scene.update(0.1);
+        assert_eq!(
+            alternate.inner::<ArmatureComponent>().animation_tick(),
+            0.125
+        );
+        assert_eq!(
+            alternate.inner::<ArmatureComponent>().animation_state(),
+            AnimationState::Paused
+        );
     }
 
     #[test]

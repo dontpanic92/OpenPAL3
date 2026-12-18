@@ -1,4 +1,7 @@
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 
@@ -54,6 +57,7 @@ pub struct ArmatureComponent {
     /// rigid unskinned atomics attached to HAnim bone frames (e.g. weapons)
     /// follow the animated skeleton.
     frame_mirrors: RefCell<Vec<(ComRc<IEntity>, ComRc<IEntity>)>>,
+    playback_rate: RefCell<Option<Rc<Cell<f32>>>>,
     animation_tick: RefCell<f32>,
     event_manager: RefCell<AnimationEventManager>,
 }
@@ -78,6 +82,7 @@ impl ArmatureComponent {
             animation_hold_end: RefCell::new(false),
             frame_driven: false,
             frame_mirrors: RefCell::new(Vec::new()),
+            playback_rate: RefCell::new(None),
             animation_tick: RefCell::new(0.),
             event_manager: RefCell::new(AnimationEventManager::new()),
         }
@@ -101,6 +106,7 @@ impl ArmatureComponent {
             animation_hold_end: RefCell::new(false),
             frame_driven: true,
             frame_mirrors: RefCell::new(Vec::new()),
+            playback_rate: RefCell::new(None),
             animation_tick: RefCell::new(0.),
             event_manager: RefCell::new(AnimationEventManager::new()),
         }
@@ -253,6 +259,14 @@ impl ArmatureComponent {
         self.frame_mirrors.replace(mirrors);
     }
 
+    /// Bind a shared playback rate for detached bones and their animation events.
+    /// Frame-driven armatures keep their scene-graph clock.
+    pub fn bind_playback_rate(&self, rate: Rc<Cell<f32>>) {
+        if !self.frame_driven {
+            self.playback_rate.replace(Some(rate));
+        }
+    }
+
     pub fn frame_for_bone_id(&self, id: u32) -> Option<ComRc<IEntity>> {
         let matches_id = |bone: &ComRc<IEntity>| {
             bone.get_component(IHAnimBoneComponent::uuid())
@@ -309,8 +323,14 @@ impl ArmatureComponent {
         self.frame_driven
     }
 
-    pub(crate) fn advance_pose(&self, delta_sec: f32) -> bool {
+    pub(crate) fn advance_pose(&self, delta_sec: f32) -> Option<f32> {
         if self.animation_state() == AnimationState::Playing {
+            let delta_sec = delta_sec
+                * self
+                    .playback_rate
+                    .borrow()
+                    .as_ref()
+                    .map_or(1.0, |r| r.get());
             let new_tick = *self.animation_tick.borrow() + delta_sec;
             if new_tick > *self.animation_length.borrow() {
                 if *self.animation_looping.borrow() {
@@ -369,10 +389,10 @@ impl ArmatureComponent {
                     let mat = bone.transform().borrow().matrix().clone();
                     frame.transform().borrow_mut().set_matrix(mat);
                 }
-                return true;
+                return Some(delta_sec);
             }
         }
-        false
+        None
     }
 
     pub(crate) fn dispatch_events(&self, delta_sec: f32) {
@@ -388,7 +408,7 @@ impl IComponentImpl for ArmatureComponent {
     }
 
     fn on_updating(&self, delta_sec: f32) {
-        if self.advance_pose(delta_sec) {
+        if let Some(delta_sec) = self.advance_pose(delta_sec) {
             self.dispatch_events(delta_sec);
         }
     }
