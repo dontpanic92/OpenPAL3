@@ -14,7 +14,7 @@ use fileformats::pal4::eft::{
 };
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
-    math::{Transform, Vec2, Vec3},
+    math::{Mat44, Transform, Vec2, Vec3},
     rendering::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram, TextureStore,
         VertexBuffer, VertexComponents,
@@ -26,8 +26,9 @@ use crate::openpal4::{
     asset_loader::AssetLoader,
     effect_particles::{
         ParticleEmissionControl, next_effect_rand, normalize_particle_direction,
-        sample_particle_burst, sample_particle_position, sample_particle_ramp,
-        sample_particle_rotation, sample_particle_scalar,
+        particle_emitter_matrix, sample_particle_burst, sample_particle_position,
+        sample_particle_ramp, sample_particle_rotation, sample_particle_scalar,
+        transform_point as transform_particle_point, transform_vector as transform_particle_vector,
     },
     object_blend::Model as ClumpColorModel,
 };
@@ -1200,7 +1201,7 @@ impl EftCombatPlayer {
         };
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
-            update_instance(inst, dt, cam_right, cam_up, &mut out);
+            update_instance(inst, dt, cam_right, cam_up, &mut out, None);
 
             let has_looping_track = inst
                 .effect
@@ -1526,6 +1527,7 @@ fn update_instance(
     cam_right: Vec3,
     cam_up: Vec3,
     out: &mut EftUpdateOutputs<'_>,
+    parent_frame: Option<&Mat44>,
 ) {
     inst.age += dt;
     let t = inst.age;
@@ -1944,14 +1946,21 @@ fn update_instance(
     }
 
     // Update 3D Clump entities, particle emitters, nested SubEffects, and camera track.
+    let parent_frame = parent_frame.copied().unwrap_or_else(|| {
+        let mut frame = Transform::new();
+        frame
+            .translate(&inst.anchor_pos)
+            .rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad)
+            .scale_local(&inst.parent_scale);
+        *frame.matrix()
+    });
     for (obj_idx, obj_rt) in inst.objects.iter_mut().enumerate() {
         let def = &inst.effect.objects[obj_idx];
-        let scaled_local_pos = Vec3::new(
-            obj_rt.cur_pos.x * inst.parent_scale.x,
-            obj_rt.cur_pos.y * inst.parent_scale.y,
-            obj_rt.cur_pos.z * inst.parent_scale.z,
+        let object_frame = Mat44::multiplied(
+            &parent_frame,
+            &particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, obj_rt.cur_scale),
         );
-        let world_pos = transform_point(inst.anchor_pos, inst.yaw_rad, scaled_local_pos);
+        let world_pos = transform_particle_point(&object_frame, Vec3::new(0., 0., 0.));
         let eff_scale = Vec3::new(
             obj_rt.cur_scale.x * inst.parent_scale.x,
             obj_rt.cur_scale.y * inst.parent_scale.y,
@@ -1984,15 +1993,7 @@ fn update_instance(
         }
 
         if let EftObjectKind::Particle(p) = &def.kind {
-            update_emitter(
-                obj_rt,
-                p,
-                world_pos,
-                inst.yaw_rad,
-                dt,
-                draining,
-                out.task_random_seed,
-            );
+            update_emitter(obj_rt, p, &object_frame, dt, draining, out.task_random_seed);
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_particle_quad_mesh(
                     qe,
@@ -2124,7 +2125,7 @@ fn update_instance(
                 sub.yaw_rad = inst.yaw_rad + obj_rt.cur_rot.y.to_radians();
                 sub.parent_scale = eff_scale;
                 sub.looping = obj_rt.sub_looping;
-                update_instance(sub, dt, cam_right, cam_up, out);
+                update_instance(sub, dt, cam_right, cam_up, out, Some(&object_frame));
                 if sub.drain.is_none() && sub.looping {
                     if sub.duration > 0.0
                         && sub.age >= sub.duration
@@ -3019,8 +3020,7 @@ fn update_thunder_quad_mesh(
 fn update_emitter(
     rt: &mut EftObjectRuntime,
     spec: &EftParticle,
-    world_pos: Vec3,
-    yaw_rad: f32,
+    frame: &Mat44,
     dt: f32,
     draining: bool,
     random_seed: &mut u32,
@@ -3069,13 +3069,13 @@ fn update_emitter(
                         next_effect_rand(random_seed),
                     )
                 });
-                let dir = rotate_y(normalize_particle_direction(vec3_from(direction)), yaw_rad);
+                let dir = normalize_particle_direction(vec3_from(direction));
                 let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
-                let offset = rotate_y(
+                let position = transform_particle_point(
+                    frame,
                     sample_particle_position(spec.emitter_shape, spec.emitter_size, || {
                         next_effect_rand(random_seed)
                     }),
-                    yaw_rad,
                 );
                 let (start_rgba, color_rate) = if spec.color_gradual
                     && !rt.particle_color.total
@@ -3124,11 +3124,7 @@ fn update_emitter(
                     LiveParticle {
                         slot,
                         cur_rgba: Some(start_rgba),
-                        pos: Vec3::new(
-                            world_pos.x + offset.x,
-                            world_pos.y + offset.y,
-                            world_pos.z + offset.z,
-                        ),
+                        pos: position,
                         vel,
                         age: 0.0,
                         life,
@@ -3167,9 +3163,9 @@ fn update_emitter(
             }));
         }
         p.rot2d = (p.rot2d as f64 + p.rot2d_rate as f64 * dt as f64) as f32;
-        p.pos.x += p.vel.x * dt;
-        p.pos.y += p.vel.y * dt;
-        p.pos.z += p.vel.z * dt;
+        let step =
+            transform_particle_vector(frame, Vec3::new(p.vel.x * dt, p.vel.y * dt, p.vel.z * dt));
+        p.pos = Vec3::add(&p.pos, &step);
         p.vel.y = (p.vel.y as f64 - spec.force[0] as f64 * dt as f64) as f32;
         true
     });
@@ -5486,7 +5482,7 @@ mod tests {
             let particle = &player.active[0].objects[0].particles[0];
             assert_eq!(
                 [particle.pos.x, particle.pos.y, particle.pos.z],
-                [10.5, 20.75, 29.0],
+                [10.75, 21.125, 28.5],
             );
             assert_eq!(
                 [particle.vel.x, particle.vel.y, particle.vel.z],
@@ -5496,7 +5492,7 @@ mod tests {
             let particle = &player.active[0].objects[0].particles[0];
             assert_eq!(
                 [particle.pos.x, particle.pos.y, particle.pos.z],
-                [11.0, 21.5 - gravity * 0.0625, 28.0],
+                [11.5, 22.25 - gravity * 0.09375, 27.0],
             );
             assert_eq!(
                 [particle.vel.x, particle.vel.y, particle.vel.z],
@@ -5577,19 +5573,19 @@ mod tests {
         let spec = spec.clone();
         let object = &mut instance.objects[0];
         let mut seed = 1;
-        let origin = Vec3::new(0., 0., 0.);
-        update_emitter(object, &spec, origin, 0., 0., false, &mut seed);
+        let frame = Mat44::new_identity();
+        update_emitter(object, &spec, &frame, 0., false, &mut seed);
         assert_eq!(object.particles.len(), 600);
         for slot in [2, 17] {
             object.particles[slot].life = 0.;
         }
         let before = seed;
-        update_emitter(object, &spec, origin, 0., 0., false, &mut seed);
+        update_emitter(object, &spec, &frame, 0., false, &mut seed);
         let mut expected = before;
         next_effect_rand(&mut expected);
         assert_eq!(seed, expected, "full emitters only sample the next gap");
         assert_eq!(object.particles.len(), 598);
-        update_emitter(object, &spec, origin, 0., 0., false, &mut seed);
+        update_emitter(object, &spec, &frame, 0., false, &mut seed);
         assert_eq!(
             object.particles.iter().map(|p| p.slot).collect::<Vec<_>>(),
             (0..600).collect::<Vec<_>>(),
@@ -5599,7 +5595,7 @@ mod tests {
         let mut spec = spec;
         for burst in [0, -3] {
             spec.prt_emit = burst;
-            update_emitter(object, &spec, origin, 0., 0., false, &mut seed);
+            update_emitter(object, &spec, &frame, 0., false, &mut seed);
         }
         assert_eq!(
             object.particles.iter().map(|p| p.slot).collect::<Vec<_>>(),
@@ -5607,8 +5603,91 @@ mod tests {
         );
         object.particles.clear();
         spec.max_prt = -1;
-        update_emitter(object, &spec, origin, 0., 0., false, &mut seed);
+        update_emitter(object, &spec, &frame, 0., false, &mut seed);
         assert!(object.particles.is_empty());
+    }
+
+    #[test]
+    fn eft_particles_transform_local_motion_through_the_current_signed_scale_frame() {
+        let mut player = particle_color_task_player(false);
+        let object = &mut player.active[0].objects[0];
+        let spec = EftParticle {
+            prt_life: 100.,
+            prt_emit: 1,
+            max_prt: 1,
+            force: [4., 0., 0.],
+            ..Default::default()
+        };
+        let mut seed = 1;
+        let frame = particle_emitter_matrix(
+            Vec3::new(10., 20., 30.),
+            Vec3::new(30., 45., 60.),
+            Vec3::new(2., -3., 4.),
+        );
+        update_emitter(object, &spec, &frame, 0., false, &mut seed);
+        let particle = &mut object.particles[0];
+        assert_eq!(
+            [particle.pos.x, particle.pos.y, particle.pos.z],
+            [10., 20., 30.]
+        );
+        particle.vel = Vec3::new(1., 2., 3.);
+        update_emitter(object, &spec, &frame, 0.25, true, &mut seed);
+        let particle = &object.particles[0];
+        for (actual, expected) in [particle.pos.x, particle.pos.y, particle.pos.z]
+            .into_iter()
+            .zip([13.254208565, 20.038377762, 30.953233719])
+        {
+            assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+        }
+        assert_eq!(
+            [particle.vel.x, particle.vel.y, particle.vel.z],
+            [1., 1., 3.]
+        );
+        let frame = particle_emitter_matrix(
+            Vec3::new(100., 200., 300.),
+            Vec3::new(0., 0., 90.),
+            Vec3::new(1., 2., -3.),
+        );
+        update_emitter(object, &spec, &frame, 0.25, true, &mut seed);
+        let particle = &object.particles[0];
+        for (actual, expected) in [particle.pos.x, particle.pos.y, particle.pos.z]
+            .into_iter()
+            .zip([12.754208565, 20.288377762, 28.703233719])
+        {
+            assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+        }
+        assert_eq!(
+            [particle.vel.x, particle.vel.y, particle.vel.z],
+            [1., 0., 3.]
+        );
+    }
+
+    #[test]
+    fn eft_nested_particles_inherit_full_parent_euler_and_signed_scale_frames() {
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0];
+        parent.anchor_pos = Vec3::new(0., 0., 0.);
+        let object = &mut parent.objects[0];
+        object.base_pos = Vec3::new(10., 20., 30.);
+        object.cur_rot = Vec3::new(30., 45., 60.);
+        object.cur_scale = Vec3::new(2., -3., 4.);
+        let child = object.sub_instance.as_mut().unwrap();
+        Rc::make_mut(&mut child.effect).objects[0].kind = EftObjectKind::Particle(EftParticle {
+            prt_life: 100.,
+            prt_emit: 1,
+            max_prt: 1,
+            ..Default::default()
+        });
+        child.objects[0].base_pos = Vec3::new(1., 2., 3.);
+        player.update(0.);
+        let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
+        let particle = &child.objects[0].particles[0];
+        for (actual, expected) in [particle.pos.x, particle.pos.y, particle.pos.z]
+            .into_iter()
+            .zip([23.016834259, 20.153512955, 33.812934875])
+        {
+            assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+        }
     }
 
     #[test]
@@ -5662,14 +5741,14 @@ mod tests {
                 ..Default::default()
             };
             let mut seed = 1;
-            update_emitter(rt, &spec, Vec3::new(0., 0., 0.), 0., 0., false, &mut seed);
+            update_emitter(rt, &spec, &Mat44::new_identity(), 0., false, &mut seed);
             let mut expected = 1;
             for _ in 0..count {
                 next_effect_rand(&mut expected);
             }
             assert_eq!(seed, expected);
             let before = rt.particles[0].rot2d;
-            update_emitter(rt, &spec, Vec3::new(0., 0., 0.), 0., 0.5, true, &mut seed);
+            update_emitter(rt, &spec, &Mat44::new_identity(), 0.5, true, &mut seed);
             let expected_angle = if rot2d_gradual { 1.5 } else { 0.7 };
             assert!((rt.particles[0].rot2d - expected_angle).abs() < 1e-6);
             assert_eq!(before, if rot2d_gradual { 0.3 } else { 0.7 });
@@ -5702,8 +5781,7 @@ mod tests {
             update_emitter(
                 rt,
                 &spec,
-                Vec3::new(0., 0., 0.),
-                0.,
+                &Mat44::new_identity(),
                 0.,
                 false,
                 &mut player.task_random_seed,
@@ -5739,8 +5817,7 @@ mod tests {
         update_emitter(
             rt,
             &spec,
-            Vec3::new(0., 0., 0.),
-            0.,
+            &Mat44::new_identity(),
             0.,
             false,
             &mut player.task_random_seed,
@@ -5771,8 +5848,11 @@ mod tests {
             update_emitter(
                 rt,
                 &spec,
-                anchor,
-                0.7,
+                &particle_emitter_matrix(
+                    anchor,
+                    Vec3::new(0., 0.7f32.to_degrees(), 0.),
+                    Vec3::new(1., 1., 1.),
+                ),
                 0.,
                 false,
                 &mut player.task_random_seed,
@@ -5803,8 +5883,11 @@ mod tests {
             update_emitter(
                 rt,
                 &spec,
-                Vec3::new(10., 20., -30.),
-                std::f32::consts::FRAC_PI_2,
+                &particle_emitter_matrix(
+                    Vec3::new(10., 20., -30.),
+                    Vec3::new(0., 90., 0.),
+                    Vec3::new(1., 1., 1.),
+                ),
                 0.,
                 false,
                 &mut player.task_random_seed,

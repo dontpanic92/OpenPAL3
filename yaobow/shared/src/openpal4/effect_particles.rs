@@ -652,16 +652,11 @@ impl ParticleDefinition {
     }
 
     pub fn local_matrix(&self) -> Mat44 {
-        // Native 0x6466c0 builds row-vector S * Rx * Ry * Rz * T, which is
-        // column-vector T * Rz * Ry * Rx * S.
-        let mut local = Transform::new();
-        local
-            .translate(&self.position)
-            .rotate_axis_angle_local(&Vec3::new(0., 0., 1.), self.rotate_deg[2].to_radians())
-            .rotate_axis_angle_local(&Vec3::new(0., 1., 0.), self.rotate_deg[1].to_radians())
-            .rotate_axis_angle_local(&Vec3::new(1., 0., 0.), self.rotate_deg[0].to_radians())
-            .scale_local(&Vec3::new(self.scale[0], self.scale[1], self.scale[2]));
-        *local.matrix()
+        particle_emitter_matrix(
+            self.position,
+            Vec3::new(self.rotate_deg[0], self.rotate_deg[1], self.rotate_deg[2]),
+            Vec3::new(self.scale[0], self.scale[1], self.scale[2]),
+        )
     }
 
     pub fn material(&self, texture: Arc<TextureDef>) -> Option<MaterialDef> {
@@ -1070,7 +1065,19 @@ fn gbk_text(node: &Pal4Node, name: &str) -> Option<String> {
     }
 }
 
-fn transform_point(mat: &Mat44, v: Vec3) -> Vec3 {
+pub(crate) fn particle_emitter_matrix(position: Vec3, rotate_deg: Vec3, scale: Vec3) -> Mat44 {
+    // Native 0x6466c0 builds row-vector S * Rx * Ry * Rz * T.
+    let mut local = Transform::new();
+    local
+        .translate(&position)
+        .rotate_axis_angle_local(&Vec3::new(0., 0., 1.), rotate_deg.z.to_radians())
+        .rotate_axis_angle_local(&Vec3::new(0., 1., 0.), rotate_deg.y.to_radians())
+        .rotate_axis_angle_local(&Vec3::new(1., 0., 0.), rotate_deg.x.to_radians())
+        .scale_local(&scale);
+    *local.matrix()
+}
+
+pub(crate) fn transform_point(mat: &Mat44, v: Vec3) -> Vec3 {
     Vec3::new(
         mat[0][0] * v.x + mat[0][1] * v.y + mat[0][2] * v.z + mat[0][3],
         mat[1][0] * v.x + mat[1][1] * v.y + mat[1][2] * v.z + mat[1][3],
@@ -1078,7 +1085,7 @@ fn transform_point(mat: &Mat44, v: Vec3) -> Vec3 {
     )
 }
 
-fn transform_vector(mat: &Mat44, v: Vec3) -> Vec3 {
+pub(crate) fn transform_vector(mat: &Mat44, v: Vec3) -> Vec3 {
     Vec3::new(
         mat[0][0] * v.x + mat[0][1] * v.y + mat[0][2] * v.z,
         mat[1][0] * v.x + mat[1][1] * v.y + mat[1][2] * v.z,
@@ -1236,6 +1243,25 @@ mod tests {
             P::Int(p) => p.value = value as i32,
             P::Float(p) => p.value = value,
             _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn native_particle_frame_preserves_euler_order_translation_and_signed_scale() {
+        let frame = particle_emitter_matrix(
+            Vec3::new(10., 20., 30.),
+            Vec3::new(30., 45., 60.),
+            Vec3::new(2., -3., 4.),
+        );
+        let expected = [
+            [0.707106769, 1.719669938, 2.956795692, 10.],
+            [1.224744916, -2.217596769, 1.121320367, 20.],
+            [-1.414213538, -1.060660124, 2.449489594, 30.],
+        ];
+        for row in 0..3 {
+            for column in 0..4 {
+                assert!((frame[row][column] - expected[row][column]).abs() < 1e-5);
+            }
         }
     }
 

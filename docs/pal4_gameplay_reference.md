@@ -9082,3 +9082,45 @@ checking and the game build. This closes the identified synthetic
 density caps and compact-slot behavior, not full particle parity:
 frame transforms, process-global seeding/consumption, bounded-world
 attribute draw order and running-original visual acceptance remain.
+
+### Full emitter frames and current-frame local particle motion
+
+Original setup `0x6466c0..0x64678a` replaces scale, post-combines
+X/Y/Z rotations, then translation: row-vector `S * Rx * Ry * Rz * T`,
+or column-vector `T * Rz * Ry * Rx * S`. Native emitter offsets
+`+0x64` and `+0x70` hold scale and translation, respectively.
+The ordinary birth branch `0x646cdf..0x646d2e` transforms the sampled
+local position by its frame, and update `0x645171..0x6451fd` transforms
+each local velocity-times-delta displacement by the **current** frame,
+then applies gravity to local Y velocity after moving.
+
+Combat now shares the bounded-world emitter matrix builder, preserves
+signed/nonuniform scales and all Euler axes, and passes full matrices
+through nested emitter updates rather than decomposing them into yaw
+and componentwise inherited scale. Spawn positions use the full frame;
+velocity remains local for subsequent updates. Moving the emitter
+does not rebase already-born particle positions, but changing its
+rotation or scale changes their next displacement. The existing
+gravity regression now includes its fixture's authored 1.5 scale,
+which the previous world-axis integration incorrectly ignored.
+
+Unicorn executes the original frame builder, point helper and particle
+update with the native scalar matrix backend and generated normalization
+tables; only frame dirty propagation/LTM lookup are supplied by the
+probe. For position `(10,20,30)`, rotations `(30,45,60)` and scale
+`(2,-3,4)`, local birth `(1,2,3)` becomes approximately
+`(23.016834259,20.153512955,33.812934875)`. Local velocity `(1,2,3)`
+over 0.25 seconds moves an existing `(10,20,30)` particle to
+`(13.254208565,20.038377762,30.953233719)`; gravity 4 leaves local
+velocity `(1,1,3)`. Replacing the frame with translation `(100,200,300)`,
+Z rotation 90 and scale `(1,2,-3)` produces the next position
+`(12.754208565,20.288377762,28.703233719)`, without adding that new
+translation. Runtime and nested-emitter regressions match these native
+goldens within `1e-5`; this is not a bit-exact floating-point claim.
+
+Validation passes 197 shared tests, five combat E2E tests, all-targets
+checking, game build and scoped style checks; the unchanged decoder
+milestone's 22 corpus tests also passed. Special particle frame branches,
+non-particle rotation adapters, full inherited-task contracts, global
+random ownership/seeding and running-original frame comparisons remain
+open. No full-parity todo is closed.
