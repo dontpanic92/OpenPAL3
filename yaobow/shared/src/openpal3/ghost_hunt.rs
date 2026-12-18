@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use crosscom::ComRc;
-use fileformats::pal3::ghost_hunt::{GhostHuntCatalog, GhostHuntGhost};
+use fileformats::pal3::ghost_hunt::{GhostHuntCatalog, GhostHuntGhost, GhostHuntTrap};
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt, ISceneManager},
     components::mesh::AnimatedMeshComponent,
@@ -11,11 +11,12 @@ use rand::{Rng, seq::SliceRandom};
 
 use super::{
     asset_manager::AssetManager,
+    combat::target_picking::PickRay,
     comdef::IScnSceneComponent,
     directors::SceneManagerExtensions,
     loaders::scn_loader::ScnFile,
-    scene::{RoleAnimationRepeatMode, RoleController, ScnScene},
-    states::inventory::InventoryState,
+    scene::{RoleAnimationRepeatMode, RoleController, ScnScene, cvd_entity},
+    states::{inventory::InventoryState, persistent_state::PersistentState},
 };
 
 pub const ARENA: (&str, &str) = ("y01", "1");
@@ -29,8 +30,7 @@ const ROUND_SPAWNS: [(i32, i32); 6] = [
     (181, 212),
     (107, 271),
 ];
-const FIRST_ROUND_GHOST_COUNT: usize = 6; // PAL3A 0x515e05, read at 0x516761.
-const FIRST_ROUND_SECONDS: u32 = 300; // PAL3A 0x515e0c, read at 0x51aa61.
+const ROUNDS: [(usize, u32); 5] = [(6, 300), (8, 240), (10, 220), (12, 200), (14, 180)]; // PAL3A 0x515e05.
 const PLAYER_HEALTH: i32 = 100; // PAL3A 0x51a9ed.
 const CONTACT_HIT_CLIP: &str = "z05"; // ACT_BeAttack (action 33).
 const NAV_CELL_SIZE: f32 = 12.;
@@ -39,6 +39,7 @@ const MIRROR_RANGE: f32 = 12. * NAV_CELL_SIZE;
 const MIRROR_SECONDS: f32 = 2.5;
 pub(crate) const SHADOW_TOOL: u32 = 6705;
 pub(crate) const CLAMP_TOOL: u32 = 6704;
+const FLOOR_TRAP: usize = 4;
 
 #[derive(Clone, Copy)]
 enum GhostRecovery {
@@ -128,6 +129,20 @@ struct Clamp {
     cell: (i32, i32),
 }
 
+struct FloorTrap {
+    entity: ComRc<IEntity>,
+    cell: (i32, i32),
+    elapsed: Option<f32>,
+    duration: f32,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum GhostHuntResult {
+    Won,
+    Timeout,
+    Defeated,
+}
+
 struct GhostHuntRound {
     tools: GhostHuntToolSession,
     ghosts: Vec<Ghost>,
@@ -136,13 +151,48 @@ struct GhostHuntRound {
     clamps_placed: u16,
     seconds_left: u32,
     health: i32,
+    boss_health: i32,
+    elapsed: f32,
+    last_boss_hit: Option<f32>,
+    combo: u32,
+    combo_links: u32,
+    reward: Option<i32>,
     hit_recovery: f32,
     contact_radius: f32,
 }
 
 impl GhostHuntRound {
     fn active(&self) -> bool {
-        self.seconds_left > 0 && self.health > 0
+        self.result().is_none()
+    }
+
+    fn result(&self) -> Option<GhostHuntResult> {
+        if self.boss_health == 0 {
+            Some(GhostHuntResult::Won)
+        } else if self.seconds_left == 0 {
+            Some(GhostHuntResult::Timeout)
+        } else if self.health == 0 {
+            Some(GhostHuntResult::Defeated)
+        } else {
+            None
+        }
+    }
+
+    fn damage_boss(&mut self, value: i32) {
+        // PAL3A 0x51c21a: the second hit inside three seconds adds 20%, the next 30%.
+        let value = if self
+            .last_boss_hit
+            .is_some_and(|last| self.elapsed - last < 3.)
+        {
+            self.combo += 1;
+            self.combo_links += 1;
+            value as f32 * (1. + self.combo as f32 * 0.1)
+        } else {
+            self.combo = 1;
+            value as f32
+        };
+        self.last_boss_hit = Some(self.elapsed);
+        self.boss_health = (self.boss_health as f32 + value).max(0.) as i32;
     }
 
     fn stop(&mut self) {
@@ -164,6 +214,9 @@ pub(crate) struct GhostHuntArena {
     adventure_active: bool,
     data: GhostHuntData,
     round: Option<GhostHuntRound>,
+    level: usize,
+    floor_traps: Vec<FloorTrap>,
+    preparation_cost: i32,
     countdown_elapsed: f32,
 }
 
@@ -188,6 +241,9 @@ impl GhostHuntArena {
             adventure_active,
             data,
             round: None,
+            level: 0,
+            floor_traps: Vec::new(),
+            preparation_cost: 0,
             countdown_elapsed: 0.,
         };
         arena.preview_camera();
@@ -220,6 +276,33 @@ impl GhostHuntArena {
             .map(|round| (round.seconds_left, round.health))
     }
 
+    pub(crate) fn boss_health(&self) -> Option<i32> {
+        self.round.as_ref().map(|round| round.boss_health)
+    }
+
+    pub(crate) fn reward(&self) -> Option<i32> {
+        self.round.as_ref().and_then(|round| round.reward)
+    }
+
+    pub(crate) fn level(&self) -> usize {
+        self.level + 1
+    }
+
+    pub(crate) fn result(&self) -> Option<GhostHuntResult> {
+        self.round.as_ref().and_then(GhostHuntRound::result)
+    }
+
+    pub(crate) fn next_round_available(&self) -> bool {
+        self.result() == Some(GhostHuntResult::Won) && self.level + 1 < ROUNDS.len()
+    }
+
+    pub(crate) fn next_round(&mut self) {
+        if self.next_round_available() {
+            self.level += 1;
+            self.clear_round();
+        }
+    }
+
     /// Returns true only on the frame the countdown reaches zero.
     pub(crate) fn tick_countdown(&mut self, delta_sec: f32) -> bool {
         let Some(round) = self.round.as_mut().filter(|round| round.active()) else {
@@ -240,9 +323,15 @@ impl GhostHuntArena {
     }
 
     pub(crate) fn retry(&mut self) {
-        if !self.round.as_ref().is_some_and(|round| !round.active()) {
-            return;
+        if matches!(
+            self.result(),
+            Some(GhostHuntResult::Defeated | GhostHuntResult::Timeout)
+        ) {
+            self.clear_round();
         }
+    }
+
+    fn clear_round(&mut self) {
         let round = self.round.take().unwrap();
         RoleController::get_role_controller(round.tools.role.clone())
             .unwrap()
@@ -258,6 +347,12 @@ impl GhostHuntArena {
                 .inner::<radiance::scene::CoreScene>()
                 .remove_entities_by_name(&clamp.entity.name());
         }
+        for trap in self.floor_traps.drain(..) {
+            self.scene
+                .inner::<radiance::scene::CoreScene>()
+                .remove_entities_by_name(&trap.entity.name());
+        }
+        self.preparation_cost = 0;
         self.preview_camera();
     }
 
@@ -303,7 +398,8 @@ impl GhostHuntArena {
                 }
             }
         }
-        for slot in 0..FIRST_ROUND_GHOST_COUNT {
+        let (ghost_count, seconds_left) = ROUNDS[self.level];
+        for slot in 0..ghost_count {
             let position = *eligible.choose(&mut rng).ok_or_else(|| {
                 anyhow::anyhow!("No eligible Ghost Hunt ghost spawn on arena NAV")
             })?;
@@ -328,8 +424,14 @@ impl GhostHuntArena {
             eligible_spawns: eligible,
             clamps: Vec::new(),
             clamps_placed: 0,
-            seconds_left: FIRST_ROUND_SECONDS,
+            seconds_left,
             health: PLAYER_HEALTH,
+            boss_health: self.data.catalog.ghosts[0].hp,
+            elapsed: 0.,
+            last_boss_hit: None,
+            combo: 1,
+            combo_links: 0,
+            reward: None,
             hit_recovery: 0.,
             contact_radius,
         });
@@ -442,6 +544,7 @@ impl GhostHuntArena {
             return false;
         };
         let player = round.tools.role.transform().borrow().position();
+        round.elapsed += delta;
         let scn = self.component.inner::<ScnScene>();
         for ghost in &mut round.ghosts {
             if ghost.recover(delta, &round.eligible_spawns) {
@@ -529,6 +632,159 @@ impl GhostHuntArena {
             false
         });
         round.clamps.len() != pending_clamps
+    }
+
+    /// Returns true only on the frame a setup trap defeats the boss.
+    pub(crate) fn update_floor_traps(&mut self, delta: f32, state: &mut PersistentState) -> bool {
+        let Some(round) = self.round.as_mut().filter(|round| round.active()) else {
+            return false;
+        };
+        let scn = self.component.inner::<ScnScene>();
+        let origin = scn.nav_min_coord(0);
+        for trap in &mut self.floor_traps {
+            if let Some(elapsed) = &mut trap.elapsed {
+                if *elapsed < trap.duration {
+                    *elapsed = (*elapsed + delta).min(trap.duration);
+                    cvd_entity::set_animation_time(
+                        &trap.entity,
+                        if *elapsed == trap.duration {
+                            0.
+                        } else {
+                            *elapsed
+                        },
+                    );
+                }
+                continue;
+            }
+            let Some(ghost) = round.ghosts.iter_mut().find(|ghost| {
+                let position = ghost.entity.transform().borrow().position();
+                matches!(
+                    ghost.recovery,
+                    GhostRecovery::None | GhostRecovery::Clamped(_)
+                ) && Self::nav_cell(position, origin) == trap.cell
+                    && (position.y - trap.entity.transform().borrow().position().y).abs()
+                        < NAV_CELL_SIZE * 2.
+            }) else {
+                continue;
+            };
+            // PAL3A 0x435b51 starts the CVD and applies the hit once at activation.
+            trap.elapsed = Some(0.);
+            ghost.animate_movement(false);
+            if ghost.boss {
+                ghost.recovery = GhostRecovery::Boss(5.);
+                round.damage_boss(self.data.catalog.traps[FLOOR_TRAP].value);
+                if round.result() == Some(GhostHuntResult::Won) {
+                    // PAL3A 0x51cb2a credits the party bag when the result panel opens.
+                    let reward = (36_000 - self.preparation_cost
+                        + 40 * round.seconds_left as i32
+                        + 700 * round.combo_links as i32
+                        + 5_000 * ROUNDS[self.level].0 as i32)
+                        .max(0);
+                    state.add_money(reward);
+                    round.reward = Some(reward);
+                    round.stop();
+                    return true;
+                }
+            } else {
+                ghost.recovery = GhostRecovery::FadeOut(1.);
+            }
+        }
+        false
+    }
+
+    pub(crate) fn floor_trap(&self) -> Option<&GhostHuntTrap> {
+        self.data
+            .catalog
+            .traps
+            .get(FLOOR_TRAP)
+            .filter(|trap| trap.kind == 4)
+    }
+
+    pub(crate) fn pan_setup(&self, direction: Vec3, delta: f32) {
+        if self.round.is_some() {
+            return;
+        }
+        let mut camera = self.scene.camera_mut();
+        let position = Vec3::add(
+            &camera.transform().position(),
+            &Vec3::scalar_mul(325. * delta.min(0.1), &direction),
+        );
+        camera.transform_mut().set_position(&position);
+    }
+
+    pub(crate) fn setup_cell(&self, size: [f32; 2], mouse: [f32; 2]) -> Option<(i32, i32)> {
+        let camera = self.scene.camera();
+        let ray = PickRay::from_screen(&camera, size, mouse)?;
+        let scn = self.component.inner::<ScnScene>();
+        let origin = scn.nav_min_coord(0);
+        let step = NAV_CELL_SIZE * 0.5;
+        for n in 1..=(camera.far_clip() / step).ceil() as u32 {
+            let position = ray.point_at(n as f32 * step);
+            let cell = Self::nav_cell(position, origin);
+            if let Some(point) = scn.nav().get(0, cell.0, cell.1)
+                && position.y <= point.height
+            {
+                return (point.distance_to_border > 0).then_some(cell);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn place_floor_trap(
+        &mut self,
+        assets: &AssetManager,
+        state: &mut PersistentState,
+        cell: (i32, i32),
+    ) -> bool {
+        if self.round.is_some()
+            || self.floor_traps.len() + self.data.spawn_anchors.len() >= 255
+            || self.floor_traps.iter().any(|trap| trap.cell == cell)
+        {
+            return false;
+        }
+        let Some(trap) = self.floor_trap().filter(|trap| state.money() >= trap.price) else {
+            return false;
+        };
+        let nav = self.component.inner::<ScnScene>().nav();
+        if !nav
+            .get(0, cell.0, cell.1)
+            .is_some_and(|point| point.distance_to_border > 0)
+        {
+            return false;
+        }
+        let Some(mut position) = nav.role_grid_position(0, cell) else {
+            return false;
+        };
+        let index = self.floor_traps.len();
+        let Some(entity) =
+            assets.load_object_item_cvd(&trap.model.replace('\\', "/"), index as u16, true)
+        else {
+            return false;
+        };
+        entity.set_name(&format!("GHOST_HUNT_FLOOR_{index}"));
+        position.y += 2.;
+        entity.transform().borrow_mut().set_position(&position);
+        let duration = cvd_entity::animation_duration(&entity);
+        if duration <= 0. {
+            return false;
+        }
+        cvd_entity::set_animation_time(&entity, 0.);
+        state.add_money(-trap.price);
+        self.preparation_cost += trap.price;
+        self.scene.add_entity(entity.clone());
+        self.floor_traps.push(FloorTrap {
+            entity,
+            cell,
+            duration,
+            elapsed: None,
+        });
+        true
+    }
+
+    pub(crate) fn refund_setup(&mut self, state: &mut PersistentState) {
+        if self.round.is_none() {
+            state.add_money(std::mem::take(&mut self.preparation_cost));
+        }
     }
 
     /// Applies a ghost contact after movement. Health is local to the arena.
@@ -1135,6 +1391,93 @@ mod tests {
             }
         }
         assert!(!arena.tick_countdown(1.));
+        let floor_cells: Vec<_> = arena
+            .round
+            .as_ref()
+            .unwrap()
+            .eligible_spawns
+            .iter()
+            .take(24)
+            .map(|&position| {
+                GhostHuntArena::nav_cell(
+                    position,
+                    arena.component.inner::<ScnScene>().nav_min_coord(0),
+                )
+            })
+            .collect();
+        arena.retry();
+        {
+            let target = arena
+                .component
+                .inner::<ScnScene>()
+                .nav()
+                .role_grid_position(0, floor_cells[0])
+                .unwrap();
+            let mut camera = arena.scene.camera_mut();
+            camera
+                .transform_mut()
+                .set_position(&Vec3::add(&target, &Vec3::new(0., 120., 60.)))
+                .look_at(&target);
+        }
+        assert_eq!(
+            arena.setup_cell([800., 600.], [400., 300.]),
+            Some(floor_cells[0])
+        );
+        let mut persistent = PersistentState::new("ghost-hunt-test".into());
+        assert!(!arena.place_floor_trap(&assets, &mut persistent, floor_cells[0]));
+        persistent.add_money(19_200);
+        assert!(!arena.place_floor_trap(&assets, &mut persistent, (-1, -1)));
+        for &cell in &floor_cells {
+            assert!(arena.place_floor_trap(&assets, &mut persistent, cell));
+            assert!(!arena.place_floor_trap(&assets, &mut persistent, cell));
+        }
+        assert_eq!(persistent.money(), 0);
+        arena.start(assets.clone()).unwrap();
+        assert_eq!(arena.boss_health(), Some(360));
+        for (index, cell) in floor_cells.into_iter().enumerate() {
+            let position = arena
+                .component
+                .inner::<ScnScene>()
+                .nav()
+                .role_grid_position(0, cell)
+                .unwrap();
+            let round = arena.round.as_mut().unwrap();
+            for ghost in &mut round.ghosts[1..] {
+                ghost
+                    .entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&Vec3::new(0., 100_000., 0.));
+            }
+            round.ghosts[0]
+                .entity
+                .transform()
+                .borrow_mut()
+                .set_position(&position);
+            round.ghosts[0].recover(5., &round.eligible_spawns);
+            round.elapsed += 5.;
+            assert_eq!(arena.update_floor_traps(0.01, &mut persistent), index == 23);
+            assert_eq!(arena.boss_health(), Some(360 - 15 * (index as i32 + 1)));
+            assert!(!arena.update_floor_traps(0.01, &mut persistent));
+        }
+        assert!(arena.result() == Some(GhostHuntResult::Won));
+        assert_eq!(arena.reward(), Some(58_800));
+        assert_eq!(persistent.money(), 58_800);
+        arena.next_round();
+        assert_eq!(arena.level(), 2);
+        assert!(arena.floor_traps.is_empty());
+        arena.start(assets.clone()).unwrap();
+        assert_eq!(arena.round_counters(), Some((240, 100)));
+        assert_eq!(arena.round.as_ref().unwrap().ghosts.len(), 9);
+        for _ in 0..240 {
+            arena.tick_countdown(1.);
+        }
+        arena.retry();
+        assert!(arena.place_floor_trap(&assets, &mut persistent, (72, 7)));
+        assert_eq!(persistent.money(), 58_000);
+        arena.refund_setup(&mut persistent);
+        arena.refund_setup(&mut persistent);
+        assert_eq!(persistent.money(), 58_800);
         arena.leave(&scenes);
         assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*field));
         assert!(field.is_active());

@@ -11,7 +11,7 @@ use crate::{
             trial::{self, StoryBattleTrial},
         },
         directors::SceneManagerExtensions,
-        ghost_hunt::{CLAMP_TOOL, GhostHuntArena, SHADOW_TOOL},
+        ghost_hunt::{CLAMP_TOOL, GhostHuntArena, GhostHuntResult, SHADOW_TOOL},
         loaders::stats::StatsData,
         minigames::{
             APPRAISAL_PAIRS, AppraisalPhase, AppraisalSession, HideAndSeekOutcome,
@@ -654,34 +654,58 @@ impl AdventureDirectorProps {
         let scene = arena.scene();
         scene.set_active(advance);
         let counters = arena.round_counters();
-        let held = {
+        let result = arena.result();
+        let (held, money) = {
             let state = self.sce_vm.global_state().persistent_state();
-            [CLAMP_TOOL, SHADOW_TOOL].map(|item| (item, state.inventory().quantity(item).max(0)))
+            (
+                [CLAMP_TOOL, SHADOW_TOOL].map(|item| (item, state.inventory().quantity(item).max(0))),
+                state.money(),
+            )
         };
         let ui = self.ui.ui();
         let mut start = false;
         let mut retry = false;
+        let mut next = false;
         let mut use_tool = None;
         let exit = ui
             .window("捉鬼小游戏（操作预览）")
             .always_auto_resize(true)
             .build(|| {
-                match counters {
-                    None => start = ui.button("开始"),
-                    Some((0, _)) | Some((_, 0)) => {
-                        ui.text(if counters.is_some_and(|(seconds, _)| seconds == 0) {
+                ui.text(format!("第 {} 关", arena.level()));
+                match (&result, counters) {
+                    (None, None) => {
+                        if let Some(trap) = arena.floor_trap() {
+                            ui.text(format!(
+                                "金钱 {money}  左键布置{}（{}）",
+                                trap.name, trap.price
+                            ));
+                        }
+                        start = ui.button("开始");
+                    }
+                    (Some(GhostHuntResult::Won), _) => {
+                        ui.text("捉鬼成功");
+                        if let Some(reward) = arena.reward() {
+                            ui.text(format!("获得金钱 {reward}"));
+                        }
+                        if arena.next_round_available() {
+                            next = ui.button("下一关");
+                        }
+                    }
+                    (Some(result), _) => {
+                        ui.text(if *result == GhostHuntResult::Timeout {
                             "时间到"
                         } else {
                             "体力耗尽"
                         });
                         retry = ui.button("重试");
                     }
-                    Some((seconds, health)) => {
+                    (None, Some((seconds, health))) => {
                         ui.text(format!(
                             "剩余时间 {:02}:{:02}  体力 {health}",
                             seconds / 60,
                             seconds % 60
                         ));
+                        ui.text(format!("鬼王体力 {}", arena.boss_health().unwrap()));
                         let stats = self.sce_vm.state().asset_mgr().stats_data();
                         for (item, held) in held {
                             let Some(definition) = stats.item(item) else {
@@ -704,22 +728,38 @@ impl AdventureDirectorProps {
                 .borrow()
                 .get_key_state(Key::Escape)
                 .pressed();
+        let place = counters.is_none()
+            && !ui.io().want_capture_mouse
+            && ui.is_mouse_clicked(imgui::MouseButton::Left);
+        let (size, mouse) = (ui.io().display_size, ui.io().mouse_pos);
         if !advance {
             return;
         }
         self.sce_vm.global_state_mut().update(delta_sec);
         if exit {
+            arena.refund_setup(&mut self.sce_vm.global_state_mut().persistent_state_mut());
             self.leave_ghost_hunt();
             return;
         }
         if retry {
             arena.retry();
+        } else if next {
+            arena.next_round();
         } else if start {
             if let Err(error) = arena.start(self.sce_vm.state().asset_mgr().clone()) {
                 log::warn!("Cannot start PAL3A Ghost Hunt: {error:#}");
+                arena.refund_setup(&mut self.sce_vm.global_state_mut().persistent_state_mut());
                 self.leave_ghost_hunt();
             }
-        } else if counters.is_some_and(|(seconds, health)| seconds > 0 && health > 0) {
+        } else if counters.is_none() {
+            if place && let Some(cell) = arena.setup_cell(size, mouse) {
+                let assets = self.sce_vm.state().asset_mgr().clone();
+                let mut persistent = self.sce_vm.global_state_mut().persistent_state_mut();
+                arena.place_floor_trap(&assets, &mut persistent, cell);
+            }
+            let direction = get_moving_direction(self.input_engine.clone(), scene);
+            arena.pan_setup(direction, delta_sec);
+        } else if result.is_none() {
             let direction = get_moving_direction(self.input_engine.clone(), scene);
             arena.update_player(direction, delta_sec);
             let clamp_triggered = arena.update_ghosts(delta_sec);
@@ -727,6 +767,10 @@ impl AdventureDirectorProps {
             let state = self.sce_vm.global_state_mut();
             if clamp_triggered {
                 let _ = state.play_sound_with_count("wd047", 1);
+            }
+            if arena.update_floor_traps(delta_sec, &mut state.persistent_state_mut()) {
+                let _ = state.play_sound_with_count("wa036", 1);
+                return;
             }
             let defeated = arena.update_contact(delta_sec);
             if !defeated {

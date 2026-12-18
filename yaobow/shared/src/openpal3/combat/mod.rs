@@ -68,7 +68,7 @@ mod spell_selection;
 pub(super) mod status_opacity;
 pub mod sword;
 mod target_label;
-mod target_picking;
+pub(super) mod target_picking;
 mod target_selection;
 pub mod time_playback;
 pub mod timeline;

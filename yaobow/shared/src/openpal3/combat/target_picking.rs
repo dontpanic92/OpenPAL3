@@ -5,12 +5,16 @@ use radiance::{
 
 use super::movement::{finite, normalize};
 
-pub(super) struct PickRay {
+pub(in super::super) struct PickRay {
     origin: Vec3,
     direction: Vec3,
 }
 
 impl PickRay {
+    pub fn point_at(&self, distance: f32) -> Vec3 {
+        Vec3::add(&self.origin, &Vec3::scalar_mul(distance, &self.direction))
+    }
+
     /// Original 41cac0 -> gbCamera::GetRayToScreen. Scene picking uses the
     /// whole viewport, independently of the centered 800x600 HUD canvas.
     pub fn from_screen(camera: &Camera, size: [f32; 2], mouse: [f32; 2]) -> Option<Self> {

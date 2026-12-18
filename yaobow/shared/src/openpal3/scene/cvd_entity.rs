@@ -589,7 +589,7 @@ fn track_duration<T>(keys: &[T], timestamp: impl Fn(&T) -> f32) -> f32 {
         .unwrap_or(0.)
 }
 
-pub(super) fn animation_duration(entity: &ComRc<IEntity>) -> f32 {
+pub(in super::super) fn animation_duration(entity: &ComRc<IEntity>) -> f32 {
     let own = entity
         .get_component(ICvdModel::uuid())
         .map(|c| c.inner::<CvdModelComponent>().duration())
@@ -601,7 +601,7 @@ pub(super) fn animation_duration(entity: &ComRc<IEntity>) -> f32 {
         .fold(own, f32::max)
 }
 
-pub(super) fn set_animation_time(entity: &ComRc<IEntity>, time: f32) {
+pub(in super::super) fn set_animation_time(entity: &ComRc<IEntity>, time: f32) {
     // Keep the scene object's placement; only animate its CVD-local children.
     for child in entity.children() {
         if let Some(component) = child.get_component(ICvdModel::uuid()) {

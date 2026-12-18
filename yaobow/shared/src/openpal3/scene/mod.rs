@@ -1,7 +1,7 @@
 mod actor_tags;
 mod bee;
 mod collision;
-mod cvd_entity;
+pub(super) mod cvd_entity;
 mod effect;
 mod error;
 mod mechanism;
