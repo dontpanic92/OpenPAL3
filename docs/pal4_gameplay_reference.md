@@ -8876,8 +8876,21 @@ alternate action model swap (`0x00539180`, replacing `+0x328` at
 not the monster path, so boss aura playback does not need role-swap
 handling. Native named attachment searches the current model
 (`0x0052e2c5` → `0x0052b960`, `0x00662c50`) and parents to the
-matching frame (`0x00662e8d`). Full inherited socket transforms and
-live visual comparison remain separate checks.
+matching frame (`0x00662e8d`). The named-bind branch supplies additive
+Euler angles `(90, 0, 0)` (`0x0052e1d1..0x0052e1fc` →
+`0x00627f90`), not a positional offset. Native probes confirmed
+these arguments and that `0x00693800` attaches the frame without
+changing its local matrix. Yaobow composes the live boss socket
+matrix with the local X rotation before updating the EFT. A packed
+`H_B20` regression compares actual particle spawn positions against
+the same authored effect unbound, with a translated, rotated, and
+nonuniformly scaled socket.
+
+The original advances actor animation before the battle EFT group
+(`0x00575333` before `0x00575369`). Yaobow reads the most recently
+published skeletal pose during the director update; this change does
+not reorder the scene's later animation update. Exact same-frame
+pose timing and live visual comparison remain separate checks.
 
 The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
 (`0x0058e0e4`) and dispatches `TimeScript` (`0x0058e0f5`) before its

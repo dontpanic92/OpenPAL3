@@ -2158,6 +2158,7 @@ impl CombatPresentation {
         for (effect_name, bind, caster, action) in ready_amf_efts {
             let _ = self.play_bound_eft(&effect_name, &bind, caster, None, action);
         }
+        self.update_boss_aura_anchors();
 
         let current_view = {
             let mut camera = self.scene.camera_mut();
@@ -2289,7 +2290,6 @@ impl CombatPresentation {
         self.update_target_ring();
         self.update_weapon_effects();
         self.update_status_effect_anchors();
-        self.update_boss_aura_anchors();
 
         if let Some((_, ref mut rem)) = self.action_banner {
             *rem -= dt;
@@ -2819,6 +2819,9 @@ impl CombatPresentation {
             &self.scene,
             &self.loader,
         );
+        if let Some(socket) = find_named_child(&self.actors[&actor_id].entity, bind) {
+            self.eft_player.set_tag_attachment_socket(&tag, socket);
+        }
         self.active_boss_auras.insert((actor_id, idx), bind);
     }
 
@@ -4494,6 +4497,66 @@ mod tests {
             assert_eq!(pres.eft_player.tag_age(tag), Some(16.0), "{tag}");
         }
         assert_eq!(pres.eft_player.tag_age(&tags[2]), Some(32.0));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_ground_aura_emits_from_the_live_socket_frame() {
+        use super::super::state::BattleConfig;
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let catalog = Rc::new(CombatCatalog::load(&packfs::init_virtual_fs(&data, None)).unwrap());
+        let boss = Combatant::from_monster(0, 0, &catalog.monsters[&2598], 0.0);
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            catalog,
+            vec![boss],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let socket = find_named_child(&pres.actors[&0].entity, "hook_ef_bottom").unwrap();
+        socket
+            .transform()
+            .borrow_mut()
+            .translate(&Vec3::new(20.0, -5.0, 12.0))
+            .rotate_axis_angle_local(&Vec3::UP, 0.7)
+            .scale_local(&Vec3::new(1.25, 0.75, 1.5));
+        let socket_frame = *socket.world_transform().matrix();
+
+        let mut unbound = EftCombatPlayer::new();
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        assert!(unbound.play_owner_managed_tagged(
+            "reference",
+            "H_B20",
+            origin,
+            origin,
+            &pres.scene,
+            &loader
+        ));
+        *loader.crt_random().state() = 41;
+        unbound.update(0.0);
+        *loader.crt_random().state() = 41;
+        pres.eft_player.update(0.0);
+        let local = unbound.collect_sprites();
+        let attached = pres.eft_player.collect_sprites();
+        assert!(!local.is_empty());
+        assert_eq!(attached.len(), local.len());
+        for (local, attached) in local.iter().zip(&attached) {
+            let p = local.world_pos;
+            let transform_axis = |i: usize| {
+                socket_frame[i][0] * p.x - socket_frame[i][1] * p.z
+                    + socket_frame[i][2] * p.y
+                    + socket_frame[i][3]
+            };
+            let expected = Vec3::new(transform_axis(0), transform_axis(1), transform_axis(2));
+            assert!(Vec3::sub(&attached.world_pos, &expected).norm() < 0.001);
+        }
     }
 
     #[test]

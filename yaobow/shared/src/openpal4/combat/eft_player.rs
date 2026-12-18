@@ -142,6 +142,7 @@ struct ActiveEftInstance {
     effect: Rc<EftEffect>,
     anchor_pos: Vec3,
     target_pos: Vec3,
+    attachment_socket: Option<ComRc<IEntity>>,
     camera_target: Option<ComRc<IEntity>>,
     camera_allowed: bool,
     prepared: bool,
@@ -951,6 +952,16 @@ impl EftCombatPlayer {
         }
     }
 
+    pub(super) fn set_tag_attachment_socket(&mut self, tag: &str, socket: ComRc<IEntity>) {
+        if let Some(inst) = self
+            .active
+            .iter_mut()
+            .find(|i| i.tag.as_deref() == Some(tag))
+        {
+            inst.attachment_socket = Some(socket);
+        }
+    }
+
     pub(super) fn set_tag_scale(&mut self, tag: &str, scale: Vec3) {
         if let Some(inst) = self
             .active
@@ -1488,6 +1499,7 @@ impl EftCombatPlayer {
             anchor_pos,
             target_pos,
             camera_target: None,
+            attachment_socket: None,
             camera_allowed,
             prepared: true,
             yaw_rad,
@@ -1988,6 +2000,9 @@ fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleS
                         obj_rt.cur_pos.z * inst.parent_scale.z,
                     ),
                 );
+                let world_pos = inst.attachment_socket.as_ref().map_or(world_pos, |socket| {
+                    transform_particle_point(&attachment_world_frame(socket), obj_rt.cur_pos)
+                });
                 let eff_sx = obj_rt.cur_scale.x * inst.parent_scale.x;
                 let eff_sy = obj_rt.cur_scale.y * inst.parent_scale.y;
                 let sz = (b.width * eff_sx).max(b.height * eff_sy).clamp(6.0, 120.0);
@@ -2005,6 +2020,12 @@ fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleS
             }
         }
     }
+}
+
+fn attachment_world_frame(socket: &ComRc<IEntity>) -> Mat44 {
+    let mut frame = socket.world_transform();
+    frame.rotate_axis_angle_local(&Vec3::new(1.0, 0.0, 0.0), std::f32::consts::FRAC_PI_2);
+    *frame.matrix()
 }
 
 fn has_persistent_position(kind: &EftObjectKind) -> bool {
@@ -2037,6 +2058,9 @@ fn update_instance(
     }
     let world_frame = parent_frame.map_or_else(
         || {
+            if let Some(socket) = &inst.attachment_socket {
+                return attachment_world_frame(socket);
+            }
             let mut frame = Transform::new();
             frame
                 .translate(&inst.anchor_pos)
@@ -2819,7 +2843,7 @@ fn update_instance(
             }
             entity.set_visible(obj_rt.visible);
             if obj_rt.visible {
-                let matrix = if parent_frame.is_some() {
+                let matrix = if parent_frame.is_some() || inst.attachment_socket.is_some() {
                     object_frame
                 } else {
                     let sx = eff_scale.x.clamp(0.05, 12.0);
@@ -4926,6 +4950,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            attachment_socket: None,
             camera_allowed: true,
             prepared: true,
             yaw_rad: 0.0,
@@ -5155,6 +5180,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            attachment_socket: None,
             camera_allowed: true,
             prepared: true,
             yaw_rad: 0.0,
@@ -5253,6 +5279,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(10.0, 0.0, 20.0),
             camera_target: None,
+            attachment_socket: None,
             camera_allowed: true,
             prepared: true,
             yaw_rad: 0.0,
@@ -5376,6 +5403,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            attachment_socket: None,
             camera_allowed: true,
             prepared: true,
             yaw_rad: 0.0,
@@ -5452,6 +5480,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 10.0),
             camera_target: None,
+            attachment_socket: None,
             camera_allowed: true,
             prepared: true,
             yaw_rad: 0.0,
@@ -6187,6 +6216,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            attachment_socket: None,
             camera_allowed: true,
             prepared: true,
             yaw_rad: 0.0,
@@ -6305,6 +6335,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            attachment_socket: None,
             camera_allowed: true,
             prepared: true,
             yaw_rad: 0.0,
@@ -6498,6 +6529,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            attachment_socket: None,
             camera_allowed: true,
             prepared: true,
             yaw_rad: 0.0,
@@ -6556,6 +6588,7 @@ mod tests {
             anchor_pos: Vec3::new(10.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            attachment_socket: None,
             camera_allowed: true,
             prepared: true,
             yaw_rad: 0.0,
