@@ -6079,8 +6079,13 @@ fn shipped_plate_bridge_geometry() {
             .query_interface::<IScnSceneComponent>()
             .unwrap();
         let scene = component.inner::<ScnScene>();
-        scene.load_objects_for_test();
+        component.on_loading();
         scene.set_mechanism_party_count(4);
+        let player = scene.get_role_entity(0).unwrap();
+        let owner = super::RoleController::get_role_controller(player.clone()).unwrap();
+        owner.inner::<super::RoleController>().set_active(true);
+        player.load();
+        let uses_contact = scene.script_mutable_navigation().is_ok();
         for &(plate, bridge) in pairs {
             let position = scene
                 .get_root_object(plate)
@@ -6088,15 +6093,16 @@ fn shipped_plate_bridge_geometry() {
                 .transform()
                 .borrow()
                 .position();
-            let player = CoreEntity::create("test-player".into(), true);
             player.transform().borrow_mut().set_position(&position);
-            scene.set_mechanism_player(Some((player, 0)));
+            scene.set_mechanism_player(Some((player.clone(), 0)));
             scene.update_mechanisms(0.);
-            assert_eq!(
-                scene.interact_mechanism(0, &position),
-                Some(None),
-                "{name}/{block} plate{plate}"
-            );
+            if !uses_contact {
+                assert_eq!(
+                    scene.interact_mechanism(0, &position),
+                    Some(None),
+                    "{name}/{block} plate{plate}"
+                );
+            }
             for _ in 0..600 {
                 scene.update_mechanisms(1. / 60.);
             }
@@ -6142,6 +6148,66 @@ fn shipped_plate_bridge_geometry() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_m01_plate_activates_on_contact_and_deploys_its_linked_bridge() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let root = assets.load_scn("m01", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let scene = component.inner::<ScnScene>();
+    let player = scene.get_role_entity(0).unwrap();
+    let owner = super::RoleController::get_role_controller(player.clone()).unwrap();
+    let controller = owner.inner::<super::RoleController>();
+    controller.set_active(true);
+    player.load();
+    let plate = scene.get_root_object(10).unwrap();
+    let center = plate.transform().borrow().position();
+    let center_cell = scene.scene_coord_to_nav_coord(0, &center);
+    {
+        let nav = scene.script_mutable_navigation().unwrap();
+        let slot = nav
+            .grid(0)
+            .unwrap()
+            .object_at((center_cell.0 as i32, center_cell.1 as i32))
+            .unwrap();
+        assert_eq!(nav.object(usize::from(slot)).unwrap().predicate.kind, 29);
+    }
+    let contact = Vec3::new(center.x, center.y + 25., center.z);
+    player.transform().borrow_mut().set_position(&contact);
+    controller.sync_external_position(contact);
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+    scene.set_mechanism_party_count(2);
+    scene.update_mechanisms(1. / 60.);
+    assert_eq!(scene.take_mechanism_notices(), vec!["重量不够"]);
+    assert!(!scene.mechanism_input_locked());
+    scene.update_mechanisms(1. / 60.);
+    assert!(scene.take_mechanism_notices().is_empty());
+
+    scene.set_mechanism_party_count(3);
+    assert_eq!(scene.interact_mechanism(0, &contact), None);
+    scene.update_mechanisms(1. / 60.);
+    assert!(scene.mechanism_input_locked());
+    for _ in 0..600 {
+        scene.update_mechanisms(1. / 60.);
+        player.update(1. / 60.);
+    }
+    assert!(!scene.mechanism_input_locked());
+    assert!((plate.transform().borrow().position().y - center.y + 7.).abs() < 0.01);
+    let mut saved = PersistentState::new("OpenPAL3".into());
+    scene.snapshot_mechanisms(&mut saved);
+    let bridge = &saved.mechanism_states("m01", "1").unwrap()[&11];
+    assert!(bridge.action.as_ref().unwrap().animation_complete);
 }
 
 #[test]

@@ -583,6 +583,23 @@ layer states. A live M15/C1 run saved after the ascent, loaded a separate
 lower-layer save, then reloaded the upper save and rode back down.
 No kind-40 nodes were found in the shipped PAL3A scene data.
 
+### PAL3 pressure plates and linked bridges
+
+PAL3 kind-29 pressure plates use the same mode-0 live NAV contact dispatch
+as carry platforms (`0x420b40` -> `0x424c20` -> `0x426273`). The original
+checks the authored party minimum, then admits a grounded actor up to
+36 units from the center. The accepted work queues approach, animation,
+a seven-unit descent over 2.5 seconds, and linked activation. On verified
+live grids, Yaobow no longer treats these plates as `F` targets. Maps
+without a verified live grid retain the previous interaction fallback.
+No kind-29 records were found in the shipped PAL3A scene data.
+
+The shipped M01/1 regression checks weight rejection, contact activation,
+and deployment of bridge 11; the M01/M10 geometry fixtures check the
+deployed bridge connects to the bank. A live M01/1 run walked onto plate
+10 with arrow input and verified completed bridge deployment in an
+isolated save.
+
 ### Experimental PAL3 story combat
 
 `YAOBOW_PAL3_COMBAT_TRIAL=0` opts out of PAL3/PAL3A combat (`CombatBoss`

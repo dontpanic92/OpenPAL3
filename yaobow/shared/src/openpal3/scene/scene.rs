@@ -55,6 +55,7 @@ pub struct ScnScene {
     climb: RefCell<Option<LadderClimb>>,
     jump: RefCell<Option<AdventureJump>>,
     carry: RefCell<Option<CarryPlatform>>,
+    underweight_plate: Cell<Option<u16>>,
     mechanisms: RefCell<Vec<Mechanism>>,
     mechanism_procs: RefCell<Vec<u32>>,
     pickup_rewards: RefCell<Vec<(i32, i32)>>,
@@ -104,6 +105,7 @@ impl IComponentImpl for ScnScene {
         self.climb.borrow_mut().take();
         self.jump.borrow_mut().take();
         self.carry.borrow_mut().take();
+        self.underweight_plate.set(None);
         for queue in self.script_object_queues.borrow_mut().iter_mut() {
             queue.clear();
         }
@@ -166,6 +168,7 @@ impl ScnScene {
             climb: RefCell::new(None),
             jump: RefCell::new(None),
             carry: RefCell::new(None),
+            underweight_plate: Cell::new(None),
             mechanisms: RefCell::new(mechanisms),
             mechanism_procs: RefCell::new(vec![]),
             pickup_rewards: RefCell::new(vec![]),
@@ -435,6 +438,7 @@ impl ScnScene {
 
     pub fn restore_mechanisms(&self, state: &PersistentState) {
         self.carry.take();
+        self.underweight_plate.set(None);
         self.mechanism_procs.borrow_mut().clear();
         self.pickup_rewards.borrow_mut().clear();
         self.chest_rewards.borrow_mut().clear();
@@ -1212,11 +1216,14 @@ impl ScnScene {
         if self.mechanism_input_locked() {
             return Some(None);
         }
+        let plate_uses_contact = self.asset_mgr.game() == crate::GameType::PAL3
+            && self.script_mutable_navigation().is_ok();
         let mut mechanisms = self.mechanisms.borrow_mut();
         let mut candidates = Vec::new();
         for (index, mechanism) in mechanisms.iter().enumerate() {
             if !matches!(mechanism.kind, 5 | 23 | 24 | 26 | 29 | 41)
                 || mechanism.layer as usize != layer
+                || (mechanism.kind == 29 && plate_uses_contact)
             {
                 continue;
             }
@@ -1492,7 +1499,7 @@ impl ScnScene {
         if was_traversing {
             self.update_carry_platform(delta_sec);
         } else if delta_sec > 0. {
-            self.try_board_carry_platform();
+            self.try_activate_ground_contact();
         }
         if let Some(Some(bee)) = self.bee.get() {
             bee.borrow_mut().update(delta_sec);
@@ -3564,9 +3571,8 @@ impl ScnScene {
         controller.sync_carried_position(position);
     }
 
-    fn try_board_carry_platform(&self) -> Option<()> {
+    fn try_activate_ground_contact(&self) -> Option<()> {
         if self.asset_mgr.game() != crate::GameType::PAL3
-            || self.nav.layer_count() != 2
             || self.mechanism_script_running.get()
             || self.mechanism_input_locked()
             || self.treasure_mouse_active()
@@ -3582,14 +3588,27 @@ impl ScnScene {
         let position = player.transform().borrow().position();
         let nav = self.script_mutable_navigation().ok()?;
         let cell = self.nav.role_cell(layer, &position)?;
-        let slot = usize::from(nav.grid(layer)?.object_at(cell)?);
-        let object = nav.object(slot)?;
+        let contact = nav.grid(layer)?.object_at(cell).and_then(|slot| {
+            let slot = usize::from(slot);
+            let object = nav.object(slot)?;
+            (object.predicate.active && object.layer == layer).then_some((slot, object))
+        });
+        if !contact.is_some_and(|(slot, _)| self.scn_file.nodes[slot].node_type == 29) {
+            self.underweight_plate.set(None);
+        }
+        let (slot, object) = contact?;
         let node = &self.scn_file.nodes[slot];
+        if !self.script_object_queues.borrow()[slot].is_empty() {
+            return None;
+        }
+        if node.node_type == 29 {
+            drop(nav);
+            self.try_activate_contact_plate(node.index, &player, position);
+            return Some(());
+        }
         if node.node_type != ScnNodeTypes::CARRY_PLATFORM
-            || !object.predicate.active
-            || object.layer != layer
+            || self.nav.layer_count() != 2
             || node.remaining_triggers == 0
-            || !self.script_object_queues.borrow()[slot].is_empty()
         {
             return None;
         }
@@ -3639,6 +3658,31 @@ impl ScnScene {
             phase: CarryPhase::Board(walk),
         });
         Some(())
+    }
+
+    fn try_activate_contact_plate(&self, id: u16, player: &ComRc<IEntity>, position: Vec3) {
+        let mut mechanisms = self.mechanisms.borrow_mut();
+        let Some(plate) = mechanisms.iter_mut().find(|m| m.id == id) else {
+            return;
+        };
+        if plate.activate(false) != Activation::Interact {
+            return;
+        }
+        if self.party_count.get() < plate.plate_requirement() {
+            if self.underweight_plate.replace(Some(id)) != Some(id) {
+                self.mechanism_notices.borrow_mut().push("重量不够".into());
+            }
+            return;
+        }
+        let center = plate.state.action.as_ref().unwrap().position;
+        if (position.x - center.x).hypot(position.z - center.z) > 36. {
+            return;
+        }
+        self.underweight_plate.set(None);
+        plate.begin_plate(player.name());
+        if let Some(proc_id) = plate.activation_proc() {
+            self.mechanism_procs.borrow_mut().push(proc_id);
+        }
     }
 
     fn carry_walk(
