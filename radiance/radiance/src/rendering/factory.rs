@@ -31,6 +31,10 @@ pub trait ComponentFactory {
         false
     }
 
+    fn supports_pal3_node_blend(&self) -> bool {
+        false
+    }
+
     fn supports_color_override(&self, _material: &MaterialDef) -> bool {
         false
     }

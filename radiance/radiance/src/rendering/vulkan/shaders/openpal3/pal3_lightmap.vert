@@ -31,6 +31,12 @@ layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 uv_xform;
     vec4 ambient;
     vec4 emissive;
+    vec4 light_positions[2];
+    vec4 light_colors[2];
+    vec4 light_ambient[2];
+    vec4 light_attenuation[2];
+    vec4 actor_diffuse;
+    vec4 geom_flags;
 } mat;
 
 layout(location = 0) in vec3 position;
@@ -63,7 +69,9 @@ void main() {
     lightmapUv = lightmapIn;
 
     pointColor = vec3(0.0);
-    pointCoverage = vec2(0.0, 1.0);
+    float nodeOpacity = mat.geom_flags.y;
+    float alpha = clamp(mat.diffuse.a * (nodeOpacity < 0.0 ? 1.0 : nodeOpacity), 0.0, 1.0);
+    pointCoverage = vec2(0.0, nodeOpacity < 0.0 ? 1.0 : alpha);
     if (instance.lightPos[0].w > 0.0) {
         vec3 localLight = (vec4(instance.lightPos[0].xyz, 1.0) * inverse(instance.model)).xyz;
         vec3 delta = localLight - position;
@@ -76,6 +84,6 @@ void main() {
             + scene.timeParams.y * mat.emissive.rgb
             + attenuation * lambert * instance.lightDiffuse[0].rgb * mat.diffuse.rgb,
             0.0, 1.0);
-        pointCoverage = vec2(1.0, clamp(mat.diffuse.a, 0.0, 1.0));
+        pointCoverage = vec2(1.0, alpha);
     }
 }

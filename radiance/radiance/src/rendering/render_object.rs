@@ -51,6 +51,9 @@ pub trait RenderObject {
         alpha.is_none()
     }
 
+    /// Opacity for an instance-local PAL3 POL transparency pass.
+    fn set_pal3_node_opacity(&self, _opacity: f32) {}
+
     /// Instance-local RGB tint multiplier for PAL3 actor materials; None restores
     /// the authored tint. Unsupported backends/materials reject without mutation.
     fn set_tint_override(&self, tint: Option<[f32; 3]>) -> bool {

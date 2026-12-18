@@ -136,7 +136,7 @@ pub struct ModelPose {
     pub position: [f32; 3],
     pub rotation_deg: [f32; 3],
     pub scale: [f32; 3],
-    pub alpha: f32,
+    pub blend_opacity: Option<f32>,
     pub anim_time: f32,
     pub reset_generation: u32,
 }
@@ -180,7 +180,7 @@ pub struct ModelPlayback {
     offset_pos: [f32; 3],
     rotation_deg: [f32; 3],
     scale: [f32; 3],
-    alpha: f32,
+    blend_opacity: Option<f32>,
     visible: bool,
     finished: bool,
     anim_time: f32,
@@ -211,7 +211,7 @@ impl ModelPlayback {
             tasks: Vec::new(),
             position,
             offset_pos: [0.0; 3],
-            alpha: 1.0,
+            blend_opacity: None,
             visible: false,
             finished: false,
             anim_time: 0.0,
@@ -235,7 +235,7 @@ impl ModelPlayback {
         self.rotation_deg = self.template.initial_rotation_deg;
         let s = self.template.initial_scale;
         self.scale = [s, s, s];
-        self.alpha = 1.0;
+        self.blend_opacity = None;
         self.visible = false;
         self.finished = false;
         self.anim_time = 0.0;
@@ -271,7 +271,7 @@ impl ModelPlayback {
             ],
             rotation_deg: self.rotation_deg,
             scale: self.scale,
-            alpha: self.alpha,
+            blend_opacity: self.blend_opacity,
             anim_time: self.anim_time,
             reset_generation: self.reset_generation,
         }
@@ -343,7 +343,8 @@ impl ModelPlayback {
             }
 
             if task.alpha_rate != 0.0 {
-                self.alpha = (self.alpha + task.alpha_rate * step_dt).clamp(0.0, 1.0);
+                let alpha = self.blend_opacity.unwrap_or(1.0);
+                self.blend_opacity = Some((alpha + task.alpha_rate * step_dt).clamp(0.0, 1.0));
             }
 
             if task.elapsed >= task.duration {
@@ -462,11 +463,28 @@ mod tests {
         assert!((p1.scale[0] - 2.1).abs() < 1e-5);
         assert!((p1.scale[1] - 2.2).abs() < 1e-5);
         assert!((p1.scale[2] - 2.3).abs() < 1e-5);
-        assert!((p1.alpha - 0.75).abs() < 1e-5);
+        assert!((p1.blend_opacity.unwrap() - 0.75).abs() < 1e-5);
 
         assert!(!playback.advance_to(1.2).unwrap());
         assert!(playback.is_finished());
         assert!(!playback.pose().visible);
+    }
+
+    #[test]
+    fn alpha_track_activates_blend_even_at_full_opacity() {
+        let template = Rc::new(ModelTemplate::from_template(&synthetic_template()).unwrap());
+        let mut playback = ModelPlayback::new(template, [0.; 3], 0.).unwrap();
+        let mut idle = synthetic_track(0., 2.);
+        idle.words[14] = 0;
+        playback.schedule(&idle).unwrap();
+        playback.advance_to(0.25).unwrap();
+        assert_eq!(playback.pose().blend_opacity, None);
+
+        let mut brighten = synthetic_track(0., 1.);
+        brighten.words[14] = 0.5f32.to_bits();
+        playback.schedule(&brighten).unwrap();
+        playback.advance_to(0.5).unwrap();
+        assert_eq!(playback.pose().blend_opacity, Some(1.));
     }
 
     #[test]
@@ -477,7 +495,7 @@ mod tests {
             position: [12.0, 5.0, -8.0],
             rotation_deg: [0.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
-            alpha: 1.0,
+            blend_opacity: None,
             anim_time: 0.0,
             reset_generation: 1,
         };

@@ -1295,8 +1295,10 @@ fn check_pal3_pol(
         };
         let mut objects = vec![];
         for definition in passes {
+            let mut params = *definition.params();
+            let opacity = params.pal3_node_opacity.take();
             let material = Rc::new(VulkanMaterial::new(
-                &definition,
+                &definition.with_params(params),
                 device,
                 allocator,
                 runner,
@@ -1317,17 +1319,21 @@ fn check_pal3_pol(
                 )
                 .unwrap(),
             );
-            objects.push((material, object));
+            if let Some(opacity) = opacity {
+                object.set_pal3_node_opacity(opacity);
+            }
+            objects.push(object);
         }
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
         frame.set_elapsed_ms(elapsed_ms);
         let visible: Vec<_> = objects
             .iter()
-            .map(|(_, object)| (object.clone(), world))
+            .map(|object| (object.clone(), world))
             .collect();
         frame.prepare_visible_with_quads(&visible, &[], &[], lights);
         target.render_with(1., |device, cb, pipelines| {
-            for (material, object) in &objects {
+            for object in &objects {
+                let material = object.material_rc();
                 let pipeline = pipelines.create_pipeline_if_not_exist(material);
                 device.cmd_bind_pipeline(
                     cb,
@@ -1464,6 +1470,43 @@ fn check_pal3_pol(
             assert!(
                 pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
                 "at {time} ms: actual={pixel:?} expected={expected:?}"
+            );
+        }
+    }
+
+    let colored = unbaked
+        .clone()
+        .with_params(crate::rendering::MaterialParams {
+            pal3_vertex_color: true,
+            ..*unbaked.params()
+        });
+    for (definition, opacity, time, expected) in [
+        (&base, 0., 0, [20u8, 40, 60, 80]),
+        (&base, 0.5, 0, [59, 60, 70, 166]),
+        (&base, 1., 0, [100, 80, 80, 250]),
+        (&unbaked, 0.5, 0, [20, 24, 34, 166]),
+        (&colored, 0., 0, [100, 20, 30, 250]),
+        (&animated, 0.5, 50, [17, 35, 46, 124]),
+    ] {
+        let material = definition
+            .clone()
+            .with_params(crate::rendering::MaterialParams {
+                pal3_node_opacity: Some(opacity),
+                ..*definition.params()
+            });
+        let pixels = render(
+            &material,
+            BlendMode::AlphaTest,
+            1.125,
+            0.5,
+            &[],
+            (time, None),
+        );
+        for pixel in pixels.chunks_exact(4) {
+            assert!(
+                pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "program={:?} opacity={opacity} time={time}: {pixel:?} != {expected:?}",
+                definition.program()
             );
         }
     }

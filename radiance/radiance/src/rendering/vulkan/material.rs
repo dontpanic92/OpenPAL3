@@ -104,7 +104,7 @@ impl VulkanMaterial {
         self.update_params(params);
     }
 
-    fn update_params(&self, params: MaterialParams) {
+    pub(super) fn update_params(&self, params: MaterialParams) {
         if params != self.params.get() {
             self.params.set(params);
             self.revision.set(self.revision.get().wrapping_add(1));

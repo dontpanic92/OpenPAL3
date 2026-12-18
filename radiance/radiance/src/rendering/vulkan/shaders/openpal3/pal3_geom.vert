@@ -94,5 +94,6 @@ void main() {
                  + perInstanceUbo.lightDiffuse[i].rgb * mat.diffuse.rgb * lambert * atten;
         }
     }
-    fragColor = clamp(vec4(lit, mat.diffuse.a), 0.0, 1.0);
+    float nodeOpacity = mat.geom_flags.y < 0.0 ? 1.0 : mat.geom_flags.y;
+    fragColor = clamp(vec4(lit, mat.diffuse.a * nodeOpacity), 0.0, 1.0);
 }

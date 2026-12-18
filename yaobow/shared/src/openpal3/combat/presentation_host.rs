@@ -151,6 +151,20 @@ impl EffectRuntime {
 
     #[cfg(not(vita))]
     fn sync_models(&mut self, scene: &crosscom::ComRc<radiance::comdef::IScene>) {
+        use radiance::{comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent};
+
+        let apply_pose = |entity: &crosscom::ComRc<radiance::comdef::IEntity>,
+                          pose: &super::model_playback::ModelPose| {
+            entity.set_visible(pose.visible);
+            entity
+                .transform()
+                .borrow_mut()
+                .set_matrix(pose.radiance_matrix());
+            if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
+                mesh.inner::<StaticMeshComponent>()
+                    .set_pal3_node_blend(pose.blend_opacity);
+            }
+        };
         let active = self.world.active_model_poses();
         let active_ids: std::collections::BTreeSet<u64> =
             active.iter().map(|(id, _)| *id).collect();
@@ -176,11 +190,7 @@ impl EffectRuntime {
                 }
             }
             if let Some((_, _, entity)) = self.model_entities.get(&id) {
-                entity.set_visible(pose.visible);
-                entity
-                    .transform()
-                    .borrow_mut()
-                    .set_matrix(pose.radiance_matrix());
+                apply_pose(entity, &pose);
             } else {
                 let vfs_path = format!(
                     "/basedata/basedata/{}",
@@ -206,10 +216,7 @@ impl EffectRuntime {
                 };
                 match loaded {
                     Ok(entity) => {
-                        entity
-                            .transform()
-                            .borrow_mut()
-                            .set_matrix(pose.radiance_matrix());
+                        apply_pose(&entity, &pose);
                         scene.add_entity(entity.clone());
                         self.model_entities
                             .insert(id, (entity_name, pose.reset_generation, entity));

@@ -34,6 +34,7 @@ struct MaterialParamsBits {
     pal3_actor_diffuse: [u32; 4],
     pal3_light_sample: Option<[u32; 3]>,
     pal3_vertex_color: bool,
+    pal3_node_opacity: Option<u32>,
     alpha_ref: u32,
     uv_scale: [u32; 2],
     uv_offset: [u32; 2],
@@ -59,6 +60,7 @@ impl From<&MaterialParams> for MaterialParamsBits {
             pal3_actor_diffuse: p.pal3_actor_diffuse.map(f32::to_bits),
             pal3_light_sample: p.pal3_light_sample.map(|p| p.map(f32::to_bits)),
             pal3_vertex_color: p.pal3_vertex_color,
+            pal3_node_opacity: p.pal3_node_opacity.map(f32::to_bits),
             alpha_ref: p.alpha_ref.to_bits(),
             uv_scale: [p.uv_scale[0].to_bits(), p.uv_scale[1].to_bits()],
             uv_offset: [p.uv_offset[0].to_bits(), p.uv_offset[1].to_bits()],
@@ -147,6 +149,10 @@ impl ComponentFactory for VulkanComponentFactory {
 
     fn supports_alpha_override(&self, material: &MaterialDef) -> bool {
         material.program() == crate::rendering::ShaderProgram::Pal3Actor
+    }
+
+    fn supports_pal3_node_blend(&self) -> bool {
+        true
     }
 
     fn supports_color_override(&self, material: &MaterialDef) -> bool {

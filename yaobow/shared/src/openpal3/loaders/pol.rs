@@ -31,7 +31,7 @@ mod tests {
 
         for root in ["PAL3_ASSET_PATH", "PAL3A_ASSET_PATH"] {
             let vfs = packfs::init_virtual_fs(std::env::var(root).unwrap(), None);
-            let (geometry, _, _) = load_pol_model(&vfs, "/scene/m01/2/2.pol").unwrap();
+            let (geometry, _, _, _) = load_pol_model(&vfs, "/scene/m01/2/2.pol").unwrap();
             let mut passes = [0; 3];
             for g in &geometry {
                 let material = &g.material;
@@ -71,7 +71,7 @@ mod tests {
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_baked_screen_material_is_not_a_cutout() {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
-        let (geometry, _, _) = load_pol_model(&vfs, "/scene/q01/dn01/dn01.pol").unwrap();
+        let (geometry, _, _, _) = load_pol_model(&vfs, "/scene/q01/dn01/dn01.pol").unwrap();
         let screen = geometry
             .iter()
             .find(|g| g.material.blend() == BlendMode::Screen)
@@ -112,7 +112,7 @@ mod tests {
                 .unwrap();
             let vertex = &mesh.vertices[usize::from(subset.triangles[0].indices[0])];
             let expected = vertex.unknown4.unwrap().to_bits();
-            let (geometry, _, _) = load_pol_model(&vfs, path).unwrap();
+            let (geometry, _, _, _) = load_pol_model(&vfs, path).unwrap();
             let passes = geometry
                 .windows(2)
                 .find(|passes| {
@@ -148,7 +148,7 @@ mod tests {
             ("PAL3A_ASSET_PATH", "/scene/m19/1/1.pol"),
         ] {
             let vfs = packfs::init_virtual_fs(std::env::var(root).unwrap(), None);
-            let (geometry, _, _) = load_pol_model(&vfs, path).unwrap();
+            let (geometry, _, _, _) = load_pol_model(&vfs, path).unwrap();
             let material = geometry
                 .iter()
                 .map(|g| &g.material)
@@ -273,9 +273,16 @@ pub(crate) fn try_create_entity_from_pol_model<P: AsRef<Path>>(
     visible: bool,
 ) -> anyhow::Result<ComRc<IEntity>> {
     let entity = CoreEntity::create(name, visible);
-    let (geometries, bounds, script_box) = load_pol_model(vfs, path)?;
+    let (geometries, bounds, script_box, mesh_count) = load_pol_model(vfs, path)?;
     let mesh_component =
         StaticMeshComponent::new(entity.clone(), geometries, component_factory.clone());
+    // The native multi-mesh POL root has no geometry. SetBlend (unlike
+    // SetBlendRecursive) never changes its children.
+    let mesh_component = if mesh_count == 1 {
+        mesh_component.with_pal3_node_blend_target()
+    } else {
+        mesh_component
+    };
     if let Some(bounds) = bounds {
         mesh_component.set_model_bounds(bounds);
     }
@@ -366,7 +373,12 @@ pub(crate) fn create_menu_preview(
 fn load_pol_model<P: AsRef<Path>>(
     vfs: &MiniFs,
     path: P,
-) -> anyhow::Result<(Vec<Geometry>, Option<(Vec3, Vec3)>, Option<ScriptPathBox>)> {
+) -> anyhow::Result<(
+    Vec<Geometry>,
+    Option<(Vec3, Vec3)>,
+    Option<ScriptPathBox>,
+    usize,
+)> {
     let mut reader = BufReader::new(vfs.open(&path)?);
     let pol = read_pol(&mut reader)?;
     let script_box = native_model_box(&pol);
@@ -407,7 +419,7 @@ fn load_pol_model<P: AsRef<Path>>(
         }
     }
 
-    Ok((geometries, bounds, script_box))
+    Ok((geometries, bounds, script_box, pol.meshes.len()))
 }
 
 #[cfg(vulkan)]

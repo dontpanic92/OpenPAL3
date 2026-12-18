@@ -357,7 +357,12 @@ impl MaterialParamsGpu {
             light_ambient: p.light_ambient,
             light_attenuation: p.light_attenuation,
             pal3_actor_diffuse: p.pal3_actor_diffuse,
-            pal3_geom_flags: [u32::from(p.pal3_vertex_color) as f32, 0., 0., 0.],
+            pal3_geom_flags: [
+                u32::from(p.pal3_vertex_color) as f32,
+                p.pal3_node_opacity.unwrap_or(-1.),
+                0.,
+                0.,
+            ],
         }
     }
 }

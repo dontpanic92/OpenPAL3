@@ -25,6 +25,7 @@ pub struct VulkanRenderObject {
     camera_clip: OnceCell<CameraClip>,
     actor_override: OnceCell<ActorOverride>,
     color_override: OnceCell<ColorOverride>,
+    pal3_node_material: OnceCell<Rc<VulkanMaterial>>,
     per_object_descriptor_set: vk::DescriptorSet,
     dub_index: usize,
     /// Second dynamic-UBO slot holding this object's *shadow* model matrix.
@@ -102,6 +103,16 @@ impl RenderObject for VulkanRenderObject {
         });
         state.alpha.set(Some(value));
         true
+    }
+
+    fn set_pal3_node_opacity(&self, opacity: f32) {
+        let material = self
+            .pal3_node_material
+            .get_or_init(|| Rc::new((*self.material).clone()));
+        material.update_params(crate::rendering::MaterialParams {
+            pal3_node_opacity: Some(opacity),
+            ..self.material.params()
+        });
     }
 
     fn set_tint_override(&self, tint: Option<[f32; 3]>) -> bool {
@@ -234,6 +245,7 @@ impl VulkanRenderObject {
             camera_clip: OnceCell::new(),
             actor_override: OnceCell::new(),
             color_override: OnceCell::new(),
+            pal3_node_material: OnceCell::new(),
             host_dynamic,
             vertex_revision: Cell::new(0),
             dub_manager: dub_manager.clone(),
@@ -280,6 +292,9 @@ impl VulkanRenderObject {
     }
 
     pub fn material_rc(&self) -> &Rc<VulkanMaterial> {
+        if let Some(material) = self.pal3_node_material.get() {
+            return material;
+        }
         if let Some(state) = self.color_override.get()
             && let Some(color) = state.color.get()
         {
