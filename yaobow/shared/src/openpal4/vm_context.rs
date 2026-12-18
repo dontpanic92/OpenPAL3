@@ -426,16 +426,41 @@ impl Pal4VmContext {
                 Vec3::new(matrix[0][1], matrix[1][1], matrix[2][1]),
             )
         };
-        for entity in self.scene.borrow().object_entities() {
-            if let Some(component) = super::scene::object_component(&entity) {
-                if let Some(effect) = component
-                    .inner::<super::object_component::Pal4ObjectComponent>()
+        use super::{object_component::Pal4ObjectComponent, scene::object_component};
+        let effects: Vec<_> = self
+            .scene
+            .borrow()
+            .object_entities()
+            .into_iter()
+            .filter_map(|entity| {
+                let component = object_component(&entity)?;
+                let has_effect = component
+                    .inner::<Pal4ObjectComponent>()
                     .effect
-                    .borrow_mut()
-                    .as_mut()
-                {
-                    effect.advance_with_camera(delta_sec, &entity, camera_right, camera_up);
-                }
+                    .borrow()
+                    .is_some();
+                has_effect.then_some((entity, component))
+            })
+            .collect();
+        // The native manager services root task groups before its object class lists.
+        for (entity, component) in &effects {
+            if let Some(effect) = component
+                .inner::<Pal4ObjectComponent>()
+                .effect
+                .borrow_mut()
+                .as_mut()
+            {
+                effect.advance_tasks(delta_sec, entity);
+            }
+        }
+        for (entity, component) in effects {
+            if let Some(effect) = component
+                .inner::<Pal4ObjectComponent>()
+                .effect
+                .borrow_mut()
+                .as_mut()
+            {
+                effect.advance_objects(delta_sec, &entity, camera_right, camera_up);
             }
         }
     }

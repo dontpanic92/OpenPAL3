@@ -880,14 +880,16 @@ impl DustInstance {
         self.objects.cylinder.show(false);
     }
 
-    fn advance(&mut self, delta: f32, owner: Mat44, camera_right: Vec3, camera_up: Vec3) -> bool {
+    fn advance_tasks(&mut self, delta: f32, owner: Mat44) {
         self.objects.attach(owner);
         self.tasks.advance(delta, &mut self.objects);
+    }
+
+    fn advance_particles(&mut self, delta: f32, camera_right: Vec3, camera_up: Vec3) {
         for slot in &mut self.objects.particles {
-            slot.runtime.update(delta, &owner);
+            slot.runtime.update(delta, &self.objects.owner);
             slot.sync_mesh(camera_right, camera_up);
         }
-        self.tasks.finished()
     }
 }
 
@@ -932,25 +934,21 @@ impl DustHost {
         }
     }
 
-    fn advance(&mut self, delta: f32, owner: &ComRc<IEntity>, camera_right: Vec3, camera_up: Vec3) {
-        if !delta.is_finite() || delta < 0. {
-            return;
+    fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>) {
+        if let Some(instance) = &mut self.active {
+            instance.advance_tasks(delta, *owner.transform().borrow().matrix());
         }
-        let finished = if let Some(instance) = &mut self.active {
-            instance.advance(
-                delta,
-                *owner.transform().borrow().matrix(),
-                camera_right,
-                camera_up,
-            )
-        } else {
-            false
+    }
+
+    fn advance_particles(&mut self, delta: f32, camera_right: Vec3, camera_up: Vec3) {
+        let Some(instance) = &mut self.active else {
+            return;
         };
-        if finished {
-            if let Some(mut instance) = self.active.take() {
-                instance.hide();
-                self.idle.push(instance);
-            }
+        instance.advance_particles(delta, camera_right, camera_up);
+        if instance.tasks.finished() {
+            let mut instance = self.active.take().unwrap();
+            instance.hide();
+            self.idle.push(instance);
         }
     }
 }
@@ -1346,23 +1344,43 @@ impl ObjectEffect {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn advance(&mut self, delta: f32, owner: &ComRc<IEntity>) {
         self.advance_with_camera(delta, owner, Vec3::EAST, Vec3::UP);
     }
 
-    pub(crate) fn advance_with_camera(
+    #[cfg(test)]
+    fn advance_with_camera(
         &mut self,
         delta: f32,
         owner: &ComRc<IEntity>,
         camera_right: Vec3,
         camera_up: Vec3,
     ) {
+        self.advance_tasks(delta, owner);
+        self.advance_objects(delta, owner, camera_right, camera_up);
+    }
+
+    pub(crate) fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>) {
+        if delta.is_finite() && delta >= 0. {
+            if let EffectKind::Dust(host) = &mut self.kind {
+                host.advance_tasks(delta, owner);
+            }
+        }
+    }
+
+    pub(crate) fn advance_objects(
+        &mut self,
+        delta: f32,
+        owner: &ComRc<IEntity>,
+        camera_right: Vec3,
+        camera_up: Vec3,
+    ) {
+        if !delta.is_finite() || delta < 0. {
+            return;
+        }
         match &mut self.kind {
             EffectKind::Strip(host) => {
-                if !delta.is_finite() || delta < 0. {
-                    return;
-                }
                 if let Some(instance) = &mut host.active {
                     instance.advance(delta, *owner.transform().borrow().matrix());
                 }
@@ -1378,7 +1396,7 @@ impl ObjectEffect {
                     }
                 }
             }
-            EffectKind::Dust(host) => host.advance(delta, owner, camera_right, camera_up),
+            EffectKind::Dust(host) => host.advance_particles(delta, camera_right, camera_up),
             EffectKind::Wall(host) => host.advance(delta, owner, camera_right, camera_up),
         }
     }
@@ -1914,7 +1932,7 @@ mod tests {
         random.set_seed_override(Some(1));
         let mut effect = ObjectEffect {
             kind: EffectKind::Dust(Box::new(DustHost {
-                random,
+                random: random.clone(),
                 definition: Rc::new(definition),
                 factory: factory.clone(),
                 active: None,
@@ -1933,9 +1951,19 @@ mod tests {
         let mut saw_particles = false;
         let mut saw_cylinder = false;
         for _ in 0..80 {
-            effect.advance_with_camera(0.05, &owner, Vec3::EAST, Vec3::UP);
+            let before = *random.state();
+            effect.advance_tasks(0.05, &owner);
+            assert_eq!(
+                *random.state(),
+                before,
+                "root tasks must not simulate particles"
+            );
+            effect.advance_objects(0.05, &owner, Vec3::EAST, Vec3::UP);
             if let Some(active) = effect.dust().active.as_ref() {
                 if active.objects.particles.iter().any(|p| p.entity.visible()) {
+                    if !saw_particles {
+                        assert_ne!(*random.state(), before, "first emission consumes CRT draws");
+                    }
                     saw_particles = true;
                 }
                 if active.objects.cylinder.entity.visible() {

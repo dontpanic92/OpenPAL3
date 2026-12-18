@@ -8387,6 +8387,22 @@ The hooks exercised the real CRT routines with synthetic consumers, not
 all the original task implementations. The scene's skip flag bypassed
 both native passes; the mapping of that flag to all adventure modes has
 not been established. Yaobow preserves its existing menu behavior.
+
+Within the EFT manager, `0x0062f451` advances root task groups before
+`0x0062f484` enters the object-class traversal. Preparing a root registers
+its `RtkPrtStdAtomicObject` children (`0x0062969b` / `0x006296dd`) by
+appending to the class list at manager `+0xb0` (`0x0062f776` /
+`0x00632aa0`). The particle visitor (`0x00631523` / `0x00631540`) follows
+that list, not GOB or effect names. An original manager probe appended
+`z_emitter` before `a_emitter` and observed root work, then those emitters in
+append order, using synthetic callbacks and the real CRT. Yaobow now
+separates scene root task updates from object updates across all supported
+scene effects, rather than running both for each host in turn. The
+`H_077` asset verifies that root updates alone do not consume its particle
+birth draws. Yaobow still visits the object hosts in scene order pending
+verification of registration and removal across scene GOB activation,
+reuse, and reload.
+
 Remaining gaps include the GOB families outside this traversal, EFT manager
 registration order, late interaction scripts, and a live mixed-frame
 comparison against the original.
