@@ -21,6 +21,7 @@ use super::{
     object_component::Pal4ObjectComponent,
     platform_motion::{SequentialMotion, SequentialProgress},
     quake_motion::{QuakeMotion, QuakeMotionProgress},
+    random::Pal4CrtRandom,
     scene::{TAG_OBJECT, object_armature, object_component, play_object_animation},
     vm_context::Pal4VmContext,
 };
@@ -1780,13 +1781,11 @@ impl ObjectTimer {
         })
     }
 
-    fn start(&mut self) -> bool {
+    fn start(&mut self, random: &Pal4CrtRandom) -> bool {
         if !self.render_ready || !self.action_ready || self.clocks.is_some() || self.settling {
             return false;
         }
-        use rand::Rng;
         self.automatic_pending = false;
-        let mut rng = rand::thread_rng();
         self.sampled_durations = self
             .tasks
             .iter()
@@ -1794,13 +1793,7 @@ impl ObjectTimer {
                 TimerTaskKind::Wait {
                     duration,
                     max_duration,
-                } => {
-                    if max_duration > duration {
-                        rng.gen_range(duration..=max_duration)
-                    } else {
-                        duration
-                    }
-                }
+                } => random.task_wait_duration(duration, max_duration),
                 _ => 0.0,
             })
             .collect();
@@ -1810,7 +1803,7 @@ impl ObjectTimer {
 
     #[cfg(test)]
     fn advance(&mut self, delta: f32) -> Option<TimerAction> {
-        self.advance_with_scripts(delta, |_| false)
+        self.advance_with_scripts(delta, &Pal4CrtRandom::new(), |_| false)
             .into_iter()
             .next()
     }
@@ -1818,6 +1811,7 @@ impl ObjectTimer {
     fn advance_with_scripts(
         &mut self,
         delta: f32,
+        random: &Pal4CrtRandom,
         mut is_script_running: impl FnMut(&str) -> bool,
     ) -> Vec<TimerAction> {
         if !delta.is_finite() || delta <= 0. || !self.render_ready || !self.action_ready {
@@ -1825,7 +1819,7 @@ impl ObjectTimer {
         }
         if self.automatic_pending || self.settling {
             self.settling = false;
-            self.start();
+            self.start(random);
             return Vec::new();
         }
         let Some(clocks) = self.clocks.as_mut() else {
@@ -2329,7 +2323,7 @@ impl Pal4VmContext {
         }
         if let Some(timer) = component.timer.as_ref() {
             let mut timer = timer.borrow_mut();
-            return entity.enabled() && timer.start();
+            return entity.enabled() && timer.start(&self.loader.crt_random());
         }
         if let Some(obstacle) = component.obstacle.as_ref() {
             let mut obstacle = obstacle.borrow_mut();
@@ -2671,6 +2665,7 @@ impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
             )
         };
         let Some(module) = module else { return };
+        let random = self.vm_context().loader.crt_random();
         for entity in entities {
             if !entity.enabled() {
                 continue;
@@ -2683,7 +2678,7 @@ impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
             };
             let actions = {
                 let mut timer = timer.borrow_mut();
-                timer.advance_with_scripts(delta_sec, |script| {
+                timer.advance_with_scripts(delta_sec, &random, |script| {
                     self.task_script_running(&module, script)
                 })
             };

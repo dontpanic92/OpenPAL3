@@ -3,6 +3,8 @@ use std::{
     rc::Rc,
 };
 
+use crate::openpal4::random::multimedia_ticks;
+
 /// Native PAL4 MT19937 with the original 69069 seed recurrence.
 /// Cloning snapshots the stream; only the live owner shares it across battles.
 #[derive(Debug)]
@@ -31,7 +33,7 @@ pub(crate) struct LiveCombatRandom {
 
 impl LiveCombatRandom {
     pub(crate) fn new() -> Self {
-        Self::with_seed(Self::ticks())
+        Self::with_seed(multimedia_ticks())
     }
 
     fn with_seed(seed: u32) -> Self {
@@ -51,24 +53,7 @@ impl LiveCombatRandom {
     }
 
     pub(crate) fn open_help(&self) {
-        self.seed_on_first_help(Self::ticks);
-    }
-
-    #[cfg(windows)]
-    fn ticks() -> u32 {
-        #[link(name = "winmm")]
-        unsafe extern "system" {
-            fn timeGetTime() -> u32;
-        }
-        unsafe { timeGetTime() }
-    }
-
-    #[cfg(not(windows))]
-    fn ticks() -> u32 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u32
+        self.seed_on_first_help(multimedia_ticks);
     }
 
     fn seed_on_first_help(&self, ticks: impl FnOnce() -> u32) {

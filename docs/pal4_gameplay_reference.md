@@ -9358,6 +9358,27 @@ bit and their final CRT states. The Rust regression checks reversed
 and equal bounds and the following script draw. Validation passed
 193 targeted unit/corpus tests and five combat E2E tests.
 
+### World Task 19 timers reseed the combat effect CRT stream
+
+The original Task 19 constructor (`0x005a09d8..0x005a0a1a`) passes
+`timeGetTime()` converted to f32 as the seed argument to the range helper
+`0x00667630`. The helper checks whether that float is positive, truncates
+it to a 64-bit integer and seeds from the low 32 bits, then draws once.
+Equal endpoints still reseed and draw. A zero tick skips the reseed but
+still draws. The range calculation uses the double-precision reciprocal
+of 32767 and stores the result once as f32. By contrast, the player
+placement callers pass an explicit float zero and never reseed.
+
+Supported machine timers now construct their wait durations through the
+same game-owned CRT used by combat effects and scripts. Sampling still
+runs at task-group construction for manual and automatic starts; rejected
+starts do not touch the stream. Native emulation matched the duration and
+the following CRT state for 10,000 cases, including f32 tick rounding,
+wraparound and equal endpoints. A regression uses the shipped M11/1
+`auto_weather` timer and checks the next script draw. The other
+tick-seeded range callers (`0x005a4537`, `0x005a4c42`, `0x005a53c1`) and
+the separate `time(NULL)` reseed at `0x005905c3` are not wired by this change.
+
 ### MT probability comparisons do not all round at the same point
 
 Hit, critical, and flee (`0x57cc00`, `0x57cae0`, `0x57cca0`)

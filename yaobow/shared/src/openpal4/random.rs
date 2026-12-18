@@ -10,6 +10,23 @@ pub(crate) fn next_effect_rand(seed: &mut u32) -> u32 {
     (*seed >> 16) & 0x7fff
 }
 
+#[cfg(windows)]
+pub(crate) fn multimedia_ticks() -> u32 {
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeGetTime() -> u32;
+    }
+    unsafe { timeGetTime() }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn multimedia_ticks() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u32
+}
+
 pub(crate) struct Pal4CrtRandom {
     state: RefCell<u32>,
     fixed_seed: Cell<Option<u32>>,
@@ -52,6 +69,17 @@ impl Pal4CrtRandom {
         } else {
             min.wrapping_add(draw.wrapping_rem(span))
         }
+    }
+
+    pub(crate) fn task_wait_duration(&self, min: f32, max: f32) -> f32 {
+        let ticks = self.fixed_seed.get().unwrap_or_else(multimedia_ticks);
+        let mut state = self.state();
+        if ticks != 0 {
+            // Native passes ticks through f32, truncates to i64, then seeds from the low word.
+            *state = (ticks as f32 as u64) as u32;
+        }
+        let sample = next_effect_rand(&mut state) as f64 * (1.0 / 32767.0);
+        (sample * (max as f64 - min as f64) + min as f64) as f32
     }
 
     pub(crate) fn player_position_candidate(&self, base: Vec3, min: f32, max: f32) -> Vec3 {
@@ -103,6 +131,20 @@ mod tests {
             assert_eq!(rng.script_integer(min, max), expected);
             assert_eq!(*rng.state(), 0x0029_e2c0);
         }
+    }
+
+    #[test]
+    fn task_wait_reseeds_the_script_stream_even_for_fixed_bounds() {
+        let rng = Pal4CrtRandom::new();
+        rng.set_seed_override(Some(16_777_217));
+        assert_eq!(rng.task_wait_duration(90.0, 90.0), 90.0);
+        assert_eq!(*rng.state(), 0xfd26_9ec3);
+        assert_eq!(rng.script_integer(0, 100), 23);
+
+        rng.set_seed_override(Some(0));
+        *rng.state() = 0x1234_5678;
+        assert_eq!(rng.task_wait_duration(15.0, 40.0).to_bits(), 0x41c9_1cb2);
+        assert_eq!(rng.script_integer(0, 100), 59);
     }
 
     #[test]

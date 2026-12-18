@@ -257,7 +257,7 @@ fn original_timed_activation_preserves_pose_and_rejects_incomplete_targets() {
     let mut scene = Pal4Scene::new_empty();
     assert!(!timer.action_available(&module, &scene.scene));
     timer.render_ready = true;
-    assert!(!timer.start());
+    assert!(!timer.start(&Pal4CrtRandom::new()));
     assert!(timer.advance(1000.).is_none());
     let entity = CoreEntity::create("flag".into(), false);
     let component = Pal4ObjectComponent::create(
@@ -397,7 +397,7 @@ fn original_timed_activation_preserves_pose_and_rejects_incomplete_targets() {
         .unwrap();
     source_timer.borrow_mut().action_ready = true;
     source_timer.borrow_mut().render_ready = true;
-    assert!(source_timer.borrow_mut().start());
+    assert!(source_timer.borrow_mut().start(&Pal4CrtRandom::new()));
     assert!(scene.reset_object("calMst"));
     assert!(source_timer.borrow_mut().advance(1000.).is_none());
 }
@@ -556,6 +556,8 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
     use common::store_ext::StoreExt2;
     use fileformats::{binrw::BinRead, pal4::gob::GobFile};
     let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+    let random = Pal4CrtRandom::new();
+    random.set_seed_override(Some(u32::MAX));
     for (scene, block, name, supported) in [
         ("M06", "1A", "playerRot", true),
         ("M10", "1", "calCtrl", true),
@@ -592,7 +594,7 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
         );
         if !timer.action_ready {
             timer.render_ready = true;
-            assert!(!timer.start());
+            assert!(!timer.start(&random));
             assert!(timer.advance(1000.).is_none());
             continue;
         }
@@ -601,11 +603,10 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
             timer.render_ready = true;
             assert!(!timer.auto_touch);
             assert!(timer.advance(1000.).is_none(), "manual touch required");
-            assert!(timer.start());
-            assert!(
-                (15.0..=40.0).contains(&timer.sampled_durations[0]),
-                "sampled wait must stay inside [15.0, 40.0]"
-            );
+            assert!(timer.start(&random));
+            assert_eq!(timer.sampled_durations[0].to_bits(), 0x417076c1);
+            assert!(!timer.start(&random), "busy timers never reseed");
+            assert_eq!(random.script_integer(0, 100), 19);
             continue;
         }
         let mut missing = module.clone();
@@ -629,7 +630,7 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
             if tick == 3 {
                 assert_eq!(timer.clocks.as_ref().unwrap()[0].elapsed, 0.5);
                 assert_eq!(timer.clocks.as_ref().unwrap()[0].phase, TaskPhase::Running);
-                assert!(!timer.start());
+                assert!(!timer.start(&random));
             }
         }
         assert_eq!(
@@ -639,7 +640,7 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
         );
         timer.cancel();
         assert!(timer.advance(1000.).is_none());
-        assert!(timer.start());
+        assert!(timer.start(&random));
         let mut invalid = entry.clone();
         for property in &mut invalid.properties {
             if let GobProperty::GobPropertyI32(property) = property {
@@ -664,7 +665,7 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
                 .borrow_mut();
             timer.render_ready = true;
             timer.action_ready = true;
-            timer.start();
+            timer.start(&random);
         }
         use super::super::{comdef::IPal4ObjectComponent, scene::Pal4Scene};
         use radiance::comdef::IComponent;
@@ -732,7 +733,7 @@ fn multi_stage_timer_waits_for_script_and_repeats_all_stages() {
     let mut running_b_ticks = 0usize;
     let mut fired = Vec::new();
     for tick in 0..45 {
-        let actions = timer.advance_with_scripts(0.25, |name| {
+        let actions = timer.advance_with_scripts(0.25, &Pal4CrtRandom::new(), |name| {
             if name == "stage_b" && running_b_ticks > 0 {
                 running_b_ticks -= 1;
                 true
@@ -837,7 +838,7 @@ fn original_m10_10_multi_stage_timers_admit_all_three_and_schedule_natively() {
         }
         let mut seen = Vec::new();
         for _ in 0..80 {
-            for action in timer.advance_with_scripts(0.1, |_| false) {
+            for action in timer.advance_with_scripts(0.1, &Pal4CrtRandom::new(), |_| false) {
                 if let TimerAction::Script(func) = action {
                     seen.push(func);
                 }
