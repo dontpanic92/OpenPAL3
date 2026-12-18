@@ -8924,10 +8924,29 @@ rotates around that origin, then nudges each coordinate toward it
 without crossing it; a negative correction moves away. Correct Result
 reapplies the missing rotation (or reverses the overshoot), but uses
 the absolute remainder for both acceleration and positional correction.
-In a six-second native CA16 fixture, `Angle_y = -5` adds 30 to eye Y without rotating
-X/Z; the separate Position task adds 12 for a final eye of
-`[-5, 100, -74]`. Native probes also verified an oblique three-axis
-orbit with acceleration and Stop overshoot.
+In six one-second CA16 updates, `Angle_y = -5` adds 30 to eye Y without
+rotating X/Z; the separate Position task adds 8.5 for a final eye of
+`[-5, 96.5, -74]`. Native probes also verified an oblique three-axis orbit
+with acceleration and Stop overshoot.
+
+PositionTask reads positive `Attr_Add_Vel` at `0x00625c52` and the
+three end-velocity components at `0x00625c81..0x00625d0c`. Its
+velocity-mode Start (`0x00625ef3..0x00625f3e`) derives acceleration
+from the initial and ending velocity over the authored leg duration
+(one second if nonpositive). Update (`0x00626144..0x00626192`)
+stores the incremented velocity before passing velocity times delta
+to the position adapter. Velocity-mode Stop does not snap or undo an
+overshoot. The absolute-destination branch does not derive acceleration
+from `Attr_Add_Vel`.
+
+The combat camera adapter now honors that flag, including the authored
+zero end velocities on CA5 and CA15–CA18. Original Position Start,
+Update and Stop executed against the native camera position adapter:
+CA4's half-second ticks reach Z `-298, -81, 67, 146, 156`, and CA5's
+second move reverses on its overshooting final tick. Shipped-asset
+regressions exercise both intro sequences. This slice does not change
+non-camera Position playback, rollback intervals, or explicit
+interruption behavior, and does not establish live-original parity.
 
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to

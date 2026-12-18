@@ -247,11 +247,12 @@ pub enum EftTaskKind {
     HideObj,
     Position {
         target: [f32; 3],
+        end_velocity: Option<[f32; 3]>,
         face_target: bool,
         rollback: bool,
         /// Native `Attr_Task_Position_Result > 0` (`pal4_dump.exe` `0x6257c7`, `0x625e71..0x625ef3`):
         /// `true` (`1`) interpolates to `target` as an absolute destination `(target - start) / expect_time`;
-        /// `false` (`0`) applies `target` directly as velocity in units/sec (`start + target * elapsed`).
+        /// `false` (`0`) uses `target` as the initial velocity in units/sec.
         is_absolute_target: bool,
     },
     Rotate {
@@ -631,6 +632,8 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         "HideobjTask" => EftTaskKind::HideObj,
         "PositionTask" => EftTaskKind::Position {
             target: prop_vec3(node, "Attr_Task_Position", [0.0; 3]),
+            end_velocity: prop_positive_flag(node, "Attr_Add_Vel")
+                .then(|| prop_vec3(node, "Attr_Add_Vel", [0.0; 3])),
             face_target: prop_i32(node, "Attr_Task_Position_Face_Target", 0) != 0,
             rollback: prop_i32(node, "Attr_Task_Position_Rollback", 0) != 0,
             is_absolute_target: prop_i32(node, "Attr_Task_Position_Result", 0) > 0,

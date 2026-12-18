@@ -4807,6 +4807,54 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn intro_camera_position_tasks_apply_authored_acceleration() {
+        use super::super::state::BattleConfig;
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let ca4 = [
+            (0.0, [-92.0, 27.0, -584.0]),
+            (0.5, [-92.0, 27.0, -298.0]),
+            (0.5, [-92.0, 27.0, -81.0]),
+            (0.5, [-92.0, 27.0, 67.0]),
+            (0.5, [-92.0, 27.0, 146.0]),
+            (0.5, [-92.0, 27.0, 156.0]),
+        ];
+        let ca5 = [
+            (0.0, [261.0, 46.0, 91.0]),
+            (2.5, [-114.0, 46.0, 91.0]),
+            (0.5, [-114.0, 46.0, 91.0]),
+            (0.5, [-151.5, 46.0, 91.0]),
+            (0.25, [-160.875, 46.0, 91.0]),
+            (0.5, [-142.125, 46.0, 91.0]),
+        ];
+        for (intro, samples) in [("CA4", ca4), ("CA5", ca5)] {
+            let sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                Rc::new(CombatCatalog::default()),
+                Vec::new(),
+                BattleConfig {
+                    camera: Some(intro.into()),
+                    ground_camera: Some("missing_test_ground".into()),
+                    ..Default::default()
+                },
+            );
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            for (dt, [x, y, z]) in samples {
+                pres.eft_player.update(dt);
+                let expected = Vec3::new(x, y, z);
+                let eye = pres.eft_player.active_camera.unwrap().eye;
+                assert!(
+                    Vec3::sub(&eye, &expected).norm() < 1e-4,
+                    "{intro}: {eye:?} != {expected:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn moving_ground_camera_matches_native_ca50_samples() {
         use super::super::state::BattleConfig;
         use crate::openpal4::gameplay::GameplayCatalog;

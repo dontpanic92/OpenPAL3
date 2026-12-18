@@ -166,7 +166,7 @@ struct EftTaskClock {
     stop_delay: Option<f32>,
     vector: Option<EftVectorTaskState>,
     color: Option<EftColorTaskState>,
-    camera_motion: Option<Vec3>,
+    camera_motion: Option<(Vec3, Option<Vec3>)>,
     camera_orbit: Option<EftCameraOrbit>,
 }
 
@@ -2043,6 +2043,7 @@ fn update_instance(
             }
             EftTaskKind::Position {
                 target,
+                end_velocity,
                 rollback,
                 is_absolute_target,
                 ..
@@ -2056,16 +2057,29 @@ fn update_instance(
                             obj_rt.cam_cur_pos
                         };
                         let target = vec3_from(*target);
-                        clock.camera_motion =
-                            Some(if *is_absolute_target && task.expect_time > 0.0 {
-                                Vec3::scalar_mul(
-                                    task.expect_time.recip(),
-                                    &Vec3::sub(&target, &start),
+                        let velocity = if *is_absolute_target && task.expect_time > 0.0 {
+                            Vec3::scalar_mul(task.expect_time.recip(), &Vec3::sub(&target, &start))
+                        } else {
+                            target
+                        };
+                        let acceleration = if *is_absolute_target {
+                            None
+                        } else {
+                            end_velocity.map(|end| {
+                                let duration = if task.expect_time > 0.0 {
+                                    task.expect_time as f64
+                                } else {
+                                    1.0
+                                };
+                                Vec3::new(
+                                    ((end[0] as f64 - velocity.x as f64) / duration) as f32,
+                                    ((end[1] as f64 - velocity.y as f64) / duration) as f32,
+                                    ((end[2] as f64 - velocity.z as f64) / duration) as f32,
                                 )
-                            } else {
-                                target
-                            });
-                    } else if obj_rt.camera_active && active_window {
+                            })
+                        };
+                        clock.camera_motion = Some((velocity, acceleration));
+                    } else if active_window {
                         let duration = task.expect_time;
                         let prev = elapsed - dt;
                         let step = if *rollback && duration > 0.0 {
@@ -2078,12 +2092,25 @@ fn update_instance(
                         } else {
                             dt
                         };
-                        let delta = Vec3::scalar_mul(step, &clock.camera_motion.unwrap());
-                        obj_rt.cam_cur_pos = if camera.inherit_current {
-                            delta
-                        } else {
-                            Vec3::add(&obj_rt.cam_cur_pos, &delta)
-                        };
+                        let (velocity, acceleration) = clock.camera_motion.as_mut().unwrap();
+                        if let Some(acceleration) = acceleration {
+                            // Native integrates velocity before writing this tick's displacement.
+                            let advance =
+                                |v: f32, a: f32| (v as f64 + a as f64 * step as f64) as f32;
+                            *velocity = Vec3::new(
+                                advance(velocity.x, acceleration.x),
+                                advance(velocity.y, acceleration.y),
+                                advance(velocity.z, acceleration.z),
+                            );
+                        }
+                        if obj_rt.camera_active {
+                            let delta = Vec3::scalar_mul(step, velocity);
+                            obj_rt.cam_cur_pos = if camera.inherit_current {
+                                delta
+                            } else {
+                                Vec3::add(&obj_rt.cam_cur_pos, &delta)
+                            };
+                        }
                     }
                     continue;
                 }
@@ -4169,6 +4196,7 @@ mod tests {
                     expect_time: 1.0,
                     kind: EftTaskKind::Position {
                         target: [0.0, 50.0, 120.0],
+                        end_velocity: None,
                         face_target: false,
                         rollback: false,
                         is_absolute_target: true,
@@ -4819,6 +4847,7 @@ mod tests {
                     expect_time: 1.0,
                     kind: EftTaskKind::Position {
                         target: [2.0, -3.0, 7.0],
+                        end_velocity: None,
                         face_target: false,
                         rollback: false,
                         is_absolute_target: false,
@@ -5213,8 +5242,8 @@ mod tests {
     fn position_task_velocity_mode_composes_with_revolute_like_ca16() {
         // Mirrors native `CA16.eft` (Lingsha command camera):
         // Camera starts at (-5, 58, -74) looking at (-6.278, 45.479, -3.606),
-        // with RevoluteTask (Angle_y = -5.0, Expect_Time = 12.0) and
-        // PositionTask (Result = 0 -> velocity = (0, 2.0, 0) units/sec, Expect_Time = 12.0).
+        // with RevoluteTask (Angle_y = -5.0) and PositionTask tapering Y velocity
+        // from 2 units/sec to zero over 12 seconds.
         let effect = Rc::new(EftEffect {
             camera_start: 0.0,
             distance_clip: 0.0,
@@ -5262,6 +5291,7 @@ mod tests {
                     expect_time: 12.0,
                     kind: EftTaskKind::Position {
                         target: [0.0, 2.0, 0.0],
+                        end_velocity: Some([0.0; 3]),
                         face_target: false,
                         rollback: false,
                         is_absolute_target: false,
@@ -5328,11 +5358,13 @@ mod tests {
         });
 
         // The native adapter treats CA16's Angle_y=-5 as a signed correction:
-        // the eye moves 30 units away from the target Y plus 12 from PositionTask.
+        // the eye moves 30 units away from the target Y plus 8.5 from PositionTask.
         player.update(0.0);
-        player.update(6.0);
+        for _ in 0..6 {
+            player.update(1.0);
+        }
         let cam = player.active_camera.expect("CA16 camera should be active");
-        assert!(Vec3::sub(&cam.eye, &Vec3::new(-5.0, 100.0, -74.0)).norm() < 1e-3);
+        assert!(Vec3::sub(&cam.eye, &Vec3::new(-5.0, 96.5, -74.0)).norm() < 1e-3);
     }
 
     #[test]
