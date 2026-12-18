@@ -8408,20 +8408,21 @@ Closing the selector clears the stored actor
 Arrow navigation sorts by the actor's current position index
 (`0x0054aab0` → `0x0052ef60` → `0x0056bed0`). Party insertion and
 monster insertion set this index via the actor virtual at `+0x18`
-(`0x0053ab64`, `0x0053ab70`, `0x00533355`); death sets it to 6
+(`0x0053ab64`, `0x0053ab70`, `0x00533355`); actor removal sets it to 6
 (`0x0052dc89`). Left/Up advance and Right/Down go backward, with wrap
 (`0x005413e6..0x005418ed`). This is separate from the initial roster scan.
-Yaobow keeps its existing eligibility checks for all four arrows;
-the original Right branch skips the selector's explicit predicate
-(`0x00541440..0x00541474`). Both roster iterator vtables read the current
-pointer and advance four bytes (`0x005edce0`, `0x00430610`): the iterator
-itself does not filter. Both active vector implementations subscribe
-their erase callback (`0x0053aff0`) to actor lifecycle events emitted
-from the death virtual (`0x00531480`, `0x00538ec0`), so skipping the
-predicate does not establish that a fallen actor is still in the vector.
-The confirmation subscriber (`0x0057b720`) forwards the stored actor to
-the command builder without repeating the selector predicate. Special
-roster membership and execution-time handling still need verification.
+Right skips the selector's explicit predicate (`0x00541440..0x00541474`);
+the roster iterator itself does not filter (`0x005edce0`, `0x00430610`).
+The knockout callback (`0x0057a490`) reaches removal for monsters as
+part of replacement/despawn, while an ordinary party knockout with a
+surviving ally takes the branch at `0x0057a552` and leaves the knocked-out
+member in the active roster at their assigned slot. Thus Right can reach
+a fallen ally during normal ally selection, while opening, pointer picks
+and the other arrows still use the life-state filter. The other arrows
+leave the selection unchanged when their list omits the stored target.
+The confirmation subscriber (`0x0057b720`) forwards the stored actor
+without repeating the selector predicate. Special roster transitions
+and exact action execution timing still need live verification.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

@@ -3828,7 +3828,8 @@ struct TargetPickSpec {
     alive_only: bool,
 }
 
-pub(super) fn target_pick_candidates(
+#[cfg(test)]
+fn target_pick_candidates(
     sim: &BattleSimulation,
     pending: PendingTargetAction,
 ) -> Vec<CombatantId> {
@@ -3840,29 +3841,56 @@ pub(super) fn target_pick_candidates(
         .collect()
 }
 
+pub(super) enum SelectorDirection {
+    Forward,
+    Down,
+    Right,
+}
+
 pub(super) fn cycle_selector_target(
     sim: &BattleSimulation,
     pending: PendingTargetAction,
     selected: Option<CombatantId>,
-    forward: bool,
+    direction: SelectorDirection,
 ) -> Option<CombatantId> {
     let spec = target_pick_spec(pending, &sim.gameplay);
+    let current = selected?;
     let mut candidates: Vec<_> = sim
         .combatants
         .iter()
-        .filter(|c| is_valid_pick_target(c, spec))
+        .filter(|c| {
+            if matches!(direction, SelectorDirection::Right) {
+                is_selector_roster_member(c, spec.side)
+            } else {
+                is_valid_pick_target(c, spec)
+            }
+        })
         .collect();
-    let current = selected.or_else(|| candidates.first().map(|c| c.id))?;
-    // The native arrow comparator uses the assigned position index; death writes 6.
-    candidates.sort_by_key(|c| if c.alive() { c.slot } else { 6 });
-    let index = candidates.iter().position(|c| c.id == current)?;
+    // Knocked-out party members keep their assigned slot; removal writes index 6.
+    candidates.sort_by_key(|c| c.slot);
+    let Some(index) = candidates.iter().position(|c| c.id == current) else {
+        return Some(current);
+    };
     let len = candidates.len();
-    let next = if forward {
+    let next = if matches!(direction, SelectorDirection::Forward) {
         (index + 1) % len
     } else {
         (index + len - 1) % len
     };
     Some(candidates[next].id)
+}
+
+pub(super) fn command_pick_target(
+    sim: &BattleSimulation,
+    pending: PendingTargetAction,
+    selected: Option<CombatantId>,
+) -> Option<CombatantId> {
+    resolve_pick_target(
+        sim,
+        target_pick_spec(pending, &sim.gameplay),
+        selected,
+        None,
+    )
 }
 
 fn target_pick_spec(
@@ -4100,7 +4128,11 @@ fn remaining_enemy_count(sim: &BattleSimulation) -> usize {
 
 fn is_valid_pick_target(c: &super::state::Combatant, spec: TargetPickSpec) -> bool {
     // 0x53b810 checks life state, not the action predicate overridden by Conceal.
-    c.side == spec.side && !c.fled && (!spec.alive_only || c.alive())
+    is_selector_roster_member(c, spec.side) && (!spec.alive_only || c.alive())
+}
+
+fn is_selector_roster_member(c: &Combatant, side: CombatSide) -> bool {
+    c.side == side && !c.fled && (side == CombatSide::Player || c.alive())
 }
 
 fn resolve_pick_target(
@@ -4110,10 +4142,14 @@ fn resolve_pick_target(
     moved_pointer_hit: Option<CombatantId>,
 ) -> Option<CombatantId> {
     moved_pointer_hit
+        .filter(|id| {
+            sim.combatant(*id)
+                .is_some_and(|c| is_valid_pick_target(c, spec))
+        })
         .or_else(|| {
             selected.filter(|id| {
                 sim.combatant(*id)
-                    .is_some_and(|c| is_valid_pick_target(c, spec))
+                    .is_some_and(|c| is_selector_roster_member(c, spec.side))
             })
         })
         .or_else(|| default_pick_target(sim, spec))
@@ -5011,7 +5047,7 @@ mod tests {
         assert_eq!(resolve_pick_target(&sim, revive, Some(0), None), Some(0));
         assert_eq!(resolve_pick_target(&sim, revive, Some(0), Some(1)), Some(1));
         let heal = target_pick_spec(PendingTargetAction::Magic(101), &sim.gameplay);
-        assert_eq!(resolve_pick_target(&sim, heal, Some(1), None), Some(0));
+        assert_eq!(resolve_pick_target(&sim, heal, None, None), Some(0));
         let mut hud = CombatHudState::default();
         let revive_menu = CommandSubmenu::SelectTarget(PendingTargetAction::Magic(102));
         hud.set_submenu(revive_menu);
@@ -5060,7 +5096,10 @@ mod tests {
         let attack_spec = target_pick_spec(attack, &sim2.gameplay);
         assert_eq!(target_pick_candidates(&sim2, attack), vec![2, 5]);
         assert_eq!(resolve_pick_target(&sim2, attack_spec, None, None), Some(2));
-        assert_eq!(cycle_selector_target(&sim2, attack, Some(5), true), Some(2));
+        assert_eq!(
+            cycle_selector_target(&sim2, attack, Some(5), SelectorDirection::Forward),
+            Some(2)
+        );
 
         sim2.combatant_mut(1).unwrap().fled = true;
         assert_eq!(
@@ -5073,12 +5112,50 @@ mod tests {
         third_ally.role_slot = Some(2);
         sim2.combatants.push(third_ally);
         let revive = PendingTargetAction::Magic(102);
-        for (start, forward, expected) in [(0, true, 4), (0, false, 1), (1, true, 0)] {
+        for (start, direction, expected) in [
+            (0, SelectorDirection::Forward, 1),
+            (0, SelectorDirection::Down, 4),
+            (1, SelectorDirection::Forward, 4),
+        ] {
             assert_eq!(
-                cycle_selector_target(&sim2, revive, Some(start), forward),
+                cycle_selector_target(&sim2, revive, Some(start), direction),
                 Some(expected)
             );
         }
+        let healing = PendingTargetAction::Magic(101);
+        assert_eq!(
+            cycle_selector_target(&sim2, healing, None, SelectorDirection::Right),
+            None
+        );
+        assert_eq!(resolve_pick_target(&sim2, heal, Some(4), Some(1)), Some(4));
+        assert_eq!(
+            cycle_selector_target(&sim2, healing, Some(4), SelectorDirection::Down),
+            Some(0)
+        );
+        let selected = cycle_selector_target(&sim2, healing, Some(4), SelectorDirection::Right);
+        assert_eq!(
+            selected,
+            Some(1),
+            "Right includes the fallen ally in slot 1"
+        );
+        assert_eq!(command_pick_target(&sim2, healing, selected), Some(1));
+        assert_eq!(resolve_pick_target(&sim2, heal, selected, None), Some(1));
+        assert_eq!(
+            cycle_selector_target(&sim2, healing, selected, SelectorDirection::Forward),
+            selected,
+            "filtered arrows leave the current selection unchanged if absent from their list"
+        );
+        assert_eq!(resolve_pick_target(&sim2, heal, selected, Some(4)), Some(4));
+        sim2.combatant_mut(1).unwrap().fled = true;
+        assert_eq!(
+            cycle_selector_target(&sim2, healing, Some(4), SelectorDirection::Right),
+            Some(0)
+        );
+        sim2.combatant_mut(2).unwrap().hp = 0;
+        assert_eq!(
+            cycle_selector_target(&sim2, attack, Some(5), SelectorDirection::Right),
+            Some(5)
+        );
     }
 
     #[test]

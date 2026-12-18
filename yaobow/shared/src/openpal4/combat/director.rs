@@ -261,12 +261,11 @@ impl Pal4BattleDirector {
     }
 
     fn command_pick_target(&self, pending: super::ui::PendingTargetAction) -> Option<CombatantId> {
-        let candidates = super::ui::target_pick_candidates(&self.sim.borrow(), pending);
-        self.hud
-            .borrow()
-            .selector_target
-            .filter(|id| candidates.contains(id))
-            .or_else(|| candidates.first().copied())
+        super::ui::command_pick_target(
+            &self.sim.borrow(),
+            pending,
+            self.hud.borrow().selector_target,
+        )
     }
 
     fn active_target(&self) -> Option<CombatantId> {
@@ -492,11 +491,18 @@ impl Pal4BattleDirector {
                         let sim = self.sim.borrow();
                         let mut hud = self.hud.borrow_mut();
                         if let super::ui::CommandSubmenu::SelectTarget(pending) = hud.submenu {
+                            let direction = if key_left || key_up {
+                                super::ui::SelectorDirection::Forward
+                            } else if key_right {
+                                super::ui::SelectorDirection::Right
+                            } else {
+                                super::ui::SelectorDirection::Down
+                            };
                             hud.selector_target = super::ui::cycle_selector_target(
                                 &sim,
                                 pending,
                                 hud.selector_target,
-                                key_left || key_up,
+                                direction,
                             );
                         } else {
                             let candidates = sim.alive_ids(CombatSide::Enemy);
