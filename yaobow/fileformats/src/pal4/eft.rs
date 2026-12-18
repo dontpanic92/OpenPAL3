@@ -772,8 +772,11 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             what: prop_str(node, "Attr_Task_Message_What"),
         },
         "WobbleTask" => EftTaskKind::Wobble {
-            fps: prop_f32(node, "Attr_Task_Wobble_Fps", 20.0).max(1.0),
-            range: prop_f32(node, "Attr_Task_Wobble_Range", 6.0).abs(),
+            fps: match prop_native_f32(node, "Attr_Task_Wobble_Fps", 0.0) {
+                fps if fps > 0.0 => fps,
+                _ => 10.0,
+            },
+            range: prop_native_f32(node, "Attr_Task_Wobble_Range", 0.0),
         },
         "SlowMotionTask" => EftTaskKind::SlowMotion {
             scale_time: prop_f32(node, "Attr_Task_SlowMotion_ScaleTime", 1.0).clamp(0.05, 4.0),
@@ -2174,6 +2177,28 @@ mod tests {
             (0.0, 0.25, 500.0)
         );
         assert!(!spec.centered && !spec.star && spec.flip_uv);
+    }
+
+    #[test]
+    fn wobble_preserves_signed_range_and_positive_subunit_frequency() {
+        for (properties, expected) in [
+            (vec![], (10.0, 0.0)),
+            (vec![integer("Attr_Task_Wobble_Fps", -1)], (10.0, 0.0)),
+            (
+                vec![
+                    float_prop("Attr_Task_Wobble_Fps", 0.25),
+                    integer("Attr_Task_Wobble_Range", -4),
+                ],
+                (0.25, -4.0),
+            ),
+        ] {
+            let EftTaskKind::Wobble { fps, range } =
+                decode_task(0, &node("WobbleTask", properties, vec![])).kind
+            else {
+                panic!("expected a Wobble task");
+            };
+            assert_eq!((fps, range), expected);
+        }
     }
 
     #[test]

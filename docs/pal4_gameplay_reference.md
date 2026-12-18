@@ -8291,6 +8291,24 @@ tick. It stops at 4.25 s and restores the first shot it saved, not the
 pre-effect view. The shipped CA45 playback test covers the cut and
 restoration.
 
+`WobbleTask` resolves the target's Position interface at Start
+(`0x00627410`). Each running update (`0x00627430`) reads the unsigned
+32-bit `GetTickCount` and writes `(0, sin(ticks * fps * f32(0.001)) *
+range, 0)` in additive mode. There is no `2π` factor. An inherited
+CameraObject replaces its pending translation; a private active
+camera adds to its stored eye, while an inactive camera ignores the
+write (`0x00607920`). The Stop callback only clears the interface.
+Fixed-clock emulation executed both the task and adapter, including
+negative range, inactive binding, and near-wrap clock input.
+
+The reader defaults a missing or nonpositive FPS to 10 and preserves
+signed range, defaulting to 0 (`0x00627490`). In the 499-file corpus,
+all 94 Wobble bindings are cameras: 87 inherited and 7 private.
+Combat applies the write in authored task order before camera
+publication, not as a global XY shake. Non-Windows uses an elapsed
+monotonic millisecond clock with a local epoch; its live phase is not
+expected to coincide with a particular Windows boot clock.
+
 `CameraStart` is a permission probability for the effect, not a task
 start time. The reader (`0x00628d57..0x00628dd9`) defaults it to 1 and
 floors negative values at zero. Preparation (`0x00629810`) consumes one

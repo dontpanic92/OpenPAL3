@@ -621,7 +621,7 @@ struct EftUpdateOutputs<'a> {
     previous_camera: Option<EftCameraPose>,
     camera_writes: Vec<(u64, EftCameraWrite)>,
     next_camera_order: &'a mut u64,
-    active_wobble: &'a mut Option<(f32, f32)>,
+    wobble_ticks: fn() -> u32,
     active_time_scale: &'a mut Option<f32>,
     pending_sounds: &'a mut Vec<String>,
     pending_messages: &'a mut Vec<(String, Vec3)>,
@@ -738,8 +738,6 @@ pub struct EftCombatPlayer {
     pub active_camera: Option<EftCameraPose>,
     pending_camera_restore: Option<EftCameraPose>,
     next_camera_order: u64,
-    /// Active `.eft` `WobbleTask` camera quake `(range, fps)`.
-    pub active_wobble: Option<(f32, f32)>,
     /// Active `.eft` `SlowMotionTask` time scale (`Attr_Task_SlowMotion_ScaleTime`).
     pub active_time_scale: Option<f32>,
     pub pending_sounds: Vec<String>,
@@ -762,7 +760,6 @@ impl Default for EftCombatPlayer {
             active_camera: None,
             pending_camera_restore: None,
             next_camera_order: 0,
-            active_wobble: None,
             active_time_scale: None,
             pending_sounds: Vec::new(),
             pending_messages: Vec::new(),
@@ -1486,10 +1483,20 @@ impl EftCombatPlayer {
         cam_up: Vec3,
         previous_camera: Option<EftCameraPose>,
     ) {
+        self.update_with_camera_ticks(dt, cam_right, cam_up, previous_camera, wobble_ticks);
+    }
+
+    fn update_with_camera_ticks(
+        &mut self,
+        dt: f32,
+        cam_right: Vec3,
+        cam_up: Vec3,
+        previous_camera: Option<EftCameraPose>,
+        wobble_ticks: fn() -> u32,
+    ) {
         let shared_random = self.shared_random.clone();
         let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
         self.active_camera = self.pending_camera_restore.take();
-        self.active_wobble = None;
         self.active_time_scale = None;
         let mut finished_indices = Vec::new();
         let mut out = EftUpdateOutputs {
@@ -1497,7 +1504,7 @@ impl EftCombatPlayer {
             previous_camera,
             camera_writes: Vec::new(),
             next_camera_order: &mut self.next_camera_order,
-            active_wobble: &mut self.active_wobble,
+            wobble_ticks,
             active_time_scale: &mut self.active_time_scale,
             pending_sounds: &mut self.pending_sounds,
             pending_messages: &mut self.pending_messages,
@@ -2644,12 +2651,20 @@ fn update_instance(
                 }
             }
             EftTaskKind::Wobble { fps, range } => {
-                if !just_started && active_window && *range > 0.0 {
-                    let next = match *out.active_wobble {
-                        Some((cur_r, cur_f)) if cur_r >= *range => (cur_r, cur_f),
-                        _ => (*range, *fps),
-                    };
-                    *out.active_wobble = Some(next);
+                if !just_started
+                    && active_window
+                    && obj_rt.camera_active
+                    && let EftObjectKind::Camera(camera) =
+                        &inst.effect.objects[task.object_index].kind
+                {
+                    let phase =
+                        f64::from((out.wobble_ticks)()) * f64::from(*fps) * f64::from(0.001_f32);
+                    let y = (phase.sin() * f64::from(*range)) as f32;
+                    if camera.inherit_current {
+                        obj_rt.cam_cur_pos = Vec3::new(0.0, y, 0.0);
+                    } else {
+                        obj_rt.cam_cur_pos.y += y;
+                    }
                 }
             }
             EftTaskKind::SlowMotion { scale_time } => {
@@ -3008,6 +3023,22 @@ fn update_instance(
                 .push((obj_rt.camera.registration_order, EftCameraWrite::Pose(pose)));
         }
     }
+}
+
+#[cfg(windows)]
+fn wobble_ticks() -> u32 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTickCount() -> u32;
+    }
+    unsafe { GetTickCount() }
+}
+
+#[cfg(not(windows))]
+fn wobble_ticks() -> u32 {
+    use std::{sync::OnceLock, time::Instant};
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u32
 }
 
 fn camera_orbit_step(eye: Vec3, origin: Vec3, rotation: Vec3, correction: Vec3) -> Vec3 {
@@ -4866,27 +4897,68 @@ mod tests {
             drain: None,
         });
 
-        // Halfway through: camera interpolated to (0, 40, 100), WobbleTask active, particles spawned, sound queued.
+        // Wobble starts alongside the interpolated camera, particles and sound.
         player.update(0.0);
         player.update(0.5);
         let cam = player.active_camera.expect("camera track should be active");
         assert!((cam.eye.y - 40.0).abs() < 1e-3);
         assert!((cam.eye.z - 100.0).abs() < 1e-3);
-        assert!(
-            player.active_wobble.is_none(),
-            "wobble startup does not also update"
-        );
         assert!(!player.collect_sprites().is_empty());
         assert_eq!(player.pending_sounds, vec!["WE221.wav".to_string()]);
 
         // Completing movement does not start its mode-1 successor in the same scan.
-        player.update(0.55);
-        assert!(player.active_camera.is_some());
-        assert_eq!(player.active_wobble, Some((8.5, 25.0)));
+        player.update_with_camera_ticks(0.55, Vec3::EAST, Vec3::UP, Some(cam), || 40);
+        assert!((player.active_camera.unwrap().eye.y - 57.1525).abs() < 0.001);
         player.update(0.05);
         assert!(player.active_camera.is_none());
-        player.update(0.01);
-        assert!(player.active_wobble.is_none());
+    }
+
+    #[test]
+    fn wobble_writes_bound_camera_y_after_startup_and_on_the_final_running_tick() {
+        let stage = EftCameraPose {
+            eye: Vec3::new(12.0, 30.0, 45.0),
+            look_at: Vec3::new(12.0, 30.0, 95.0),
+            up: Some(Vec3::UP),
+        };
+        for (inherit_current, range) in [(false, 4.0), (true, -4.0)] {
+            let mut player = camera_adapter_player(
+                EftCamera {
+                    position: [12.0, 30.0, 45.0],
+                    look_at: [12.0, 30.0, 95.0],
+                    inherit_current,
+                    ..Default::default()
+                },
+                vec![EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 0.5,
+                    kind: EftTaskKind::Wobble { fps: 80.0, range },
+                }],
+            );
+            player.update_with_camera_ticks(0.0, Vec3::EAST, Vec3::UP, Some(stage), || {
+                panic!("startup must not sample the clock")
+            });
+            assert_eq!(
+                player.active_camera.unwrap().eye.y,
+                if inherit_current { 31.0 } else { 30.0 }
+            );
+            let ys = if inherit_current {
+                [29.277615, 29.277615, 31.0]
+            } else {
+                [30.722385, 31.44477, 31.44477]
+            };
+            for (index, expected_y) in ys.into_iter().enumerate() {
+                player.update_with_camera_ticks(0.25, Vec3::EAST, Vec3::UP, Some(stage), || 37);
+                let eye = player.active_camera.unwrap().eye;
+                let expected_z = if inherit_current && index == 2 {
+                    46.0
+                } else {
+                    45.0
+                };
+                assert_eq!([eye.x, eye.y, eye.z], [12.0, expected_y, expected_z]);
+            }
+        }
     }
 
     #[test]

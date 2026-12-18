@@ -2245,7 +2245,7 @@ impl CombatPresentation {
             self.cam_target = lerp_vec3(self.cam_target, goal_target, lerp_t);
         }
 
-        let mut effective_cam_pos = if self.cam_shake_timer > 0.0 {
+        let effective_cam_pos = if self.cam_shake_timer > 0.0 {
             let amp = self.cam_shake_intensity * (self.cam_shake_timer / 0.3).clamp(0.0, 1.0);
             Vec3::new(
                 self.cam_pos.x + (self.elapsed * 55.0).sin() * amp,
@@ -2255,11 +2255,6 @@ impl CombatPresentation {
         } else {
             self.cam_pos
         };
-        if let Some((range, fps)) = self.eft_player.active_wobble {
-            let omega = fps * std::f32::consts::TAU;
-            effective_cam_pos.x += (self.elapsed * omega).sin() * range;
-            effective_cam_pos.y += (self.elapsed * omega * 1.31).cos() * range * 0.7;
-        }
 
         {
             let authored_axes = self
