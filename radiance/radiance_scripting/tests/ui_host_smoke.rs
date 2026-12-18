@@ -736,6 +736,10 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
                 ui.image_rect(2, 300.0, 0.0, 310.0, 10.0, 0.0, 0.0, 1.0, 1.0);
                 ui.image_rect_tinted(4, 340.0, 0.0, 350.0, 10.0, 0.125, 0.25, 0.75, 0.875,
                     147.0/255.0, 185.0/255.0, 222.0/255.0, 0.5);
+                ui.image_batch(box([0, 1]), box([5, 6]), box([
+                    360.0,0.0,370.0,10.0, 0.0,0.0,1.0,1.0, 365.0,5.0,0.0,0.5,
+                    380.0,0.0,390.0,10.0, 0.0,0.0,1.0,1.0, 385.0,5.0,0.0,0.5,
+                ]));
             });
             ui.image_rect(3, 320.0, 0.0, 330.0, 10.0, 0.0, 0.0, 1.0, 1.0);
         }
@@ -864,7 +868,7 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
             }
             let data = context.render();
             assert!(data.total_vtx_count > 0);
-            for (x, alpha) in [(300.0, 64), (320.0, 255)] {
+            for (x, alpha) in [(300.0, 64), (320.0, 255), (360.0, 32), (380.0, 32)] {
                 assert!(
                     data.draw_lists().any(|list| {
                         list.vtx_buffer().iter().any(|vertex| {

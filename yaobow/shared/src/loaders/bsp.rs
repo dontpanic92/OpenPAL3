@@ -128,6 +128,7 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
         component_factory,
         vertices,
         None,
+        None,
         &triangles,
         &texcoord_sets,
         materials,
@@ -141,6 +142,7 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
         false,
         false,
         config.fog_exempt,
+        false,
         false,
     );
 }

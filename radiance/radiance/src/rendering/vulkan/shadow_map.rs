@@ -436,11 +436,23 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
         ShaderProgram::TexturedLightmap => {
             VertexComponents::POSITION | VertexComponents::TEXCOORD | VertexComponents::TEXCOORD2
         }
+        ShaderProgram::TexturedDualUv => {
+            VertexComponents::POSITION
+                | VertexComponents::NORMAL
+                | VertexComponents::TEXCOORD
+                | VertexComponents::TEXCOORD2
+        }
         ShaderProgram::GradientY => VertexComponents::POSITION | VertexComponents::TEXCOORD,
-        ShaderProgram::TexturedDynamicLit | ShaderProgram::Pal5NormalLit => {
+        ShaderProgram::TexturedDynamicLit
+        | ShaderProgram::Pal5NormalLit
+        | ShaderProgram::Pal5TitleLit
+        | ShaderProgram::Pal5TitleNormalLit => {
             let mut components =
                 VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
-            if program == ShaderProgram::Pal5NormalLit {
+            if matches!(
+                program,
+                ShaderProgram::Pal5NormalLit | ShaderProgram::Pal5TitleNormalLit
+            ) {
                 components |= VertexComponents::TANGENT;
             }
             components

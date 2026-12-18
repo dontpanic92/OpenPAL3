@@ -2,7 +2,7 @@ use image::ImageFormat;
 
 use crate::rendering::texture::TextureStore;
 
-use super::{sampler::SamplerDef, texture::TextureDef, ShaderProgram};
+use super::{ShaderProgram, sampler::SamplerDef, texture::TextureDef};
 use std::{io::Read, sync::Arc};
 
 /// Color-blend mode for a material. Today every variant maps to a distinct
@@ -65,6 +65,7 @@ fn depth_for_blend(blend: BlendMode) -> DepthMode {
 pub struct MaterialParams {
     pub tint: [f32; 4],
     /// Material ambient reflectance, consumed by PAL3 CVD lighting.
+    /// PAL5 lit shaders use ambient/diffuse gains, specular scale, and exponent.
     pub ambient: [f32; 4],
     /// Material emissive RGB and its scene-dependent strength in the w lane.
     pub emissive: [f32; 4],
@@ -273,6 +274,11 @@ impl MaterialDef {
     /// Override the depth mode on an existing `MaterialDef`.
     pub fn with_depth(mut self, depth: DepthMode) -> Self {
         self.depth = depth;
+        self
+    }
+
+    pub fn with_program(mut self, program: ShaderProgram) -> Self {
+        self.program = program;
         self
     }
 

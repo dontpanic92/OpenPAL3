@@ -102,12 +102,11 @@ impl IComponentContainerImpl for Application {
 
 impl IApplicationImpl for Application {
     fn initialize(&self) {
-        self.platform.borrow_mut().initialize();
-
         if self.initialize_requested.get() {
             return;
         }
         self.initialize_requested.set(true);
+        self.platform.borrow_mut().initialize();
 
         // If the engine is already up (would only happen if
         // `initialize` is called from inside the run loop), drain

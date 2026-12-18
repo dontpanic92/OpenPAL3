@@ -1,11 +1,12 @@
-//! PAL5 launch service — host-side singleton that builds the PAL5
-//! story director and hosts the agent-server bridge.
+//! PAL5 launch service — host-side singleton that builds the PAL5 title
+//! menu (or the direct story director for agent automation) and hosts the
+//! agent-server bridge.
 //!
 //! `IPal5Service` lives in `shared::openpal5::comdef`; the local COM
 //! class lives in `yaobow_pal5.idl` beside the story-runtime director.
 //! Both the generic title-selector dispatch and CLI direct boot go through
 //! `create_director`, so there is a single source of truth for PAL5
-//! director construction.
+//! launch-mode selection and director construction.
 //!
 //! ## Agent server
 //!
@@ -17,7 +18,6 @@
 //! fast-forward take effect, and (3) drains the agent command queue
 //! once per frame via [`Pal5Service::pump_agent`].
 
-#[cfg(feature = "agent")]
 use std::{cell::RefCell, rc::Rc};
 
 use crosscom::ComRc;
@@ -25,6 +25,7 @@ use crosscom::ComRc;
 use radiance::comdef::IApplicationExt;
 use radiance::comdef::{IApplication, IDirector};
 
+use radiance_scripting::services::ImguiTextureCache;
 use shared::GameType;
 #[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
@@ -37,6 +38,7 @@ use super::director::Pal5StoryDirector;
 
 pub struct Pal5Service {
     app: ComRc<IApplication>,
+    texture_cache: RefCell<Option<Rc<RefCell<ImguiTextureCache>>>>,
     /// Agent-server bridge. `None` when no `--agent-port` flag was
     /// passed; `Some(_)` enables [`Self::pump_agent`] and makes every
     /// constructed `Pal5StoryDirector` honour pause/step + see
@@ -51,9 +53,14 @@ impl Pal5Service {
     pub fn create(app: ComRc<IApplication>) -> ComRc<IPal5Service> {
         ComRc::from_object(Self {
             app,
+            texture_cache: RefCell::new(None),
             #[cfg(feature = "agent")]
             agent_bridge: RefCell::new(None),
         })
+    }
+
+    pub fn set_texture_cache(&self, cache: Rc<RefCell<ImguiTextureCache>>) {
+        *self.texture_cache.borrow_mut() = Some(cache);
     }
 
     /// Install the agent bridge so the next `create_director` plumbs
@@ -100,10 +107,10 @@ impl Pal5Service {
         }
 
         if !envelopes.is_empty() {
-            // Resolve the active director and clone out its context
-            // handle for snapshot reads. PAL5 only ever installs a
-            // `Pal5StoryDirector` (no menu / title mode); the QI to
-            // `IPal5StoryDirector` keeps the `inner` downcast sound.
+            // Agent boots intentionally skip the title director, so an
+            // active PAL5 agent session resolves to `Pal5StoryDirector`.
+            // The QI to `IPal5StoryDirector` keeps the `inner` downcast
+            // sound.
             let scene_manager = self.app.engine().borrow().scene_manager().clone();
             let context = scene_manager
                 .director()
@@ -136,6 +143,28 @@ impl IPal5ServiceImpl for Pal5Service {
                 .and_then(GameType::from_config_key)
                 .unwrap_or(GameType::PAL5);
 
+        #[cfg(feature = "agent")]
+        if self.agent_bridge.borrow().is_none() {
+            return Some(ComRc::<IDirector>::from_object(
+                super::start_menu::Pal5StartMenuDirector::new(
+                    self.app.clone(),
+                    asset_path,
+                    game,
+                    self.texture_cache.borrow().clone(),
+                ),
+            ));
+        }
+        #[cfg(not(feature = "agent"))]
+        return Some(ComRc::<IDirector>::from_object(
+            super::start_menu::Pal5StartMenuDirector::new(
+                self.app.clone(),
+                asset_path,
+                game,
+                self.texture_cache.borrow().clone(),
+            ),
+        ));
+
+        #[cfg(feature = "agent")]
         super::create_story_director(
             self.app.clone(),
             asset_path,

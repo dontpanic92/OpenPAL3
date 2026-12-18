@@ -6499,6 +6499,7 @@ dependencies = [
  "radiance",
  "radiance_scripting",
  "rand 0.8.8",
+ "roxmltree",
  "script-package",
  "serde",
  "serde_json",

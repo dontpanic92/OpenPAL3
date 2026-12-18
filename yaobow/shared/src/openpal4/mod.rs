@@ -53,4 +53,4 @@ pub mod session;
 pub mod states;
 pub mod transition;
 mod traversal_controller;
-pub mod uv_anim;
+pub use crate::loaders::uv_anim;

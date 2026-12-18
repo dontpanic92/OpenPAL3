@@ -194,6 +194,8 @@ pub struct Pal5ScriptContext {
     anykey_latch: bool,
 
     bgm: Box<dyn AudioMemorySource>,
+    music_fade_remaining: Option<f32>,
+    music_fade_duration: f32,
     sounds: Vec<RefCell<Box<dyn AudioMemorySource>>>,
     video_player: Box<VideoPlayer>,
     movie_texture: Option<TextureId>,
@@ -270,6 +272,8 @@ impl Pal5ScriptContext {
             dialog_portraits: HashMap::new(),
             anykey_latch: false,
             bgm,
+            music_fade_remaining: None,
+            music_fade_duration: 0.0,
             sounds: Vec::new(),
             video_player,
             movie_texture: None,
@@ -556,7 +560,7 @@ impl Pal5ScriptContext {
             scene.update_atmosphere(delta_sec, self.player_pos, self.cam_eye, self.cam_look);
         }
         self.actdrop.update(self.ui.ui(), delta_sec);
-        self.update_audio();
+        self.update_audio(delta_sec);
         self.update_video();
         self.update_wide_screen();
         self.update_dialog();
@@ -619,13 +623,26 @@ impl Pal5ScriptContext {
         }
     }
 
-    fn update_audio(&mut self) {
+    fn update_audio(&mut self, delta_sec: f32) {
         for s in &self.sounds {
             s.borrow_mut().update();
         }
         self.sounds
             .retain(|s| s.borrow().state() != AudioSourceState::Stopped);
         self.bgm.update();
+        if let Some(remaining) = self.music_fade_remaining.as_mut() {
+            *remaining = (*remaining - delta_sec).max(0.0);
+            let gain = if self.music_fade_duration > 0.0 {
+                music_fade_gain(*remaining, self.music_fade_duration)
+            } else {
+                0.0
+            };
+            self.bgm.set_gain(gain);
+            if *remaining == 0.0 {
+                self.bgm.stop();
+                self.music_fade_remaining = None;
+            }
+        }
     }
 
     fn update_video(&mut self) {
@@ -705,13 +722,16 @@ impl Pal5ScriptContext {
     pub fn global_play_music(&mut self, music_id: f64, _vol: f64) {
         let id = music_id as i32;
         if id < 0 {
+            self.music_fade_remaining = None;
             self.bgm.stop();
             return;
         }
+        self.music_fade_remaining = None;
         match self.asset_loader.load_music(id) {
             Ok(data) => {
                 let codec = self.audio_codec_for_music(id);
                 self.bgm.set_data(data, codec);
+                self.bgm.set_gain(1.0);
                 self.bgm.play(true);
             }
             Err(e) => log::error!("PAL5: PlayMusic({id}) failed: {e}"),
@@ -728,8 +748,23 @@ impl Pal5ScriptContext {
 
     pub fn global_music_fade_in(&mut self, _ms: f64) {}
 
-    pub fn global_music_fade_out(&mut self, _ms: f64) {
+    pub fn global_music_fade_out(&mut self, ms: f64) {
+        let duration = (ms as f32 / 1000.0).max(0.0);
+        if duration == 0.0 {
+            self.bgm.stop();
+            self.music_fade_remaining = None;
+        } else {
+            self.music_fade_duration = duration;
+            self.music_fade_remaining = Some(duration);
+        }
+    }
+
+    pub fn replace_bgm(&mut self, mut source: Box<dyn AudioMemorySource>) {
         self.bgm.stop();
+        source.set_gain(1.0);
+        self.bgm = source;
+        self.music_fade_remaining = None;
+        self.music_fade_duration = 0.0;
     }
 
     pub fn global_play_sound(&mut self, sound_id: f64, volume: f64) {
@@ -858,6 +893,10 @@ fn poll_map_event_trigger(events: &mut [MapEvent], pos: Vec3) -> Option<u32> {
     triggered
 }
 
+fn music_fade_gain(remaining: f32, duration: f32) -> f32 {
+    (remaining / duration).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::actors::actor_look_target;
@@ -964,5 +1003,12 @@ mod tests {
         let json = serde_json::to_string(&original).expect("serialize");
         let restored: Pal5SaveData = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(restored, original);
+    }
+
+    #[test]
+    fn music_fade_uses_normalized_remaining_time() {
+        assert_eq!(music_fade_gain(1.0, 1.0), 1.0);
+        assert_eq!(music_fade_gain(0.5, 1.0), 0.5);
+        assert_eq!(music_fade_gain(0.0, 1.0), 0.0);
     }
 }

@@ -2,6 +2,7 @@
 #extension GL_ARB_separate_shader_objects : enable
 
 layout(constant_id = 0) const bool ALPHA_TEST = true;
+layout(constant_id = 2) const bool TITLE_LIGHTING = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -32,6 +33,8 @@ layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in vec3 fragWorldPos;
 layout(location = 2) in vec3 fragNormal;
 layout(location = 3) in vec3 fragTangent;
+layout(location = 4) in vec3 fragBitangent;
+layout(location = 5) in vec3 fragViewDirection;
 
 layout(location = 0) out vec4 outColor;
 
@@ -86,6 +89,11 @@ float sunVisibility(vec3 worldPos) {
 }
 
 vec3 tangentSpaceNormal(vec3 normalSample, vec3 geometricNormal, vec3 tangentInput) {
+    if (TITLE_LIGHTING) {
+        // The unshadowed title shader interpolates a light-aligned basis, not UV tangents.
+        vec3 mapped = normalize(normalSample - 0.5);
+        return tangentInput * mapped.x + fragBitangent * mapped.y + fragNormal * mapped.z;
+    }
     vec3 ortho = tangentInput - geometricNormal * dot(tangentInput, geometricNormal);
     float lenSq = dot(ortho, ortho);
     if (lenSq < 1e-8) {
@@ -122,7 +130,7 @@ void main() {
         vec3 lightDir = normalize(perFrameUbo.sunDir.xyz);
         float geomNdl = dot(geomNormal, lightDir);
         float mapNdl = dot(normal, lightDir);
-        vec3 sunDiff = perFrameUbo.sunColor.rgb * 0.6;
+        vec3 sunDiff = perFrameUbo.sunColor.rgb * (TITLE_LIGHTING ? 1.0 : 0.6);
         if (geomNdl > 0.0) {
             float visS = sunVisibility(fragWorldPos);
             float posMapNdl = max(mapNdl, 0.0);
@@ -136,10 +144,16 @@ void main() {
 
             if (mapNdl > 0.0 && visS > 0.0) {
                 vec3 viewPosition = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
-                vec3 viewDir = normalize(-viewPosition);
+                vec3 viewDir = TITLE_LIGHTING ? fragViewDirection : normalize(-viewPosition);
                 vec3 viewLightDir = normalize((vec4(lightDir, 0.0) * perFrameUbo.view).xyz);
-                vec3 viewNormal = normalize((vec4(normal, 0.0) * perFrameUbo.view).xyz);
+                vec3 viewNormal = (vec4(normal, 0.0) * perFrameUbo.view).xyz;
+                if (!TITLE_LIGHTING) {
+                    viewNormal = normalize(viewNormal);
+                }
                 vec3 reflected = reflect(-viewLightDir, viewNormal);
+                if (TITLE_LIGHTING) {
+                    reflected = normalize(reflected);
+                }
                 float specScale = mat.reflectance.z > 0.0 ? mat.reflectance.z : 0.7;
                 float shininess = mat.reflectance.w > 0.0 ? mat.reflectance.w : 32.0;
                 float spec = pow(max(dot(reflected, viewDir), 0.0), shininess) * specScale;

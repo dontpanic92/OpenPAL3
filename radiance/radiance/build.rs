@@ -16,6 +16,8 @@ fn main() {
             build_vulkan_shader("simple_triangle.frag");
             build_vulkan_shader("lightmap_texture.vert");
             build_vulkan_shader("lightmap_texture.frag");
+            build_vulkan_shader("dual_uv.vert");
+            build_vulkan_shader("dual_uv.frag");
             build_vulkan_shader("gradient_y.vert");
             build_vulkan_shader("gradient_y.frag");
             build_vulkan_shader("actor_lit.vert");
@@ -46,6 +48,8 @@ fn main() {
             build_vulkan_shader("openpal3/pal3_particle.frag");
             build_vulkan_shader("pal4_effect.vert");
             build_vulkan_shader("pal4_effect.frag");
+            build_vulkan_shader("pal5_title_lit.vert");
+            build_vulkan_shader("pal5_title_lit.frag");
         }
         _ => {}
     }

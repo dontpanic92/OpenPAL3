@@ -75,6 +75,7 @@ pub(super) fn submit_image_batch(
                     point(c[0], c[3]),
                 )
                 .uv([c[4], c[5]], [c[6], c[5]], [c[6], c[7]], [c[4], c[7]])
+                .col([1.0, 1.0, 1.0, alpha * c[11]])
                 .build();
         }
     }

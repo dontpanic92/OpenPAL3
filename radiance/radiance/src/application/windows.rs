@@ -87,6 +87,18 @@ impl Platform {
     pub fn initialize(&self) {
         unsafe {
             winuser::ShowWindow(self.hwnd, winuser::SW_SHOW);
+            // Asset loading can block before the swapchain's first presentation.
+            let mut rect = std::mem::zeroed();
+            winuser::GetClientRect(self.hwnd, &mut rect);
+            let dc = winuser::GetDC(self.hwnd);
+            if !dc.is_null() {
+                winuser::FillRect(
+                    dc,
+                    &rect,
+                    wingdi::GetStockObject(wingdi::BLACK_BRUSH as i32) as _,
+                );
+                winuser::ReleaseDC(self.hwnd, dc);
+            }
         }
     }
 
@@ -278,5 +290,53 @@ fn get_dpi(hwnd: HWND) -> (i32, i32) {
         winuser::ReleaseDC(null_mut(), dc);
 
         (x, y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a Windows desktop; uses only a one-pixel, non-activating owned window"]
+    fn startup_replaces_unpresented_client_contents_with_black() {
+        let platform = Platform::new();
+        unsafe {
+            winuser::SetWindowLongPtrW(
+                platform.hwnd,
+                winuser::GWL_EXSTYLE,
+                (winuser::WS_EX_NOACTIVATE | winuser::WS_EX_TOOLWINDOW) as isize,
+            );
+            winuser::SetWindowLongPtrW(
+                platform.hwnd,
+                winuser::GWL_STYLE,
+                winuser::WS_POPUP as isize,
+            );
+            winuser::SetWindowPos(
+                platform.hwnd,
+                winuser::HWND_TOPMOST,
+                0,
+                0,
+                1,
+                1,
+                winuser::SWP_NOACTIVATE | winuser::SWP_FRAMECHANGED,
+            );
+            winuser::ShowWindow(platform.hwnd, winuser::SW_SHOWNOACTIVATE);
+            let dc = winuser::GetDC(platform.hwnd);
+            assert!(!dc.is_null());
+            let mut rect = std::mem::zeroed();
+            winuser::GetClientRect(platform.hwnd, &mut rect);
+            winuser::FillRect(
+                dc,
+                &rect,
+                wingdi::GetStockObject(wingdi::WHITE_BRUSH as i32) as _,
+            );
+            assert_eq!(wingdi::GetPixel(dc, 0, 0), 0x00ff_ffff);
+            platform.initialize();
+            assert_eq!(wingdi::GetPixel(dc, 0, 0), 0);
+            assert_ne!(winuser::GetForegroundWindow(), platform.hwnd);
+            winuser::ReleaseDC(platform.hwnd, dc);
+            winuser::DestroyWindow(platform.hwnd);
+        }
     }
 }

@@ -11,6 +11,8 @@ pub mod commands;
 pub mod context;
 pub mod director;
 pub mod service;
+mod start_menu;
+mod transition;
 
 pub use director::Pal5StoryDirector;
 pub use service::Pal5Service;
@@ -19,6 +21,7 @@ use std::rc::Rc;
 
 use crosscom::ComRc;
 use packfs::init_virtual_fs;
+use radiance::audio::AudioMemorySource;
 use radiance::comdef::{IApplication, IApplicationExt, IDirector};
 use radiance::scene::CoreScene;
 
@@ -49,6 +52,61 @@ pub fn create_story_director(
     asset_path: &str,
     game: GameType,
     #[cfg(feature = "agent")] agent_bridge: Option<Rc<AgentBridge>>,
+) -> Option<ComRc<IDirector>> {
+    create_story_director_with_slot(
+        app,
+        asset_path,
+        game,
+        #[cfg(feature = "agent")]
+        agent_bridge,
+        None,
+        None,
+    )
+}
+
+pub fn create_story_director_with_music(
+    app: ComRc<IApplication>,
+    asset_path: &str,
+    game: GameType,
+    music: Box<dyn AudioMemorySource>,
+    #[cfg(feature = "agent")] agent_bridge: Option<Rc<AgentBridge>>,
+) -> Option<ComRc<IDirector>> {
+    create_story_director_with_slot(
+        app,
+        asset_path,
+        game,
+        #[cfg(feature = "agent")]
+        agent_bridge,
+        None,
+        Some(music),
+    )
+}
+
+pub fn create_story_director_from_slot(
+    app: ComRc<IApplication>,
+    asset_path: &str,
+    game: GameType,
+    slot: i32,
+    #[cfg(feature = "agent")] agent_bridge: Option<Rc<AgentBridge>>,
+) -> Option<ComRc<IDirector>> {
+    create_story_director_with_slot(
+        app,
+        asset_path,
+        game,
+        #[cfg(feature = "agent")]
+        agent_bridge,
+        Some(slot),
+        None,
+    )
+}
+
+fn create_story_director_with_slot(
+    app: ComRc<IApplication>,
+    asset_path: &str,
+    game: GameType,
+    #[cfg(feature = "agent")] agent_bridge: Option<Rc<AgentBridge>>,
+    load_slot: Option<i32>,
+    music: Option<Box<dyn AudioMemorySource>>,
 ) -> Option<ComRc<IDirector>> {
     let engine_rc = app.engine();
     let engine = engine_rc.borrow();
@@ -110,7 +168,18 @@ pub fn create_story_director(
         scene_manager,
         ui,
     ) {
-        Ok(director) => Some(ComRc::<IDirector>::from_object(director)),
+        Ok(director) => {
+            if let Some(music) = music {
+                director.context().borrow_mut().replace_bgm(music);
+            }
+            if let Some(slot) = load_slot {
+                if let Err(error) = director.context().borrow_mut().load_from_slot(slot) {
+                    log::error!("PAL5: failed to load start-menu slot {slot}: {error}");
+                    return None;
+                }
+            }
+            Some(ComRc::<IDirector>::from_object(director))
+        }
         Err(e) => {
             log::error!("PAL5: failed to build story director: {}", e);
             None

@@ -1,4 +1,4 @@
-//! PAL4 water UV-animation decoding.
+//! RenderWare material UV-animation decoding shared by PAL4 and PAL5.
 //!
 //! Decodes a `_water.uva` `UvAnimDict` into the engine-generic
 //! [`MaterialUvAnim`] specs and attaches a self-ticking

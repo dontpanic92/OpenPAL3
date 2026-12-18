@@ -19,6 +19,8 @@ pub mod cegui;
 pub mod dff;
 #[cfg(feature = "pal4")]
 pub mod smp;
+#[cfg(any(feature = "pal4", feature = "pal5-runtime"))]
+pub mod uv_anim;
 pub mod video_handle;
 
 pub trait TextureResolver: Send + Sync {
@@ -113,7 +115,7 @@ impl TextureResolver for Pal5TextureResolver {
 /// The helper:
 /// 1. Normalises every `\` in `model_path` to `/`, giving a clean
 ///    POSIX `PathBuf` for the subsequent operations.
-/// 2. Short-circuits on the special `jiemian.dff` UI model to
+/// 2. Short-circuits on the `jiemian*.dff` title-scene models to
 ///    `/Texture/load/xianjianwu/<name>.dds`.
 /// 3. Otherwise strips the leading `/Model` segment (`iter().skip(2)`
 ///    drops the root `/` and the `Model` component) and re-roots the
@@ -142,11 +144,20 @@ fn pal5_texture_candidates(model_path: &Path, texture_name: &str) -> Vec<PathBuf
 
     let normalised = PathBuf::from(model_path.to_string_lossy().replace('\\', "/"));
 
-    if normalised.file_name() == Some(OsStr::new("jiemian.dff")) {
-        return vec![PathBuf::from(format!(
+    if matches!(
+        normalised.file_name().and_then(OsStr::to_str),
+        Some("jiemian.dff" | "jiemianyun.dff" | "jiemiantexiao.dff" | "jiemianxiangji.dff")
+    ) {
+        let mut candidates = vec![PathBuf::from(format!(
             "/Texture/load/xianjianwu/{}.dds",
             texture_name
         ))];
+        if normalised.file_name() == Some(OsStr::new("jiemiantexiao.dff")) {
+            candidates.push(PathBuf::from(format!(
+                "/Texture/Effect/Environment/{texture_name}.dds"
+            )));
+        }
+        return candidates;
     }
 
     let mut paths = vec![];
@@ -360,6 +371,10 @@ mod pal5_texture_tests {
         let expected = vec![p("/Texture/load/xianjianwu/title_logo.dds")];
         assert_eq!(backslash, expected);
         assert_eq!(forward, expected);
+        assert_eq!(
+            pal5_texture_candidates(Path::new("/Model/load/jiemianyun.dff"), "EXM_yunhai01"),
+            vec![p("/Texture/load/xianjianwu/EXM_yunhai01.dds")]
+        );
     }
 
     #[test]

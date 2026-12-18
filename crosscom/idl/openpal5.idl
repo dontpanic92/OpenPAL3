@@ -5,10 +5,12 @@ import crosscom.idl;
 import radiance.idl;
 
 // PAL5 launch service. Mirrors IPal3Service / ISwd5Service: a host-side
-// COM object that builds the PAL5 story director (the Rust Lua-VM
-// `Pal5StoryDirector` in `yaobow_lib::openpal5`). The director returned
-// via `IDirector` is opaque to the script — the script (title dispatch)
-// and Rust direct-boot both just install it on the scene manager.
+// COM object that builds the PAL5 title menu and, through its New/Load
+// actions, the Rust Lua-VM `Pal5StoryDirector`. Normal desktop launch
+// returns `Pal5StartMenuDirector`; agent automation intentionally bypasses
+// that UI and requests the story director directly. The returned
+// `IDirector` is opaque to callers, which only install it on the scene
+// manager.
 //
 // Not marked `[protosept(scriptable)]` — the script only calls into it.
 //

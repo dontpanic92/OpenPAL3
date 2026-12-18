@@ -16,25 +16,25 @@
 //! 0x0c  u32   (records-section size hint; not required to decode)
 //! 0x10  ...   records section (variable-length records, see below)
 //!       ...   index table   (12-byte entries, at the tail)
-//!  EOF-4 u32  trailer       // max id + 1
+//! EOF-4 u32  trailer       // count/trailer
 //! ```
 //!
 //! ### Index table (tail, 12-byte entries)
 //! `(u32 id, u32 file_offset, u32 record_len)` — `{t<id>}` is looked up here by
 //! `id`; `file_offset`/`record_len` locate the record in the records section.
-//! Ids are strictly ascending, so the table is found by walking 12-byte entries
-//! back from `EOF-4` while the ids stay ordered.
+//! The index consists of ascending segments and is **not globally ordered**,
+//! so PAL5's 0x0c records-end hint is used to locate its beginning.
 //!
 //! ### Record (at `file_offset`, `record_len` bytes)
 //! ```text
 //! u32 a0                    // 0
 //! u32 a1                    // 1
 //! u32 frame_count           // # texture frames (1 = static; >1 = anim cycle)
-//! u32 str_count             // == frame_count
+//! u32 str_count             // number of distinct atlas strings
 //! frame_count × {
 //!     f32 u0, u1, v0, v1    // UV sub-rect (leaves: 0,1,0,1 = whole atlas)
 //!     u32 kind              // 10 typical
-//!     u32 frame_index       // 0,1,2,…
+//!     u32 atlas_index       // indexes the distinct-string section
 //! }
 //! str_count × {
 //!     u32  tag              // per-frame tag (observed 0)
@@ -162,15 +162,48 @@ fn locate_index(raw: &[u8]) -> Option<usize> {
         }
     };
 
-    // Anchor on the last entry, then extend backwards while ids ascend.
+    // The header word at 0x0c ends the variable-length records section.
+    // Original PAL5 files have a short tail (including the end of the last
+    // string) before the index begins, so scan forward from that hint for the
+    // first two adjacent entries that decode as records and begin an ascending
+    // segment. IDs are NOT globally ascending: the file's index contains
+    // multiple independently sorted ranges. Assuming global order used to
+    // stop at the first range boundary and expose only the final ten entries.
+    let records_end = read_u32(raw, 0x0c)? as usize;
+    if records_end >= HEADER_LEN && records_end < end {
+        let scan_end = (records_end + 256).min(end - 2 * INDEX_ENTRY_LEN);
+        for start in records_end..=scan_end {
+            let Some((left_id, left_off, left_len)) = valid(start) else {
+                continue;
+            };
+            let Some((right_id, right_off, right_len)) = valid(start + INDEX_ENTRY_LEN) else {
+                continue;
+            };
+            if left_id < right_id
+                && parse_record(&raw[left_off..left_off + left_len]).is_some()
+                && parse_record(&raw[right_off..right_off + right_len]).is_some()
+            {
+                return Some(start);
+            }
+        }
+    }
+
+    // Compact synthetic files and older tables may leave the hint at zero.
+    // Retain the original ascending-tail fallback for those inputs.
     let mut start = end - INDEX_ENTRY_LEN;
     valid(start)?;
     while start >= HEADER_LEN + INDEX_ENTRY_LEN {
         let prev = start - INDEX_ENTRY_LEN;
-        match (valid(prev), valid(start)) {
-            (Some((pid, ..)), Some((cid, ..))) if pid < cid => start = prev,
-            _ => break,
+        let Some((previous_id, ..)) = valid(prev) else {
+            break;
+        };
+        let Some((current_id, ..)) = valid(start) else {
+            break;
+        };
+        if previous_id >= current_id {
+            break;
         }
+        start = prev;
     }
     Some(start)
 }
@@ -178,7 +211,7 @@ fn locate_index(raw: &[u8]) -> Option<usize> {
 fn parse_record(r: &[u8]) -> Option<UvListEntry> {
     let frame_count = read_u32(r, 8)? as usize;
     let str_count = read_u32(r, 12)? as usize;
-    if frame_count == 0 || frame_count > 256 || str_count != frame_count {
+    if frame_count == 0 || frame_count > 256 || str_count == 0 || str_count > frame_count {
         return None;
     }
 
@@ -189,13 +222,13 @@ fn parse_record(r: &[u8]) -> Option<UvListEntry> {
         let u1 = read_f32(r, o + 4)?;
         let v0 = read_f32(r, o + 8)?;
         let v1 = read_f32(r, o + 12)?;
-        // o + 16: kind, o + 20: frame_index — not needed for rendering.
-        uvs.push((u0, u1, v0, v1));
+        let atlas_index = read_u32(r, o + 20)? as usize;
+        uvs.push((u0, u1, v0, v1, atlas_index));
         o += 24;
     }
 
-    let mut frames = Vec::with_capacity(frame_count);
-    for &(u0, u1, v0, v1) in &uvs {
+    let mut atlases = Vec::with_capacity(str_count);
+    for _ in 0..str_count {
         // Each string entry is `u32 (per-frame tag, observed 0) + u32 len +
         // bytes[len]` (null-terminated, zero-padded).
         o += 4;
@@ -208,6 +241,12 @@ fn parse_record(r: &[u8]) -> Option<UvListEntry> {
             .next()
             .map(|s| String::from_utf8_lossy(s).into_owned())
             .unwrap_or_default();
+        atlases.push(atlas);
+    }
+
+    let mut frames = Vec::with_capacity(frame_count);
+    for (u0, u1, v0, v1, atlas_index) in uvs {
+        let atlas = atlases.get(atlas_index)?.clone();
         frames.push(UvFrame {
             u0,
             u1,
@@ -304,6 +343,32 @@ mod tests {
     }
 
     #[test]
+    fn decodes_frames_that_share_one_atlas_string() {
+        let mut record = Vec::new();
+        record.extend_from_slice(&0u32.to_le_bytes());
+        record.extend_from_slice(&1u32.to_le_bytes());
+        record.extend_from_slice(&2u32.to_le_bytes());
+        record.extend_from_slice(&1u32.to_le_bytes());
+        for frame in 0..2 {
+            record.extend_from_slice(&(frame as f32).to_le_bytes());
+            record.extend_from_slice(&1.0f32.to_le_bytes());
+            record.extend_from_slice(&0.0f32.to_le_bytes());
+            record.extend_from_slice(&1.0f32.to_le_bytes());
+            record.extend_from_slice(&10u32.to_le_bytes());
+            record.extend_from_slice(&0u32.to_le_bytes());
+        }
+        let atlas = b"UI\\UIP5\\button01@\0";
+        record.extend_from_slice(&0u32.to_le_bytes());
+        record.extend_from_slice(&(atlas.len() as u32).to_le_bytes());
+        record.extend_from_slice(atlas);
+
+        let entry = parse_record(&record).unwrap();
+        assert_eq!(entry.frames.len(), 2);
+        assert_eq!(entry.frames[0].atlas, "UI\\UIP5\\button01@");
+        assert_eq!(entry.frames[1].atlas, "UI\\UIP5\\button01@");
+    }
+
+    #[test]
     fn rejects_bad_magic() {
         let mut file = vec![0u8; 64];
         file[0..4].copy_from_slice(b"XXXX");
@@ -311,5 +376,16 @@ mod tests {
             UvListFile::read(&file),
             Err(UvListError::BadMagic)
         ));
+    }
+
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH to point at a local PAL5 installation"]
+    fn installed_pal5_uvlist_keeps_all_segments() {
+        let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
+        let raw = std::fs::read(std::path::Path::new(&root).join("Config/uvlist.tb")).unwrap();
+        let uvlist = UvListFile::read(&raw).unwrap();
+        assert!(uvlist.entries.len() > 3000);
+        assert!(uvlist.entries.contains_key(&2721));
+        assert!(uvlist.entries.contains_key(&10474));
     }
 }

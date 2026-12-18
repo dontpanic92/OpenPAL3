@@ -54,6 +54,7 @@ impl ChunkType {
     pub const PLUGIN_SKIN: Self = Self(0x116);
     pub const PLUGIN_HANIM: Self = Self(0x11e);
     pub const PLUGIN_USERDATA: Self = Self(0x11f);
+    pub const PLUGIN_UVANIM: Self = Self(0x135);
     pub const PLUGIN_BINMESH: Self = Self(0x50e);
 
     /// PAL4's custom per-material "lightmap" plugin. The body is a

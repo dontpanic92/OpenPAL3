@@ -137,7 +137,7 @@ impl IComponentImpl for YaobowApplicationLoader {
         self.factory.replace(factory.clone());
         self.host_context.replace(Some(host_context.clone()));
 
-        // Hook the imgui texture cache into Pal3Service + Pal4Service.
+        // Share the imgui texture cache with the PAL3, PAL4, and PAL5 services.
         let texture_cache = install_imgui_ui_renderer(&self.app);
         #[cfg(feature = "pal3-runtime")]
         host_context
@@ -149,6 +149,11 @@ impl IComponentImpl for YaobowApplicationLoader {
             .pal4()
             .inner::<shared::openpal4::service::Pal4Service>()
             .set_texture_cache(texture_cache.clone());
+        #[cfg(feature = "pal5-runtime")]
+        host_context
+            .pal5()
+            .inner::<crate::openpal5::Pal5Service>()
+            .set_texture_cache(texture_cache);
 
         let scene_manager = self.app.engine().borrow().scene_manager().clone();
 

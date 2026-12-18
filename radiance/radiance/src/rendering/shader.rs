@@ -8,6 +8,9 @@ pub trait Shader {
 pub enum ShaderProgram {
     TexturedNoLight,
     TexturedLightmap,
+    /// Lit secondary UV texture, alpha-masked by the animated primary UV texture.
+    #[cfg(not(vita))]
+    TexturedDualUv,
     /// Per-vertex Y-gradient. Used by the PAL4 nav-mesh floor/wall
     /// debug visualization: the fragment color is `mix(low, high, t)`
     /// where `t = (worldY - y_min) / (y_max - y_min)`. Parameters are
@@ -29,6 +32,12 @@ pub enum ShaderProgram {
     /// material convention supplies outside the RW texture fields. It uses
     /// tangent stream generated from bind-pose position/UV triangles.
     Pal5NormalLit,
+    /// PAL5 title's unshadowed per-vertex gloss / skinned Lambert lighting.
+    #[cfg(not(vita))]
+    Pal5TitleLit,
+    /// PAL5 title's light-aligned normal-map basis and unscaled directional sun.
+    #[cfg(not(vita))]
+    Pal5TitleNormalLit,
 
     /// PAL5 animated water plane shader (`Shader/waterX2.vsh` / `waterX2.psh`),
     /// sampling `Shader/wavesbump.tga` across four scrolling world-XZ octaves.

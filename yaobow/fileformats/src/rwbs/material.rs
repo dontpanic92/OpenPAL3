@@ -4,7 +4,7 @@ use byteorder::{LittleEndian, ReadBytesExt};
 use common::read_ext::ReadExt;
 use serde::Serialize;
 
-use crate::rwbs::{check_ty, extension::Extension, ChunkHeader, ChunkType};
+use crate::rwbs::{ChunkHeader, ChunkType, check_ty, extension::Extension};
 
 use super::extension::UserData;
 #[derive(Debug, Serialize, Clone, Default)]
@@ -67,6 +67,7 @@ pub struct Material {
     /// lookup key into the scene's sibling `.uva` dictionary
     /// (`crate::rwbs::uva::UvAnimDict::find`). `None` for materials
     /// without the entry (the typical case for non-water materials).
+    /// PAL5's UV-animation plugin (`0x135`) supplies the same binding key.
     pub userdata_name: Option<String>,
     /// Baked lightmap atlas texture parsed from the material's `0x120`
     /// EXTENSION chunk (`extension::LightMapPlugin`, MatFX type 4 / Dual).
@@ -84,6 +85,8 @@ pub struct Material {
     /// Environment/reflection map texture from RenderWare `MaterialEffectsPLG`
     /// (`0x120`) with MatFX type `2` (EnvMap).
     pub env_map: Option<Texture>,
+    /// Secondary texture for MatFX UV-transform + dual-texture effects (type 6).
+    pub dual_uv_texture: Option<Texture>,
 }
 
 impl Material {
@@ -116,8 +119,15 @@ impl Material {
         // (the Extension enum isn't Clone-able without a much larger
         // patch and isn't needed for any downstream consumer today).
         let extensions = Extension::read_data(cursor, header.length, 0)?;
-        let userdata_name = userdata_name_from_extensions(&extensions);
+        let userdata_name = userdata_name_from_extensions(&extensions)
+            .or_else(|| uv_anim_name_from_extensions(&extensions));
         let (lightmap, bump_map, env_map) = matfx_textures_from_extensions(&extensions);
+        let dual_uv_texture = extensions.iter().find_map(|extension| match extension {
+            Extension::LightMapPlugin(plugin) if plugin.matfx_type() == Some(6) => {
+                plugin.texture.clone()
+            }
+            _ => None,
+        });
 
         Ok(Self {
             unknown,
@@ -131,6 +141,7 @@ impl Material {
             lightmap,
             bump_map,
             env_map,
+            dual_uv_texture,
         })
     }
 
@@ -150,6 +161,31 @@ fn userdata_name_from_extensions(extensions: &[Extension]) -> Option<String> {
                     return Some(s.clone());
                 }
             }
+        }
+    }
+    None
+}
+
+fn uv_anim_name_from_extensions(extensions: &[Extension]) -> Option<String> {
+    for extension in extensions {
+        let Extension::UnknownPlugin(plugin) = extension else {
+            continue;
+        };
+        if plugin.ty != ChunkType::PLUGIN_UVANIM || plugin.data.len() < 48 {
+            continue;
+        }
+        let mut cursor = std::io::Cursor::new(&plugin.data);
+        let header = ChunkHeader::read(&mut cursor).ok()?;
+        if header.ty != ChunkType::STRUCT
+            || header.length < 36
+            || header.length as usize > plugin.data.len() - 12
+            || cursor.read_u32_le().ok()? & 1 == 0
+        {
+            continue;
+        }
+        let name = cursor.read_gbk_string(32).ok()?;
+        if !name.is_empty() {
+            return Some(name);
         }
     }
     None
@@ -180,6 +216,7 @@ fn matfx_textures_from_extensions(
                         env_map = Some(tex.clone());
                     }
                 }
+                Some(6) => {}
                 _ => {
                     if lightmap.is_none() {
                         lightmap = Some(tex.clone());
@@ -348,13 +385,30 @@ mod tests {
         assert!(mat.lightmap.is_none());
     }
 
-    /// Synthesize a PAL4-style material whose EXTENSION block contains
-    /// a custom `0x120` lightmap plugin with the observed 6-u32
-    /// preamble (`4, 4, 1, 3, 1, 6`) followed by a standard RW
-    /// TEXTURE chunk naming `"Cylinder1746LightingMap"`. Verifies
-    /// `Material::lightmap_name` extracts it.
     #[test]
-    fn material_extracts_lightmap_name_from_0x120_plugin() {
+    fn material_extracts_pal5_uv_animation_link_and_rejects_truncation() {
+        let mut plugin = Vec::new();
+        write_header(&mut plugin, ChunkType::STRUCT.0, 36);
+        plugin.extend_from_slice(&1u32.to_le_bytes());
+        let mut name = [0u8; 32];
+        name[..15].copy_from_slice(b"[*]Material #02");
+        plugin.extend_from_slice(&name);
+        for length in [plugin.len(), plugin.len() - 1] {
+            let mut extension = Vec::new();
+            write_header(&mut extension, ChunkType::PLUGIN_UVANIM.0, length as u32);
+            extension.extend_from_slice(&plugin[..length]);
+            let mut body = material_chunk(0xffffffff);
+            body.truncate(body.len() - 12);
+            write_header(&mut body, ChunkType::EXTENSION.0, extension.len() as u32);
+            body.extend_from_slice(&extension);
+            let material = Material::read(&mut Cursor::new(body)).unwrap();
+            assert_eq!(
+                material.userdata_name.as_deref(),
+                (length == plugin.len()).then_some("[*]Material #02")
+            );
+        }
+    }
+    fn material_with_matfx_type(effect_type: u32) -> Material {
         // Inner TEXTURE chunk: STRUCT(filter modes) + STRING(name) +
         // STRING(mask="") + EXTENSION(empty).
         let mut tex_body: Vec<u8> = Vec::new();
@@ -378,7 +432,7 @@ mod tests {
 
         // 0x120 body: 6-u32 preamble + TEXTURE chunk.
         let mut plugin_body: Vec<u8> = Vec::new();
-        for v in [4u32, 4, 1, 3, 1, 6] {
+        for v in [effect_type, 4, 1, 3, 1, 6] {
             plugin_body.extend(&v.to_le_bytes());
         }
         plugin_body.extend(&texture_chunk);
@@ -402,7 +456,12 @@ mod tests {
         body.extend(&plugin_chunk);
 
         let mut cursor = Cursor::new(body);
-        let mat = Material::read(&mut cursor).expect("parse material");
+        Material::read(&mut cursor).expect("parse material")
+    }
+
+    #[test]
+    fn material_extracts_lightmap_name_from_0x120_plugin() {
+        let mat = material_with_matfx_type(4);
         assert_eq!(mat.lightmap_name(), Some("Cylinder1746LightingMap"));
         let lm = mat.lightmap.as_ref().expect("typed lightmap parsed");
         // Filter / address-mode lanes come from the nested TEXTURE
@@ -411,6 +470,20 @@ mod tests {
         assert_eq!(lm.address_mode_u, (0x1106 & 0x0f00) >> 8);
         assert_eq!(lm.address_mode_v, (0x1106 & 0xf000) >> 12);
         assert_eq!(lm.mask_name, "");
+        assert!(mat.dual_uv_texture.is_none());
+    }
+
+    #[test]
+    fn material_dual_uv_texture_is_not_a_lightmap() {
+        let mat = material_with_matfx_type(6);
+        assert!(mat.lightmap.is_none());
+        assert!(mat.bump_map.is_none());
+        assert!(mat.env_map.is_none());
+        let texture = mat.dual_uv_texture.expect("dual UV texture");
+        assert_eq!(texture.name, "Cylinder1746LightingMap");
+        assert_eq!(texture.filter_mode, 6);
+        assert_eq!(texture.address_mode_u, 1);
+        assert_eq!(texture.address_mode_v, 1);
     }
 
     /// Verify the typed `LightMapPlugin` survives a non-default filter

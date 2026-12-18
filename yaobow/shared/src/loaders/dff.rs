@@ -3,8 +3,8 @@ use std::{collections::HashMap, io::Read, path::Path, rc::Rc};
 use anyhow::Context;
 use crosscom::ComRc;
 use fileformats::rwbs::{
-    clump::Clump, extension::Extension, frame::Frame, material::Material, read_dff, Matrix44f,
-    TexCoord, Triangle, Vec3f,
+    Matrix44f, TexCoord, Triangle, Vec3f, clump::Clump, extension::Extension, frame::Frame,
+    material::Material, read_dff,
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
@@ -14,10 +14,10 @@ use radiance::{
     },
     components::billboard::BillboardComponent,
     components::mesh::{
+        StaticMeshComponent,
         skinned_mesh::{
             ArmatureComponent, HAnimBoneComponent, IArmatureComponentExt, SkinnedMeshComponent,
         },
-        StaticMeshComponent,
     },
     math::{Mat44, Vec3},
     rendering::{
@@ -83,6 +83,8 @@ pub struct DffLoaderConfig<'a> {
     /// outside the RW material fields. Keep this opt-in so other titles retain
     /// their existing single-texture material paths.
     pub normal_maps: bool,
+    /// Original PAL5 title's unshadowed gloss/normal lighting, not gameplay CSM shading.
+    pub pal5_title_lighting: bool,
 
     /// When `true`, every `MaterialDef` built from this DFF is stamped with
     /// [`MaterialParams::fog_exempt`], so the world-geometry shaders skip the
@@ -112,6 +114,7 @@ impl<'a> DffLoaderConfig<'a> {
             bsp_lightmap_tint: None,
             dynamic_lighting: false,
             normal_maps: false,
+            pal5_title_lighting: false,
             fog_exempt: false,
             foliage_resolver: None,
         }
@@ -236,6 +239,9 @@ fn load_clump(
         .map(|(i, f)| {
             let entity =
                 CoreEntity::create(f.name().unwrap_or(format!("{}_frame", parent.name())), true);
+            if let Some(prt) = frame_prt(f) {
+                entity.add_tag(&prt);
+            }
             let mut m = create_matrix(f);
             // For clump-root frames, optionally strip the translation
             // column. PAL4 game-object DFFs bake a small world-rest
@@ -523,6 +529,7 @@ fn load_clump(
             config.dynamic_lighting,
             config.normal_maps,
             config.fog_exempt,
+            config.pal5_title_lighting,
         );
 
         if billboard {
@@ -603,10 +610,15 @@ fn check_frame_name(frame: &Frame) -> bool {
 /// that survived [`check_frame_name`] (wind foliage `[W]`/`[w]`,
 /// billboard plants `[(]`/`[$(]`/`[($]`, …). These are single-quad
 /// cards that must render two-sided so the back-facing half is not
-/// culled. Non-PAL5 DFFs have no `prt`, so this is always `false`.
+/// culled. Texture-animated effect tags containing `*` are not foliage.
+/// Non-PAL5 DFFs have no `prt`, so this is always `false`.
 fn is_foliage_frame(frame: &Frame) -> bool {
     frame_prt(frame)
-        .map(|p| p.starts_with('[') && !check_frame_name(frame))
+        .map(|p| {
+            p.split_once(']')
+                .is_some_and(|(flags, _)| flags.starts_with('[') && !flags.contains('*'))
+                && !check_frame_name(frame)
+        })
         .unwrap_or(false)
 }
 
@@ -745,17 +757,19 @@ fn create_foliage_geometry(
     }
     let span_x = (max_x - min_x).max(1e-6);
     let span_z = (max_z - min_z).max(1e-6);
-    let texcoords: Vec<Vec<TexCoord>> = vec![vertices
-        .iter()
-        .map(|v| {
-            let fx = (v.x - min_x) / span_x;
-            let fz = (max_z - v.z) / span_z; // +z → top of atlas
-            TexCoord {
-                u: u0 + fx * (u1 - u0),
-                v: v0 + fz * (v1 - v0),
-            }
-        })
-        .collect()];
+    let texcoords: Vec<Vec<TexCoord>> = vec![
+        vertices
+            .iter()
+            .map(|v| {
+                let fx = (v.x - min_x) / span_x;
+                let fz = (max_z - v.z) / span_z; // +z → top of atlas
+                TexCoord {
+                    u: u0 + fx * (u1 - u0),
+                    v: v0 + fz * (v1 - v0),
+                }
+            })
+            .collect(),
+    ];
 
     // PAL5's untextured leaf quads are small "footprint" markers (a uniform
     // 10.6×21.2 across `zw_shulin_*`) — much smaller than trees whose leaf
@@ -792,6 +806,7 @@ fn create_foliage_geometry(
         component_factory,
         vertices,
         normals,
+        None,
         &geometry.triangles,
         &texcoords,
         &materials,
@@ -806,6 +821,7 @@ fn create_foliage_geometry(
         normal_maps,
         fog_exempt,
         true, // force_alpha_test: leaf cards cast cutout shadows
+        false,
     );
 }
 
@@ -824,6 +840,7 @@ fn create_geometry(
     dynamic_lighting: bool,
     normal_maps: bool,
     fog_exempt: bool,
+    title_lighting: bool,
 ) {
     if geometry.morph_targets.len() == 0 {
         return;
@@ -968,6 +985,14 @@ fn create_geometry(
         component_factory,
         vertices,
         normals,
+        geometry.prelit.as_deref().filter(|_| {
+            normal_maps
+                && !geometry
+                    .flags
+                    .contains(fileformats::rwbs::FormatFlag::LIGHT)
+                // Title tree cards use gloss; only their UV-animated cloud/water peers are prelit.
+                && !(title_lighting && materials.iter().all(|m| m.userdata_name.is_none()))
+        }),
         triangles,
         &texcoord_sets,
         materials,
@@ -982,6 +1007,7 @@ fn create_geometry(
         normal_maps,
         fog_exempt,
         false,
+        title_lighting,
     );
     if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
         let center = &geometry.morph_targets[0];
@@ -1012,6 +1038,7 @@ pub(crate) fn create_geometry_internal(
     component_factory: &Rc<dyn ComponentFactory>,
     vertices: &[Vec3f],
     normals: Option<&Vec<Vec3f>>,
+    prelit: Option<&[u32]>,
     triangles: &[Triangle],
     texcoord_sets: &[Vec<TexCoord>],
     materials: &[Material],
@@ -1026,12 +1053,16 @@ pub(crate) fn create_geometry_internal(
     normal_maps: bool,
     fog_exempt: bool,
     force_alpha_test: bool,
+    title_lighting: bool,
 ) {
     let mut r_vertices = vec![];
     // Forward per-vertex normals only when the geometry actually ships them
     // *and* the caller opts into dynamic lighting; otherwise the mesh stays
     // on the unlit/baked path and the normal attribute is omitted.
-    let has_normals = dynamic_lighting && normals.map_or(false, |n| n.len() == vertices.len());
+    let prelit = prelit.filter(|colors| colors.len() == vertices.len());
+    let has_normals = prelit.is_none()
+        && dynamic_lighting
+        && normals.map_or(false, |n| n.len() == vertices.len());
     let mut r_normals: Vec<Vec3> = vec![];
     for i in 0..vertices.len() {
         r_vertices.push(Vec3::new(vertices[i].x, vertices[i].y, vertices[i].z));
@@ -1140,7 +1171,55 @@ pub(crate) fn create_geometry_internal(
                     radiance::rendering::SimpleMaterialDef::create2("missing", None)
                 };
 
-                let blend = detect_blend(material, &md);
+                #[cfg(not(vita))]
+                let md = material
+                    .texture
+                    .as_ref()
+                    .filter(|_| prelit.is_some())
+                    .map(|texture| {
+                        use radiance::rendering::{ShaderProgram, TextureStore};
+                        // PAL5 unlit prelit meshes share the straight-RGBA effect path.
+                        let texture_def =
+                            TextureStore::get_or_update_straight(&texture.name, || {
+                                decode_texture(vfs, path, &texture.name, texture_resolver)
+                            });
+                        MaterialDef::builder(ShaderProgram::Pal4Effect)
+                            .textures_with_samplers(
+                                vec![texture_def],
+                                vec![rw_sampler_def(texture)],
+                            )
+                            .blend(BlendMode::AlphaBlend)
+                            .cull(CullMode::Back)
+                            .build()
+                    })
+                    .unwrap_or(md);
+                #[cfg(not(vita))]
+                let md = material
+                    .dual_uv_texture
+                    .as_ref()
+                    .filter(|_| normal_maps && has_normals)
+                    .and_then(|secondary| {
+                        material.texture.as_ref().map(|primary| {
+                            load_dual_uv_material(
+                                primary,
+                                secondary,
+                                material.color,
+                                vfs,
+                                path,
+                                texture_resolver,
+                            )
+                        })
+                    })
+                    .unwrap_or(md);
+                let mut blend = detect_blend(material, &md);
+                #[cfg(not(vita))]
+                match md.program() {
+                    radiance::rendering::ShaderProgram::TexturedDualUv => {
+                        blend = BlendMode::Additive
+                    }
+                    radiance::rendering::ShaderProgram::Pal4Effect => blend = BlendMode::AlphaBlend,
+                    _ => {}
+                }
                 let mut md = md.with_blend(blend);
                 if md.program() == radiance::rendering::ShaderProgram::Pal5NormalLit {
                     let mut p = *md.params();
@@ -1163,6 +1242,37 @@ pub(crate) fn create_geometry_internal(
                     };
                     p.ambient = [1.0, 1.0, spec_scale, 32.0];
                     md = md.with_params(p);
+                }
+                #[cfg(not(vita))]
+                if title_lighting && has_normals {
+                    use radiance::rendering::{DepthMode, ShaderProgram};
+                    let mut params = *md.params();
+                    match md.program() {
+                        ShaderProgram::TexturedDynamicLit => {
+                            let skinned = skin_info.is_some();
+                            params.ambient = [
+                                if skinned { 0.8 } else { 1.0 },
+                                1.,
+                                if skinned { 0. } else { 0.5 },
+                                32.,
+                            ];
+                            md = md
+                                .with_program(ShaderProgram::Pal5TitleLit)
+                                .with_params(params);
+                            if skinned {
+                                md = md
+                                    .with_cull(CullMode::None)
+                                    .with_depth(DepthMode::TestWrite);
+                            }
+                        }
+                        ShaderProgram::Pal5NormalLit => {
+                            params.ambient = [1., 1., 0.3, 32.];
+                            md = md
+                                .with_program(ShaderProgram::Pal5TitleNormalLit)
+                                .with_params(params);
+                        }
+                        _ => {}
+                    }
                 }
                 // PAL5 tree leaves/leaf billboards are graded-alpha (→ AlphaBlend)
                 // but must cast leaf-shaped shadows; flag them so the engine routes
@@ -1242,10 +1352,15 @@ pub(crate) fn create_geometry_internal(
             // duplicate UV0 into UV1 in the reverse pathological case
             // (lightmap material on a sector that ships only one UV
             // set) so the GPU still reads a well-formed stride.
-            let needs_second_uv = matches!(
+            let mut needs_second_uv = matches!(
                 v.material.program(),
                 radiance::rendering::ShaderProgram::TexturedLightmap
             );
+            #[cfg(not(vita))]
+            {
+                needs_second_uv |=
+                    v.material.program() == radiance::rendering::ShaderProgram::TexturedDualUv;
+            }
             let single = [r_texcoords[0].clone()];
             let duplicated;
             let geom_texcoords: &[Vec<radiance::components::mesh::TexCoord>] = if needs_second_uv {
@@ -1265,7 +1380,27 @@ pub(crate) fn create_geometry_internal(
             } else {
                 &single
             };
-            if v.material.program() == radiance::rendering::ShaderProgram::Pal5NormalLit {
+            let normal_mapped = v.material.program() == radiance::rendering::ShaderProgram::Pal5NormalLit;
+            #[cfg(not(vita))]
+            let normal_mapped = normal_mapped || v.material.program() == radiance::rendering::ShaderProgram::Pal5TitleNormalLit;
+            if v.material.program() == radiance::rendering::ShaderProgram::Pal4Effect {
+                let colors: Vec<_> = prelit
+                    .unwrap()
+                    .iter()
+                    .map(|rgba| {
+                        let [r, g, b, a] = rgba.to_le_bytes();
+                        u32::from_be_bytes([a, r, g, b])
+                    })
+                    .collect();
+                radiance::components::mesh::Geometry::new_with_colors(
+                    &r_vertices,
+                    None,
+                    &colors,
+                    geom_texcoords,
+                    v.indices,
+                    v.material,
+                )
+            } else if normal_mapped {
                 let tangents = generate_tangents(
                     &r_vertices,
                     r_normals.expect("normal-mapped DFF requires normals"),
@@ -1592,6 +1727,38 @@ fn resolve_pal5_normal_map(
         NormalMapLookup::Missing => None,
         found => Some((fallback, found)),
     }
+}
+
+#[cfg(not(vita))]
+fn load_dual_uv_material(
+    primary: &fileformats::rwbs::material::Texture,
+    secondary: &fileformats::rwbs::material::Texture,
+    color: u32,
+    vfs: &MiniFs,
+    model_path: &Path,
+    resolver: &dyn TextureResolver,
+) -> MaterialDef {
+    use radiance::rendering::{MaterialParams, ShaderProgram, TextureStore};
+    let textures = [primary, secondary]
+        .into_iter()
+        .map(|texture| {
+            TextureStore::get_or_update_straight(&texture.name, || {
+                decode_texture(vfs, model_path, &texture.name, resolver)
+            })
+        })
+        .collect();
+    MaterialDef::builder(ShaderProgram::TexturedDualUv)
+        .textures_with_samplers(
+            textures,
+            vec![rw_sampler_def(primary), rw_sampler_def(secondary)],
+        )
+        .blend(BlendMode::Additive)
+        .cull(CullMode::None)
+        .params(MaterialParams {
+            tint: std::array::from_fn(|i| ((color >> (i * 8)) & 0xff) as f32 / 255.0),
+            ..Default::default()
+        })
+        .build()
 }
 
 fn load_material_texture(
@@ -2133,6 +2300,180 @@ mod lightmap_cache_key_tests {
         }
     }
 
+    struct UnrenderedFactory;
+    impl ComponentFactory for UnrenderedFactory {
+        fn create_texture(
+            &self,
+            _: &radiance::rendering::TextureDef,
+        ) -> Box<dyn radiance::rendering::Texture> {
+            unreachable!()
+        }
+        fn create_imgui_texture(
+            &self,
+            _: &[u8],
+            _: u32,
+            _: u32,
+            _: u32,
+            _: Option<imgui::TextureId>,
+        ) -> (Box<dyn radiance::rendering::Texture>, imgui::TextureId) {
+            unreachable!()
+        }
+        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {
+            unreachable!()
+        }
+        fn create_render_object(
+            &self,
+            _: radiance::rendering::VertexBuffer,
+            _: Vec<u32>,
+            _: &MaterialDef,
+            _: bool,
+        ) -> radiance::rendering::RenderObjectHandle {
+            unreachable!()
+        }
+        fn create_rendering_component(
+            &self,
+            _: Vec<radiance::rendering::RenderObjectHandle>,
+        ) -> radiance::rendering::RenderingComponent {
+            unreachable!()
+        }
+        fn create_video_player(&self) -> Box<radiance::rendering::VideoPlayer> {
+            unreachable!()
+        }
+        fn create_render_target(
+            &self,
+            _: u32,
+            _: u32,
+        ) -> Box<dyn radiance::rendering::RenderTarget> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn pal5_unlit_prelit_mesh_preserves_vertex_fades_and_uv_animation_identity() {
+        use fileformats::rwbs::{FormatFlag, geometry::GeometryMorphTarget};
+        use radiance::rendering::{DepthMode, ShaderProgram, VertexComponents};
+        let vfs = MiniFs::new(false);
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let resolver = ConstResolver(one_by_one_png());
+        let source_colors = [0x00fffef6, 0x19c6c6c6, 0x98fffef6];
+        for (normal_maps, lit, title_lighting) in [
+            (true, false, false),
+            (true, true, false),
+            (false, false, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            let entity = CoreEntity::create("prelit regression".into(), true);
+            let geometry = fileformats::rwbs::geometry::Geometry {
+                flags: FormatFlag(0x1001f | if lit { FormatFlag::LIGHT.0 } else { 0 }),
+                vertices_count: 3,
+                prelit: Some(source_colors.to_vec()),
+                texcoord_sets: vec![vec![
+                    TexCoord { u: 0., v: 0. },
+                    TexCoord { u: 1., v: 0. },
+                    TexCoord { u: 0., v: 1. },
+                ]],
+                triangles: vec![Triangle {
+                    index: [0, 1, 2],
+                    material: 0,
+                }],
+                materials: vec![RwMaterial {
+                    color: u32::MAX,
+                    texture: Some(RwTexture {
+                        name: "prelit-regression-cloud".into(),
+                        ..Default::default()
+                    }),
+                    userdata_name: Some("prelit-regression-uv".into()),
+                    ..Default::default()
+                }],
+                morph_targets: vec![GeometryMorphTarget {
+                    bounding_sphere_x: 0.,
+                    bounding_sphere_y: 0.,
+                    bounding_sphere_z: 0.,
+                    radius: 1.,
+                    vertices: Some(vec![
+                        Vec3f {
+                            x: 0.,
+                            y: 0.,
+                            z: 0.,
+                        },
+                        Vec3f {
+                            x: 1.,
+                            y: 0.,
+                            z: 0.,
+                        },
+                        Vec3f {
+                            x: 0.,
+                            y: 1.,
+                            z: 0.,
+                        },
+                    ]),
+                    normals: Some(vec![
+                        Vec3f {
+                            x: 0.,
+                            y: 0.,
+                            z: 1.
+                        };
+                        3
+                    ]),
+                }],
+                extensions: vec![],
+            };
+            create_geometry(
+                entity.clone(),
+                &factory,
+                &geometry,
+                None,
+                None,
+                &vfs,
+                Path::new("/Model/load/jiemianyun.dff"),
+                &resolver,
+                true,
+                None,
+                false,
+                true,
+                normal_maps,
+                false,
+                title_lighting,
+            );
+            let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
+            let mesh = component.inner::<StaticMeshComponent>();
+            let meshes = mesh.get_geometries();
+            assert_eq!(meshes.len(), 1);
+            let mesh = &meshes[0];
+            let prelit = normal_maps && !lit;
+            assert_eq!(mesh.material.program() == ShaderProgram::Pal4Effect, prelit);
+            if title_lighting && lit {
+                assert_eq!(mesh.material.program(), ShaderProgram::Pal5TitleNormalLit);
+                assert_eq!(mesh.material.params().ambient, [1., 1., 0.3, 32.]);
+            }
+            if prelit {
+                assert_eq!(mesh.material.blend(), BlendMode::AlphaBlend);
+                assert_eq!(mesh.material.depth(), DepthMode::TestOnly);
+                assert_eq!(mesh.material.cull(), CullMode::Back);
+                assert!(mesh.material.debug_name().contains("prelit-regression-uv"));
+                assert!(mesh.vertices.normal(0).is_none());
+                let offset = mesh
+                    .vertices
+                    .layout()
+                    .get_offset(VertexComponents::DIFFUSE_ARGB)
+                    .unwrap();
+                for (i, expected) in [0x00f6feff_u32, 0x19c6c6c6, 0x98f6feff]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let start = i * mesh.vertices.layout().size() + offset;
+                    assert_eq!(
+                        u32::from_ne_bytes(
+                            mesh.vertices.data()[start..start + 4].try_into().unwrap()
+                        ),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
     fn make_material(diffuse_name: &str, lightmap_name: &str) -> RwMaterial {
         RwMaterial {
             texture: Some(RwTexture {
@@ -2436,6 +2777,41 @@ mod bond_pose_tests {
 #[cfg(test)]
 mod foliage_tag_tests {
     use super::parse_prt_texture_id;
+
+    #[test]
+    fn animated_effect_tags_do_not_enable_foliage_culling_or_lighting() {
+        use fileformats::rwbs::{ChunkHeader, ChunkType, extension::UserDataPlugin, frame::Frame};
+        use std::io::Cursor;
+
+        for (tag, foliage) in [
+            ("[*]Cylinder05", false),
+            ("[*(]Plane08", false),
+            ("[(*]Plane04", false),
+            ("[W]{t42}leaf", true),
+            ("[(]plant", true),
+            ("[$(]plant", true),
+            ("[^]collision", false),
+        ] {
+            let mut data = 1u32.to_le_bytes().to_vec();
+            data.extend_from_slice(&3u32.to_le_bytes());
+            data.extend_from_slice(b"prt");
+            data.extend_from_slice(&3u32.to_le_bytes());
+            data.extend_from_slice(&1u32.to_le_bytes());
+            data.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+            data.extend_from_slice(tag.as_bytes());
+            let header = ChunkHeader {
+                ty: ChunkType::PLUGIN_USERDATA,
+                length: data.len() as u32,
+                build_number: 0,
+                version: 0,
+            };
+            let mut frame = Frame::read(&mut Cursor::new([0u8; 56])).unwrap();
+            frame.extensions.push(super::Extension::UserDataPlugin(
+                UserDataPlugin::read(&mut Cursor::new(data), header).unwrap(),
+            ));
+            assert_eq!(super::is_foliage_frame(&frame), foliage, "{tag}");
+        }
+    }
 
     #[test]
     fn parses_wind_leaf_texture_id() {

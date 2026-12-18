@@ -64,7 +64,7 @@ impl Pipeline {
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(shader.vk_vert_shader_module());
 
-        // Fragment-shader specialization: 0 -> ALPHA_TEST, 1 -> ALPHA_BLEND.
+        // Specialization: 0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 2 -> TITLE_LIGHTING.
         // Set to 1 only for `BlendMode::AlphaTest`; every other mode runs the
         // opaque variant so early-Z is preserved.
         let alpha_test_value: u32 = match key.blend {
@@ -75,6 +75,7 @@ impl Pipeline {
         let alpha_test_bytes = [
             alpha_test_value.to_ne_bytes(),
             alpha_blend_value.to_ne_bytes(),
+            u32::from(key.program == ShaderProgram::Pal5TitleNormalLit).to_ne_bytes(),
         ]
         .concat();
         let spec_map_entries = [
@@ -86,10 +87,16 @@ impl Pipeline {
                 .constant_id(1)
                 .offset(4)
                 .size(std::mem::size_of::<u32>()),
+            vk::SpecializationMapEntry::default()
+                .constant_id(2)
+                .offset(8)
+                .size(std::mem::size_of::<u32>()),
         ];
         let spec_info = vk::SpecializationInfo::default()
             .map_entries(&spec_map_entries)
             .data(&alpha_test_bytes);
+        let vert_shader_stage_create_info =
+            vert_shader_stage_create_info.specialization_info(&spec_info);
         let frag_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
             .name(&entry_point)
             .stage(vk::ShaderStageFlags::FRAGMENT)

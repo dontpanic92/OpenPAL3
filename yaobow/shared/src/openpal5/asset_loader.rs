@@ -18,8 +18,8 @@ use radiance::{
 };
 
 use crate::loaders::{
-    dff::{create_entity_from_dff_chunks_ref, DffLoaderConfig},
     FoliageCard, FoliageResolver, Pal5TextureResolver,
+    dff::{DffLoaderConfig, create_entity_from_dff_chunks_ref},
 };
 
 /// PAL5 leaf/sprite-card resolver backed by `Config/uvlist.tb`. Maps a model's
@@ -102,6 +102,7 @@ pub struct AssetLoader {
     sound_paths: HashMap<i32, String>,
     animation_paths: HashMap<(String, i32), String>,
     texture_resolver: Pal5TextureResolver,
+    title_lighting: bool,
     foliage_resolver: Option<Pal5FoliageResolver>,
     /// Parsed `.dff` clump cache keyed by normalised VFS path. PAL5 `.nod`
     /// scenes instantiate the same trees/rocks/props dozens to hundreds of
@@ -115,6 +116,18 @@ pub struct AssetLoader {
 
 impl AssetLoader {
     pub fn new(component_factory: Rc<dyn ComponentFactory>, vfs: Rc<MiniFs>) -> Rc<Self> {
+        Self::new_with_title_lighting(component_factory, vfs, false)
+    }
+
+    pub fn new_for_title(component_factory: Rc<dyn ComponentFactory>, vfs: Rc<MiniFs>) -> Rc<Self> {
+        Self::new_with_title_lighting(component_factory, vfs, true)
+    }
+
+    fn new_with_title_lighting(
+        component_factory: Rc<dyn ComponentFactory>,
+        vfs: Rc<MiniFs>,
+        title_lighting: bool,
+    ) -> Rc<Self> {
         let index = load_index(&vfs);
         let foliage_resolver = load_foliage_resolver(&vfs);
         let npc_models = load_npc_models(&vfs);
@@ -139,6 +152,7 @@ impl AssetLoader {
             sound_paths,
             animation_paths,
             texture_resolver: Pal5TextureResolver {},
+            title_lighting,
             foliage_resolver,
             dff_cache: RefCell::new(HashMap::new()),
             uva_cache: RefCell::new(HashMap::new()),
@@ -443,6 +457,10 @@ impl AssetLoader {
         self.load_model_ex(model_path, false)
     }
 
+    pub fn load_model_fog_exempt(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_model_ex(model_path, true)
+    }
+
     /// Like [`load_model`](Self::load_model) but lets the caller opt the
     /// model's materials out of scene fog (`fog_exempt`). Used by
     /// [`load_skybox`](Self::load_skybox): the camera-locked sky dome must
@@ -519,6 +537,7 @@ impl AssetLoader {
                 bsp_lightmap_tint: None,
                 dynamic_lighting: !fog_exempt,
                 normal_maps: !fog_exempt,
+                pal5_title_lighting: self.title_lighting && !fog_exempt,
                 fog_exempt,
                 foliage_resolver: self
                     .foliage_resolver
@@ -528,7 +547,7 @@ impl AssetLoader {
             &chunks,
         );
         if let Some(dict) = uva {
-            crate::openpal4::uv_anim::attach_uv_anim(&entity, &dict);
+            crate::loaders::uv_anim::attach_uv_anim(&entity, &dict);
         }
         Ok(entity)
     }
@@ -552,7 +571,7 @@ impl AssetLoader {
             return None;
         }
 
-        let entity = match self.load_model_ex(&file_path, true) {
+        let entity = match self.load_model_fog_exempt(&file_path) {
             Ok(entity) => entity,
             Err(err) => {
                 log::warn!(
