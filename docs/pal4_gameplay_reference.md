@@ -8179,8 +8179,17 @@ applying the authored Euler frame. Update (`0x00607020`) translates that
 view in world space, consuming the current position write and resetting
 the translation vector to `[0, 1, 1]`. An inherited Position write
 replaces that vector rather than adding to it (`0x00607920`). Inherited
-Rotate and Revolute writes do not rotate the live frame. Explicit Stop
-restores the saved view (`0x00607120`).
+Rotate and Revolute writes do not rotate the live frame.
+
+Start saves the scene camera for **both** inherited and private-frame
+cameras (`0x006070a0`). Stop copies that object's saved frame back
+(`0x00607120`); unloading goes through the same stop adapter
+(`0x00606f60`). The snapshots are independent, not a global stack:
+starting B over A, stopping A, and then stopping B restores the
+pre-A view and then the captured A view. An active camera can write
+again after another camera restores its snapshot. The combat player
+applies this rule to explicit Stop, tagged interruption, nested
+shutdown, and effect retirement.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame
@@ -8205,7 +8214,7 @@ X/Z; the separate Position task adds 12 for a final eye of
 `[-5, 100, -74]`. Native probes also verified an oblique three-axis
 orbit with acceleration and Stop overshoot.
 
-Parent target modes, overlapping camera ownership, Clump matrix/Euler
+Parent target modes, native effect-manager update ordering, Clump matrix/Euler
 conventions and nested full-axis rotations still need tracing and live
 visual verification.
 

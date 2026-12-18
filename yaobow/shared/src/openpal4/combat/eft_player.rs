@@ -81,7 +81,7 @@ struct EftParticleColorControl {
 struct EftCameraRuntime {
     locked: Option<bool>,
     saved_rotation: Option<Vec3>,
-    inherited: Option<EftCameraPose>,
+    saved_view: Option<EftCameraPose>,
 }
 
 struct EftObjectRuntime {
@@ -601,6 +601,7 @@ pub struct EftCombatPlayer {
     task_random_seed: u32,
     shared_random: Option<Rc<crate::openpal4::random::Pal4CrtRandom>>,
     pub active_camera: Option<EftCameraPose>,
+    pending_camera_restore: Option<EftCameraPose>,
     /// Active `.eft` `WobbleTask` camera quake `(range, fps)`.
     pub active_wobble: Option<(f32, f32)>,
     /// Active `.eft` `SlowMotionTask` time scale (`Attr_Task_SlowMotion_ScaleTime`).
@@ -622,6 +623,7 @@ impl Default for EftCombatPlayer {
             task_random_seed: 1,
             shared_random: None,
             active_camera: None,
+            pending_camera_restore: None,
             active_wobble: None,
             active_time_scale: None,
             pending_sounds: Vec::new(),
@@ -1225,7 +1227,7 @@ impl EftCombatPlayer {
     ) {
         let shared_random = self.shared_random.clone();
         let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
-        self.active_camera = None;
+        self.active_camera = self.pending_camera_restore.take();
         self.active_wobble = None;
         self.active_time_scale = None;
         let mut finished_indices = Vec::new();
@@ -1252,6 +1254,7 @@ impl EftCombatPlayer {
                 .any(|t| matches!(t.kind, EftTaskKind::Track { looping: true, .. }));
             if inst.drain.is_some() {
                 if drain_finished(inst) {
+                    stop_instance_cameras(inst, out.active_camera);
                     finished_indices.push(inst_idx);
                 }
             } else if inst.looping {
@@ -1268,6 +1271,7 @@ impl EftCombatPlayer {
                 && !has_draining_children(inst)
                 && !(inst.non_blocking && (inst.duration <= 0.0 || has_looping_track))
             {
+                stop_instance_cameras(inst, out.active_camera);
                 finished_indices.push(inst_idx);
             }
         }
@@ -1352,7 +1356,8 @@ impl EftCombatPlayer {
         Some((entity, key, idx))
     }
 
-    fn release_instance(&mut self, inst: ActiveEftInstance) {
+    fn release_instance(&mut self, mut inst: ActiveEftInstance) {
+        stop_instance_cameras(&mut inst, &mut self.pending_camera_restore);
         for obj in inst.objects {
             if let Some(model) = obj.clump_color {
                 model.set_color(None);
@@ -1372,6 +1377,22 @@ impl EftCombatPlayer {
                 }
             }
         }
+    }
+}
+
+fn stop_camera(obj: &mut EftObjectRuntime, view: &mut Option<EftCameraPose>) {
+    obj.camera_active = false;
+    if let Some(saved) = obj.camera.saved_view.take() {
+        *view = Some(saved);
+    }
+}
+
+fn stop_instance_cameras(inst: &mut ActiveEftInstance, view: &mut Option<EftCameraPose>) {
+    for obj in &mut inst.objects {
+        if let Some(sub) = obj.sub_instance.as_deref_mut() {
+            stop_instance_cameras(sub, view);
+        }
+        stop_camera(obj, view);
     }
 }
 
@@ -1672,6 +1693,7 @@ fn update_instance(
                     obj_rt.sub_playing = true;
                     obj_rt.sub_looping = *looping;
                     if let Some(ref mut sub) = obj_rt.sub_instance {
+                        stop_instance_cameras(sub, out.active_camera);
                         restart_instance(sub);
                     }
                 }
@@ -1684,10 +1706,10 @@ fn update_instance(
             EftTaskKind::StopEffect { smooth } => {
                 if *smooth && just_started {
                     clock.stop_delay = Some(if obj_rt.sub_playing {
-                        obj_rt
-                            .sub_instance
-                            .as_deref_mut()
-                            .map_or(0.0, begin_instance_drain)
+                        obj_rt.sub_instance.as_deref_mut().map_or(0.0, |sub| {
+                            stop_instance_cameras(sub, out.active_camera);
+                            begin_instance_drain(sub)
+                        })
                     } else {
                         0.0
                     });
@@ -1696,6 +1718,7 @@ fn update_instance(
                     obj_rt.visible = false;
                     obj_rt.sub_playing = false;
                     if let Some(ref mut sub) = obj_rt.sub_instance {
+                        stop_instance_cameras(sub, out.active_camera);
                         hide_instance(sub);
                     }
                 }
@@ -1709,23 +1732,20 @@ fn update_instance(
                 // embedded Pause path cannot set it; do not restart playback.
             }
             EftTaskKind::StartCamera => {
-                if just_started && !obj_rt.camera_active {
+                if just_started
+                    && !obj_rt.camera_active
+                    && matches!(
+                        inst.effect.objects[task.object_index].kind,
+                        EftObjectKind::Camera(_)
+                    )
+                {
                     obj_rt.camera_active = true;
-                    if let EftObjectKind::Camera(camera) =
-                        &inst.effect.objects[task.object_index].kind
-                    {
-                        if camera.inherit_current {
-                            obj_rt.camera.inherited = (*out.active_camera).or(out.previous_camera);
-                        }
-                    }
+                    obj_rt.camera.saved_view = (*out.active_camera).or(out.previous_camera);
                 }
             }
             EftTaskKind::StopCamera => {
                 if just_started {
-                    obj_rt.camera_active = false;
-                    if let Some(saved) = obj_rt.camera.inherited.take() {
-                        *out.active_camera = Some(saved);
-                    }
+                    stop_camera(obj_rt, out.active_camera);
                 }
             }
             EftTaskKind::PlaySound3D { .. } => {
@@ -2334,26 +2354,24 @@ fn update_instance(
                     && tasks_allow_retirement(sub)
                     && !has_draining_children(sub)
                 {
+                    stop_instance_cameras(sub, out.active_camera);
                     hide_instance(sub);
                     obj_rt.sub_playing = false;
                 }
             } else {
+                stop_instance_cameras(sub, out.active_camera);
                 hide_instance(sub);
             }
         }
 
         if obj_rt.camera_active {
-            if let Some(saved) = obj_rt.camera.inherited {
-                let offset = obj_rt.cam_cur_pos;
-                let mut pose = (*out.active_camera)
-                    .or(out.previous_camera)
-                    .unwrap_or(saved);
-                pose.eye = Vec3::add(&pose.eye, &offset);
-                pose.look_at = Vec3::add(&pose.look_at, &offset);
-                *out.active_camera = Some(pose);
-                continue;
-            }
             if matches!(&def.kind, EftObjectKind::Camera(cam) if cam.inherit_current) {
+                if let Some(mut pose) = (*out.active_camera).or(out.previous_camera) {
+                    let offset = obj_rt.cam_cur_pos;
+                    pose.eye = Vec3::add(&pose.eye, &offset);
+                    pose.look_at = Vec3::add(&pose.look_at, &offset);
+                    *out.active_camera = Some(pose);
+                }
                 continue;
             }
             let eye = transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cam_cur_pos);
@@ -4482,6 +4500,51 @@ mod tests {
         instance.duration = 10.0;
         instance.task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
         player
+    }
+
+    #[test]
+    fn interrupted_camera_tracks_restore_their_own_snapshot_not_a_global_stack() {
+        let camera = |position| EftCamera {
+            position,
+            look_at: [30.0, 40.0, 50.0],
+            pitch: 0.0,
+            yaw: 0.0,
+            roll: 0.0,
+            lock_look_at: true,
+            inherit_current: false,
+            target_mode: 0,
+            target_name: String::new(),
+        };
+        let initial = EftCameraPose {
+            eye: Vec3::new(1.0, 2.0, 3.0),
+            look_at: Vec3::new(1.0, 2.0, 20.0),
+            up: Some(Vec3::UP),
+        };
+        let mut player = camera_adapter_player(camera([4.0, 5.0, 6.0]), vec![]);
+        player.active[0].tag = Some("first".into());
+        player.update_with_camera(0.0, Vec3::EAST, Vec3::UP, Some(initial));
+        let mut second = camera_adapter_player(camera([7.0, 8.0, 9.0]), vec![])
+            .active
+            .pop()
+            .unwrap();
+        second.tag = Some("second".into());
+        player.active.push(second);
+        player.update(0.0);
+        player.stop_tag("first");
+        player.update(0.0);
+        assert_eq!(player.active_camera.unwrap().eye.x, 7.0);
+        player.stop_tag("second");
+        player.update(0.0);
+        let restored = player.active_camera.unwrap();
+        assert_eq!(
+            [restored.eye.x, restored.eye.y, restored.eye.z],
+            [4.0, 5.0, 6.0]
+        );
+        player.update(0.0);
+        assert!(
+            player.active_camera.is_none(),
+            "restoration must not keep an interrupted track active"
+        );
     }
 
     #[test]
