@@ -13,15 +13,98 @@ use radiance::rendering::{
     Pal3GeomMaterialDef, SimpleMaterialDef,
 };
 use radiance::scene::CoreEntity;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
 
+use super::texture::TextureProbe;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(vulkan)]
+    #[test]
+    fn animated_lightmap_reuses_dds_probes_and_falls_back_to_tga() {
+        use mini_fs::{RamFile, RamFs, Store};
+        use std::{cell::RefCell, io};
+
+        struct CountingTextures(RamFs, Rc<RefCell<Vec<PathBuf>>>);
+
+        impl Store for CountingTextures {
+            type File = RamFile;
+
+            fn open_path(&self, path: &Path) -> io::Result<Self::File> {
+                self.1.borrow_mut().push(path.into());
+                self.0.open_path(path)
+            }
+        }
+
+        let mut dds = vec![0; 144];
+        for (offset, value) in [
+            (4, 124u32),
+            (8, 0x81007),
+            (12, 4),
+            (16, 4),
+            (20, 16),
+            (76, 32),
+            (80, 4),
+            (108, 0x1000),
+        ] {
+            dds[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        dds[..4].copy_from_slice(b"DDS ");
+        dds[84..88].copy_from_slice(b"DXT3");
+        dds[128..136].fill(0xff);
+        dds[136..138].copy_from_slice(&0xf800u16.to_le_bytes());
+        let tga = &[
+            0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0, 0, 255, 0,
+        ][..];
+        let mut files = RamFs::new();
+        files.touch("probe/atlas.dds", dds.clone());
+        files.touch("probe/wave01.dds", dds.clone());
+        files.touch("probe/wave02.dds", dds);
+        files.touch("probe/wave03.tga", tga);
+        files.touch("probe/wave_cfg.txt", &b"3 50"[..]);
+        let opens = Rc::new(RefCell::new(Vec::new()));
+        let vfs = MiniFs::new(false).mount("/", CountingTextures(files, opens.clone()));
+        let subset = PolMaterialInfo {
+            use_alpha: 3,
+            unknown_68: vec![1.; 16],
+            unknown_float: 0.,
+            texture_count: 2,
+            texture_names: vec!["atlas.bmp".into(), "wave01.tga".into()],
+            unknown2: 0,
+            unknown3: 0,
+            unknown4: 0,
+            triangle_count: 0,
+            triangles: vec![],
+        };
+
+        let material = load_material(&subset, false, &vfs, "/probe/model.pol");
+        let animation = material.texture_animation().unwrap();
+        assert_eq!(material.blend(), BlendMode::AlphaTest);
+        assert_eq!(animation.slot, 1);
+        assert_eq!(animation.frames.len(), 2);
+        assert!(animation.frames[0].name().ends_with("wave02.dds"));
+        assert!(animation.frames[1].name().ends_with("wave03.tga"));
+        material.textures()[1]
+            .with_image(|image| assert_eq!(image.unwrap().get_pixel(0, 0).0, [255, 0, 0, 255]));
+        assert_eq!(
+            opens.take(),
+            [
+                "probe/atlas.dds",
+                "probe/wave01.dds",
+                "probe/wave_cfg.txt",
+                "probe/wave02.dds",
+                "probe/wave03.dds",
+                "probe/wave03.tga",
+            ]
+            .map(PathBuf::from)
+        );
+    }
 
     #[cfg(vulkan)]
     #[test]
@@ -31,7 +114,8 @@ mod tests {
 
         for root in ["PAL3_ASSET_PATH", "PAL3A_ASSET_PATH"] {
             let vfs = packfs::init_virtual_fs(std::env::var(root).unwrap(), None);
-            let (geometry, _, _, _) = load_pol_model(&vfs, "/scene/m01/2/2.pol").unwrap();
+            let path = Path::new("/scene/m01/2/2.pol");
+            let (geometry, _, _, _) = load_pol_model(&vfs, path, vfs.open(path).unwrap()).unwrap();
             let mut passes = [0; 3];
             for g in &geometry {
                 let material = &g.material;
@@ -71,7 +155,8 @@ mod tests {
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_baked_screen_material_is_not_a_cutout() {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
-        let (geometry, _, _, _) = load_pol_model(&vfs, "/scene/q01/dn01/dn01.pol").unwrap();
+        let path = Path::new("/scene/q01/dn01/dn01.pol");
+        let (geometry, _, _, _) = load_pol_model(&vfs, path, vfs.open(path).unwrap()).unwrap();
         let screen = geometry
             .iter()
             .find(|g| g.material.blend() == BlendMode::Screen)
@@ -112,7 +197,8 @@ mod tests {
                 .unwrap();
             let vertex = &mesh.vertices[usize::from(subset.triangles[0].indices[0])];
             let expected = vertex.unknown4.unwrap().to_bits();
-            let (geometry, _, _, _) = load_pol_model(&vfs, path).unwrap();
+            let (geometry, _, _, _) =
+                load_pol_model(&vfs, Path::new(path), vfs.open(path).unwrap()).unwrap();
             let passes = geometry
                 .windows(2)
                 .find(|passes| {
@@ -148,16 +234,16 @@ mod tests {
             ("PAL3A_ASSET_PATH", "/scene/m19/1/1.pol"),
         ] {
             let vfs = packfs::init_virtual_fs(std::env::var(root).unwrap(), None);
-            let (geometry, _, _, _) = load_pol_model(&vfs, path).unwrap();
+            let (geometry, _, _, _) =
+                load_pol_model(&vfs, Path::new(path), vfs.open(path).unwrap()).unwrap();
             let material = geometry
                 .iter()
                 .map(|g| &g.material)
                 .find(|m| {
                     m.texture_animation().is_some_and(|animation| {
-                        m.textures()[animation.slot]
-                            .name()
-                            .to_ascii_lowercase()
-                            .ends_with("/w0001.dds")
+                        Path::new(m.textures()[animation.slot].name())
+                            .file_name()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("w0001.dds"))
                     })
                 })
                 .unwrap_or_else(|| panic!("{path} has authored animated POL diffuse textures"));
@@ -166,8 +252,8 @@ mod tests {
             assert_eq!(animation.slot, 1);
             assert_eq!(animation.frame_ms.get(), 50);
             assert_eq!(animation.frames.len(), 29);
-            assert!(animation.frames[0].name().ends_with("/w0002.dds"));
-            assert!(animation.frames[28].name().ends_with("/w0030.dds"));
+            assert!(Path::new(animation.frames[0].name()).ends_with("w0002.dds"));
+            assert!(Path::new(animation.frames[28].name()).ends_with("w0030.dds"));
 
             let mut pol = read_pol(&mut BufReader::new(vfs.open(path).unwrap())).unwrap();
             let subset = pol
@@ -272,8 +358,20 @@ pub(crate) fn try_create_entity_from_pol_model<P: AsRef<Path>>(
     name: String,
     visible: bool,
 ) -> anyhow::Result<ComRc<IEntity>> {
+    let path = path.as_ref();
+    create_pol_entity_from_open_file(component_factory, vfs, path, vfs.open(path)?, name, visible)
+}
+
+pub(crate) fn create_pol_entity_from_open_file(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    file: mini_fs::File,
+    name: String,
+    visible: bool,
+) -> anyhow::Result<ComRc<IEntity>> {
     let entity = CoreEntity::create(name, visible);
-    let (geometries, bounds, script_box, mesh_count) = load_pol_model(vfs, path)?;
+    let (geometries, bounds, script_box, mesh_count) = load_pol_model(vfs, path, file)?;
     let mesh_component =
         StaticMeshComponent::new(entity.clone(), geometries, component_factory.clone());
     // The native multi-mesh POL root has no geometry. SetBlend (unlike
@@ -340,11 +438,11 @@ pub(crate) fn create_menu_preview(
                         })?,
                 ),
             };
-            let dds = texture.with_extension("dds");
-            let texture = if vfs.open(&dds).is_ok() { dds } else { texture };
-            let texture_data = vfs.read_to_end(&texture)?;
+            let texture = TextureProbe::dds_first(vfs, texture);
+            let mut texture_data = Vec::new();
+            BufReader::new(texture.open(vfs)?).read_to_end(&mut texture_data)?;
             let material =
-                SimpleMaterialDef::create2(texture.to_str().unwrap(), Some(texture_data));
+                SimpleMaterialDef::create2(texture.path().to_str().unwrap(), Some(texture_data));
             let blend = if info.use_alpha == 0 {
                 BlendMode::Opaque
             } else {
@@ -370,16 +468,17 @@ pub(crate) fn create_menu_preview(
     Ok(entity)
 }
 
-fn load_pol_model<P: AsRef<Path>>(
+fn load_pol_model(
     vfs: &MiniFs,
-    path: P,
+    path: &Path,
+    file: mini_fs::File,
 ) -> anyhow::Result<(
     Vec<Geometry>,
     Option<(Vec3, Vec3)>,
     Option<ScriptPathBox>,
     usize,
 )> {
-    let mut reader = BufReader::new(vfs.open(&path)?);
+    let mut reader = BufReader::new(file);
     let pol = read_pol(&mut reader)?;
     let script_box = native_model_box(&pol);
     // Original 0x10015ed9 loads these bounds; 0x429c5d caches GetTotalOBBox.
@@ -404,7 +503,7 @@ fn load_pol_model<P: AsRef<Path>>(
             let vertex_color = mesh
                 .vertex_type
                 .has(fileformats::pol::PolVertexComponents::UNKNOWN4);
-            let material_def = load_material(material, vertex_color, vfs, path.as_ref());
+            let material_def = load_material(material, vertex_color, vfs, path);
             let normals = material.texture_count == 1;
             #[cfg(vulkan)]
             let normals = normals || material_def.program() == ShaderProgram::Pal3Lightmap;
@@ -454,15 +553,9 @@ pub(crate) fn load_battle_weapon(
     texture: &str,
 ) -> anyhow::Result<Vec<Geometry>> {
     let pol = read_pol(&mut BufReader::new(vfs.open(model)?))?;
-    let texture = Path::new(texture);
-    let dds = texture.with_extension("dds");
-    let texture = if vfs.open(&dds).is_ok() {
-        &dds
-    } else {
-        texture
-    };
-    let reader = vfs.open(texture)?;
-    let material = Pal3ActorMaterialDef::create(texture.to_str().unwrap(), |_| Some(reader));
+    let texture = TextureProbe::dds_first(vfs, PathBuf::from(texture));
+    let reader = texture.open(vfs)?;
+    let material = Pal3ActorMaterialDef::create(texture.path().to_str().unwrap(), |_| Some(reader));
     let mut geometries = Vec::new();
     for mesh in &pol.meshes {
         for info in &mesh.material_info {
@@ -501,37 +594,40 @@ fn load_material<P: AsRef<Path>>(
     vfs: &MiniFs,
     path: P,
 ) -> MaterialDef {
-    let texture_paths: Vec<PathBuf> = material
+    let mut model_dir = path.as_ref().to_owned();
+    model_dir.pop();
+    let textures: Vec<_> = material
         .texture_names
         .iter()
         .map(|name| {
-            let name = &name.as_str().unwrap();
-            let mut model_dir = path.as_ref().to_owned();
-            model_dir.pop();
-            let dds_name = PathBuf::from(name).with_extension("dds");
-            let dds_path = model_dir.join(dds_name);
-            if vfs.open(&dds_path).is_ok() {
-                dds_path
-            } else {
-                model_dir.join(name)
-            }
+            TextureProbe::relative_dds_first(vfs, &model_dir, Path::new(&name.as_str().unwrap()))
         })
         .collect();
 
     #[cfg(vulkan)]
-    let (animation, dxt3) = load_texture_animation(vfs, &texture_paths)
+    let (animation, dxt3) = load_texture_animation(vfs, &textures)
         .map_or((None, false), |(animation, dxt3)| (Some(animation), dxt3));
+    let open_texture = |name: &str| {
+        textures
+            .iter()
+            .find(|texture| texture.path().to_str() == Some(name))?
+            .open(vfs)
+            .ok()
+    };
     let alpha = material.use_alpha;
     #[cfg(vulkan)]
     let alpha = if dxt3 { 1 } else { alpha };
 
     #[cfg(vulkan)]
-    if let [atlas, diffuse] = texture_paths.as_slice()
+    if let [atlas, diffuse] = textures.as_slice()
         && alpha <= 3
     {
         let baked = LightMapMaterialDef::create_pal3(
-            [atlas.to_str().unwrap(), diffuse.to_str().unwrap()],
-            |name| vfs.open(name).ok(),
+            [
+                atlas.path().to_str().unwrap(),
+                diffuse.path().to_str().unwrap(),
+            ],
+            open_texture,
         );
         let mut params = *baked.params();
         params.pal3_light_sample = Some([0.; 3]);
@@ -563,9 +659,10 @@ fn load_material<P: AsRef<Path>>(
         BlendMode::AlphaTest
     };
 
-    if let [texture] = texture_paths.as_slice() {
-        let geom =
-            Pal3GeomMaterialDef::create(texture.to_str().unwrap(), |name| vfs.open(name).ok());
+    if let [texture] = textures.as_slice() {
+        let geom = Pal3GeomMaterialDef::create(texture.path().to_str().unwrap(), |_| {
+            texture.open(vfs).ok()
+        });
         #[cfg(not(vulkan))]
         let _ = vertex_color;
         #[cfg(not(vulkan))]
@@ -592,11 +689,12 @@ fn load_material<P: AsRef<Path>>(
             geom.with_blend(blend).with_params(params)
         }
     } else {
-        let textures: Vec<_> = texture_paths.iter().map(|p| p.to_str().unwrap()).collect();
-        LightMapMaterialDef::create(textures, |name| {
-            PathBuf::from(name)
-                .file_stem()
-                .and_then(|_| vfs.open(name).ok())
+        let paths = textures
+            .iter()
+            .map(|texture| texture.path().to_str().unwrap())
+            .collect();
+        LightMapMaterialDef::create(paths, |name| {
+            Path::new(name).file_stem().and_then(|_| open_texture(name))
         })
         .with_blend(blend)
         // PAL3's baked lightmaps are the primary scene lighting. Apply them
@@ -609,16 +707,19 @@ fn load_material<P: AsRef<Path>>(
 }
 
 #[cfg(vulkan)]
-fn load_texture_animation(vfs: &MiniFs, textures: &[PathBuf]) -> Option<(TextureAnimation, bool)> {
-    use std::{io::Read, num::NonZeroU32};
+fn load_texture_animation(
+    vfs: &MiniFs,
+    textures: &[TextureProbe],
+) -> Option<(TextureAnimation, bool)> {
+    use std::num::NonZeroU32;
 
     let (slot, texture) = match textures {
         [texture] => (0, texture),
         [_, texture] => (1, texture),
         _ => return None,
     };
-    let prefix = texture.file_stem()?.to_str()?.strip_suffix("01")?;
-    let cfg_path = texture.with_file_name(format!("{prefix}_cfg.txt"));
+    let prefix = texture.path().file_stem()?.to_str()?.strip_suffix("01")?;
+    let cfg_path = texture.path().with_file_name(format!("{prefix}_cfg.txt"));
     let cfg = vfs.read_to_end(cfg_path).ok()?;
     let mut fields = std::str::from_utf8(&cfg).ok()?.split_ascii_whitespace();
     let count: u16 = fields.next()?.parse().ok()?;
@@ -627,17 +728,15 @@ fn load_texture_animation(vfs: &MiniFs, textures: &[PathBuf]) -> Option<(Texture
         return None;
     }
 
-    let mut header = [0; 88];
-    let dxt3 = vfs.open(texture).ok()?.read_exact(&mut header).is_ok()
-        && &header[..4] == b"DDS "
-        && &header[84..] == b"DXT3";
+    let dxt3 = texture.is_dxt3(vfs).ok()?;
     let frames = (2..=count)
         .map(|index| {
-            let dds = texture.with_file_name(format!("{prefix}{index:02}.dds"));
-            let tga = dds.with_extension("tga");
-            let frame = if vfs.open(&dds).is_ok() { dds } else { tga };
-            let reader = vfs.open(&frame).ok()?;
-            let material = Pal3GeomMaterialDef::create(frame.to_str()?, |_| Some(reader));
+            let tga = texture
+                .path()
+                .with_file_name(format!("{prefix}{index:02}.tga"));
+            let frame = TextureProbe::dds_first(vfs, tga);
+            let reader = frame.open(vfs).ok()?;
+            let material = Pal3GeomMaterialDef::create(frame.path().to_str()?, |_| Some(reader));
             let texture = material.textures().first()?;
             texture
                 .with_image(|image| image.is_some())

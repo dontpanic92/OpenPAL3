@@ -6,4 +6,5 @@ pub mod pos;
 pub mod sce_loader;
 pub mod scn_loader;
 pub mod stats;
+pub(super) mod texture;
 pub mod tli;

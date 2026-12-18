@@ -14,6 +14,7 @@ use std::{
 
 use mini_fs::{MiniFs, StoreExt};
 use packfs::ypk::{YpkFs, YpkWriter};
+use packfs::{PackageType, init_virtual_fs_with_catalog};
 
 fn unique_tmp(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("yaobow_packfs_ypk_{}_{}", std::process::id(), name))
@@ -64,4 +65,46 @@ fn ypk_reexport_round_trip_via_packfs() {
     assert_eq!(buf, vec![10u8, 20, 30, 40]);
 
     let _ = fs::remove_file(&ypk_path);
+}
+
+#[test]
+fn recursive_mount_finds_nested_packages_and_skips_palsound() {
+    let root = unique_tmp("recursive");
+    let nested = PathBuf::from("assets.ypk").join("models.ypk");
+    let skipped = root.join("palsound");
+    fs::create_dir_all(root.join(nested.parent().unwrap())).unwrap();
+    fs::create_dir_all(&skipped).unwrap();
+    fs::write(root.join("loose.txt"), b"loose").unwrap();
+
+    let mut writer =
+        YpkWriter::new(Box::new(fs::File::create(root.join(&nested)).unwrap())).unwrap();
+    writer.write_file("model.txt", b"packed").unwrap();
+    writer.finish().unwrap();
+    fs::copy(root.join(&nested), skipped.join("ignored.ypk")).unwrap();
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("palsound", root.join("linked")).unwrap();
+
+    {
+        let (vfs, catalog) = init_virtual_fs_with_catalog(&root, None);
+        let mounts = catalog.mounts();
+        assert_eq!(mounts.len(), if cfg!(unix) { 2 } else { 1 });
+        let mount = mounts
+            .iter()
+            .find(|m| m.physical_relative_path == nested)
+            .unwrap();
+        assert_eq!(mount.package_type, PackageType::Ypk);
+        let mut bytes = Vec::new();
+        vfs.open("/assets.ypk/models/model.txt")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, b"packed");
+        assert!(vfs.open("/loose.txt").is_ok());
+        assert!(vfs.open("/palsound/ignored/model.txt").is_err());
+        #[cfg(unix)]
+        assert!(vfs.open("/linked/ignored/model.txt").is_ok());
+    }
+
+    fs::remove_dir_all(&root).unwrap();
 }

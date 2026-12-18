@@ -5,7 +5,7 @@ use radiance::math::{Quaternion, Vec2, Vec3};
 use serde::Serialize;
 use std::error::Error;
 use std::io::{BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 // Byte-level parsing (counts, endianness, string decoding, ...) lives in
 // `fileformats::pal3::cvd`, which stores fields exactly as encoded on disk.
@@ -154,9 +154,17 @@ pub fn cvd_load_from_file<P: AsRef<Path>>(
     vfs: &MiniFs,
     path: P,
 ) -> Result<CvdFile, Box<dyn Error>> {
-    let mut reader = BufReader::new(vfs.open(&path).unwrap());
-    let mut ani_path: PathBuf = path.as_ref().to_path_buf();
-    ani_path.set_extension("ani");
+    let path = path.as_ref();
+    cvd_load_from_open_file(vfs, path, vfs.open(path).unwrap())
+}
+
+pub(crate) fn cvd_load_from_open_file(
+    vfs: &MiniFs,
+    path: &Path,
+    file: mini_fs::File,
+) -> Result<CvdFile, Box<dyn Error>> {
+    let mut reader = BufReader::new(file);
+    let ani_path = path.with_extension("ani");
     let has_ani = ani_path.exists() || vfs.open(&ani_path).is_ok();
     if has_ani {
         println!("Found ani file {:?} which isn't supported yet", ani_path);

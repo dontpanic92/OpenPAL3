@@ -23,6 +23,7 @@ mod script_switch;
 mod shadow;
 mod treasure_mouse;
 
+pub(crate) use cvd_entity::create_cvd_entity_from_open_file;
 pub use cvd_entity::{
     create_entity_from_cvd_model, script_model_box as cvd_script_model_box,
     try_create_entity_from_cvd_model,
@@ -35,6 +36,7 @@ pub(crate) use role_controller::actor_animation_tests::{
     alpha_test_factory, blink_melee_fixture, fixture as role_action_fixture,
     fixture_for_game as role_action_fixture_for_game,
 };
+pub(crate) use role_controller::create_mv3_animation_from_open_file;
 pub use role_controller::{
     EncounterRoleOwner, MonsterAiConfig, MonsterAiState, RoleAnimationRepeatMode, RoleController,
     RoleState, SavedSceneRole, create_animated_mesh_from_mv3, create_mv3_entity,

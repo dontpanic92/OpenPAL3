@@ -8,6 +8,8 @@ use crate::openpal3::combat::{
     timeline::Opening,
 };
 use crate::openpal3::states::stats::{Attributes, Resources};
+use common::store_ext::StoreExt2;
+use std::io::Cursor;
 
 struct AlphaObject(Cell<Option<f32>>, Cell<bool>);
 

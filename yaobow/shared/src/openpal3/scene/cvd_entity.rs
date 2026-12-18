@@ -1,8 +1,9 @@
 use crate::openpal3::comdef::ICvdModel;
 use crate::openpal3::loaders::cvd_loader::{
     CvdMaterial, CvdModelNode, CvdPositionKeyFrames, CvdRotationKeyFrames, CvdScaleKeyFrames,
-    CvdVertex, cvd_load_from_file,
+    CvdVertex, cvd_load_from_open_file,
 };
+use crate::openpal3::loaders::texture::TextureProbe;
 use crosscom::ComRc;
 use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{IComponentImpl, IEntity, IEntityExt};
@@ -14,7 +15,7 @@ use radiance::scene::CoreEntity;
 use radiance::scene::{SceneLightShading, SceneLighting};
 use std::{
     cell::{Cell, RefCell},
-    path::{Path, PathBuf},
+    path::Path,
     rc::Rc,
 };
 
@@ -35,7 +36,26 @@ pub fn try_create_entity_from_cvd_model<P: AsRef<Path>>(
     name: String,
     visible: bool,
 ) -> anyhow::Result<ComRc<IEntity>> {
-    let cvd = cvd_load_from_file(vfs, path.as_ref()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let path = path.as_ref();
+    create_cvd_entity_from_open_file(
+        component_factory,
+        vfs,
+        path,
+        vfs.open(path).unwrap(),
+        name,
+        visible,
+    )
+}
+
+pub(crate) fn create_cvd_entity_from_open_file(
+    component_factory: Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    file: mini_fs::File,
+    name: String,
+    visible: bool,
+) -> anyhow::Result<ComRc<IEntity>> {
+    let cvd = cvd_load_from_open_file(vfs, path, file).map_err(|e| anyhow::anyhow!("{e}"))?;
     let entity = CoreEntity::create(name, visible);
     let mut mesh_component = CvdModelComponent::new(entity.clone(), component_factory.clone());
     mesh_component.script_box = cvd.script_box;
@@ -48,7 +68,7 @@ pub fn try_create_entity_from_cvd_model<P: AsRef<Path>>(
         entity.attach(new_from_cvd_model_node(
             component_factory.clone(),
             vfs,
-            path.as_ref(),
+            path,
             node,
             visible,
         ));
@@ -143,14 +163,9 @@ fn load_texture<P: AsRef<Path>>(
 ) -> MaterialDef {
     let mut model_dir = model_path.as_ref().to_owned();
     model_dir.pop();
-    let dds_path = model_dir.join(PathBuf::from(&material.texture_name).with_extension("dds"));
-    let texture_path = if vfs.open(&dds_path).is_ok() {
-        dds_path
-    } else {
-        model_dir.join(&material.texture_name)
-    };
-
-    Pal3PropMaterialDef::create(texture_path.to_str().unwrap(), |name| vfs.open(name).ok())
+    let texture =
+        TextureProbe::relative_dds_first(vfs, &model_dir, Path::new(&material.texture_name));
+    Pal3PropMaterialDef::create(texture.path().to_str().unwrap(), |_| texture.open(vfs).ok())
 }
 
 fn material_passes(material: MaterialDef, mode: u8) -> Vec<MaterialDef> {
@@ -740,6 +755,7 @@ pub(super) fn model_bounds(entity: &ComRc<IEntity>) -> Option<(Vec3, Vec3)> {
 mod animation_tests {
     use super::*;
     use crate::openpal3::loaders::cvd_loader::CvdTriangle;
+    use crate::openpal3::loaders::cvd_loader::cvd_load_from_file;
     use radiance::rendering::{DepthMode, ShaderProgram};
 
     #[test]

@@ -70,6 +70,7 @@ pub fn init_virtual_fs_with_catalog<P: AsRef<Path>>(
         vfs,
         local_asset_path.as_ref(),
         &PathBuf::from("./"),
+        None,
         pkg_key,
         &mut catalog,
     );
@@ -81,19 +82,32 @@ fn mount_packages_recursive(
     mut vfs: MiniFs,
     local_path: &Path,
     relative_path: &Path,
+    file_type: Option<fs::FileType>,
     pkg_key: Option<&str>,
     catalog: &mut AssetCatalog,
 ) -> MiniFs {
     let path = local_path.join(relative_path);
-    if path.is_dir() {
+    // Directory entries already know their type; only query the path when
+    // that type is unavailable or a link needs to be followed.
+    let is_dir = file_type
+        .filter(|kind| !kind.is_symlink())
+        .map_or_else(|| path.is_dir(), |kind| kind.is_dir());
+    if is_dir {
         for entry in fs::read_dir(path).unwrap() {
             let entry = entry.unwrap();
-            if entry.file_name().eq_ignore_ascii_case("PALSound") {
+            let name = entry.file_name();
+            if name.eq_ignore_ascii_case("PALSound") {
                 continue;
             }
 
-            let new_path = relative_path.join(entry.file_name());
-            vfs = mount_packages_recursive(vfs, local_path, &new_path, pkg_key.clone(), catalog);
+            vfs = mount_packages_recursive(
+                vfs,
+                local_path,
+                &relative_path.join(name),
+                entry.file_type().ok(),
+                pkg_key,
+                catalog,
+            );
         }
     } else {
         let vfs_path = PathBuf::from("/").join(relative_path.with_extension(""));

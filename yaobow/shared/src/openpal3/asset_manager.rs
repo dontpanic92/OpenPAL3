@@ -21,14 +21,14 @@ use crate::GameType;
 use super::comdef::IScnSceneComponent;
 use super::loaders::nav_loader::NavFile;
 use super::loaders::nav_loader::nav_load_from_file;
-use super::loaders::pol::create_entity_from_pol_model;
+use super::loaders::pol::create_pol_entity_from_open_file;
 use super::loaders::sce_loader::SceFile;
 use super::loaders::sce_loader::sce_load_from_file;
 use super::loaders::scn_loader::{ScnFile, scn_load_from_file};
 use super::loaders::stats::StatsData;
 use super::scene::ScnScene;
-use super::scene::create_animated_mesh_from_mv3;
-use super::scene::create_entity_from_cvd_model;
+use super::scene::create_cvd_entity_from_open_file;
+use super::scene::create_mv3_animation_from_open_file;
 use super::scene::create_mv3_entity;
 
 // gbGfxManager's default ambient in both PAL3 and PAL3A.
@@ -488,15 +488,10 @@ impl AssetManager {
         role_name: &str,
         action_name: &str,
     ) -> Option<ComRc<IAnimatedMeshComponent>> {
-        let path = self
-            .basedata_path
-            .join("ROLE")
-            .join(role_name)
-            .join(action_name)
-            .with_extension("mv3");
+        let path = self.mv3_path(role_name, action_name);
 
-        if self.vfs.open(&path).is_ok() {
-            create_animated_mesh_from_mv3(entity, &self.component_factory(), &self.vfs, &path).ok()
+        if let Ok(file) = self.vfs.open(&path) {
+            create_mv3_animation_from_open_file(entity, &self.factory, &self.vfs, &path, file).ok()
         } else {
             super::scene::create_animation_from_msh(
                 entity,
@@ -534,14 +529,18 @@ impl AssetManager {
         paths.push(folder.join(pol_name).with_extension("pol"));
 
         for path in &paths {
-            if self.vfs.open(path).is_ok() {
-                return Some(create_entity_from_pol_model(
-                    &self.factory,
-                    &self.vfs,
-                    path,
-                    format!("OBJECT_{}", index),
-                    true,
-                ));
+            if let Ok(file) = self.vfs.open(path) {
+                return Some(
+                    create_pol_entity_from_open_file(
+                        &self.factory,
+                        &self.vfs,
+                        path,
+                        file,
+                        format!("OBJECT_{}", index),
+                        true,
+                    )
+                    .unwrap(),
+                );
             }
         }
 
@@ -565,14 +564,18 @@ impl AssetManager {
         paths.push(folder.join(cvd_name).with_extension("cvd"));
 
         for path in &paths {
-            if self.vfs.open(path).is_ok() {
-                return Some(create_entity_from_cvd_model(
-                    self.factory.clone(),
-                    &self.vfs,
-                    path,
-                    format!("OBJECT_{}", index),
-                    true,
-                ));
+            if let Ok(file) = self.vfs.open(path) {
+                return Some(
+                    create_cvd_entity_from_open_file(
+                        self.factory.clone(),
+                        &self.vfs,
+                        path,
+                        file,
+                        format!("OBJECT_{}", index),
+                        true,
+                    )
+                    .unwrap(),
+                );
             }
         }
 
@@ -586,17 +589,18 @@ impl AssetManager {
         visible: bool,
     ) -> Option<ComRc<IEntity>> {
         let path = self.get_object_item_path(obj_name);
-        if self.vfs.open(&path).is_ok() {
-            Some(create_entity_from_pol_model(
+        let file = self.vfs.open(&path).ok()?;
+        Some(
+            create_pol_entity_from_open_file(
                 &self.factory,
                 &self.vfs,
                 &path,
+                file,
                 format!("OBJECT_{}", index),
                 visible,
-            ))
-        } else {
-            None
-        }
+            )
+            .unwrap(),
+        )
     }
 
     pub fn load_object_item_cvd(
@@ -606,17 +610,18 @@ impl AssetManager {
         visible: bool,
     ) -> Option<ComRc<IEntity>> {
         let path = self.get_object_item_path(obj_name);
-        if self.vfs.open(&path).is_ok() {
-            Some(create_entity_from_cvd_model(
+        let file = self.vfs.open(&path).ok()?;
+        Some(
+            create_cvd_entity_from_open_file(
                 self.factory.clone(),
                 &self.vfs,
                 &path,
+                file,
                 format!("OBJECT_{}", index),
                 visible,
-            ))
-        } else {
-            None
-        }
+            )
+            .unwrap(),
+        )
     }
 
     /// Path to the PAL3 scene-effect (`EffectScn`) asset root.
@@ -680,5 +685,118 @@ impl AssetManager {
                 .join(&obj_name)
                 .with_extension("pol")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mini_fs::{Entries, RamFile, RamFs, Store};
+    use std::cell::RefCell;
+
+    use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+
+    type AccessLog = Rc<RefCell<Vec<PathBuf>>>;
+
+    struct CountingStore {
+        files: RamFs,
+        opens: AccessLog,
+        listings: AccessLog,
+    }
+
+    impl Store for CountingStore {
+        type File = RamFile;
+
+        fn open_path(&self, path: &Path) -> io::Result<Self::File> {
+            self.opens.borrow_mut().push(path.into());
+            self.files.open_path(path)
+        }
+
+        fn entries_path(&self, path: &Path) -> io::Result<Entries<'_>> {
+            self.listings.borrow_mut().push(path.into());
+            self.files.entries_path(path)
+        }
+    }
+
+    fn counting_assets(files: RamFs) -> (AssetManager, AccessLog, AccessLog) {
+        let opens = AccessLog::default();
+        let listings = AccessLog::default();
+        let store = CountingStore {
+            files,
+            opens: opens.clone(),
+            listings: listings.clone(),
+        };
+        let vfs = Rc::new(MiniFs::new(false).mount("/", store));
+        (
+            AssetManager::new(Rc::new(UnusedFactory), vfs),
+            opens,
+            listings,
+        )
+    }
+
+    #[test]
+    fn pal3_model_loads_reuse_opened_files_and_keep_night_precedence() {
+        let mut files = RamFs::new();
+        let pol = &b"POLY\0\0\0\0\0\0\0\0"[..];
+        let cvd = &b"cvdf\0\0\0\0"[..];
+        files.touch("scene/m01/1/model.pol", pol);
+        files.touch("scene/m01/1/1/model.cvd", cvd);
+        files.touch("scene/m01/1/model.cvd", cvd);
+        files.touch("basedata/basedata/object/item.pol", pol);
+        files.touch("basedata/basedata/object/item.cvd", cvd);
+        let (assets, opens, _) = counting_assets(files);
+
+        assert!(assets.load_scn_pol("m01", "1", "model", true, 0).is_some());
+        assert!(assets.load_scn_cvd("m01", "1", "model", true, 0).is_some());
+        assert!(assets.load_object_item_pol("item.pol", 0, true).is_some());
+        assert!(assets.load_object_item_cvd("item.cvd", 0, true).is_some());
+        assert_eq!(
+            opens.take(),
+            [
+                "scene/m01/1/1/model.pol",
+                "scene/m01/1/model.pol",
+                "scene/m01/1/1/model.cvd",
+                "scene/m01/1/1/model.ani",
+                "basedata/basedata/object/item.pol",
+                "basedata/basedata/object/item.cvd",
+                "basedata/basedata/object/item.ani",
+            ]
+            .map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn pal3_mv3_load_reuses_opened_file_and_only_falls_back_on_open_failure() {
+        let mut bytes = b"MV3\0".to_vec();
+        let header = [0u32, 0, 0, 0, 1, 0];
+        bytes.extend(header.into_iter().flat_map(u32::to_le_bytes));
+        bytes.extend([0; 104]); // One MV3 model header without frames or meshes.
+        let mut files = RamFs::new();
+        files.touch("basedata/basedata/ROLE/actor/idle.mv3", bytes);
+        files.touch("basedata/basedata/ROLE/actor/bad.mv3", &b"bad"[..]);
+        let (assets, opens, listings) = counting_assets(files);
+        let entity = radiance::scene::CoreEntity::create("actor".into(), true);
+
+        assert!(
+            assets
+                .load_role_anim(entity.clone(), "actor", "idle")
+                .is_some()
+        );
+        assert!(
+            assets
+                .load_role_anim(entity.clone(), "actor", "bad")
+                .is_none()
+        );
+        assert!(listings.borrow().is_empty());
+        assert!(assets.load_role_anim(entity, "actor", "missing").is_none());
+        assert_eq!(
+            listings.take(),
+            [PathBuf::from("basedata/basedata/ROLE/actor")]
+        );
+        assert_eq!(
+            opens.take(),
+            ["idle.mv3", "bad.mv3", "missing.mv3"]
+                .map(|name| Path::new("basedata/basedata/ROLE/actor").join(name))
+        );
     }
 }

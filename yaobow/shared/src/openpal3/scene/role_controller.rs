@@ -1,6 +1,5 @@
 use crate::openpal3::asset_manager::AssetManager;
 use crate::openpal3::comdef::IRoleController;
-use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use dashmap::DashMap;
 use dashmap::mapref::one::Ref;
@@ -20,7 +19,7 @@ use radiance::rendering::{ComponentFactory, MaterialDef, Pal3ActorMaterialDef};
 use radiance::scene::CoreEntity;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io::Cursor;
+use std::io::BufReader;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -1708,7 +1707,18 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
     vfs: &MiniFs,
     path: P,
 ) -> anyhow::Result<ComRc<IAnimatedMeshComponent>> {
-    let mv3file = read_mv3(&mut Cursor::new(vfs.read_to_end(&path)?))?;
+    let path = path.as_ref();
+    create_mv3_animation_from_open_file(entity, component_factory, vfs, path, vfs.open(path)?)
+}
+
+pub(crate) fn create_mv3_animation_from_open_file(
+    entity: ComRc<IEntity>,
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    file: mini_fs::File,
+) -> anyhow::Result<ComRc<IAnimatedMeshComponent>> {
+    let mv3file = read_mv3(&mut BufReader::new(file))?;
     let mut frames = vec![];
 
     // Both the native light selector and the role bounds use the union of the
@@ -1740,10 +1750,10 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
                 anyhow::anyhow!(
                     "Invalid MV3 material index {} in {}",
                     mesh.unknown,
-                    path.as_ref().display()
+                    path.display()
                 )
             })?;
-            let texture_path = path.as_ref().with_file_name(authored.names[0].to_string()?);
+            let texture_path = path.with_file_name(authored.names[0].to_string()?);
             let material = Pal3ActorMaterialDef::create(&texture_path.to_string_lossy(), |name| {
                 vfs.open(name).ok()
             });
@@ -1802,7 +1812,7 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
                 .set_attachment_sampler(Rc::new(move |name, time| tags.sample(name, time))),
             Err(error) => log::warn!(
                 "MV3 attachments unavailable in {}: {error:#}",
-                path.as_ref().display()
+                path.display()
             ),
         }
     }
