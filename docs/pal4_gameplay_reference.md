@@ -9567,9 +9567,21 @@ The material regression now inventories runtime references only and
 validates all **46 resolvable runtime clumps out of 50 references**.
 The earlier 48-model check additionally included two dummy-only
 references with existing files. The four paths above do not resolve
-in the current mounted VFS; whether their owning effects are used in
-gameplay and how the original obtains or rejects those resources still
-requires investigation under `p121-eft-clump-resource-coverage`.
+in the current mounted VFS. The four scripts are present in `Effect.cpk`,
+but no `JL_` clump paths were found in the top-level game CPKs. A scan
+of 1,433 candidate packed tables, scripts and effect files found no
+literal references to the four effect names; neither did the unpacked
+executable. This does not exclude computed names or other releases.
+
+The original clump reader splits `Attr_Clump_FileName` at its last
+backslash and prefixes its directory with `gamedata\effect\clump\`
+(`0x0060939f`–`0x0060949f`). The model loader appends `.dff` and
+opens that path (`0x00665116`–`0x00665158`). On failure it returns
+null; the reader deletes the model wrapper, clears its pointer at
+`+0x48`, and returns false (`0x0060950a`–`0x006095c9`). There is no
+alternate model lookup on that path. No substitute clump was added;
+the four effects' reachability and live-original behavior remain
+unverified under `p121-eft-clump-resource-coverage`.
 
 Validation passes 142 combat/object-blend tests, 13 EFT decoder/corpus
 tests covering all 499 files, five combat E2E tests, the game build and
