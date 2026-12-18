@@ -928,13 +928,14 @@ pub(crate) fn resolve_area_combat_bgm_from_loader(
         return None;
     }
     let module = loader.load_music_module().ok()?;
-    resolve_area_combat_bgm_from_module(module, scene, block)
+    resolve_area_combat_bgm_from_module(module, scene, block, loader.crt_random())
 }
 
-pub(crate) fn resolve_area_combat_bgm_from_module(
+fn resolve_area_combat_bgm_from_module(
     module: Rc<RefCell<crate::scripting::angelscript::ScriptModule>>,
     scene: &str,
     block: &str,
+    random: Rc<crate::openpal4::random::Pal4CrtRandom>,
 ) -> Option<String> {
     if scene.is_empty() {
         return None;
@@ -959,6 +960,7 @@ pub(crate) fn resolve_area_combat_bgm_from_module(
     for function in native.functions().iter().skip(gctx.functions().len()) {
         let chosen_set = chosen.clone();
         let block_cmp = block_cmp.clone();
+        let random = random.clone();
         gctx.register_function(ScriptGlobalFunction::new(
             &function.name,
             Box::new(move |name: &str, vm: &mut ScriptVm<()>| {
@@ -983,14 +985,7 @@ pub(crate) fn resolve_area_combat_bgm_from_module(
                     }
                     "giGetRandnum" => {
                         crate::as_params!(vm, min: i32, max: i32);
-                        let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-                        let v = if lo == hi {
-                            lo
-                        } else {
-                            use rand::Rng;
-                            rand::thread_rng().gen_range(lo..=hi)
-                        };
-                        vm.set_ret_value(v);
+                        vm.set_ret_value(random.script_integer(min, max));
                     }
                     other => {
                         log::debug!("Music.csb combat BGM eval ignored syscall: {}", other);
@@ -1031,20 +1026,21 @@ mod tests {
             crate::scripting::angelscript::ScriptModule::read_from_buffer(&bytes)
                 .expect("Music.csb should parse"),
         ));
-        let m01 = resolve_area_combat_bgm_from_module(module.clone(), "M01", "");
+        let random = Rc::new(crate::openpal4::random::Pal4CrtRandom::new());
+        let m01 = resolve_area_combat_bgm_from_module(module.clone(), "M01", "", random.clone());
         assert!(
             m01.as_deref().is_some_and(|s| !s.is_empty()),
             "M01_COMBAT_MUSIC should resolve a combat BGM track, got {:?}",
             m01
         );
-        let m04 = resolve_area_combat_bgm_from_module(module.clone(), "M04", "");
+        let m04 = resolve_area_combat_bgm_from_module(module.clone(), "M04", "", random.clone());
         assert!(
             m04.as_deref().is_some_and(|s| !s.is_empty()),
             "M04_COMBAT_MUSIC should resolve a combat BGM track, got {:?}",
             m04
         );
         assert_eq!(
-            resolve_area_combat_bgm_from_module(module, "NONEXISTENT_SCENE", ""),
+            resolve_area_combat_bgm_from_module(module, "NONEXISTENT_SCENE", "", random),
             None
         );
     }

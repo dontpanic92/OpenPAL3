@@ -9220,3 +9220,22 @@ This is not complete process-global parity: remaining CRT consumers
 ordering, complete native construction/cache lifecycles, MT ownership/
 `timeGetTime` reseed lifecycles and original mixed-frame acceptance
 remain open. No RNG parity todo is closed.
+
+### Player placement and combat music share the CRT stream
+
+The script registrations at `0x46608c` and `0x4661ec` resolve indexed
+and current-player random placement to `0x5d52f0` and `0x5d5550`.
+Both generate candidate coordinates with three signed CRT draws
+(`0x6675e0`) and a fourth distance draw (`0x667630`). Distance bounds
+are used in authored order, and equal endpoints still consume the
+fourth draw. Native stores the signed samples and the Y/Z displacement
+products as f32, but adds the X product to the base before storing.
+The runtime now matches this sampling without changing its existing
+floor query or retry policy; original collision acceptance is separate.
+
+The combat music scratch VM now delegates `giGetRandnum` to the same
+game-owned CRT method as the story VM, including its half-open bounds.
+Unicorn matched 10,000 original placement candidate vectors bit for
+bit and their final CRT states. The Rust regression checks reversed
+and equal bounds and the following script draw. Validation passed
+193 targeted unit/corpus tests and five combat E2E tests.

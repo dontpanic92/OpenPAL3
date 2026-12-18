@@ -3,6 +3,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use radiance::math::Vec3;
+
 pub(crate) fn next_effect_rand(seed: &mut u32) -> u32 {
     *seed = seed.wrapping_mul(214_013).wrapping_add(2_531_011);
     (*seed >> 16) & 0x7fff
@@ -51,11 +53,41 @@ impl Pal4CrtRandom {
             min.wrapping_add(draw.wrapping_rem(span))
         }
     }
+
+    pub(crate) fn player_position_candidate(&self, base: Vec3, min: f32, max: f32) -> Vec3 {
+        const RAND_UNIT: f64 = 1. / 32767.;
+        let mut state = self.state();
+        let [x, y, z] = std::array::from_fn(|_| {
+            (next_effect_rand(&mut state) as f64 * RAND_UNIT * 2. - 1.) as f32
+        });
+        let distance = next_effect_rand(&mut state) as f64 * RAND_UNIT * (max as f64 - min as f64)
+            + min as f64;
+        // Native stores Y/Z displacements before adding them to the position.
+        Vec3::new(
+            (base.x as f64 + x as f64 * distance) as f32,
+            base.y + (y as f64 * distance) as f32,
+            base.z + (z as f64 * distance) as f32,
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_position_matches_native_bits_and_advances_script_stream() {
+        for (min, max, expected) in [
+            (30., 10., [0xc0729911, 0x41ae10b5, 0x41ac2870]),
+            (10., 10., [0x3ccd0140, 0x41aa2c74, 0x41beedbe]),
+        ] {
+            let rng = Pal4CrtRandom::new();
+            let p = rng.player_position_candidate(Vec3::new(10., 20., 30.), min, max);
+            assert_eq!([p.x, p.y, p.z].map(f32::to_bits), expected);
+            assert_eq!(*rng.state(), 0xe7847115);
+            assert_eq!(rng.script_integer(0, 1000), 169);
+        }
+    }
 
     #[test]
     fn script_random_uses_native_half_open_and_signed_bounds() {
