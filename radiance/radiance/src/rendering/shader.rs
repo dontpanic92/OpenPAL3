@@ -10,6 +10,9 @@ pub enum ShaderProgram {
     /// PAL3A's straight-alpha blob with optional native depth fog.
     #[cfg(vulkan)]
     Pal3aShadow,
+    /// Camera-aligned PAL3 scene flames and glows with straight-alpha additive blending.
+    #[cfg(vulkan)]
+    Pal3SceneSprite,
     TexturedLightmap,
     /// Lit secondary UV texture, alpha-masked by the animated primary UV texture.
     #[cfg(not(vita))]

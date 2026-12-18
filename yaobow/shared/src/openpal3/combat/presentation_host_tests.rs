@@ -10137,6 +10137,72 @@ fn shipped_battle_presentation_host_mounts_live_effect_models_in_scene() {
 #[cfg(not(vita))]
 #[test]
 #[ignore = "requires local shipped PAL3A assets"]
+fn shipped_pal3a_pol_battle_effects_mount_with_authored_alpha_tracks() {
+    use radiance::{comdef::ISceneExt, scene::CoreScene};
+    let assets = AssetManager::new_for_game(
+        crate::openpal3::scene::alpha_test_factory(),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    );
+    for (effect_id, resource) in [
+        (157, r"effect\ct003\ct003.pol"),
+        (351, r"effect\jqj\jqj.pol"),
+    ] {
+        let mut runtime = EffectRuntime::new(
+            assets.combat_effect_catalog(),
+            assets.vfs_rc(),
+            assets.component_factory(),
+            0.,
+        )
+        .unwrap();
+        let scene = CoreScene::create();
+        scene.load();
+        let group = runtime
+            .spawn_effect_at(effect_id, [0.; 3])
+            .unwrap()
+            .unwrap();
+        let mut saw_fade = false;
+        for frame in 1..=600 {
+            runtime.world.advance_to(frame as f32 / 60.).unwrap();
+            runtime.sync_models(&scene);
+            for (id, pose) in runtime.world.active_model_poses() {
+                if pose.resource_name.eq_ignore_ascii_case(resource)
+                    && pose.visible
+                    && pose.blend_opacity.is_some_and(|alpha| alpha < 1.)
+                {
+                    let (_, _, model) =
+                        runtime.model_entities.get(&id).expect("shipped POL mounts");
+                    assert!(
+                        scene
+                            .root_entities()
+                            .iter()
+                            .any(|root| root.name() == model.name())
+                    );
+                    saw_fade = true;
+                }
+            }
+            if !runtime.world.group_active(group).unwrap() {
+                break;
+            }
+        }
+        assert!(
+            saw_fade,
+            "shipped effect {effect_id} never faded {resource}"
+        );
+        assert!(
+            runtime.model_entities.is_empty(),
+            "finished effect {effect_id} leaked models"
+        );
+        scene.unload();
+    }
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3A assets"]
 fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     use super::super::arena::{ArenaConfig, BattleArena};
     use super::super::battle::{BattleState, PhysicalActor};

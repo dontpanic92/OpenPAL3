@@ -563,14 +563,13 @@ impl AssetManager {
         self.basedata_path.join("EffectScn")
     }
 
-    /// Build a PAL3 scene effect (candle / lamp / torch / fire) for the
-    /// given effect id (`ScnNode::dw184[3]`). Returns the holder entity
-    /// (flame attached) or the bare flame, or `None` for unknown ids.
+    /// Build the title-specific flame and optional holder for a scene effect.
     pub fn load_scene_effect(&self, effect_id: u32, index: u16) -> Option<ComRc<IEntity>> {
         crate::openpal3::scene::build_effect(
             &self.factory,
             &self.vfs,
             &self.effect_scn_root(),
+            self.game,
             effect_id,
             index,
         )

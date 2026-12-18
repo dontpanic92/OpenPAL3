@@ -6,6 +6,117 @@ use radiance::{
     scene::{CoreEntity, CoreScene},
 };
 
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_scene_fires_and_models_follow_authored_and_saved_visibility() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    use radiance::comdef::IFrameAnimationComponent;
+
+    for (game, env, map, block, index, holder, anchor_y) in [
+        (
+            crate::GameType::PAL3,
+            "PAL3_ASSET_PATH",
+            "q09",
+            "cn06a",
+            7,
+            true,
+            30.,
+        ),
+        (
+            crate::GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            "q10",
+            "n01y",
+            2,
+            true,
+            30.,
+        ),
+        (
+            crate::GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            "m19",
+            "2",
+            34,
+            false,
+            1.,
+        ),
+        (
+            crate::GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            "m02",
+            "1",
+            46,
+            false,
+            0.,
+        ),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(std::env::var(env).unwrap(), None)),
+            game,
+        ));
+        let root = assets.load_scn(map, block);
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        component.on_loading();
+        let scene = component.inner::<ScnScene>();
+        let fire = scene.get_root_object(index).expect("shipped flame node");
+        let flame = fire
+            .children()
+            .into_iter()
+            .find(|child| child.name() == format!("EFFECT_FLAME_{index}"))
+            .unwrap();
+        assert!(
+            flame
+                .get_component(IFrameAnimationComponent::uuid())
+                .is_some()
+        );
+        assert!(
+            fire.children()
+                .iter()
+                .any(|child| child.name() == format!("EFFECT_GLOW_{index}"))
+        );
+        assert_eq!(
+            fire.get_component(IStaticMeshComponent::uuid()).is_some(),
+            holder
+        );
+        assert_eq!(flame.transform().borrow().position().y, anchor_y);
+        assert!(
+            root.visible_entities()
+                .iter()
+                .any(|entity| entity.name() == flame.name())
+        );
+        fire.set_visible(false);
+        let mut state = PersistentState::new(game.app_name().into());
+        scene.snapshot_mechanisms(&mut state);
+        fire.set_visible(true);
+        scene.restore_mechanisms(&state);
+        assert!(
+            !root
+                .visible_entities()
+                .iter()
+                .any(|entity| entity.name() == flame.name())
+        );
+    }
+
+    let game = crate::GameType::PAL3;
+    let assets = Rc::new(AssetManager::new_for_game(
+        super::super::alpha_test_factory(),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+        game,
+    ));
+    let root = assets.load_scn("q01", "ya");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let scene = component.inner::<ScnScene>();
+    let hidden = scene
+        .get_root_object(46)
+        .expect("inactive local POL for type 17");
+    assert!(!hidden.visible());
+}
+
 fn role(kind: u8) -> ScnRole {
     ScnRole {
         index: 7,

@@ -1,344 +1,288 @@
-//! PAL3 scene-effect (`EffectScn`) construction.
-//!
-//! `+`-prefixed scene nodes mark `EffectScn` effects (candle / oil-lamp
-//! / torch / fire). The visual class is node_type 17 and the variant is
-//! selected by the node's `dw184[3]` field (the *effect id*).
-//!
-//! The id → asset mapping is **not** stored in any data file: it is a
-//! hardcoded switch in the original `PAL3.exe`. Reverse-engineered from
-//! the binary, each effect is composed of (additively blended):
-//!   * 16 animated flame frames (folder + name pattern per id),
-//!   * a shared radial glow billboard (`effect/flare4`), and
-//!   * for ids 2 (candle) and 4 (lamp), a static holder mesh.
+use std::{path::Path, rc::Rc};
 
-use std::io::Read;
-use std::path::Path;
-use std::rc::Rc;
-
+use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use mini_fs::{MiniFs, StoreExt};
+use mini_fs::MiniFs;
+use radiance::{
+    comdef::{IComponent, IEntity, IEntityExt, IFrameAnimationComponent, IStaticMeshComponent},
+    components::{
+        frame_anim::FrameAnimationComponent,
+        mesh::{Geometry, StaticMeshComponent, TexCoord},
+    },
+    math::Vec3,
+    rendering::{
+        BlendMode, ComponentFactory, CullMode, MaterialDef, MaterialParams, ShaderProgram,
+        TextureStore,
+    },
+    scene::CoreEntity,
+};
 
-use radiance::comdef::{IComponent, IEntity, IFrameAnimationComponent, IStaticMeshComponent};
-use radiance::components::frame_anim::FrameAnimationComponent;
-use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
-use radiance::math::Vec3;
-use radiance::rendering::{BlendMode, ComponentFactory, SimpleMaterialDef};
-use radiance::scene::CoreEntity;
+use crate::{GameType, openpal3::loaders::pol::try_create_entity_from_pol_model};
 
-use crate::openpal3::loaders::pol::create_entity_from_pol_model;
+const ATLAS_SIDE: u32 = 4;
+const FRAME_COUNT: u32 = ATLAS_SIDE * ATLAS_SIDE;
 
-/// Static description of one `EffectScn` effect variant.
 struct EffectSpec {
-    /// Holder mesh path relative to the `EffectScn` root (e.g.
-    /// `"Candle/candle.pol"`), or `None` for holderless fires/torches.
-    /// Only the candle (id 2) and lamp (id 4) have one.
-    holder_pol: Option<&'static str>,
-    /// `EffectScn` sub-folder the animated flame frames live in.
-    flame_folder: &'static str,
-    /// Animated flame sprite frame file names (relative to
-    /// `flame_folder`).
-    frames: Vec<String>,
-    /// Atlas grid the frames are packed into.
-    cols: u32,
-    rows: u32,
-    /// Flame billboard width + height + base height, in the effect's
-    /// local space (holder base / node origin at y = 0).
-    width: f32,
-    height: f32,
-    base_y: f32,
-    fps: f32,
-    /// Radial glow (`flare4`) billboard: square side length and the
-    /// height of its centre.
-    glow_size: f32,
-    glow_y: f32,
+    holder: Option<&'static str>,
+    frames: &'static str,
+    digits: usize,
+    anchor: Vec3,
+    flame: (f32, f32),
+    // Width, height, and bottom offset in view space relative to the flame anchor.
+    glow: Option<(f32, f32, f32)>,
 }
 
-/// Resolve a PAL3 scene-effect id (`dw184[3]`) to its asset spec.
-///
-/// This table is the hardcoded switch from the original `PAL3.exe`
-/// (reverse-engineered from the binary — it is not data-driven). The
-/// effect-loader builds `frame_table[id]` for the 16 flame frames and
-/// loads a holder `.pol` only for ids 2 and 4:
-///
-/// | id | holder | flame frames |
-/// |----|--------|--------------|
-/// | 0  | —          | `Fire1/torch01-16` |
-/// | 1  | —          | `Fire2/01-16`      |
-/// | 2  | Candle.pol | `Candle/001-016`   |
-/// | 3  | —          | `Fire4/01-16`      |
-/// | 4  | Lamp.pol   | `Candle/001-016`   |
-///
-/// Verified live against q01/yn09a, whose `+3` node has id 4 → the brass
-/// oil lamp with the candle flame. All variants also get a shared
-/// `effect/flare4` glow billboard (see [`build_effect`]).
-fn effect_spec(effect_id: u32) -> Option<EffectSpec> {
-    // `prefixNN.dds` for NN in 1..=16, zero-padded to `width`.
-    let seq = |prefix: &str, width: usize| -> Vec<String> {
-        (1..=16)
-            .map(|i| format!("{}{:0width$}.dds", prefix, i, width = width))
-            .collect()
-    };
-    // Holderless fire/torch: flame rooted at the node origin.
-    let fire = |folder: &'static str, frames: Vec<String>| EffectSpec {
-        holder_pol: None,
-        flame_folder: folder,
-        frames,
-        cols: 4,
-        rows: 4,
-        width: 28.0,
-        height: 40.0,
-        base_y: 0.0,
-        fps: 12.0,
-        glow_size: 34.0,
-        glow_y: 16.0,
-    };
-    Some(match effect_id {
-        0 => fire("Fire1", seq("torch", 2)),
-        1 => fire("Fire2", seq("", 2)),
-        2 => EffectSpec {
-            // The tall wax candle (candle.pol is ~30.6 tall).
-            holder_pol: Some("Candle/candle.pol"),
-            flame_folder: "Candle",
-            frames: seq("", 3),
-            cols: 4,
-            rows: 4,
-            width: 12.0,
-            height: 16.0,
-            base_y: 27.0,
-            fps: 12.0,
-            glow_size: 24.0,
-            glow_y: 32.0,
-        },
-        3 => fire("Fire4", seq("", 2)),
-        4 => EffectSpec {
-            // The brass oil lamp (lamp.pol is ~10.8 tall). Its folder
-            // ships no frames, so the exe feeds it the candle flame.
-            holder_pol: Some("Lamp/lamp.pol"),
-            flame_folder: "Candle",
-            frames: seq("", 3),
-            cols: 4,
-            rows: 4,
-            width: 10.0,
-            height: 12.0,
-            base_y: 9.0,
-            fps: 12.0,
-            glow_size: 30.0,
-            glow_y: 13.0,
-        },
+fn effect_spec(game: GameType, id: u32) -> Option<EffectSpec> {
+    // PAL3 0x4b7650 / 0x4b7980; PAL3A 0x4a93ff / 0x4a96b8.
+    let origin = Vec3::new(0., 0., 0.);
+    let (holder, frames, digits, anchor, flame, glow) = match (game, id) {
+        (GameType::PAL3, 0) | (GameType::PAL3A, 1) => (
+            None,
+            "Fire1/torch",
+            2,
+            origin,
+            (40., if game == GameType::PAL3A { 70. } else { 50. }),
+            Some((100., 85., -32.)),
+        ),
+        (GameType::PAL3, 1) => (None, "Fire2/", 2, origin, (12., 14.), None),
+        (GameType::PAL3, 2) | (GameType::PAL3A, 3) => (
+            Some("Candle/candle.pol"),
+            "Candle/",
+            3,
+            Vec3::new(0., 30., 0.),
+            (12., 20.),
+            Some((60., 50., -22.)),
+        ),
+        (GameType::PAL3, 3) | (GameType::PAL3A, 0) => (None, "Fire4/", 2, origin, (70., 80.), None),
+        (GameType::PAL3, 4) | (GameType::PAL3A, 2) => (
+            Some("Lamp/lamp.pol"),
+            if game == GameType::PAL3A {
+                "Fire2/"
+            } else {
+                "Candle/"
+            },
+            if game == GameType::PAL3A { 2 } else { 3 },
+            Vec3::new(-3.4, 10., -3.4),
+            (8., 8.),
+            Some((30., 25., -10.)),
+        ),
+        (GameType::PAL3A, 4) => (
+            None,
+            "Fire2/",
+            2,
+            Vec3::new(0., 1., 0.),
+            (8., 8.),
+            Some((30., 25., -10.)),
+        ),
+        (GameType::PAL3A, 5) => (
+            None,
+            "Candle/",
+            3,
+            Vec3::new(0., 1., 0.),
+            (12., 20.),
+            Some((60., 50., -22.)),
+        ),
         _ => return None,
+    };
+    Some(EffectSpec {
+        holder,
+        frames,
+        digits,
+        anchor,
+        flame,
+        glow,
     })
 }
 
-/// Build the entity for a scene effect identified by `effect_id`.
-///
-/// `effect_root` is the `EffectScn` directory. Returns the holder entity
-/// (with the flame billboard attached as a child) when the effect has a
-/// holder, otherwise the flame entity directly, or `None` if the effect
-/// id is unknown / its assets are missing.
 pub fn build_effect(
     factory: &Rc<dyn ComponentFactory>,
     vfs: &MiniFs,
     effect_root: &Path,
+    game: GameType,
     effect_id: u32,
     index: u16,
 ) -> Option<ComRc<IEntity>> {
-    let spec = effect_spec(effect_id)?;
-
-    let holder = spec.holder_pol.and_then(|pol| {
-        let path = effect_root.join(pol);
-        vfs.open(&path).ok().map(|_| {
-            create_entity_from_pol_model(factory, vfs, &path, format!("EFFECT_{}", index), true)
-        })
-    });
-
-    let flame_dir = effect_root.join(spec.flame_folder);
-    let flame = build_flame(
-        factory,
-        vfs,
-        &flame_dir,
-        &spec.frames,
-        spec.cols,
-        spec.rows,
-        spec.width,
-        spec.height,
-        spec.base_y,
-        spec.fps,
-        format!("EFFECT_FLAME_{}", index),
-    );
-
-    // Shared radial glow (`effect/flare4`), additive, centred on the
-    // flame. The exe loads `effect\Flare4.bmp` relative to `basedata`,
-    // i.e. a sibling of the `EffectScn` root.
-    let glow = effect_root.parent().and_then(|basedata| {
-        build_glow(
-            factory,
-            vfs,
-            &basedata.join("effect").join("flare4.dds"),
-            spec.glow_size,
-            spec.glow_y,
-            format!("EFFECT_GLOW_{}", index),
-        )
-    });
-
-    // Parent the flame + glow under the holder so the caller-applied
-    // position/rotation carries them. With no holder, the flame entity
-    // is the root and the glow hangs off it.
-    let root = match holder {
-        Some(holder) => {
-            if let Some(flame) = flame {
-                holder.attach(flame);
-            }
-            holder
-        }
-        None => flame?,
+    let spec = effect_spec(game, effect_id)?;
+    let extension = if game == GameType::PAL3A {
+        "tga"
+    } else {
+        "dds"
     };
-    if let Some(glow) = glow {
-        root.attach(glow);
+    let name = format!("OBJECT_{index}");
+    let holder = spec.holder.and_then(|pol| {
+        try_create_entity_from_pol_model(factory, vfs, effect_root.join(pol), name.clone(), true)
+            .ok()
+    });
+    let flame = load_flame_atlas(vfs, effect_root, &spec, extension).map(|(atlas, inset)| {
+        let entity = build_sprite(
+            factory,
+            format!("EFFECT_FLAME_{index}"),
+            &format!("{extension}:effectscn/{}", spec.frames),
+            atlas,
+            spec.anchor,
+            (spec.flame.0, spec.flame.1, 0.),
+            inset,
+            true,
+        );
+        let animation = FrameAnimationComponent::create(
+            entity.clone(),
+            ATLAS_SIDE,
+            ATLAS_SIDE,
+            FRAME_COUNT,
+            10.,
+        );
+        entity.add_component(
+            IFrameAnimationComponent::uuid(),
+            animation.query_interface::<IComponent>().unwrap(),
+        );
+        entity
+    });
+    let glow = spec.glow.and_then(|shape| {
+        let extension = if game == GameType::PAL3A {
+            "bmp"
+        } else {
+            "dds"
+        };
+        let path = effect_root
+            .parent()?
+            .join(format!("effect/flare4.{extension}"));
+        let image = load_texture(vfs, &path)?;
+        Some(build_sprite(
+            factory,
+            format!("EFFECT_GLOW_{index}"),
+            &format!("{extension}:effect/flare4"),
+            image,
+            spec.anchor,
+            shape,
+            [0.; 2],
+            false,
+        ))
+    });
+    if holder.is_none() && flame.is_none() && glow.is_none() {
+        return None;
+    }
+    let root = holder.unwrap_or_else(|| CoreEntity::create(name, true));
+    for sprite in flame.into_iter().chain(glow) {
+        root.attach(sprite);
     }
     Some(root)
 }
 
-/// Build an additive, double-sided "crossed quads" billboard (two
-/// perpendicular quads) carrying `atlas` as an additive texture. The
-/// quads span `y0..y1` vertically and `width` horizontally, centred on
-/// the local origin in X/Z. UVs map the full `[0, 1]` cell so a
-/// [`FrameAnimationComponent`] can later address atlas cells.
-fn build_billboard(
-    factory: &Rc<dyn ComponentFactory>,
-    atlas: image::RgbaImage,
-    mat_name: &str,
-    width: f32,
-    y0: f32,
-    y1: f32,
-    name: String,
-) -> ComRc<IEntity> {
-    let hw = width / 2.0;
-    let verts = vec![
-        Vec3::new(-hw, y0, 0.0),
-        Vec3::new(hw, y0, 0.0),
-        Vec3::new(hw, y1, 0.0),
-        Vec3::new(-hw, y1, 0.0),
-        Vec3::new(0.0, y0, -hw),
-        Vec3::new(0.0, y0, hw),
-        Vec3::new(0.0, y1, hw),
-        Vec3::new(0.0, y1, -hw),
-    ];
-    // Cell-local UVs (origin top-left): bottom edge v = 1, top edge v = 0.
-    let base_uv = [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)];
-    let texcoords: Vec<TexCoord> = (0..8)
-        .map(|i| {
-            let (u, v) = base_uv[i % 4];
-            TexCoord::new(u, v)
+fn load_texture(vfs: &MiniFs, path: &Path) -> Option<image::RgbaImage> {
+    let bytes = vfs.read_to_end(path).ok()?;
+    let image = if path.extension().is_some_and(|ext| ext == "tga") {
+        image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga)
+    } else {
+        image::load_from_memory(&bytes)
+    };
+    Some(image.ok()?.to_rgba8())
+}
+
+fn load_flame_atlas(
+    vfs: &MiniFs,
+    root: &Path,
+    spec: &EffectSpec,
+    extension: &str,
+) -> Option<(image::RgbaImage, [f32; 2])> {
+    let frames: Vec<_> = (1..=FRAME_COUNT)
+        .map(|frame| {
+            load_texture(
+                vfs,
+                &root.join(format!(
+                    "{}{frame:0width$}.{extension}",
+                    spec.frames,
+                    width = spec.digits,
+                )),
+            )
         })
-        .collect();
-    let mut indices: Vec<u32> = vec![];
-    for q in 0..2u32 {
-        let b = q * 4;
-        // Double-sided: emit both windings so cull mode is irrelevant.
-        indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
-        indices.extend_from_slice(&[b, b + 2, b + 1, b, b + 3, b + 2]);
+        .collect::<Option<_>>()?;
+    let (width, height) = frames[0].dimensions();
+    let mut atlas = image::RgbaImage::new(width * ATLAS_SIDE, height * ATLAS_SIDE);
+    for (i, frame) in frames.iter().enumerate() {
+        if frame.dimensions() != (width, height) {
+            return None;
+        }
+        let i = i as u32;
+        image::imageops::replace(
+            &mut atlas,
+            frame,
+            i % ATLAS_SIDE * width,
+            i / ATLAS_SIDE * height,
+        );
     }
+    // Keep bilinear samples within the current frame at the atlas cell edges.
+    Some((atlas, [0.5 / width as f32, 0.5 / height as f32]))
+}
 
-    let material = SimpleMaterialDef::create_with_image(mat_name, Some(atlas))
-        .with_blend(BlendMode::Additive)
-        .make_unique();
-    let geometry = Geometry::new(
-        &verts,
-        None,
-        std::slice::from_ref(&texcoords),
-        indices,
-        material,
+fn build_sprite(
+    factory: &Rc<dyn ComponentFactory>,
+    name: String,
+    texture_name: &str,
+    image: image::RgbaImage,
+    anchor: Vec3,
+    (width, height, bottom): (f32, f32, f32),
+    [u, v]: [f32; 2],
+    animated: bool,
+) -> ComRc<IEntity> {
+    let half = width / 2.;
+    let top = bottom + height;
+    let verts = [
+        Vec3::new(-half, bottom, 0.),
+        Vec3::new(half, bottom, 0.),
+        Vec3::new(half, top, 0.),
+        Vec3::new(-half, top, 0.),
+    ];
+    let uv = [
+        TexCoord::new(u, 1. - v),
+        TexCoord::new(1. - u, 1. - v),
+        TexCoord::new(1. - u, v),
+        TexCoord::new(u, v),
+    ];
+    #[cfg(vulkan)]
+    let (program, texture) = (
+        ShaderProgram::Pal3SceneSprite,
+        TextureStore::get_or_update_straight(texture_name, || Some(image)),
     );
-
+    #[cfg(not(vulkan))]
+    let (program, texture) = (
+        ShaderProgram::TexturedNoLight,
+        TextureStore::get_or_update(texture_name, || Some(image)),
+    );
+    let mut material = MaterialDef::builder(program)
+        .debug_name(name.clone())
+        .textures(vec![texture])
+        .blend(BlendMode::Additive)
+        .cull(CullMode::None)
+        .params(MaterialParams {
+            alpha_ref: 0.,
+            fog_exempt: true,
+            uv_scale: [if animated { 1. / ATLAS_SIDE as f32 } else { 1. }; 2],
+            // Native flare diffuse RGB ranges from 200 to 254; use its mean.
+            tint: if animated {
+                [1.; 4]
+            } else {
+                [227. / 255., 227. / 255., 227. / 255., 1.]
+            },
+            ..Default::default()
+        })
+        .build();
+    if animated {
+        material = material.make_unique();
+    }
+    #[cfg(not(vulkan))]
+    let (verts, uv, indices) = (
+        [verts, verts.map(|p| Vec3::new(0., p.y, p.x))].concat(),
+        vec![[uv, uv].concat()],
+        vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+    );
+    #[cfg(vulkan)]
+    let indices = vec![0, 1, 2, 0, 2, 3];
+    #[cfg(vulkan)]
+    let uv = [uv.to_vec()];
+    let geometry = Geometry::new(&verts, None, &uv, indices, material);
     let entity = CoreEntity::create(name, true);
+    entity.transform().borrow_mut().set_position(&anchor);
     let mesh = StaticMeshComponent::new(entity.clone(), vec![geometry], factory.clone());
     entity.add_component(IStaticMeshComponent::uuid(), ComRc::from_object(mesh));
     entity
-}
-
-/// Decode a PAL3 `.dds`/`.tga` texture, flipping it upright (PAL3 DDS
-/// are bottom-up D3D9 textures, like the rest of the loaders).
-fn load_texture(vfs: &MiniFs, path: &Path) -> Option<image::RgbaImage> {
-    let mut file = vfs.open(path).ok()?;
-    let mut bytes = vec![];
-    file.read_to_end(&mut bytes).ok()?;
-    Some(image::load_from_memory(&bytes).ok()?.flipv().to_rgba8())
-}
-
-/// Build an additive, frame-animated flame billboard entity.
-///
-/// `frame_files` are decoded, packed into a `cols × rows` atlas, and
-/// shown one cell at a time by a [`FrameAnimationComponent`].
-/// `base_y`/`width`/`height` are in the effect's local space (base at
-/// y = 0).
-fn build_flame(
-    factory: &Rc<dyn ComponentFactory>,
-    vfs: &MiniFs,
-    dir: &Path,
-    frame_files: &[String],
-    cols: u32,
-    rows: u32,
-    width: f32,
-    height: f32,
-    base_y: f32,
-    fps: f32,
-    name: String,
-) -> Option<ComRc<IEntity>> {
-    let mut frames = vec![];
-    for f in frame_files {
-        frames.push(load_texture(vfs, &dir.join(f))?);
-    }
-    if frames.is_empty() {
-        return None;
-    }
-
-    let (fw, fh) = frames[0].dimensions();
-    let mut atlas = image::RgbaImage::new(fw * cols, fh * rows);
-    for (i, fr) in frames.iter().enumerate() {
-        let col = (i as u32) % cols;
-        let row = (i as u32) / cols;
-        image::imageops::replace(&mut atlas, fr, col * fw, row * fh);
-    }
-
-    let entity = build_billboard(
-        factory,
-        atlas,
-        "effect_flame",
-        width,
-        base_y,
-        base_y + height,
-        name,
-    );
-
-    let anim =
-        FrameAnimationComponent::create(entity.clone(), cols, rows, frames.len() as u32, fps);
-    entity.add_component(
-        IFrameAnimationComponent::uuid(),
-        anim.query_interface::<IComponent>().unwrap(),
-    );
-
-    Some(entity)
-}
-
-/// Build the shared static radial-glow billboard (`effect/flare4`), an
-/// additive square of side `size` centred at height `center_y`.
-fn build_glow(
-    factory: &Rc<dyn ComponentFactory>,
-    vfs: &MiniFs,
-    path: &Path,
-    size: f32,
-    center_y: f32,
-    name: String,
-) -> Option<ComRc<IEntity>> {
-    let atlas = load_texture(vfs, path)?;
-    let half = size / 2.0;
-    Some(build_billboard(
-        factory,
-        atlas,
-        "effect_glow",
-        size,
-        center_y - half,
-        center_y + half,
-        name,
-    ))
 }

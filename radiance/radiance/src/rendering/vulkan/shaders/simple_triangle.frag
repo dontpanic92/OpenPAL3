@@ -13,6 +13,7 @@
 // early-Z (no `discard`).
 layout(constant_id = 0) const bool ALPHA_TEST = true;
 layout(constant_id = 3) const bool PAL3A_SHADOW = false;
+layout(constant_id = 4) const bool PAL3_SCENE_SPRITE = false;
 
 // Shared prefix of PerFrameUniformBuffer.
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -48,6 +49,10 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     vec4 sampled = texture(texSampler, fragTexCoord);
+    if (PAL3_SCENE_SPRITE) {
+        outColor = sampled * mat.tint;
+        return;
+    }
     if (PAL3A_SHADOW) {
         // D3D fog changes straight RGB before blending, not the texture alpha.
         outColor = vec4(mix(perFrameUbo.pal3FogColor.rgb, sampled.rgb, shadowVisibility), sampled.a);

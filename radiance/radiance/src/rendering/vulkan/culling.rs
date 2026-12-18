@@ -12,7 +12,7 @@ use super::{
 use crate::{
     comdef::{IEntity, IEntityExt},
     math::{Mat44, Vec3},
-    rendering::{BlendMode, RenderObject},
+    rendering::{BlendMode, RenderObject, ShaderProgram},
     scene::Camera,
 };
 
@@ -94,10 +94,12 @@ impl FrameScratch {
         self.clear_scene();
 
         let eye = camera.transform().position();
-        let camera_world = {
-            let m = camera.transform().matrix();
-            [m[0][3], m[1][3], m[2][3]]
-        };
+        let camera_matrix = camera.transform().matrix();
+        let camera_world = [
+            camera_matrix[0][3],
+            camera_matrix[1][3],
+            camera_matrix[2][3],
+        ];
         let cam_fwd = {
             let m = camera.transform().matrix().floats();
             let f = Vec3::new(-m[0][2], -m[1][2], -m[2][2]);
@@ -116,7 +118,6 @@ impl FrameScratch {
                 continue;
             };
             let world = *entity.world_transform().matrix();
-            let m = world.floats();
             let shadow_mat = if shadows_enabled {
                 if entity
                     .get_component(crate::comdef::IBillboardComponent::uuid())
@@ -133,6 +134,16 @@ impl FrameScratch {
                 world
             };
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
+                let world = if vro.material().key().program == ShaderProgram::Pal3SceneSprite {
+                    // The native quad transforms only its anchor, then expands in view XY.
+                    let mut billboard = *camera_matrix;
+                    for row in 0..3 {
+                        billboard[row][3] = world[row][3];
+                    }
+                    billboard
+                } else {
+                    world
+                };
                 vro.update_camera_clip(&world, &eye);
                 if vro.camera_clipped() {
                     continue;
@@ -220,6 +231,7 @@ impl FrameScratch {
                             );
                         }
                         let c = vro.local_centroid();
+                        let m = world.floats();
                         let wx = m[0][0] * c[0] + m[0][1] * c[1] + m[0][2] * c[2] + m[0][3];
                         let wy = m[1][0] * c[0] + m[1][1] * c[1] + m[1][2] * c[2] + m[1][3];
                         let wz = m[2][0] * c[0] + m[2][1] * c[1] + m[2][2] * c[2] + m[2][3];

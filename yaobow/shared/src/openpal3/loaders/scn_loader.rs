@@ -44,6 +44,20 @@ pub struct ScnNode {
 }
 
 impl ScnNode {
+    pub(crate) fn scene_fire_variant(&self, game: GameType) -> Option<u32> {
+        match game {
+            GameType::PAL3 if self.name == "+3" => self.dw184.get(3).copied(),
+            // PAL3A 0x4243e3: '+' dispatches by +0x19c and truncates the float at +0x60.
+            GameType::PAL3A
+                if self.name.starts_with('+') && self.b.get(..4) == Some(&[3, 0, 0, 0]) =>
+            {
+                let variant = f32::from_le_bytes(self.b49.get(..4)?.try_into().ok()?);
+                (variant.is_finite() && (0. ..6.).contains(&variant)).then_some(variant as u32)
+            }
+            _ => None,
+        }
+    }
+
     /// PAL3 41fb47 clamps only the low layer byte before object registration.
     pub(crate) fn script_nav_layer(&self, map_count: usize) -> u16 {
         if usize::from(self.nav_layer as u8) < map_count {

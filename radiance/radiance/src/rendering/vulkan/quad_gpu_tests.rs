@@ -1163,9 +1163,10 @@ fn check_pal3_geometry(
     target: &mut QuadReadback<'_>,
 ) {
     use crate::{
-        math::{Mat44, Vec3},
+        comdef::IEntityExt,
+        math::{Mat44, Transform, Vec3},
         rendering::LightMapMaterialDef,
-        scene::{Pal3Fog, SceneLightShading},
+        scene::{Camera, CoreEntity, Pal3Fog, SceneLightShading},
     };
     use image::{DynamicImage, ImageFormat, RgbaImage};
     use std::io::Cursor;
@@ -1238,7 +1239,9 @@ fn check_pal3_geometry(
         let packed = base.program() == ShaderProgram::Pal3Geom;
         let lit = !matches!(
             base.program(),
-            ShaderProgram::TexturedNoLight | ShaderProgram::Pal3aShadow
+            ShaderProgram::TexturedNoLight
+                | ShaderProgram::Pal3aShadow
+                | ShaderProgram::Pal3SceneSprite
         );
         let mut world = identity;
         if !baked {
@@ -1334,6 +1337,36 @@ fn check_pal3_geometry(
                 object.set_pal3_node_opacity(opacity);
             }
             objects.push(object);
+        }
+        if base.program() == ShaderProgram::Pal3SceneSprite {
+            let mut camera = Camera::new();
+            let anchor = Vec3::new(7., 2., 0.);
+            camera
+                .transform_mut()
+                .set_position(&Vec3::new(100., 2., 0.))
+                .look_at(&anchor);
+            let sprite = CoreEntity::create("fire".into(), true);
+            sprite.transform().borrow_mut().set_position(&anchor);
+            sprite.update_world_transform(&Transform::new());
+            let mut component = RenderingComponent::new();
+            component.push_render_object(RenderObjectHandle::from_vulkan(objects[0].clone()));
+            sprite.set_rendering_component(Some(Rc::new(component)));
+
+            let mut scratch = super::super::culling::FrameScratch::new();
+            scratch.bucketize_visible(&[sprite], &camera, true);
+            let [(_, billboard)] = scratch.visible_for_prepare.as_slice() else {
+                panic!("visible flame did not reach draw preparation");
+            };
+            let in_view =
+                Mat44::multiplied(&Mat44::inversed(camera.transform().matrix()), billboard);
+            for row in 0..3 {
+                for col in 0..3 {
+                    let expected = if row == col { 1. } else { 0. };
+                    assert!((in_view[row][col] - expected).abs() < 1e-5);
+                }
+            }
+            assert!((in_view[2][3] + 93.).abs() < 1e-3);
+            assert!(scratch.caster_band.is_none());
         }
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
         frame.set_elapsed_ms(elapsed_ms);
@@ -1631,6 +1664,24 @@ fn check_pal3_geometry(
                 "PAL3A frame blend under fog: {pixel:?} != {expected:?}"
             );
         }
+    }
+
+    let scene_sprite = shadow.with_program(ShaderProgram::Pal3SceneSprite);
+    // Sample straight RGBA between an invisible and an opaque texel, then add SRCALPHA*RGB.
+    let pixels = render(
+        &scene_sprite,
+        BlendMode::Additive,
+        0.5,
+        1.,
+        &[],
+        (0, Some(depth)),
+    );
+    let expected = [95u8, 110, 108, 144];
+    for pixel in pixels.chunks_exact(4) {
+        assert!(
+            pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+            "PAL3 scene sprite: {pixel:?} != {expected:?}"
+        );
     }
 
     let colored = unbaked

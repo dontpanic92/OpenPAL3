@@ -3825,12 +3825,8 @@ impl ScnScene {
                 &self.cpk_name,
                 self.scn_file.is_night,
             );
-            if self.asset_mgr.game().is_pal3_family()
-                && matches!(
-                    obj.node_type,
-                    5 | 7 | 8 | 11 | 16 | 19 | 22 | 23 | 24 | 26 | 28 | 29 | 31 | 33 | 34 | 41
-                )
-            {
+            // Both native draw dispatchers test the active byte before branching on type.
+            if self.asset_mgr.game().is_pal3_family() {
                 p.set_visible(obj.active != 0);
             }
         }
@@ -3866,6 +3862,11 @@ impl ScnScene {
                     }
                 },
             }
+        } else if name.starts_with('+') {
+            let entity = obj
+                .scene_fire_variant(self.asset_mgr.game())
+                .and_then(|id| self.asset_mgr.load_scene_effect(id, obj.index));
+            (entity, 4)
         } else if name.to_lowercase().ends_with(".pol") {
             let entity = self
                 .asset_mgr
@@ -3876,32 +3877,12 @@ impl ScnScene {
                 .asset_mgr
                 .load_object_item_cvd(name, obj.index, visible);
             (entity, 3)
-        } else if name.as_bytes()[0] as char == '+' {
-            (self.build_scene_effect(obj), 4)
         } else {
             let entity = self
                 .asset_mgr
                 .load_object_item_pol(name, obj.index, visible);
             (entity, 2)
         }
-    }
-
-    /// Build a PAL3 scene "effect" entity for a `+`-prefixed node.
-    ///
-    /// These nodes mark `EffectScn` effects (candles, oil lamps, torches,
-    /// fires). The visual-effect class is node_type 17 ("+3"); the effect
-    /// variant is selected by `dw184[3]` (record offset 0x190). We build
-    /// the static holder mesh (where the effect has one) plus an animated
-    /// additive flame billboard.
-    fn build_scene_effect(
-        &self,
-        obj: &crate::openpal3::loaders::scn_loader::ScnNode,
-    ) -> Option<ComRc<IEntity>> {
-        if obj.node_type != 17 {
-            return None;
-        }
-        let effect_id = obj.dw184.get(3).copied().unwrap_or(0);
-        self.asset_mgr.load_scene_effect(effect_id, obj.index)
     }
 
     fn apply_position_rotation(entity: ComRc<IEntity>, position: &Vec3, rotation: f32, pitch: f32) {
