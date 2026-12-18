@@ -9100,11 +9100,22 @@ Pairs admitted later in the same tick start at full life. With a
 0.5-second lifetime and a 0.125-second first tick, the emulated first pair
 had 0.375 seconds left. At nonzero authored FPS the cadence gate opens at
 `elapsed >= 1 / fps` and clears its clock rather than keeping the excess.
-Yaobow now follows this timing for visible strips and ages existing
-samples during smooth stop. All 301 authored `Attr_StripSystem_Fps`
+Yaobow now follows this timing for visible strips. All 301 authored `Attr_StripSystem_Fps`
 properties across the 499 shipped EFTs were zero; weapon HEFs were
-excluded. Native attachment, outer visibility transitions and capacity
-are not established by these probes.
+excluded.
+
+The DynamicStrip combat wrapper dispatches update and draw separately
+(`0x0060e3d0` and `0x0060e400`). Hide (`0x0060e4a0`) disables both
+without clearing samples; Show (`0x0060e480`) re-enables both.
+Smooth stop sets the emission-disable byte (`0x0060ed00`) but does
+not change visibility. Emulating those wrappers confirmed that a
+visible strip still updates and draws during smooth stop, while a
+hidden one does neither. First-sample initialization precedes the
+emission-disable check. Yaobow preserves these distinctions.
+The separate attachment initializer at `0x00648860` is called by the
+weapon HEF wrapper, not the standard combat EFT constructor. A
+64-tick update probe retained all 64 samples with a two-second
+lifetime; Yaobow's 25-sample cap remains a separate gap.
 
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to

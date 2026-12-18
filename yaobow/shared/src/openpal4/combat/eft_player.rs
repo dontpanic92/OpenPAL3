@@ -1806,9 +1806,6 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
             obj.cur_color[3]
         };
         alpha_rates.push(alpha / EFT_OBJECT_FADE_DURATION);
-        if matches!(def.kind, EftObjectKind::DynamicStrip(_)) {
-            obj.visible = false;
-        }
         obj.camera_active = false;
     }
     inst.drain = Some(EftDrain {
@@ -2808,21 +2805,23 @@ fn update_instance(
                 );
             }
         } else if let EftObjectKind::DynamicStrip(ds) = &def.kind {
-            obj_rt.trail.update(
-                obj_rt.visible,
-                &object_frame,
-                ds,
-                obj_rt.quad_capacity + 1,
-                dt,
-            );
+            if obj_rt.visible {
+                obj_rt
+                    .trail
+                    .update(!draining, &object_frame, ds, obj_rt.quad_capacity + 1, dt);
+            }
             if let Some(ref qe) = obj_rt.quad_entity {
-                update_dynamic_strip_quad_mesh(
-                    qe,
-                    &obj_rt.trail,
-                    obj_rt.quad_capacity,
-                    ds,
-                    obj_rt.cur_color,
-                );
+                if obj_rt.visible {
+                    update_dynamic_strip_quad_mesh(
+                        qe,
+                        &obj_rt.trail,
+                        obj_rt.quad_capacity,
+                        ds,
+                        obj_rt.cur_color,
+                    );
+                } else {
+                    qe.set_visible(false);
+                }
             }
         } else if let EftObjectKind::SequenceAnim(sa) = &def.kind {
             if obj_rt.visible && sa.fps >= 0.0 {
@@ -3619,7 +3618,7 @@ impl EftDynamicStripTrail {
 
     fn update(
         &mut self,
-        visible: bool,
+        emit: bool,
         frame: &Mat44,
         spec: &EftDynamicStrip,
         max_samples: usize,
@@ -3633,7 +3632,7 @@ impl EftDynamicStripTrail {
             [-half_width, half_width]
                 .map(|x| transform_particle_point(frame, Vec3::new(x, 0.0, 0.0)))
         };
-        if visible && self.last_endpoints.is_none() {
+        if self.last_endpoints.is_none() {
             let first = endpoints();
             self.last_endpoints = Some(first);
             self.samples.push((first, spec.life));
@@ -3652,7 +3651,7 @@ impl EftDynamicStripTrail {
             }
             self.cadence_elapsed = 0.0;
         }
-        if !visible {
+        if !emit {
             return;
         }
         let endpoints = endpoints();
@@ -6936,7 +6935,7 @@ mod tests {
         let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
         let grandchild = child.objects[0].sub_instance.as_ref().unwrap();
         assert_eq!(child.drain.as_ref().unwrap().duration, 1.5);
-        assert!(!grandchild.objects[0].visible);
+        assert!(grandchild.objects[0].visible);
         assert_eq!(grandchild.objects[0].trail.samples.len(), 1);
         assert_eq!(grandchild.objects[0].trail.samples[0].1, 1.0);
         player.update(0.5);
@@ -6948,6 +6947,59 @@ mod tests {
         player.update(0.0);
         player.update(0.0);
         assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    fn eft_dynamic_strip_hide_freezes_samples_and_smooth_stop_only_ages_visible_trails() {
+        let mut player = particle_color_task_player(false);
+        let instance = &mut player.active[0];
+        instance.duration = 10.0;
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip {
+            width: 2.0,
+            life: 1.0,
+            ..Default::default()
+        });
+        effect.tasks = [EftTaskKind::HideObj, EftTaskKind::ShowObj]
+            .into_iter()
+            .zip([0.25, 2.5])
+            .map(|(kind, wait_time)| EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time,
+                expect_time: 0.0,
+                kind,
+            })
+            .collect();
+        instance.task_clocks = vec![EftTaskClock::default(); 2];
+        let object = &mut instance.objects[0];
+        let quad = CoreEntity::create("dynamic-strip-visibility".into(), false);
+        let _draw = capture_quad_mesh(&quad, 2);
+        object.quad_entity = Some(quad.clone());
+        object.quad_capacity = 2;
+        object.visible = true;
+
+        player.update(0.0);
+        player.active[0].anchor_pos.z += 1.0;
+        player.update(0.125);
+        assert!(quad.visible());
+        player.update(2.0);
+        assert!(!quad.visible());
+        let trail = &player.active[0].objects[0].trail;
+        assert_eq!(trail.samples.len(), 2);
+        assert_eq!([trail.samples[0].1, trail.samples[1].1], [0.875, 1.0]);
+
+        player.update(0.375);
+        assert!(quad.visible());
+        begin_instance_drain(&mut player.active[0]);
+        player.active[0].anchor_pos.z += 1.0;
+        player.update(0.125);
+        assert!(quad.visible());
+        let trail = &player.active[0].objects[0].trail;
+        assert_eq!(trail.samples.len(), 2);
+        assert_eq!([trail.samples[0].1, trail.samples[1].1], [0.375, 0.5]);
+        player.update(0.375);
+        assert!(!quad.visible());
     }
 
     #[test]
