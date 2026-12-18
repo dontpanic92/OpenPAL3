@@ -243,27 +243,10 @@ impl CvdSceneLighting {
             emissive_factor: self.emissive_factor,
             ..Default::default()
         };
-        let mut scores = [0.; 2];
-        for light in &self.lights {
-            // GetEffectOnPoint (0x100132a0) ranks brightness, not distance.
-            // Selection clamps attenuation; the vertex effect does not.
-            let distance = Vec3::sub(&light.position, &point).norm();
+        let selected = SceneLightShading::select_pal3(point, self.lights.iter().copied());
+        for (slot, light) in selected.into_iter().enumerate() {
+            let Some(light) = light else { continue };
             let [a0, a1, a2] = light.attenuation;
-            let attenuation = (1. / (a0 + distance * (a1 + distance * a2))).min(1.);
-            let score = light.diffuse.iter().sum::<f32>() / 3. * attenuation;
-            let slot = if score > scores[0] {
-                scores[1] = scores[0];
-                result.positions[1] = result.positions[0];
-                result.colors[1] = result.colors[0];
-                result.ambient[1] = result.ambient[0];
-                result.attenuation[1] = result.attenuation[0];
-                0
-            } else if score > scores[1] {
-                1
-            } else {
-                continue;
-            };
-            scores[slot] = score;
             result.positions[slot] = [light.position.x, light.position.y, light.position.z, 1.];
             result.colors[slot] = [light.diffuse[0], light.diffuse[1], light.diffuse[2], 1.];
             result.ambient[slot] = [light.ambient[0], light.ambient[1], light.ambient[2], 1.];

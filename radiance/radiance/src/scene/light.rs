@@ -11,8 +11,7 @@ pub struct SceneLight {
     /// intensity; it falls linearly to zero at `outer`. A non-finite or very
     /// large value (>= [`SceneLight::NO_ATTENUATION`]) means "no attenuation".
     pub range: [f32; 2],
-    /// Native shading parameters, independent of the legacy range-based
-    /// actor approximation. PAL3 CVDs consume these when present.
+    /// Native PAL3 shading parameters, independent of range-based falloff.
     pub shading: Option<SceneLightShading>,
 }
 
@@ -23,6 +22,31 @@ pub struct SceneLightShading {
     pub ambient: [f32; 3],
     /// Constant, linear and quadratic denominator coefficients.
     pub attenuation: [f32; 3],
+}
+
+impl SceneLightShading {
+    /// PAL3 gbengine's GetEffectOnPoint ranks by attenuated diffuse intensity.
+    /// The clamp is for selection only; vertex shading uses the raw curve.
+    pub fn select_pal3(point: Vec3, lights: impl IntoIterator<Item = Self>) -> [Option<Self>; 2] {
+        let mut selected = [None; 2];
+        let mut scores = [0.; 2];
+        for light in lights {
+            let distance = Vec3::sub(&light.position, &point).norm();
+            let [a0, a1, a2] = light.attenuation;
+            let attenuation = (1. / (a0 + distance * (a1 + distance * a2))).min(1.);
+            let score = light.diffuse.iter().sum::<f32>() / 3. * attenuation;
+            if score > scores[0] {
+                selected[1] = selected[0];
+                scores[1] = scores[0];
+                selected[0] = Some(light);
+                scores[0] = score;
+            } else if score > scores[1] {
+                selected[1] = Some(light);
+                scores[1] = score;
+            }
+        }
+        selected
+    }
 }
 
 impl SceneLight {

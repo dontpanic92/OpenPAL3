@@ -1,16 +1,41 @@
 use super::shadow_map::CASCADE_COUNT;
 use crate::math::Mat44;
+use crate::scene::SceneLightShading;
 use std::sync::Mutex;
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct PerInstanceUniformBuffer {
     model: Mat44,
+    pal3_light_pos: [[f32; 4]; 2],
+    pal3_light_diffuse: [[f32; 4]; 2],
+    pal3_light_ambient: [[f32; 4]; 2],
+    pal3_light_attenuation: [[f32; 4]; 2],
 }
 
 impl PerInstanceUniformBuffer {
     pub fn _new(model: &Mat44) -> Self {
-        Self { model: *model }
+        Self {
+            model: *model,
+            pal3_light_pos: [[0.; 4]; 2],
+            pal3_light_diffuse: [[0.; 4]; 2],
+            pal3_light_ambient: [[0.; 4]; 2],
+            pal3_light_attenuation: [[0.; 4]; 2],
+        }
+    }
+
+    pub fn with_pal3_lights(mut self, lights: [Option<SceneLightShading>; 2]) -> Self {
+        for (slot, light) in lights.into_iter().enumerate() {
+            let Some(light) = light else { continue };
+            let [r, g, b] = light.diffuse;
+            let [ar, ag, ab] = light.ambient;
+            let [a0, a1, a2] = light.attenuation;
+            self.pal3_light_pos[slot] = [light.position.x, light.position.y, light.position.z, 1.];
+            self.pal3_light_diffuse[slot] = [r, g, b, 0.];
+            self.pal3_light_ambient[slot] = [ar, ag, ab, 0.];
+            self.pal3_light_attenuation[slot] = [a0, a1, a2, 0.];
+        }
+        self
     }
 }
 
@@ -41,8 +66,8 @@ impl DynamicUniformBufferManager {
     const POOL_SIZE: u32 = 65536;
 
     pub fn new(min_alignment: u64) -> Self {
-        let alignment = (std::mem::size_of::<PerInstanceUniformBuffer>() as u64 + min_alignment)
-            & !(min_alignment - 1);
+        let alignment = (std::mem::size_of::<PerInstanceUniformBuffer>() as u64)
+            .next_multiple_of(min_alignment);
         Self {
             alignment,
             usage: Mutex::new(vec![false; Self::POOL_SIZE as usize]),

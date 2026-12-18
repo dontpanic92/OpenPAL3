@@ -11,7 +11,7 @@ use super::{
 };
 use crate::comdef::{IEntity, IScene, ISceneExt};
 use crate::math::{Mat44, Vec3};
-use crate::scene::{Camera, Viewport};
+use crate::scene::{Camera, SceneLightShading, Viewport};
 use crate::{
     imgui::{ImguiContext, ImguiFrame},
     rendering::{ComponentFactory, RenderingEngine, Window},
@@ -52,7 +52,8 @@ fn engine_time_seconds() -> f32 {
 /// consumes: flat ambient color, point lights as
 /// `(position, color, [inner, outer])`, an optional directional sun as
 /// `(direction-toward-sun, color)`, and optional linear fog as
-/// `(color, start, end)` (view-space depths).
+/// `(color, start, end)` (view-space depths). Authored PAL3 lights are kept
+/// separately, without the per-frame UBO cap, for per-draw selection.
 type SceneLightsSnapshot = (
     [f32; 3],
     Vec<([f32; 3], [f32; 3], [f32; 2])>,
@@ -60,6 +61,7 @@ type SceneLightsSnapshot = (
     Option<([f32; 3], f32, f32)>,
     bool,
     Option<crate::scene::Bloom>,
+    Vec<SceneLightShading>,
 );
 
 pub struct VulkanRenderingEngine {
@@ -170,7 +172,7 @@ impl RenderingEngine for VulkanRenderingEngine {
         };
         let lighting = match scene.as_ref() {
             Some(s) => Self::collect_scene_lights(s),
-            None => ([0.0; 3], Vec::new(), None, None, false, None),
+            None => ([0.0; 3], Vec::new(), None, None, false, None, Vec::new()),
         };
         crate::perf::gauge("vulkan.render.visible_entities", entities.len() as u64);
 
@@ -287,15 +289,16 @@ impl RenderingEngine for VulkanRenderingEngine {
         // Editor render-target preview doesn't run a shadow pass.
         self.scratch
             .bucketize_visible(&entities, &scene.camera(), false);
+        let (ambient, gpu_lights, sun, fog, _, _, pal3_lights) = Self::collect_scene_lights(&scene);
         target.draw_frame_mut().prepare_visible_with_quads(
             &self.scratch.visible_for_prepare,
             &[],
             &[],
+            &pal3_lights,
         );
 
         // Update target's per-frame UBO with the scene's camera + lights.
         let mut ubo = PerFrameUniformBuffer::new(&camera_view, &camera_proj);
-        let (ambient, gpu_lights, sun, fog, _, _) = Self::collect_scene_lights(&scene);
         ubo.set_lighting(ambient, &gpu_lights);
         ubo.set_sun(sun);
         ubo.set_fog(fog);
@@ -739,6 +742,11 @@ impl VulkanRenderingEngine {
             fog,
             lighting.sun_casts_shadows,
             lighting.bloom,
+            lighting
+                .lights
+                .iter()
+                .filter_map(|light| light.shading)
+                .collect(),
         )
     }
 
@@ -810,6 +818,7 @@ impl VulkanRenderingEngine {
                 &self.scratch.visible_for_prepare,
                 &self.scratch.shadow_for_prepare,
                 &quads,
+                &lighting.6,
             )
         });
         crate::perf::gauge("vulkan.render.updated_vros", updated_vros);

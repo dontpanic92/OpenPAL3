@@ -9,8 +9,9 @@ use super::uniform_buffers::{
 };
 #[cfg(test)]
 use crate::comdef::{IEntity, IEntityExt};
-use crate::math::Mat44;
-use crate::rendering::{Pal3QuadDraw, ShaderProgram};
+use crate::math::{Mat44, Vec3};
+use crate::rendering::{Pal3QuadDraw, RenderObject, ShaderProgram};
+use crate::scene::SceneLightShading;
 use ash::vk;
 #[cfg(test)]
 use crosscom::ComRc;
@@ -80,7 +81,7 @@ pub(super) struct DrawFrame {
     alignment: u64,
     used_objects: HashSet<usize>,
     used_materials: HashSet<usize>,
-    matrices: Vec<(usize, Mat44)>,
+    instances: Vec<(usize, PerInstanceUniformBuffer)>,
     #[cfg(test)]
     pub(super) quad_failure: Option<QuadPrepareFailure>,
 }
@@ -114,7 +115,7 @@ impl DrawFrame {
             quads: Vec::new(),
             used_objects: HashSet::new(),
             used_materials: HashSet::new(),
-            matrices: Vec::new(),
+            instances: Vec::new(),
             #[cfg(test)]
             quad_failure: None,
         }
@@ -133,14 +134,42 @@ impl DrawFrame {
         visible: &[(Rc<VulkanRenderObject>, Mat44)],
         shadow_casters: &[(Rc<VulkanRenderObject>, Mat44)],
         quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
+        pal3_lights: &[SceneLightShading],
     ) -> u64 {
         self.used_objects.clear();
         self.used_materials.clear();
-        self.matrices.clear();
+        self.instances.clear();
         let mut count = 0u64;
         for (object, world) in visible {
             self.prepare_object(object);
-            self.matrices.push((object.dub_index(), *world));
+            let mut instance = PerInstanceUniformBuffer::_new(world);
+            if !pal3_lights.is_empty()
+                && matches!(
+                    object.material().key().program,
+                    ShaderProgram::Pal3Actor | ShaderProgram::Pal3Geom
+                )
+            {
+                let center = object.local_centroid();
+                let point = Vec3::new(
+                    world[0][0] * center[0]
+                        + world[0][1] * center[1]
+                        + world[0][2] * center[2]
+                        + world[0][3],
+                    world[1][0] * center[0]
+                        + world[1][1] * center[1]
+                        + world[1][2] * center[2]
+                        + world[1][3],
+                    world[2][0] * center[0]
+                        + world[2][1] * center[1]
+                        + world[2][2] * center[2]
+                        + world[2][3],
+                );
+                instance = instance.with_pal3_lights(SceneLightShading::select_pal3(
+                    point,
+                    pal3_lights.iter().copied(),
+                ));
+            }
+            self.instances.push((object.dub_index(), instance));
             count += 1;
         }
         for (object, shadow) in shadow_casters {
@@ -149,7 +178,10 @@ impl DrawFrame {
                 self.prepare_object(object);
                 count += 1;
             }
-            self.matrices.push((object.shadow_dub_index(), *shadow));
+            self.instances.push((
+                object.shadow_dub_index(),
+                PerInstanceUniformBuffer::_new(shadow),
+            ));
         }
         self.finalize_prepare(count, quads)
     }
@@ -162,7 +194,7 @@ impl DrawFrame {
     ) -> u64 {
         self.used_objects.clear();
         self.used_materials.clear();
-        self.matrices.clear();
+        self.instances.clear();
         let mut count = 0;
         for entity in entities {
             if let Some(component) = entity.get_rendering_component() {
@@ -180,8 +212,14 @@ impl DrawFrame {
                 };
                 for object in component.vulkan_render_objects() {
                     self.prepare_object(object);
-                    self.matrices.push((object.dub_index(), *world.matrix()));
-                    self.matrices.push((object.shadow_dub_index(), shadow));
+                    self.instances.push((
+                        object.dub_index(),
+                        PerInstanceUniformBuffer::_new(world.matrix()),
+                    ));
+                    self.instances.push((
+                        object.shadow_dub_index(),
+                        PerInstanceUniformBuffer::_new(&shadow),
+                    ));
                     count += 1;
                 }
             }
@@ -197,32 +235,32 @@ impl DrawFrame {
         self.objects
             .retain(|key, _| self.used_objects.contains(key));
         let required = self
-            .matrices
+            .instances
             .iter()
             .map(|(id, _)| id + 1)
             .max()
             .unwrap_or(0);
         self.quads.clear();
         self.ensure_model_capacity(required);
-        let scene_matrices = self.matrices.len();
+        let scene_instances = self.instances.len();
         if let Err(error) = self.try_prepare_quads(required, quads) {
             // Unlike the native per-draw skip, reject the whole quad batch
             // rather than publish a partially prepared ordering.
             self.quads.clear();
-            self.matrices.truncate(scene_matrices);
+            self.instances.truncate(scene_instances);
             log::warn!("Skipping native quad frame after preparation failure: {error}");
         }
         self.materials
             .retain(|key, _| self.used_materials.contains(key));
-        if self.matrices.is_empty() {
+        if self.instances.is_empty() {
             return count;
         }
         let alignment = self.alignment;
         self.models.map_memory_do(|dst| {
-            for (id, matrix) in &self.matrices {
+            for (id, instance) in &self.instances {
                 unsafe {
                     (dst.add(*id * alignment as usize) as *mut PerInstanceUniformBuffer)
-                        .write(PerInstanceUniformBuffer::_new(matrix));
+                        .write(*instance);
                 }
             }
         });
@@ -247,7 +285,7 @@ impl DrawFrame {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(size)?;
         self.quads.try_reserve(quads.len())?;
-        self.matrices.try_reserve(quads.len())?;
+        self.instances.try_reserve(quads.len())?;
         for (index, (draw, material)) in quads.iter().enumerate() {
             let first_vertex = u32::try_from(bytes.len() / 24)?;
             bytes.extend_from_slice(draw.vertices.data());
@@ -258,7 +296,8 @@ impl DrawFrame {
                 }
             }
             let model_slot = required + index;
-            self.matrices.push((model_slot, matrix));
+            self.instances
+                .push((model_slot, PerInstanceUniformBuffer::_new(&matrix)));
             #[cfg(test)]
             self.check_quad_failure(QuadPrepareFailure::Descriptor(index))?;
             if material.key().program == ShaderProgram::Pal3Particle {

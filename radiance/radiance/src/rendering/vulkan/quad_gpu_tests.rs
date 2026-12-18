@@ -1474,7 +1474,10 @@ fn check_actor_sampling(
     target: &mut QuadReadback<'_>,
 ) {
     use crate::{
-        comdef::IEntityExt, math::Mat44, rendering::Pal3ActorMaterialDef, scene::CoreEntity,
+        comdef::IEntityExt,
+        math::{Mat44, Vec3},
+        rendering::Pal3ActorMaterialDef,
+        scene::{CoreEntity, SceneLightShading},
     };
     use std::io::Cursor;
 
@@ -1508,15 +1511,35 @@ fn check_actor_sampling(
     per_frame.set_lighting([1.; 3], &[]);
     let ubo =
         Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame]).unwrap();
-    let ubos = [ubo];
+    let unlit_scene = PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
+    let dark_ubo =
+        Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[unlit_scene])
+            .unwrap();
+    let ubos = [ubo, dark_ubo];
     let frame_sets = descriptors
         .allocate_per_frame_descriptor_sets(&ubos)
         .unwrap();
-    for (u, alpha, expected) in [
-        (0.25f32, None, [255, 0, 0, 255]),
-        (0.5, None, [74, 20, 94, 168]),
-        (0.75, None, [20, 40, 60, 80]),
-        (0.5, Some(0.5), [47, 30, 77, 124]),
+    let mut scene_lights = vec![
+        SceneLightShading {
+            position: Vec3::new(0., 0., -10000.),
+            diffuse: [0.01; 3],
+            ambient: [0.; 3],
+            attenuation: [1., 0., 0.],
+        };
+        16
+    ];
+    scene_lights.push(SceneLightShading {
+        position: Vec3::new(0., 0., 10000.),
+        diffuse: [0.3, 0., 0.],
+        ambient: [0.6, 0., 0.],
+        attenuation: [2., 0., 0.],
+    });
+    for (u, alpha, authored, expected) in [
+        (0.25f32, None, false, [255, 0, 0, 255]),
+        (0.5, None, false, [74, 20, 94, 168]),
+        (0.75, None, false, [20, 40, 60, 80]),
+        (0.5, Some(0.5), false, [47, 30, 77, 124]),
+        (0.25, None, true, [191, 0, 0, 255]),
     ] {
         let mut bytes = vec![];
         for (x, y) in [
@@ -1555,7 +1578,16 @@ fn check_actor_sampling(
         component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
         entity.set_rendering_component(Some(Rc::new(component)));
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
-        frame.prepare(&[entity]);
+        if authored {
+            frame.prepare_visible_with_quads(
+                &[(object.clone(), Mat44::new_identity())],
+                &[],
+                &[],
+                &scene_lights,
+            );
+        } else {
+            frame.prepare(&[entity]);
+        }
         let material = object.material_rc().clone();
         let pixels = target.render_with(1., |device, cb, pipelines| {
             let pipeline = pipelines.create_pipeline_if_not_exist(&material);
@@ -1567,7 +1599,7 @@ fn check_actor_sampling(
                 pipeline.pipeline_layout().vk_pipeline_layout(),
                 0,
                 &[
-                    frame_sets[0],
+                    frame_sets[usize::from(authored)],
                     frame.descriptor_set(),
                     object.vk_descriptor_set(),
                     frame.material_descriptor_set(&material),
