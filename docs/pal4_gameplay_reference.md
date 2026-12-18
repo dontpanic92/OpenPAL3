@@ -9389,8 +9389,8 @@ The Position reader at `0x00625780` treats both facing and rollback flags
 as positive-only. It loads `Attr_Task_Position_Rot_Fixed_{x,y,z}` and
 the `Attr_Task_Position_Pos_Bias_{x,y,z}` and
 `Attr_Task_Position_Rot_Bias_{x,y,z}` vectors. The decoder preserves
-these values. Combat playback applies the sampled absolute destination;
-it does not yet apply the facing rotation.
+these values. Combat playback applies the sampled absolute destination
+and supports facing rotation on nested EffectObjects.
 
 The reader samples position bias on X/Y/Z only in absolute mode and
 rotation bias on X/Y/Z regardless of mode or facing. It uses
@@ -9417,8 +9417,23 @@ publishes the captured destination in absolute mode or velocity times
 100 in relative mode, then the sampled fixed rotation and an enable flag.
 Relative updates republish the velocity-based target. Of the 220 positive
 facing flags in the shipped scripts, 203 bind to EffectObject, 16 to
-ClumpObject and one to CameraObject. Adapter transforms and ownership
-remain open; a flag does not imply that its object supports the capability.
+ClumpObject and one to CameraObject. A flag does not imply that its object
+supports the capability.
+
+EffectObject exposes this interface at object `+0x30`, vtable
+`0x0084b644`. Its setters at `0x006103c0` and `0x00610400` store the
+target and fixed rotation. Enabling it (`0x00610420`) builds a local
+basis from target minus current local position, then applies the
+fixed rotations about the original frame axes X, Y and Z
+(`0x00661cd0`). The Euler result overwrites live rotation via the
+same setter as RotateTask. Relative Position republishes after motion
+and skips hold-only ticks; absolute Position publishes only at Start.
+Stop does not clear the rotation. The regression compares both startup
+paths with the original adapter emulated using a minimal frame and
+substituted RenderWare normalization and matrix callbacks. It also
+checks the yaw reaching the nested player and relative refacing.
+The nested player still propagates yaw only; full parent-frame
+pitch/roll, other object adapters, and live visual comparison remain open.
 
 ### EFT DecressTask particle emission controls
 

@@ -162,6 +162,7 @@ enum EftLifetime {
 #[derive(Clone, Copy, Default)]
 struct EftTaskClock {
     position_target: Option<[f32; 3]>,
+    position_fixed_rotation: Option<[f32; 3]>,
     elapsed: Option<f32>,
     finished_at: Option<f32>,
     stop_delay: Option<f32>,
@@ -175,6 +176,7 @@ impl EftTaskClock {
     fn reset_progress(&mut self) {
         *self = Self {
             position_target: self.position_target,
+            position_fixed_rotation: self.position_fixed_rotation,
             ..Self::default()
         };
     }
@@ -1763,13 +1765,10 @@ fn sample_position_targets(
                 std::array::from_fn(|i| random.offset(target[i], modifiers.position_bias[i]))
             });
             // The native reader always draws for fixed rotation, even with facing disabled.
-            for (base, bias) in modifiers
-                .fixed_rotation
-                .into_iter()
-                .zip(modifiers.rotation_bias)
-            {
-                random.offset(base, bias);
-            }
+            let rotation = std::array::from_fn(|i| {
+                random.offset(modifiers.fixed_rotation[i], modifiers.rotation_bias[i])
+            });
+            clock.position_fixed_rotation = modifiers.face_target.then_some(rotation);
         }
     }
 }
@@ -2191,6 +2190,7 @@ fn update_instance(
             EftTaskKind::Position {
                 target,
                 end_velocity,
+                modifiers,
                 rollback,
                 is_absolute_target,
                 ..
@@ -2200,19 +2200,43 @@ fn update_instance(
                     let mut params = EftVectorTaskParams::from_task(task);
                     params.target = target;
                     params.stop_target = target;
+                    let can_face = modifiers.face_target && obj_rt.sub_instance.is_some();
+                    let mut facing_target = None;
                     if just_started {
-                        clock.vector = Some(EftVectorTaskState::new(
-                            &params,
-                            &obj_rt.cur_pos,
-                            out.task_random_seed,
-                        ));
+                        let state =
+                            EftVectorTaskState::new(&params, &obj_rt.cur_pos, out.task_random_seed);
+                        if can_face {
+                            facing_target = Some(if params.absolute {
+                                target
+                            } else {
+                                state.velocity.map(|axis| axis * 100.0)
+                            });
+                        }
+                        clock.vector = Some(state);
                     } else if active_window {
                         if let Some(state) = clock.vector.as_mut() {
+                            let holding = state.interval_elapsed.is_some_and(|elapsed| {
+                                elapsed < params.intervals[usize::from(!state.returning)]
+                            });
                             state.update(&params, &mut obj_rt.cur_pos, dt, out.task_random_seed);
+                            if can_face && !params.absolute && !holding {
+                                facing_target = Some(state.velocity.map(|axis| axis * 100.0));
+                            }
                         }
                         if just_completed && params.absolute {
                             obj_rt.cur_pos = vec3_from(params.stop_target);
                         }
+                    }
+                    if let Some(facing_target) = facing_target {
+                        let fixed = clock
+                            .position_fixed_rotation
+                            .unwrap_or(modifiers.fixed_rotation);
+                        obj_rt.cur_rot = sub_effect_facing_rotation(
+                            obj_rt.cur_pos,
+                            vec3_from(facing_target),
+                            obj_rt.cur_scale,
+                            vec3_from(fixed),
+                        );
                     }
                     continue;
                 }
@@ -2991,6 +3015,40 @@ fn camera_frame_euler(right: Vec3, up: Vec3, forward: Vec3) -> Vec3 {
     };
     let degrees = |angle: f32| angle.to_degrees().rem_euclid(360.0);
     Vec3::new(degrees(pitch), degrees(yaw), degrees(roll))
+}
+
+fn sub_effect_facing_rotation(position: Vec3, target: Vec3, scale: Vec3, fixed: Vec3) -> Vec3 {
+    let forward = Vec3::normalized(&Vec3::sub(&target, &position));
+    let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
+    let up = Vec3::normalized(&Vec3::cross(&forward, &right));
+    let scaled_axis = |axis, scale| Vec3::normalized(&Vec3::scalar_mul(scale, &axis));
+    let basis = [
+        scaled_axis(right, scale.x),
+        scaled_axis(up, scale.y),
+        scaled_axis(forward, scale.z),
+    ];
+    // 0x661cd0 rotates about the original frame axes X, Y, Z. In frame-local
+    // coordinates this is the reverse order on each basis vector.
+    let (sx, cx) = fixed.x.to_radians().sin_cos();
+    let (sy, cy) = fixed.y.to_radians().sin_cos();
+    let (sz, cz) = fixed.z.to_radians().sin_cos();
+    let apply = |x: f32, y: f32, z: f32| {
+        let (x, y) = (x * cz - y * sz, x * sz + y * cz);
+        let (x, z) = (x * cy + z * sy, z * cy - x * sy);
+        let (y, z) = (y * cx - z * sx, y * sx + z * cx);
+        Vec3::add(
+            &Vec3::add(
+                &Vec3::scalar_mul(x, &basis[0]),
+                &Vec3::scalar_mul(y, &basis[1]),
+            ),
+            &Vec3::scalar_mul(z, &basis[2]),
+        )
+    };
+    camera_frame_euler(
+        apply(1.0, 0.0, 0.0),
+        apply(0.0, 1.0, 0.0),
+        apply(0.0, 0.0, 1.0),
+    )
 }
 
 fn camera_target_in_parent(
@@ -6193,6 +6251,74 @@ mod tests {
         root.task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
         player.task_random_seed = 1;
         player
+    }
+
+    #[test]
+    fn nested_position_facing_publishes_sampled_rotation_and_only_relative_updates_reface() {
+        use crate::openpal4::random::EftBiasRandom;
+        use fileformats::pal4::eft::EftPositionModifiers;
+
+        for (absolute, target, fixed_rotation, rotation_bias) in [
+            (
+                true,
+                [60.0, 45.0, 90.0],
+                [3.9084778, 4.0, 5.0],
+                [3.0, 0.0, 0.0],
+            ),
+            (false, [0.0, 0.0, 1.0], [0.0; 3], [0.0; 3]),
+        ] {
+            let task = EftTask {
+                object_index: 0,
+                wait_mode: 3,
+                wait_time: 0.0,
+                expect_time: 0.5,
+                kind: EftTaskKind::Position {
+                    target,
+                    end_velocity: None,
+                    modifiers: EftPositionModifiers {
+                        face_target: true,
+                        fixed_rotation,
+                        rotation_bias,
+                        ..Default::default()
+                    },
+                    rollback: false,
+                    time_bias: 0.0,
+                    interval: 0.0,
+                    interval2: 0.0,
+                    is_absolute_target: absolute,
+                },
+            };
+            let mut player = nested_position_player([91.0, 92.0, 93.0], vec![task]);
+            prepare_playback(
+                &mut player.active[0],
+                &mut player.task_random_seed,
+                Some(&EftBiasRandom::seeded(1)),
+            );
+            player.update(0.0);
+            let obj = &player.active[0].objects[0];
+            let start = obj.cur_rot;
+            let expected = if absolute {
+                [276.936, 279.83057, 142.41884]
+            } else {
+                [45.22945, 274.37613, 0.0]
+            };
+            for (got, want) in [start.x, start.y, start.z].into_iter().zip(expected) {
+                assert!((got - want).abs() < 0.05, "{got} vs {want}");
+            }
+            assert_eq!(
+                obj.sub_instance.as_ref().unwrap().yaw_rad,
+                start.y.to_radians()
+            );
+            player.update(0.25);
+            let motion_yaw = player.active[0].objects[0].cur_rot.y;
+            player.update(0.25);
+            let final_yaw = player.active[0].objects[0].cur_rot.y;
+            if absolute {
+                assert_eq!((motion_yaw, final_yaw), (start.y, start.y));
+            } else {
+                assert!(start.y > motion_yaw && motion_yaw > final_yaw);
+            }
+        }
     }
 
     #[test]
