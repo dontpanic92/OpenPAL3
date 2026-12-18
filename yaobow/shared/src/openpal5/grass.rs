@@ -297,6 +297,7 @@ mod tests {
             maps.sun("kuangfengzhai").unwrap().grass_shadow_ambient,
             0.65
         );
+        assert_eq!(maps.sun("dianchi").unwrap().grass_shadow_ambient, 1.0);
 
         for (map, expected) in [
             ("kuangfengzhai", &[(51, 120), (52, 2144)][..]),

@@ -1,4 +1,5 @@
 use super::shadow_map::CASCADE_COUNT;
+use crate::components::billboard::TreeWind;
 use crate::math::{Mat44, Vec3};
 use crate::scene::SceneLightShading;
 use std::sync::Mutex;
@@ -12,6 +13,8 @@ pub struct PerInstanceUniformBuffer {
     pal3_light_ambient: [[f32; 4]; 2],
     pal3_light_attenuation: [[f32; 4]; 2],
     crown_direction: [f32; 4],
+    tree_root_extent: [f32; 4],
+    tree_wind: [f32; 4],
 }
 
 impl PerInstanceUniformBuffer {
@@ -32,7 +35,22 @@ impl PerInstanceUniformBuffer {
                 direction.z,
                 if tree_lod { 1.0 } else { 0.0 },
             ],
+            tree_root_extent: [0.; 4],
+            tree_wind: [0.; 4],
         }
+    }
+
+    pub(crate) fn with_tree_wind(mut self, wind: Option<TreeWind>) -> Self {
+        if let Some(TreeWind {
+            root,
+            anchor_extent,
+            direction,
+        }) = wind
+        {
+            self.tree_root_extent = [root.x, root.y, root.z, anchor_extent];
+            self.tree_wind = [direction.x, direction.y, direction.z, 1.0];
+        }
+        self
     }
 
     pub fn model(&self) -> &Mat44 {

@@ -21,6 +21,7 @@ fn main() {
             build_vulkan_shader("gradient_y.vert");
             build_vulkan_shader("gradient_y.frag");
             build_vulkan_shader("actor_lit.vert");
+            println!("cargo:rerun-if-changed=src/rendering/vulkan/shaders/tree_wind.glsl");
             build_vulkan_shader("actor_lit.frag");
             build_vulkan_shader("pal5_normal_lit.vert");
             build_vulkan_shader("pal5_normal_lit.frag");
@@ -74,12 +75,8 @@ fn generate_comdef(idl_file: &str, out_file: &str) {
 fn build_vulkan_shader(shader_name: &str) {
     let out_dir = std::env::var("OUT_DIR").unwrap();
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let path = std::fs::canonicalize(
-        std::path::PathBuf::from(manifest_dir)
-            .join("src/rendering/vulkan/shaders")
-            .join(shader_name),
-    )
-    .unwrap();
+    let shader_dir = std::path::PathBuf::from(manifest_dir).join("src/rendering/vulkan/shaders");
+    let path = std::fs::canonicalize(shader_dir.join(shader_name)).unwrap();
     println!("cargo:rerun-if-changed={}", path.to_str().unwrap());
     let shader_basename = std::path::Path::new(shader_name)
         .file_name()
@@ -91,6 +88,8 @@ fn build_vulkan_shader(shader_name: &str) {
     let shader_path = path.to_str().unwrap();
     let output = Command::new("glslc")
         .arg(shader_path)
+        .arg("-I")
+        .arg(shader_dir)
         .arg("-o")
         .arg(&shader_out_dir)
         .output()

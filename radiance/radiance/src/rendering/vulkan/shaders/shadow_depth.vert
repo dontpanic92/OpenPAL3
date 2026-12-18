@@ -1,5 +1,7 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+#include "tree_wind.glsl"
 
 // Directional shadow-map depth pass.
 //
@@ -28,10 +30,6 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 shadowParams;
 } perFrameUbo;
 
-layout(set = 1, binding = 0) uniform PerInstanceUbo {
-    mat4 model;
-} perInstanceUbo;
-
 layout(push_constant) uniform PushConsts {
     uint cascade;
 } pc;
@@ -41,5 +39,6 @@ layout(location = 0) in vec3 position;
 void main() {
     // Row-vector convention (`v * M`), matching the scene vertex shaders.
     vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
+    world.xyz += treeWindCorrection(world.xyz);
     gl_Position = world * perFrameUbo.lightViewProj[pc.cascade];
 }

@@ -145,7 +145,7 @@ impl DrawFrame {
     pub fn prepare_visible_with_quads(
         &mut self,
         visible: &[(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)],
-        shadow_casters: &[(Rc<VulkanRenderObject>, Mat44)],
+        shadow_casters: &[(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)],
         quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
         pal3_lights: &[SceneLightShading],
     ) -> u64 {
@@ -208,10 +208,7 @@ impl DrawFrame {
                 self.prepare_object(object);
                 count += 1;
             }
-            self.instances.push((
-                object.shadow_dub_index(),
-                PerInstanceUniformBuffer::_new(shadow),
-            ));
+            self.instances.push((object.shadow_dub_index(), *shadow));
         }
         self.finalize_prepare(count, quads)
     }

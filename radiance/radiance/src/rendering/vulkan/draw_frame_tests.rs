@@ -137,13 +137,26 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         let mut transform = Transform::new();
         transform.set_matrix(matrix);
         entity.update_world_transform(&transform);
-        let crown = crate::math::Vec3::new(0.6, 0.8, 0.0);
+        use crate::{components::billboard::TreeWind, math::Vec3};
+        let crown = Vec3::new(0.6, 0.8, 0.0);
+        let wind = |direction| {
+            Some(TreeWind {
+                root: Vec3::new(3., 4., 5.),
+                anchor_extent: 12.,
+                direction,
+            })
+        };
         frames[1].prepare_visible_with_quads(
             &[(
                 object.clone(),
-                PerInstanceUniformBuffer::with_crown(&matrix, crown, false),
+                PerInstanceUniformBuffer::with_crown(&matrix, crown, false)
+                    .with_tree_wind(wind(Vec3::new(0.01, 0., 0.))),
             )],
-            &[(object.clone(), matrix)],
+            &[(
+                object.clone(),
+                PerInstanceUniformBuffer::_new(&matrix)
+                    .with_tree_wind(wind(Vec3::new(0., 0., 0.02))),
+            )],
             &[],
             &[],
         );
@@ -188,13 +201,19 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         );
         let model = model_snapshot(&mut frames[1], object.dub_index());
         assert_ne!(model, old_models);
+        let crown_offset = std::mem::size_of::<Mat44>() + 8 * 16;
         assert_eq!(
-            &model[model.len() - 16..],
-            &[0.6f32, 0.8, 0.0, 0.0].map(f32::to_ne_bytes).concat(),
+            &model[crown_offset..],
+            &[0.6f32, 0.8, 0., 0., 3., 4., 5., 12., 0.01, 0., 0., 1.]
+                .map(f32::to_ne_bytes)
+                .concat(),
         );
-        assert_ne!(
-            model_snapshot(&mut frames[1], object.shadow_dub_index()),
-            old_shadow
+        let shadow = model_snapshot(&mut frames[1], object.shadow_dub_index());
+        assert_eq!(
+            &shadow[crown_offset + 16..],
+            &[3., 4., 5., 12., 0., 0., 0.02, 1.]
+                .map(f32::to_ne_bytes)
+                .concat(),
         );
         assert_ne!(
             frames[1]

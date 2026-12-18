@@ -1,5 +1,7 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+#include "tree_wind.glsl"
 
 layout(constant_id = 5) const bool VERTEX_GLOSS = false;
 
@@ -20,12 +22,6 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 cascadeSplits;
     vec4 shadowParams;
 } perFrameUbo;
-
-layout(set = 1, binding = 0) uniform PerInstanceUbo {
-    mat4 model;
-    vec4 pal3LightData[8];
-    vec4 crownDirection;
-} perInstanceUbo;
 
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
@@ -55,6 +51,7 @@ void main() {
     // position is `position * model` and direction vectors transform by the
     // upper-left 3x3 as `n * mat3(model)`.
     vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
+    world.xyz += treeWindCorrection(world.xyz);
     gl_Position = world * perFrameUbo.view * perFrameUbo.proj * clip;
 
     fragWorldPos = world.xyz;

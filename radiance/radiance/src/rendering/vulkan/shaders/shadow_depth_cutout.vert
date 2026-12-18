@@ -1,5 +1,7 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+#include "tree_wind.glsl"
 
 // Alpha-tested variant of the directional shadow-map depth pass.
 //
@@ -27,10 +29,6 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 timeParams;
 } perFrameUbo;
 
-layout(set = 1, binding = 0) uniform PerInstanceUbo {
-    mat4 model;
-} perInstanceUbo;
-
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;
@@ -50,6 +48,7 @@ layout(location = 0) out vec2 fragTexCoord;
 void main() {
     fragTexCoord = texcoord;
     vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
+    world.xyz += treeWindCorrection(world.xyz);
     if (GRASS_WIND && texcoord.y < 0.2) {
         float phase = perFrameUbo.timeParams.x * mat.uv_xform.y;
         world.xz += vec2(cos(phase) * mat.uv_xform.x * clamp(windWeight, 0.0, 1.0));

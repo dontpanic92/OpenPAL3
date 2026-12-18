@@ -12,13 +12,17 @@ use super::{
 };
 use crate::{
     comdef::{IBillboardComponent, IEntity, IEntityExt},
-    components::billboard::BillboardComponent,
+    components::billboard::{BillboardComponent, TreeWind},
     math::{Mat44, Vec3},
     rendering::{BlendMode, RenderObject, ShaderProgram},
     scene::Camera,
 };
 
-type CasterCandidate = (Rc<VulkanRenderObject>, Option<([f32; 3], [f32; 3])>, Mat44);
+type CasterCandidate = (
+    Rc<VulkanRenderObject>,
+    Option<([f32; 3], [f32; 3])>,
+    PerInstanceUniformBuffer,
+);
 
 #[inline]
 fn material_sort_key(obj: &VulkanRenderObject) -> (u8, u8, u8, u8, usize) {
@@ -45,7 +49,7 @@ pub(super) struct FrameScratch {
     caster_candidates_opaque: Vec<CasterCandidate>,
     caster_candidates_cutout: Vec<CasterCandidate>,
     pub(super) shadow_casters: Vec<Vec<Rc<VulkanRenderObject>>>,
-    pub(super) shadow_for_prepare: Vec<(Rc<VulkanRenderObject>, Mat44)>,
+    pub(super) shadow_for_prepare: Vec<(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)>,
     pub(super) caster_band: Option<(f32, f32)>,
     pub(super) primary_water_y: Option<f32>,
 }
@@ -122,7 +126,7 @@ impl FrameScratch {
                 continue;
             };
             let world = *entity.world_transform().matrix();
-            let (crown, tree_lod, shadow_mat, light_facing_shadow) =
+            let (crown, tree_lod, wind, shadow_mat, shadow_wind, light_facing_shadow) =
                 if let Some(billboard) = entity.get_component(IBillboardComponent::uuid()) {
                     let transform = entity.transform();
                     let local = transform.borrow();
@@ -136,12 +140,18 @@ impl FrameScratch {
                     (
                         crown,
                         billboard.static_lod(),
+                        billboard.vertex_wind(&world, local.matrix(), &world),
                         shadow,
+                        shadow_basis
+                            .as_ref()
+                            .and_then(|_| billboard.vertex_wind(&world, local.matrix(), &shadow)),
                         billboard.casts_light_facing_shadow(),
                     )
                 } else {
-                    (Vec3::UP, false, world, false)
+                    (Vec3::UP, false, None, world, None, false)
                 };
+            let shadow_instance =
+                PerInstanceUniformBuffer::_new(&shadow_mat).with_tree_wind(shadow_wind);
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
                 let world = if vro.material().key().program == ShaderProgram::Pal3SceneSprite {
                     // The native quad transforms only its anchor, then expands in view XY.
@@ -160,7 +170,7 @@ impl FrameScratch {
                 total_count += 1;
                 let world_aabb = vro
                     .local_aabb()
-                    .map(|(lmin, lmax)| crate::math::transform_aabb(lmin, lmax, &world));
+                    .map(|(lmin, lmax)| wind_bounds(&world, lmin, lmax, wind));
                 let visible = match world_aabb {
                     Some((wmin, wmax)) => crate::math::aabb_visible(wmin, wmax, &frustum),
                     None => true,
@@ -170,11 +180,12 @@ impl FrameScratch {
                 }
                 let caster_aabb = if shadows_enabled && light_facing_shadow {
                     vro.local_aabb()
-                        .map(|(lmin, lmax)| crate::math::transform_aabb(lmin, lmax, &shadow_mat))
+                        .map(|(lmin, lmax)| wind_bounds(&shadow_mat, lmin, lmax, shadow_wind))
                 } else {
                     world_aabb
                 };
-                let instance = PerInstanceUniformBuffer::with_crown(&world, crown, tree_lod);
+                let instance = PerInstanceUniformBuffer::with_crown(&world, crown, tree_lod)
+                    .with_tree_wind(wind);
                 match vro.material().key().blend {
                     BlendMode::Opaque => {
                         let casts = shadows_enabled && !vro.material().params().fog_exempt;
@@ -182,7 +193,7 @@ impl FrameScratch {
                             self.caster_candidates_opaque.push((
                                 vro.clone(),
                                 caster_aabb,
-                                shadow_mat,
+                                shadow_instance,
                             ));
                         }
                         if visible {
@@ -205,7 +216,7 @@ impl FrameScratch {
                             self.caster_candidates_cutout.push((
                                 vro.clone(),
                                 caster_aabb,
-                                shadow_mat,
+                                shadow_instance,
                             ));
                         }
                         if visible {
@@ -238,7 +249,7 @@ impl FrameScratch {
                             self.caster_candidates_cutout.push((
                                 vro.clone(),
                                 caster_aabb,
-                                shadow_mat,
+                                shadow_instance,
                             ));
                             if visible {
                                 accumulate_caster_band(
@@ -325,7 +336,7 @@ impl FrameScratch {
             list.clear();
         }
         self.shadow_for_prepare.clear();
-        for (vro, world_aabb, shadow_mat) in self
+        for (vro, world_aabb, instance) in self
             .caster_candidates_opaque
             .iter()
             .chain(self.caster_candidates_cutout.iter())
@@ -342,7 +353,7 @@ impl FrameScratch {
                 }
             }
             if any {
-                self.shadow_for_prepare.push((vro.clone(), *shadow_mat));
+                self.shadow_for_prepare.push((vro.clone(), *instance));
             }
         }
     }
@@ -423,6 +434,34 @@ pub(super) fn compute_cascades(
     }
 
     (matrices, splits, volumes)
+}
+
+fn wind_bounds(
+    model: &Mat44,
+    min: [f32; 3],
+    max: [f32; 3],
+    wind: Option<TreeWind>,
+) -> ([f32; 3], [f32; 3]) {
+    let (mut min, mut max) = crate::math::transform_aabb(min, max, model);
+    if let Some(wind) = wind {
+        // The change in |x|/2 + |y| cannot exceed the vertex's distance
+        // from the card anchor in those axes, even when it crosses the tree root.
+        let radius = |i: usize| {
+            (min[i] - model[i][3])
+                .abs()
+                .max((max[i] - model[i][3]).abs())
+        };
+        let extent = 0.5 * radius(0) + radius(1);
+        for (i, wave) in [wind.direction.x, wind.direction.y, wind.direction.z]
+            .into_iter()
+            .enumerate()
+        {
+            let pad = extent * wave.abs();
+            min[i] -= pad;
+            max[i] += pad;
+        }
+    }
+    (min, max)
 }
 
 fn accumulate_caster_band(

@@ -1,5 +1,7 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+#include "tree_wind.glsl"
 layout(constant_id = 2) const bool TITLE_LIGHTING = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -16,10 +18,6 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 fogColor;
     vec4 fogParams;
 } perFrameUbo;
-
-layout(set = 1, binding = 0) uniform PerInstanceUbo {
-    mat4 model;
-} perInstanceUbo;
 
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
@@ -48,6 +46,7 @@ mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
 
 void main() {
     vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
+    world.xyz += treeWindCorrection(world.xyz);
     gl_Position = world * perFrameUbo.view * perFrameUbo.proj * clip;
     fragWorldPos = world.xyz;
     fragNormal = normalize(normal * mat3(perInstanceUbo.model));

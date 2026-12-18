@@ -132,6 +132,13 @@ pub struct BillboardComponent {
     static_lod: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TreeWind {
+    pub root: Vec3,
+    pub anchor_extent: f32,
+    pub direction: Vec3,
+}
+
 impl BillboardComponent {
     /// `scale_pct` is the PAL5 `{s<pct>}` value (`100` = neutral).
     pub fn create(
@@ -164,6 +171,33 @@ impl BillboardComponent {
 
     pub(crate) fn casts_light_facing_shadow(&self) -> bool {
         self.crown.is_some()
+    }
+
+    pub(crate) fn vertex_wind(
+        &self,
+        world: &Mat44,
+        local: &Mat44,
+        card: &Mat44,
+    ) -> Option<TreeWind> {
+        if self.static_lod {
+            return None;
+        }
+        let (root, _) = self.crown?;
+        let parent = Mat44::multiplied(world, &affine_inverse(local)?);
+        let root = Vec3::crossed_mat(&root, &parent);
+        let anchor = Vec3::crossed_mat(&self.base_local_pos.get()?, &parent);
+        let offset = Vec3::sub(&anchor, &root);
+        let (x, y) = tree_waves(root, offset, self.wind_time.get(), f32::cos);
+        let right = Vec3::normalized(&Vec3::new(card[0][0], card[1][0], card[2][0]));
+        let up = Vec3::normalized(&Vec3::new(card[0][2], card[1][2], card[2][2]));
+        Some(TreeWind {
+            root,
+            anchor_extent: 0.5 * offset.x.abs() + offset.y.abs(),
+            direction: Vec3::add(
+                &Vec3::scalar_mul(x * 0.01, &right),
+                &Vec3::scalar_mul(y * 0.01, &up),
+            ),
+        })
     }
 
     pub(crate) fn shadow_matrix(&self, world: &Mat44, local: &Mat44, light: &Mat44) -> Mat44 {
@@ -252,13 +286,23 @@ fn tree_wind(
     shifted_wave: fn(f32) -> f32,
 ) -> (f32, f32) {
     let extent = (0.5 * offset.x.abs() + offset.y.abs()) * 0.01 * gain;
+    let (x, y) = tree_waves(root, phase_offset, time, shifted_wave);
+    (x * extent, y * extent)
+}
+
+fn tree_waves(
+    root: Vec3,
+    phase_offset: Vec3,
+    time: f32,
+    shifted_wave: fn(f32) -> f32,
+) -> (f32, f32) {
     let tree_phase = (root.x + root.z) * 0.017;
     let leaf_phase = phase_offset.x * 0.13 + phase_offset.y * 0.19 + phase_offset.z * 0.23;
     let p1 = time * 1.4 + tree_phase;
     let p2 = time * 2.7 + leaf_phase;
     (
-        (p1.cos() * 0.688 + p2.cos() * 0.45) * extent,
-        (shifted_wave(p1 + 0.5) * 0.688 + shifted_wave(p2 + 0.5) * 0.45) * extent,
+        p1.cos() * 0.688 + p2.cos() * 0.45,
+        shifted_wave(p1 + 0.5) * 0.688 + shifted_wave(p2 + 0.5) * 0.45,
     )
 }
 
@@ -512,6 +556,11 @@ mod tests {
         let pos = |m: &Mat44| Vec3::new(m[0][3], m[1][3], m[2][3]);
         let sway = Vec3::sub(&pos(&shadow_a), &anchor);
         assert!(sway.norm() > 0.2 && Vec3::dot(&sway, &sun).abs() < 1e-4);
+        for (card, displacement) in [(&a, Vec3::sub(&pos(&a), &anchor)), (&shadow_a, sway)] {
+            let wind = full.vertex_wind(&a, &a, card).unwrap();
+            let anchor_displacement = Vec3::scalar_mul(wind.anchor_extent, &wind.direction);
+            assert!(Vec3::sub(&anchor_displacement, &displacement).norm() < 1e-4);
+        }
         full.wind_time.set(1.0);
         let later = full.shadow_matrix(&a, &a, light.matrix());
         assert!(Vec3::sub(&pos(&later), &pos(&shadow_a)).norm() > 0.1);
@@ -519,6 +568,7 @@ mod tests {
             static_lod: true,
             ..full
         };
+        assert!(lod.vertex_wind(&a, &a, &a).is_none());
         assert!(Vec3::sub(&pos(&lod.shadow_matrix(&a, &a, light.matrix())), &anchor).norm() < 1e-4);
     }
 

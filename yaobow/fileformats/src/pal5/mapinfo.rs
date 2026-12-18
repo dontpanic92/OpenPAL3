@@ -29,7 +29,7 @@ pub struct MapSun {
     /// Unit direction from the ground toward the sun (engine LH Y-up world),
     /// or `None` when the map ships no `sunX/sunY/sunZ` (use overhead default).
     pub direction: Option<[f32; 3]>,
-    /// Fraction of grass tint retained in full shadow (`Ambient`).
+    /// Fraction of grass tint retained in full shadow (`Ambient`, or 1 for `UnderWater`).
     pub grass_shadow_ambient: f32,
 }
 
@@ -48,11 +48,13 @@ impl MapInfoFile {
         let mut sun = [None, None, None];
         let mut center = (2560.0f32, 2560.0f32);
         let mut grass_shadow_ambient = 1.0;
+        let mut underwater = false;
 
         let mut flush = |name: &mut Option<String>,
                          sun: &mut [Option<f32>; 3],
                          center: (f32, f32),
-                         grass_shadow_ambient| {
+                         grass_shadow_ambient,
+                         underwater| {
             if let Some(n) = name.take() {
                 let direction = match (sun[0], sun[1], sun[2]) {
                     (Some(x), Some(y), Some(z)) => {
@@ -70,7 +72,11 @@ impl MapInfoFile {
                     n,
                     MapSun {
                         direction,
-                        grass_shadow_ambient,
+                        grass_shadow_ambient: if underwater {
+                            1.0
+                        } else {
+                            grass_shadow_ambient
+                        },
                     },
                 );
             }
@@ -80,9 +86,16 @@ impl MapInfoFile {
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('[') {
-                flush(&mut name, &mut sun, center, grass_shadow_ambient);
+                flush(
+                    &mut name,
+                    &mut sun,
+                    center,
+                    grass_shadow_ambient,
+                    underwater,
+                );
                 center = (2560.0, 2560.0);
                 grass_shadow_ambient = 1.0;
+                underwater = false;
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
@@ -101,6 +114,7 @@ impl MapInfoFile {
                         grass_shadow_ambient = value;
                     }
                 }
+                "UnderWater" => underwater = v.parse::<i32>().is_ok_and(|value| value != 0),
                 "MidMapArray" => {
                     let n: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
                     if n.len() >= 5 {
@@ -110,7 +124,13 @@ impl MapInfoFile {
                 _ => {}
             }
         }
-        flush(&mut name, &mut sun, center, grass_shadow_ambient);
+        flush(
+            &mut name,
+            &mut sun,
+            center,
+            grass_shadow_ambient,
+            underwater,
+        );
         Self { maps }
     }
 
@@ -142,5 +162,17 @@ mod tests {
         assert!(map.direction.is_none());
         assert_eq!(map.grass_shadow_ambient, 0.65);
         assert_eq!(mi.sun("other").unwrap().grass_shadow_ambient, 1.0);
+    }
+
+    #[test]
+    fn underwater_overrides_ambient_without_leaking_to_other_maps() {
+        let maps = MapInfoFile::parse(
+            "[1]\nName=water\nUnderWater=1\nAmbient=0.4\n\
+             [2]\nName=land\nAmbient=0.6\n\
+             [3]\nName=shore\nAmbient=0.7\nUnderWater=0\n",
+        );
+        assert_eq!(maps.sun("water").unwrap().grass_shadow_ambient, 1.0);
+        assert_eq!(maps.sun("land").unwrap().grass_shadow_ambient, 0.6);
+        assert_eq!(maps.sun("shore").unwrap().grass_shadow_ambient, 0.7);
     }
 }

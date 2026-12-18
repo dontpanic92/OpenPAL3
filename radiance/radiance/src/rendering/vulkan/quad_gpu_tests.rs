@@ -2039,37 +2039,61 @@ fn check_grass(
     let mut caster = identity;
     caster[2][3] = -0.05;
     let mut frame = DrawFrame::new(allocator, descriptors, manager);
-    frame.prepare_visible_with_quads(
-        &[(object.clone(), PerInstanceUniformBuffer::_new(&identity))],
-        &[(object.clone(), caster)],
-        &[],
-        &[],
-    );
     let shadow_pipeline = shadow.pipeline_for(ShaderProgram::GrassWind, true, descriptors);
 
-    for (time, lighting, cast_shadow, tip_x, expected) in [
+    for (time, lighting, cast_shadow, tree_wind, tip_x, expected_tip, expected_root) in [
         (
             std::f32::consts::FRAC_PI_4,
             None,
             false,
+            false,
             1,
+            [160, 120, 80, 255],
             [160, 120, 80, 255],
         ),
         (
             0.0,
             Some(([0.25, 0.5, 0.75], 0.5)),
             false,
+            false,
             2,
+            [40, 60, 60, 255],
             [40, 60, 60, 255],
         ),
         (
             0.0,
             Some(([0.25, 0.5, 0.75], 0.5)),
             true,
+            false,
             2,
+            [20, 30, 30, 255],
+            [20, 30, 30, 255],
+        ),
+        (
+            0.0,
+            Some(([0.25, 0.5, 0.75], 0.5)),
+            true,
+            true,
+            2,
+            [40, 60, 60, 255],
             [20, 30, 30, 255],
         ),
     ] {
+        // Test the shared depth shader with a stronger wave at the tip:
+        // the receiver's tip is no longer covered, but its root still is.
+        use crate::{components::billboard::TreeWind, math::Vec3};
+        let shadow_instance =
+            PerInstanceUniformBuffer::_new(&caster).with_tree_wind(tree_wind.then_some(TreeWind {
+                root: Vec3::new(0., -1., 0.),
+                anchor_extent: 0.,
+                direction: Vec3::new(0.3, 0., 0.),
+            }));
+        frame.prepare_visible_with_quads(
+            &[(object.clone(), PerInstanceUniformBuffer::_new(&identity))],
+            &[(object.clone(), shadow_instance)],
+            &[],
+            &[],
+        );
         let mut ubo = PerFrameUniformBuffer::new(&identity, &identity);
         ubo.set_lighting([0.1; 3], &[]);
         ubo.set_sun(Some(([0., 1., 0.], [1., 0., 0.])));
@@ -2169,14 +2193,14 @@ fn check_grass(
             unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
         });
         let pixel = |x: usize, y: usize| &pixels[(y * 4 + x) * 4..][..4];
-        for (x, y) in [(tip_x, 0), (1, 3)] {
+        for (x, y, expected) in [(tip_x, 0, expected_tip), (1, 3, expected_root)] {
             let actual = pixel(x, y);
             assert!(
                 actual
                     .iter()
                     .zip(expected)
                     .all(|(&a, b)| a.abs_diff(b) <= 1),
-                "pixel ({x},{y}) at {time}, shadow={cast_shadow}: {actual:?}, expected {expected:?}"
+                "pixel ({x},{y}) at {time}, shadow={cast_shadow}, tree_wind={tree_wind}: {actual:?}, expected {expected:?}"
             );
         }
         assert_eq!(pixel(3 - tip_x, 0), [20, 40, 60, 80], "old tip at {time}");
@@ -2328,22 +2352,29 @@ fn check_vertex_lighting(
         })
         .unwrap();
     let points = [([0., 0., -0.5], [0.2; 3], [0., 10.])];
-    for (shadow_path, occluded, point, tree_lod) in [
-        (false, false, false, false),
-        (true, false, false, false),
-        (true, true, false, false),
-        (false, false, true, false),
-        (true, true, true, false),
-        (false, false, false, true),
-        (true, true, false, true),
+    for (shadow_path, occluded, point, tree_lod, tree_wind) in [
+        (false, false, false, false, false),
+        (true, false, false, false, false),
+        (true, true, false, false, false),
+        (false, false, true, false, false),
+        (true, true, true, false, false),
+        (false, false, false, true, false),
+        (true, true, false, true, false),
+        (false, false, false, false, true),
     ] {
-        if (terrain || foliage) && point || tree_lod && !foliage {
+        if (terrain || foliage) && point || (tree_lod || tree_wind) && !foliage {
             continue;
         }
         if foliage {
+            use crate::components::billboard::TreeWind;
             let crown = Vec3::new(0., 0., 1.);
             let instance =
-                PerInstanceUniformBuffer::with_crown(&Mat44::new_identity(), crown, tree_lod);
+                PerInstanceUniformBuffer::with_crown(&Mat44::new_identity(), crown, tree_lod)
+                    .with_tree_wind(tree_wind.then_some(TreeWind {
+                        root: Vec3::new(-0.01, -0.01, 0.),
+                        anchor_extent: 0.01,
+                        direction: Vec3::new(1., 0., 0.),
+                    }));
             frame.prepare_visible_with_quads(&[(object.clone(), instance)], &[], &[], &[]);
         }
         let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &projection);
@@ -2385,6 +2416,22 @@ fn check_vertex_lighting(
             );
             unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
         });
+        if tree_wind {
+            let bottom_left =
+                (target.extent.height as usize - 1) * target.extent.width as usize * 4;
+            assert_eq!(
+                &pixels[..4],
+                &[20, 40, 60, 80],
+                "tip moved off the left edge"
+            );
+            assert_eq!(
+                pixels[bottom_left + 3],
+                255,
+                "root still covers the left edge"
+            );
+            descriptors.free_per_frame_descriptor_sets(&sets);
+            continue;
+        }
         for (i, pixel) in pixels.chunks_exact(4).enumerate() {
             let t = ((i % target.extent.width as usize) as f32 + 0.5) / target.extent.width as f32;
             let spec = (0.5f32 / 0.2502f32.sqrt()).powi(32) * (1.0 - t) * 0.5;
