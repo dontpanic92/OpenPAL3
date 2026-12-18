@@ -1683,6 +1683,7 @@ fn hide_instance(inst: &mut ActiveEftInstance) {
         obj.particles.clear();
         obj.trail.samples.clear();
         obj.trail.last_endpoints = None;
+        obj.trail.cadence_elapsed = 0.0;
         obj.thunder_points.clear();
         if let Some(ref ent) = obj.entity {
             ent.set_visible(false);
@@ -3605,6 +3606,7 @@ struct EftDynamicStripTrail {
     // The native movement baseline survives expiration of the last sample.
     last_endpoints: Option<[Vec3; 2]>,
     uv_inset: [f32; 2],
+    cadence_elapsed: f32,
 }
 
 impl EftDynamicStripTrail {
@@ -3623,18 +3625,38 @@ impl EftDynamicStripTrail {
         max_samples: usize,
         dt: f32,
     ) {
-        let max_life = spec.life.max(0.05);
-        for (_, age) in &mut self.samples {
-            *age += dt;
+        if spec.life <= 0.0 {
+            return;
         }
-        self.samples.retain(|(_, age)| *age < max_life);
+        let endpoints = || {
+            let half_width = spec.width * 0.5;
+            [-half_width, half_width]
+                .map(|x| transform_particle_point(frame, Vec3::new(x, 0.0, 0.0)))
+        };
+        if visible && self.last_endpoints.is_none() {
+            let first = endpoints();
+            self.last_endpoints = Some(first);
+            self.samples.push((first, spec.life));
+        }
+        self.samples.retain_mut(|(_, remaining)| {
+            let next = f64::from(*remaining) - f64::from(dt);
+            *remaining = next as f32;
+            next > 0.0
+        });
+        if spec.fps != 0 {
+            let period = (1.0 / f64::from(spec.fps)) as f32;
+            let elapsed = f64::from(self.cadence_elapsed) + f64::from(dt);
+            self.cadence_elapsed = elapsed as f32;
+            if elapsed < f64::from(period) {
+                return;
+            }
+            self.cadence_elapsed = 0.0;
+        }
         if !visible {
             return;
         }
+        let endpoints = endpoints();
         const ENDPOINT_EPSILON: f64 = 0.0001_f32 as f64;
-        let half_width = spec.width * 0.5;
-        let endpoints = [-half_width, half_width]
-            .map(|x| transform_particle_point(frame, Vec3::new(x, 0.0, 0.0)));
         if let Some(previous) = self.last_endpoints
             && previous.into_iter().zip(endpoints).all(|(old, new)| {
                 [old.x, old.y, old.z]
@@ -3646,7 +3668,7 @@ impl EftDynamicStripTrail {
             return;
         }
         self.last_endpoints = Some(endpoints);
-        self.samples.push((endpoints, 0.0));
+        self.samples.push((endpoints, spec.life));
         if self.samples.len() > max_samples {
             self.samples.remove(0);
         }
@@ -3678,12 +3700,12 @@ fn update_dynamic_strip_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let life = f64::from(spec.life.max(0.05));
+    let inv_life = 1.0 / f64::from(spec.life);
     let argb = pack_argb_f32(color_rgba);
     let alpha = f64::from(argb >> 24);
     let rgb = argb & 0x00ff_ffff;
-    let color = |age: f32| {
-        let a = (alpha * (life - f64::from(age)) / life) as u32;
+    let color = |remaining: f32| {
+        let a = (alpha * f64::from(remaining) * inv_life) as u32;
         rgb | (a << 24)
     };
     let [u_inset, v_inset] = trail.uv_inset;
@@ -3696,15 +3718,15 @@ fn update_dynamic_strip_quad_mesh(
                 clear_quad_vertices(&mut vb, i);
                 continue;
             }
-            let ([left0, right0], age0) = trail.samples[sample_count - 1 - i];
+            let ([left0, right0], remaining0) = trail.samples[sample_count - 1 - i];
             let next = if spec.sample_ends_only {
                 0
             } else {
                 sample_count - 2 - i
             };
-            let ([left1, right1], age1) = trail.samples[next];
-            let col0 = color(age0);
-            let col1 = color(age1);
+            let ([left1, right1], remaining1) = trail.samples[next];
+            let col0 = color(remaining0);
+            let col1 = color(remaining1);
             let u0 = u(i);
             let u1 = u(i + 1);
             let corners = [
@@ -6916,7 +6938,7 @@ mod tests {
         assert_eq!(child.drain.as_ref().unwrap().duration, 1.5);
         assert!(!grandchild.objects[0].visible);
         assert_eq!(grandchild.objects[0].trail.samples.len(), 1);
-        assert_eq!(grandchild.objects[0].trail.samples[0].1, 0.25);
+        assert_eq!(grandchild.objects[0].trail.samples[0].1, 1.0);
         player.update(0.5);
         assert_eq!(player.active_count(), 1);
         player.update(0.75);
@@ -6926,6 +6948,33 @@ mod tests {
         player.update(0.0);
         player.update(0.0);
         assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    fn eft_dynamic_strip_ages_the_first_sample_and_gates_later_samples_at_the_period() {
+        let mut trail = EftDynamicStripTrail::default();
+        let spec = EftDynamicStrip {
+            width: 2.0,
+            life: 0.5,
+            fps: 8,
+            ..Default::default()
+        };
+        for (dt, z, expected) in [
+            (0.125, 0.0, &[(0.0, 0.375)][..]),
+            (0.125, 1.0, &[(0.0, 0.25), (1.0, 0.5)][..]),
+            (0.03125, 2.0, &[(0.0, 0.21875), (1.0, 0.46875)][..]),
+            (0.21875, 3.0, &[(1.0, 0.25), (3.0, 0.5)][..]),
+            (0.0, 4.0, &[(1.0, 0.25), (3.0, 0.5)][..]),
+        ] {
+            let frame = particle_emitter_matrix(
+                Vec3::new(0.0, 0.0, z),
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 1.0, 1.0),
+            );
+            trail.update(true, &frame, &spec, 8, dt);
+            let samples: Vec<_> = trail.samples.iter().map(|(p, t)| (p[0].z, *t)).collect();
+            assert_eq!(samples, expected, "dt={dt}, z={z}");
+        }
     }
 
     #[test]
@@ -8227,7 +8276,7 @@ mod tests {
         let older = Vec3::new(0.0, 0.0, 0.0);
         let middle = Vec3::new(0.0, 0.0, 1.0);
         let newer = Vec3::new(0.0, 0.0, 2.0);
-        trail.samples = vec![([older; 2], 0.375), ([middle; 2], 0.25), ([newer; 2], 0.0)];
+        trail.samples = vec![([older; 2], 0.125), ([middle; 2], 0.25), ([newer; 2], 0.5)];
         let spec = EftDynamicStrip {
             life: 0.5,
             sample_ends_only: true,

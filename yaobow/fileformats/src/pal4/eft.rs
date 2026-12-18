@@ -167,6 +167,7 @@ pub struct EftDynamicStrip {
     pub width: f32,
     pub life: f32,
     pub sample_ends_only: bool,
+    pub fps: u32,
     pub color_rgba: [u8; 4],
     pub alpha_blend: bool,
 }
@@ -596,8 +597,12 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             rotate: prop_vec3(node, "Attr_StripSystem_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_StripSystem_Scale", [1.0; 3]),
             width: prop_f32(node, "Attr_StripSystem_Width", 10.0),
-            life: prop_f32(node, "Attr_StripSystem_Life", 0.5).max(0.05),
+            life: prop_f32(node, "Attr_StripSystem_Life", 0.0),
             sample_ends_only: prop_positive_flag(node, "Attr_StripSystem_Sample"),
+            fps: node
+                .get_property_by_name("Attr_StripSystem_Fps")
+                .and_then(|p| p.i32().or_else(|| p.f32().map(|value| value as i32)))
+                .unwrap_or_default() as u32,
             color_rgba: prop_rgba(node, "Attr_StripSystem_Color", [255, 255, 255, 255]),
             alpha_blend: prop_i32(node, "Attr_StripSystem_AlphaBlend", 1) != 0,
         }),
@@ -2076,11 +2081,15 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_strip_reads_authored_endpoint_sampling() {
+    fn dynamic_strip_reads_authored_endpoint_sampling_and_timing() {
         for (value, expected) in [(0, false), (1, true)] {
             let EftObjectKind::DynamicStrip(spec) = decode_oxn_object(&node(
                 "DynamicStripObject",
-                vec![integer("Attr_StripSystem_Sample", value)],
+                vec![
+                    integer("Attr_StripSystem_Sample", value),
+                    float_prop("Attr_StripSystem_Fps", 8.75),
+                    float_prop("Attr_StripSystem_Life", 0.03125),
+                ],
                 vec![],
             ))
             .kind
@@ -2088,6 +2097,8 @@ mod tests {
                 panic!("expected a DynamicStrip object");
             };
             assert_eq!(spec.sample_ends_only, expected);
+            assert_eq!(spec.fps, 8);
+            assert_eq!(spec.life, 0.03125);
         }
     }
 

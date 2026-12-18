@@ -9082,8 +9082,8 @@ submission boundary. The mesh regression checks those positions in
 Yaobow's quad order. Native draws from newest to oldest. In endpoint-only
 mode (`Attr_StripSystem_Sample`), it copies just the newest and oldest
 entries before calculating segment count; 95 of 301 authored flags were
-enabled. U advances
-from `0.5 / texture_width` in steps of `1 / segment_count`, capped at 1.
+enabled. U advances from `0.5 / texture_width` in steps of
+`1 / segment_count`, capped at 1.
 The left edge uses V `0.5 / texture_height`, and the right edge uses 1.
 The draw loop truncates `alpha_byte * remaining_life / life` to a byte.
 The newer pair and the older right vertex use the newer alpha; only the
@@ -9092,11 +9092,19 @@ older left vertex uses the older alpha. Zero alpha stays zero. With a
 endpoint-only submissions yielded alpha bytes `[125, 125, 31, 125]`
 from input 125. A three-sample probe checked draw order and the
 intermediate U of `0.501953125` in ordinary mode.
-Yaobow still derives remaining life from elapsed age; exact lifetime
-rounding, first-sample age, attachment mode and positive FPS gating
-remain separate gaps. All 301 authored
-`Attr_StripSystem_Fps` properties in the 499 shipped EFTs were zero;
-this count excludes weapon HEFs.
+
+The native update (`0x006489e0`) inserts the first pair before aging
+live samples. It subtracts the tick delta from each sample's remaining
+life, stores the result as a float and removes samples at zero or below.
+Pairs admitted later in the same tick start at full life. With a
+0.5-second lifetime and a 0.125-second first tick, the emulated first pair
+had 0.375 seconds left. At nonzero authored FPS the cadence gate opens at
+`elapsed >= 1 / fps` and clears its clock rather than keeping the excess.
+Yaobow now follows this timing for visible strips and ages existing
+samples during smooth stop. All 301 authored `Attr_StripSystem_Fps`
+properties across the 499 shipped EFTs were zero; weapon HEFs were
+excluded. Native attachment, outer visibility transitions and capacity
+are not established by these probes.
 
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
