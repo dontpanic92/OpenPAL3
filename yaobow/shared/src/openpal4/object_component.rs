@@ -158,7 +158,9 @@ impl radiance::comdef::IComponentImpl for Pal4ObjectComponent {
     fn on_loading(&self) -> crosscom::Void {}
     fn on_updating(&self, _delta_sec: f32) -> crosscom::Void {}
     fn on_unloading(&self) {
-        self.effect.borrow_mut().take();
+        if let Some(effect) = self.effect.borrow_mut().take() {
+            effect.release_group();
+        }
         if let Some(quake) = &self.quake {
             quake.borrow_mut().cancel();
         }

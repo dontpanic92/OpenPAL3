@@ -8488,7 +8488,16 @@ Yaobow shares released-root availability between combat and the supported
 draw resources stay scene-local. The shipped `H_077` regression checks
 that a drained field root can back combat playback and a stopped combat
 root can back field playback without reseeding CRT. Unsupported field
-effects and native cache flush behavior across scene teardown remain open.
+effects remain outside this pool.
+
+Native effect-group teardown (`0x0062f260` → `0x00630920`) returns
+attached roots (`0x006309f8`) and then outstanding detach tails
+(`0x00630a70`) to the manager cache. Component unload and combat
+deactivation now retire both kinds immediately, without waiting for
+another object tick or returning already-idle roots twice. The native
+manager shutdown (`0x005b5549` → `0x006359b0`) separately clears the
+cache. The original's special cache reset entry (`0x00635880`) and its
+invocation conditions still need verification.
 
 On ordinary death the actor walks its skill-ID effect tree in ascending
 order, hard-stops each handle, then erases the tree

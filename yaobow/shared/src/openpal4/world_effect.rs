@@ -1420,6 +1420,27 @@ pub(crate) fn advance_scene_effects<'a>(
 }
 
 impl ObjectEffect {
+    pub(super) fn release_group(self) {
+        let (key, remaining) = match &self.kind {
+            EffectKind::Strip(host) => (
+                "H_168",
+                usize::from(host.active.is_some()) + host.retiring.len(),
+            ),
+            EffectKind::Dust(host) => (
+                "H_077",
+                usize::from(host.active.is_some()) + host.draining.len(),
+            ),
+            EffectKind::Wall(host) => (
+                "H_187",
+                usize::from(host.active.is_some()) + host.draining.len(),
+            ),
+        };
+        let mut roots = self.released_roots.borrow_mut();
+        for _ in 0..remaining {
+            roots.release(key.into());
+        }
+    }
+
     pub(crate) fn is_stored(&self) -> bool {
         matches!(self.kind, EffectKind::Strip(_) | EffectKind::Wall(_))
     }
@@ -2162,6 +2183,20 @@ mod tests {
         let mut another_field = make_field();
         another_field.set_active(&field_scene, &another_owner, true);
         assert_eq!(*random.state(), 99, "the GOB can reuse the combat root");
+
+        another_field.set_active(&field_scene, &another_owner, false);
+        field.release_group();
+        another_field.release_group();
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        for expected in [99, 99, 41] {
+            *random.state() = 99;
+            assert!(player.play("H_077", origin, origin, &combat_scene, &loader));
+            assert_eq!(
+                *random.state(),
+                expected,
+                "field teardown returns both roots"
+            );
+        }
     }
 
     #[test]

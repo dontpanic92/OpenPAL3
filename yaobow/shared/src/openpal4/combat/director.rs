@@ -856,7 +856,9 @@ impl IDirectorImpl for Pal4BattleDirector {
     fn deactivate(&self) {
         self.loader.crt_random().set_seed_override(None);
         self.stop_bgm();
-        *self.presentation.borrow_mut() = None;
+        if let Some(mut presentation) = self.presentation.borrow_mut().take() {
+            presentation.eft_player.release_group();
+        }
         if self.pushed_scene.replace(false) {
             let _ = self.scene_manager.pop_scene();
         }

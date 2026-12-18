@@ -4498,6 +4498,21 @@ mod tests {
         *random.state() = 99;
         assert!(player.play(effect, origin, origin, &scene, &loader));
         assert_eq!(*random.state(), 99, "a one-shot can reuse the retired tail");
+
+        player.drain_tag("overlap");
+        player.release_group();
+        assert_eq!(player.active_count(), 0);
+        let next_scene = CoreScene::create();
+        let mut next_player = EftCombatPlayer::default();
+        for expected in [99, 99, 41] {
+            *random.state() = 99;
+            assert!(next_player.play(effect, origin, origin, &next_scene, &loader));
+            assert_eq!(
+                *random.state(),
+                expected,
+                "group teardown returns exactly one active and one detached root"
+            );
+        }
     }
 
     #[test]

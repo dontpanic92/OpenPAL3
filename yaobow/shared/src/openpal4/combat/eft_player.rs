@@ -911,6 +911,15 @@ impl EftCombatPlayer {
         }
     }
 
+    pub(super) fn release_group(&mut self) {
+        let mut roots = std::mem::take(&mut self.active);
+        // 0x630920 releases attached roots before the detached queue.
+        roots.sort_by_key(|root| root.drain.is_some());
+        for root in roots {
+            self.release_instance(root);
+        }
+    }
+
     /// Detach the owner and let the existing objects drain at their last anchor.
     pub(crate) fn drain_tag(&mut self, tag: &str) {
         for inst in &mut self.active {
