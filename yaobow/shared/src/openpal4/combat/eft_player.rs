@@ -1256,6 +1256,7 @@ impl EftCombatPlayer {
             const DYNAMIC_STRIP_SEGMENTS: usize = 24;
             const THUNDER_SEGMENTS: usize = 12;
             let mut sequence = EftSequencePlayback::default();
+            let mut trail = EftDynamicStripTrail::default();
             let (quad_entity, quad_capacity) = match &obj.kind {
                 EftObjectKind::Particle(p) => {
                     let cap = p.max_prt.max(0) as usize;
@@ -1283,13 +1284,14 @@ impl EftCombatPlayer {
                     (ent, cap)
                 }
                 EftObjectKind::DynamicStrip(ds) => {
-                    let ent = build_eft_quad_entity(
+                    let (ent, dims) = build_eft_quad_entity_with_dims(
                         loader,
                         scene,
                         &ds.texture,
                         ds.alpha_blend,
                         DYNAMIC_STRIP_SEGMENTS,
                     );
+                    trail = EftDynamicStripTrail::new(dims);
                     (ent, DYNAMIC_STRIP_SEGMENTS)
                 }
                 EftObjectKind::SequenceAnim(sa) => {
@@ -1394,7 +1396,7 @@ impl EftCombatPlayer {
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
                 rump_accum: 0.0,
                 particles: Vec::new(),
-                trail: EftDynamicStripTrail::default(),
+                trail,
                 sequence,
                 thunder_points: Vec::new(),
                 thunder_timer: 0.0,
@@ -2815,9 +2817,9 @@ fn update_instance(
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_dynamic_strip_quad_mesh(
                     qe,
-                    &obj_rt.trail.samples,
+                    &obj_rt.trail,
                     obj_rt.quad_capacity,
-                    ds.life,
+                    ds,
                     obj_rt.cur_color,
                 );
             }
@@ -3602,9 +3604,17 @@ struct EftDynamicStripTrail {
     samples: Vec<([Vec3; 2], f32)>,
     // The native movement baseline survives expiration of the last sample.
     last_endpoints: Option<[Vec3; 2]>,
+    uv_inset: [f32; 2],
 }
 
 impl EftDynamicStripTrail {
+    fn new((width, height): (u32, u32)) -> Self {
+        Self {
+            uv_inset: [0.5 / width as f32, 0.5 / height as f32],
+            ..Self::default()
+        }
+    }
+
     fn update(
         &mut self,
         visible: bool,
@@ -3645,12 +3655,18 @@ impl EftDynamicStripTrail {
 
 fn update_dynamic_strip_quad_mesh(
     entity: &ComRc<IEntity>,
-    trail: &[([Vec3; 2], f32)],
+    trail: &EftDynamicStripTrail,
     capacity: usize,
-    life: f32,
+    spec: &EftDynamicStrip,
     color_rgba: [f32; 4],
 ) {
-    let seg_count = trail.len().saturating_sub(1).min(capacity);
+    let max_segments = if spec.sample_ends_only {
+        capacity.min(1)
+    } else {
+        capacity
+    };
+    let sample_count = trail.samples.len();
+    let seg_count = sample_count.saturating_sub(1).min(max_segments);
     if seg_count == 0 {
         entity.set_visible(false);
         return;
@@ -3662,12 +3678,17 @@ fn update_dynamic_strip_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let life = life.max(0.05);
-    let base_alpha = if color_rgba[3] <= 0.01 {
-        1.0
-    } else {
-        color_rgba[3]
+    let life = f64::from(spec.life.max(0.05));
+    let argb = pack_argb_f32(color_rgba);
+    let alpha = f64::from(argb >> 24);
+    let rgb = argb & 0x00ff_ffff;
+    let color = |age: f32| {
+        let a = (alpha * (life - f64::from(age)) / life) as u32;
+        rgb | (a << 24)
     };
+    let [u_inset, v_inset] = trail.uv_inset;
+    let step = f64::from(1.0_f32 / seg_count as f32);
+    let u = |i| (f64::from(u_inset) + i as f64 * step).min(1.0) as f32;
 
     ro.as_dyn().update_vertices(&|mut vb| {
         for i in 0..capacity {
@@ -3675,19 +3696,23 @@ fn update_dynamic_strip_quad_mesh(
                 clear_quad_vertices(&mut vb, i);
                 continue;
             }
-            let ([left0, right0], age0) = trail[i];
-            let ([left1, right1], age1) = trail[i + 1];
-            let a0 = ((1.0 - (age0 / life).clamp(0.0, 1.0)) * base_alpha).clamp(0.0, 1.0);
-            let a1 = ((1.0 - (age1 / life).clamp(0.0, 1.0)) * base_alpha).clamp(0.0, 1.0);
-            let col0 = pack_argb_f32([color_rgba[0], color_rgba[1], color_rgba[2], a0]);
-            let col1 = pack_argb_f32([color_rgba[0], color_rgba[1], color_rgba[2], a1]);
-            let u0 = i as f32 / seg_count as f32;
-            let u1 = (i + 1) as f32 / seg_count as f32;
+            let ([left0, right0], age0) = trail.samples[sample_count - 1 - i];
+            let next = if spec.sample_ends_only {
+                0
+            } else {
+                sample_count - 2 - i
+            };
+            let ([left1, right1], age1) = trail.samples[next];
+            let col0 = color(age0);
+            let col1 = color(age1);
+            let u0 = u(i);
+            let u1 = u(i + 1);
             let corners = [
-                (left0, col0, Vec2::new(u0, 0.0)),
-                (left1, col1, Vec2::new(u1, 0.0)),
+                (left0, col0, Vec2::new(u0, v_inset)),
+                (left1, col1, Vec2::new(u1, v_inset)),
                 (right0, col0, Vec2::new(u0, 1.0)),
-                (right1, col1, Vec2::new(u1, 1.0)),
+                // The native writer reuses the newer sample's color on this edge.
+                (right1, col0, Vec2::new(u1, 1.0)),
             ];
             for (c, (pos, argb, uv)) in corners.into_iter().enumerate() {
                 let vi = i * 4 + c;
@@ -8179,19 +8204,79 @@ mod tests {
         }
         let entity = CoreEntity::create("dynamic-strip-edges".into(), false);
         let draw = capture_quad_mesh(&entity, 1);
-        update_dynamic_strip_quad_mesh(&entity, &trail.samples, 1, spec.life, [1.0; 4]);
+        update_dynamic_strip_quad_mesh(&entity, &trail, 1, &spec, [1.0; 4]);
         assert!(entity.visible());
         let vertices = draw.0.borrow();
         // Compare in native pair order; Yaobow's quad interleaves the pairs.
         for (index, expected) in [
-            (0, [-1.0, 0.0, 0.0]),
-            (2, [1.0, 0.0, 0.0]),
-            (1, [0.0, -2.0, 3.0]),
-            (3, [0.0, 2.0, 3.0]),
+            (0, [0.0, -2.0, 3.0]),
+            (2, [0.0, 2.0, 3.0]),
+            (1, [-1.0, 0.0, 0.0]),
+            (3, [1.0, 0.0, 0.0]),
         ] {
             let pos = vertices.position(index).unwrap();
             for (actual, expected) in [pos.x, pos.y, pos.z].into_iter().zip(expected) {
                 assert!((actual - expected).abs() < 1e-5, "{actual} vs {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn eft_dynamic_strip_mesh_matches_native_uvs_and_vertex_alpha() {
+        let mut trail = EftDynamicStripTrail::new((256, 128));
+        let older = Vec3::new(0.0, 0.0, 0.0);
+        let middle = Vec3::new(0.0, 0.0, 1.0);
+        let newer = Vec3::new(0.0, 0.0, 2.0);
+        trail.samples = vec![([older; 2], 0.375), ([middle; 2], 0.25), ([newer; 2], 0.0)];
+        let spec = EftDynamicStrip {
+            life: 0.5,
+            sample_ends_only: true,
+            ..Default::default()
+        };
+        let entity = CoreEntity::create("dynamic-strip-shading".into(), false);
+        let draw = capture_quad_mesh(&entity, 2);
+
+        update_dynamic_strip_quad_mesh(
+            &entity,
+            &trail,
+            2,
+            &EftDynamicStrip {
+                sample_ends_only: false,
+                ..spec.clone()
+            },
+            [1.0; 4],
+        );
+        {
+            let vb = draw.0.borrow();
+            assert_eq!(vb.position(1).unwrap().z, 1.0);
+            assert_eq!(vb.position(5).unwrap().z, 0.0);
+            assert_eq!(vb.tex_coord(1).unwrap().x, 0.5 + 1.0 / 512.0);
+            assert_eq!(vb.tex_coord(4).unwrap().x, 0.5 + 1.0 / 512.0);
+            assert_eq!(vb.tex_coord(5).unwrap().x, 1.0);
+        }
+
+        for (alpha, expected) in [(125u8, [125, 31, 125, 125]), (0, [0; 4])] {
+            let color = [11, 22, 33, alpha].map(|channel| f32::from(channel) / 255.0);
+            update_dynamic_strip_quad_mesh(&entity, &trail, 2, &spec, color);
+            let mut vb = draw.0.borrow_mut();
+            assert_eq!(vb.position(0).unwrap().z, 2.0);
+            assert_eq!(vb.position(1).unwrap().z, 0.0);
+            assert_eq!(vb.position(4).unwrap().z, 0.0);
+            for (index, (alpha, uv)) in expected
+                .into_iter()
+                .zip([
+                    [1.0 / 512.0, 1.0 / 256.0],
+                    [1.0, 1.0 / 256.0],
+                    [1.0 / 512.0, 1.0],
+                    [1.0, 1.0],
+                ])
+                .enumerate()
+            {
+                let tex_coord = vb.tex_coord(index).unwrap();
+                assert_eq!([tex_coord.x, tex_coord.y], uv);
+                vb.set_component(index, VertexComponents::DIFFUSE_ARGB, |argb: &mut u32| {
+                    assert_eq!(*argb, u32::from_be_bytes([alpha, 11, 22, 33]));
+                });
             }
         }
     }

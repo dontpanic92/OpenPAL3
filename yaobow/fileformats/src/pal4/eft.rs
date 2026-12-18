@@ -166,6 +166,7 @@ pub struct EftDynamicStrip {
     pub scale: [f32; 3],
     pub width: f32,
     pub life: f32,
+    pub sample_ends_only: bool,
     pub color_rgba: [u8; 4],
     pub alpha_blend: bool,
 }
@@ -596,6 +597,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             scale: prop_vec3(node, "Attr_StripSystem_Scale", [1.0; 3]),
             width: prop_f32(node, "Attr_StripSystem_Width", 10.0),
             life: prop_f32(node, "Attr_StripSystem_Life", 0.5).max(0.05),
+            sample_ends_only: prop_positive_flag(node, "Attr_StripSystem_Sample"),
             color_rgba: prop_rgba(node, "Attr_StripSystem_Color", [255, 255, 255, 255]),
             alpha_blend: prop_i32(node, "Attr_StripSystem_AlphaBlend", 1) != 0,
         }),
@@ -2071,6 +2073,22 @@ mod tests {
         // wait_mode == 1 waits 0.25s after predecessor (end=2.5) -> start=2.75
         assert!((sched[1].start_time - 2.75).abs() < 1e-5);
         assert!((sched[2].start_time - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn dynamic_strip_reads_authored_endpoint_sampling() {
+        for (value, expected) in [(0, false), (1, true)] {
+            let EftObjectKind::DynamicStrip(spec) = decode_oxn_object(&node(
+                "DynamicStripObject",
+                vec![integer("Attr_StripSystem_Sample", value)],
+                vec![],
+            ))
+            .kind
+            else {
+                panic!("expected a DynamicStrip object");
+            };
+            assert_eq!(spec.sample_ends_only, expected);
+        }
     }
 
     #[test]
