@@ -138,7 +138,7 @@ pub fn convert_with_template(
         let model_metadata = extras
             .as_ref()
             .and_then(|e| e.model_metadata.get(models.len()));
-        let (model, texture_name) = build_model(
+        let (mut model, texture_name) = build_model(
             scene,
             node_indices,
             opts,
@@ -146,12 +146,22 @@ pub fn convert_with_template(
             &mut diagnostics,
             model_metadata,
         )?;
+        for (index, mesh) in model.meshes.iter_mut().enumerate() {
+            if model_metadata
+                .and_then(|m| m.mesh_metadata.get(index))
+                .is_none()
+            {
+                mesh.unknown = textures.len() as u32;
+            }
+        }
         let imported_texture = texture_name
             .as_deref()
             .is_some_and(|name| name.starts_with("_yaobow_import/"));
 
+        let mut colors = vec![0.; 17];
+        colors[..8].fill(1.);
         let mut texture = Mv3Texture {
-            unknown: vec![0.0; 17],
+            unknown: colors,
             // GBK-encode (not UTF-8) each name: `Mv3Texture::names` is
             // read back with `SizedString::to_string` (GBK), so a raw
             // UTF-8-encoded Chinese name would come back corrupted.

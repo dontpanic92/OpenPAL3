@@ -1698,6 +1698,12 @@ fn check_actor_sampling(
         },
     )
     .with_cull(CullMode::None);
+    let mut params = *definition.params();
+    params.ambient = [0.5, 0.25, 0.5, 1.];
+    params.emissive = [0.1, 0.2, 0.3, 0.];
+    params.pal3_actor_diffuse = [0.5, 0.8, 1., 1.];
+    params.pal3_light_sample = Some([0., 0., 100.]);
+    let shaded_definition = definition.clone().with_params(params);
     let material = Rc::new(VulkanMaterial::new(
         &definition,
         device,
@@ -1711,7 +1717,10 @@ fn check_actor_sampling(
     per_frame.set_lighting([1.; 3], &[]);
     let ubo =
         Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame]).unwrap();
-    let unlit_scene = PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
+    let mut unlit_scene =
+        PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
+    unlit_scene.set_lighting([0.1, 0.2, 0.3], &[]);
+    unlit_scene.set_pal3_emissive_factor(0.5);
     let dark_ubo =
         Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[unlit_scene])
             .unwrap();
@@ -1734,13 +1743,48 @@ fn check_actor_sampling(
         ambient: [0.6, 0., 0.],
         attenuation: [2., 0., 0.],
     });
-    for (u, alpha, authored, expected) in [
-        (0.25f32, None, false, [255, 0, 0, 255]),
-        (0.5, None, false, [74, 20, 94, 168]),
-        (0.75, None, false, [20, 40, 60, 80]),
-        (0.5, Some(0.5), false, [47, 30, 77, 124]),
-        (0.25, None, true, [191, 0, 0, 255]),
+    let sample_lights = [
+        SceneLightShading {
+            position: Vec3::new(0., 0., -1.),
+            diffuse: [0.8, 0., 0.],
+            ambient: [0.4, 0., 0.],
+            attenuation: [1., 1., 0.],
+        },
+        SceneLightShading {
+            position: Vec3::new(0., 0., -2.),
+            diffuse: [0.8, 0., 0.],
+            ambient: [0.4, 0., 0.],
+            attenuation: [1., 1., 0.],
+        },
+        SceneLightShading {
+            position: Vec3::new(0., 0., 100.),
+            ..scene_lights[16]
+        },
+    ];
+    for (u, alpha, native_light_count, expected) in [
+        (0.25f32, None, None, [255, 0, 0, 255]),
+        (0.5, None, None, [74, 20, 94, 168]),
+        (0.75, None, None, [20, 40, 60, 80]),
+        (0.5, Some(0.5), None, [47, 30, 77, 124]),
+        (0.25, None, Some(0), [26, 0, 0, 255]),
+        (0.25, None, Some(1), [121, 0, 0, 255]),
+        (0.25, None, Some(2), [147, 0, 0, 255]),
+        (0.25, None, Some(3), [198, 0, 0, 255]),
     ] {
+        let authored = native_light_count.is_some();
+        let material = if authored {
+            Rc::new(VulkanMaterial::new(
+                &shaded_definition,
+                device,
+                allocator,
+                runner,
+                textures,
+                shaders,
+                descriptors,
+            ))
+        } else {
+            material.clone()
+        };
         let mut bytes = vec![];
         for (x, y) in [
             (-1., -1.),
@@ -1778,12 +1822,18 @@ fn check_actor_sampling(
         component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
         entity.set_rendering_component(Some(Rc::new(component)));
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
-        if authored {
+        if let Some(count) = native_light_count {
+            let lights = match count {
+                0 => &[],
+                1 => &scene_lights[16..],
+                2 => &scene_lights[..],
+                _ => &sample_lights[..],
+            };
             frame.prepare_visible_with_quads(
                 &[(object.clone(), Mat44::new_identity())],
                 &[],
                 &[],
-                &scene_lights,
+                lights,
             );
         } else {
             frame.prepare(&[entity]);
@@ -1816,7 +1866,7 @@ fn check_actor_sampling(
                     .iter()
                     .zip(expected)
                     .all(|(&actual, expected)| actual.abs_diff(expected) <= 1),
-                "u={u} alpha={alpha:?} actual={pixel:?} expected={expected:?}"
+                "u={u} alpha={alpha:?} lights={native_light_count:?} actual={pixel:?} expected={expected:?}"
             );
         }
     }

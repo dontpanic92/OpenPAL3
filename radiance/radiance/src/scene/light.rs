@@ -148,8 +148,7 @@ pub struct SceneLighting {
     pub ambient: [f32; 3],
     /// Active point lights.
     pub lights: Vec<SceneLight>,
-    /// Scale of authored emissive RGB when a point light is combined with a
-    /// PAL3 lightmap. Other shaders do not consume this value.
+    /// Scale of authored emissive RGB for PAL3 actor and baked-plus-light draws.
     pub pal3_emissive_factor: f32,
     /// Optional directional sun light. When present, lit shaders add a
     /// Lambert term for it with no attenuation, on top of ambient and the

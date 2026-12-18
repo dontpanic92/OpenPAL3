@@ -342,10 +342,17 @@ pub(crate) fn load_battle_weapon(
             } else {
                 BlendMode::AlphaTest
             };
+            let mut params = *material.params();
+            params
+                .pal3_actor_diffuse
+                .copy_from_slice(&info.unknown_68[..4]);
+            params.tint[3] = params.pal3_actor_diffuse[3];
+            params.ambient.copy_from_slice(&info.unknown_68[4..8]);
+            params.emissive.copy_from_slice(&info.unknown_68[12..16]);
             geometries.push(create_geometry(
                 &mesh.vertices,
                 &info.triangles,
-                material.clone().with_blend(blend),
+                material.clone().with_params(params).with_blend(blend),
                 true,
             ));
         }

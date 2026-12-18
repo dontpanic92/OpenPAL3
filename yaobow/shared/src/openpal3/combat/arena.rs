@@ -1670,6 +1670,7 @@ mod tests {
             let lighting = arena.scene.lighting();
             assert_eq!(lighting.lights.len(), count, "{name}");
             assert!(lighting.lights.iter().all(|light| light.shading.is_some()));
+            assert_eq!(lighting.ambient, [0.2; 3]);
         }
     }
 
@@ -1698,6 +1699,7 @@ mod tests {
         assert!(arena.rest_positions[0].is_some());
         assert!(arena.rest_positions[5].is_some());
         assert!(!arena.scene.lighting().lights.is_empty());
+        assert_eq!(arena.scene.lighting().ambient, [0.2; 3]);
         assert!(entry.advance_to(0.).is_ok());
     }
 }

@@ -20,6 +20,17 @@ pub struct Mv3Texture {
     pub names: Vec<SizedString>,
 }
 
+impl Mv3Texture {
+    /// D3DMATERIAL9 color prefix, read verbatim by gbengine's MV3 material loader.
+    pub fn lighting_colors(&self) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        (
+            self.unknown[..4].try_into().unwrap(),
+            self.unknown[4..8].try_into().unwrap(),
+            self.unknown[12..16].try_into().unwrap(),
+        )
+    }
+}
+
 #[derive(BinRead, BinWrite, Debug, Serialize, Clone)]
 #[brw(little)]
 pub struct Mv3Vertex {
@@ -59,6 +70,7 @@ pub struct Mv3UnknownDataInMesh {
 #[derive(BinRead, BinWrite, Debug, Serialize, Clone)]
 #[brw(little)]
 pub struct Mv3Mesh {
+    /// Index into `Mv3File::textures`; retain the existing serialization key.
     pub unknown: u32,
     pub triangle_count: u32,
     #[br(count = triangle_count)]

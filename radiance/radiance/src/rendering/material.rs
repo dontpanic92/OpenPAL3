@@ -79,6 +79,10 @@ pub struct MaterialParams {
     pub light_colors: [[f32; 4]; 2],
     pub light_ambient: [[f32; 4]; 2],
     pub light_attenuation: [[f32; 4]; 2],
+    /// PAL3 actor diffuse reflectance, independent of runtime RGB tint.
+    pub pal3_actor_diffuse: [f32; 4],
+    /// PAL3 mesh-wide local light selection point, when known.
+    pub pal3_light_sample: Option<[f32; 3]>,
     /// PAL3 particles use strict GREATER; a negative reference disables testing.
     pub alpha_ref: f32,
     /// Per-material scalar uploaded to the fragment shader as
@@ -128,6 +132,8 @@ impl Default for MaterialParams {
             light_colors: [[0.; 4]; 2],
             light_ambient: [[0.; 4]; 2],
             light_attenuation: [[1., 0., 0., 0.]; 2],
+            pal3_actor_diffuse: [1.; 4],
+            pal3_light_sample: None,
             // Alpha-test punch-through threshold (half coverage). Texels
             // below 50% alpha are discarded; the rest are kept. This is how
             // RenderWare 3.x / Gamebox rendered hair, fur, and foliage —
@@ -907,8 +913,7 @@ impl Pal5NormalLitMaterialDef {
 
 /// Builds a PAL3 actor material ([`ShaderProgram::Pal3Actor`]). Same
 /// single-texture setup as [`LitMaterialDef`], but bound to the PAL3-specific
-/// skin shader (≤2 nearest lights, hard N·L clamp, flat ambient) that mirrors
-/// the original `gfxscript/skin_lit*.cg`. Used by PAL3 roles/scenery.
+/// Gouraud shader (up to two ranked point lights and authored material colors).
 /// Vulkan keeps textures straight until sampling, then premultiplies the output.
 pub struct Pal3ActorMaterialDef;
 impl Pal3ActorMaterialDef {

@@ -386,12 +386,12 @@ pub(crate) fn create_animation_from_msh(
                 |path| vfs.open(path).ok(),
             );
             let mut params = *definition.params();
-            for i in 0..4 {
-                params.tint[i] *= material.diffuse[i];
-            }
-            for i in 0..3 {
-                params.ambient[i] *= material.ambient[i];
-            }
+            params.pal3_actor_diffuse = material.diffuse;
+            params.tint[3] = material.diffuse[3];
+            params.ambient = material.ambient;
+            params.emissive = material.emissive;
+            // MSH initializes its mesh-level sample vector at +0xfc to zero.
+            params.pal3_light_sample = Some([0.; 3]);
             let mut positions = vec![];
             let mut normals = vec![];
             let mut uv = vec![];

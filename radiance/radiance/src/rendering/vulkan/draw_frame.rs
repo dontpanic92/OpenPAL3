@@ -156,7 +156,11 @@ impl DrawFrame {
                         ShaderProgram::Pal3Actor | ShaderProgram::Pal3Geom
                     ))
             {
-                let center = object.local_centroid();
+                let center = object
+                    .material()
+                    .params()
+                    .pal3_light_sample
+                    .unwrap_or_else(|| object.local_centroid());
                 let point = Vec3::new(
                     world[0][0] * center[0]
                         + world[0][1] * center[1]

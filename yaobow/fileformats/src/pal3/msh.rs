@@ -65,6 +65,7 @@ pub struct KeyFrame {
 pub struct Material {
     pub diffuse: [f32; 4],
     pub ambient: [f32; 4],
+    pub emissive: [f32; 4],
     pub textures: [String; 4],
 }
 
@@ -348,7 +349,9 @@ pub fn read_materials(bytes: &[u8]) -> io::Result<Vec<Material>> {
     for _ in 0..count {
         let diffuse = reader.floats()?;
         let ambient = reader.floats()?;
-        reader.take(36)?;
+        reader.take(16)?;
+        let emissive = reader.floats()?;
+        reader.take(4)?;
         let mut textures = std::array::from_fn(|_| String::new());
         for texture in &mut textures {
             *texture = reader.string()?;
@@ -356,6 +359,7 @@ pub fn read_materials(bytes: &[u8]) -> io::Result<Vec<Material>> {
         materials.push(Material {
             diffuse,
             ambient,
+            emissive,
             textures,
         });
     }
@@ -493,13 +497,16 @@ mod tests {
         word(&mut bytes, 100);
         word(&mut bytes, 1);
         floats(&mut bytes, &[0.25, 0.5, 0.75, 1., 1., 0.5, 0.25, 1.]);
-        bytes.extend([0; 36]);
+        bytes.extend([0; 16]);
+        floats(&mut bytes, &[0.2, 0.3, 0.4, 0.]);
+        bytes.extend([0; 4]);
         for name in ["skin.tga", "", "detail.tga", ""] {
             string(&mut bytes, name);
         }
         let material = read_materials(&bytes).unwrap().remove(0);
         assert_eq!(material.diffuse, [0.25, 0.5, 0.75, 1.]);
         assert_eq!(material.ambient, [1., 0.5, 0.25, 1.]);
+        assert_eq!(material.emissive, [0.2, 0.3, 0.4, 0.]);
         assert_eq!(material.textures, ["skin.tga", "", "detail.tga", ""]);
     }
 }

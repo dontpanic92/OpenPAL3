@@ -1439,9 +1439,9 @@ impl RoleController {
             ),
         };
         let previous = self.entity.get_rendering_component();
-        let (loaded_clip, next_state, animation) = if let Some(anim) =
-            self.asset_mgr
-                .load_role_anim(self.entity.clone(), model, &preferred_clip)
+        let (loaded_clip, next_state, animation) = if let Some(anim) = self
+            .asset_mgr
+            .load_role_anim(self.entity.clone(), model, &preferred_clip)
         {
             (preferred_clip, preferred_state, anim)
         } else if preferred_clip != self.idle_anim_name {
@@ -1711,31 +1711,54 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
     let mv3file = read_mv3(&mut Cursor::new(vfs.read_to_end(&path)?))?;
     let mut frames = vec![];
 
-    for model_index in 0..mv3file.models.len() {
-        let model = &mv3file.models[model_index];
-        let mut texture_path = path.as_ref().to_owned();
-        texture_path.pop();
-        let texture_index = if model_index < mv3file.texture_count as usize {
-            model_index
-        } else {
-            0
-        };
+    // Both the native light selector and the role bounds use the union of the
+    // file's model boxes, independent of the current morph pose or subset.
+    let bounds = mv3file.models.first().map(|first| {
+        let mut min = Vec3::new(-first.aabb_max[0], first.aabb_min[1], -first.aabb_max[2]);
+        let mut max = Vec3::new(-first.aabb_min[0], first.aabb_max[1], -first.aabb_min[2]);
+        for model in mv3file.models.iter().skip(1) {
+            min.x = min.x.min(-model.aabb_max[0]);
+            min.y = min.y.min(model.aabb_min[1]);
+            min.z = min.z.min(-model.aabb_max[2]);
+            max.x = max.x.max(-model.aabb_min[0]);
+            max.y = max.y.max(model.aabb_max[1]);
+            max.z = max.z.max(-model.aabb_min[2]);
+        }
+        (min, max)
+    });
+    let light_sample = bounds.map(|(min, max)| {
+        [
+            0.5 * (min.x + max.x),
+            0.5 * (min.y + max.y),
+            0.5 * (min.z + max.z),
+        ]
+    });
 
-        texture_path.push(
-            mv3file.textures[texture_index].names[0]
-                .to_string()
-                .unwrap(),
-        );
-
-        // MV3 actor textures (PAL3 roles) typically rely on alpha cutout
-        // for hair / eye fringes. Keep the default `BlendMode::AlphaTest`.
-        // Use the dynamically-lit material so scene lights (`.lgt`) shade the
-        // actor per-pixel; the geometry builder supplies per-frame normals.
-        let material = Pal3ActorMaterialDef::create(texture_path.to_str().unwrap(), |name| {
-            vfs.open(name).ok()
-        });
-        for mesh_index in 0..model.mesh_count as usize {
-            frames.push(create_geometry_frames(model, mesh_index, &material))
+    for model in &mv3file.models {
+        for (mesh_index, mesh) in model.meshes.iter().enumerate() {
+            let authored = mv3file.textures.get(mesh.unknown as usize).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Invalid MV3 material index {} in {}",
+                    mesh.unknown,
+                    path.as_ref().display()
+                )
+            })?;
+            let texture_path = path.as_ref().with_file_name(authored.names[0].to_string()?);
+            let material = Pal3ActorMaterialDef::create(&texture_path.to_string_lossy(), |name| {
+                vfs.open(name).ok()
+            });
+            let (diffuse, ambient, emissive) = authored.lighting_colors();
+            let mut params = *material.params();
+            params.pal3_actor_diffuse = diffuse;
+            params.tint[3] = diffuse[3];
+            params.ambient = ambient;
+            params.emissive = emissive;
+            params.pal3_light_sample = light_sample;
+            frames.push(create_geometry_frames(
+                model,
+                mesh_index,
+                &material.with_params(params),
+            ));
         }
     }
 
@@ -1783,20 +1806,8 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
             ),
         }
     }
-    // MV3 bounds are already in world units, unlike its packed frame vertices.
-    // Reflect X/Z exactly as the frame parser does.
-    if let Some(first) = mv3file.models.first() {
-        let mut min = Vec3::new(-first.aabb_max[0], first.aabb_min[1], -first.aabb_max[2]);
-        let mut max = Vec3::new(-first.aabb_min[0], first.aabb_max[1], -first.aabb_min[2]);
-        for model in mv3file.models.iter().skip(1) {
-            min.x = min.x.min(-model.aabb_max[0]);
-            min.y = min.y.min(model.aabb_min[1]);
-            min.z = min.z.min(-model.aabb_max[2]);
-            max.x = max.x.max(-model.aabb_min[0]);
-            max.y = max.y.max(model.aabb_max[1]);
-            max.z = max.z.max(-model.aabb_min[2]);
-        }
-        animated_mesh.set_model_bounds((min, max));
+    if let Some(bounds) = bounds {
+        animated_mesh.set_model_bounds(bounds);
     }
     animated_mesh.set_morph_targets(morph_targets, hold_time);
     animated_mesh.set_animation_events(events);

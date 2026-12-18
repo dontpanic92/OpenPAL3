@@ -31,6 +31,9 @@ use super::scene::create_animated_mesh_from_mv3;
 use super::scene::create_entity_from_cvd_model;
 use super::scene::create_mv3_entity;
 
+// gbGfxManager's default ambient in both PAL3 and PAL3A.
+const PAL3_SCENE_AMBIENT: [f32; 3] = [0.2; 3];
+
 pub(super) fn world_emissive_factor(cpk_name: &str, is_night: bool) -> f32 {
     // Original scene policy: PAL3 0x423540, PAL3A 0x4239a9.
     if is_night
@@ -225,15 +228,6 @@ impl AssetManager {
     /// preferred, falling back to the base `.lgt`. Missing or unreadable files
     /// fall back to an ambient-only environment so actors stay visible.
     fn load_lgt(&self, cpk_name: &str, scn_base_name: &str, is_night: bool) -> SceneLighting {
-        // A modest ambient floor so surfaces facing away from every light are
-        // not pure black; dimmer at night. Kept neutral (not blue-tinted) so
-        // actors aren't pushed cool against warm interiors.
-        let ambient = if is_night {
-            [0.10, 0.10, 0.10]
-        } else {
-            [0.10, 0.10, 0.10]
-        };
-
         let base_folder = self.scene_path.join(cpk_name).join(scn_base_name);
         let mut candidate_paths = vec![];
         if is_night {
@@ -252,7 +246,7 @@ impl AssetManager {
             .find_map(|path| self.read_lgt_lights(path).map(|lights| (path, lights)))
             .unwrap_or_else(|| (&base_folder, vec![]));
 
-        let mut lighting = SceneLighting::new(ambient, lights);
+        let mut lighting = SceneLighting::new(PAL3_SCENE_AMBIENT, lights);
         lighting.pal3_emissive_factor = world_emissive_factor(cpk_name, is_night);
         log::info!(
             "PAL3 .lgt loaded from {}: {} lights, ambient {:?}",
@@ -265,11 +259,9 @@ impl AssetManager {
 
     pub(crate) fn load_battle_lighting(&self, arena_model_path: &Path) -> SceneLighting {
         let path = arena_model_path.with_extension("lgt");
-        let Some(lights) = self.read_lgt_lights(&path) else {
-            return SceneLighting::default();
-        };
         SceneLighting {
-            lights,
+            ambient: PAL3_SCENE_AMBIENT,
+            lights: self.read_lgt_lights(&path).unwrap_or_default(),
             ..SceneLighting::default()
         }
     }
