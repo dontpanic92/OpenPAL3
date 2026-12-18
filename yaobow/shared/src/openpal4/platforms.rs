@@ -240,7 +240,6 @@ enum ScriptPlatformPhase {
 
 pub(crate) struct ScriptPlatform {
     function: String,
-    wait: bool,
     delay: f32,
     remaining: i32,
     phase: ScriptPlatformPhase,
@@ -306,7 +305,6 @@ impl ScriptPlatform {
         }
         Some(Self {
             function,
-            wait: get_i32(Task::SCRIPT_WAIT) == Some(1),
             delay,
             remaining: integer(Fixed::RESEARCH_NUM, -1),
             phase: ScriptPlatformPhase::Idle,
@@ -327,7 +325,7 @@ impl ScriptPlatform {
         self.phase = ScriptPlatformPhase::Idle;
     }
 
-    fn advance(&mut self, delta_sec: f32, scripts_running: bool) -> Option<String> {
+    fn advance(&mut self, delta_sec: f32) -> Option<String> {
         if !delta_sec.is_finite() || delta_sec <= 0. {
             return None;
         }
@@ -335,15 +333,11 @@ impl ScriptPlatform {
             ScriptPlatformPhase::Waiting(clock) => {
                 *clock += delta_sec;
                 if *clock > self.delay {
-                    self.phase = if self.wait {
-                        ScriptPlatformPhase::Running
-                    } else {
-                        ScriptPlatformPhase::Settling
-                    };
+                    self.phase = ScriptPlatformPhase::Running;
                     return Some(self.function.clone());
                 }
             }
-            ScriptPlatformPhase::Running if !scripts_running => {
+            ScriptPlatformPhase::Running => {
                 self.phase = ScriptPlatformPhase::Settling;
             }
             ScriptPlatformPhase::Settling => self.phase = ScriptPlatformPhase::Idle,
@@ -454,7 +448,7 @@ pub(crate) fn enable_camera_clip(entity: &ComRc<IEntity>) -> bool {
 }
 
 impl ScriptVm<Pal4VmContext> {
-    pub(crate) fn tick_platform_scripts(&mut self, delta_sec: f32) {
+    pub(crate) fn tick_platform_scripts(&mut self, delta_sec: f32, script_present: bool) {
         let (entities, module) = {
             let scene = self.vm_context().scene.borrow();
             (
@@ -475,11 +469,9 @@ impl ScriptVm<Pal4VmContext> {
                 continue;
             }
             if let Some(program) = component.platform_script.as_ref() {
-                let function = program
-                    .borrow_mut()
-                    .advance(delta_sec, self.has_task_scripts());
+                let function = program.borrow_mut().advance(delta_sec);
                 if let Some(function) = function {
-                    self.start_task_script(module.clone(), &function);
+                    self.start_gob_task_script(module.clone(), &function, script_present);
                 }
             }
         }

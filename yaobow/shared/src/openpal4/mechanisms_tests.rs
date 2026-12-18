@@ -688,13 +688,12 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
 }
 
 #[test]
-fn multi_stage_timer_waits_for_script_and_repeats_all_stages() {
+fn multi_stage_timer_repeats_without_waiting_for_qualified_script() {
     let mut timer = ObjectTimer {
         tasks: vec![
             TimerTask {
                 kind: TimerTaskKind::Script {
                     func: "stage_a".into(),
-                    wait_for_script: false,
                 },
                 wait: 0.,
             },
@@ -708,7 +707,6 @@ fn multi_stage_timer_waits_for_script_and_repeats_all_stages() {
             TimerTask {
                 kind: TimerTaskKind::Script {
                     func: "stage_b".into(),
-                    wait_for_script: true,
                 },
                 wait: 0.,
             },
@@ -730,23 +728,19 @@ fn multi_stage_timer_waits_for_script_and_repeats_all_stages() {
         action_ready: true,
     };
 
-    let mut running_b_ticks = 0usize;
+    let random = Pal4CrtRandom::new();
+    random.set_seed_override(Some(0));
+    *random.state() = 1;
     let mut fired = Vec::new();
-    for tick in 0..45 {
-        let actions = timer.advance_with_scripts(0.25, &Pal4CrtRandom::new(), |name| {
-            if name == "stage_b" && running_b_ticks > 0 {
-                running_b_ticks -= 1;
-                true
-            } else {
-                false
-            }
-        });
+    for tick in 0..=20 {
+        let actions = timer.advance_tasks(0.25, &random);
+        match tick {
+            0 | 12 => assert_eq!(*random.state(), 0xc823_f683),
+            13 => assert_eq!(*random.state(), 0xe784_7115),
+            _ => {}
+        }
         for action in actions {
             if let TimerAction::Script(name) = action {
-                if name == "stage_b" {
-                    // Hold stage_b active for 3 ticks before letting the trailing wait start.
-                    running_b_ticks = 3;
-                }
                 fired.push((tick, name));
             }
         }
@@ -759,19 +753,12 @@ fn multi_stage_timer_waits_for_script_and_repeats_all_stages() {
     // tick 3: wait 0.5 starts
     // tick 4..5: elapsed=0.25, 0.50 (<= 0.5)
     // tick 6: elapsed=0.75 (> 0.5) -> wait finishes
-    // tick 7: stage_b starts (running_b_ticks=3)
-    // tick 8,9,10: stage_b stays Running while script is running
-    // tick 11: stage_b finishes
-    // tick 12: wait 0.25 starts
-    // tick 13: elapsed=0.25 (<= 0.25)
-    // tick 14: elapsed=0.50 (> 0.25) -> wait finishes
-    // tick 15: all Finished -> settling
-    // tick 16: settling -> restart
-    // tick 17: stage_a starts (2nd cycle!)
+    // tick 7: stage_b starts; its task finishes at the next poll.
+    // ticks 9..11: trailing wait; ticks 12..13: settle and restart.
     assert_eq!(fired[0], (1, "stage_a".into()));
     assert_eq!(fired[1], (7, "stage_b".into()));
-    assert_eq!(fired[2], (17, "stage_a".into()));
-    assert_eq!(fired[3], (23, "stage_b".into()));
+    assert_eq!(fired[2], (14, "stage_a".into()));
+    assert_eq!(fired[3], (20, "stage_b".into()));
 }
 
 #[test]
@@ -838,7 +825,7 @@ fn original_m10_10_multi_stage_timers_admit_all_three_and_schedule_natively() {
         }
         let mut seen = Vec::new();
         for _ in 0..80 {
-            for action in timer.advance_with_scripts(0.1, &Pal4CrtRandom::new(), |_| false) {
+            for action in timer.advance_tasks(0.1, &Pal4CrtRandom::new()) {
                 if let TimerAction::Script(func) = action {
                     seen.push(func);
                 }

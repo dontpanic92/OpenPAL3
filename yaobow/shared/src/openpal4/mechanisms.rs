@@ -1564,7 +1564,7 @@ pub(crate) fn stored_flag_activation_target(entity: &ComRc<IEntity>) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 enum TimerTaskKind {
     Wait { duration: f32, max_duration: f32 },
-    Script { func: String, wait_for_script: bool },
+    Script { func: String },
     Activate { target: String },
 }
 
@@ -1682,10 +1682,7 @@ impl ObjectTimer {
                         return None;
                     }
                     has_action = true;
-                    TimerTaskKind::Script {
-                        func,
-                        wait_for_script: script_wait == 1,
-                    }
+                    TimerTaskKind::Script { func }
                 }
                 15 => {
                     if task.get_property(Task::ACTIVE_OBJECT_CTRL)?.value_i32()? != 1 {
@@ -1824,17 +1821,12 @@ impl ObjectTimer {
 
     #[cfg(test)]
     fn advance(&mut self, delta: f32) -> Option<TimerAction> {
-        self.advance_with_scripts(delta, &Pal4CrtRandom::new(), |_| false)
+        self.advance_tasks(delta, &Pal4CrtRandom::new())
             .into_iter()
             .next()
     }
 
-    fn advance_with_scripts(
-        &mut self,
-        delta: f32,
-        random: &Pal4CrtRandom,
-        mut is_script_running: impl FnMut(&str) -> bool,
-    ) -> Vec<TimerAction> {
+    fn advance_tasks(&mut self, delta: f32, random: &Pal4CrtRandom) -> Vec<TimerAction> {
         if !delta.is_finite() || delta <= 0. || !self.render_ready || !self.action_ready {
             return Vec::new();
         }
@@ -1876,16 +1868,12 @@ impl ObjectTimer {
                         clocks[index].advance(index, prev, delta, task.wait, Some(target_duration));
                     }
                 }
-                TimerTaskKind::Script {
-                    func,
-                    wait_for_script,
-                } => {
+                TimerTaskKind::Script { func } => {
                     if clocks[index].phase == TaskPhase::Running {
                         clocks[index].clock += delta;
-                        if !*wait_for_script || !is_script_running(func) {
-                            clocks[index].phase = TaskPhase::Finished;
-                            clocks[index].finished_at = clocks[index].clock;
-                        }
+                        // Native polls the bare group key, not the queued callback's qualified name.
+                        clocks[index].phase = TaskPhase::Finished;
+                        clocks[index].finished_at = clocks[index].clock;
                     } else if clocks[index].phase == TaskPhase::Waiting
                         && matches!(
                             clocks[index].advance(index, prev, delta, task.wait, None),
@@ -2679,7 +2667,7 @@ impl Pal4VmContext {
 }
 
 impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
-    pub(crate) fn tick_timer_tasks(&mut self, delta_sec: f32) {
+    pub(crate) fn tick_timer_tasks(&mut self, delta_sec: f32, script_present: bool) {
         let (entities, module) = {
             let scene = self.vm_context().scene.borrow();
             (
@@ -2699,17 +2687,11 @@ impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
             let Some(timer) = component.inner::<Pal4ObjectComponent>().timer.as_ref() else {
                 continue;
             };
-            let actions = {
-                let mut timer = timer.borrow_mut();
-                timer.advance_with_scripts(delta_sec, &random, |script| {
-                    self.task_script_running(&module, script)
-                })
-            };
+            let actions = timer.borrow_mut().advance_tasks(delta_sec, &random);
             for action in actions {
                 match action {
                     TimerAction::Script(script) => {
-                        self.start_task_script(module.clone(), &script);
-                        log::debug!("PAL4 timer script: {} -> {}", entity.name(), script);
+                        self.start_gob_task_script(module.clone(), &script, script_present);
                     }
                     TimerAction::Activate(target) => {
                         if self.vm_context().activate_object(&target, true) {

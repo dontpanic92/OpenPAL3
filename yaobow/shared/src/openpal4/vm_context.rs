@@ -16,7 +16,7 @@ use radiance::{
     utils::{act_drop::ActDrop, interp_value::InterpValue},
 };
 
-use crate::scripting::angelscript::ScriptModule;
+use crate::scripting::angelscript::{ScriptModule, ScriptVm};
 use crate::ui::dialog_box::{AvatarPosition, DialogBox};
 
 /// Dependency-free dialog snapshot used by external observers
@@ -241,6 +241,10 @@ struct TimeScript {
     elapsed_sec: f32,
 }
 
+fn world_script_dispatch_allowed(player_locked: bool, script_present: bool) -> bool {
+    !player_locked || !script_present
+}
+
 impl TimeScript {
     fn advance(
         &mut self,
@@ -253,10 +257,29 @@ impl TimeScript {
         self.elapsed_sec = elapsed as f32;
         if elapsed >= f64::from(self.period_sec) {
             self.elapsed_sec = 0.;
-            (!player_locked || !script_present).then(|| self.function.clone())
+            world_script_dispatch_allowed(player_locked, script_present)
+                .then(|| self.function.clone())
         } else {
             None
         }
+    }
+}
+
+impl ScriptVm<Pal4VmContext> {
+    pub(crate) fn start_gob_task_script(
+        &mut self,
+        module: Rc<RefCell<ScriptModule>>,
+        function: &str,
+        script_present: bool,
+    ) -> bool {
+        if !world_script_dispatch_allowed(
+            self.vm_context().is_player_locked(),
+            script_present || !self.is_idle(),
+        ) {
+            // A denied task completes without launching its callback.
+            return true;
+        }
+        self.start_task_script(module, function)
     }
 }
 

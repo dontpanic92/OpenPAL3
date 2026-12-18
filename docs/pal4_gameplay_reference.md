@@ -4193,7 +4193,7 @@ has been partially enabled.
 
 All 127 original single-task `(2)` floating programs are now eligible:
 115 M08/2-4 recovery surfaces and 12 M15/2 visibility-puzzle surfaces.
-116 tasks wait for their script group; 11 launch without waiting. The
+116 tasks author `script_wait=1`; the other 11 author `script_wait=0`. The
 three start-relative waits have no predecessor and the same zero-delay
 readiness as the finish-relative singleton tasks. Registration still requires
 actual rigid-mesh geometry and a resolvable scene script function. Tilted
@@ -4204,10 +4204,17 @@ during the earlier GOB stage.
 
 Native dispatcher `0x0059f957` creates task 2 and configures it through
 `0x00598040`. Startup `0x00597df0` registers a separate script context
-under `palGameOMTask_script`, with a function-qualified name to suppress
-duplicate active entries (`0x007dc8f0`). Nonwaiting tasks complete at
-startup; waited tasks poll group status through `0x00597ff0` /
-`0x007dd320`. Boarding is an edge, not a continuous proximity trigger:
+as `palGameOMTask_script[function]` to suppress duplicate entries
+(`0x007dc8f0`). Startup skips dispatch and marks the task done only when
+the player controller is locked and a script context is present (assuming
+a valid configured task). Nonwaiting tasks also set the completion flag at
+startup; waited tasks poll the **bare** `palGameOMTask_script` key through
+`0x00597ff0` / `0x007dd320`. Executing the native poll with a live qualified
+entry and then a live bare entry confirmed that only the bare entry holds
+the task open. The group observes the flag on its next update, so the
+qualified callback can outlive either task variant. This applies to the
+modeled boarding, timer, and item-activation paths; their callbacks are
+queued for the next script tick. Boarding is an edge, not a continuous proximity trigger:
 `0x0059cf10` starts touch-type-0 programs only on first contact, and
 leaving (`0x0059cf80`) only clears boarding. Script contexts are independent
 of the task object's running flag: resetting/disabled polling does not
@@ -4241,7 +4248,7 @@ are not claimed as visual parity.
 
 M15 `func7022` calls the original shared `func7021`, which reads and changes
 object visibility and plays the matching switch sounds. The acceptance test
-checks all 127 functions, waited/nonwaited counts and both recovered callback
+checks all 127 functions and both recovered callback
 families while continuing to reject the M14 controller compound.
 
 Executing the original visibility helper also exposed a VM call-frame bug:
@@ -6077,15 +6084,16 @@ The remaining activation census is not just a collection of task15 target
 toggles. M17/5 `blue`, `red` and `yellow` have complete `[15,15,15,2]`
 programs: consume three properties3252,3250 and3251 respectively, activate
 the corresponding three `*Ball01..03` rendered generic objects, and wait
-for original `func7001`. Their sources are nonstored, manual, nonrepeating
+according to the authored flag on original `func7001`. Their sources are nonstored, manual, nonrepeating
 and single-use per scene visit; the nine sphere targets are stored.
 
 `item_activation.rs` supplies this bounded program's strict clocks, atomic
 item checks, native item feedback and consumption, physical/named/scripted
-dispatch, cancellation without count refunds and independent waited task
-context. Task15 completes during startup; task2 starts its script on its
-first update and waits for that module/function's task root, not unrelated
-scripts. Generic AngelScript continuations are not serializable: saves
+dispatch, cancellation without count refunds and an independent script
+context. Task15 completes during startup; task2 queues its callback at
+startup and finishes on its next update because the bare status key does
+not match the qualified context. A blocked dispatch still settles without
+refunding the items. Generic AngelScript continuations are not serializable: saves
 are explicitly rejected before capture/publication while such a program
 or its callback is running. The agent reports409 rather than claiming the
 save succeeded. This does not change forced saves for existing controllers.
@@ -7862,8 +7870,8 @@ multi-stage alternating `Task 19` (`TimeWait`), `Task 2` (`Script`, both
 
 - **`M10/10` admission:** Admits `calCloseDoor` (`[19, 2, 19, 2, 19, 2]`,
   `func7010..func7012`), `calOpenDoor` (`[2, 19, 2, 19, 2, 19]`,
-  `func7007..func7009` with `script_wait=1` on `func7009` polled via
-  `ScriptVm::task_script_running`), and `calTreasure`
+  `func7007..func7009` with `script_wait=1` on `func7009`, which does not
+  hold the group for the qualified callback), and `calTreasure`
   (`[19, 2, 19, 2, 19, 2, 19]`, `func7013..func7015`). Extends
   `ObjectTimer::action_available`'s allowlist with the five already-implemented
   sysfns used by `M10.csb` (`giOBJBlendOut`, `giOBJBlendIn`, `giGOBSetPosition`,

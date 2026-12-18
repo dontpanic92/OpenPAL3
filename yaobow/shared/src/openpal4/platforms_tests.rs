@@ -1264,7 +1264,6 @@ fn original_linear_platforms_are_complete_and_other_task_families_stay_gated() {
 fn boarding_program_waits_strictly_deduplicates_board_edges_and_settles() {
     let mut program = ScriptPlatform {
         function: "board".into(),
-        wait: true,
         delay: 0.2,
         remaining: 2,
         phase: ScriptPlatformPhase::Idle,
@@ -1272,15 +1271,14 @@ fn boarding_program_waits_strictly_deduplicates_board_edges_and_settles() {
     program.board();
     program.board();
     assert_eq!(program.remaining, 1);
-    assert!(program.advance(0.2, false).is_none());
-    assert_eq!(program.advance(0.1, false).as_deref(), Some("board"));
+    assert!(program.advance(0.2).is_none());
+    assert_eq!(program.advance(0.1).as_deref(), Some("board"));
     program.board();
     assert_eq!(program.remaining, 1);
-    assert!(program.advance(1., true).is_none());
     assert!(matches!(program.phase, ScriptPlatformPhase::Running));
-    program.advance(0.1, false);
+    program.advance(0.1);
     assert!(matches!(program.phase, ScriptPlatformPhase::Settling));
-    program.advance(0.1, false);
+    program.advance(0.1);
     program.board();
     assert_eq!(program.remaining, 0);
     program.reset();
@@ -1288,15 +1286,15 @@ fn boarding_program_waits_strictly_deduplicates_board_edges_and_settles() {
     assert!(matches!(program.phase, ScriptPlatformPhase::Idle));
 
     program.remaining = -1;
-    program.wait = false;
     program.board();
-    assert_eq!(program.advance(0.3, true).as_deref(), Some("board"));
-    program.advance(0.1, true);
+    assert_eq!(program.advance(0.3).as_deref(), Some("board"));
+    program.advance(0.1);
+    program.advance(0.1);
     assert!(matches!(program.phase, ScriptPlatformPhase::Idle));
     program.board();
     assert!(matches!(program.phase, ScriptPlatformPhase::Waiting(_)));
     program.reset();
-    assert!(program.advance(1., false).is_none());
+    assert!(program.advance(1.).is_none());
 }
 
 #[test]
@@ -1307,7 +1305,6 @@ fn original_boarding_platforms_have_complete_programs_and_script_entries() {
     use fileformats::{binrw::BinRead, pal4::gob::GobFile};
     let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
     let mut accepted = 0;
-    let mut waited = 0;
     let mut start_relative = 0;
     for (scene, blocks) in [("M08", vec!["2", "3", "4"]), ("M15", vec!["2"])] {
         let script = ScriptModule::read_from_buffer(
@@ -1327,7 +1324,6 @@ fn original_boarding_platforms_have_complete_programs_and_script_entries() {
                     assert!(supported_platform(entry, GobObjectType::FLOAT, false));
                     assert!(script.functions.iter().any(|f| f.name == program.function));
                     accepted += 1;
-                    waited += usize::from(program.wait);
                     for property in &entry.parameters {
                         if let GobProperty::GobPropertyObjectArray(array) = property {
                             if property.name().starts_with(Machine::TASK_LIST_PREFIX) {
@@ -1385,7 +1381,7 @@ fn original_boarding_platforms_have_complete_programs_and_script_entries() {
             }
         }
     }
-    assert_eq!((accepted, waited, start_relative), (127, 116, 3));
+    assert_eq!((accepted, start_relative), (127, 3));
     let bytes = vfs
         .read_to_end("/gamedata/scenedata/M14/3/GameObjs.gob")
         .unwrap();

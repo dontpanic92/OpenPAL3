@@ -969,7 +969,7 @@ impl IDirectorImpl for OpenPAL4Director {
 
         // palScriptExe resumes existing scripts before the scene's GOB and
         // EFT updates. GOB task callbacks queued below wait for the next tick.
-        let can_start_scene_script = {
+        let (can_start_scene_script, script_present) = {
             let mut vm = self.vm.borrow_mut();
             let was_idle = vm.is_idle();
             let selected = !was_idle
@@ -989,7 +989,7 @@ impl IDirectorImpl for OpenPAL4Director {
                     vm.queue_time_script(module, &function);
                 }
             }
-            was_idle && vm.is_idle()
+            (was_idle && vm.is_idle(), script_present)
         };
 
         self.vm
@@ -1000,6 +1000,13 @@ impl IDirectorImpl for OpenPAL4Director {
             .advance_world_mechanisms(effective_dt);
 
         self.vm.borrow_mut().vm_context_mut().update(effective_dt);
+
+        {
+            let mut vm = self.vm.borrow_mut();
+            vm.tick_platform_scripts(motion_dt, script_present);
+            vm.tick_timer_tasks(motion_dt, script_present);
+            vm.tick_item_activations(motion_dt, script_present);
+        }
 
         if can_start_scene_script {
             // Establish the scene's default ("baseline") BGM before any
@@ -1039,9 +1046,6 @@ impl IDirectorImpl for OpenPAL4Director {
 
         radiance::perf::time("pal4.vm.execute_total_ns", || {
             let mut vm = self.vm.borrow_mut();
-            vm.tick_platform_scripts(motion_dt);
-            vm.tick_timer_tasks(motion_dt);
-            vm.tick_item_activations(motion_dt);
             let pending_scripts = vm.vm_context_mut().take_pending_task_scripts();
             if !pending_scripts.is_empty() {
                 let module = vm.vm_context().scene.borrow().module.clone();

@@ -29,7 +29,6 @@ pub(crate) struct ItemActivation {
     waits: [f32; 4],
     remaining: i32,
     clocks: Option<[MotionTaskClock; 4]>,
-    script_started: bool,
 }
 
 enum Action {
@@ -141,7 +140,6 @@ impl ItemActivation {
             waits,
             remaining: 1,
             clocks: None,
-            script_started: false,
         }))
     }
 
@@ -164,11 +162,10 @@ impl ItemActivation {
         state.remove_equipment(id, count);
         self.remaining -= 1;
         self.clocks = Some([MotionTaskClock::new(); 4]);
-        self.script_started = false;
         Ok(true)
     }
 
-    fn advance(&mut self, delta: f32, script_running: bool) -> Vec<Action> {
+    fn advance(&mut self, delta: f32) -> Vec<Action> {
         let mut actions = Vec::new();
         if !self.ready || !delta.is_finite() || delta <= 0. {
             return actions;
@@ -189,13 +186,8 @@ impl ItemActivation {
             }
             if index == 3 && clocks[index].phase == TaskPhase::Running {
                 clocks[index].clock += delta;
-                if !self.script_started {
-                    self.script_started = true;
-                    actions.push(Action::Script);
-                } else if !script_running {
-                    clocks[index].phase = TaskPhase::Finished;
-                    clocks[index].finished_at = clocks[index].clock;
-                }
+                clocks[index].phase = TaskPhase::Finished;
+                clocks[index].finished_at = clocks[index].clock;
                 continue;
             }
             let previous = index.checked_sub(1).map(|p| clocks[p]);
@@ -206,6 +198,8 @@ impl ItemActivation {
                     clocks[index].phase = TaskPhase::Finished;
                     clocks[index].finished_at = clocks[index].clock;
                     actions.push(Action::Activate(index));
+                } else {
+                    actions.push(Action::Script);
                 }
             }
         }
@@ -215,7 +209,6 @@ impl ItemActivation {
 
     pub fn cancel(&mut self) {
         self.clocks = None;
-        self.script_started = false;
     }
 }
 
@@ -618,7 +611,6 @@ mod tests {
             waits: [0.; 4],
             remaining: 1,
             clocks: None,
-            script_started: false,
         }
     }
 
@@ -653,34 +645,23 @@ mod tests {
     }
 
     #[test]
-    fn activation_startup_and_waited_script_have_distinct_strict_clocks() {
+    fn activation_dispatches_script_at_startup_and_settles_on_next_poll() {
         let mut state = Pal4PersistentState::new("OpenPAL4".into());
         state.add_equipment(3250, 3);
         let mut program = controller();
         program.waits[0] = 0.25;
         assert_eq!(program.begin(&mut state), Ok(true));
         for delta in [0., f32::NAN, -1., 0.25] {
-            assert!(program.advance(delta, false).is_empty());
+            assert!(program.advance(delta).is_empty());
         }
         for expected in 0..3 {
-            let actions = program.advance(0.25, false);
+            let actions = program.advance(0.25);
             assert!(matches!(actions.as_slice(), [Action::Activate(index)] if *index == expected));
         }
-        assert!(
-            program.advance(0.25, false).is_empty(),
-            "task2 startup does not launch its callback"
-        );
-        assert!(matches!(
-            program.advance(0.25, false).as_slice(),
-            [Action::Script]
-        ));
-        for _ in 0..5 {
-            assert!(program.advance(0.25, true).is_empty());
-            assert!(program.running());
-        }
-        assert!(program.advance(0.25, false).is_empty());
+        assert!(matches!(program.advance(0.25).as_slice(), [Action::Script]));
+        assert!(program.advance(0.25).is_empty());
         assert!(program.running(), "group settles after its task completes");
-        program.advance(0.25, false);
+        program.advance(0.25);
         assert!(!program.running());
         assert!(!program.available());
     }
@@ -1039,7 +1020,7 @@ mod tests {
 }
 
 impl ScriptVm<Pal4VmContext> {
-    pub(crate) fn tick_item_activations(&mut self, delta: f32) {
+    pub(crate) fn tick_item_activations(&mut self, delta: f32, script_present: bool) {
         let (entities, module) = {
             let scene = self.vm_context().scene.borrow();
             (scene.object_entities(), scene.module.clone())
@@ -1057,17 +1038,18 @@ impl ScriptVm<Pal4VmContext> {
                 controller.borrow_mut().cancel();
                 continue;
             }
-            let running = self.task_script_running(&module, &controller.borrow().script);
-            let actions = controller.borrow_mut().advance(delta, running);
+            let actions = controller.borrow_mut().advance(delta);
             for action in actions {
                 let success = match action {
                     Action::Activate(index) => {
                         let name = controller.borrow().targets[index].clone();
                         self.vm_context().activate_object(&name, true)
                     }
-                    Action::Script => {
-                        self.start_task_script(module.clone(), &controller.borrow().script)
-                    }
+                    Action::Script => self.start_gob_task_script(
+                        module.clone(),
+                        &controller.borrow().script,
+                        script_present,
+                    ),
                 };
                 if !success {
                     controller.borrow_mut().cancel();
