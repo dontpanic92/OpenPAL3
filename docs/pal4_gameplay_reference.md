@@ -9274,3 +9274,28 @@ battle with the low 32 bits of monotonic milliseconds since loader
 creation. The original factory's first-use timing, the `timeGetTime`
 clock origin, and the ordering of other native MT reseeds are not
 reproduced by this change.
+
+### Protection uses the defender's favor and native rounding
+
+In `tryProtect` (`0x538979..0x53898f`), the defender's role index
+selects an entry from the defender's own four-element favor array.
+The would-be protector's favor is not read. The live battle setup
+now takes these self-slot values from persistent player favor, which
+the story VM updates via `giAddPlayerFavor`.
+
+The original HP-state check (`0x5845b0..0x584617`) rounds current HP to
+f32, divides by integer max HP, and compares the unrounded quotient
+with f32 thresholds `0.20` and `0.40`. With max HP `9,999,999`,
+`2,000,000` HP is wounded and `4,000,000` HP is normal, despite f32
+division rounding those ratios down to the respective thresholds.
+The protection threshold (`0x538995..0x5389fe`) rounds the division
+and multiplication separately, then adds the configured base and
+HP-state bonus before a single final f32 store. There is no clamp.
+
+Native execution with stubbed actor and formula lookups matched five
+HP fixtures and 10,000 threshold inputs. Rounding the base addition
+early changed 2,201 thresholds in that sample. Selection is unchanged:
+protection and joint attack both use raw `MT % count` when the passing
+list is nonempty, even if it contains only one entry (`0x562f85`,
+`0x5579d3`). The separate interpolation at `0x570c2a` is not either
+of these selection paths.

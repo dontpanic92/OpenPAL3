@@ -1803,17 +1803,23 @@ impl BattleSimulation {
         // hp_state 2 (Critical): hp / max_hp <= 0.20 (+0.10 bonus).
         // hp_state 1 (Wounded):  0.20 < hp / max_hp <= 0.40 (+0.05 bonus).
         // hp_state 0 (Normal):   hp / max_hp > 0.40 (cannot be protected).
-        let hp_ratio = target.hp as f32 / target.stats.max_hp as f32;
-        if hp_ratio > 0.40 {
+        let hp_ratio = target.hp as f32 as f64 / target.stats.max_hp as f64;
+        if hp_ratio > 0.40f32 as f64 {
             return (target_id, None);
         }
-        let target_wounded = hp_ratio > 0.20;
+        let target_wounded = hp_ratio > 0.20f32 as f64;
+        let favor = target
+            .role_slot
+            .and_then(|role| self.config.favor.get(role))
+            .copied()
+            .unwrap_or_default();
+        let prob = protect_rate(&self.catalog.formulas, favor as f32, target_wounded);
 
         // `pal4_dump.exe` `0x538938..0x538951` + `0x562f1a..0x562fc0`:
         // Alive allies excluding `Conceal` (`0x562f29` -> `0x5844e0`) and `mindState` in
         // {Dead(1), Sleep(4), Mad(5), Bound/Disorder(6)}.
-        // Collect all allies whose `tryProtect` roll passes, then pick one uniformly at random.
-        let candidates: Vec<(CombatantId, usize)> = self
+        // All eligible allies roll against the defender's rate, then MT picks from the passes.
+        let candidates: Vec<CombatantId> = self
             .combatants
             .iter()
             .filter(|c| {
@@ -1825,12 +1831,10 @@ impl BattleSimulation {
                     && !c.has_status(StatusKind::Mad)
                     && !c.has_status(StatusKind::Disorder)
             })
-            .filter_map(|c| c.role_slot.map(|rs| (c.id, rs)))
+            .filter_map(|c| c.role_slot.map(|_| c.id))
             .collect();
         let mut passing = Vec::new();
-        for (ally_id, ally_role) in candidates {
-            let favor = self.config.favor.get(ally_role).copied().unwrap_or(0) as f32;
-            let prob = protect_rate(&self.catalog.formulas, favor, target_wounded);
+        for ally_id in candidates {
             if self.rng.next_probability_wide() < prob as f64 {
                 passing.push(ally_id);
             }
@@ -3698,6 +3702,29 @@ mod tests {
         assert_eq!(sim_aoe.combatant(1).unwrap().rage, 0);
         assert_eq!(sim_aoe.combatant(2).unwrap().rage, 0);
         assert_eq!(sim_aoe.combatant(3).unwrap().rage, 0);
+    }
+
+    #[test]
+    fn protection_uses_defender_favor_and_unrounded_hp_ratio() {
+        let mut defender = make_combatant(0, CombatSide::Player, 50, 9_999_999, 50);
+        defender.hp = 4_000_000;
+        let guard = make_combatant(1, CombatSide::Player, 50, 500, 50);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![defender, guard],
+            BattleConfig {
+                rng_seed: 1,
+                favor: [1000, 0, 0, 0],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(sim.check_protect(CombatSide::Enemy, 0, 0), (0, None));
+        sim.combatant_mut(0).unwrap().hp -= 1;
+        assert_eq!(sim.check_protect(CombatSide::Enemy, 0, 0), (1, Some(1)));
+        // The rejected HP state drew nothing, then the success drew a roll and a pick.
+        assert_eq!(sim.rng.next_u32(), 2_180_050_607);
     }
 
     #[test]

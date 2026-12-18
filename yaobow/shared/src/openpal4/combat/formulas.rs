@@ -103,9 +103,10 @@ pub fn flee_rate(cfg: &CombatFormulaConfig, actor_speed: f32, opponent_avg_speed
 /// `favor / cfg[12] * cfg[13] + cfg[14] + (0.05 if target_wounded else 0.10 for critical)`.
 pub fn protect_rate(cfg: &CombatFormulaConfig, favor: f32, target_wounded: bool) -> f32 {
     let (div, mult, base) = cfg.protect_params();
-    let div = if div.abs() < 1e-6 { 10.0 } else { div };
-    let extra = if target_wounded { 0.05 } else { 0.10 };
-    ((favor / div) * mult + base + extra).clamp(0.0, 1.0)
+    let favor_ratio = (favor as f64 / div as f64) as f32;
+    let scaled_favor = (favor_ratio as f64 * mult as f64) as f32;
+    let extra = if target_wounded { 0.05f32 } else { 0.10f32 };
+    (scaled_favor as f64 + base as f64 + extra as f64) as f32
 }
 
 /// Joint-attack (合击) check (`pal4_dump.exe` `0x00557890`):
@@ -292,6 +293,13 @@ pub fn settlement_exp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protection_adds_base_and_hp_bonus_before_final_float_store() {
+        let mut cfg = CombatFormulaConfig::default();
+        cfg.values[12..15].copy_from_slice(&[269.36044, 0.04280133, 0.24978538]);
+        assert_eq!(protect_rate(&cfg, 2775.0, false).to_bits(), 0x3f4a6d71);
+    }
 
     #[test]
     fn block_compares_at_native_precision() {

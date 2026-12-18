@@ -752,6 +752,7 @@ pub struct BattleConfig {
     pub allow_flee: bool,
     pub quick_combat: bool,
     pub rng_seed: u64,
+    /// Each role's favor toward its own slot, used when that role is being protected.
     pub favor: [i32; PLAYER_COUNT],
     pub advantage: EncounterAdvantage,
     /// Optional sequential monster waves for multi-group chain battles (`连战`).

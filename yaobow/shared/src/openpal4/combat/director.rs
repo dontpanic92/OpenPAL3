@@ -99,7 +99,7 @@ impl Pal4BattleDirector {
         loader
             .crt_random()
             .set_seed_override(request.seed.map(|seed| seed as u32));
-        let config = request.config;
+        let mut config = request.config;
         let mut monsters = request.monsters;
         if monsters.is_empty() {
             // Fallback to first monster in catalog if script called giStartCombat without monsters.
@@ -111,10 +111,12 @@ impl Pal4BattleDirector {
         }
         let sim = {
             let sess = session.borrow();
+            let state = sess.state();
+            config.favor = std::array::from_fn(|role| state.player_favor(role as i32, role as i32));
             BattleSimulation::from_party_and_monster_slots_with_rng(
                 gameplay,
                 catalog,
-                sess.state(),
+                state,
                 &monsters,
                 config,
                 loader.combat_random(request.seed),
