@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     rc::Rc,
 };
 
@@ -19,7 +19,7 @@ use radiance::{
     components::audio::{AudioNodeConfig, AudioSourceComponent, PlaybackMode},
     components::collision::{CollisionWorldComponent, TriggerVolumeComponent},
     input::InputEngine,
-    math::{Mat44, Vec3},
+    math::{Mat44, Transform, Vec3},
     rendering::GradientYMaterialDef,
     scene::{CoreEntity, CoreScene, wrap_scene_camera},
 };
@@ -304,7 +304,24 @@ pub struct Pal4Scene {
     pub(crate) npc_functions: HashMap<String, String>,
     pub(crate) field_monsters: Vec<FieldMonster>,
     pub(crate) platform_rider: RefCell<Option<super::platforms::PlatformRide>>,
+    pub(crate) rng_world_objects: RngWorldObjects,
     applied_clip_distance: Cell<f32>,
+}
+
+#[derive(Clone)]
+pub(crate) enum RngWorldObject {
+    Sound(ComRc<IEntity>, ComRc<IAudioSourceComponent>),
+    Obstacle(ComRc<IEntity>),
+}
+
+type RngWorldObjects = BTreeMap<(Vec<u8>, usize), RngWorldObject>;
+
+fn gob_name_key(name: &fileformats::utils::SizedString) -> Vec<u8> {
+    name.data()
+        .split(|&byte| byte == 0)
+        .next()
+        .unwrap_or_default()
+        .to_vec()
 }
 
 pub(crate) enum SceneInteraction {
@@ -439,6 +456,7 @@ impl Pal4Scene {
             npc_functions: HashMap::new(),
             field_monsters: Vec::new(),
             platform_rider: RefCell::new(None),
+            rng_world_objects: BTreeMap::new(),
             applied_clip_distance: Cell::new(1200.),
         }
     }
@@ -523,6 +541,7 @@ pub struct Pal4SceneLoader {
     npc_functions: HashMap<String, String>,
     /// Field monsters loaded from `mstInfo.mst` during `stage_npcs`.
     field_monsters: Vec<FieldMonster>,
+    rng_world_objects: RngWorldObjects,
 }
 
 /// One stage's outcome: the cumulative post-stage progress fraction
@@ -560,6 +579,7 @@ impl Pal4SceneLoader {
             module: None,
             npc_functions: HashMap::new(),
             field_monsters: Vec::new(),
+            rng_world_objects: BTreeMap::new(),
         }
     }
 
@@ -1137,10 +1157,12 @@ impl Pal4SceneLoader {
                         }
                     };
                     let entity = CoreEntity::create(format!("sound:{}", name), false);
+                    entity.set_enabled(entry.active != 0);
                     entity
                         .transform()
                         .borrow_mut()
                         .set_position(&Vec3::from(entry.position));
+                    entity.update_world_transform(&Transform::new());
                     let players = self.players.as_ref().unwrap().clone();
                     let leader = self
                         .game_context
@@ -1157,7 +1179,7 @@ impl Pal4SceneLoader {
                         Codec::Wav,
                         config,
                         move |delta, position, state| {
-                            let target = players[leader.get()].world_transform().position();
+                            let target = players[leader.get()].transform().borrow().position();
                             let x = f64::from(target.x - position.x);
                             let y = f64::from(target.y - position.y);
                             let z = f64::from(target.z - position.z);
@@ -1172,6 +1194,13 @@ impl Pal4SceneLoader {
                                 )
                                 .then_some(count)
                         },
+                    );
+                    component
+                        .inner::<AudioSourceComponent>()
+                        .set_manual_schedule(true);
+                    self.rng_world_objects.insert(
+                        (gob_name_key(&entry.name), i),
+                        RngWorldObject::Sound(entity.clone(), component.clone()),
                     );
                     entity.add_component(
                         IAudioSourceComponent::uuid(),
@@ -1303,6 +1332,10 @@ impl Pal4SceneLoader {
                         obstacle
                             .borrow_mut()
                             .sample_launch_interval(&self.asset_loader.crt_random());
+                        self.rng_world_objects.insert(
+                            (gob_name_key(&entry.name), i),
+                            RngWorldObject::Obstacle(entity.clone()),
+                        );
                     }
                     *object.effect.borrow_mut() = effect;
                     entity.add_component(
@@ -1532,6 +1565,7 @@ impl Pal4SceneLoader {
             npc_functions: std::mem::take(&mut self.npc_functions),
             field_monsters: std::mem::take(&mut self.field_monsters),
             platform_rider: RefCell::new(None),
+            rng_world_objects: std::mem::take(&mut self.rng_world_objects),
             applied_clip_distance: Cell::new(1200.),
         })
     }
@@ -1600,6 +1634,13 @@ impl Pal4Scene {
     /// their role tags — so they stay alive for the lifetime of the
     /// returned `IScene`.
     pub fn into_inner_scene(self) -> ComRc<IScene> {
+        for object in self.rng_world_objects.values() {
+            if let RngWorldObject::Sound(_, sound) = object {
+                sound
+                    .inner::<AudioSourceComponent>()
+                    .set_manual_schedule(false);
+            }
+        }
         self.scene
     }
 

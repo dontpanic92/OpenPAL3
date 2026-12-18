@@ -11,6 +11,7 @@ use fileformats::pal4::gob::{
 use radiance::{
     audio::{AudioMemorySource, AudioSourceState, Codec},
     comdef::{IArmatureComponentExt, IEntity, IEntityExt, ISceneExt},
+    components::audio::AudioSourceComponent,
     components::mesh::skinned_mesh::AnimationState,
     math::{Mat44, Transform, Vec3},
 };
@@ -22,9 +23,29 @@ use super::{
     platform_motion::{SequentialMotion, SequentialProgress},
     quake_motion::{QuakeMotion, QuakeMotionProgress},
     random::Pal4CrtRandom,
-    scene::{TAG_OBJECT, object_armature, object_component, play_object_animation},
+    scene::{RngWorldObject, TAG_OBJECT, object_armature, object_component, play_object_animation},
     vm_context::Pal4VmContext,
 };
+
+fn tick_rng_world_objects(
+    objects: Vec<RngWorldObject>,
+    sound_delta_sec: f32,
+    mut obstacle_tick: impl FnMut(ComRc<IEntity>),
+) {
+    for object in objects {
+        match object {
+            RngWorldObject::Sound(entity, sound) if entity.enabled() => {
+                if sound_delta_sec.is_finite() && sound_delta_sec >= 0.0 {
+                    sound
+                        .inner::<AudioSourceComponent>()
+                        .advance_schedule(sound_delta_sec);
+                }
+            }
+            RngWorldObject::Obstacle(entity) if entity.enabled() => obstacle_tick(entity),
+            _ => {}
+        }
+    }
+}
 
 pub(crate) struct ScriptObjectMotion {
     start: Vec3,
@@ -2080,11 +2101,15 @@ impl Pal4VmContext {
         }
     }
 
-    pub(crate) fn tick_object_obstacles(&mut self, delta_sec: f32) {
-        if !delta_sec.is_finite() || delta_sec <= 0.0 {
-            return;
-        }
-        let entities = self.scene.borrow().scene.find_entities_by_tag(TAG_OBJECT);
+    pub(crate) fn tick_world_rng_objects(&mut self, delta_sec: f32, sound_delta_sec: f32) {
+        let advance_obstacles = delta_sec.is_finite() && delta_sec > 0.0;
+        let objects: Vec<_> = self
+            .scene
+            .borrow()
+            .rng_world_objects
+            .values()
+            .cloned()
+            .collect();
         let player_locked = self.session_handle().borrow().state().player_locked();
         let leader = self.session_handle().borrow().state().leader();
 
@@ -2105,15 +2130,15 @@ impl Pal4VmContext {
             (Vec3::new(0.0, 0.0, 0.0), 10.0, 40.0)
         };
 
-        for entity in entities {
-            if !entity.enabled() {
-                continue;
+        tick_rng_world_objects(objects, sound_delta_sec, |entity| {
+            if !advance_obstacles {
+                return;
             }
             let Some(component) = object_component(&entity) else {
-                continue;
+                return;
             };
             let Some(obstacle) = component.inner::<Pal4ObjectComponent>().obstacle.as_ref() else {
-                continue;
+                return;
             };
             let linked_touches = obstacle
                 .borrow_mut()
@@ -2137,7 +2162,7 @@ impl Pal4VmContext {
             }
             let Some((launch_name, pos)) = obstacle.borrow_mut().advance_launch(&entity, delta_sec)
             else {
-                continue;
+                return;
             };
             let proj = self.scene.borrow().get_object(&launch_name);
             if let Some(proj) = proj {
@@ -2150,9 +2175,9 @@ impl Pal4VmContext {
                 }
                 obstacle.borrow_mut().sample_launch_interval(&random);
             }
-        }
+        });
 
-        if !player_locked {
+        if advance_obstacles && !player_locked {
             if total_disp.x.abs() > 1e-4 || total_disp.z.abs() > 1e-4 {
                 let player = self.scene.borrow().get_player(leader);
                 let cur = player.transform().borrow().position();

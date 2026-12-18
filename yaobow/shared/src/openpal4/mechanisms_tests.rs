@@ -1185,6 +1185,82 @@ use radiance::audio::AudioSource;
 use std::sync::{Arc, Mutex};
 
 #[test]
+fn world_rng_pass_interleaves_ambient_sounds_and_obstacles_without_engine_double_ticks() {
+    use radiance::{
+        audio::SoftwareAudioEngine, comdef::IAudioSourceComponent,
+        components::audio::AudioNodeConfig,
+    };
+
+    let mut scene = Pal4Scene::new_empty();
+    let random = Rc::new(Pal4CrtRandom::new());
+    random.set_seed_override(Some(0));
+    *random.state() = 1;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sound = |name: &str, active| {
+        let entity = CoreEntity::create(name.into(), false);
+        entity.set_enabled(active);
+        let sound = AudioSourceComponent::create_scheduled(
+            entity.clone(),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            None,
+            Codec::Wav,
+            AudioNodeConfig::default(),
+            {
+                let name = name.to_owned();
+                let random = random.clone();
+                let seen = seen.clone();
+                move |_, _, _| {
+                    seen.borrow_mut().push((name.clone(), *random.state()));
+                    random.tick_seeded_range(0.0, 0.0);
+                    Some(1)
+                }
+            },
+        );
+        sound
+            .inner::<AudioSourceComponent>()
+            .set_manual_schedule(true);
+        entity.add_component(
+            IAudioSourceComponent::uuid(),
+            sound.query_interface::<IComponent>().unwrap(),
+        );
+        scene.scene.add_entity(entity.clone());
+        RngWorldObject::Sound(entity, sound)
+    };
+    let objects = [
+        ((b"z_sound".to_vec(), 0), sound("z_sound", true)),
+        ((b"a_sound".to_vec(), 1), sound("a_sound", true)),
+        ((b"M_disabled".to_vec(), 2), sound("M_disabled", false)),
+        (
+            (b"b_launch".to_vec(), 3),
+            RngWorldObject::Obstacle(CoreEntity::create("b_launch".into(), true)),
+        ),
+    ];
+    scene.rng_world_objects.extend(objects);
+
+    scene.scene.load();
+    assert_eq!(random.script_integer(0, 100), 41);
+    tick_rng_world_objects(
+        scene.rng_world_objects.values().cloned().collect(),
+        0.25,
+        |entity| {
+            seen.borrow_mut().push((entity.name(), *random.state()));
+            random.tick_seeded_range(1.0, 1.0);
+        },
+    );
+    scene.scene.update(0.25);
+    assert_eq!(
+        seen.borrow().as_slice(),
+        [
+            ("a_sound".into(), 0x0029e2c0),
+            ("b_launch".into(), 0xc823f683),
+            ("z_sound".into(), 0x18be873a),
+        ]
+    );
+    assert_eq!(random.script_integer(0, 100), 69);
+    scene.scene.unload();
+}
+
+#[test]
 fn scripted_motion_uses_duration_and_xyz_without_changing_rotation_or_scale() {
     let entity = CoreEntity::create("prop".into(), true);
     entity

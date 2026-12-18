@@ -323,7 +323,7 @@ impl Pal4VmContext {
             self.tick_object_motions(notice_dt);
             self.tick_object_switches(notice_dt);
             self.tick_object_links(notice_dt);
-            self.tick_object_obstacles(notice_dt);
+            self.tick_world_rng_objects(notice_dt, delta_sec);
             self.tick_traversal_controller(delta_sec);
             self.scene.borrow().carry_platform_rider();
         }
@@ -377,13 +377,6 @@ impl Pal4VmContext {
                 }
             }
         }
-
-        // Ambient SOUND emitters (GOB tag 3) are now self-driving
-        // `AudioSourceComponent`s attached to per-emitter entities in
-        // the scene graph: the engine ticks them via
-        // `IComponent::on_updating`, positions them in 3D for OpenAL
-        // attenuation/panning, and tears them down with their entity on
-        // scene swap. Nothing to drive here.
     }
 
     pub fn player_rotate_to(&mut self, player: i32, target_deg: f32) {

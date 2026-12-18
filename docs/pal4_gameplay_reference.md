@@ -8304,7 +8304,10 @@ order.
 
 The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
 (`0x0058e0e4`) and dispatches `TimeScript` (`0x0058e0f5`) before its
-conditional scene update (`0x0058e13f`). Within that scene path,
+conditional scene update (`0x0058e13f`). `TimeScript` accumulates time
+before its dispatch checks, and resets elapsed time when due even if
+the subsequent busy check prevents dispatch (`0x005ffd86..0x005ffdbb`).
+Within the scene path,
 `0x00519930` updates the GOB registry before `0x005199a8` calls the
 scene's EFT manager. The GOB update (`0x005a6480`) walks its registry
 in ascending, case-sensitive name-byte order (`0x005a7570`/`0x00406260`;
@@ -8312,10 +8315,20 @@ verified by executing both lookup and traversal). It calls the `+0x34`
 Update virtual only on active objects,
 and therefore visits SOUND and OBSTACLE in one traversal. This establishes
 the outer phase order, not the ordering of script callbacks initiated
-inside a world update. Yaobow still groups several mechanism types,
-ticks ambient SOUND through engine scene components, and runs its main
-VM continuation after the world-effect pass. The mixed-frame ordering
-task remains open.
+inside a world update. Yaobow now schedules ambient SOUND and OBSTACLE
+together by raw GOB name, checking the enabled flag at each visit. SOUND
+still uses engine audio components for playback and teardown, but only
+the world pass advances the gameplay schedule. Equal names retain file
+order in Yaobow; native duplicate insertion has not been verified.
+
+A native traversal probe bracketed the registry with `giRandInt(0,100)`;
+from CRT state 1 the script returned 41, the active hooks consumed three
+range draws in SOUND/OBSTACLE/SOUND order, and the next script returned
+69. The update virtuals were stubbed to draw, so this establishes dispatch
+order, not the internal update sequence. A Yaobow regression matches that
+sequence and verifies that the subsequent engine tick does not draw again.
+Yaobow still groups other mechanism types and runs its main VM continuation
+after the world-effect pass. Full mixed-frame ordering remains open.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame

@@ -144,6 +144,7 @@ pub struct AudioSourceComponent {
     /// `Loop` / `OneShot`.
     next_play_in_sec: Cell<f32>,
     schedule: Option<RefCell<Box<PlaybackSchedule>>>,
+    manual_schedule: Cell<bool>,
 }
 
 type PlaybackSchedule = dyn FnMut(f32, Vec3, AudioSourceState) -> Option<u32>;
@@ -223,7 +224,26 @@ impl AudioSourceComponent {
             config,
             next_play_in_sec: Cell::new(next_play_in_sec),
             schedule,
+            manual_schedule: Cell::new(false),
         })
+    }
+
+    pub fn set_manual_schedule(&self, manual: bool) {
+        self.manual_schedule.set(manual);
+    }
+
+    pub fn advance_schedule(&self, delta_sec: f32) {
+        let Some(schedule) = &self.schedule else {
+            return;
+        };
+        let position = self.entity.world_transform().position();
+        let mut source = self.source.borrow_mut();
+        if self.config.spatial {
+            source.set_position(vec3_to_array(position));
+        }
+        if let Some(count) = schedule.borrow_mut()(delta_sec, position, source.state()) {
+            source.restart_with_count(count);
+        }
     }
 
     fn sync_position(&self) {
@@ -269,15 +289,13 @@ impl IComponentImpl for AudioSourceComponent {
     }
 
     fn on_updating(&self, delta_sec: f32) -> crosscom::Void {
-        self.sync_position();
-        if let Some(schedule) = &self.schedule {
-            let position = self.entity.world_transform().position();
-            let mut source = self.source.borrow_mut();
-            if let Some(count) = schedule.borrow_mut()(delta_sec, position, source.state()) {
-                source.restart_with_count(count);
+        if self.schedule.is_some() {
+            if !self.manual_schedule.get() {
+                self.advance_schedule(delta_sec);
             }
             return;
         }
+        self.sync_position();
 
         let (min, max) = match self.config.mode {
             PlaybackMode::RandomInterval { min, max } => (min, max),
