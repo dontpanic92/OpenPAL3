@@ -1,5 +1,7 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
+#extension GL_GOOGLE_include_directive : require
+#include "pal5_point_light.glsl"
 
 // PAL5 terrain computes lighting at mesh vertices before splatting textures.
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -69,15 +71,6 @@ void main() {
 
     fragPointLight = vec3(0.0);
     for (int i = 0; i < int(perFrameUbo.ambient.w); i++) {
-        vec3 d = perFrameUbo.lightPos[i].xyz - world.xyz;
-        float dist = length(d);
-        vec3 light = dist > 0.0 ? d / dist : vec3(0.0, 1.0, 0.0);
-        float outer = perFrameUbo.lightPos[i].w;
-        float inner = perFrameUbo.lightColor[i].w;
-        float attenuation = 1.0;
-        if (outer < 1.0e18) {
-            attenuation = 1.0 - smoothstep(max(inner, outer * 0.85), outer, dist);
-        }
-        fragPointLight += perFrameUbo.lightColor[i].rgb * max(dot(n, light), 0.2) * attenuation;
+        fragPointLight += pal5PointLight(n, world.xyz, perFrameUbo.lightPos[i], perFrameUbo.lightColor[i].rgb);
     }
 }

@@ -2375,18 +2375,18 @@ fn check_vertex_lighting(
             }
         })
         .unwrap();
-    let points = [([0., 0., -0.5], [0.2; 3], [0., 10.])];
-    for (shadow_path, occluded, point, tree_lod, tree_wind) in [
-        (false, false, false, false, false),
-        (true, false, false, false, false),
-        (true, true, false, false, false),
-        (false, false, true, false, false),
-        (true, true, true, false, false),
-        (false, false, false, true, false),
-        (true, true, false, true, false),
-        (false, false, false, false, true),
+    for (shadow_path, occluded, point_radius, tree_lod, tree_wind) in [
+        (false, false, None, false, false),
+        (true, false, None, false, false),
+        (true, true, None, false, false),
+        (false, false, Some(2.0), false, false),
+        (true, true, Some(2.0), false, false),
+        (false, false, Some(1.0), false, false),
+        (false, false, None, true, false),
+        (true, true, None, true, false),
+        (false, false, None, false, true),
     ] {
-        if (terrain || foliage) && point || (tree_lod || tree_wind) && !foliage {
+        if foliage && point_radius.is_some() || (tree_lod || tree_wind) && !foliage {
             continue;
         }
         if foliage {
@@ -2402,7 +2402,8 @@ fn check_vertex_lighting(
             frame.prepare_visible_with_quads(&[(object.clone(), instance)], &[], &[], &[]);
         }
         let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &projection);
-        per_frame.set_lighting([0.2; 3], if point { &points } else { &[] });
+        let point = point_radius.map(|radius| ([0., 0., -0.5], [0.6, 0.3, 0.1], [0., radius]));
+        per_frame.set_lighting([0.2; 3], point.as_slice());
         per_frame.set_sun(Some(([0., 0., -1.], sun)));
         if shadow_path {
             let mut light = Mat44::new_identity();
@@ -2462,6 +2463,12 @@ fn check_vertex_lighting(
             for c in 0..3 {
                 let baked = [64., 128., 255.][c] / 255.0;
                 let albedo = ([100., 60., 30.][c] * 128. + [20., 40., 80.][c] * 127.) / 255.;
+                let point_rgb = point_radius.map_or(0.0, |radius| {
+                    let distance = 1.0002f32.sqrt();
+                    // Only the left vertices face the light. The rasterizer
+                    // interpolates their response over the entire quad.
+                    [0.6, 0.3, 0.1][c] * (1.0 / distance - 1.0 / radius).max(0.0) * (1.0 - t)
+                });
                 let (lit, gloss) = if shadow_path {
                     let ndl = (1.0 - 2.0 * t).max(0.0);
                     let direct = if occluded {
@@ -2476,7 +2483,7 @@ fn check_vertex_lighting(
                     (lit, spec * sun[c])
                 };
                 let expected = if terrain {
-                    albedo * (1.0 + gloss * 128.0 / 255.0) * lit
+                    albedo * (1.0 + gloss * 128.0 / 255.0) * (lit + point_rgb)
                 } else if foliage {
                     let exposure = if tree_lod || (!occluded && t < 0.5) {
                         0.5
@@ -2486,11 +2493,6 @@ fn check_vertex_lighting(
                     [100., 60., 30.][c] * (0.2 * tint[c] + 0.6 * sun[c] * exposure)
                 } else {
                     let spec = spec * 0.6 * sun[c];
-                    let point_rgb = if point {
-                        0.2 * ((1.0 - t) / 1.0002f32.sqrt() + 0.2 * t)
-                    } else {
-                        0.0
-                    };
                     let factor = if shadow_path {
                         let ndl = (1.0 - 2.0 * t).max(0.0);
                         let direct = if occluded {
@@ -2507,7 +2509,7 @@ fn check_vertex_lighting(
                 .round() as u8;
                 assert!(
                     pixel[c].abs_diff(expected) <= 1,
-                    "{program:?} shadow={shadow_path} occluded={occluded} point={point} pixel={i} channel={c}: got {}, expected {expected}",
+                    "{program:?} shadow={shadow_path} occluded={occluded} point_radius={point_radius:?} pixel={i} channel={c}: got {}, expected {expected}",
                     pixel[c]
                 );
             }

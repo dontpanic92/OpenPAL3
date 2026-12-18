@@ -22,6 +22,7 @@ fn main() {
             build_vulkan_shader("gradient_y.frag");
             build_vulkan_shader("actor_lit.vert");
             println!("cargo:rerun-if-changed=src/rendering/vulkan/shaders/tree_wind.glsl");
+            println!("cargo:rerun-if-changed=src/rendering/vulkan/shaders/pal5_point_light.glsl");
             build_vulkan_shader("actor_lit.frag");
             build_vulkan_shader("pal5_normal_lit.vert");
             build_vulkan_shader("pal5_normal_lit.frag");

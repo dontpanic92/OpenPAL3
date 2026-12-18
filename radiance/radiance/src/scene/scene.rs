@@ -9,6 +9,7 @@ use super::{
 use crate::{
     comdef::{IComponent, IComponentContainerImpl, IEntity, IScene, ISceneImpl},
     math::Transform,
+    scene::SceneLight,
 };
 use std::cell::{Cell, Ref, RefCell, RefMut};
 
@@ -25,6 +26,7 @@ pub struct CoreScene {
     entities: RefCell<Vec<ComRc<IEntity>>>,
     camera: RefCell<Camera>,
     lighting: RefCell<crate::scene::SceneLighting>,
+    anchored_light: RefCell<Option<(SceneLight, Option<ComRc<IEntity>>)>>,
     components: ComponentBag,
     loaded: Cell<bool>,
     mutations: MutationQueue<ScenePendingChange>,
@@ -40,6 +42,7 @@ impl CoreScene {
             entities: RefCell::new(vec![]),
             camera: RefCell::new(Camera::new()),
             lighting: RefCell::new(crate::scene::SceneLighting::default()),
+            anchored_light: RefCell::new(None),
             components: ComponentBag::new(),
             loaded: Cell::new(false),
             mutations: MutationQueue::new(),
@@ -254,6 +257,21 @@ impl CoreScene {
     pub fn set_lighting(&self, lighting: crate::scene::SceneLighting) {
         *self.lighting.borrow_mut() = lighting;
     }
+
+    pub fn set_anchored_light(&self, light: Option<(SceneLight, Option<ComRc<IEntity>>)>) {
+        *self.anchored_light.borrow_mut() = light;
+    }
+
+    pub(crate) fn anchored_light(&self) -> Option<SceneLight> {
+        let binding = self.anchored_light.borrow();
+        let (light, anchor) = binding.as_ref()?;
+        let mut light = *light;
+        // Resolve after the scene has evaluated animation and world transforms.
+        if let Some(anchor) = anchor {
+            light.position = anchor.world_transform().position();
+        }
+        Some(light)
+    }
 }
 
 /// Extension trait exposing `CoreScene`'s formerly-IDL accessors on a
@@ -454,7 +472,34 @@ impl IComponentContainerImpl for CoreScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::Vec3;
     use crate::scene::entity::CoreEntity;
+
+    #[test]
+    fn anchored_light_follows_current_world_pose_without_replacing_scene_lighting() {
+        let scene = CoreScene::create();
+        let root = CoreEntity::create("actor".into(), true);
+        let socket = CoreEntity::create("socket".into(), false);
+        root.attach(socket.clone());
+        scene.add_entity(root.clone());
+        let core = scene.inner::<CoreScene>();
+        let fixed = SceneLight::new(Vec3::new(0.0, 0.0, 1.0), [1.0; 3]);
+        scene.set_lighting(crate::scene::SceneLighting::new([0.3; 3], vec![fixed]));
+        core.set_anchored_light(Some((fixed, Some(socket.clone()))));
+
+        root.set_position(10.0, 0.0, 0.0);
+        socket.set_position(0.0, 5.0, 0.0);
+        scene.update(0.0);
+        let p = core.anchored_light().unwrap().position;
+        assert_eq!([p.x, p.y, p.z], [10.0, 5.0, 0.0]);
+
+        core.set_anchored_light(Some((fixed, Some(root))));
+        assert_eq!(core.anchored_light().unwrap().position.y, 0.0);
+        core.set_anchored_light(None);
+        assert!(core.anchored_light().is_none());
+        assert_eq!(scene.lighting().lights.len(), 1);
+        assert_eq!(scene.lighting().ambient, [0.3; 3]);
+    }
 
     #[test]
     fn tag_queries_walk_nested_entities() {

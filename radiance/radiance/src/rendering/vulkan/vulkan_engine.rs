@@ -11,7 +11,7 @@ use super::{
 };
 use crate::comdef::{IEntity, IScene, ISceneExt};
 use crate::math::{Mat44, Vec3};
-use crate::scene::{Camera, SceneLightShading, Viewport};
+use crate::scene::{Camera, CoreScene, SceneLightShading, Viewport};
 use crate::{
     imgui::{ImguiContext, ImguiFrame},
     rendering::{ComponentFactory, RenderingEngine, Window},
@@ -754,6 +754,8 @@ impl VulkanRenderingEngine {
         let lights = lighting
             .lights
             .iter()
+            .copied()
+            .chain(scene.inner::<CoreScene>().anchored_light())
             .map(|l| ([l.position.x, l.position.y, l.position.z], l.color, l.range))
             .collect();
         let sun = lighting

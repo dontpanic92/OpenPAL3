@@ -2,6 +2,7 @@
 #extension GL_ARB_separate_shader_objects : enable
 #extension GL_GOOGLE_include_directive : require
 #include "tree_wind.glsl"
+#include "pal5_point_light.glsl"
 
 layout(constant_id = 5) const bool VERTEX_GLOSS = false;
 
@@ -77,15 +78,7 @@ void main() {
         vec3 points = vec3(0.0);
         int count = int(perFrameUbo.ambient.w);
         for (int i = 0; i < count; ++i) {
-            vec3 delta = perFrameUbo.lightPos[i].xyz - world.xyz;
-            float dist = length(delta);
-            vec3 dir = dist > 0.0 ? delta / dist : vec3(0.0, 1.0, 0.0);
-            float outer = perFrameUbo.lightPos[i].w;
-            float inner = perFrameUbo.lightColor[i].w;
-            float atten = outer < 1.0e18
-                ? 1.0 - smoothstep(max(inner, outer * 0.85), outer, dist)
-                : 1.0;
-            points += perFrameUbo.lightColor[i].rgb * max(dot(fragNormal, dir), 0.2) * atten;
+            points += pal5PointLight(fragNormal, world.xyz, perFrameUbo.lightPos[i], perFrameUbo.lightColor[i].rgb);
         }
 
         bool shadowed = perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5;

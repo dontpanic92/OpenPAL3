@@ -469,6 +469,11 @@ pub fn create_lua_vm(
     cmd!(vm, "player", "SetMainPlayer", player_set_main_player, a: number);
     cmd!(vm, "player", "SetVisible", player_set_visible, a: number, b: number);
     cmd!(vm, "player", "Remove", player_remove, a: number);
+    cmd!(vm, "player", "AddPointLight", player_add_point_light,
+        socket: number, r: number, g: number, b: number, radius: number, gain: number);
+    cmd!(vm, "player", "RemovePointLight", player_remove_point_light);
+    cmd!(vm, "player", "SetPointLightFlash", player_set_point_light_flash,
+        low: number, high: number, speed: number, pause: number);
     cmd!(vm, "player", "IsPlayerInTeam", player_is_in_team, a: number => num);
     cmd!(vm, "player", "GetItemCount", player_get_item_count, a: number => num);
     cmd!(vm, "player", "AddItem", player_add_item, a: number, b: number);
@@ -587,11 +592,9 @@ const STUBS: &[(&str, &str)] = &[
     ("player", "ChangeLevel"),
     ("player", "ChangeMP"),
     ("player", "ChangeHP"),
-    ("player", "AddPointLight"),
     ("player", "AutoSave"),
     ("player", "CreateSE"),
     ("player", "SetMoveMode"),
-    ("player", "SetPointLightFlash"),
     ("player", "SetSpeed"),
     ("player", "SetWeapon"),
     ("player", "SetXiuWei"),

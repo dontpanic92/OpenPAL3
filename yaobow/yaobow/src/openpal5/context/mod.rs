@@ -12,6 +12,7 @@
 
 mod actors;
 mod camera;
+mod point_light;
 mod ui;
 
 pub use ui::decode_gbk;
@@ -168,6 +169,7 @@ pub struct Pal5ScriptContext {
     player_control: bool,
     player_move_target: Option<Vec3>,
     player_anim: Option<i32>,
+    player_light: Option<point_light::PlayerPointLight>,
 
     map_events: Vec<MapEvent>,
     interactables: Vec<Interactable>,
@@ -250,6 +252,7 @@ impl Pal5ScriptContext {
             player_control: false,
             player_move_target: None,
             player_anim: None,
+            player_light: None,
             map_events: Vec::new(),
             interactables: Vec::new(),
             active_battle: None,
@@ -429,6 +432,7 @@ impl Pal5ScriptContext {
         // Reload map triggers and NPCs via the map's init script.
         self.map_events.clear();
         self.interactables.clear();
+        self.player_remove_point_light();
         self.ensure_scene(data.map_id);
         if let Some(sid) = self.asset_loader.map_script_id(data.map_id) {
             if sid != 0 {
@@ -546,6 +550,7 @@ impl Pal5ScriptContext {
         }
 
         self.update_npcs(delta_sec);
+        self.update_player_point_light(delta_sec);
         self.update_camera_lerp(delta_sec);
         if self.lerp.is_none() {
             match self.cam_mode {
@@ -701,6 +706,7 @@ impl Pal5ScriptContext {
                 self.interactables.clear();
                 self.players.clear();
                 self.player_anim = None;
+                self.player_light = None;
                 self.scene_manager.push_scene(scene.scene.clone());
                 self.scene = Some(scene);
                 self.scene_loaded = true;

@@ -252,6 +252,23 @@ impl ArmatureComponent {
     pub fn set_frame_mirrors(&self, mirrors: Vec<(ComRc<IEntity>, ComRc<IEntity>)>) {
         self.frame_mirrors.replace(mirrors);
     }
+
+    pub fn frame_for_bone_id(&self, id: u32) -> Option<ComRc<IEntity>> {
+        let matches_id = |bone: &ComRc<IEntity>| {
+            bone.get_component(IHAnimBoneComponent::uuid())
+                .and_then(|component| component.query_interface::<IHAnimBoneComponent>())
+                .is_some_and(|component| component.bone_id() == id)
+        };
+        if self.is_frame_driven() {
+            self.bones.iter().find(|bone| matches_id(bone)).cloned()
+        } else {
+            self.frame_mirrors
+                .borrow()
+                .iter()
+                .find(|(bone, _)| matches_id(bone))
+                .map(|(_, frame)| frame.clone())
+        }
+    }
 }
 
 /// Extension trait exposing `ArmatureComponent`'s formerly-IDL
