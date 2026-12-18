@@ -7,7 +7,7 @@
 //
 // Set 2 (texture) + set 3 (material params) mirror the main color pipelines,
 // so the same per-object texture + per-material params descriptors are bound.
-layout(set = 2, binding = 0) uniform sampler2D texSampler;
+layout(set = 2, binding = 0) uniform sampler2D texSampler[1];
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;       // x = alpha_ref
@@ -26,7 +26,7 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 layout(location = 0) in vec2 fragTexCoord;
 
 void main() {
-    float a = texture(texSampler, fragTexCoord).a;
+    float a = texture(texSampler[0], fragTexCoord).a;
     // Use a small floor so near-zero atlas texels always drop even when the
     // material's alpha_ref is ~0 (premultiplied cutout convention).
     float ref = mat.shadow.x > 0.0 ? mat.shadow.x : max(mat.misc.x, 0.33);

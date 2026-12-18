@@ -72,16 +72,20 @@ float sampleCascadeBilinearPcf(vec3 worldPos, int cascade) {
     return visible;
 }
 
+#include "projected_sun_shadow.glsl"
+
 float sunVisibility(vec3 worldPos) {
     if (perFrameUbo.shadowParams.x < 0.5) {
         return 1.0;
     }
     float viewZ = -(vec4(worldPos, 1.0) * perFrameUbo.view).z;
+    if (perFrameUbo.cascadeSplits.w == 0.0) return projectedSunVisibility(worldPos, viewZ, false);
+    if (viewZ > perFrameUbo.cascadeSplits.z) return 1.0;
     int cascade = selectCascade(worldPos);
     float vis = sampleCascadeBilinearPcf(worldPos, cascade);
     if (cascade < 2) {
         float splitFar = cascade == 0 ? perFrameUbo.cascadeSplits.x : perFrameUbo.cascadeSplits.y;
-        float blendZone = splitFar * 0.12;
+        float blendZone = splitFar * perFrameUbo.cascadeSplits.w;
         if (viewZ > splitFar - blendZone) {
             float t = clamp((viewZ - (splitFar - blendZone)) / max(blendZone, 1e-4), 0.0, 1.0);
             float nextVis = sampleCascadeBilinearPcf(worldPos, cascade + 1);

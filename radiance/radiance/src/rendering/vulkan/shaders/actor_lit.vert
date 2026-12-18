@@ -38,7 +38,6 @@ layout(location = 2) in vec2 inTexCoord;
 layout(location = 0) out vec2 fragTexCoord;
 layout(location = 1) out vec3 fragWorldPos;
 layout(location = 2) out vec3 fragNormal;
-layout(location = 3) flat out vec4 fragCrownDirection;
 layout(location = 4) out vec4 fragPointAndNdl;
 layout(location = 5) out vec3 fragDiffuse;
 layout(location = 6) out vec3 fragGloss;
@@ -58,7 +57,6 @@ void main() {
 
     fragWorldPos = world.xyz;
     fragNormal = normalize(normal * mat3(perInstanceUbo.model));
-    fragCrownDirection = perInstanceUbo.crownDirection;
     fragTexCoord = inTexCoord * mat.uv_xform.xy + mat.uv_xform.zw;
 
     if (VERTEX_GLOSS || PAL5_SKIN) {
@@ -96,5 +94,20 @@ void main() {
         vec3 gloss = (excess + phong) * perFrameUbo.sunColor.rgb * 0.3;
         fragGloss = shadowed ? gloss : clamp(gloss, 0.0, 1.0);
         fragDiffuse = clamp(base * mat.tint.rgb, 0.0, 1.0);
+    } else if (mat.misc.z > 0.5) {
+        // The retail tree shaders clamp ambient and direct light separately
+        // at the vertices. Only the high tier uses crown and vertex normals.
+        vec3 ambient = clamp(perFrameUbo.ambient.rgb * mat.tint.rgb, 0.0, 1.0);
+        vec3 diffuse = vec3(0.0);
+        if (perFrameUbo.sunDir.w > 0.5) {
+            vec4 crown = perInstanceUbo.crownDirection;
+            float exposure = 0.5;
+            if (crown.w < 0.5) {
+                vec3 sun = normalize(perFrameUbo.sunDir.xyz);
+                exposure = 0.5 * (max(dot(crown.xyz, sun), 0.0) + max(dot(fragNormal, sun), 0.0));
+            }
+            diffuse = clamp(perFrameUbo.sunColor.rgb * 0.6 * exposure, 0.0, 1.0);
+        }
+        fragDiffuse = ambient + diffuse;
     }
 }

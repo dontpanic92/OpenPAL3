@@ -6793,6 +6793,22 @@ The SWD5 column applies identically to `--swd5`, `--swdhc` and
 | `/v1/scene/objects`, `/v1/object/interact` | **not_implemented** | SWD5 has **no role/actor entities** (see below) |
 | `/v1/script/trace/*`                  | **not_implemented** | No trace adapter for the Lua VM yet |
 
+For PAL5 shadow comparisons, the retail asset install's `[video] ShadowQuality=0`
+disables directional shadow maps without removing actor contact shadows. Set
+`PAL5_NO_SHADOWS=1` to force the maps off, or `PAL5_NO_SHADOWS=0` to force them on
+for an A/B capture at the same camera pose.
+
+In the retail Kuangfengzhai opening, the terrain sun vector matches
+`envinfo.env`'s azimuth/elevation (221°/22°), not a near-overhead default.
+The shadow camera uses the same azimuth but a separate 76° elevation.
+Retail medium directional shadows use three 1024×1024 tiles in a 3072×1024
+atlas. Yaobow uses the same tile resolution, the full-frame horizontal
+optics for projection fitting, and the same projected XY selection and
+weighted nine-/four-tap filtering. The opening's eye-depth 1800–2000
+occlusion fade is separate from projection selection. Yaobow does not yet
+replicate retail's region refresh cadence or establish the shadow-camera
+elevation rule for other maps.
+
 > **Why SWD5 has no role endpoints.** The SWD5-family game layer never
 > creates actor entities: `chang_role_map`, `set_motion`, `set_walks`
 > and `set_role_face_motion` are empty stubs in

@@ -93,16 +93,20 @@ float sampleCascadeBilinearPcf(vec3 worldPos, int cascade) {
 
 // Directional-shadow visibility for a world-space point with smooth cascade
 // border blending (matching `terra4_sm4p.psh`).
+#include "projected_sun_shadow.glsl"
+
 float sunVisibility(vec3 worldPos) {
     if (perFrameUbo.shadowParams.x < 0.5) {
         return 1.0;
     }
     float viewZ = -(vec4(worldPos, 1.0) * perFrameUbo.view).z;
+    if (perFrameUbo.cascadeSplits.w == 0.0) return projectedSunVisibility(worldPos, viewZ, true);
+    if (viewZ > perFrameUbo.cascadeSplits.z) return 1.0;
     int cascade = selectCascade(worldPos);
     float vis = sampleCascadeBilinearPcf(worldPos, cascade);
     if (cascade < 2) {
         float splitFar = cascade == 0 ? perFrameUbo.cascadeSplits.x : perFrameUbo.cascadeSplits.y;
-        float blendZone = splitFar * 0.12;
+        float blendZone = splitFar * perFrameUbo.cascadeSplits.w;
         if (viewZ > splitFar - blendZone) {
             float t = clamp((viewZ - (splitFar - blendZone)) / max(blendZone, 1e-4), 0.0, 1.0);
             float nextVis = sampleCascadeBilinearPcf(worldPos, cascade + 1);
@@ -136,9 +140,11 @@ void main() {
     if (perFrameUbo.sunDir.w > 0.5 && perFrameUbo.shadowParams.x > 0.5) {
         float ndl = max(fragPrelightNdl.w, 0.0);
         vec3 ambient = perFrameUbo.ambient.rgb;
-        vec3 lift = ambient * 0.38 * min(ndl * 4.0, 1.0);
+        // Retail terra4_sm4p: c2 = 0.65 * ambient, c7 = 0.35 * ambient,
+        // c1.z = 5. Only the lift and direct sunlight depend on visibility.
+        vec3 lift = ambient * 0.35 * min(ndl * 5.0, 1.0);
         vec3 sun = perFrameUbo.sunColor.rgb * (0.6 * ndl);
-        lit = clamp((ambient * 0.62 + sunVisibility(fragWorldPos) * (lift + sun))
+        lit = clamp((ambient * 0.65 + sunVisibility(fragWorldPos) * (lift + sun))
             * fragPrelightNdl.rgb, vec3(0.0), vec3(1.0));
         // The retail shadow variant uses a scalar gloss highlight. The
         // shadow-map visibility affects diffuse light, not this multiplier.

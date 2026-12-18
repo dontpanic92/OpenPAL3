@@ -12,6 +12,7 @@
 // POSITION stays at location 0 / offset 0 like every caster; TEXCOORD is at
 // location 1 (the pipeline supplies its per-program byte offset).
 layout(constant_id = 0) const bool GRASS_WIND = false;
+layout(constant_id = 1) const bool TRANSFORM_UV = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -46,7 +47,7 @@ layout(location = 2) in float windWeight;
 layout(location = 0) out vec2 fragTexCoord;
 
 void main() {
-    fragTexCoord = texcoord;
+    fragTexCoord = TRANSFORM_UV ? texcoord * mat.uv_xform.xy + mat.uv_xform.zw : texcoord;
     vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
     world.xyz += treeWindCorrection(world.xyz);
     if (GRASS_WIND && texcoord.y < 0.2) {

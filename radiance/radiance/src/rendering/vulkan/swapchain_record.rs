@@ -22,6 +22,7 @@ impl SwapChain {
         per_frame_descriptor_set: vk::DescriptorSet,
         shadow_casters: &[Vec<Rc<VulkanRenderObject>>],
         dub_manager: &DrawFrame,
+        tile_size: u32,
     ) {
         // Clone the shared handles so the immutable borrows don't collide with
         // `&mut self` device calls below.
@@ -38,15 +39,12 @@ impl SwapChain {
         // One depth pass per cascade, each into its own array-layer framebuffer.
         // The cascade index is supplied as a vertex push constant so the depth
         // shader selects `lightViewProj[cascade]`.
-        for cascade in 0..super::shadow_map::CASCADE_COUNT {
+        let (viewport, scissor) = super::shadow_map::shadow_raster(tile_size);
+        for (cascade, casters) in shadow_casters.iter().enumerate() {
             let begin_info = vk::RenderPassBeginInfo::default()
                 .render_pass(shadow.render_pass())
                 .framebuffer(shadow.framebuffer(cascade))
-                .render_area(
-                    vk::Rect2D::default()
-                        .offset(vk::Offset2D::default().x(0).y(0))
-                        .extent(shadow.extent()),
-                )
+                .render_area(scissor)
                 .clear_values(&clear_values);
             self.device.cmd_begin_render_pass(
                 command_buffer,
@@ -54,22 +52,30 @@ impl SwapChain {
                 vk::SubpassContents::INLINE,
             );
 
-            // Viewport/scissor are static in the shadow pipeline, so we don't
-            // call `cmd_set_viewport` here.
+            unsafe {
+                let device = self.device.vk_device();
+                device.cmd_set_viewport(command_buffer, 0, &[viewport]);
+                device.cmd_set_scissor(command_buffer, 0, &[scissor]);
+            }
             let mut last_program: Option<crate::rendering::ShaderProgram> = None;
-            let mut last_cutout: Option<bool> = None;
+            let mut last_texture_count = None;
             let mut last_layout = vk::PipelineLayout::null();
             let mut last_vertex_buffer = vk::Buffer::null();
             let mut last_index_buffer = vk::Buffer::null();
             let cascade_bytes = (cascade as u32).to_ne_bytes();
 
-            for object in shadow_casters[cascade].iter() {
-                let program = object.material().key().program;
-                let cutout = object.material().key().blend
+            for object in casters {
+                let material = object.material();
+                let program = material.key().program;
+                let cutout = material.key().blend
                     == crate::rendering::material::BlendMode::AlphaTest
-                    || object.material().params().casts_shadow;
-                if last_program != Some(program) || last_cutout != Some(cutout) {
-                    let pipeline = shadow.pipeline_for(program, cutout, &descriptor_manager);
+                    || material.params().casts_shadow;
+                let texture_count = cutout.then(|| material.textures().len());
+                if last_program != Some(program) || last_texture_count != texture_count {
+                    let texture_layout = texture_count
+                        .map(|_| descriptor_manager.get_vk_descriptor_set_layouts(material)[2]);
+                    let pipeline =
+                        shadow.pipeline_for(program, texture_layout, &descriptor_manager);
                     self.device.cmd_bind_pipeline(
                         command_buffer,
                         vk::PipelineBindPoint::GRAPHICS,
@@ -77,7 +83,7 @@ impl SwapChain {
                     );
                     last_layout = pipeline.vk_layout();
                     last_program = Some(program);
-                    last_cutout = Some(cutout);
+                    last_texture_count = texture_count;
 
                     // Set 0 + cascade push constant. Every shadow pipeline
                     // shares the same set-0 + push-constant layout, so binding

@@ -166,7 +166,7 @@ fn pal5_skin_normal_gpu_uses_geometric_vertex_normals_for_points() {
 
 #[test]
 #[ignore = "requires a Vulkan device"]
-fn pal5_tree_lod_gpu_uses_constant_diffuse_even_in_shadow() {
+fn pal5_tree_gpu_interpolates_vertex_lighting_without_sampling_shadows() {
     check_quad_gpu(None, Some(ShaderProgram::TexturedDynamicLit));
 }
 
@@ -1456,7 +1456,8 @@ fn check_pal3_geometry(
             sprite.set_rendering_component(Some(Rc::new(component)));
 
             let mut scratch = super::super::culling::FrameScratch::new();
-            scratch.bucketize_visible(&[sprite], &camera, Some(Vec3::UP));
+            let sun = Vec3::new(1., 1., 0.);
+            scratch.bucketize_visible(&[sprite], &camera, Some(sun));
             let [(_, billboard)] = scratch.visible_for_prepare.as_slice() else {
                 panic!("visible flame did not reach draw preparation");
             };
@@ -1471,7 +1472,9 @@ fn check_pal3_geometry(
                 }
             }
             assert!((in_view[2][3] + 93.).abs() < 1e-3);
-            assert!(scratch.caster_band.is_none());
+            let (_, _, volumes) = super::super::culling::compute_cascades(&camera, sun).unwrap();
+            scratch.cull_shadow_casters(&volumes);
+            assert!(scratch.shadow_for_prepare.is_empty());
         }
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
         frame.set_elapsed_ms(elapsed_ms);
@@ -2055,14 +2058,118 @@ fn check_grass(
     let mut caster = identity;
     caster[2][3] = -0.05;
     let mut frame = DrawFrame::new(allocator, descriptors, manager);
-    let shadow_pipeline = shadow.pipeline_for(ShaderProgram::GrassWind, true, descriptors);
+    let texture_layout = descriptors.get_vk_descriptor_set_layouts(&material)[2];
+    let shadow_pipeline =
+        shadow.pipeline_for(ShaderProgram::GrassWind, Some(texture_layout), descriptors);
 
-    for (time, lighting, cast_shadow, tree_wind, gain, tip_x, expected_tip, expected_root) in [
+    let albedo = crate::rendering::SimpleMaterialDef::create_with_image(
+        "test::shadow_cutout_uv",
+        image::RgbaImage::from_raw(2, 1, vec![255, 255, 255, 0, 255, 255, 255, 255]),
+    );
+    let cutout_def = MaterialDef::builder(ShaderProgram::Pal5NormalLit)
+        .textures(vec![albedo.textures()[0].clone(); 2])
+        .blend(BlendMode::AlphaBlend)
+        .params(crate::rendering::MaterialParams {
+            casts_shadow: true,
+            ..Default::default()
+        })
+        .build();
+    let cutout = Rc::new(VulkanMaterial::new(
+        &cutout_def,
+        device,
+        allocator,
+        runner,
+        textures,
+        shaders,
+        descriptors,
+    ));
+    let full_quad = [
+        (-1.0f32, -1.0f32),
+        (1.0, -1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (1.0, -1.0),
+        (1.0, 1.0),
+    ];
+    let cutout_object = Rc::new(
+        VulkanRenderObject::new(
+            VertexBuffer::new_with_data_blob(
+                VertexComponents::POSITION
+                    | VertexComponents::NORMAL
+                    | VertexComponents::TANGENT
+                    | VertexComponents::TEXCOORD,
+                full_quad
+                    .into_iter()
+                    .flat_map(|(x, y)| {
+                        [x, y, 0.1, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.25, 0.5]
+                            .into_iter()
+                            .flat_map(f32::to_le_bytes)
+                    })
+                    .collect(),
+            ),
+            (0..6).collect(),
+            cutout.clone(),
+            false,
+            allocator,
+            runner,
+            manager,
+            descriptors,
+        )
+        .unwrap(),
+    );
+    let transform_pipeline = shadow.pipeline_for(
+        ShaderProgram::Pal5NormalLit,
+        Some(descriptors.get_vk_descriptor_set_layouts(&cutout)[2]),
+        descriptors,
+    );
+    if !static_unshadowed {
+        use crate::{
+            comdef::IEntityExt,
+            math::{Transform, Vec3},
+            scene::{Camera, CoreEntity},
+        };
+        let mut camera = Camera::new();
+        camera.set_orthographic(2.0);
+        camera.set_clip_planes(0.1, 10.0);
+        let entity = CoreEntity::create("off-camera cutout caster".into(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(5.0, 0.0, -2.0));
+        entity.update_world_transform(&Transform::new());
+        let mut component = RenderingComponent::new();
+        component.push_render_object(RenderObjectHandle::from_vulkan(cutout_object.clone()));
+        entity.set_rendering_component(Some(Rc::new(component)));
+        let sun = Vec3::new(1.0, 0.0, 0.0);
+        let mut scratch = super::super::culling::FrameScratch::new();
+        scratch.bucketize_visible(&[entity], &camera, Some(sun));
+        assert!(scratch.visible_for_prepare.is_empty());
+        let (_, _, volumes) = super::super::culling::compute_cascades(&camera, sun).unwrap();
+        scratch.cull_shadow_casters(&volumes);
+        assert!(
+            scratch.shadow_casters[0]
+                .iter()
+                .any(|obj| Rc::ptr_eq(obj, &cutout_object))
+        );
+    }
+
+    for (
+        time,
+        lighting,
+        cast_shadow,
+        tree_wind,
+        uv_shift,
+        gain,
+        tip_x,
+        expected_tip,
+        expected_root,
+    ) in [
         (
             std::f32::consts::FRAC_PI_4,
             None,
             false,
             false,
+            None,
             1.5,
             1,
             [86, 78, 69, 162],
@@ -2073,6 +2180,7 @@ fn check_grass(
             Some(([0.25, 0.5, 0.75], 0.5)),
             false,
             false,
+            None,
             1.5,
             2,
             [29, 49, 60, 162],
@@ -2083,6 +2191,7 @@ fn check_grass(
             Some(([0.25, 0.5, 0.75], 0.5)),
             true,
             false,
+            None,
             1.5,
             2,
             [20, 35, 46, 162],
@@ -2093,6 +2202,7 @@ fn check_grass(
             Some(([0.25, 0.5, 0.75], 0.5)),
             true,
             true,
+            None,
             1.5,
             2,
             [29, 49, 60, 162],
@@ -2103,10 +2213,33 @@ fn check_grass(
             None,
             false,
             false,
+            None,
             1.2,
             2,
             [20, 40, 60, 80],
             [20, 40, 60, 80],
+        ),
+        (
+            0.0,
+            Some(([0.25, 0.5, 0.75], 0.5)),
+            true,
+            false,
+            Some(0.0),
+            1.5,
+            2,
+            [29, 49, 60, 162],
+            [29, 49, 60, 162],
+        ),
+        (
+            0.0,
+            Some(([0.25, 0.5, 0.75], 0.5)),
+            true,
+            false,
+            Some(0.5),
+            1.5,
+            2,
+            [20, 35, 46, 162],
+            [20, 35, 46, 162],
         ),
     ] {
         object.set_grass_opacity(gain / 1.5);
@@ -2120,15 +2253,22 @@ fn check_grass(
         // Test the shared depth shader with a stronger wave at the tip:
         // the receiver's tip is no longer covered, but its root still is.
         use crate::{components::billboard::TreeWind, math::Vec3};
-        let shadow_instance =
-            PerInstanceUniformBuffer::_new(&caster).with_tree_wind(tree_wind.then_some(TreeWind {
+        let (shadow_object, shadow_pipeline, shadow_model) = if let Some(shift) = uv_shift {
+            cutout_object.set_uv_xform([1.0; 2], [shift, 0.0]);
+            (&cutout_object, &transform_pipeline, &identity)
+        } else {
+            (&object, &shadow_pipeline, &caster)
+        };
+        let shadow_instance = PerInstanceUniformBuffer::_new(shadow_model).with_tree_wind(
+            tree_wind.then_some(TreeWind {
                 root: Vec3::new(0., -1., 0.),
                 anchor_extent: 0.,
                 direction: Vec3::new(0.3, 0., 0.),
-            }));
+            }),
+        );
         frame.prepare_visible_with_quads(
             &[(object.clone(), PerInstanceUniformBuffer::_new(&identity))],
-            &[(object.clone(), shadow_instance)],
+            &[(shadow_object.clone(), shadow_instance)],
             &[],
             &[],
         );
@@ -2171,6 +2311,12 @@ fn check_grass(
                             .clear_values(&clear);
                         dev.cmd_begin_render_pass(*cb, &begin, vk::SubpassContents::INLINE);
                         if cascade == 0 {
+                            let (viewport, scissor) =
+                                super::super::shadow_map::shadow_raster(shadow.extent().width);
+                            unsafe {
+                                dev.vk_device().cmd_set_viewport(*cb, 0, &[viewport]);
+                                dev.vk_device().cmd_set_scissor(*cb, 0, &[scissor]);
+                            }
                             let layout = shadow_pipeline.vk_layout();
                             dev.cmd_bind_pipeline(
                                 *cb,
@@ -2187,7 +2333,7 @@ fn check_grass(
                             dev.cmd_bind_vertex_buffers(
                                 *cb,
                                 0,
-                                &[frame.vertex_buffer(&object)],
+                                &[frame.vertex_buffer(shadow_object)],
                                 &[0],
                             );
                             dev.cmd_bind_descriptor_sets(
@@ -2198,10 +2344,10 @@ fn check_grass(
                                 &[
                                     sets[0],
                                     frame.descriptor_set(),
-                                    object.vk_descriptor_set(),
-                                    frame.material_descriptor_set(material),
+                                    frame.texture_set(shadow_object),
+                                    frame.material_descriptor_set(shadow_object.material()),
                                 ],
-                                &[frame.get_offset(object.shadow_dub_index()) as u32],
+                                &[frame.get_offset(shadow_object.shadow_dub_index()) as u32],
                             );
                             unsafe { dev.vk_device().cmd_draw(*cb, 6, 1, 0, 0) };
                         }
@@ -2292,11 +2438,20 @@ fn check_vertex_lighting(
     } else {
         "test::static_gloss::base"
     };
-    let first = solid_texture(base_name, [100, 60, 30, 255]);
+    let terrain_base = [204., 160., 120.];
+    let terrain_overlay = [140., 180., 210.];
+    let first = solid_texture(
+        base_name,
+        if terrain {
+            [204, 160, 120, 255]
+        } else {
+            [100, 60, 30, 255]
+        },
+    );
     let tint = [0.85, 0.7, 0.5, 1.0];
     let definition = MaterialDef::builder(program)
         .textures(if terrain {
-            let second = solid_texture("test::terrain::overlay", [20, 40, 80, 0]);
+            let second = solid_texture("test::terrain::overlay", [140, 180, 210, 0]);
             let weights = solid_texture("test::terrain::weights", [128, 127, 0, 0]);
             vec![first.clone(), second.clone(), first, second, weights]
         } else if skin_normal {
@@ -2404,23 +2559,66 @@ fn check_vertex_lighting(
             }
         })
         .unwrap();
-    for (shadow_path, occluded, point_radius, tree_lod, tree_wind) in [
-        (false, false, None, false, false),
-        (true, false, None, false, false),
-        (true, true, None, false, false),
-        (false, false, Some(2.0), false, false),
-        (true, true, Some(2.0), false, false),
-        (false, false, Some(1.0), false, false),
-        (false, false, None, true, false),
-        (true, true, None, true, false),
-        (false, false, None, false, true),
+    for (shadow_path, occluded, point_radius, tree_lod, tree_wind, beyond_range, projected) in [
+        (false, false, None, false, false, false, None),
+        (true, false, None, false, false, false, None),
+        (true, true, None, false, false, false, None),
+        (true, false, None, false, false, true, None),
+        (false, false, Some(2.0), false, false, false, None),
+        (true, true, Some(2.0), false, false, false, None),
+        (false, false, Some(1.0), false, false, false, None),
+        (false, false, None, true, false, false, None),
+        (true, true, None, true, false, false, None),
+        (false, false, None, false, true, false, None),
+        // 4x4 active tiles: one lit texel at (2,1) in tile 0, one blocker at
+        // (3,2) in tile 1. Only the wide filter picks up that blocker.
+        (
+            true,
+            false,
+            None,
+            false,
+            false,
+            false,
+            Some((0.3125, false, [0.1875, 0.1875])),
+        ),
+        (
+            true,
+            false,
+            None,
+            false,
+            false,
+            false,
+            Some((1.1, false, [0.75, 0.75])),
+        ),
+        (
+            true,
+            false,
+            None,
+            false,
+            false,
+            false,
+            Some((0.9, false, [0.9, 0.775])),
+        ),
+        (
+            true,
+            false,
+            None,
+            false,
+            false,
+            false,
+            Some((0.3125, true, [0.59375, 0.59375])),
+        ),
     ] {
-        if foliage && point_radius.is_some() || (tree_lod || tree_wind) && !foliage {
+        if foliage && point_radius.is_some()
+            || (tree_lod || tree_wind) && !foliage
+            || beyond_range && skin_normal
+            || projected.is_some() && !(terrain || skin)
+        {
             continue;
         }
         if foliage {
             use crate::components::billboard::TreeWind;
-            let crown = Vec3::new(0., 0., 1.);
+            let crown = Vec3::new(0., 0.75f32.sqrt(), -0.5);
             let instance =
                 PerInstanceUniformBuffer::with_crown(&Mat44::new_identity(), crown, tree_lod)
                     .with_tree_wind(tree_wind.then_some(TreeWind {
@@ -2430,20 +2628,93 @@ fn check_vertex_lighting(
                     }));
             frame.prepare_visible_with_quads(&[(object.clone(), instance)], &[], &[], &[]);
         }
-        let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &projection);
+        let mut view = Mat44::new_identity();
+        let mut proj = projection;
+        if beyond_range {
+            // Move camera depth beyond the last split, but preserve raster
+            // coverage and valid light UVs over an occluded shadow map.
+            view[2][3] = -31.0;
+            proj[2][3] = 31.0;
+        }
+        let mut per_frame = PerFrameUniformBuffer::new(&view, &proj);
         let point = point_radius.map(|radius| ([0., 0., -0.5], [0.6, 0.3, 0.1], [0., radius]));
-        per_frame.set_lighting([if skin_normal { 0.8 } else { 0.2 }; 3], point.as_slice());
+        let ambient = if terrain {
+            0.5
+        } else if skin_normal {
+            0.8
+        } else {
+            0.2
+        };
+        per_frame.set_lighting([ambient; 3], point.as_slice());
         per_frame.set_sun(Some((
             [0., 0., -1.],
             if skin_normal { [0.; 3] } else { sun },
         )));
         if shadow_path {
             let mut light = Mat44::new_identity();
-            if !occluded {
+            if !occluded && !beyond_range {
                 light[2][3] = 2.0; // Outside the shadow volumes.
             }
             let texel = 1.0 / shadow_map.extent().width as f32;
             per_frame.set_shadow(Some(([light; 3], [10., 20., 30.], [1., 0., texel, 1.])));
+        }
+        if let Some((u, fade, _)) = projected {
+            let mut first = Mat44::new_identity();
+            first[0][0] = 0.0;
+            first[1][1] = 0.0;
+            first[0][3] = 2.0 * u - 1.0;
+            first[1][3] = -0.375;
+            let mut second = first;
+            second[0][3] = 0.0;
+            let far = if fade { 0.0 } else { 2000.0 };
+            per_frame.set_shadow(Some((
+                [first, second, first],
+                [far - 1.0, far, 2.0],
+                [1., 0., 0.25, 1.],
+            )));
+            per_frame.use_projected_shadow_regions();
+            runner
+                .run_commands_one_shot(|dev, cb| unsafe {
+                    for cascade in 0..super::super::shadow_map::CASCADE_COUNT {
+                        let clear = [vk::ClearValue {
+                            depth_stencil: vk::ClearDepthStencilValue {
+                                depth: if cascade == 1 { 1.0 } else { 0.0 },
+                                stencil: 0,
+                            },
+                        }];
+                        let (_, scissor) = super::super::shadow_map::shadow_raster(4);
+                        let begin = vk::RenderPassBeginInfo::default()
+                            .render_pass(shadow_map.render_pass())
+                            .framebuffer(shadow_map.framebuffer(cascade))
+                            .render_area(scissor)
+                            .clear_values(&clear);
+                        dev.cmd_begin_render_pass(*cb, &begin, vk::SubpassContents::INLINE);
+                        if cascade < 2 {
+                            let (x, y, depth) = if cascade == 0 {
+                                (2, 1, 1.0)
+                            } else {
+                                (3, 2, 0.0)
+                            };
+                            let rect = vk::ClearRect::default()
+                                .rect(vk::Rect2D {
+                                    offset: vk::Offset2D { x, y },
+                                    extent: vk::Extent2D {
+                                        width: 1,
+                                        height: 1,
+                                    },
+                                })
+                                .layer_count(1);
+                            let lit = vk::ClearAttachment::default()
+                                .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                                .clear_value(vk::ClearValue {
+                                    depth_stencil: vk::ClearDepthStencilValue { depth, stencil: 0 },
+                                });
+                            dev.vk_device().cmd_clear_attachments(*cb, &[lit], &[rect]);
+                        }
+                        dev.cmd_end_render_pass(*cb);
+                    }
+                })
+                .unwrap();
         }
         let ubos =
             [
@@ -2491,10 +2762,14 @@ fn check_vertex_lighting(
         }
         for (i, pixel) in pixels.chunks_exact(4).enumerate() {
             let t = ((i % target.extent.width as usize) as f32 + 0.5) / target.extent.width as f32;
-            let spec = (0.5f32 / 0.2502f32.sqrt()).powi(32) * (1.0 - t) * 0.5;
+            let spec = if beyond_range {
+                0.0
+            } else {
+                (0.5f32 / 0.2502f32.sqrt()).powi(32) * (1.0 - t) * 0.5
+            };
             for c in 0..3 {
                 let baked = [64., 128., 255.][c] / 255.0;
-                let albedo = ([100., 60., 30.][c] * 128. + [20., 40., 80.][c] * 127.) / 255.;
+                let albedo = (terrain_base[c] * 128. + terrain_overlay[c] * 127.) / 255.;
                 let point_rgb = point_radius.map_or(0.0, |radius| {
                     let distance = 1.0002f32.sqrt();
                     // Only the left vertices face the light. The rasterizer
@@ -2503,34 +2778,31 @@ fn check_vertex_lighting(
                 });
                 let (lit, gloss) = if shadow_path {
                     let ndl = (1.0 - 2.0 * t).max(0.0);
-                    let direct = if occluded {
-                        0.0
-                    } else {
-                        0.076 * (ndl * 4.0).min(1.0) + sun[c] * 0.6 * ndl
-                    };
-                    let lit = (0.124 + direct) * (baked * (1.0 - t) + t);
+                    let visibility = projected.map_or(if occluded { 0.0 } else { 1.0 }, |p| p.2[0]);
+                    let direct =
+                        visibility * (ambient * 0.35 * (ndl * 5.0).min(1.0) + sun[c] * 0.6 * ndl);
+                    let lit = (ambient * 0.65 + direct) * (baked * (1.0 - t) + t);
                     (lit, spec)
                 } else {
-                    let lit = (0.2 + 0.6 * sun[c]) * baked * (1.0 - t) + 0.2 * t;
+                    let lit = (ambient + 0.6 * sun[c]) * baked * (1.0 - t) + ambient * t;
                     (lit, spec * sun[c])
                 };
                 let expected = if terrain {
                     albedo * (1.0 + gloss * 128.0 / 255.0) * (lit + point_rgb)
                 } else if foliage {
-                    let exposure = if tree_lod || (!occluded && t < 0.5) {
+                    let exposure = if tree_lod {
                         0.5
                     } else {
-                        0.0
+                        0.25 + 0.5 * (1.0 - t)
                     };
                     [100., 60., 30.][c] * (0.2 * tint[c] + 0.6 * sun[c] * exposure)
                 } else if skin {
                     let light = if shadow_path {
                         let ndl = (1.0 - 2.0 * t).max(0.0);
-                        let direct = if occluded {
-                            0.0
-                        } else {
-                            0.076 * (ndl * 4.0).min(1.0) + sun[c] * 0.6 * ndl
-                        };
+                        let visibility =
+                            projected.map_or(if occluded { 0.0 } else { 1.0 }, |p| p.2[1]);
+                        let direct =
+                            visibility * (0.076 * (ndl * 4.0).min(1.0) + sun[c] * 0.6 * ndl);
                         (0.124 + direct + point_rgb).min(1.0)
                     } else {
                         0.2 + 0.6 * sun[c] * (1.0 - t) + point_rgb

@@ -59,17 +59,10 @@ impl Pal5Scene {
         let mut sun_billboard = None;
         match asset_loader.load_map_env(scene_name) {
             Some(env) => {
-                // PAL5's sun *direction* lives in `Config/Data.pkg::MapInfo.ini`
-                // (`sunX/sunY/sunZ`), not in `envinfo.env`. The two degree
-                // fields at env body 0x18/0x1c are NOT the sun azimuth/elevation
-                // and must not drive lighting (they read low, making maps like
-                // kuangfengzhai look morning/evening). Most maps ship no sun
-                // and use the engine's near-overhead default; `(0.3, 1, 0.3)`
-                // reproduces that high "noon" key. The bright sun *color* still
-                // comes from `envinfo.env`.
                 let dir = map_lighting
                     .as_ref()
                     .and_then(|map| map.direction)
+                    .or_else(|| env.sun_direction())
                     .unwrap_or([0.3, 1.0, 0.3]);
                 let sun = radiance::scene::DirectionalLight::new(
                     Vec3::new(dir[0], dir[1], dir[2]),
@@ -108,12 +101,22 @@ impl Pal5Scene {
                     None
                 };
 
-                let shadows_disabled = std::env::var("PAL5_NO_SHADOWS")
-                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                    .unwrap_or(false);
+                let sun_shadows = asset_loader.sun_shadows_enabled();
                 let mut lighting =
                     radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
-                        .with_sun_shadows(!shadows_disabled);
+                        .with_sun_shadows(sun_shadows);
+                lighting.projected_sun_shadows =
+                    asset_loader.projected_sun_shadows().map(|mut profile| {
+                        if scene_name.eq_ignore_ascii_case("kuangfengzhai") {
+                            // Retail uses a separate 76-degree shadow camera,
+                            // preserving the sun's azimuth but not its elevation.
+                            let (y, horizontal) = 76.0_f32.to_radians().sin_cos();
+                            let azimuth = Vec3::normalized(&Vec3::new(dir[0], 0.0, dir[2]));
+                            profile.direction =
+                                Some(Vec3::new(azimuth.x * horizontal, y, azimuth.z * horizontal));
+                        }
+                        profile
+                    });
                 lighting.fog = fog;
                 lighting.grass_color = Some(env.grass_color);
                 lighting.grass_shadow_ambient =
@@ -133,11 +136,12 @@ impl Pal5Scene {
                 scene.set_lighting(lighting);
 
                 log::info!(
-                    "Pal5Scene '{}': atmosphere ambient {:?} sun {:?} dir {:?} | fog {:?} a={} b={} -> eye[{:.0}..{:.0}] enabled={} | bloom={:?} skybox={:?}",
+                    "Pal5Scene '{}': atmosphere ambient {:?} sun {:?} dir {:?} shadows={} | fog {:?} a={} b={} -> eye[{:.0}..{:.0}] enabled={} | bloom={:?} skybox={:?}",
                     scene_name,
                     env.ambient,
                     env.sun_color,
                     dir,
+                    sun_shadows,
                     env.fog_color,
                     env.fog_param_a,
                     env.fog_param_b,

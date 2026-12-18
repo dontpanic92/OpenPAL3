@@ -43,6 +43,18 @@ pub const SHADOW_BIAS: f32 = 0.0015;
 /// PCF kernel radius in texels (3×3 → radius 1).
 pub const SHADOW_PCF_RADIUS: f32 = 1.0;
 
+pub(super) fn shadow_raster(size: u32) -> (vk::Viewport, vk::Rect2D) {
+    let viewport = vk::Viewport::default()
+        .width(size as f32)
+        .height(size as f32)
+        .max_depth(1.0);
+    let scissor = vk::Rect2D::default().extent(vk::Extent2D {
+        width: size,
+        height: size,
+    });
+    (viewport, scissor)
+}
+
 /// World-space margin added to each cascade's near/far span so casters standing
 /// above the slice (taller than the frustum slice) still write depth.
 pub const CASCADE_CASTER_MARGIN: f32 = 200.0;
@@ -52,12 +64,10 @@ pub const CASCADE_CASTER_MARGIN: f32 = 200.0;
 /// cascade.
 pub const CASCADE_SPLIT_LAMBDA: f32 = 0.5;
 
-/// Upper bound (world units) on the shadow distance. The camera far plane is
-/// huge (whole map visible), so this caps the cascaded range as a safety net
-/// when no caster band is available. When the visible-caster depth band is
-/// known (the common case), the cascades are fitted to that band instead, so
-/// this only matters as an absolute clamp — keep it generous enough not to
-/// clip a normal scene's far geometry.
+/// Start sampling the next cascade this fraction of the split depth early.
+pub const CASCADE_BLEND_FRACTION: f32 = 0.12;
+
+/// Upper bound (world units) on directional shadow receiver distance.
 pub const SHADOW_FAR_CAP: f32 = 4000.0;
 
 static SHADOW_DEPTH_VERT: &[u8] =
@@ -103,7 +113,8 @@ pub struct ShadowMap {
     /// Cutout (alpha-tested) depth pipelines, keyed by shader program. These
     /// also sample the caster's albedo and `discard` cutout texels so leaf /
     /// grass cards cast a textured silhouette instead of a solid rectangle.
-    cutout_pipelines: RefCell<HashMap<ShaderProgram, Rc<ShadowPipeline>>>,
+    cutout_pipelines:
+        RefCell<HashMap<(ShaderProgram, vk::DescriptorSetLayout), Rc<ShadowPipeline>>>,
 }
 
 impl ShadowMap {
@@ -208,25 +219,27 @@ impl ShadowMap {
     pub fn pipeline_for(
         &self,
         program: ShaderProgram,
-        cutout: bool,
+        texture_layout: Option<vk::DescriptorSetLayout>,
         descriptor_manager: &DescriptorManager,
     ) -> Rc<ShadowPipeline> {
         let stride =
             VertexComponentsLayout::from_components(program_components(program)).size() as u32;
-        if cutout {
-            if let Some(p) = self.cutout_pipelines.borrow().get(&program) {
+        if let Some(layout) = texture_layout {
+            let key = (program, layout);
+            if let Some(p) = self.cutout_pipelines.borrow().get(&key) {
                 return p.clone();
             }
-            let pipeline = Rc::new(self.create_pipeline(program, stride, true, descriptor_manager));
+            let pipeline =
+                Rc::new(self.create_pipeline(program, stride, texture_layout, descriptor_manager));
             self.cutout_pipelines
                 .borrow_mut()
-                .insert(program, pipeline.clone());
+                .insert(key, pipeline.clone());
             return pipeline;
         }
         if let Some(p) = self.pipelines.borrow().get(&stride) {
             return p.clone();
         }
-        let pipeline = Rc::new(self.create_pipeline(program, stride, false, descriptor_manager));
+        let pipeline = Rc::new(self.create_pipeline(program, stride, None, descriptor_manager));
         self.pipelines.borrow_mut().insert(stride, pipeline.clone());
         pipeline
     }
@@ -235,16 +248,17 @@ impl ShadowMap {
         &self,
         program: ShaderProgram,
         stride: u32,
-        cutout: bool,
+        texture_layout: Option<vk::DescriptorSetLayout>,
         descriptor_manager: &DescriptorManager,
     ) -> ShadowPipeline {
         // Cutout casters also bind the per-material texture (set 2) and params
         // (set 3) so the fragment stage can sample alpha and read `alpha_ref`.
-        let set_layouts = if cutout {
+        let cutout = texture_layout.is_some();
+        let set_layouts = if let Some(texture_layout) = texture_layout {
             vec![
                 descriptor_manager.per_frame_layout(),
                 descriptor_manager.dub_layout(),
-                descriptor_manager.single_texture_layout(),
+                texture_layout,
                 descriptor_manager.material_params_layout(),
             ]
         } else {
@@ -266,21 +280,44 @@ impl ShadowMap {
 
         let entry = std::ffi::CString::new("main").unwrap();
         let grass = cutout && program == ShaderProgram::GrassWind;
-        let wind_value = u32::from(grass).to_ne_bytes();
-        let wind_entries = [vk::SpecializationMapEntry::default()
-            .constant_id(0)
-            .offset(0)
-            .size(std::mem::size_of::<u32>())];
-        let wind_specialization = vk::SpecializationInfo::default()
-            .map_entries(&wind_entries)
-            .data(&wind_value);
+        // Some programs repurpose uv_xform (for example grass wind), or
+        // sample their first texture without applying the transform.
+        let transform_uv = matches!(
+            program,
+            ShaderProgram::TexturedNoLight
+                | ShaderProgram::Pal3aShadow
+                | ShaderProgram::Pal3SceneSprite
+                | ShaderProgram::TexturedLightmap
+                | ShaderProgram::TexturedDynamicLit
+                | ShaderProgram::StaticVertexGloss
+                | ShaderProgram::Pal5SkinLit
+                | ShaderProgram::Pal5NormalLit
+                | ShaderProgram::Pal5SkinNormalLit
+                | ShaderProgram::Pal5TitleLit
+                | ShaderProgram::Pal3Actor
+                | ShaderProgram::Pal3Lightmap
+                | ShaderProgram::Pal3Prop
+                | ShaderProgram::Pal4Effect
+        );
+        let mut cutout_values = [0; 8];
+        cutout_values[..4].copy_from_slice(&u32::from(grass).to_ne_bytes());
+        cutout_values[4..].copy_from_slice(&u32::from(transform_uv).to_ne_bytes());
+        let cutout_entries = [0, 1].map(|id| {
+            vk::SpecializationMapEntry::default()
+                .constant_id(id)
+                .offset(id * 4)
+                .size(4)
+        });
+        let cutout_specialization = vk::SpecializationInfo::default()
+            .map_entries(&cutout_entries)
+            .data(&cutout_values);
         let stages = if cutout {
             vec![
                 vk::PipelineShaderStageCreateInfo::default()
                     .name(&entry)
                     .stage(vk::ShaderStageFlags::VERTEX)
                     .module(self.cutout_vert_module)
-                    .specialization_info(&wind_specialization),
+                    .specialization_info(&cutout_specialization),
                 vk::PipelineShaderStageCreateInfo::default()
                     .name(&entry)
                     .stage(vk::ShaderStageFlags::FRAGMENT)
@@ -339,23 +376,12 @@ impl ShadowMap {
             .topology(vk::PrimitiveTopology::TRIANGLE_LIST)
             .primitive_restart_enable(false);
 
-        // Static viewport/scissor at the shadow-map size — no dynamic state, so
-        // the depth pass must not call `cmd_set_viewport`.
-        let viewport = vk::Viewport::default()
-            .x(0.0)
-            .y(0.0)
-            .width(SHADOW_MAP_SIZE as f32)
-            .height(SHADOW_MAP_SIZE as f32)
-            .min_depth(0.0)
-            .max_depth(1.0);
-        let scissor = vk::Rect2D::default()
-            .offset(vk::Offset2D::default())
-            .extent(self.extent());
-        let viewports = [viewport];
-        let scissors = [scissor];
         let viewport_state = vk::PipelineViewportStateCreateInfo::default()
-            .viewports(&viewports)
-            .scissors(&scissors);
+            .viewport_count(1)
+            .scissor_count(1);
+        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dynamic_state =
+            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
         // Front-face culling + slope-scaled depth bias to reduce acne /
         // peter-panning. `front_face` matches the scene pipelines. Cutout
@@ -404,6 +430,7 @@ impl ShadowMap {
             .multisample_state(&multisample)
             .depth_stencil_state(&depth_stencil)
             .color_blend_state(&color_blend)
+            .dynamic_state(&dynamic_state)
             .layout(layout)
             .render_pass(self.render_pass)
             .subpass(0);
@@ -575,21 +602,10 @@ fn create_shader_module(
     device.create_shader_module(&create_info)
 }
 
-/// Build one cascade's light-space view-projection (world → shadow clip space)
-/// with the Vulkan clip (Y-flip + `[0,1]` depth) remap folded in, matching the
-/// scene shaders' row-vector (`v * M`) convention.
-///
-/// `corners` are the 8 world-space corners of this cascade's slice of the
-/// camera view frustum. The light frustum is fit to the slice's **bounding
-/// sphere** (rotation-invariant, so the cascade size doesn't pulse as the
-/// camera turns), centered on the sphere, looking down `-sun_dir`. The near
-/// side is pushed back by `CASCADE_CASTER_MARGIN` so casters standing above the
-/// slice still write depth. `sun_dir` is the unit direction from a surface
-/// **toward** the sun.
 /// Light-space culling volume for one cascade. `view` maps world → light view
 /// space (light eye at origin looking down its `-Z`); the cascade's depth pass
 /// covers the ortho box `[-radius, radius]²` in XY and `[near, far]` along `-Z`.
-/// Kept alongside [`cascade_view_proj`] so the CPU caster cull and the GPU
+/// Kept alongside [`volume_view_proj`] so the CPU caster cull and the GPU
 /// projection are derived from the exact same fit.
 #[derive(Clone, Copy)]
 pub struct CascadeVolume {
@@ -649,7 +665,7 @@ pub(super) fn light_basis(sun_dir: Vec3) -> Transform {
 }
 
 /// Fit the light-space culling volume for one camera sub-frustum slice. Shared
-/// derivation behind both [`cascade_view_proj`] and the CPU caster cull.
+/// derivation behind both [`volume_view_proj`] and the CPU caster cull.
 pub fn cascade_volume(corners: &[Vec3; 8], sun_dir: Vec3) -> CascadeVolume {
     let sun = Vec3::normalized(&sun_dir);
     // Bounding sphere of the slice corners.
@@ -683,8 +699,42 @@ pub fn cascade_volume(corners: &[Vec3; 8], sun_dir: Vec3) -> CascadeVolume {
     }
 }
 
-pub fn cascade_view_proj(corners: &[Vec3; 8], sun_dir: Vec3) -> Mat44 {
-    let volume = cascade_volume(corners, sun_dir);
+pub(super) fn projected_volume(corners: &[Vec3; 8], sun_dir: Vec3) -> CascadeVolume {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    let mut light_min = [f32::INFINITY; 2];
+    let mut light_max = [f32::NEG_INFINITY; 2];
+    let sun = Vec3::normalized(&sun_dir);
+    let mut light = light_basis(sun);
+    let basis = light.matrix();
+    for corner in corners {
+        for (i, p) in [corner.x, corner.y, corner.z].into_iter().enumerate() {
+            min[i] = min[i].min(p);
+            max[i] = max[i].max(p);
+        }
+        for i in 0..2 {
+            let p = basis[0][i] * corner.x + basis[1][i] * corner.y + basis[2][i] * corner.z;
+            light_min[i] = light_min[i].min(p);
+            light_max[i] = light_max[i].max(p);
+        }
+    }
+    // The projected profile centers on the world AABB, while the square
+    // tile width is fitted to the actual corners in light space.
+    let center = Vec3::new(
+        (min[0] + max[0]) * 0.5,
+        (min[1] + max[1]) * 0.5,
+        (min[2] + max[2]) * 0.5,
+    );
+    light.set_position(&Vec3::add(&center, &Vec3::scalar_mul(2000.0, &sun)));
+    CascadeVolume {
+        view: Mat44::inversed(light.matrix()),
+        radius: ((light_max[0] - light_min[0]).max(light_max[1] - light_min[1]) / 1.3).max(1.0),
+        near: 10.0,
+        far: 3000.0,
+    }
+}
+
+pub(super) fn volume_view_proj(volume: &CascadeVolume) -> Mat44 {
     let proj = ortho(volume.radius, volume.near, volume.far);
 
     // Vulkan clip remap (GL `[-1,1]` z → `[0,1]`, flip Y), applied as `C * v`.

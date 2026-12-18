@@ -200,6 +200,16 @@ impl AssetLoader {
         matches!(self.video_options.terrain_quality, 1 | 2)
     }
 
+    pub(super) fn sun_shadows_enabled(&self) -> bool {
+        self.video_options
+            .sun_shadows_enabled(std::env::var("PAL5_NO_SHADOWS").ok().as_deref())
+    }
+
+    pub(super) fn projected_sun_shadows(&self) -> Option<radiance::scene::ProjectedSunShadows> {
+        self.retail_pal5_scene
+            .then(|| self.video_options.projected_sun_shadows())
+    }
+
     pub(super) fn retail_grass_settings(&self) -> Option<(u32, u32)> {
         self.retail_pal5_scene.then_some((
             self.video_options.grass_dist,
@@ -442,7 +452,7 @@ impl AssetLoader {
     }
 
     /// Read the optional sun direction and grass shadow ambient from `MapInfo.ini`.
-    /// Maps without an authored direction use the engine's near-overhead default.
+    /// Maps without an explicit position use the angles from `envinfo.env`.
     pub(super) fn load_map_lighting(
         &self,
         map_name: &str,
@@ -882,6 +892,7 @@ struct VideoOptions {
     terrain_quality: u32,
     grass_dist: u32,
     visible_range: u32,
+    shadow_quality: Option<u32>,
 }
 
 impl Default for VideoOptions {
@@ -890,6 +901,7 @@ impl Default for VideoOptions {
             terrain_quality: 3,
             grass_dist: 10,
             visible_range: 100,
+            shadow_quality: None,
         }
     }
 }
@@ -912,10 +924,35 @@ impl VideoOptions {
                     result.grass_dist = value;
                 } else if key.eq_ignore_ascii_case("VisibleRange") {
                     result.visible_range = value;
+                } else if key.eq_ignore_ascii_case("ShadowQuality") && value <= 3 {
+                    result.shadow_quality = Some(value);
                 }
             }
         }
         result
+    }
+
+    fn sun_shadows_enabled(&self, override_no_shadows: Option<&str>) -> bool {
+        match override_no_shadows.map(str::trim) {
+            Some(value) if value == "1" || value.eq_ignore_ascii_case("true") => false,
+            Some(value) if value == "0" || value.eq_ignore_ascii_case("false") => true,
+            // Retail quality 0 frees the directional maps. Keep the existing
+            // Yaobow default for installs without a recognised video setting.
+            _ => self.shadow_quality != Some(0),
+        }
+    }
+
+    fn projected_sun_shadows(&self) -> radiance::scene::ProjectedSunShadows {
+        let (fit_depths, tile_size) = match self.shadow_quality {
+            Some(1) => ([400., 1200., 0.], 512),
+            Some(3) => ([400., 1000., 2000.], 2048),
+            _ => ([400., 1000., 2000.], 1024),
+        };
+        radiance::scene::ProjectedSunShadows {
+            fit_depths,
+            tile_size,
+            direction: None,
+        }
     }
 }
 
@@ -1020,6 +1057,29 @@ mod tests {
         assert_eq!(defaults.terrain_quality, 3);
         assert_eq!(defaults.grass_dist, 10);
         assert_eq!(defaults.visible_range, 100);
+    }
+
+    #[test]
+    fn pal5_shadow_quality_zero_disables_directional_maps() {
+        let off = VideoOptions::read("[VIDEO]\nshadowquality=0\nShadowMapLevel=2");
+        assert!(!off.sun_shadows_enabled(None));
+        assert!(!off.sun_shadows_enabled(Some("unknown")));
+        assert!(off.sun_shadows_enabled(Some("0")));
+
+        for (quality, fit_depths, tile_size) in [
+            (1, [400., 1200., 0.], 512),
+            (2, [400., 1000., 2000.], 1024),
+            (3, [400., 1000., 2000.], 2048),
+        ] {
+            let on = VideoOptions::read(&format!("[video]\nShadowQuality={quality}"));
+            assert!(on.sun_shadows_enabled(None));
+            assert!(!on.sun_shadows_enabled(Some("true")));
+            let profile = on.projected_sun_shadows();
+            assert_eq!(profile.fit_depths, fit_depths);
+            assert_eq!(profile.tile_size, tile_size);
+        }
+        let absent = VideoOptions::read("[system]\nShadowQuality=0\n[video]\nShadowQuality=9");
+        assert!(absent.sun_shadows_enabled(None));
     }
 
     fn card(atlas: &str) -> UvListEntry {

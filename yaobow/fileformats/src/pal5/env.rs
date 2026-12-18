@@ -141,13 +141,9 @@ pub struct EnvFile {
     pub ambient: [f32; 3],
     /// Sun/diffuse light color (RGB, linear 0..1).
     pub sun_color: [f32; 3],
-    /// Body `0x18` — a per-map degree value. NOTE: this is **not** the sun's
-    /// azimuth used for lighting. PAL5 takes the directional sun's direction
-    /// from `MapInfo.ini` (`sunX/sunY/sunZ`), not from `envinfo.env`; see
-    /// `fileformats::pal5::mapinfo`. Retained only for diagnostics.
+    /// Body `0x18` — sun azimuth in degrees.
     pub sun_azimuth_deg: f32,
-    /// Body `0x1c` — a per-map degree value; like `sun_azimuth_deg`, not the
-    /// sun direction used for lighting. Retained for diagnostics.
+    /// Body `0x1c` — sun elevation in degrees above the horizon.
     pub sun_elevation_deg: f32,
     /// Fog color (RGBA, 0..1). The shipped alpha byte is always `0xff`,
     /// so `fog_color[3]` is `1.0` on every map.
@@ -174,6 +170,21 @@ pub struct EnvFile {
 }
 
 impl EnvFile {
+    /// Unit vector toward the sun in the LH Y-up world. Azimuth zero
+    /// points toward -Z; the retail shader constant points the opposite way.
+    pub fn sun_direction(&self) -> Option<[f32; 3]> {
+        if !self.sun_azimuth_deg.is_finite() || !self.sun_elevation_deg.is_finite() {
+            return None;
+        }
+        let (sin_azimuth, cos_azimuth) = self.sun_azimuth_deg.to_radians().sin_cos();
+        let (sin_elevation, cos_elevation) = self.sun_elevation_deg.to_radians().sin_cos();
+        Some([
+            -sin_azimuth * cos_elevation,
+            sin_elevation,
+            -cos_azimuth * cos_elevation,
+        ])
+    }
+
     pub fn read(data: &[u8]) -> anyhow::Result<Self> {
         if data.len() < GAMEBOX_HEADER + FIXED_HEADER_LEN {
             anyhow::bail!("envinfo.env too small: {} bytes", data.len());
@@ -527,6 +538,21 @@ mod tests {
         let env = EnvFile::read(&raw).unwrap();
         assert!((env.sun_azimuth_deg - 266.0).abs() < 1e-6);
         assert!((env.sun_elevation_deg - 76.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn opening_sun_angles_match_the_retail_terrain_light_vector() {
+        let raw = make_env([0.8; 3], [1.0; 3], 221.0, 22.0, [0; 4], 0.08, 0.82, 2003);
+        let mut env = EnvFile::read(&raw).unwrap();
+        let direction = env.sun_direction().unwrap();
+        for (actual, expected) in direction
+            .into_iter()
+            .zip([0.6082874, 0.37460658, 0.6997545])
+        {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+        env.sun_azimuth_deg = f32::NAN;
+        assert_eq!(env.sun_direction(), None);
     }
 
     #[test]

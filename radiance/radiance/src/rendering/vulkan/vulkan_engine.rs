@@ -69,6 +69,7 @@ type SceneLightsSnapshot = (
     f32,
     Option<crate::scene::Pal3Fog>,
     Option<([f32; 3], f32)>,
+    Option<crate::scene::ProjectedSunShadows>,
 );
 
 pub struct VulkanRenderingEngine {
@@ -307,6 +308,7 @@ impl RenderingEngine for VulkanRenderingEngine {
             pal3_emissive_factor,
             pal3_fog,
             grass_lighting,
+            _,
         ) = Self::collect_scene_lights(&scene);
         let elapsed = engine_elapsed();
         target
@@ -779,6 +781,7 @@ impl VulkanRenderingEngine {
             lighting
                 .grass_color
                 .map(|rgb| (rgb, lighting.grass_shadow_ambient.unwrap_or(1.0))),
+            lighting.projected_sun_shadows,
         )
     }
 
@@ -804,10 +807,15 @@ impl VulkanRenderingEngine {
 
         // Shadows run only when the scene has a directional sun (and a camera
         // to derive the light frustum focus from).
+        let projected = lighting.10;
         let shadow_sun = lighting
             .2
             .filter(|_| camera.is_some() && lighting.4)
-            .map(|(dir, _)| Vec3::new(dir[0], dir[1], dir[2]));
+            .map(|(dir, _)| {
+                projected
+                    .and_then(|profile| profile.direction)
+                    .unwrap_or(Vec3::new(dir[0], dir[1], dir[2]))
+            });
 
         // Cull and bucketize visible render objects BEFORE preparing per-frame
         // UBOs so off-screen geometry skips matrix uploads and material/object
@@ -822,15 +830,33 @@ impl VulkanRenderingEngine {
         // cull the shadow casters against each cascade's light-space volume
         // BEFORE preparing `DrawFrame` so surviving casters get their shadow
         // matrices uploaded too.
-        let cascade_data = if let (Some(cam), Some(sun_dir)) = (camera, shadow_sun) {
-            let (matrices, splits, volumes) =
-                super::culling::compute_cascades(cam, sun_dir, self.scratch.caster_band);
-            self.scratch.cull_shadow_casters(&volumes);
-            Some((matrices, splits))
-        } else {
+        let max_tile_size = self.shadow_map.extent().width;
+        let tile_size = projected.map_or(max_tile_size, |p| p.tile_size.clamp(1, max_tile_size));
+        let shadow_data = camera.zip(shadow_sun).and_then(|(cam, sun_dir)| {
+            if let Some(profile) = projected {
+                let count = profile.fit_depths.iter().take_while(|&&d| d > 0.0).count();
+                if count == 0 {
+                    return None;
+                }
+                let extent = swapchain!().scene_extent();
+                let (matrices, volumes) = super::culling::compute_projected_regions(
+                    cam,
+                    sun_dir,
+                    &profile.fit_depths[..count],
+                    extent.width as f32 / extent.height.max(1) as f32,
+                );
+                self.scratch.cull_shadow_casters(&volumes[..count]);
+                let max_depth = profile.fit_depths[count - 1];
+                Some((matrices, [0.9 * max_depth, max_depth, count as f32]))
+            } else {
+                let (matrices, splits, volumes) = super::culling::compute_cascades(cam, sun_dir)?;
+                self.scratch.cull_shadow_casters(&volumes);
+                Some((matrices, splits))
+            }
+        });
+        if shadow_data.is_none() {
             self.scratch.clear_shadow_casters();
-            None
-        };
+        }
 
         let quads = std::mem::take(&mut self.pending_quads)
             .into_iter()
@@ -888,14 +914,14 @@ impl VulkanRenderingEngine {
                 let view = Mat44::inversed(cam.transform().matrix());
                 let proj = cam.projection_matrix();
                 let time_s = shader_time_seconds(elapsed);
-                let shadow_tuple = cascade_data.map(|(matrices, splits)| {
+                let shadow_tuple = shadow_data.map(|(matrices, splits)| {
                     (
                         matrices,
                         splits,
                         [
                             1.0,
                             super::shadow_map::SHADOW_BIAS,
-                            1.0 / super::shadow_map::SHADOW_MAP_SIZE as f32,
+                            1.0 / tile_size as f32,
                             super::shadow_map::SHADOW_PCF_RADIUS,
                         ],
                     )
@@ -910,6 +936,9 @@ impl VulkanRenderingEngine {
                 ubo.set_grass_lighting(lighting.9);
                 if let Some(s) = shadow_tuple {
                     ubo.set_shadow(Some(s));
+                    if projected.is_some() {
+                        ubo.use_projected_shadow_regions();
+                    }
                 }
 
                 let refl_ubo = self.scratch.primary_water_y.map(|water_y| {
@@ -924,6 +953,9 @@ impl VulkanRenderingEngine {
                     r.set_grass_lighting(lighting.9);
                     if let Some(s) = shadow_tuple {
                         r.set_shadow(Some(s));
+                        if projected.is_some() {
+                            r.use_projected_shadow_regions();
+                        }
                     }
                     r
                 });
@@ -946,7 +978,7 @@ impl VulkanRenderingEngine {
                 &self.draw_frames[frame],
                 viewport,
                 ui_frame,
-                shadow_sun.is_some(),
+                shadow_data.map(|_| tile_size),
                 lighting.5,
                 water_reflection_ubo.as_ref(),
             )

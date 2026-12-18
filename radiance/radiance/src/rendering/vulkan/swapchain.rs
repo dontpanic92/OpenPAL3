@@ -282,9 +282,7 @@ impl SwapChain {
     }
 
     /// Logical scene extent in pixels when `SceneScaleMode::Logical` is
-    /// active; otherwise the swapchain `current_extent`. Exposed for
-    /// diagnostics / future callers.
-    #[allow(dead_code)]
+    /// active; otherwise the swapchain `current_extent`.
     pub fn scene_extent(&self) -> vk::Extent2D {
         match &self.logical {
             Some(l) => l.logical_extent,
@@ -369,7 +367,7 @@ impl SwapChain {
         dub_manager: &DrawFrame,
         viewport: Viewport,
         ui_frame: ImguiFrame,
-        shadows_enabled: bool,
+        shadow_tile_size: Option<u32>,
         bloom: Option<Bloom>,
         water_reflection_ubo: Option<&PerFrameUniformBuffer>,
     ) -> Result<vk::CommandBuffer, vk::Result> {
@@ -432,12 +430,13 @@ impl SwapChain {
         // Directional shadow depth pass — recorded before the main scene pass
         // (and before the offscreen pass in Logical mode) so the depth map is
         // available for sampling. Only runs when the scene has a sun.
-        if shadows_enabled {
+        if let Some(tile_size) = shadow_tile_size {
             self.record_shadow_pass(
                 command_buffer,
                 per_frame_descriptor_set,
                 shadow_casters,
                 dub_manager,
+                tile_size,
             );
         }
 

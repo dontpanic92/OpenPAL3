@@ -1,4 +1,4 @@
-use super::shadow_map::CASCADE_COUNT;
+use super::shadow_map::{CASCADE_BLEND_FRACTION, CASCADE_COUNT};
 use crate::components::billboard::TreeWind;
 use crate::math::{Mat44, Vec3};
 use crate::scene::SceneLightShading;
@@ -280,6 +280,8 @@ impl PerFrameUniformBuffer {
                 for (i, s) in splits.iter().enumerate() {
                     self.cascade_splits[i] = *s;
                 }
+
+                self.cascade_splits[3] = CASCADE_BLEND_FRACTION;
                 self.shadow_params = [1.0, params[1], params[2], params[3]];
             }
             None => {
@@ -288,6 +290,11 @@ impl PerFrameUniformBuffer {
                 self.shadow_params = [0.0; 4];
             }
         }
+    }
+
+    /// Interpret xyz as fade start, fade end, and active region count.
+    pub fn use_projected_shadow_regions(&mut self) {
+        self.cascade_splits[3] = 0.0;
     }
 
     /// Stamp linear distance fog into the per-frame UBO. `Some((color, start,

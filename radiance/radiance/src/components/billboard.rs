@@ -169,10 +169,6 @@ impl BillboardComponent {
         self.static_lod
     }
 
-    pub(crate) fn casts_light_facing_shadow(&self) -> bool {
-        self.crown.is_some()
-    }
-
     pub(crate) fn vertex_wind(
         &self,
         world: &Mat44,

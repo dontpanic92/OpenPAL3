@@ -1,7 +1,7 @@
 //! PAL5 `MapInfo.ini` per-map config decoder (sun light + scene extent).
 //!
-//! PAL5 stores its directional sun in `Config/Data.pkg::\MapInfo.ini`, not in
-//! `envinfo.env`. Each map is a numbered `[N]` section keyed by `Name=`; the
+//! `Config/Data.pkg::\MapInfo.ini` can provide an explicit sun position.
+//! Each map is a numbered `[N]` section keyed by `Name=`; the
 //! relevant fields are reverse-engineered clean-room from the unpacked
 //! `Pal5.exe` map loader (`fcn.0072ef10`, which reads `sunX/sunY/sunZ` into the
 //! map struct alongside `Ambient`, `DLit`, `HDRExp`, etc.):
@@ -12,14 +12,14 @@
 //! MidMapArray=3808,0,1420,5120,6530   ; (cx, _, _, sizeX, sizeZ)
 //! Ambient=0.65
 //! DLit=0.6
-//! ; no sunX/sunY/sunZ -> overhead default
+//! ; no sunX/sunY/sunZ -> use envinfo.env angles
 //! ```
 //!
 //! `sunX/sunY/sunZ` are integer **world-space positions**; the sun direction
 //! used for lighting is `normalize((sunX,sunY,sunZ) - mapCenter)` with the map
 //! centre taken from `MidMapArray` (sizeX/2, 0, sizeZ/2). Most maps (including
-//! `kuangfengzhai`) ship *no* sun fields and fall back to the engine's
-//! near-overhead default — which is exactly the "noon" look those maps have.
+//! `kuangfengzhai`) ship *no* sun fields; the opening's retail terrain light
+//! vector matches the angles in `envinfo.env`.
 
 use std::collections::HashMap;
 
@@ -29,7 +29,7 @@ pub const DEFAULT_VIS_LEN_SCALE: u32 = 5000;
 #[derive(Debug, Clone)]
 pub struct MapSun {
     /// Unit direction from the ground toward the sun (engine LH Y-up world),
-    /// or `None` when the map ships no `sunX/sunY/sunZ` (use overhead default).
+    /// or `None` when the map ships no `sunX/sunY/sunZ`.
     pub direction: Option<[f32; 3]>,
     /// Fraction of grass tint retained in full shadow (`Ambient`, or 1 for `UnderWater`).
     pub grass_shadow_ambient: f32,

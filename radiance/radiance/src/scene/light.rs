@@ -84,6 +84,17 @@ pub struct DirectionalLight {
     pub color: [f32; 3],
 }
 
+/// Overlapping directional shadow regions fitted from the full-frame camera
+/// optics and selected by light-space XY coverage rather than eye depth.
+#[derive(Debug, Clone, Copy)]
+pub struct ProjectedSunShadows {
+    /// Camera depths used to fit each region; zero marks an unused final slot.
+    pub fit_depths: [f32; 3],
+    pub tile_size: u32,
+    /// Optional shadow-camera direction if it differs from the lighting sun.
+    pub direction: Option<Vec3>,
+}
+
 impl DirectionalLight {
     pub fn new(direction: Vec3, color: [f32; 3]) -> Self {
         Self { direction, color }
@@ -176,6 +187,7 @@ pub struct SceneLighting {
     /// sun but the original scene pass relies on its authored shadow
     /// geometry, while other games may opt into renderer-generated CSM.
     pub sun_casts_shadows: bool,
+    pub projected_sun_shadows: Option<ProjectedSunShadows>,
     /// Optional linear distance fog. When present, world geometry shaders
     /// blend their result toward [`Fog::color`] with view-space depth. `None`
     /// (the default) disables fog entirely, leaving PAL3/PAL4 unchanged.
@@ -197,6 +209,7 @@ impl SceneLighting {
             pal3_emissive_factor: 0.0,
             sun: None,
             sun_casts_shadows: true,
+            projected_sun_shadows: None,
             fog: None,
             pal3_fog: None,
             bloom: None,
@@ -214,6 +227,7 @@ impl SceneLighting {
             pal3_emissive_factor: 0.0,
             sun: Some(sun),
             sun_casts_shadows: true,
+            projected_sun_shadows: None,
             fog: None,
             pal3_fog: None,
             bloom: None,

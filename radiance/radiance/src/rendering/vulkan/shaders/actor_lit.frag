@@ -40,7 +40,6 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in vec3 fragWorldPos;
 layout(location = 2) in vec3 fragNormal;
-layout(location = 3) flat in vec4 fragCrownDirection;
 layout(location = 4) in vec4 fragPointAndNdl;
 layout(location = 5) in vec3 fragDiffuse;
 layout(location = 6) in vec3 fragGloss;
@@ -84,16 +83,20 @@ float sampleCascadeBilinearPcf(vec3 worldPos, int cascade) {
     return visible;
 }
 
+#include "projected_sun_shadow.glsl"
+
 float sunVisibility(vec3 worldPos) {
     if (perFrameUbo.shadowParams.x < 0.5) {
         return 1.0;
     }
     float viewZ = -(vec4(worldPos, 1.0) * perFrameUbo.view).z;
+    if (perFrameUbo.cascadeSplits.w == 0.0) return projectedSunVisibility(worldPos, viewZ, false);
+    if (viewZ > perFrameUbo.cascadeSplits.z) return 1.0;
     int cascade = selectCascade(worldPos);
     float vis = sampleCascadeBilinearPcf(worldPos, cascade);
     if (cascade < 2) {
         float splitFar = cascade == 0 ? perFrameUbo.cascadeSplits.x : perFrameUbo.cascadeSplits.y;
-        float blendZone = splitFar * 0.12;
+        float blendZone = splitFar * perFrameUbo.cascadeSplits.w;
         if (viewZ > splitFar - blendZone) {
             float t = clamp((viewZ - (splitFar - blendZone)) / max(blendZone, 1e-4), 0.0, 1.0);
             float nextVis = sampleCascadeBilinearPcf(worldPos, cascade + 1);
@@ -113,10 +116,6 @@ void main() {
     vec3 diffLit;
     vec3 specTerm = vec3(0.0);
 
-    // `mat.misc.z > 0.5` selects PAL5 tree/foliage shading (`tree.vsh` +
-    // `tree.psh`): no specular, averages crown sun exposure with
-    // surface N·L, and sums
-    // individually-saturated `oD0 = ambient` and `oD1 = 0.6 * sunColor * ndl`.
     if (PAL5_SKIN) {
         if (perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5) {
             float ndl = max(fragPointAndNdl.w, 0.0);
@@ -140,18 +139,8 @@ void main() {
             diffLit = fragDiffuse + points + fragGloss;
         }
     } else if (mat.misc.z > 0.5) {
-        vec3 oD0 = clamp(perFrameUbo.ambient.rgb * mat.tint.rgb, vec3(0.0), vec3(1.0));
-        vec3 oD1 = vec3(0.0);
-        if (perFrameUbo.sunDir.w > 0.5) {
-            float exposure = 0.5; // treelod.vsh: constant diffuse term
-            if (fragCrownDirection.w < 0.5) {
-                vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
-                exposure = 0.5 * (max(dot(fragCrownDirection.xyz, Ls), 0.0) + max(dot(N, Ls), 0.0))
-                    * sunVisibility(fragWorldPos);
-            }
-            oD1 = clamp(perFrameUbo.sunColor.rgb * 0.6 * exposure, vec3(0.0), vec3(1.0));
-        }
-        diffLit = oD0 + oD1;
+        // tree.psh combines vertex colors and albedo without sampling shadows.
+        diffLit = fragDiffuse;
     } else {
         vec3 baseLit = perFrameUbo.ambient.rgb;
 
