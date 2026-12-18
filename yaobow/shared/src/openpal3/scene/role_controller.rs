@@ -994,23 +994,24 @@ impl RoleController {
         self.script_pose.get().map(|pose| pose.logical.y)
     }
 
+    pub(crate) fn horizontal_facing(&self) -> Vec3 {
+        let transform = self.entity.transform();
+        let transform = transform.borrow();
+        let m = transform.matrix();
+        Vec3::normalized(&Vec3::new(-m[0][2], 0., -m[2][2]))
+    }
+
     pub(super) fn player_wall_slide(
         &self,
         position: Vec3,
         target: Vec3,
         walkable: impl FnMut(Vec3) -> bool,
     ) -> Option<Vec3> {
-        let facing = {
-            let transform = self.entity.transform();
-            let transform = transform.borrow();
-            let m = transform.matrix();
-            Vec3::normalized(&Vec3::new(-m[0][2], 0., -m[2][2]))
-        };
         let mut previous = self.player_slide_direction.get();
         let result = super::script_movement::player_wall_slide(
             position,
             target,
-            facing,
+            self.horizontal_facing(),
             &mut previous,
             walkable,
         );

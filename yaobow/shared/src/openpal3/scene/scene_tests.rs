@@ -920,7 +920,7 @@ fn player_layer_transition_uses_paired_cells_facing_and_strict_distance() {
 
 #[test]
 fn player_movement_uses_live_occupancy_native_cells_step_cap_and_height_guard() {
-    let (mut scene, actors) = fixture(crate::GameType::PAL3);
+    let (mut scene, _) = fixture(crate::GameType::PAL3);
     scene.nav = Rc::new(player_navigation_fixture(
         (0., 0.),
         (0, 0, 4, 4),
@@ -979,31 +979,48 @@ fn player_movement_uses_live_occupancy_native_cells_step_cap_and_height_guard() 
             )
             .is_none()
     );
-    let (entity, role) = &actors[0];
-    entity
-        .transform()
-        .borrow_mut()
-        .set_position(&position)
-        .look_at(&Vec3::new(31., 1., 30.));
+}
+
+#[test]
+fn player_movement_slides_at_live_nav_walls_in_both_titles() {
     let clearances: Vec<_> = (0..256)
         .map(|index| if index % 16 <= 2 { 3 } else { 0 })
         .collect();
-    scene
-        .script_mutable_navigation_mut()
-        .unwrap()
-        .sync_layer_clearances(0, &clearances);
-    let slide = scene
-        .player_movement_target(
+    let position = Vec3::new(30., 1., 30.);
+    let direction = Vec3::new(1., 0., 0.);
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 4, 4),
+            (3, 2, 4, 3),
+            0.,
             0,
-            position,
-            direction,
-            0.04,
-            None,
-            false,
-            Some(role.inner::<RoleController>()),
-        )
-        .unwrap();
-    assert_eq!((slide.x, slide.y, slide.z), (30., 1., 38.));
+        ));
+        scene.finish_script_initial_navigation();
+        scene
+            .script_mutable_navigation_mut()
+            .unwrap()
+            .sync_layer_clearances(0, &clearances);
+        let (entity, role) = &actors[0];
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&position)
+            .look_at(&Vec3::new(31., 1., 30.));
+        let slide = scene
+            .player_movement_target(
+                0,
+                position,
+                direction,
+                0.04,
+                None,
+                false,
+                Some(role.inner::<RoleController>()),
+            )
+            .unwrap();
+        assert_eq!((slide.x, slide.y, slide.z), (30., 1., 38.), "{}", game.app_name());
+    }
 }
 
 #[test]

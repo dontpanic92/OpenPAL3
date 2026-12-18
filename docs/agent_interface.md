@@ -514,6 +514,28 @@ on the PAL3 character model and are not enabled for PAL3A. Experimental battle
 presentation retains its PAL3-specific assets/rules; ordinary encounters and
 unsupported graphics remain gated for both titles.
 
+### PAL3 / PAL3A ordinary movement and camera
+
+Both originals use camera-relative arrows, Right/Up priority on opposing
+pairs, and vertical input to choose the diagonal's walk/run mode. Fresh
+input walks, held input runs, and an already-running character stays in run
+mode on a fresh direction. Both shipped `datascript/scene.txt` files specify
+100/200 for player walk/run. PAL3 `0x41e421` and PAL3A `0x41c052` dispatch
+the same policy; their wall handlers (`0x414350` / `0x412150`) share the
+four ordered probes and full-length retry. Yaobow only uses that collision
+path with a verified live NAV grid.
+
+Ordinary layer switches pair NAV rectangles by slot, project to the closest
+destination cell, and test the actor's facing, not the requested arrow
+direction (`0x41b6c0` / `0x41892e`). Yaobow checks on directional input
+and updates follow from the new floor in the same frame.
+
+PAL3 and PAL3A share the preset orbit, 20-unit follow radius with gain 4.6,
+and eased field yaw on A/D. Their ordinary camera updates are `0x41c280`
+and `0x419a40`; town follow raises the anchor and clamps XZ inside the
+scene bounds. PAL3A's scripted camera commands still use the legacy
+command path and are not overwritten by ordinary follow during a script.
+
 ### PAL3 / PAL3A adventure jump reference
 
 Right-click a landing point from an authored jump zone to jump in PAL3 or

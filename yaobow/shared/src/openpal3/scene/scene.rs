@@ -2842,7 +2842,7 @@ impl ScnScene {
         };
         if !pass_through_wall && !walkable(target) {
             target = controller
-                .filter(|_| self.asset_mgr.game() == crate::GameType::PAL3)?
+                .filter(|_| self.asset_mgr.game().is_pal3_family())?
                 .player_wall_slide(position, target, walkable)?;
         }
         self.nav.role_cell(layer, &target)?;
@@ -5588,7 +5588,7 @@ impl Nav {
         (x.is_finite() && z.is_finite()).then_some((x as i32, z as i32))
     }
 
-    /// Native 41b6c0 pairs rectangles by ordinal; direction prevents switching back.
+    /// PAL3 41b6c0 / PAL3A 41892e pair rectangles by ordinal and test actor facing.
     pub fn player_layer_transition(
         &self,
         layer: usize,

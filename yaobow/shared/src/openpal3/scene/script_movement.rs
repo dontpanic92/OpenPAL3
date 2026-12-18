@@ -172,7 +172,7 @@ impl ScriptVelocity {
     }
 }
 
-/// Native 414350: four ordered probes, followed by one full-length retry.
+/// PAL3 414350 / PAL3A 412150: four ordered probes, then one full-length retry.
 pub(super) fn player_wall_slide(
     position: Vec3,
     target: Vec3,

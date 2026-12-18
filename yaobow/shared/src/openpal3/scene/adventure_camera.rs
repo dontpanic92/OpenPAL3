@@ -230,7 +230,7 @@ impl AdventureCamera {
         let anchor = self.anchor_position;
         let offset = Vec3::sub(&self.pose.target, &anchor);
         let distance = offset.norm();
-        // 41c280 approaches a radius of 20, not the actor position itself.
+        // PAL3 41c280 / PAL3A 419a40 approach a radius of 20, not the actor position itself.
         if distance > 0.05 {
             let step = (20. - distance) * 4.6 * delta;
             let next = Vec3::add(
