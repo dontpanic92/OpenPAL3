@@ -9557,8 +9557,19 @@ frame wrote right `(0, 3, 0)` and up `(-2, 0, 0)` with RenderWare
 math substituted. A combat mesh regression checks the resulting quad
 corners and ignored Y/Z task channels. The 499 shipped EFTs contain
 two bound nonzero-X SequenceAnim RotateTasks (`H_XS016`, `EFF22`);
-the bound quads all have zero initial roll. Camera/axis facing basis
-selection, other rendering differences and live comparison remain open.
+the bound quads all have zero initial roll.
+
+The SequenceAnim update dispatches to `0x00641fe0`. The positive integer
+`Attr_SequenceAnim_AxisBillbord` flag selects world Y as the up axis;
+otherwise the builder uses the camera frame's up vector. Both modes
+derive the right vector from the chosen up axis crossed with the
+direction from the quad to the camera eye. Non-axis mode then
+orthogonalizes up against the eye direction and right vector. An
+emulated update with an off-center quad and rolled camera confirmed both
+bases with RenderWare vector/matrix calls substituted. Combat now uses
+the resulting eye-relative basis instead of the screen-parallel camera
+right vector. Exact behavior under nonuniform parent scaling and live
+comparison remain open.
 
 ### EFT DecressTask particle emission controls
 

@@ -2852,8 +2852,13 @@ fn update_instance(
                     eff_scale,
                     obj_rt.cur_rot.x,
                     obj_rt.cur_color,
-                    cam_right,
-                    cam_up,
+                    sequence_anim_facing_basis(
+                        sa.axis_billboard,
+                        world_pos,
+                        out.previous_camera,
+                        cam_right,
+                        cam_up,
+                    ),
                 );
             }
         } else if let EftObjectKind::Thunder(th) = &def.kind {
@@ -3866,8 +3871,7 @@ fn update_sequence_anim_quad_mesh(
     cur_scale: Vec3,
     roll_deg: f32,
     color_rgba: [f32; 4],
-    cam_right: Vec3,
-    cam_up: Vec3,
+    (right, up): (Vec3, Vec3),
 ) {
     if !visible || color_rgba[3] <= 0.005 {
         entity.set_visible(false);
@@ -3882,13 +3886,8 @@ fn update_sequence_anim_quad_mesh(
     };
     let half_w = spec.sub_tex_width.max(f32::EPSILON) * 0.5;
     let half_h = spec.sub_tex_height.max(f32::EPSILON) * 0.5;
-    let up = if spec.axis_billboard {
-        Vec3::UP
-    } else {
-        cam_up
-    };
     let (right, up) = billboard_basis(
-        cam_right,
+        right,
         up,
         roll_deg,
         (half_w * cur_scale.x).clamp(2.0, 160.0) / half_w,
@@ -3909,6 +3908,31 @@ fn update_sequence_anim_quad_mesh(
             });
         }
     });
+}
+
+fn sequence_anim_facing_basis(
+    axis_billboard: bool,
+    world_pos: Vec3,
+    camera: Option<EftCameraPose>,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) -> (Vec3, Vec3) {
+    let up = if axis_billboard {
+        Vec3::UP
+    } else {
+        camera.and_then(|view| view.up).unwrap_or(cam_up)
+    };
+    let Some(camera) = camera else {
+        return (cam_right, up);
+    };
+    let toward_eye = Vec3::normalized(&Vec3::sub(&camera.eye, &world_pos));
+    let right = Vec3::normalized(&Vec3::cross(&up, &toward_eye));
+    let up = if axis_billboard {
+        up
+    } else {
+        Vec3::normalized(&Vec3::cross(&toward_eye, &right))
+    };
+    (right, up)
 }
 
 fn resolve_thunder_end(
@@ -8084,6 +8108,69 @@ mod tests {
             let vertex = vertices.position(index).unwrap();
             for (actual, expected) in [vertex.x, vertex.y, vertex.z].into_iter().zip(expected) {
                 assert!((actual - expected).abs() < 1e-5, "{actual} vs {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn eft_sequence_faces_the_camera_eye_with_the_authored_up_axis() {
+        for (axis_billboard, expected_right, expected_up) in [
+            (
+                false,
+                [0.0, 0.832050, -0.554700],
+                [-0.923287, 0.213066, 0.319599],
+            ),
+            (true, [0.894427, 0.0, -0.447214], [0.0, 1.0, 0.0]),
+        ] {
+            let mut player = nested_sub_effect_player();
+            let instance = &mut player.active[0];
+            instance.anchor_pos = Vec3::new(1.0, 2.0, 2.0);
+            instance.yaw_rad = 0.0;
+            instance.parent_scale = Vec3::new(1.0, 1.0, 1.0);
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.tasks.clear();
+            effect.objects[0].kind = EftObjectKind::SequenceAnim(EftSequenceAnim {
+                sub_tex_width: 8.0,
+                sub_tex_height: 8.0,
+                axis_billboard,
+                ..Default::default()
+            });
+            instance.task_clocks.clear();
+            let object = &mut instance.objects[0];
+            object.visible = true;
+            object.sub_instance = None;
+            object.cur_pos = Vec3::new(0.0, 0.0, 0.0);
+            object.cur_rot = Vec3::new(0.0, 0.0, 0.0);
+            object.cur_scale = Vec3::new(1.0, 1.0, 1.0);
+            let entity = CoreEntity::create("sequence-facing".into(), false);
+            let draw = capture_quad_mesh(&entity, 1);
+            object.quad_entity = Some(entity.clone());
+
+            player.update_with_camera(
+                0.0,
+                Vec3::EAST,
+                Vec3::UP,
+                Some(EftCameraPose {
+                    eye: Vec3::new(4.0, 6.0, 8.0),
+                    look_at: Vec3::new(4.0, 6.0, 7.0),
+                    up: Some(Vec3::new(-1.0, 0.0, 0.0)),
+                }),
+            );
+            assert!(entity.visible());
+            let vertices = draw.0.borrow();
+            let tl = vertices.position(0).unwrap();
+            let tr = vertices.position(1).unwrap();
+            let bl = vertices.position(2).unwrap();
+            for (edge, expected) in [
+                (Vec3::sub(&tr, &tl), expected_right),
+                (Vec3::sub(&tl, &bl), expected_up),
+            ] {
+                for (actual, expected) in [edge.x, edge.y, edge.z].into_iter().zip(expected) {
+                    assert!(
+                        (actual / 8.0 - expected).abs() < 0.00001,
+                        "{actual} vs {expected}"
+                    );
+                }
             }
         }
     }

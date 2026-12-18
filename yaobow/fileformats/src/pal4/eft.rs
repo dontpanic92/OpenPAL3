@@ -618,7 +618,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
                 .get_property_by_name("Attr_SequenceAnim_FPS")
                 .and_then(|p| p.i32().or_else(|| p.f32().map(|value| value as i32)))
                 .unwrap_or(60) as f32,
-            axis_billboard: prop_i32(node, "Attr_SequenceAnim_AxisBillbord", 0) != 0,
+            axis_billboard: prop_positive_flag(node, "Attr_SequenceAnim_AxisBillbord"),
             color_rgba: prop_rgba(node, "Attr_SequenceAnim_Color", [255, 255, 255, 255]),
             alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
         }),
@@ -2116,6 +2116,22 @@ mod tests {
                 panic!("expected a SequenceAnim object");
             };
             assert_eq!(spec.fps, expected);
+        }
+    }
+
+    #[test]
+    fn sequence_animation_axis_flag_requires_a_positive_integer() {
+        for (value, expected) in [(-1.0, false), (0.75, false), (1.75, true)] {
+            let EftObjectKind::SequenceAnim(spec) = decode_oxn_object(&node(
+                "SequnceAnimObject",
+                vec![float_prop("Attr_SequenceAnim_AxisBillbord", value)],
+                vec![],
+            ))
+            .kind
+            else {
+                panic!("expected a SequenceAnim object");
+            };
+            assert_eq!(spec.axis_billboard, expected);
         }
     }
 
