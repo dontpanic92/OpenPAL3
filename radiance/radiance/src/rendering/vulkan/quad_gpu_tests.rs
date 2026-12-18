@@ -18,7 +18,9 @@ use crate::rendering::{
         render_pass::RenderPass,
         shader_cache::VulkanShaderCache,
         texture::VulkanTextureStore,
-        uniform_buffers::{DynamicUniformBufferManager, PerFrameUniformBuffer},
+        uniform_buffers::{
+            DynamicUniformBufferManager, PerFrameUniformBuffer, PerInstanceUniformBuffer,
+        },
     },
 };
 use ash::vk;
@@ -1425,8 +1427,10 @@ fn check_pal3_geometry(
             let [(_, billboard)] = scratch.visible_for_prepare.as_slice() else {
                 panic!("visible flame did not reach draw preparation");
             };
-            let in_view =
-                Mat44::multiplied(&Mat44::inversed(camera.transform().matrix()), billboard);
+            let in_view = Mat44::multiplied(
+                &Mat44::inversed(camera.transform().matrix()),
+                billboard.model(),
+            );
             for row in 0..3 {
                 for col in 0..3 {
                     let expected = if row == col { 1. } else { 0. };
@@ -2084,7 +2088,13 @@ fn check_vertex_lighting(
             Some(image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba)))
         })
     };
-    let first = solid_texture("test::terrain::base", [100, 60, 30, 255]);
+    // Each test uses a separate Vulkan store, which consumes its CPU image.
+    let base_name = if terrain {
+        "test::terrain::base"
+    } else {
+        "test::static_gloss::base"
+    };
+    let first = solid_texture(base_name, [100, 60, 30, 255]);
     let second = solid_texture("test::terrain::overlay", [20, 40, 80, 0]);
     let weights = solid_texture("test::terrain::weights", [128, 127, 0, 0]);
     let tint = [0.85, 0.7, 0.5, 1.0];
