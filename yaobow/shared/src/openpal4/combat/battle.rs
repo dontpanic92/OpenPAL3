@@ -1587,7 +1587,7 @@ impl BattleSimulation {
                 }
             }
         }
-        self.wake_sleep_if_enemy(attacker_id, effective_target_id);
+        self.wake_sleep_if_enemy(attacker_id, effective_target_id, events);
         // Reflect (`react[0]`) only applies if the target survived AND the attacker is melee
         // (`attacker->vtable[+0x1a8]() == 0`, `pal4_dump.exe` `0x005571f8..0x00557226`, `0x0055734b..0x00557376`).
         let applied_reflect =
@@ -2070,7 +2070,7 @@ impl BattleSimulation {
                 });
                 continue;
             }
-            self.wake_sleep_if_enemy(caster_id, tid);
+            self.wake_sleep_if_enemy(caster_id, tid, events);
             self.apply_skill_chain(
                 caster_id,
                 magic.attached_skill,
@@ -2153,7 +2153,7 @@ impl BattleSimulation {
                 if offensive && tid == caster_id {
                     continue;
                 }
-                self.wake_sleep_if_enemy(caster_id, tid);
+                self.wake_sleep_if_enemy(caster_id, tid, events);
                 self.trigger_thunder_poison_on_hit(caster_id, tid, events);
                 self.apply_skill_chain(
                     caster_id,
@@ -2215,7 +2215,7 @@ impl BattleSimulation {
             if tgt.fled || tgt.has_status(StatusKind::Conceal) {
                 continue;
             }
-            self.wake_sleep_if_enemy(actor_id, tid);
+            self.wake_sleep_if_enemy(actor_id, tid, events);
             self.trigger_thunder_poison_on_hit(actor_id, tid, events);
             self.apply_skill_chain(actor_id, prop.skill_id, None, 0.0, &[tid], events);
         }
@@ -2226,12 +2226,24 @@ impl BattleSimulation {
     /// Stunt `0x52bb50`, and Item `vtable[+0x1f0]`): when struck by an actor on the opposing
     /// team (`!same_team`), clears `StatusKind::Sleep` (`mindState 4 -> 0`). Same-team hits
     /// (e.g. a Mad ally) do not wake a sleeping ally.
-    fn wake_sleep_if_enemy(&mut self, actor_id: CombatantId, target_id: CombatantId) {
+    fn wake_sleep_if_enemy(
+        &mut self,
+        actor_id: CombatantId,
+        target_id: CombatantId,
+        events: &mut Vec<CombatEvent>,
+    ) {
         let actor_side = self.combatant(actor_id).map(|c| c.side);
         let target_side = self.combatant(target_id).map(|c| c.side);
         if actor_side.is_some() && actor_side != target_side {
             if let Some(t) = self.combatant_mut(target_id) {
-                t.statuses.retain(|s| s.kind != StatusKind::Sleep);
+                t.statuses.retain(|s| {
+                    if s.kind == StatusKind::Sleep {
+                        events.push(super::skills::status_expired(target_id, s));
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
         }
     }
@@ -2301,24 +2313,17 @@ impl BattleSimulation {
             return false;
         }
         let side = tgt.side;
-        let mut removed_kinds = Vec::new();
         tgt.statuses.retain(|s| {
             let remove =
                 s.skill_id == 7432 || s.mutex_id == 44 || s.stat_deltas.contains_key("EAST_44");
             if remove {
-                removed_kinds.push(s.kind);
+                events.push(super::skills::status_expired(target_id, s));
             }
             !remove
         });
         let max_hp = tgt.effective_max_hp();
         let delta = max_hp - tgt.hp;
         tgt.hp = max_hp;
-        for kind in removed_kinds {
-            events.push(CombatEvent::StatusExpired {
-                target: target_id,
-                kind,
-            });
-        }
         events.push(CombatEvent::HpChanged {
             target: target_id,
             delta,
@@ -2441,7 +2446,7 @@ impl BattleSimulation {
                 if s.remaining_turns > 0 {
                     s.remaining_turns -= 1;
                     if s.remaining_turns == 0 {
-                        expired.push(s.kind);
+                        expired.push(super::skills::status_expired(actor_id, s));
                     }
                 }
             }
@@ -2475,12 +2480,7 @@ impl BattleSimulation {
                 });
             }
         }
-        for kind in expired {
-            events.push(CombatEvent::StatusExpired {
-                target: actor_id,
-                kind,
-            });
-        }
+        events.extend(expired);
     }
 
     pub(super) fn apply_everlasting_skills_for_all(&mut self, events: &mut Vec<CombatEvent>) {
@@ -4928,7 +4928,8 @@ mod tests {
                 ev,
                 CombatEvent::StatusExpired {
                     target: 0,
-                    kind: StatusKind::Seal
+                    kind: StatusKind::Seal,
+                    ..
                 }
             )),
             "StatusExpired must fire at turn start"

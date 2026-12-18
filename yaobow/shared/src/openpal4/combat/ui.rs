@@ -1,6 +1,6 @@
 //! PAL4 interactive combat HUD, command menu, target selector, and settlement overlay.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -446,6 +446,7 @@ pub struct CombatHudState {
     pub submenu_confirm: bool,
     pub magic_element_filter: Option<usize>,
     pub item_category_filter: Option<i32>,
+    last_target_pointer: Option<(f32, f32)>,
     pub portraits: Option<CombatPortraitAtlas>,
     pub chrome: Option<CombatChromeAtlas>,
     pub defeat_banner: Option<CombatChromeAtlas>,
@@ -563,7 +564,7 @@ pub fn render_combat_hud(
     ending_elapsed: f32,
     quick_combat_elapsed: Option<f32>,
     game_over_alpha: Option<f32>,
-    selected_target: Option<CombatantId>,
+    selected_target: &Cell<Option<CombatantId>>,
     hud: &mut CombatHudState,
 ) -> Option<CombatUiAction> {
     let w = (ui.display_size_x().max(640)) as f32;
@@ -680,6 +681,7 @@ pub fn render_combat_hud(
     };
     let selecting_enemy = pick_spec.is_some_and(|s| s.side == CombatSide::Enemy);
     let ally_pick_spec = pick_spec.filter(|s| s.side == CombatSide::Player);
+    let pointer_changed = hud.last_target_pointer.replace((mx, my)) != Some((mx, my)) || clicked;
     let mut hovered_target: Option<CombatantId> = None;
     let mut picked_target: Option<CombatantId> = None;
 
@@ -715,10 +717,11 @@ pub fn render_combat_hud(
     // or default eligible target during `SelectTarget`.
     let active_pick_target = if ending {
         None
-    } else if hovered_target.is_some() {
+    } else if (pick_spec.is_none() || pointer_changed) && hovered_target.is_some() {
         hovered_target
     } else if let Some(spec) = pick_spec {
         selected_target
+            .get()
             .filter(|id| {
                 sim.combatant(*id)
                     .is_some_and(|c| is_valid_pick_target(c, spec))
@@ -785,15 +788,14 @@ pub fn render_combat_hud(
         }
     }
 
-    // Update 3D pulsing target highlight ring / `OM03.eft` cursor on hovered or selected target.
-    let ring_target = if ending {
-        None
-    } else if hovered_target.is_some() {
-        hovered_target
+    let pick_target = if pointer_changed {
+        hovered_target.or(active_pick_target)
     } else {
         active_pick_target
     };
-    pres.set_highlighted_target(ring_target);
+    if pick_spec.is_some() {
+        selected_target.set(pick_target);
+    }
 
     if let Some(target_id) = picked_target {
         if let Some(actor_id) = waiting_actor {
@@ -805,7 +807,7 @@ pub fn render_combat_hud(
                 actor_id,
                 build_targeted_command(pending, target_id),
             ));
-            hud.submenu = CommandSubmenu::Root;
+            hud.set_submenu(CommandSubmenu::Root);
         }
     }
 
@@ -1080,6 +1082,14 @@ pub fn render_combat_hud(
     {
         action = render_command_panel(ui, sim, state, actor_id, w, h, mx, my, clicked, hud);
     }
+    // Selector exit clears the marker before the next effect update (`0x53b5a0`).
+    pres.set_highlighted_target(
+        if pick_spec.is_some() && matches!(hud.submenu, CommandSubmenu::SelectTarget(_)) {
+            pick_target
+        } else {
+            None
+        },
+    );
 
     // 6.4 Native Quick Combat overlay (`quickCombat.xml`: `PanelCombat` `kuang0:xiaoyouxikuang`
     //     + `tianhe1` `StaticSequence` alternating `gy0:tianhea` / `gy0:tianheb`).

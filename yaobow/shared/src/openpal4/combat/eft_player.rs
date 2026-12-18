@@ -813,6 +813,16 @@ impl EftCombatPlayer {
         }
     }
 
+    pub(super) fn set_tag_scale(&mut self, tag: &str, scale: Vec3) {
+        if let Some(inst) = self
+            .active
+            .iter_mut()
+            .find(|i| i.tag.as_deref() == Some(tag))
+        {
+            inst.parent_scale = scale;
+        }
+    }
+
     /// Spawns a native `.hef` weapon blade-trail ribbon (`Equip.EA_EF1` / `EA_EF2`,
     /// `pal4_dump.exe` `0x529cc2..0x529d2c`) sweeping across a melee slash arc.
     pub fn play_weapon_trail(

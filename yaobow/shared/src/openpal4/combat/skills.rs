@@ -969,17 +969,13 @@ fn execute_single_skill(
             let mutex_ids: Vec<i32> = p.iter().map(|&v| v as i32).filter(|&id| id > 0).collect();
             for &tid in targets {
                 if let Some(tgt) = sim.combatant_mut(tid) {
-                    let mut removed = Vec::new();
                     tgt.statuses.retain(|s| {
                         let drop_it = mutex_ids.is_empty() || mutex_ids.contains(&s.mutex_id);
                         if drop_it {
-                            removed.push(s.kind);
+                            events.push(status_expired(tid, s));
                         }
                         !drop_it
                     });
-                    for kind in removed {
-                        events.push(CombatEvent::StatusExpired { target: tid, kind });
-                    }
                 }
             }
         }
@@ -1107,18 +1103,14 @@ fn execute_single_skill(
             let skill_ids: Vec<i32> = p.iter().map(|&v| v as i32).filter(|&id| id > 0).collect();
             for &tid in targets {
                 if let Some(tgt) = sim.combatant_mut(tid) {
-                    let mut removed = Vec::new();
                     tgt.statuses.retain(|s| {
                         let drop_it = skill_ids.contains(&s.skill_id)
                             || (skill.mutex > 0 && s.mutex_id == skill.mutex);
                         if drop_it {
-                            removed.push(s.kind);
+                            events.push(status_expired(tid, s));
                         }
                         !drop_it
                     });
-                    for kind in removed {
-                        events.push(CombatEvent::StatusExpired { target: tid, kind });
-                    }
                 }
             }
         }
@@ -1181,20 +1173,13 @@ fn execute_single_skill(
             let skill_ids: Vec<i32> = p.iter().map(|&v| v as i32).filter(|&id| id > 0).collect();
             if !skill_ids.is_empty() {
                 if let Some(c) = sim.combatant_mut(caster_id) {
-                    let mut removed = Vec::new();
                     c.statuses.retain(|s| {
                         let drop_it = skill_ids.contains(&s.skill_id);
                         if drop_it {
-                            removed.push(s.kind);
+                            events.push(status_expired(caster_id, s));
                         }
                         !drop_it
                     });
-                    for kind in removed {
-                        events.push(CombatEvent::StatusExpired {
-                            target: caster_id,
-                            kind,
-                        });
-                    }
                 }
             }
         }
@@ -1373,11 +1358,17 @@ fn attach_status(
         if kind.is_poison() && tgt.has_status(StatusKind::ImmunePoison) {
             return;
         }
-        if status.mutex_id > 0 {
-            tgt.statuses.retain(|s| s.mutex_id != status.mutex_id);
-        } else {
-            tgt.statuses.retain(|s| s.skill_id != status.skill_id);
-        }
+        tgt.statuses.retain(|s| {
+            let replaced = if status.mutex_id > 0 {
+                s.mutex_id == status.mutex_id
+            } else {
+                s.skill_id == skill_id
+            };
+            if replaced {
+                events.push(status_expired(target_id, s));
+            }
+            !replaced
+        });
         tgt.statuses.push(status);
         events.push(CombatEvent::StatusApplied {
             target: target_id,
@@ -1385,6 +1376,14 @@ fn attach_status(
             kind,
             duration: dur,
         });
+    }
+}
+
+pub(super) fn status_expired(target: CombatantId, status: &ActiveStatus) -> CombatEvent {
+    CombatEvent::StatusExpired {
+        target,
+        skill_id: status.skill_id,
+        kind: status.kind,
     }
 }
 
@@ -1667,6 +1666,57 @@ mod tests {
             acted_count: 0,
             took_damage: false,
         }
+    }
+
+    #[test]
+    fn status_replacement_emits_exact_removals_before_accepted_adds() {
+        let mut unit = make_unit(1, CombatSide::Player, 100);
+        unit.statuses.push(ActiveStatus {
+            skill_id: 30,
+            mutex_id: 7,
+            kind: StatusKind::Sleep,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        unit.statuses.push(ActiveStatus {
+            skill_id: 31,
+            kind: StatusKind::Sleep,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![unit],
+            BattleConfig::default(),
+        );
+        let replacement = ActiveStatus {
+            skill_id: 32,
+            mutex_id: 7,
+            kind: StatusKind::Sleep,
+            remaining_turns: 3,
+            ..Default::default()
+        };
+        let mut events = Vec::new();
+        attach_status(&mut sim, 1, replacement.clone(), &mut events);
+        attach_status(&mut sim, 1, replacement.clone(), &mut events);
+        let statuses = &mut sim.combatant_mut(1).unwrap().statuses;
+        assert!(statuses.iter().any(|status| status.skill_id == 31));
+        statuses.push(ActiveStatus {
+            kind: StatusKind::Conceal,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        attach_status(&mut sim, 1, replacement, &mut events);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                CombatEvent::StatusExpired { skill_id: 30, .. },
+                CombatEvent::StatusApplied { skill_id: 32, .. },
+                CombatEvent::StatusExpired { skill_id: 32, .. },
+                CombatEvent::StatusApplied { skill_id: 32, .. },
+            ]
+        ));
     }
 
     #[test]

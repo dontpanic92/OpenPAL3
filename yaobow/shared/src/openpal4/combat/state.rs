@@ -906,6 +906,7 @@ pub enum CombatEvent {
     },
     StatusExpired {
         target: CombatantId,
+        skill_id: i32,
         kind: StatusKind,
     },
     /// Native `ae_immunity_state_a` / `ae_immunity_state_b` (`pal4_dump.exe` `0x53f810`):

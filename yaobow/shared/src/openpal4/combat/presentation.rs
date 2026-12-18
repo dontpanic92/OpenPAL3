@@ -466,8 +466,8 @@ fn desired_boss_auras(
 fn desired_status_efts<'a>(
     sim: &BattleSimulation,
     catalog: &'a CombatCatalog,
-) -> HashMap<(CombatantId, i32), (&'a str, &'a str)> {
-    let mut out = HashMap::new();
+) -> Vec<((CombatantId, i32), (&'a str, &'a str))> {
+    let mut out = Vec::new();
     for c in &sim.combatants {
         if !c.alive() || c.fled {
             continue;
@@ -476,7 +476,7 @@ fn desired_status_efts<'a>(
             if let Some(vfx) = catalog.skill_vfx.get(&s.skill_id) {
                 let ef = vfx.ef.trim();
                 if !ef.is_empty() {
-                    out.insert((c.id, s.skill_id), (ef, vfx.bind.trim()));
+                    out.push(((c.id, s.skill_id), (ef, vfx.bind.trim())));
                 }
             }
         }
@@ -1539,14 +1539,14 @@ impl CombatPresentation {
                     kind,
                     ..
                 } => {
-                    // A refresh can leave the final status snapshot unchanged.
-                    if self
-                        .active_status_efts
-                        .remove(&(*target, *skill_id))
-                        .is_some()
-                    {
-                        self.eft_player
-                            .stop_tag(&status_eft_tag(*target, *skill_id));
+                    self.stop_status_effect(*target, *skill_id);
+                    if let Some(vfx) = catalog.skill_vfx.get(skill_id) {
+                        self.start_status_effect(
+                            *target,
+                            *skill_id,
+                            vfx.ef.trim(),
+                            vfx.bind.trim(),
+                        );
                     }
                     if let (Some(caster), Some((item_ef, item_bind))) =
                         (last_offensive_item_caster, last_offensive_item_target_ef)
@@ -1578,6 +1578,9 @@ impl CombatPresentation {
                         sim,
                     );
                 }
+                CombatEvent::StatusExpired {
+                    target, skill_id, ..
+                } => self.stop_status_effect(*target, *skill_id),
                 CombatEvent::ImmunityTriggered { target } => {
                     // Native `ae_immunity_state_a/b` (`pal4_dump.exe` `0x53f89f`): `zi0/mianyi`.
                     self.push_popup(*target, "免疫".to_string(), PopupKind::Immune, sim);
@@ -1751,6 +1754,14 @@ impl CombatPresentation {
                     }
                 }
                 CombatEvent::CombatantDefeated { id, .. } => {
+                    self.active_status_efts.retain(|&(actor_id, skill_id), _| {
+                        if actor_id != *id {
+                            return true;
+                        }
+                        self.eft_player
+                            .stop_tag(&status_eft_tag(actor_id, skill_id));
+                        false
+                    });
                     let mut was_player = false;
                     if let Some(v) = self.actors.get_mut(id) {
                         v.dead = true;
@@ -2605,11 +2616,7 @@ impl CombatPresentation {
             self.highlighted_eft_target = Some(target_id);
             self.eft_player.drain_tag(TARGET_PICK_TAG);
             self.eft_player.stop_tag(TARGET_CURSOR_TAG);
-            let pick_pos = Vec3::new(pos.x, 2.0, pos.z);
-            let pick_target = Vec3::add(
-                &pick_pos,
-                &Vec3::new(transform.matrix()[0][2], 0., transform.matrix()[2][2]),
-            );
+            let (pick_pos, pick_target) = eft_ground_frame(&transform);
             let _ = self.eft_player.play_owner_managed_tagged(
                 TARGET_PICK_TAG,
                 "pick",
@@ -2618,6 +2625,15 @@ impl CombatPresentation {
                 &self.scene,
                 &self.loader,
             );
+            if actor.side == CombatSide::Enemy {
+                let diameter = self.loader.actor_interaction_diameter(&actor.model_name);
+                if diameter > 0. {
+                    // Native `0x52e380` uses the merged clump sphere radius.
+                    let scale = (diameter * 0.5) * 0.025;
+                    self.eft_player
+                        .set_tag_scale(TARGET_PICK_TAG, Vec3::new(scale, scale, scale));
+                }
+            }
             let cursor_pos = native_target_cursor_pos(
                 &transform,
                 self.loader.actor_local_bounds(&actor.model_name),
@@ -2690,42 +2706,64 @@ impl CombatPresentation {
     /// and `onRemoveState`/`removeStateEffect` `0x52c320 -> 0x52e5f0`).
     fn sync_status_effects(&mut self, sim: &BattleSimulation, catalog: &CombatCatalog) {
         let desired = desired_status_efts(sim, catalog);
-
-        let stale: Vec<(CombatantId, i32)> = self
-            .active_status_efts
-            .keys()
-            .copied()
-            .filter(|k| !desired.contains_key(k))
-            .collect();
-        for (actor_id, skill_id) in stale {
-            self.active_status_efts.remove(&(actor_id, skill_id));
-            let tag = status_eft_tag(actor_id, skill_id);
-            self.eft_player.stop_tag(&tag);
-        }
+        self.active_status_efts.retain(|&key, _| {
+            if desired.iter().any(|&(wanted, _)| wanted == key) {
+                return true;
+            }
+            self.eft_player.stop_tag(&status_eft_tag(key.0, key.1));
+            false
+        });
 
         for ((actor_id, skill_id), (ef, bind)) in desired {
-            if self.active_status_efts.contains_key(&(actor_id, skill_id)) {
-                continue;
+            if !self.active_status_efts.contains_key(&(actor_id, skill_id)) {
+                self.start_status_effect(actor_id, skill_id, ef, bind);
             }
-            let Some(anchor) = self.resolve_bind_pos(actor_id, bind) else {
-                continue;
-            };
-            let tag = status_eft_tag(actor_id, skill_id);
-            let _ = self.eft_player.play_owner_managed_tagged(
-                &tag,
-                ef,
-                anchor,
-                anchor,
-                &self.scene,
-                &self.loader,
-            );
-            self.active_status_efts
-                .insert((actor_id, skill_id), bind.to_string());
         }
     }
 
-    /// Keeps active status `.eft` anchors synced to their owning actors' bind hooks
-    /// and clears effects if an actor dies or flees.
+    fn start_status_effect(&mut self, actor_id: CombatantId, skill_id: i32, ef: &str, bind: &str) {
+        if ef.is_empty() {
+            return;
+        }
+        let (anchor, facing) = match resolve_bind_kind(bind) {
+            EffectBindKind::FixedHeightTwo => {
+                let Some(actor) = self.actors.get(&actor_id) else {
+                    return;
+                };
+                eft_ground_frame(&actor.entity.transform().borrow())
+            }
+            _ => {
+                let Some(anchor) = self.resolve_bind_pos(actor_id, bind) else {
+                    return;
+                };
+                (anchor, anchor)
+            }
+        };
+        let tag = status_eft_tag(actor_id, skill_id);
+        let _ = self.eft_player.play_owner_managed_tagged(
+            &tag,
+            ef,
+            anchor,
+            facing,
+            &self.scene,
+            &self.loader,
+        );
+        self.active_status_efts
+            .insert((actor_id, skill_id), bind.to_string());
+    }
+
+    fn stop_status_effect(&mut self, actor_id: CombatantId, skill_id: i32) {
+        if self
+            .active_status_efts
+            .remove(&(actor_id, skill_id))
+            .is_some()
+        {
+            self.eft_player
+                .stop_tag(&status_eft_tag(actor_id, skill_id));
+        }
+    }
+
+    /// Bone hooks follow the actor; ground binds snapshot the root at registration.
     fn update_status_effect_anchors(&mut self) {
         let entries: Vec<(CombatantId, i32, String)> = self
             .active_status_efts
@@ -2736,15 +2774,17 @@ impl CombatPresentation {
             let active = self
                 .actors
                 .get(&actor_id)
-                .is_some_and(|a| !a.dead && !a.fled && a.entity.visible());
+                .is_some_and(|a| !a.dead && !a.fled);
             let tag = status_eft_tag(actor_id, skill_id);
             if !active {
                 self.active_status_efts.remove(&(actor_id, skill_id));
                 self.eft_player.stop_tag(&tag);
                 continue;
             }
-            if let Some(anchor) = self.resolve_bind_pos(actor_id, &bind) {
-                self.eft_player.update_tag_anchor(&tag, anchor);
+            if let EffectBindKind::BoneHook(_) = resolve_bind_kind(&bind) {
+                if let Some(anchor) = self.resolve_bind_pos(actor_id, &bind) {
+                    self.eft_player.update_tag_anchor(&tag, anchor);
+                }
             }
         }
     }
@@ -4071,6 +4111,16 @@ const DEFAULT_ACTOR_HEAD_HEIGHT: f32 = 115.0;
 /// (`pal4_dump.exe` `0x52b3cb`, float constant at `0x842e54` = `20.0`).
 const TARGET_OM03_HEAD_OFFSET: f32 = 20.0;
 
+fn eft_ground_frame(transform: &Transform) -> (Vec3, Vec3) {
+    let pos = transform.position();
+    let anchor = Vec3::new(pos.x, 2., pos.z);
+    let facing = Vec3::add(
+        &anchor,
+        &Vec3::new(transform.matrix()[0][2], 0., transform.matrix()[2][2]),
+    );
+    (anchor, facing)
+}
+
 /// Native adds the published world AABB's upper Y, not the box's height.
 fn native_target_cursor_pos(transform: &Transform, local_bounds: Option<(Vec3, Vec3)>) -> Vec3 {
     let actor_pos = transform.position();
@@ -4353,13 +4403,7 @@ mod tests {
             BattleConfig::default(),
         );
         let desired = desired_status_efts(&sim, &catalog);
-        assert_eq!(desired.len(), 1);
-        assert_eq!(
-            desired.get(&(1, 17001)),
-            Some(&("EFF_POISON", "hook_ef_head"))
-        );
-        assert!(!desired.contains_key(&(2, 17001)));
-        assert!(!desired.contains_key(&(3, 17001)));
+        assert_eq!(desired, vec![((1, 17001), ("EFF_POISON", "hook_ef_head"))]);
         assert_eq!(status_eft_tag(1, 17001), "status_1_17001");
     }
 
@@ -4374,7 +4418,7 @@ mod tests {
                 )
                 .mount(
                     "/gamedata/effect/Effect",
-                    mini_fs::LocalFs::new(gamedata.join("effect/Effect")),
+                    packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
                 ),
         )
     }
@@ -4390,6 +4434,14 @@ mod tests {
         let catalog = Rc::new(CombatCatalog::load(&vfs).unwrap());
         let gameplay = Rc::new(GameplayCatalog::load(&vfs).unwrap());
         let loader = original_combat_effect_loader(&data);
+        for id in [7445, 17023, 17124] {
+            let vfx = &catalog.skill_vfx[&id];
+            assert_eq!(vfx.bind, "hook_ef_pos");
+            assert!(loader.load_effect_script(&vfx.ef).is_some());
+        }
+        let unresolved = &catalog.skill_vfx[&7446];
+        assert_eq!(unresolved.bind, "hook_ef_bottom");
+        assert!(loader.load_effect_script(&unresolved.ef).is_none());
         let mut actor = Combatant::from_monster(1, 0, &Default::default(), 0.);
         actor.model = "101".into();
         actor.hp = 100;
@@ -4413,6 +4465,12 @@ mod tests {
             CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
         let tag = status_eft_tag(1, status.skill_id);
         presentation.sync_status_effects(&sim, &catalog);
+        // An alternate action model may hide the base model without changing ownership.
+        let entity = presentation.actors[&1].entity.clone();
+        entity.set_visible(false);
+        presentation.update_status_effect_anchors();
+        assert!(presentation.eft_player.has_tag(&tag));
+        entity.set_visible(true);
         for _ in 0..160 {
             presentation.eft_player.update(0.1);
         }
@@ -4453,6 +4511,50 @@ mod tests {
         assert_eq!(
             presentation.eft_player.pending_sounds,
             ["WE160.wav", "WE160.wav", "WE160.wav"]
+        );
+
+        // A transient attachment must prepare its clump even if removed before the next tick.
+        let mut catalog = (*catalog).clone();
+        let transient = 100_000;
+        catalog.skill_vfx.insert(
+            transient,
+            super::super::catalog::CombatSkillVfx {
+                id: transient,
+                ef: "OM03".into(),
+                bind: "hook_ef_pos".into(),
+                ef1: String::new(),
+                bind1: String::new(),
+            },
+        );
+        presentation.on_events(
+            &[
+                CombatEvent::StatusApplied {
+                    target: 1,
+                    skill_id: transient,
+                    kind: StatusKind::Sleep,
+                    duration: 1,
+                },
+                CombatEvent::StatusExpired {
+                    target: 1,
+                    skill_id: transient,
+                    kind: StatusKind::Sleep,
+                },
+            ],
+            &sim,
+            &catalog,
+        );
+        let clump = presentation
+            .scene
+            .root_entities()
+            .into_iter()
+            .find(|e| e.name() == "eft_OM03")
+            .expect("transient application must prepare its root before expiring");
+        assert!(!clump.visible());
+        assert!(presentation.eft_player.has_tag(&tag));
+        assert!(
+            !presentation
+                .eft_player
+                .has_tag(&status_eft_tag(1, transient))
         );
     }
 

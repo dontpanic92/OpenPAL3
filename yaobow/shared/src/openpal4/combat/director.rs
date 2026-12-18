@@ -170,6 +170,9 @@ impl Pal4BattleDirector {
         let res = self.sim.borrow_mut().submit_command(actor_id, cmd);
         match res {
             Ok(events) => {
+                if let Some(pres) = self.presentation.borrow_mut().as_mut() {
+                    pres.set_highlighted_target(None);
+                }
                 self.push_events(events);
                 true
             }
@@ -436,6 +439,9 @@ impl Pal4BattleDirector {
                         self.hud
                             .borrow_mut()
                             .set_submenu(super::ui::CommandSubmenu::Root);
+                        if let Some(pres) = self.presentation.borrow_mut().as_mut() {
+                            pres.set_highlighted_target(None);
+                        }
                         return;
                     }
                     // `pal4_dump.exe` `CombatMagicSelectWindow` (`0x552920`),
@@ -883,7 +889,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 self.ending_timer.get(),
                 quick_combat_elapsed,
                 game_over_alpha,
-                self.selected_target.get(),
+                &self.selected_target,
                 &mut hud,
             );
             if act.is_some() {

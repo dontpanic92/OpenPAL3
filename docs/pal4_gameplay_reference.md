@@ -8363,6 +8363,14 @@ The `hook_ef_pos` bind publishes `(actor.x, 2, actor.z)` and actor
 rotation at registration (`0x0052e0f9..0x0052e1c7`), and binds the
 actor to `T1`. Yaobow snapshots the marker's base position and yaw
 rather than moving the root with the actor every frame.
+For monsters, `0x0052e380` multiplies the model's load-time clump sphere
+radius by 0.025 and `0x00629cc0`'s effect-transform path applies that
+uniform scale. Party actors use unit scale. Selector exit
+(`0x0053b5a0`) deselects the actor and clears its stored target; Yaobow
+keeps pointer and keyboard confirmation on the same selected actor and
+clears the marker when leaving target selection. Pointer hit geometry
+is still different: the original queries atomic triangle intersections
+(`0x005f9180` → `0x007a4bd0`), not a fixed cylinder.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
@@ -8393,10 +8401,19 @@ For ungrouped timed states the original clears the old matching row
 `onAddState` (`0x0058851f`). A native probe with modifier/presentation
 callbacks stubbed confirmed that a same-ID application clears the old
 row before the add callback, while an unrelated ID leaves it in place.
-Yaobow now carries the accepted skill ID on `StatusApplied` so it can
-stop the old matching attachment and prepare a new one even when the
-status ID and duration in the final snapshot did not change.
-`H_TY05_3` remains an unresolved asset reference.
+Yaobow now delivers exact skill IDs on removal and applies attachment
+operations in event order, even when multiple operations collapse to
+one final status snapshot. An apply-then-dispel in one batch prepares
+and stops the attachment without ticking it. A rejected application
+does not touch the previous attachment.
+
+All three resolved status effects use `hook_ef_pos`, so their roots
+snapshot the actor's current X/Z, world Y=2, and actor yaw at application.
+The status `7446` instead names `H_TY05_3` at `hook_ef_bottom`. Neither
+the packed `Effect.cpk` nor its extraction contains that name.
+`H_TY05_1` and `H_TY05.1` are different entries; the original attachment
+manager returns an empty handle when the named template lookup fails
+(`0x006302a8..0x006302c4` → `0x00630552`). Do not substitute either file.
 
 The original weapon owner also passes repeat 1 for `Equip.EA_EF3`
 (`0x00529d55`), and hard-stops its previous handle when rebuilding or
