@@ -8475,6 +8475,15 @@ can still be the splash origin. Both callbacks skip concealed splash
 recipients before applying damage (`0x0057f995..0x0057f9ae`,
 `0x0057fb81..0x0057fb9a`).
 
+Both damage skills compare the unrounded x87 probability sample to
+the authored threshold. The primary check admits equality
+(`0x0057f883`, `0x0057fa92`); the post-hit splash check requires
+strictly less (`0x0057f901`, `0x0057fb1f`). A successful primary
+damage path still draws for splash when its authored chance is zero,
+as it is in 81 of 84 shipped `9116` rows and 51 of 52 shipped `9117`
+rows. A native instruction probe checked both branches for exact
+zero and samples on either side of the rounded threshold.
+
 Group basic attacks, magic, stunts, and items walk the live active
 roster (`0x00556fdd`, `0x005584b3`, `0x0055b0fc`, `0x0055c7b8`).
 The cursor reads the actor at its current vector position

@@ -759,8 +759,6 @@ fn execute_single_skill(
         // `p[0]` = prob, `p[1]` = splash prob, `p[2]` = splash mult (`p[2] * p[3]`),
         // `p[3]` = power, `p[4]` = element (0..4).
         9116 => {
-            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
-            let splash_prob = p[1].clamp(0.0, 1.0);
             let splash_mult = p[2];
             let power = if p[3] > 0.0 { p[3] } else { 1.0 };
             let elem = element_hint.unwrap_or(p[4].max(0.0) as usize).min(4);
@@ -768,7 +766,7 @@ fn execute_single_skill(
                 let Some(tgt) = sim.combatant(tid).cloned() else {
                     continue;
                 };
-                if !tgt.alive() || !sim.rng.chance(prob) {
+                if !tgt.alive() || sim.rng.next_probability_wide() > p[0] as f64 {
                     continue;
                 }
                 if tgt.has_status(StatusKind::ImmuneMagic) {
@@ -796,9 +794,8 @@ fn execute_single_skill(
                     total_reflect = total_reflect.saturating_add(out.reflect_damage);
                 }
 
-                // Splash to horizontal formation neighbors (`pal4_dump.exe` `0x57f8dd..0x57fa39`,
-                // `cbActor::vtable[+0x15c]` at `0x52c950`).
-                if splash_prob > 0.0 && splash_mult > 0.0 && sim.rng.chance(splash_prob) {
+                // Unlike the primary gate, splash is strict and rolls even at zero chance.
+                if sim.rng.next_probability_wide() < p[1] as f64 && splash_mult > 0.0 {
                     let neighbors = splash_neighbor_ids(sim, tid);
                     for nid in neighbors {
                         let Some(ntgt) = sim.combatant(nid).cloned() else {
@@ -829,15 +826,13 @@ fn execute_single_skill(
         // 9117: Physical / stunt skill damage (`pal4_dump.exe` `0x57fa50` -> `0x57c940`).
         // `p[0]` = prob, `p[1]` = splash prob, `p[2]` = splash mult (`primary_dmg * p[2]`), `p[3]` = power.
         9117 => {
-            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
-            let splash_prob = p[1].clamp(0.0, 1.0);
             let splash_mult = p[2];
             let power = if p[3] > 0.0 { p[3] } else { 1.0 };
             for &tid in targets {
                 let Some(tgt) = sim.combatant(tid).cloned() else {
                     continue;
                 };
-                if !tgt.alive() || !sim.rng.chance(prob) {
+                if !tgt.alive() || sim.rng.next_probability_wide() > p[0] as f64 {
                     continue;
                 }
                 if tgt.has_status(StatusKind::ImmunePhysical) {
@@ -865,7 +860,7 @@ fn execute_single_skill(
                 }
 
                 // Splash to horizontal formation neighbors (`pal4_dump.exe` `0x57faff..0x57fbb6`).
-                if splash_prob > 0.0 && splash_mult > 0.0 && sim.rng.chance(splash_prob) {
+                if sim.rng.next_probability_wide() < p[1] as f64 && splash_mult > 0.0 {
                     let splash_dmg = (out.target_damage as f32 * splash_mult).trunc() as i32;
                     if splash_dmg > 0 {
                         let neighbors = splash_neighbor_ids(sim, tid);
@@ -2463,6 +2458,72 @@ mod tests {
         );
         execute_skill_chain(&mut sim, 0, 17047, None, 0.0, &[1], &mut events, 0);
         assert!(!sim.combatant(1).unwrap().alive());
+    }
+
+    #[test]
+    fn damage_skill_primary_gate_is_inclusive_but_zero_splash_still_draws() {
+        for function in [9116, 9117] {
+            for (seed, primary_chance, hits) in [(0, 0.0, true), (1, 0.0, false), (1, 1.0, true)] {
+                let mut gp = GameplayCatalog::default();
+                gp.skills.insert(
+                    1,
+                    SkillDefinition {
+                        kind: 0,
+                        function,
+                        trigger: 2,
+                        duration: 0,
+                        parameters: [
+                            primary_chance,
+                            0.0,
+                            if seed == 0 { 1.0 } else { 0.0 },
+                            1.0,
+                            1.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                        ],
+                        attached: 0,
+                        mutex: 0,
+                        status: 0,
+                    },
+                );
+                let mut sim = BattleSimulation::from_combatants(
+                    Rc::new(gp),
+                    Rc::new(CombatCatalog::default()),
+                    vec![
+                        make_unit(0, CombatSide::Player, 1000),
+                        make_unit(1, CombatSide::Enemy, 1000),
+                        make_unit(2, CombatSide::Enemy, 1000),
+                    ],
+                    BattleConfig {
+                        rng_seed: seed,
+                        ..Default::default()
+                    },
+                );
+                let mut expected = sim.rng.clone();
+                expected.next_u32();
+                if hits {
+                    if function == 9116 {
+                        expected.next_u32(); // Primary damage variation.
+                    }
+                    expected.next_u32(); // Splash roll, even when disabled.
+                }
+                let mut events = Vec::new();
+                execute_skill_chain(&mut sim, 0, 1, None, 0.0, &[1], &mut events, 0);
+                assert_eq!(sim.combatant(1).unwrap().hp < 1000, hits);
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| matches!(e, CombatEvent::HpChanged { target: 2, .. }))
+                );
+                assert_eq!(
+                    sim.rng.next_u32(),
+                    expected.next_u32(),
+                    "{function}, seed {seed}, chance {primary_chance}"
+                );
+            }
+        }
     }
 
     #[test]
