@@ -650,12 +650,11 @@ impl CombatPresentation {
         self.eft_player.stop_tag("ui_control");
         if let Some((actor_id, role_slot)) = waiting {
             if let Some(eft_name) = select_ui_control_camera_eft(role_slot) {
-                if let Some(anchor) = self.actors.get(&actor_id).map(|a| a.home_pos) {
+                if let Some(actor) = self.actors.get(&actor_id) {
                     let _ = self.eft_player.play_camera(
                         "ui_control",
                         eft_name,
-                        anchor,
-                        anchor,
+                        Some(actor.entity.clone()),
                         true,
                         &self.scene,
                         &self.loader,
@@ -964,12 +963,11 @@ impl CombatPresentation {
                         );
                         // Original PAL4 `ae_protect_action` (`0x53d080`) plays `CA46.eft`
                         // anchored on the protecting party member.
-                        if let Some(anchor) = self.actors.get(&protector).map(|a| a.home_pos) {
+                        if let Some(actor) = self.actors.get(&protector) {
                             let _ = self.eft_player.play_camera(
                                 "protect",
                                 PROTECT_CAMERA_EFT,
-                                anchor,
-                                anchor,
+                                Some(actor.entity.clone()),
                                 false,
                                 &self.scene,
                                 &self.loader,
@@ -1819,8 +1817,7 @@ impl CombatPresentation {
             let _ = self.eft_player.play_camera(
                 "victory",
                 VICTORY_CAMERA_EFT,
-                Vec3::new(0.0, 0.0, 0.0),
-                Vec3::new(0.0, 0.0, 0.0),
+                None,
                 true,
                 &self.scene,
                 &self.loader,

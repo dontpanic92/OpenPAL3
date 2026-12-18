@@ -132,6 +132,7 @@ struct ActiveEftInstance {
     effect: Rc<EftEffect>,
     anchor_pos: Vec3,
     target_pos: Vec3,
+    camera_target: Option<ComRc<IEntity>>,
     yaw_rad: f32,
     parent_scale: Vec3,
     age: f32,
@@ -690,23 +691,40 @@ impl EftCombatPlayer {
         &mut self,
         tag: &str,
         effect_name: &str,
-        anchor_pos: Vec3,
-        target_pos: Vec3,
+        actor: Option<ComRc<IEntity>>,
         non_blocking: bool,
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
         self.stop_tag(tag);
-        self.play_internal(
+        let (anchor_pos, yaw) = actor
+            .as_ref()
+            .map_or((Vec3::new(0.0, 0.0, 0.0), 0.0), |entity| {
+                let transform = entity.transform();
+                let transform = transform.borrow();
+                let frame = transform.matrix();
+                // Command and protect cameras add 180 degrees to the actor's root yaw.
+                (
+                    transform.position(),
+                    frame[0][2].atan2(frame[2][2]) + std::f32::consts::PI,
+                )
+            });
+        if !self.play_internal(
             Some(tag),
             effect_name,
             anchor_pos,
-            target_pos,
+            anchor_pos,
             non_blocking,
             false,
             scene,
             loader,
-        )
+        ) {
+            return false;
+        }
+        let instance = self.active.last_mut().unwrap();
+        instance.camera_target = actor;
+        instance.yaw_rad = yaw;
+        true
     }
 
     /// Plays a non-blocking, looping tagged `.eft` script (replacing any existing
@@ -1203,6 +1221,7 @@ impl EftCombatPlayer {
             effect,
             anchor_pos,
             target_pos,
+            camera_target: None,
             yaw_rad,
             parent_scale,
             age: 0.0,
@@ -1591,7 +1610,7 @@ fn update_instance(
     cam_right: Vec3,
     cam_up: Vec3,
     out: &mut EftUpdateOutputs<'_>,
-    parent_frame: Option<&Mat44>,
+    parent_frame: Option<(&Mat44, &Mat44)>,
 ) {
     inst.age += dt;
     let t = inst.age;
@@ -1599,6 +1618,17 @@ fn update_instance(
     if let Some(drain) = inst.drain.as_mut() {
         drain.elapsed += dt;
     }
+    let world_frame = parent_frame.map_or_else(
+        || {
+            let mut frame = Transform::new();
+            frame
+                .translate(&inst.anchor_pos)
+                .rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad)
+                .scale_local(&inst.parent_scale);
+            *frame.matrix()
+        },
+        |(_, world)| *world,
+    );
 
     // Reset legacy interpolated channels before applying active tasks, and age
     // any existing `RumpShahdowTask` afterimages on non-Particle objects before
@@ -1618,11 +1648,34 @@ fn update_instance(
             }
         } else {
             obj.cur_pos = obj.base_pos;
-            if matches!(&inst.effect.objects[obj_idx].kind, EftObjectKind::Camera(camera) if camera.inherit_current)
-            {
-                obj.cam_cur_pos = Vec3::new(0.0, 1.0, 1.0);
-            }
             obj.cam_cur_look_at = obj.cam_base_look_at;
+            if let EftObjectKind::Camera(camera) = &inst.effect.objects[obj_idx].kind {
+                if camera.inherit_current {
+                    obj.cam_cur_pos = Vec3::new(0.0, 1.0, 1.0);
+                } else if camera.target_mode > 0 {
+                    let reference = inst
+                        .effect
+                        .targets
+                        .iter()
+                        .find(|t| t.name == camera.target_name);
+                    let reference =
+                        reference.map_or(Vec3::new(0.0, 0.0, 0.0), |t| vec3_from(t.position));
+                    let live = if camera.target_name == "T1" {
+                        inst.camera_target
+                            .as_ref()
+                            .map_or(reference, |entity| entity.transform().borrow().position())
+                    } else {
+                        reference
+                    };
+                    obj.cam_cur_look_at = camera_target_in_parent(
+                        obj.cam_base_look_at,
+                        reference,
+                        live,
+                        &world_frame,
+                        parent_frame.map(|(local, _)| local),
+                    );
+                }
+            }
         }
         if !matches!(
             inst.effect.objects[obj_idx].kind,
@@ -1700,6 +1753,9 @@ fn update_instance(
             }
             EftTaskKind::HideObj => {
                 if just_started {
+                    if obj_rt.visible && obj_rt.camera_active {
+                        stop_camera(obj_rt, out.active_camera);
+                    }
                     obj_rt.visible = false;
                 }
             }
@@ -2159,20 +2215,11 @@ fn update_instance(
     }
 
     // Update 3D Clump entities, particle emitters, nested SubEffects, and camera track.
-    let parent_frame = parent_frame.copied().unwrap_or_else(|| {
-        let mut frame = Transform::new();
-        frame
-            .translate(&inst.anchor_pos)
-            .rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad)
-            .scale_local(&inst.parent_scale);
-        *frame.matrix()
-    });
     for (obj_idx, obj_rt) in inst.objects.iter_mut().enumerate() {
         let def = &inst.effect.objects[obj_idx];
-        let object_frame = Mat44::multiplied(
-            &parent_frame,
-            &particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, obj_rt.cur_scale),
-        );
+        let object_local =
+            particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, obj_rt.cur_scale);
+        let object_frame = Mat44::multiplied(&world_frame, &object_local);
         let world_pos = transform_particle_point(&object_frame, Vec3::new(0., 0., 0.));
         let eff_scale = Vec3::new(
             obj_rt.cur_scale.x * inst.parent_scale.x,
@@ -2339,7 +2386,14 @@ fn update_instance(
                 sub.yaw_rad = inst.yaw_rad + obj_rt.cur_rot.y.to_radians();
                 sub.parent_scale = eff_scale;
                 sub.looping = obj_rt.sub_looping;
-                update_instance(sub, dt, cam_right, cam_up, out, Some(&object_frame));
+                update_instance(
+                    sub,
+                    dt,
+                    cam_right,
+                    cam_up,
+                    out,
+                    Some((&object_local, &object_frame)),
+                );
                 if sub.drain.is_none() && sub.looping {
                     if sub.duration > 0.0
                         && sub.age >= sub.duration
@@ -2374,22 +2428,34 @@ fn update_instance(
                 }
                 continue;
             }
-            let eye = transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cam_cur_pos);
-            let look_at = transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cam_cur_look_at);
+            let eye = transform_particle_point(&world_frame, obj_rt.cam_cur_pos);
+            let look_at = transform_particle_point(&world_frame, obj_rt.cam_cur_look_at);
             let distance = Vec3::sub(&look_at, &eye).norm();
             if matches!(&def.kind, EftObjectKind::Camera(cam) if !obj_rt.camera.locked.unwrap_or(cam.lock_look_at) && !cam.inherit_current)
             {
                 *out.active_camera = Some(unlocked_camera_pose(
                     eye,
                     obj_rt.cur_rot,
-                    inst.yaw_rad,
+                    &world_frame,
                     distance,
                 ));
             } else if distance > 1.0 {
                 *out.active_camera = Some(EftCameraPose {
                     eye,
                     look_at,
-                    up: None,
+                    up: if parent_frame.is_some() {
+                        let forward = Vec3::normalized(&Vec3::sub(
+                            &obj_rt.cam_cur_look_at,
+                            &obj_rt.cam_cur_pos,
+                        ));
+                        let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
+                        Some(transform_particle_vector(
+                            &world_frame,
+                            Vec3::cross(&forward, &right),
+                        ))
+                    } else {
+                        None
+                    },
                 });
             }
         }
@@ -2454,20 +2520,48 @@ fn camera_frame_euler(right: Vec3, up: Vec3, forward: Vec3) -> Vec3 {
     Vec3::new(degrees(pitch), degrees(yaw), degrees(roll))
 }
 
-fn unlocked_camera_pose(
-    eye: Vec3,
-    rotation: Vec3,
-    anchor_yaw: f32,
-    distance: f32,
-) -> EftCameraPose {
+fn camera_target_in_parent(
+    authored: Vec3,
+    reference: Vec3,
+    live: Vec3,
+    world: &Mat44,
+    local: Option<&Mat44>,
+) -> Vec3 {
+    let position = |m: &Mat44, i: usize| Vec3::new(m[0][i], m[1][i], m[2][i]);
+    let translate = position(world, 3);
+    let delta = Vec3::add(
+        &Vec3::sub(&live, &translate),
+        &Vec3::sub(&authored, &reference),
+    );
+    let Some(local) = local else {
+        return delta;
+    };
+    // Native 0x607b89 multiplies inverse parent-world by parent-local
+    // in RenderWare's row-vector order. Apply that affine map to the delta.
+    let x = position(world, 0);
+    let y = position(world, 1);
+    let z = position(world, 2);
+    let yz = Vec3::cross(&y, &z);
+    let det = Vec3::dot(&x, &yz);
+    if det.abs() <= f32::EPSILON {
+        return authored;
+    }
+    let offset = Vec3::sub(&delta, &translate);
+    let in_world_inverse = Vec3::new(
+        Vec3::dot(&offset, &yz) / det,
+        Vec3::dot(&offset, &Vec3::cross(&z, &x)) / det,
+        Vec3::dot(&offset, &Vec3::cross(&x, &y)) / det,
+    );
+    transform_particle_point(local, in_world_inverse)
+}
+
+fn unlocked_camera_pose(eye: Vec3, rotation: Vec3, parent: &Mat44, distance: f32) -> EftCameraPose {
     // Native CameraObject (0x607e82) applies pitch, yaw and roll about X, Y and Z in order.
     let frame =
         particle_emitter_matrix(Vec3::new(0.0, 0.0, 0.0), rotation, Vec3::new(1.0, 1.0, 1.0));
-    let forward = rotate_y(
-        transform_particle_vector(&frame, Vec3::new(0.0, 0.0, 1.0)),
-        anchor_yaw,
-    );
-    let up = rotate_y(transform_particle_vector(&frame, Vec3::UP), anchor_yaw);
+    let frame = Mat44::multiplied(parent, &frame);
+    let forward = Vec3::normalized(&transform_particle_vector(&frame, Vec3::new(0.0, 0.0, 1.0)));
+    let up = transform_particle_vector(&frame, Vec3::UP);
     EftCameraPose {
         eye,
         look_at: Vec3::add(&eye, &Vec3::scalar_mul(distance.max(1.0), &forward)),
@@ -3964,6 +4058,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
+            camera_target: None,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4058,6 +4153,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
+            camera_target: None,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4150,6 +4246,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(10.0, 0.0, 20.0),
+            camera_target: None,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4267,6 +4364,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
+            camera_target: None,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4337,6 +4435,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 10.0),
+            camera_target: None,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4446,7 +4545,7 @@ mod tests {
         let original = unlocked_camera_pose(
             Vec3::new(8.0, 11.0, -21.0),
             Vec3::new(10.0, 30.0, 45.0),
-            0.0,
+            &Mat44::new_identity(),
             50.0,
         );
         player.update_with_camera(0.0, Vec3::EAST, Vec3::UP, Some(original));
@@ -4503,6 +4602,70 @@ mod tests {
     }
 
     #[test]
+    fn parented_camera_points_at_live_t1_with_the_authored_reference_offset() {
+        let camera = EftCamera {
+            position: [-5.0, 58.0, -74.0],
+            look_at: [-6.0, 45.0, -3.0],
+            pitch: 0.0,
+            yaw: 0.0,
+            roll: 0.0,
+            lock_look_at: true,
+            inherit_current: false,
+            target_mode: 1,
+            target_name: "T1".into(),
+        };
+        let mut player = camera_adapter_player(camera, vec![]);
+        let target = CoreEntity::create("camera anchor".into(), false);
+        target
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(110.0, 22.0, 93.0));
+        let instance = &mut player.active[0];
+        instance.camera_target = Some(target.clone());
+        instance.anchor_pos = Vec3::new(50.0, 5.0, 80.0);
+        instance.yaw_rad = 1.0;
+        Rc::make_mut(&mut instance.effect).targets.push(EftTarget {
+            name: "T1".into(),
+            position: [8.0, 0.0, 156.0],
+        });
+
+        player.update(0.0);
+        let first = player.active_camera.unwrap();
+        let local = player.active[0].objects[0].cam_cur_look_at;
+        assert!(Vec3::sub(&local, &Vec3::new(46.0, 62.0, -146.0)).norm() < 3e-5);
+        target
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(110.0, 42.0, 93.0));
+        player.update(0.25);
+        let second = player.active_camera.unwrap();
+        assert_eq!(Vec3::sub(&second.eye, &first.eye).norm2(), 0.0);
+        assert_eq!(second.look_at.y - first.look_at.y, 20.0);
+    }
+
+    #[test]
+    fn nested_camera_target_uses_the_parent_modeling_and_world_frames() {
+        let yaw_frame = |yaw, position| {
+            let mut transform = Transform::new();
+            transform
+                .translate(&position)
+                .rotate_axis_angle_local(&Vec3::UP, yaw);
+            *transform.matrix()
+        };
+        let world = yaw_frame(1.0, Vec3::new(50.0, 5.0, 80.0));
+        let local = yaw_frame(0.35, Vec3::new(2.0, 3.0, 4.0));
+        let target = camera_target_in_parent(
+            Vec3::new(-6.0, 45.0, -3.0),
+            Vec3::new(8.0, 0.0, 156.0),
+            Vec3::new(110.0, 22.0, 93.0),
+            &world,
+            Some(&local),
+        );
+        // Native 0x607a90 with the Windows matrix backend (0x8412a0).
+        assert!(Vec3::sub(&target, &Vec3::new(135.5878, 60.0, -178.33568)).norm() < 3e-5);
+    }
+
+    #[test]
     fn interrupted_camera_tracks_restore_their_own_snapshot_not_a_global_stack() {
         let camera = |position| EftCamera {
             position,
@@ -4523,18 +4686,35 @@ mod tests {
         let mut player = camera_adapter_player(camera([4.0, 5.0, 6.0]), vec![]);
         player.active[0].tag = Some("first".into());
         player.update_with_camera(0.0, Vec3::EAST, Vec3::UP, Some(initial));
-        let mut second = camera_adapter_player(camera([7.0, 8.0, 9.0]), vec![])
-            .active
-            .pop()
-            .unwrap();
+        let mut second = camera_adapter_player(
+            camera([7.0, 8.0, 9.0]),
+            vec![
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 0.0,
+                    kind: EftTaskKind::ShowObj,
+                },
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 1.0,
+                    expect_time: 0.0,
+                    kind: EftTaskKind::HideObj,
+                },
+            ],
+        )
+        .active
+        .pop()
+        .unwrap();
         second.tag = Some("second".into());
         player.active.push(second);
         player.update(0.0);
         player.stop_tag("first");
         player.update(0.0);
         assert_eq!(player.active_camera.unwrap().eye.x, 7.0);
-        player.stop_tag("second");
-        player.update(0.0);
+        player.update(1.0);
         let restored = player.active_camera.unwrap();
         assert_eq!(
             [restored.eye.x, restored.eye.y, restored.eye.z],
@@ -4721,6 +4901,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
+            camera_target: None,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4831,6 +5012,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
+            camera_target: None,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5034,6 +5216,7 @@ mod tests {
             effect: Rc::new(child_effect),
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
+            camera_target: None,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5086,6 +5269,7 @@ mod tests {
             effect: parent_effect,
             anchor_pos: Vec3::new(10.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
+            camera_target: None,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,

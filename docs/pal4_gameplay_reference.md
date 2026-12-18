@@ -8188,8 +8188,22 @@ cameras (`0x006070a0`). Stop copies that object's saved frame back
 starting B over A, stopping A, and then stopping B restores the
 pre-A view and then the captured A view. An active camera can write
 again after another camera restores its snapshot. The combat player
-applies this rule to explicit Stop, tagged interruption, nested
-shutdown, and effect retirement.
+applies this rule to explicit Stop, hiding a visible camera, tagged
+interruption, nested shutdown, and effect retirement.
+
+Locked target-mode cameras use the live named target and its authored
+reference position separately (`0x00628190` and `0x00628110`). The
+target delta is `live - parent_world_translation + LookAt - reference`;
+the nested path maps it by inverse parent-world followed by
+parent-modeling before constructing the local camera frame
+(`0x00607af8..0x00607c5f`). The effect parent then transforms the eye
+and basis into the scene. The original Windows matrix backend
+(`0x008412a0`) verified both a rotated root and a rotated nested parent.
+Combat command and protect tracks bind `T1` to the live actor and
+initialize the root from the actor's current position and its yaw
+plus 180 degrees (`0x0053cf7b..0x0053d021`, `0x0053d16c..0x0053d205`).
+The camera eye keeps that root while the locked target can follow
+later actor movement.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame
@@ -8214,9 +8228,9 @@ X/Z; the separate Position task adds 12 for a final eye of
 `[-5, 100, -74]`. Native probes also verified an oblique three-axis
 orbit with acceleration and Stop overshoot.
 
-Parent target modes, native effect-manager update ordering, Clump matrix/Euler
-conventions and nested full-axis rotations still need tracing and live
-visual verification.
+Other combat call sites supplying named targets, native effect-manager
+update ordering, Clump matrix/Euler conventions and nested full-axis
+rotations still need tracing and live visual verification.
 
 Focused regressions cover velocity-first acceleration and final-frame
 overshoot, current-pose capture, the distinct completion snap, repeat/hold
