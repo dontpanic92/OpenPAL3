@@ -8514,8 +8514,18 @@ the protector's HP at `0x00557440`. The resource listener creates one
 number per HP-loss notification and inserts it in the actor's queue
 (`0x0053fc48..0x0053fce2`). Yaobow routes the primary physical HP loss
 to its delayed impact cue exactly once and presents independent HP
-losses separately, even on an actor with a pending hit. Popup stacking
-and live camera framing remain open.
+losses separately, even on an actor with a pending hit.
+
+The actor's number queue (`0x0052aca3` → `0x004c2590`) uses a
+0.2-second motion interval. Inserting a number behind an existing
+popup sets its delay to `0.2 - tail active age` (`0x004c2960`).
+A popup whose delay is positive at the start of a tick spends the
+whole tick on that delay, with no carryover into motion or fade
+(`0x004c29e0`). It is still drawn at age zero. The tail's own delay
+doesn't accumulate into the next popup's delay: in a native probe,
+two numbers inserted behind a fresh popup began moving together,
+while the first number on another actor advanced immediately.
+Popup projection and live camera framing remain open.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

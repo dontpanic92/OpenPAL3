@@ -227,6 +227,14 @@ pub struct CombatPopup {
     pub norm_y: f32,
     pub age: f32,
     pub lifetime: f32,
+    motion_delay: f32,
+}
+
+fn is_resource_number(kind: PopupKind) -> bool {
+    matches!(
+        kind,
+        PopupKind::Damage | PopupKind::Crit | PopupKind::Heal | PopupKind::MpHeal
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2303,6 +2311,11 @@ impl CombatPresentation {
 
         // Advance floating popups, VFX bursts, banner, and screen flash.
         for p in &mut self.popups {
+            // The native queue skips the entire tick when the countdown starts positive.
+            if p.motion_delay > 0.0 {
+                p.motion_delay -= dt;
+                continue;
+            }
             p.age += dt;
             p.norm_y -= dt * 0.055;
         }
@@ -3201,6 +3214,20 @@ impl CombatPresentation {
             .is_some_and(|c| c.side == CombatSide::Player)
             || sim.reserve.iter().any(|r| r.id == target);
         let jitter = ((self.popups.len() as f32) * 0.018) % 0.06;
+        let motion_delay = if is_resource_number(kind) {
+            self.popups
+                .iter()
+                .rev()
+                .find(|popup| {
+                    popup.target_id == Some(target)
+                        && (is_resource_number(popup.kind)
+                            || zi0_popup_sprite(popup.kind).is_some())
+                })
+                // Native 0x4c2960 uses the tail's active age, not its remaining delay.
+                .map_or(0.0, |tail| 0.2 - tail.age)
+        } else {
+            0.0
+        };
         self.popups.push(CombatPopup {
             text,
             kind,
@@ -3211,6 +3238,7 @@ impl CombatPresentation {
             age: 0.0,
             // Native `pal4_dump.exe` (`0x53fc8e` / `0x53fdc7`): `1.5f` total duration (`0.5f` hold).
             lifetime: 1.5,
+            motion_delay,
         });
     }
 
@@ -4446,6 +4474,47 @@ mod tests {
                     packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
                 ),
         )
+    }
+
+    #[test]
+    fn actor_popup_queue_delays_motion_without_accumulating_delays() {
+        use super::super::state::BattleConfig;
+        use crate::openpal4::gameplay::GameplayCatalog;
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            Vec::new(),
+            BattleConfig::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        for (actor, text, kind) in [
+            (0, "counter", PopupKind::Counter),
+            (0, "-28", PopupKind::Damage),
+            (0, "+12", PopupKind::Heal),
+            (1, "-5", PopupKind::Damage),
+        ] {
+            pres.push_popup(actor, text.into(), kind, &sim);
+        }
+
+        for expected in [
+            [0.1, 0.0, 0.0, 0.1],
+            [0.2, 0.0, 0.0, 0.2],
+            [0.3, 0.1, 0.1, 0.3],
+        ] {
+            pres.update(0.1, false, &sim);
+            assert_eq!(pres.popups.len(), expected.len());
+            for (popup, age) in pres.popups.iter().zip(expected) {
+                assert!((popup.age - age).abs() < 1e-6);
+            }
+        }
+        pres.push_popup(0, "-3".into(), PopupKind::Damage, &sim);
+        pres.update(0.1, false, &sim);
+        assert_eq!(pres.popups.last().unwrap().age, 0.0);
+        pres.update(0.1, false, &sim);
+        assert_eq!(pres.popups.last().unwrap().age, 0.1);
     }
 
     #[test]
