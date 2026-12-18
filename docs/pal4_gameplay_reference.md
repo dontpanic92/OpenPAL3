@@ -8441,8 +8441,16 @@ the old entry (`0x0053aff0`) and appends the replacement (`0x0053ae30`);
 a native instruction probe confirmed both operations. Since opening
 the selector scans roster order rather than sorted slots (`0x0053b926`),
 the surviving roster entries precede the replacement even when it
-occupies slot zero. Sub-action replacement timing and live behavior
-have not yet been matched.
+occupies slot zero.
+
+Enemy knockout calls the reserve-entry helper synchronously from the
+knockout notification (`0x0052bf40` → `0x0057a513` → `0x0057a75a`).
+Yaobow promotes the next reserve monster in the defeated actor's slot
+before the action resumes, rather than choosing an empty slot at the
+end of the action. VIP defeat bypasses promotion. The replaced actor
+stays available to presentation through the current event batch for
+its final hit. Party wipe replacement timing and live rendering still
+need verification.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

@@ -1083,49 +1083,17 @@ impl BattleSimulation {
     ///    swap an alive reserve party member into slot `0` (`0x57a690`) instead of declaring
     ///    immediate Defeat.
     fn process_reserve_replacements(&mut self, events: &mut Vec<CombatEvent>) {
-        // VIP death wins immediately before enemy reserve replacement (`0x57a4ca..0x57a50b`).
-        let vip_dead = self.config.vip_monster_id.is_some_and(|vip_id| {
-            self.combatants
+        while !self.reserve_enemies.is_empty() {
+            let Some(replaced_id) = self
+                .combatants
                 .iter()
-                .any(|c| c.side == CombatSide::Enemy && c.monster_id == Some(vip_id) && !c.alive())
-        });
-
-        if !vip_dead {
-            while !self.reserve_enemies.is_empty() {
-                let Some(dead_idx) = self
-                    .combatants
-                    .iter()
-                    .position(|c| c.side == CombatSide::Enemy && (!c.alive() || c.fled))
-                else {
-                    break;
-                };
-                let Some(next_monster_id) = self.reserve_enemies.pop_front() else {
-                    break;
-                };
-                let Some(def) = self.catalog.monsters.get(&next_monster_id).cloned() else {
-                    continue;
-                };
-                let dead = self.combatants.remove(dead_idx);
-                let freed_slot = dead.slot;
-                let replaced_id = dead.id;
-                if !dead.alive() && !dead.fled {
-                    self.defeated_monsters.push(dead);
-                }
-                if def.is_boss {
-                    self.config.allow_flee = false;
-                }
-                let spawned_id = self.next_combatant_id;
-                self.next_combatant_id += 1;
-                // `cbCombatActor::enterField` (`0x52cce0`) starts the incoming reserve monster at ATB 0.0.
-                let mut monster = Combatant::from_monster(spawned_id, freed_slot, &def, 0.0);
-                enroll_monster_passive_skills(&mut monster, &self.gameplay);
-                self.combatants.push(monster);
-                self.apply_everlasting_skills_for(spawned_id, events);
-                events.push(CombatEvent::ReserveEnemyEntered {
-                    replaced_id,
-                    spawned_id,
-                    slot: freed_slot,
-                });
+                .find(|c| c.side == CombatSide::Enemy && !c.alive())
+                .map(|c| c.id)
+            else {
+                break;
+            };
+            if !self.promote_reserve_enemy(replaced_id, events) {
+                break;
             }
         }
 
@@ -1150,6 +1118,56 @@ impl BattleSimulation {
                 }
             }
         }
+    }
+
+    fn promote_reserve_enemy(
+        &mut self,
+        replaced_id: CombatantId,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
+        // VIP death wins before reserve replacement (0x57a4ca..0x57a50b).
+        if self.reserve_enemies.is_empty()
+            || self.config.vip_monster_id.is_some_and(|vip_id| {
+                self.combatants.iter().any(|c| {
+                    c.side == CombatSide::Enemy && c.monster_id == Some(vip_id) && !c.alive()
+                })
+            })
+        {
+            return false;
+        }
+        let Some(dead_idx) = self
+            .combatants
+            .iter()
+            .position(|c| c.id == replaced_id && c.side == CombatSide::Enemy && !c.alive())
+        else {
+            return false;
+        };
+        while let Some(next_id) = self.reserve_enemies.pop_front() {
+            let Some(def) = self.catalog.monsters.get(&next_id) else {
+                continue;
+            };
+            let dead = self.combatants.remove(dead_idx);
+            let slot = dead.slot;
+            if !dead.fled {
+                self.defeated_monsters.push(dead);
+            }
+            if def.is_boss {
+                self.config.allow_flee = false;
+            }
+            let spawned_id = self.next_combatant_id;
+            self.next_combatant_id += 1;
+            let mut monster = Combatant::from_monster(spawned_id, slot, def, 0.0);
+            enroll_monster_passive_skills(&mut monster, &self.gameplay);
+            self.combatants.push(monster);
+            self.apply_everlasting_skills_for(spawned_id, events);
+            events.push(CombatEvent::ReserveEnemyEntered {
+                replaced_id,
+                spawned_id,
+                slot,
+            });
+            return true;
+        }
+        false
     }
 
     /// Summon a monster via skill `9115` (`pal4_dump.exe` `0x57f700` -> `0x57a360` ->
@@ -2364,6 +2382,11 @@ impl BattleSimulation {
                 id: target_id,
                 by: attacker_id,
             });
+            if side == CombatSide::Enemy {
+                // The knockout subscriber enters the reserve before returning
+                // to the current action (0x52bf40 -> 0x57a513 -> 0x57a75a).
+                self.promote_reserve_enemy(target_id, events);
+            }
             return true;
         }
         false
@@ -6021,16 +6044,24 @@ mod tests {
             )
             .expect("attack should succeed");
 
+        let defeat = events.iter().position(|event| {
+            matches!(
+                event,
+                CombatEvent::CombatantDefeated { id, .. } if *id == slot2_enemy_id
+            )
+        });
+        let entry = events.iter().position(|event| matches!(
+            event,
+            CombatEvent::ReserveEnemyEntered { replaced_id, slot: 2, .. } if *replaced_id == slot2_enemy_id
+        ));
+        let attack_result = events.iter().position(|event| {
+            matches!(
+                event,
+                CombatEvent::AttackPerformed { target, .. } if *target == slot2_enemy_id
+            )
+        });
         assert!(
-            events.iter().any(|e| matches!(
-                e,
-                CombatEvent::ReserveEnemyEntered {
-                    replaced_id,
-                    slot: 2,
-                    ..
-                } if *replaced_id == slot2_enemy_id
-            )),
-            "killing slot-2 enemy must immediately promote reserve monster 2007 into slot 2"
+            matches!((defeat, entry, attack_result), (Some(d), Some(e), Some(a)) if d < e && e < a)
         );
         assert!(sim.reserve_enemies.is_empty());
         assert_eq!(sim.defeated_monsters.len(), 1);

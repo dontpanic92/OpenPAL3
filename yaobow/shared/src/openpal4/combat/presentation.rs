@@ -689,20 +689,6 @@ impl CombatPresentation {
     fn spawn_side_actors(&mut self, sim: &BattleSimulation, side_filter: CombatSide) {
         const FALLBACK_ROLE_MODELS: [&str; 4] = ["101", "103", "106", "105"];
 
-        // Prune visuals for combatants no longer in `sim.combatants` (e.g. archived dead
-        // enemies replaced by reserve or summoned monsters).
-        let stale_ids: Vec<CombatantId> = self
-            .actors
-            .iter()
-            .filter(|&(&id, visual)| visual.side == side_filter && sim.combatant(id).is_none())
-            .map(|(&id, _)| id)
-            .collect();
-        for id in stale_ids {
-            if let Some(visual) = self.actors.remove(&id) {
-                visual.entity.set_visible(false);
-            }
-        }
-
         for c in &sim.combatants {
             if c.side != side_filter || self.actors.contains_key(&c.id) {
                 continue;
@@ -938,14 +924,7 @@ impl CombatPresentation {
                     );
                     self.cam_focus_timer = 0.0;
                 }
-                CombatEvent::ReserveEnemyEntered {
-                    replaced_id,
-                    spawned_id,
-                    ..
-                } => {
-                    if let Some(old_actor) = self.actors.remove(replaced_id) {
-                        old_actor.entity.set_visible(false);
-                    }
+                CombatEvent::ReserveEnemyEntered { spawned_id, .. } => {
                     self.spawn_side_actors(sim, CombatSide::Enemy);
                     // Original PAL4 `me_join_stage` (`0x53d3a0`) plays `EFF7.eft` when a reserve monster joins.
                     self.play_authored_eft("EFF7", *spawned_id, Some(*spawned_id));
@@ -1801,6 +1780,7 @@ impl CombatPresentation {
                         // before `DeadEffectTask` (`EFF6.eft`, `0x55a7a7`).
                         let eff_final_hit = sim
                             .combatant(*id)
+                            .or_else(|| sim.defeated_monsters.iter().find(|c| c.id == *id))
                             .and_then(|c| c.monster_id)
                             .and_then(|mid| sim.catalog.monsters.get(&mid))
                             .map(|m| m.eff_final_hit.trim())
@@ -1839,6 +1819,14 @@ impl CombatPresentation {
                 _ => {}
             }
         }
+        // A reserve can enter before the batch reports the outgoing actor's final hit.
+        self.actors.retain(|id, actor| {
+            let active = sim.combatant(*id).is_some();
+            if !active {
+                actor.entity.set_visible(false);
+            }
+            active
+        });
         self.sync_status_effects(sim, catalog);
         self.sync_boss_auras(sim);
     }
@@ -3179,6 +3167,7 @@ impl CombatPresentation {
 
     fn screen_anchor_for(target: CombatantId, sim: &BattleSimulation) -> (f32, f32) {
         sim.combatant(target)
+            .or_else(|| sim.defeated_monsters.iter().find(|c| c.id == target))
             .map(|c| match c.side {
                 CombatSide::Player => (0.28 + (c.slot as f32) * 0.16, 0.62),
                 CombatSide::Enemy => (
@@ -3244,7 +3233,9 @@ impl CombatPresentation {
         sim: &BattleSimulation,
         catalog: &CombatCatalog,
     ) -> Option<String> {
-        let c = sim.combatant(target)?;
+        let c = sim
+            .combatant(target)
+            .or_else(|| sim.defeated_monsters.iter().find(|c| c.id == target))?;
         let role_id = c.role_slot.map(|s| 1001 + s as i32);
         catalog
             .combatant_wounded_sound(role_id, c.monster_id, 0)
@@ -4459,6 +4450,63 @@ mod tests {
                     packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
                 ),
         )
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn reserve_entry_keeps_the_outgoing_monster_as_the_final_hit_anchor() {
+        use super::super::catalog::MonsterDefinition;
+        use super::super::state::{BattleConfig, Combatant};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let mut catalog = CombatCatalog::default();
+        let def = MonsterDefinition {
+            id: 2,
+            model: "101".into(),
+            ..Default::default()
+        };
+        let mut attacker = Combatant::from_monster(0, 0, &def, 0.0);
+        attacker.side = CombatSide::Player;
+        attacker.role_slot = Some(0);
+        let mut outgoing = Combatant::from_monster(1, 2, &def, 0.0);
+        outgoing.hp = 1;
+        catalog.monsters.insert(def.id, def);
+        let catalog = Rc::new(catalog);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            catalog.clone(),
+            vec![attacker, outgoing],
+            BattleConfig::default(),
+        );
+        sim.reserve_enemies.push_back(2);
+        let mut presentation =
+            CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let outgoing_pos = presentation.actors[&1].home_pos;
+        let mut events = Vec::new();
+        assert!(sim.apply_damage(1, 1, Some(0), &mut events));
+        events.push(CombatEvent::AttackPerformed {
+            attacker: 0,
+            target: 1,
+            protected_by: None,
+            hit: true,
+            blocked: false,
+            crit: false,
+            damage: 1,
+            reflect_damage: 0,
+        });
+        presentation.on_events(&events, &sim, &catalog);
+        let lunge = presentation.actors[&0]
+            .lunge
+            .as_ref()
+            .expect("final hit still has a target");
+        assert_eq!(
+            (lunge.target_pos.x, lunge.target_pos.y, lunge.target_pos.z),
+            (outgoing_pos.x, outgoing_pos.y, outgoing_pos.z)
+        );
+        assert!(!presentation.actors.contains_key(&1));
+        assert!(presentation.actors.contains_key(&2));
     }
 
     #[test]
