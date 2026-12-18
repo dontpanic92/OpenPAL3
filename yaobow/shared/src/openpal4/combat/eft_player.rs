@@ -34,7 +34,7 @@ const EFT_OBJECT_FADE_DURATION: f32 = 0.8;
 #[derive(Debug, Clone)]
 pub struct EftParticleSprite {
     pub world_pos: Vec3,
-    pub size: f32,
+    pub size: [f32; 2],
     pub rgba: [f32; 4],
     pub additive: bool,
 }
@@ -51,8 +51,8 @@ struct LiveParticle {
     vel: Vec3,
     age: f32,
     life: f32,
-    start_size: f32,
-    end_size: f32,
+    start_size: [f32; 2],
+    size_rate: [f32; 2],
     start_rgba: [f32; 4],
     end_rgba: [f32; 4],
     /// Native color before render-time alpha; None keeps legacy afterimage fading.
@@ -1472,10 +1472,9 @@ fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleS
                 EftObjectKind::Particle(_)
             );
         for p in obj_rt.particles.iter().filter(|_| particles_visible) {
-            let k = (p.age / p.life).clamp(0.0, 1.0);
             out.push(EftParticleSprite {
                 world_pos: p.pos,
-                size: p.start_size + (p.end_size - p.start_size) * k,
+                size: particle_size(p),
                 rgba: particle_rgba(
                     p,
                     matches!(&inst.effect.objects[obj_idx].kind, EftObjectKind::Particle(spec) if spec.alpha_auto_gradual),
@@ -1499,7 +1498,7 @@ fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleS
                 let sz = (b.width * eff_sx).max(b.height * eff_sy).clamp(6.0, 120.0);
                 out.push(EftParticleSprite {
                     world_pos,
-                    size: sz,
+                    size: [sz; 2],
                     rgba: obj_rt.cur_color,
                     additive: b.alpha_blend,
                 });
@@ -1909,8 +1908,8 @@ fn update_instance(
                             vel: Vec3::new(0.0, 0.0, 0.0),
                             age: 0.0,
                             life: *life,
-                            start_size: 16.0 * obj_rt.cur_scale.x.clamp(0.4, 3.0),
-                            end_size: 10.0 * obj_rt.cur_scale.x.clamp(0.4, 3.0),
+                            start_size: [16.0 * obj_rt.cur_scale.x.clamp(0.4, 3.0); 2],
+                            size_rate: [-6.0 * obj_rt.cur_scale.x.clamp(0.4, 3.0) / *life; 2],
                             start_rgba: [
                                 obj_rt.cur_color[0],
                                 obj_rt.cur_color[1],
@@ -2347,15 +2346,14 @@ fn update_particle_quad_mesh(
     ro.as_dyn().update_vertices(&|mut vb| {
         let n = particles.len().min(capacity);
         for (i, p) in particles.iter().take(n).enumerate() {
-            let k = (p.age / p.life).clamp(0.0, 1.0);
-            let half = (p.start_size + (p.end_size - p.start_size) * k) * 0.5;
+            let size = particle_size(p);
             let rgba = particle_rgba(p, alpha_auto_gradual);
             write_quad_vertices(
                 &mut vb,
                 i,
                 p.pos,
-                half,
-                half,
+                size[0] * 0.5,
+                size[1] * 0.5,
                 pack_argb_f32(rgba),
                 cam_right,
                 cam_up,
@@ -3049,8 +3047,19 @@ fn update_emitter(
                     vel,
                     age: 0.0,
                     life: spec.prt_life,
-                    start_size: spec.start_size[0].max(spec.start_size[1]).clamp(4.0, 48.0),
-                    end_size: spec.end_size[0].max(spec.end_size[1]).clamp(2.0, 64.0),
+                    start_size: if spec.size_gradual {
+                        spec.start_size
+                    } else {
+                        spec.size
+                    },
+                    size_rate: if spec.size_gradual {
+                        std::array::from_fn(|i| {
+                            ((spec.end_size[i] as f64 - spec.start_size[i] as f64)
+                                * (1.0 / spec.prt_life as f64)) as f32
+                        })
+                    } else {
+                        [0.0; 2]
+                    },
                     start_rgba: rgba_u8_to_f32(spec.start_color),
                     end_rgba: rgba_u8_to_f32(spec.end_color),
                     additive: spec.alpha_blend,
@@ -3080,6 +3089,10 @@ fn update_emitter(
         p.vel.y = (p.vel.y as f64 - spec.force[0] as f64 * dt as f64) as f32;
         true
     });
+}
+
+fn particle_size(p: &LiveParticle) -> [f32; 2] {
+    std::array::from_fn(|i| (p.start_size[i] as f64 + p.size_rate[i] as f64 * p.age as f64) as f32)
 }
 
 fn particle_rgba(p: &LiveParticle, alpha_auto_gradual: bool) -> [f32; 4] {
@@ -3328,6 +3341,7 @@ mod tests {
                         position: [0.0, 10.0, 0.0],
                         start_size: [10.0, 10.0],
                         end_size: [20.0, 20.0],
+                        size_gradual: true,
                         start_color: [255, 128, 0, 255],
                         end_color: [255, 0, 0, 0],
                         color_rgba: [255; 4],
@@ -4415,7 +4429,7 @@ mod tests {
         assert_eq!(sprites.len(), 1);
         assert!((sprites[0].world_pos.x - 15.0).abs() < 1e-3);
         assert!((sprites[0].world_pos.y - 15.0).abs() < 1e-3);
-        assert!((sprites[0].size - 30.0).abs() < 1e-3);
+        assert_eq!(sprites[0].size, [30.0; 2]);
 
         player.update(0.15);
         let sub = player.active[0].objects[0].sub_instance.as_ref().unwrap();
@@ -5420,6 +5434,78 @@ mod tests {
             player.active[0].objects[0].particles[0].vel.y,
             0.1 * (1.0 - dt),
         );
+    }
+
+    #[test]
+    fn eft_particle_sizes_preserve_rectangles_constant_mode_and_unclamped_ramps_in_meshes() {
+        use radiance::rendering::{RenderObject, RenderObjectHandle, RenderingComponent};
+        use std::cell::{RefCell, RefMut};
+
+        struct Draw(RefCell<VertexBuffer>);
+        impl RenderObject for Draw {
+            fn update_vertices(&self, update: &dyn Fn(RefMut<VertexBuffer>)) {
+                update(self.0.borrow_mut());
+            }
+        }
+
+        for (gradual, size, start, end, expected) in [
+            (false, [2., 100.], [50., 60.], [100., 200.], [[2., 100.]; 3]),
+            (
+                true,
+                [50.; 2],
+                [2., 100.],
+                [10., 180.],
+                [[2., 100.], [4., 120.], [6., 140.]],
+            ),
+            (
+                true,
+                [50.; 2],
+                [2., 100.],
+                [0.; 2],
+                [[2., 100.], [1.5, 75.], [1., 50.]],
+            ),
+            (false, [-2., 0.], [1.; 2], [9.; 2], [[-2., 0.]; 3]),
+        ] {
+            let mut player = particle_color_task_player(false);
+            let effect = Rc::make_mut(&mut player.active[0].effect);
+            effect.tasks[0].wait_time = 10.;
+            let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                unreachable!()
+            };
+            spec.max_prt = 1;
+            spec.size = size;
+            spec.size_gradual = gradual;
+            spec.start_size = start;
+            spec.end_size = end;
+            restart_instance(&mut player.active[0]);
+            player.active[0].objects[0].visible = true;
+            let quad = CoreEntity::create("particle-size".into(), false);
+            let draw = Rc::new(Draw(RefCell::new(VertexBuffer::new(
+                VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB,
+                4,
+            ))));
+            let mut rendering = RenderingComponent::new();
+            rendering.push_render_object(RenderObjectHandle::from_dyn(draw.clone()));
+            quad.set_rendering_component(Some(Rc::new(rendering)));
+            for (dt, expected) in [0., 0.5, 0.5].into_iter().zip(expected) {
+                player.update(dt);
+                assert_eq!(player.collect_sprites()[0].size, expected);
+                update_particle_quad_mesh(
+                    &quad,
+                    &player.active[0].objects[0].particles,
+                    1,
+                    Vec3::new(1., 0., 0.),
+                    Vec3::new(0., 1., 0.),
+                    false,
+                );
+                let vertices = draw.0.borrow();
+                let top_left = vertices.position(0).unwrap();
+                let top_right = vertices.position(1).unwrap();
+                let bottom_left = vertices.position(2).unwrap();
+                assert!((top_right.x - top_left.x - expected[0]).abs() < 1e-4);
+                assert!((top_left.y - bottom_left.y - expected[1]).abs() < 1e-4);
+            }
+        }
     }
 
     #[test]

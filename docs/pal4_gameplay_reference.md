@@ -8768,3 +8768,67 @@ the native randomized next interval. Random ownership, sparse-slot
 reuse, count/density limits and running-original visual acceptance remain
 open. This is not a full native cadence or combat parity claim, and no
 parity todo is closed.
+
+### EFT independent particle dimensions and constant-size mode
+
+The owned reader `0x611e14..0x611e8b` loads **`Attr_PrtSize_x/y`**
+(global name slots `0x8bf6c8/cc`) into emitter `+0xe4/e8`, with defaults
+4 and 4. These are the constant-size properties, not the similarly
+named `Attr_Prt_PrtSize_x/y`. The `SizeGradual` reader
+`0x6128a0..0x612ae4` defaults its flag to 1 and enables it only for a
+positive integer. Separate `StartSize_x/y` and `EndSize_x/y` values
+default to zero; they do not inherit the constant size.
+
+When gradual sizing is enabled, initialization `0x647008..0x64716d`
+samples four endpoint components and stores per-axis start values and
+float rates `(end - start) / particle_life`. The CRT draws at
+`0x647054`, `0x647093`, `0x6470d2`, `0x647111` occur even for zero biases.
+Constant-size mode skips these draws and ramp allocation.
+
+Simulation `0x6452dc..0x64531e` either evaluates
+`start + stored_rate * stored_age` for each axis or copies the constant
+dimensions. Render-data writes `0x645add..0x645ae9` copy particle
+`+0x14` and `+0x18` independently into the size stream. Neither path
+collapses them to a square or clamps the values to combat's former
+4..48 / 2..64 ranges.
+
+The 499-file bound-object audit found:
+
+- 3,132 gradual and 84 constant-size particle occurrences.
+- 1,413 with nonsquare dimensions in the selected constant/ramp mode.
+- 378 gradual occurrences with a start/end component above 64.
+- Seven gradual occurrences with a zero end component.
+- 55 gradual occurrences with nonzero size biases.
+
+Examples include constant `(5, 60)` emitters in `H_TH04.1/rq`,
+constant `(1.2, 10)` in `HW_TL02.1/rq`, and gradual `(10, 60)` /
+`(5, 60)` emitters in `CA43/rq`. The former maximum-component sizing
+turned these narrow streaks into squares. `H_B12_X02/rq` includes
+authored shrink-to-zero endpoints, which the positive end-size floor
+also changed.
+
+The typed decoder now retains the constant dimensions and positive-only
+gradual flag with their native defaults. Combat carries independent
+width/height starts and stored rates; constant mode ignores ramp
+endpoints, and gradual mode no longer clamps the dimensions. The 3D
+quad writer consumes each axis separately. Projected sprite size is now
+`[width, height]`, and the UI fallback propagates both axes through its
+halo/core rectangles. Legacy afterimages and billboard fallback sizing
+remain square.
+
+Validation passes 176 shared combat/object-blend/world-particle/dust-task
+tests, 17 decoder/corpus tests covering all 499 owned EFTs, five combat
+end-to-end tests, the game build and targeted format/whitespace checks.
+A render-object-backed regression checks actual vertex-buffer extents
+alongside projected sizes at birth and later ages for constant `(2,100)`,
+growing rectangles, shrink-to-zero endpoints, and signed/degenerate
+dimensions. Decoder cases cover missing/default and negative/zero/
+positive flag values without cross-filling independent size channels.
+
+Size-bias samples and their shared random-stream ownership are still
+unimplemented in combat. Atomic/frame scaling, billboard axis/rotation
+adapters, initial particle distributions and original-game visual
+comparison remain open. The projected fallback still has its existing
+pixel-size clamps and approximate glow rather than original textured
+rendering. Wider arithmetic here does not claim x87 bit identity.
+No parity todo is closed.

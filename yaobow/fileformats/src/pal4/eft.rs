@@ -66,6 +66,8 @@ pub struct EftParticle {
     pub position: [f32; 3],
     pub rotate: [f32; 3],
     pub scale: [f32; 3],
+    pub size: [f32; 2],
+    pub size_gradual: bool,
     pub start_size: [f32; 2],
     pub end_size: [f32; 2],
     pub start_color: [u8; 4],
@@ -399,29 +401,18 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             position: prop_vec3(node, "Attr_Prt_Atomic_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_Prt_Atomic_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_Prt_Atomic_Scale", [1.0; 3]),
+            size: [
+                prop_f32(node, "Attr_PrtSize_x", 4.0),
+                prop_f32(node, "Attr_PrtSize_y", 4.0),
+            ],
+            size_gradual: prop_i32(node, "Attr_Prt_SizeGradual", 1) > 0,
             start_size: [
-                prop_f32(
-                    node,
-                    "Attr_Prt_StartSize_x",
-                    prop_f32(node, "Attr_PrtSize_x", 8.0),
-                ),
-                prop_f32(
-                    node,
-                    "Attr_Prt_StartSize_y",
-                    prop_f32(node, "Attr_PrtSize_y", 8.0),
-                ),
+                prop_f32(node, "Attr_Prt_StartSize_x", 0.0),
+                prop_f32(node, "Attr_Prt_StartSize_y", 0.0),
             ],
             end_size: [
-                prop_f32(
-                    node,
-                    "Attr_Prt_EndSize_x",
-                    prop_f32(node, "Attr_PrtSize_x", 8.0),
-                ),
-                prop_f32(
-                    node,
-                    "Attr_Prt_EndSize_y",
-                    prop_f32(node, "Attr_PrtSize_y", 8.0),
-                ),
+                prop_f32(node, "Attr_Prt_EndSize_x", 0.0),
+                prop_f32(node, "Attr_Prt_EndSize_y", 0.0),
             ],
             start_color: prop_rgba_bytes(node, "Attr_Prt_StartCol", [0; 4]),
             end_color: prop_rgba_bytes(node, "Attr_Prt_EndCol", [0; 4]),
@@ -1088,6 +1079,47 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn decode_particle_size_channels_and_gradual_flag_follow_native_defaults() {
+        let EftObjectKind::Particle(defaults) =
+            decode_oxn_object(&node("RtkPrtStdAtomicObject", vec![], vec![])).kind
+        else {
+            panic!("expected particle");
+        };
+        assert_eq!(defaults.size, [4.0; 2]);
+        assert!(defaults.size_gradual);
+        assert_eq!(defaults.start_size, [0.0; 2]);
+        assert_eq!(defaults.end_size, [0.0; 2]);
+        for flag in [None, Some(-1), Some(0), Some(1), Some(2)] {
+            let mut properties: Vec<_> = [
+                ("Attr_PrtSize_x", 2.0),
+                ("Attr_PrtSize_y", 100.0),
+                ("Attr_Prt_StartSize_x", -2.0),
+                ("Attr_Prt_EndSize_y", 200.0),
+            ]
+            .into_iter()
+            .map(|(name, value)| {
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: name.into(),
+                    value,
+                })
+            })
+            .collect();
+            if let Some(flag) = flag {
+                properties.push(integer("Attr_Prt_SizeGradual", flag));
+            }
+            let EftObjectKind::Particle(particle) =
+                decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+            else {
+                panic!("expected particle");
+            };
+            assert_eq!(particle.size_gradual, flag.unwrap_or(1) > 0);
+            assert_eq!(particle.size, [2.0, 100.0]);
+            assert_eq!(particle.start_size, [-2.0, 0.0]);
+            assert_eq!(particle.end_size, [0.0, 200.0]);
+        }
     }
 
     #[test]

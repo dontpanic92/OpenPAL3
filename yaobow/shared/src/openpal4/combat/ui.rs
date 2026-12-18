@@ -3750,25 +3750,25 @@ fn render_vfx_bursts(ui: &ComRc<IUiHost>, pres: &CombatPresentation, w: f32, h: 
             };
             let cx = nx * w;
             let cy = ny * h;
-            let half = (s.size * 0.45).clamp(2.5, 42.0);
+            let half = s.size.map(|size| (size * 0.45).clamp(2.5, 42.0));
             let (r, g, b) = (s.rgba[0], s.rgba[1], s.rgba[2]);
             // Outer soft halo + inner bright core for particle glow.
             ui.fill_rect(
-                cx - half,
-                cy - half,
-                cx + half,
-                cy + half,
+                cx - half[0],
+                cy - half[1],
+                cx + half[0],
+                cy + half[1],
                 r,
                 g,
                 b,
                 alpha * 0.45,
             );
-            let core = (half * 0.48).max(1.5);
+            let core = half.map(|half| (half * 0.48).max(1.5));
             ui.fill_rect(
-                cx - core,
-                cy - core,
-                cx + core,
-                cy + core,
+                cx - core[0],
+                cy - core[1],
+                cx + core[0],
+                cy + core[1],
                 (r + 0.25).min(1.0),
                 (g + 0.25).min(1.0),
                 (b + 0.25).min(1.0),
