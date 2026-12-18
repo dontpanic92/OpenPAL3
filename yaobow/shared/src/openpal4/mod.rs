@@ -20,6 +20,7 @@ pub mod agent;
 mod camera_quake;
 pub mod combat;
 pub mod director;
+mod effect_cache;
 pub mod effect_cylinder;
 pub mod effect_dust_tasks;
 pub mod effect_particles;

@@ -8481,8 +8481,14 @@ hard stop (`0x00639b23`), and expired detach tails (`0x006312e3`).
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap
-while draining, and expired tail → one-shot reuse. The cache is still
-combat-local, not shared with field or non-combat effect systems.
+while draining, and expired tail → one-shot reuse. The field EFFECT GOB
+acquires through the same manager (`0x0059bc5f` → `0x006302a8`).
+Yaobow shares released-root availability between combat and the supported
+`H_077`, `H_168`, and `H_187` field hosts on the same asset loader; their
+draw resources stay scene-local. The shipped `H_077` regression checks
+that a drained field root can back combat playback and a stopped combat
+root can back field playback without reseeding CRT. Unsupported field
+effects and native cache flush behavior across scene teardown remain open.
 
 On ordinary death the actor walks its skill-ID effect tree in ascending
 order, hard-stops each handle, then erases the tree

@@ -732,8 +732,11 @@ impl ParticleRuntime {
     pub(crate) fn new_shared(
         definition: ParticleDefinition,
         random: Rc<super::random::Pal4CrtRandom>,
+        reuse_emitter: bool,
     ) -> Self {
-        random.construct_emitter();
+        if !reuse_emitter {
+            random.construct_emitter();
+        }
         let mut runtime = Self::new(definition, 1);
         runtime.shared_random = Some(random);
         runtime
@@ -1295,8 +1298,8 @@ mod tests {
         let definition = ParticleDefinition::from_node(&node).unwrap();
         let random = Rc::new(super::super::random::Pal4CrtRandom::new());
         random.set_seed_override(Some(1));
-        let mut first = ParticleRuntime::new_shared(definition.clone(), random.clone());
-        let mut second = ParticleRuntime::new_shared(definition, random.clone());
+        let mut first = ParticleRuntime::new_shared(definition.clone(), random.clone(), false);
+        let mut second = ParticleRuntime::new_shared(definition, random.clone(), false);
         first.show();
         second.show();
         first.update(0., &Mat44::new_identity());
@@ -1317,7 +1320,7 @@ mod tests {
         assert_eq!(*random.state(), expected);
         first.reset();
         assert_eq!(*random.state(), expected);
-        let _third = ParticleRuntime::new_shared(first.definition.clone(), random.clone());
+        let _third = ParticleRuntime::new_shared(first.definition.clone(), random.clone(), false);
         assert_eq!(random.script_integer(0, 1000), 41);
     }
 

@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefMut},
+    cell::{Cell, RefCell, RefMut},
     rc::Rc,
     sync::Arc,
 };
@@ -29,6 +29,7 @@ use radiance::{
 
 use super::{
     asset_loader::AssetLoader,
+    effect_cache::ReleasedEffectRoots,
     effect_cylinder::CylinderDefinition,
     effect_dust_tasks::{DustTaskObjects, DustTaskPlan, DustTaskRuntime},
     effect_particles::{ParticleDefinition, ParticleRuntime},
@@ -640,6 +641,7 @@ impl ParticleSlot {
         factory: &Rc<dyn ComponentFactory>,
         scene: &ComRc<IScene>,
         random: Rc<super::random::Pal4CrtRandom>,
+        reuse_emitter: bool,
     ) -> Self {
         let max_quads = definition.max_prt.max(1) as usize;
         let vertices = VertexBuffer::new(
@@ -662,7 +664,7 @@ impl ParticleSlot {
         scene.add_entity(entity.clone());
         Self {
             entity,
-            runtime: ParticleRuntime::new_shared(definition.clone(), random),
+            runtime: ParticleRuntime::new_shared(definition.clone(), random, reuse_emitter),
         }
     }
 
@@ -849,6 +851,7 @@ impl DustInstance {
         scene: &ComRc<IScene>,
         name: &str,
         random: Rc<super::random::Pal4CrtRandom>,
+        reuse_emitters: bool,
     ) -> Self {
         let particles = std::array::from_fn(|index| {
             ParticleSlot::new(
@@ -858,6 +861,7 @@ impl DustInstance {
                 factory,
                 scene,
                 random.clone(),
+                reuse_emitters,
             )
         });
         let cylinder = CylinderSlot::new(
@@ -937,13 +941,24 @@ impl Drop for DustHost {
 }
 
 impl DustHost {
-    fn set_active(&mut self, scene: &ComRc<IScene>, owner: &ComRc<IEntity>, active: bool) {
+    fn release(&mut self, instance: DustInstance, roots: &RefCell<ReleasedEffectRoots>) {
+        roots.borrow_mut().release("H_077".into());
+        self.idle.push(instance);
+    }
+
+    fn set_active(
+        &mut self,
+        scene: &ComRc<IScene>,
+        owner: &ComRc<IEntity>,
+        active: bool,
+        roots: &RefCell<ReleasedEffectRoots>,
+    ) {
         let frame = *owner.transform().borrow().matrix();
         if let Some(mut instance) = self.active.take() {
             instance.tasks.stop();
             if active {
                 instance.hide();
-                self.idle.push(instance);
+                self.release(instance, roots);
             } else {
                 instance.objects.attach(frame);
                 for slot in &mut instance.objects.particles {
@@ -966,6 +981,13 @@ impl DustHost {
             }
         }
         if active {
+            let reuse_emitters = roots.borrow_mut().take("H_077");
+            if !reuse_emitters && !self.idle.is_empty() {
+                // A local draw can survive eviction or reuse by another owner.
+                for _ in &self.definition.particles {
+                    self.random.construct_emitter();
+                }
+            }
             let mut instance = self.idle.pop().unwrap_or_else(|| {
                 self.serial += 1;
                 DustInstance::new(
@@ -974,6 +996,7 @@ impl DustHost {
                     scene,
                     &format!("effect:{}:{}", owner.name(), self.serial),
                     self.random.clone(),
+                    reuse_emitters,
                 )
             });
             instance.restart(frame);
@@ -981,13 +1004,19 @@ impl DustHost {
         }
     }
 
-    fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>) {
+    fn advance_tasks(
+        &mut self,
+        delta: f32,
+        owner: &ComRc<IEntity>,
+        roots: &RefCell<ReleasedEffectRoots>,
+    ) {
         let Some(instance) = &mut self.active else {
             return;
         };
         // The last group update detaches its children; the next root poll releases the root.
         if instance.tasks.finished() {
-            self.idle.push(self.active.take().unwrap());
+            let instance = self.active.take().unwrap();
+            self.release(instance, roots);
             return;
         }
         instance.advance_tasks(delta, *owner.transform().borrow().matrix());
@@ -996,14 +1025,20 @@ impl DustHost {
         }
     }
 
-    fn advance_particles(&mut self, delta: f32, camera_right: Vec3, camera_up: Vec3) {
+    fn advance_particles(
+        &mut self,
+        delta: f32,
+        camera_right: Vec3,
+        camera_up: Vec3,
+        roots: &RefCell<ReleasedEffectRoots>,
+    ) {
         let mut i = 0;
         while i < self.draining.len() {
             let drain = &mut self.draining[i];
             if !drain_frame(&mut drain.remaining, delta) {
                 let mut instance = self.draining.remove(i).instance;
                 instance.hide();
-                self.idle.push(instance);
+                self.release(instance, roots);
             } else {
                 let cylinder = &mut drain.instance.objects.cylinder;
                 if cylinder.visible {
@@ -1190,6 +1225,7 @@ impl WallInstance {
         scene: &ComRc<IScene>,
         name: &str,
         random: Rc<super::random::Pal4CrtRandom>,
+        reuse_emitters: bool,
     ) -> Self {
         let particles = std::array::from_fn(|index| {
             ParticleSlot::new(
@@ -1199,6 +1235,7 @@ impl WallInstance {
                 factory,
                 scene,
                 random.clone(),
+                reuse_emitters,
             )
         });
         Self { particles }
@@ -1249,11 +1286,22 @@ impl Drop for WallHost {
 }
 
 impl WallHost {
-    fn set_active(&mut self, scene: &ComRc<IScene>, owner: &ComRc<IEntity>, active: bool) {
+    fn release(&mut self, instance: WallInstance, roots: &RefCell<ReleasedEffectRoots>) {
+        roots.borrow_mut().release("H_187".into());
+        self.idle.push(instance);
+    }
+
+    fn set_active(
+        &mut self,
+        scene: &ComRc<IScene>,
+        owner: &ComRc<IEntity>,
+        active: bool,
+        roots: &RefCell<ReleasedEffectRoots>,
+    ) {
         if let Some(mut instance) = self.active.take() {
             if active {
                 instance.hide();
-                self.idle.push(instance);
+                self.release(instance, roots);
             } else {
                 let duration = self
                     .definition
@@ -1269,6 +1317,12 @@ impl WallHost {
             }
         }
         if active {
+            let reuse_emitters = roots.borrow_mut().take("H_187");
+            if !reuse_emitters && !self.idle.is_empty() {
+                for _ in &self.definition.particles {
+                    self.random.construct_emitter();
+                }
+            }
             let mut instance = self.idle.pop().unwrap_or_else(|| {
                 self.serial += 1;
                 WallInstance::new(
@@ -1277,6 +1331,7 @@ impl WallHost {
                     scene,
                     &format!("effect:{}:{}", owner.name(), self.serial),
                     self.random.clone(),
+                    reuse_emitters,
                 )
             });
             instance.restart();
@@ -1284,7 +1339,14 @@ impl WallHost {
         }
     }
 
-    fn advance(&mut self, delta: f32, owner: &ComRc<IEntity>, camera_right: Vec3, camera_up: Vec3) {
+    fn advance(
+        &mut self,
+        delta: f32,
+        owner: &ComRc<IEntity>,
+        camera_right: Vec3,
+        camera_up: Vec3,
+        roots: &RefCell<ReleasedEffectRoots>,
+    ) {
         if !delta.is_finite() || delta < 0. {
             return;
         }
@@ -1294,7 +1356,7 @@ impl WallHost {
             if !drain_frame(remaining, delta) {
                 let (mut instance, _, _) = self.draining.remove(i);
                 instance.hide();
-                self.idle.push(instance);
+                self.release(instance, roots);
             } else {
                 instance.advance(delta, *frame, camera_right, camera_up);
                 i += 1;
@@ -1337,6 +1399,7 @@ enum EffectKind {
 pub(crate) struct ObjectEffect {
     kind: EffectKind,
     playback_order: u64,
+    released_roots: Rc<RefCell<ReleasedEffectRoots>>,
 }
 
 pub(crate) fn advance_scene_effects<'a>(
@@ -1375,6 +1438,7 @@ impl ObjectEffect {
             };
             return Some(Self {
                 playback_order: 0,
+                released_roots: loader.released_effect_roots.clone(),
                 kind: EffectKind::Strip(Box::new(StripHost {
                     definition: Rc::new(definition),
                     factory: loader.component_factory(),
@@ -1395,6 +1459,7 @@ impl ObjectEffect {
             };
             return Some(Self {
                 playback_order: 0,
+                released_roots: loader.released_effect_roots.clone(),
                 kind: EffectKind::Dust(Box::new(DustHost {
                     random: loader.crt_random(),
                     definition: Rc::new(definition),
@@ -1416,6 +1481,7 @@ impl ObjectEffect {
             };
             return Some(Self {
                 playback_order: 0,
+                released_roots: loader.released_effect_roots.clone(),
                 kind: EffectKind::Wall(Box::new(WallHost {
                     random: loader.crt_random(),
                     definition: Rc::new(definition),
@@ -1451,6 +1517,7 @@ impl ObjectEffect {
                 if let Some(mut instance) = host.active.take() {
                     if active {
                         instance.hide();
+                        self.released_roots.borrow_mut().release("H_168".into());
                         host.idle.push(instance);
                     } else {
                         instance.detach(frame);
@@ -1458,6 +1525,7 @@ impl ObjectEffect {
                     }
                 }
                 if active {
+                    self.released_roots.borrow_mut().take("H_168");
                     let mut instance = host.idle.pop().unwrap_or_else(|| {
                         host.serial += 1;
                         Instance::new(
@@ -1471,8 +1539,8 @@ impl ObjectEffect {
                     host.active = Some(instance);
                 }
             }
-            EffectKind::Dust(host) => host.set_active(scene, owner, active),
-            EffectKind::Wall(host) => host.set_active(scene, owner, active),
+            EffectKind::Dust(host) => host.set_active(scene, owner, active, &self.released_roots),
+            EffectKind::Wall(host) => host.set_active(scene, owner, active, &self.released_roots),
         }
     }
 
@@ -1496,7 +1564,7 @@ impl ObjectEffect {
     fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>) {
         if delta.is_finite() && delta >= 0. {
             if let EffectKind::Dust(host) = &mut self.kind {
-                host.advance_tasks(delta, owner);
+                host.advance_tasks(delta, owner, &self.released_roots);
             }
         }
     }
@@ -1522,14 +1590,19 @@ impl ObjectEffect {
                         let instance = host.retiring.remove(index);
                         instance.hide();
                         // Reuse hidden draws: queued frames retain the same backend resources.
+                        self.released_roots.borrow_mut().release("H_168".into());
                         host.idle.push(instance);
                     } else {
                         index += 1;
                     }
                 }
             }
-            EffectKind::Dust(host) => host.advance_particles(delta, camera_right, camera_up),
-            EffectKind::Wall(host) => host.advance(delta, owner, camera_right, camera_up),
+            EffectKind::Dust(host) => {
+                host.advance_particles(delta, camera_right, camera_up, &self.released_roots)
+            }
+            EffectKind::Wall(host) => {
+                host.advance(delta, owner, camera_right, camera_up, &self.released_roots)
+            }
         }
     }
 }
@@ -1697,6 +1770,7 @@ mod tests {
         let factory = Rc::new(Factory::default());
         let effect = ObjectEffect {
             playback_order: 0,
+            released_roots: Default::default(),
             kind: EffectKind::Strip(Box::new(StripHost {
                 definition: Rc::new(Definition {
                     plan,
@@ -2034,6 +2108,64 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_h077_root_reuse_crosses_field_and_combat() {
+        use crate::openpal4::{
+            combat::eft_player::EftCombatPlayer, object_blend::tests::eft_fixture_loader,
+        };
+        use mini_fs::{LocalFs, MiniFs};
+
+        let path = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", LocalFs::new(&path))
+                .mount("/gamedata/effect", LocalFs::new(&path)),
+        );
+        let random = loader.crt_random();
+        random.set_seed_override(Some(41));
+        let definition = Rc::new(DustDefinition::load(&loader).unwrap());
+        let make_field = || ObjectEffect {
+            playback_order: 0,
+            released_roots: loader.released_effect_roots.clone(),
+            kind: EffectKind::Dust(Box::new(DustHost {
+                random: random.clone(),
+                definition: definition.clone(),
+                factory: loader.component_factory(),
+                active: None,
+                draining: Vec::new(),
+                idle: Vec::new(),
+                serial: 0,
+            })),
+        };
+        let mut field = make_field();
+        let field_scene = CoreScene::create();
+        let owner = CoreEntity::create("dust01".into(), true);
+        *random.state() = 99;
+        field.set_active(&field_scene, &owner, true);
+        assert_eq!(*random.state(), 41);
+        field.set_active(&field_scene, &owner, false);
+        field.advance(10.0, &owner);
+        field.advance(0.0, &owner);
+        assert!(field.dust().draining.is_empty());
+
+        let combat_scene = CoreScene::create();
+        let mut player = EftCombatPlayer::default();
+        *random.state() = 99;
+        assert!(player.play_camera("dust", "H_077.eft", None, true, &combat_scene, &loader));
+        assert_eq!(*random.state(), 99, "combat can reuse a drained GOB root");
+        field.set_active(&field_scene, &owner, true);
+        assert_eq!(*random.state(), 41, "idle draws do not imply a cached root");
+        player.stop_tag("dust");
+
+        *random.state() = 99;
+        let another_owner = CoreEntity::create("dust02".into(), true);
+        let mut another_field = make_field();
+        another_field.set_active(&field_scene, &another_owner, true);
+        assert_eq!(*random.state(), 99, "the GOB can reuse the combat root");
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_h077_m07_dust_host_plays_finitely_retires_reuses_draws_and_is_nonstored() {
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
@@ -2071,6 +2203,7 @@ mod tests {
         random.set_seed_override(Some(1));
         let mut effect = ObjectEffect {
             playback_order: 0,
+            released_roots: Default::default(),
             kind: EffectKind::Dust(Box::new(DustHost {
                 random: random.clone(),
                 definition: Rc::new(definition),
@@ -2146,6 +2279,7 @@ mod tests {
         let other_owner = CoreEntity::create("dust02".into(), true);
         let other_effect = ObjectEffect {
             playback_order: 0,
+            released_roots: effect.released_roots.clone(),
             kind: EffectKind::Dust(Box::new(DustHost {
                 random: random.clone(),
                 definition: effect.dust().definition.clone(),
@@ -2316,6 +2450,7 @@ mod tests {
         random.set_seed_override(Some(1));
         let mut effect = ObjectEffect {
             playback_order: 0,
+            released_roots: Default::default(),
             kind: EffectKind::Wall(Box::new(WallHost {
                 random: random.clone(),
                 definition: Rc::new(definition),

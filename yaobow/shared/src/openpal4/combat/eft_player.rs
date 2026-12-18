@@ -4,7 +4,7 @@
 //! `BillBordObject` particle emitters, `Sound3DObject` SFX cues, and
 //! `CameraObject` cinematic camera tracks along the `.eft` `TaskList` timeline.
 
-use std::{collections::HashMap, path::Path, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
@@ -128,7 +128,10 @@ struct EftObjectRuntime {
 
 struct ActiveEftInstance {
     tag: Option<String>,
-    cached_root_key: Option<String>,
+    cached_root: Option<(
+        Rc<RefCell<super::super::effect_cache::ReleasedEffectRoots>>,
+        String,
+    )>,
     non_blocking: bool,
     looping: bool,
     effect: Rc<EftEffect>,
@@ -610,51 +613,9 @@ struct ActiveWeaponTrail {
     life: f32,
 }
 
-#[derive(Default)]
-struct ReleasedEffectRoots {
-    // Per-name (released roots, cumulative releases).
-    names: HashMap<String, (usize, u32)>,
-    len: usize,
-}
-
-impl ReleasedEffectRoots {
-    fn take(&mut self, key: &str) -> bool {
-        let Some((available, _)) = self.names.get_mut(key) else {
-            return false;
-        };
-        if *available == 0 {
-            return false;
-        }
-        *available -= 1;
-        self.len -= 1;
-        true
-    }
-
-    fn release(&mut self, key: String) {
-        let (available, releases) = self.names.entry(key).or_default();
-        *available += 1;
-        *releases = releases.wrapping_add(1);
-        self.len += 1;
-        // 0x62c7a0 evicts at count >= 32, keeping the last name on a frequency tie.
-        if self.len >= 32 {
-            let (_, (available, _)) = self
-                .names
-                .iter_mut()
-                .filter(|(_, (available, _))| *available != 0)
-                .max_by(|(a, (_, a_count)), (b, (_, b_count))| {
-                    b_count.cmp(a_count).then_with(|| a.cmp(b))
-                })
-                .expect("the released root is available for eviction");
-            *available -= 1;
-            self.len -= 1;
-        }
-    }
-}
-
 /// Manages decoded `.eft` caches and active playback instances in a combat scene.
 pub struct EftCombatPlayer {
     cache: HashMap<String, Option<Rc<EftEffect>>>,
-    released_roots: ReleasedEffectRoots,
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     active: Vec<ActiveEftInstance>,
@@ -678,7 +639,6 @@ impl Default for EftCombatPlayer {
     fn default() -> Self {
         Self {
             cache: HashMap::new(),
-            released_roots: ReleasedEffectRoots::default(),
             hef_cache: HashMap::new(),
             clump_pool: HashMap::new(),
             active: Vec::new(),
@@ -974,7 +934,12 @@ impl EftCombatPlayer {
         loader: &AssetLoader,
     ) -> bool {
         self.shared_random = Some(loader.crt_random());
-        let key = effect_name.trim().to_ascii_uppercase();
+        let leaf = effect_name.trim().rsplit(['/', '\\']).next().unwrap();
+        let key = leaf
+            .trim_end_matches(".eft")
+            .trim_end_matches(".EFT")
+            .trim()
+            .to_ascii_uppercase();
         if key.is_empty() {
             return false;
         }
@@ -1002,7 +967,7 @@ impl EftCombatPlayer {
             if let Some(pos) = self.active.iter().position(is_untagged_one_shot) {
                 let mut oldest = self.active.remove(pos);
                 // This host-only cap is not a native effect completion.
-                oldest.cached_root_key = None;
+                oldest.cached_root = None;
                 self.release_instance(oldest);
             }
         }
@@ -1015,7 +980,8 @@ impl EftCombatPlayer {
             0.0
         };
 
-        let reuse_emitters = self.released_roots.take(&key);
+        let cache = &loader.released_effect_roots;
+        let reuse_emitters = cache.borrow_mut().take(&key);
         let mut instance = self.build_instance(
             tag.map(str::to_string),
             effect,
@@ -1030,7 +996,7 @@ impl EftCombatPlayer {
             0,
             reuse_emitters,
         );
-        instance.cached_root_key = Some(key);
+        instance.cached_root = Some((cache.clone(), key));
         if lifetime == EftLifetime::Owned {
             instance.duration = f32::INFINITY;
         }
@@ -1357,7 +1323,7 @@ impl EftCombatPlayer {
         let task_count = effect.tasks.len();
         ActiveEftInstance {
             tag,
-            cached_root_key: None,
+            cached_root: None,
             non_blocking,
             looping,
             effect,
@@ -1570,8 +1536,8 @@ impl EftCombatPlayer {
     fn release_instance(&mut self, mut inst: ActiveEftInstance) {
         stop_instance_cameras(&mut inst, &mut self.pending_camera_restore);
         // The native name cache retains the whole object tree, including nested emitters.
-        if let Some(key) = inst.cached_root_key {
-            self.released_roots.release(key);
+        if let Some((cache, key)) = inst.cached_root {
+            cache.borrow_mut().release(key);
         }
         for obj in inst.objects {
             if let Some(model) = obj.clump_color {
@@ -4061,6 +4027,7 @@ fn update_weapon_trail_arc(entity: &ComRc<IEntity>, trail: &ActiveWeaponTrail) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openpal4::effect_cache::ReleasedEffectRoots;
 
     #[test]
     fn released_effect_roots_evict_at_threshold_by_release_frequency_then_name() {
@@ -4346,7 +4313,7 @@ mod tests {
 
         player.active.push(ActiveEftInstance {
             tag: None,
-            cached_root_key: None,
+            cached_root: None,
             non_blocking: false,
             looping: false,
             duration: effect.total_duration(),
@@ -4444,7 +4411,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
-            cached_root_key: None,
+            cached_root: None,
             non_blocking: false,
             looping: false,
             duration: 1.5,
@@ -4540,7 +4507,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
-            cached_root_key: None,
+            cached_root: None,
             non_blocking: false,
             looping: false,
             duration: 2.0,
@@ -4661,7 +4628,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
-            cached_root_key: None,
+            cached_root: None,
             non_blocking: false,
             looping: false,
             duration: 1.5,
@@ -4735,7 +4702,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: Some("target_pick".to_string()),
-            cached_root_key: None,
+            cached_root: None,
             non_blocking: true,
             looping: true,
             duration: 1.0,
@@ -5300,7 +5267,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: Some("ui_control".into()),
-            cached_root_key: None,
+            cached_root: None,
             non_blocking: true,
             looping: true,
             duration: 12.0,
@@ -5414,7 +5381,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
-            cached_root_key: None,
+            cached_root: None,
             non_blocking: true,
             looping: false,
             duration: 4.0,
@@ -5621,7 +5588,7 @@ mod tests {
 
         let sub_instance = ActiveEftInstance {
             tag: None,
-            cached_root_key: None,
+            cached_root: None,
             non_blocking: true,
             looping: false,
             duration: 2.0,
@@ -5677,7 +5644,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: Some("target_pick".into()),
-            cached_root_key: None,
+            cached_root: None,
             non_blocking: true,
             looping: false,
             duration: 2.0,
