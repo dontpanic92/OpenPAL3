@@ -4469,6 +4469,24 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn overlapping_one_shot_effects_keep_every_entry_cue() {
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let scene = CoreScene::create();
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let mut player = EftCombatPlayer::new();
+        for _ in 0..8 {
+            assert!(player.play("H_TM05.3", origin, origin, &scene, &loader));
+        }
+        assert_eq!(player.active_count(), 8);
+        for _ in 0..10 {
+            player.update(0.1);
+        }
+        assert_eq!(player.pending_sounds, vec!["WE160.wav"; 8]);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn reserve_that_enters_and_leaves_in_one_batch_still_anchors_its_final_hit() {
         use super::super::catalog::MonsterDefinition;
         use super::super::state::{BattleConfig, Combatant};

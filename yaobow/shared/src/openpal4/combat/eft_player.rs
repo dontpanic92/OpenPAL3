@@ -962,25 +962,6 @@ impl EftCombatPlayer {
             return false;
         };
 
-        // Keep untagged VFX instances bounded so heavy AoE spells never stall rendering.
-        let is_untagged_one_shot =
-            |inst: &ActiveEftInstance| inst.tag.is_none() && inst.drain.is_none();
-        if tag.is_none()
-            && self
-                .active
-                .iter()
-                .filter(|i| is_untagged_one_shot(i))
-                .count()
-                >= 6
-        {
-            if let Some(pos) = self.active.iter().position(is_untagged_one_shot) {
-                let mut oldest = self.active.remove(pos);
-                // This host-only cap is not a native effect completion.
-                oldest.cached_root = None;
-                self.release_instance(oldest);
-            }
-        }
-
         let dx = target_pos.x - anchor_pos.x;
         let dz = target_pos.z - anchor_pos.z;
         let yaw_rad = if dx * dx + dz * dz > 1e-4 {

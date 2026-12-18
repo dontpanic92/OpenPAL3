@@ -8567,6 +8567,13 @@ that a drained field root can back combat playback and a stopped combat
 root can back field playback without reseeding CRT. Unsupported field
 effects remain outside this pool.
 
+The active group is separate from the released-root cache. Registration
+inserts a new root ID into the active tree (`0x006303a5..0x006303d2`),
+without stopping an earlier root. A native instruction probe of the
+insertion routine (`0x00631e50`) retained twelve sequential roots.
+Yaobow no longer evicts the oldest untagged one-shot when a seventh
+starts; eight overlapping shipped `H_TM05.3` roots all emit their entry cue.
+
 Native effect-group teardown (`0x0062f260` → `0x00630920`) returns
 attached roots (`0x006309f8`) and then outstanding detach tails
 (`0x00630a70`) to the manager cache. Component unload and combat
