@@ -8484,6 +8484,14 @@ probe starting at `[A, B, C]`, removing `A` after its hit visited
 The original skips the actor shifted into the cursor's current
 position; it does not resume from a pre-action list of target IDs.
 
+The original HP damage, HP recovery and MP recovery numbers share a
+0.5-second opaque hold and a linear fade to zero at 1.5 seconds
+(`0x0053fb5f`, `0x0053fc8e`, `0x0053fdc7` → `0x004c2370`).
+Executing the original update at `0x004c2390` yielded alpha 0.75 at
+0.75 seconds, 0.5 at 1 second, and zero at expiry. Yaobow applies the
+same curve to bitmap digits and fallback text; item counts stay opaque.
+This does not establish popup multiplicity or action-camera framing.
+
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
 relinquishes the selection handle. The strip trail tasks lose their

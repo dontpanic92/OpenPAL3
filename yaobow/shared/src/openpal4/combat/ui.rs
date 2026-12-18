@@ -397,6 +397,7 @@ impl CombatChromeAtlas {
         x: f32,
         y: f32,
         digit_h: f32,
+        opacity: f32,
     ) -> bool {
         let digit_w = digit_h * (19.0 / 25.0);
         let step = digit_w * 0.88;
@@ -406,7 +407,15 @@ impl CombatChromeAtlas {
             let Some(key) = bitmap_digit_glyph_key(ch) else {
                 continue;
             };
-            if self.draw(ui, key, cx, y, cx + digit_w, y + digit_h) {
+            if self.draw_tinted(
+                ui,
+                key,
+                cx,
+                y,
+                cx + digit_w,
+                y + digit_h,
+                [1.0, 1.0, 1.0, opacity],
+            ) {
                 cx += step;
                 drew_any = true;
             }
@@ -433,6 +442,17 @@ fn bitmap_digit_glyph_key(ch: char) -> Option<&'static str> {
         '9' => Some("9"),
         _ => None,
     }
+}
+
+fn popup_opacity(kind: PopupKind, age: f32, lifetime: f32) -> f32 {
+    let opacity = match kind {
+        // Native HP/MP numeric popups (0x4c2370 -> 0x4c2390) hold for 0.5s, then fade linearly.
+        PopupKind::Damage | PopupKind::Crit | PopupKind::Heal | PopupKind::MpHeal => {
+            (lifetime - age) / (lifetime - 0.5)
+        }
+        _ => 1.0 - (age / lifetime).powi(2),
+    };
+    opacity.clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Default)]
@@ -918,7 +938,7 @@ pub fn render_combat_hud(
     // 4. Floating Damage / Heal / Status Popups (native bitmap digit fonts + 3D anchor projection;
     //    hidden once `CombatEndingWindow` takes over so stale `-32` popups don't bleed onto settlement)
     for p in if ending { &[][..] } else { &pres.popups[..] } {
-        let alpha = (1.0 - (p.age / p.lifetime).powi(2)).clamp(0.0, 1.0);
+        let alpha = popup_opacity(p.kind, p.age, p.lifetime);
         let (r, g, b, size) = match p.kind {
             PopupKind::Damage => (1.0, 0.35, 0.25, 22.0),
             PopupKind::Crit => (1.0, 0.85, 0.15, 28.0),
@@ -996,7 +1016,7 @@ pub fn render_combat_hud(
                     ui.text_at_size(dx, py, 18.0, r, g, b, alpha, prefix);
                     dx += (prefix.chars().count() as f32) * 18.0 + 4.0;
                 }
-                drew_bitmap = atlas.draw_bitmap_digits(ui, digits, dx, py, digit_h);
+                drew_bitmap = atlas.draw_bitmap_digits(ui, digits, dx, py, digit_h, alpha);
             }
         }
         if !drew_bitmap {
@@ -1179,7 +1199,7 @@ fn render_atb_bar(
         if let Some(cr) = find_window_rect(mw, "guaishuliang", w, h) {
             let count_str = remaining_enemies.to_string();
             let drew_digits = role_hp_dec.is_some_and(|atlas| {
-                atlas.draw_bitmap_digits(ui, &count_str, cr.x, cr.y, cr.h.min(28.0))
+                atlas.draw_bitmap_digits(ui, &count_str, cr.x, cr.y, cr.h.min(28.0), 1.0)
             });
             if !drew_digits {
                 ui.text_at_size(cr.x, cr.y + 4.0, 18.0, 0.98, 0.95, 0.80, 1.0, &count_str);
@@ -4590,6 +4610,26 @@ mod tests {
     use crate::openpal4::gameplay::{
         GameplayCatalog, MagicDefinition, PropertyDefinition, StuntDefinition,
     };
+
+    #[test]
+    fn numeric_popups_hold_then_fade_like_the_native_update() {
+        for kind in [
+            PopupKind::Damage,
+            PopupKind::Crit,
+            PopupKind::Heal,
+            PopupKind::MpHeal,
+        ] {
+            for (age, opacity) in [
+                (0.25, 1.0),
+                (0.5, 1.0),
+                (0.75, 0.75),
+                (1.25, 0.25),
+                (1.5, 0.0),
+            ] {
+                assert_eq!(popup_opacity(kind, age, 1.5), opacity);
+            }
+        }
+    }
 
     #[test]
     fn bitmap_digit_glyph_key_maps_plus_and_minus_per_native_fonts() {
