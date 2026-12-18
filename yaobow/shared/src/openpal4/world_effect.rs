@@ -43,6 +43,15 @@ use super::{
 
 const FADE_TIME: f32 = 0.8;
 
+fn drain_frame(remaining: &mut f32, delta: f32) -> bool {
+    // The manager polls the stored countdown before subtracting this frame.
+    if *remaining <= 0. {
+        return false;
+    }
+    *remaining -= delta;
+    true
+}
+
 struct Strip {
     position: Vec3,
     scale: Vec3,
@@ -407,7 +416,7 @@ struct Instance {
     objects: StripObjects,
     tasks: EffectTaskRuntime,
     ghosts: Vec<Primitive>,
-    fade: Option<([f32; 2], f64)>,
+    fade: Option<([f32; 2], f32)>,
 }
 
 impl Instance {
@@ -489,19 +498,21 @@ impl Instance {
             std::array::from_fn(|index| {
                 (self.objects.sources[index].color[3] as f64 / FADE_TIME as f64) as f32
             }),
-            FADE_TIME as f64,
+            FADE_TIME,
         ));
     }
 
     fn retire(&mut self, delta: f32) -> bool {
         let (rates, remaining) = self.fade.as_mut().unwrap();
+        if !drain_frame(remaining, delta) {
+            return true;
+        }
         for (source, rate) in self.objects.sources.iter_mut().zip(rates.iter()) {
             let mut color = source.color;
             color[3] = (color[3] as f64 - *rate as f64 * delta as f64).max(0.) as u8;
             source.color(color);
         }
-        *remaining -= delta as f64;
-        *remaining <= 0.
+        false
     }
 }
 
@@ -989,12 +1000,11 @@ impl DustHost {
         let mut i = 0;
         while i < self.draining.len() {
             let drain = &mut self.draining[i];
-            if drain.remaining <= 0. {
+            if !drain_frame(&mut drain.remaining, delta) {
                 let mut instance = self.draining.remove(i).instance;
                 instance.hide();
                 self.idle.push(instance);
             } else {
-                drain.remaining -= delta;
                 let cylinder = &mut drain.instance.objects.cylinder;
                 if cylinder.visible {
                     let mut color = cylinder.color;
@@ -1278,16 +1288,14 @@ impl WallHost {
         if !delta.is_finite() || delta < 0. {
             return;
         }
-        // The native manager polls the stored countdown before subtracting this frame.
         let mut i = 0;
         while i < self.draining.len() {
             let (instance, frame, remaining) = &mut self.draining[i];
-            if *remaining <= 0. {
+            if !drain_frame(remaining, delta) {
                 let (mut instance, _, _) = self.draining.remove(i);
                 instance.hide();
                 self.idle.push(instance);
             } else {
-                *remaining -= delta;
                 instance.advance(delta, *frame, camera_right, camera_up);
                 i += 1;
             }
@@ -1809,6 +1817,9 @@ mod tests {
         for _ in 0..7 {
             effect.advance(0.1, &owner);
         }
+        assert_eq!(effect.strip().retiring.len(), 1);
+        assert!(effect.strip().idle.is_empty());
+        effect.advance(0., &owner);
         assert!(effect.strip().retiring.is_empty());
         assert_eq!(effect.strip().idle.len(), 1);
         assert!(
@@ -1867,6 +1878,9 @@ mod tests {
         );
         effect.set_active(&scene, &owner, false);
         effect.advance(0.8, &owner);
+        assert!(effect.strip().active.is_none());
+        assert!(!effect.strip().retiring.is_empty());
+        effect.advance(0., &owner);
         assert!(effect.strip().active.is_none() && effect.strip().retiring.is_empty());
         assert_eq!(effect.strip().idle.len(), 2);
         effect.set_active(&scene, &owner, true);

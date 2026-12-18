@@ -8426,10 +8426,13 @@ including repeat enables and re-enables using an existing draw pool. The
 sequence belongs to the scene and is initialized at load. A two-host
 `H_077` test reverses playback order without changing owner order and
 checks the per-host particle samples and the following script roll.
-The bounded `H_187` walls and `H_077` dust keep their detached particles
-at the frame captured on disable and do not recycle their draw pool until
-the native expiry boundary. A replay during drain starts a separate
-playback. For `H_077`, disable also cancels the scale and color tasks.
+The bounded `H_168` strips, `H_187` walls and `H_077` dust keep their
+detached draws at the frame captured on disable and do not recycle them
+until the native expiry poll. A replay during drain starts a separate
+playback. `H_168` discards its task-owned trails on disable and keeps
+fading its source strips on the tick that reaches zero; their pool becomes
+available on the next poll. For `H_077`, disable also cancels the scale
+and color tasks.
 The cylinder captures its current alpha divided by 0.8 seconds
 (`0x0060bd70`), and each update subtracts that fixed rate from the
 **current byte alpha** (`0x0060c5c0`), truncating and clamping at zero.
