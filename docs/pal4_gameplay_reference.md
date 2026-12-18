@@ -8307,6 +8307,10 @@ The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
 conditional scene update (`0x0058e13f`). `TimeScript` accumulates time
 before its dispatch checks, and resets elapsed time when due even if
 the subsequent busy check prevents dispatch (`0x005ffd86..0x005ffdbb`).
+That check rejects only when `palActorController` has mode zero
+(script-locked) **and** the script manager still holds a current context.
+Unlocked periodic callbacks may preempt older scripts. A context that
+just returned is still present until the next manager tick.
 `giTimeScript` passes the authored seconds through unchanged to the
 period field (`0x005d7970` -> `0x005ffce0`).
 The accumulator is stored as f32, but the due comparison still uses
@@ -8345,9 +8349,13 @@ the manager removes it and resumes the older context in that same tick
 (`0x007dcb70`). Yaobow now follows that priority. Native queue execution
 with stubbed script bodies and an interleaved Yaobow regression both
 produce script rolls 41, 34, 24 around three world draws from CRT seed 1.
-New interaction scripts still start late in the frame. The native
-alternate busy gate, context-specific immediate modes, other GOB
-callback paths, and a complete live mixed-frame comparison remain open.
+Yaobow applies the periodic dispatch gate and keeps `TimeScript` and
+`palGameOMTask_script` as separate queue identities even when they name
+the same function. The native GOB task 2 startup uses the same mode gate
+(`0x00597e41..0x00597e6c`), but its per-object startup and status polling
+still need to be matched. New interaction scripts still start late in
+the frame; context-specific immediate modes and a complete live
+mixed-frame comparison also remain open.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame

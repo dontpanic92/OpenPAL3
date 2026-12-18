@@ -51,7 +51,15 @@ struct ScriptCallFrame {
     fp: usize,
 }
 
+// Native lookup prefixes the function name with its source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueuedScriptKind {
+    GobTask,
+    Periodic,
+}
+
 struct TaskScript<T: 'static> {
+    kind: QueuedScriptKind,
     module: Rc<RefCell<ScriptModule>>,
     function_index: usize,
     state: TaskScriptState<T>,
@@ -204,7 +212,8 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         name: &str,
     ) -> bool {
         self.task_scripts.iter().any(|task| {
-            Rc::ptr_eq(&task.module, module)
+            task.kind == QueuedScriptKind::GobTask
+                && Rc::ptr_eq(&task.module, module)
                 && module.borrow().functions[task.function_index].name == name
                 && !task.state.finished()
         })
@@ -224,6 +233,19 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
     /// Independent contexts share engine services, globals and string handles,
     /// but never operand stacks, registers, callers or suspended continuations.
     pub fn start_task_script(&mut self, module: Rc<RefCell<ScriptModule>>, name: &str) -> bool {
+        self.queue_script(QueuedScriptKind::GobTask, module, name)
+    }
+
+    pub(crate) fn queue_time_script(&mut self, module: Rc<RefCell<ScriptModule>>, name: &str) {
+        self.queue_script(QueuedScriptKind::Periodic, module, name);
+    }
+
+    fn queue_script(
+        &mut self,
+        kind: QueuedScriptKind,
+        module: Rc<RefCell<ScriptModule>>,
+        name: &str,
+    ) -> bool {
         let Some(function_index) = module
             .borrow()
             .functions
@@ -232,14 +254,15 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         else {
             return false;
         };
-        if self
-            .task_scripts
-            .iter()
-            .any(|task| Rc::ptr_eq(&module, &task.module) && task.function_index == function_index)
-        {
+        if self.task_scripts.iter().any(|task| {
+            task.kind == kind
+                && Rc::ptr_eq(&module, &task.module)
+                && task.function_index == function_index
+        }) {
             return true;
         }
         self.task_scripts.push(TaskScript {
+            kind,
             module: module.clone(),
             function_index,
             state: TaskScriptState {
@@ -259,7 +282,8 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         true
     }
 
-    pub fn execute_script_tick(&mut self, delta_sec: f32) {
+    /// Returns whether a context was selected, even if it returned this tick.
+    pub fn execute_script_tick(&mut self, delta_sec: f32) -> bool {
         // palScriptExe removes the previously finished top entry on the
         // next tick, then resumes only the newest remaining context.
         while self
@@ -270,8 +294,9 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
             self.task_scripts.pop();
         }
         let Some(mut task) = self.task_scripts.pop() else {
+            let selected = self.context.is_some();
             self.execute(delta_sec);
-            return;
+            return selected;
         };
         let index = self.task_scripts.len();
         self.executing_task = true;
@@ -291,6 +316,7 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         self.executing_task = false;
         self.clear_other_scripts = false;
         self.debug_update_module();
+        true
     }
 
     fn swap_task_state(&mut self, state: &mut TaskScriptState<TAppContext>) {

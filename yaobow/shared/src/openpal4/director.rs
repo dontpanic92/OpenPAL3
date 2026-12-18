@@ -972,22 +972,21 @@ impl IDirectorImpl for OpenPAL4Director {
         let can_start_scene_script = {
             let mut vm = self.vm.borrow_mut();
             let was_idle = vm.is_idle();
-            if !was_idle {
-                radiance::perf::time("pal4.vm.execute_total_ns", || {
+            let selected = !was_idle
+                && radiance::perf::time("pal4.vm.execute_total_ns", || {
                     vm.execute_script_tick(effective_dt)
                 });
-            }
 
             // TimeScript runs after the VM tick and queues its function for
             // the next tick, rather than executing it in this frame.
-            let can_dispatch = vm.is_idle();
+            let script_present = selected || !vm.is_idle();
             if let Some(function) = vm
                 .vm_context_mut()
-                .poll_time_script(effective_dt, can_dispatch)
+                .poll_time_script(effective_dt, script_present)
             {
                 let module = vm.vm_context.scene.borrow().module.clone();
                 if let Some(module) = module {
-                    vm.set_function_by_name2(module, &function);
+                    vm.queue_time_script(module, &function);
                 }
             }
             was_idle && vm.is_idle()

@@ -242,13 +242,18 @@ struct TimeScript {
 }
 
 impl TimeScript {
-    fn advance(&mut self, delta_sec: f32, can_dispatch: bool) -> Option<String> {
+    fn advance(
+        &mut self,
+        delta_sec: f32,
+        player_locked: bool,
+        script_present: bool,
+    ) -> Option<String> {
         // Native stores the rounded accumulator but compares the unrounded sum.
         let elapsed = f64::from(self.elapsed_sec) + f64::from(delta_sec);
         self.elapsed_sec = elapsed as f32;
         if elapsed >= f64::from(self.period_sec) {
             self.elapsed_sec = 0.;
-            can_dispatch.then(|| self.function.clone())
+            (!player_locked || !script_present).then(|| self.function.clone())
         } else {
             None
         }
@@ -530,9 +535,12 @@ impl Pal4VmContext {
     pub(crate) fn poll_time_script(
         &mut self,
         delta_sec: f32,
-        can_dispatch: bool,
+        script_present: bool,
     ) -> Option<String> {
-        self.time_script.as_mut()?.advance(delta_sec, can_dispatch)
+        let player_locked = self.is_player_locked();
+        self.time_script
+            .as_mut()?
+            .advance(delta_sec, player_locked, script_present)
     }
 
     pub fn set_actdrop(&mut self, darkness: InterpValue<f32>) {
@@ -2832,10 +2840,19 @@ mod tests {
             period_sec: 0.25,
             elapsed_sec: 0.,
         };
-        assert_eq!(script.advance(0.125, true), None);
-        assert_eq!(script.advance(0.125, false), None);
-        assert_eq!(script.advance(0.125, true), None);
-        assert_eq!(script.advance(0.125, true).as_deref(), Some("func9001"));
+        assert_eq!(script.advance(0.125, true, true), None);
+        assert_eq!(script.advance(0.125, true, true), None);
+        assert_eq!(script.advance(0.125, true, false), None);
+        assert_eq!(
+            script.advance(0.125, true, false).as_deref(),
+            Some("func9001")
+        );
+        for present in [true, false] {
+            assert_eq!(
+                script.advance(0.25, false, present).as_deref(),
+                Some("func9001")
+            );
+        }
     }
 
     #[test]
@@ -2847,8 +2864,11 @@ mod tests {
             period_sec,
             elapsed_sec: previous,
         };
-        assert_eq!(script.advance((period_sec - previous) / 2., true), None);
-        assert_eq!(script.advance(0., true).as_deref(), Some("test"));
+        assert_eq!(
+            script.advance((period_sec - previous) / 2., false, false),
+            None
+        );
+        assert_eq!(script.advance(0., false, false).as_deref(), Some("test"));
     }
 
     #[test]

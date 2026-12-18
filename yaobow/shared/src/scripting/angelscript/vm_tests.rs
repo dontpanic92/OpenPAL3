@@ -552,6 +552,48 @@ fn newest_task_runs_first_without_advancing_older_continuations() {
 }
 
 #[test]
+fn periodic_and_gob_callbacks_with_the_same_function_have_separate_identities() {
+    use super::super::{GlobalFunctionState, ScriptGlobalFunction};
+
+    let mut globals = ScriptGlobalContext::<u32>::new();
+    let operand = -(globals.functions().len() as i32) - 1;
+    globals.register_function(ScriptGlobalFunction::new(
+        "record",
+        Box::new(|_, vm| {
+            *vm.vm_context_mut() += 1;
+            GlobalFunctionState::Completed
+        }),
+    ));
+    let module = Rc::new(RefCell::new(ScriptModule::test_module(vec![
+        ScriptFunction::test_function(
+            "callback",
+            assemble(&[
+                &op(97),
+                &operand.to_le_bytes(),
+                &op(13),
+                &0u16.to_le_bytes(),
+            ]),
+        ),
+    ])));
+    let mut vm = ScriptVm::new_idle(Rc::new(RefCell::new(globals)), 0);
+    vm.queue_time_script(module.clone(), "callback");
+    vm.queue_time_script(module.clone(), "callback");
+    assert!(!vm.task_script_running(&module, "callback"));
+    vm.start_task_script(module.clone(), "callback");
+    for _ in 0..4 {
+        assert!(vm.execute_script_tick(0.1));
+    }
+    assert!(!vm.execute_script_tick(0.1));
+    assert_eq!(*vm.vm_context(), 2);
+
+    vm.set_function(module, 0);
+    assert!(vm.execute_script_tick(0.1));
+    assert!(vm.execute_script_tick(0.1));
+    assert!(vm.is_idle());
+    assert!(!vm.execute_script_tick(0.1));
+}
+
+#[test]
 fn task_clear_except_current_aborts_story_and_siblings_but_keeps_its_own_continuation() {
     use super::super::{GlobalFunctionState, ScriptGlobalFunction};
     let g = Rc::new(RefCell::new(ScriptGlobalContext::<()>::new()));
