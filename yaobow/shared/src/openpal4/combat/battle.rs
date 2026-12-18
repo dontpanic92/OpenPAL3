@@ -8,8 +8,8 @@ use crate::openpal4::states::persistent_state::{PLAYER_COUNT, Pal4PersistentStat
 
 use super::catalog::{CombatCatalog, PrizeCategory};
 use super::formulas::{
-    atb_duration_ms, basic_physical_damage, block_rate, crit_rate, flee_rate, initial_atb_progress,
-    protect_rate, roll_hit,
+    atb_duration_ms, basic_physical_damage, crit_rate, flee_rate, initial_atb_progress,
+    protect_rate, roll_block, roll_hit,
 };
 use super::rng::CombatRng;
 use super::skills::execute_skill_chain;
@@ -1469,7 +1469,7 @@ impl BattleSimulation {
             // targets (`0x005570fc` / `0x00557432`). On Block, target takes 1 HP (`0x0055743a`).
             let blocked = !is_joint_attack
                 && !target.cannot_act()
-                && self.rng.chance(block_rate(target.effective_fend_off()));
+                && roll_block(target.effective_fend_off(), &mut self.rng);
             if blocked {
                 let _ = self.apply_damage(effective_target_id, 1, Some(attacker_id), events);
                 if target.side == CombatSide::Player {
@@ -1635,7 +1635,7 @@ impl BattleSimulation {
         // `allow_joint_attack = false`, `allow_counter = false`, and without resetting partner ATB.
         if allow_joint_attack && attacker.side == CombatSide::Player && !target_died {
             let threshold = self.catalog.formulas.joint_atk_atb_threshold();
-            if self.rng.next_f32() <= self.catalog.formulas.joint_atk_rate() {
+            if self.rng.next_probability_wide() <= self.catalog.formulas.joint_atk_rate() as f64 {
                 let eligible_partners: Vec<CombatantId> = self
                     .combatants
                     .iter()
@@ -1820,7 +1820,7 @@ impl BattleSimulation {
         for (ally_id, ally_role) in candidates {
             let favor = self.config.favor.get(ally_role).copied().unwrap_or(0) as f32;
             let prob = protect_rate(&self.catalog.formulas, favor, target_wounded);
-            if self.rng.chance(prob) {
+            if self.rng.next_probability_wide() < prob as f64 {
                 passing.push(ally_id);
             }
         }

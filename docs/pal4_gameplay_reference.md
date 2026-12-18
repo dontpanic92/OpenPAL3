@@ -9239,3 +9239,25 @@ Unicorn matched 10,000 original placement candidate vectors bit for
 bit and their final CRT states. The Rust regression checks reversed
 and equal bounds and the following script draw. Validation passed
 193 targeted unit/corpus tests and five combat E2E tests.
+
+### MT probability comparisons do not all round at the same point
+
+Hit, critical, and flee (`0x57cc00`, `0x57cae0`, `0x57cca0`)
+store the `(MT % 1000) * f32(0.001)` sample to f32 before comparing.
+Block (`0x57cd10`) compares both the sample and `fend_off + f32(0.01)`
+without f32 stores. Protection (`0x5389fe..0x538a42`) compares the
+unrounded sample strictly below a stored f32 threshold; joint attack
+(`0x5578d2..0x5578ff`) uses the unrounded sample with an inclusive
+comparison. Combat now selects the appropriate sampling precision
+without changing eligibility or consuming extra MT draws.
+
+Native execution with seed 1 confirms that block passes on draw 3 at
+fend-off `0.59700006`, protection passes on draw 1 at threshold bits
+`0x3f7b645b`, and joint attack rejects on draw 2 at `0x3f49374c`.
+Rounding the corresponding sample first flips all three outcomes.
+
+The MT reseed at `0x5890b7` is reached from the allocated combat-skill
+object's constructor (`0x588f70 -> 0x589020 -> 0x589090`). This does
+not establish that the object is rebuilt at every battle entry.
+Do not reseed each battle from `timeGetTime` without tracing the
+object's lifetime.

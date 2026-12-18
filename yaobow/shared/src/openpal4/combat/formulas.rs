@@ -85,6 +85,11 @@ pub fn block_rate(target_fend_off: f32) -> f32 {
     (target_fend_off + 0.01).clamp(0.0, 1.0)
 }
 
+/// Native block (`0x0057cd10`) compares both expressions without f32 stores.
+pub(crate) fn roll_block(target_fend_off: f32, rng: &mut CombatRng) -> bool {
+    rng.next_probability_wide() < target_fend_off as f64 + 0.01f32 as f64
+}
+
 /// Flee probability (`pal4_dump.exe` `0x0057cc60`, called by `cbFleeAction` `0x00568ae0`):
 /// `min(1.0, cfg[9] * (actor_speed / opponent_avg_speed))`.
 pub fn flee_rate(cfg: &CombatFormulaConfig, actor_speed: f32, opponent_avg_speed: f32) -> f32 {
@@ -287,6 +292,14 @@ pub fn settlement_exp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_compares_at_native_precision() {
+        let mut rng = CombatRng::new(1);
+        rng.next_u64();
+        assert!(roll_block(0.59700006, &mut rng));
+        assert_eq!(rng.next_u32(), 3_809_380_472);
+    }
 
     #[test]
     fn element_counter_cycle_matches_binary() {

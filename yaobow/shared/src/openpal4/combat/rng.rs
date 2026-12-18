@@ -41,13 +41,17 @@ impl CombatRng {
 
     /// Returns a float in `[0.0, 1.0)`.
     pub fn next_f32(&mut self) -> f32 {
-        (self.next_u32() % 1000) as f32 * 0.001
+        self.next_probability_wide() as f32
+    }
+
+    pub(crate) fn next_probability_wide(&mut self) -> f64 {
+        (self.next_u32() % 1000) as f64 * 0.001f32 as f64
     }
 
     /// Native 1,000-step interpolation between sorted endpoints.
     pub fn range_f32(&mut self, min: f32, max: f32) -> f32 {
         let (min, max) = if min > max { (max, min) } else { (min, max) };
-        let t = (self.next_u32() % 1000) as f64 * 0.001f32 as f64;
+        let t = self.next_probability_wide();
         (min as f64 + (max as f64 - min as f64) * t) as f32
     }
 
@@ -69,6 +73,19 @@ impl CombatRng {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_probability_preserves_native_threshold_boundaries() {
+        let mut rng = CombatRng::new(1);
+        let protection_threshold = f32::from_bits(0x3f7b645b);
+        let joint_threshold = f32::from_bits(0x3f49374c);
+        let protection = rng.next_probability_wide();
+        let joint = rng.next_probability_wide();
+        assert_eq!(protection as f32, protection_threshold);
+        assert_eq!(joint as f32, joint_threshold);
+        assert!(protection < protection_threshold as f64);
+        assert!(joint > joint_threshold as f64);
+    }
 
     #[test]
     fn legacy_mt_matches_original_streams_across_multiple_twists() {
