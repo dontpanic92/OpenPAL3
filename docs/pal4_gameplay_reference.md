@@ -9323,6 +9323,25 @@ construction at `0x00629119`. Task-group insertion at `0x005ec010`
 links each inserted task to the previous member of the group, not the
 previous authored entry.
 
+The binder calls the inserted task's vtable `+0x2c` at `0x006292be`.
+`ChangeColorTask`, `DecressTask`, `PlayEffectTask`, `RevoluteTask`,
+`RotateTask`, `ScaleTask`, `TrackTask`, `PositionTask` and `WobbleTask`
+read a positive `Attr_Inherit_Pre_Task` into the flag at `+0x3d`.
+The shared handler at `0x0063f170` then copies only wait mode, wait time
+and expectation (`+0x0c/+0x10/+0x14`) from the predecessor at `+0x30`.
+The first admitted task keeps its own timing; later tasks inherit the
+predecessor's effective timing, so consecutive flags cascade. Dummy tasks
+do not participate, and motion parameters are not copied. Emulating the
+handler with a first flagged task and a two-task chain confirmed the
+copies and left an unrelated task field unchanged.
+
+The decoded effect now supplies effective timings to combat and nominal
+estimates, while preserving the authored properties in the raw tree.
+The estimates skip dummy bindings, just as combat does. All 10,279
+authored flags in the 499 shipped EFTs, including nested effects, are
+zero; the regression uses a synthetic tree rather than claiming an
+observed gameplay difference.
+
 Yaobow now removes dummy-bound tasks before allocating task clocks or
 estimating runtime duration. In CA1, CA2 and CA49 the excluded `ShowObj`
 tasks were the only indefinite tasks; the surviving camera tasks now

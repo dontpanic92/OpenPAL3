@@ -1098,12 +1098,7 @@ impl EftCombatPlayer {
             .any(|object| matches!(&object.kind, EftObjectKind::Clump(clump) if clump.dummy))
         {
             let EftEffect { objects, tasks, .. } = Rc::make_mut(&mut effect);
-            tasks.retain(|task| {
-                !matches!(
-                    objects.get(task.object_index).map(|object| &object.kind),
-                    Some(EftObjectKind::Clump(clump)) if clump.dummy
-                )
-            });
+            tasks.retain(|task| !task.is_dummy_bound(objects));
         }
         // Native effect preparation samples before building the runtime objects.
         let camera_allowed =

@@ -235,10 +235,21 @@ pub struct EftSubEffect {
 #[derive(Debug, Clone, Serialize)]
 pub struct EftTask {
     pub object_index: usize,
+    // Effective timing after native predecessor inheritance. The original
+    // fields remain available in EftFile::root.
     pub wait_mode: i32,
     pub wait_time: f32,
     pub expect_time: f32,
     pub kind: EftTaskKind,
+}
+
+impl EftTask {
+    pub fn is_dummy_bound(&self, objects: &[EftObject]) -> bool {
+        matches!(
+            objects.get(self.object_index).map(|object| &object.kind),
+            Some(EftObjectKind::Clump(clump)) if clump.dummy
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -825,9 +836,31 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
         root.get_child_by_name("TaskList"),
         root.get_child_by_name("TaskParamList"),
     ) {
+        let mut previous_timing = None;
         for (t_node, p_node) in task_list.children.iter().zip(param_list.children.iter()) {
             let obj_idx = prop_i32(t_node, "TaskId", 0).max(0) as usize;
-            tasks.push(decode_task(obj_idx, p_node));
+            let mut task = decode_task(obj_idx, p_node);
+            if !task.is_dummy_bound(&objects) {
+                if let Some(timing) = previous_timing
+                    && prop_i32(p_node, "Attr_Inherit_Pre_Task", 0) > 0
+                    && matches!(
+                        &task.kind,
+                        EftTaskKind::ChangeColor { .. }
+                            | EftTaskKind::Decress { .. }
+                            | EftTaskKind::PlayEffect { .. }
+                            | EftTaskKind::Revolute { .. }
+                            | EftTaskKind::Rotate { .. }
+                            | EftTaskKind::Scale { .. }
+                            | EftTaskKind::Track { .. }
+                            | EftTaskKind::Position { .. }
+                            | EftTaskKind::Wobble { .. }
+                    )
+                {
+                    (task.wait_mode, task.wait_time, task.expect_time) = timing;
+                }
+                previous_timing = Some((task.wait_mode, task.wait_time, task.expect_time));
+            }
+            tasks.push(task);
         }
     }
 
@@ -859,13 +892,17 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
 
 impl EftEffect {
     /// Estimates nominal task boundaries without frame quantization or
-    /// class-specific completion. Mode 1 follows the previous task in list
-    /// order, regardless of its object; runtime playback must wait for actual
-    /// completion and apply the native strict predecessor-relative boundary.
+    /// class-specific completion. Mode 1 follows the previous admitted task
+    /// in list order, skipping dummy bindings; runtime playback must wait for
+    /// actual completion and apply the native strict predecessor-relative boundary.
     pub fn scheduled_tasks(&self) -> Vec<ScheduledEftTask<'_>> {
         let mut previous_end = 0.0_f32;
         let mut result = Vec::with_capacity(self.tasks.len());
-        for task in &self.tasks {
+        for task in self
+            .tasks
+            .iter()
+            .filter(|task| !task.is_dummy_bound(&self.objects))
+        {
             let start = if task.wait_mode == 1 {
                 previous_end + task.wait_time
             } else if task.wait_mode == 3 {
@@ -1894,14 +1931,15 @@ mod tests {
         assert!(decoded.total_duration() >= 0.5);
     }
 
+    fn float_prop(name: &str, value: f32) -> Pal4NodeProperty {
+        Pal4NodeProperty::Float(Pal4NodePropertyValue {
+            name: name.into(),
+            value,
+        })
+    }
+
     #[test]
     fn decode_extracts_objects_and_schedules_wait_modes() {
-        fn float_prop(name: &str, value: f32) -> Pal4NodeProperty {
-            Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                name: name.into(),
-                value,
-            })
-        }
         fn str_prop(name: &str, value: &str) -> Pal4NodeProperty {
             Pal4NodeProperty::String(Pal4NodePropertyValue {
                 name: name.into(),
@@ -2023,6 +2061,90 @@ mod tests {
         // wait_mode == 1 waits 0.25s after predecessor (end=2.5) -> start=2.75
         assert!((sched[1].start_time - 2.75).abs() < 1e-5);
         assert!((sched[2].start_time - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn timing_inheritance_follows_admitted_tasks_and_leaves_motion_authored() {
+        let params = |class, flag, (mode, wait, expect)| {
+            node(
+                class,
+                vec![
+                    integer("Attr_Task_Wait_Mode", mode),
+                    float_prop("Attr_Task_Wait_Time", wait),
+                    float_prop("Attr_Task_Expect_Time", expect),
+                    integer("Attr_Inherit_Pre_Task", flag),
+                    float_prop("Attr_Task_Position_y", 42.0),
+                ],
+                vec![],
+            )
+        };
+        let inherited = (1, 0.25, 0.75);
+        let authored = (2, 3.0, 4.0);
+        let mut tasks = vec![
+            params("PositionTask", 1, inherited),
+            params("PositionTask", 0, (3, 2.0, 2.0)),
+        ];
+        tasks.extend(
+            [
+                "PositionTask",
+                "ChangeColorTask",
+                "DecressTask",
+                "PlayEffectTask",
+                "RevoluteTask",
+                "RotateTask",
+                "ScaleTask",
+                "TrackTask",
+                "WobbleTask",
+            ]
+            .map(|class| params(class, 2, authored)),
+        );
+        tasks.push(params("PositionTask", -1, authored));
+        tasks.push(params("ShowobjTask", 1, (3, 5.0, 6.0)));
+        let bindings = (0..tasks.len())
+            .map(|i| node("Task", vec![integer("TaskId", i32::from(i == 1))], vec![]))
+            .collect();
+        let bytes = encode(&[node(
+            "Effect",
+            vec![],
+            vec![
+                node(
+                    "OxnList",
+                    vec![],
+                    vec![
+                        node("CameraObject", vec![], vec![]),
+                        node("ClumpObject", vec![integer("Attr_Dumy", 1)], vec![]),
+                    ],
+                ),
+                node("TaskList", vec![], bindings),
+                node("TaskParamList", vec![], tasks),
+            ],
+        )]);
+        let effect = EftFile::read(&bytes).unwrap().decode();
+        let timing = |task: &EftTask| (task.wait_mode, task.wait_time, task.expect_time);
+        assert_eq!(timing(&effect.tasks[0]), inherited);
+        assert_eq!(timing(&effect.tasks[1]), (3, 2.0, 2.0));
+        assert_eq!(effect.tasks[1].object_index, 1);
+        for task in &effect.tasks[2..11] {
+            assert_eq!(timing(task), inherited);
+        }
+        assert!(matches!(
+            effect.tasks[2].kind,
+            EftTaskKind::Position {
+                target: [_, 42.0, _],
+                ..
+            }
+        ));
+        assert_eq!(timing(&effect.tasks[11]), authored);
+        assert_eq!(timing(&effect.tasks[12]), (3, 5.0, 6.0));
+
+        let scheduled = effect.scheduled_tasks();
+        assert_eq!(scheduled.len(), 12);
+        assert_eq!(scheduled[0].start_time, 0.25);
+        assert_eq!(
+            (scheduled[1].start_time, scheduled[1].end_time),
+            (1.25, 2.0)
+        );
+        assert_eq!(scheduled[9].end_time, 10.0);
     }
 
     #[test]
