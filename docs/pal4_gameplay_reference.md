@@ -8357,8 +8357,30 @@ updated model pointer (`0x005393bd`). In Yaobow, the scene updates
 after the director, so base and alternate combat armatures share the
 director's frame-start rate; bones, mirrored sockets, and markers
 advance together. World actors and frame-driven props are unchanged.
-The separate native `tms`/`rtm` message handler (`0x00556570` /
-`0x0055659d`) remains outside this EFT implementation.
+
+The separate native `tms`/`rtm` path belongs to combat animation
+markers, not EFT `MessageTask`. The battle animation callback
+(`0x0053c860`) posts the marker name, and the action subscriber
+(`0x00556140`) forwards it to the action's marker virtual method.
+The base receiver (`0x00556170`) looks up the marker's descriptor in
+the current clip's companion `.amd` (`0x00669290` loads the table;
+`0x0066b830` looks up the marker). It then lowercases the name
+before matching prefixes. `tms*` requires a matching descriptor
+and writes its `scale` string parsed as a float (default `1.0` if
+the key is missing, no clamp); `rtm*` writes `1.0` even without a
+descriptor. Both write the same battle clock as `SlowMotionTask`.
+A native receiver probe with synthetic marker and descriptor records
+verified these branches, including uppercase and suffixed markers,
+missing descriptors and an unclamped negative value. The probe
+substituted string allocation/free, the runtime string comparator,
+and the actor-context check; name normalization and property
+lookup/conversion ran natively.
+
+The local original `PALActor.cpk` contains 826 markers across 624
+AMFs and 181 descriptors across 131 AMDs. Neither table contains
+a case-insensitive `tms` or `rtm` prefix. Yaobow does not emulate
+this unused marker path for the checked release; its authored
+EFT slow-motion path is independent.
 
 `CameraStart` is a permission probability for the effect, not a task
 start time. The reader (`0x00628d57..0x00628dd9`) defaults it to 1 and
