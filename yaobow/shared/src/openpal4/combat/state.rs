@@ -744,7 +744,7 @@ pub struct BattleConfig {
     pub vip_monster_id: Option<i32>,
     pub auto_fight: bool,
     /// `giConfigCombatParam` (`pal4_dump.exe` `0x0057b5e0`): when `> 0`, once enemy
-    /// `round_limit_monster_id` finishes `action_count == round_limit`, end battle with
+    /// `round_limit_monster_id` reaches `action_count == round_limit`, end battle with
     /// `round_limit_outcome` (`0 = Defeat`, `1 = Victory`, `2 = Fled`).
     pub round_limit: i32,
     pub round_limit_monster_id: i32,

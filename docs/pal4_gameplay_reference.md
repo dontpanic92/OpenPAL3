@@ -9360,6 +9360,16 @@ return value (`0x57b5b9`, `0x57b685`, `0x5293f0`). This is separate
 from the normal-attack fallback explicitly used by selected handlers
 such as cure (`0x55f7f3`) and assigned skill (`0x560267`).
 
+The scripted round limit runs before enemy AI. The round-start
+callback increments the counter and ticks statuses (`0x52b5e0`);
+the enemy wrapper skips readiness if that killed the actor
+(`0x530c6f..0x530cc3`). Readiness (`0x57b5e0`) checks the exact
+enemy ID and round, then emits the authored battle-end event and
+returns before command eligibility, AI RNG, or ATB reset. Bound
+enemies can therefore still trigger the scripted outcome. Seven
+original instruction-path fixtures verified matching and nonmatching
+cases using the native getters and ATB reset with event dispatch stubbed.
+
 The settlement loop (`0x570741..0x57083c`) takes one MT draw for money
 even when both endpoints are equal. It sorts the f32 endpoints,
 interpolates without rounding, then adds the result to the running

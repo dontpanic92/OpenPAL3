@@ -599,6 +599,12 @@ impl BattleSimulation {
             self.tick_actor_statuses(actor_id, &mut events);
             let died_on_turn_start = !self.combatant(actor_id).is_some_and(Combatant::alive);
 
+            if !died_on_turn_start && let Some(outcome) = self.check_round_limit_outcome(actor_id) {
+                self.phase = BattlePhase::Ended(outcome);
+                events.push(CombatEvent::BattleEnded { outcome });
+                break;
+            }
+
             // `Bound` / `Sleep` (snapshotted at turn ready) still skip this turn after ticking
             // and expiring their status, and an actor killed by an `ESTT_BOUT` trigger skips acting.
             if died_on_turn_start || cannot_act {
@@ -644,10 +650,6 @@ impl BattleSimulation {
                 // Native readiness clears ATB even when AI enqueues no action.
                 if let Some(actor) = self.combatant_mut(actor_id) {
                     actor.atb_progress = 0.0;
-                }
-                if let Some(outcome) = self.check_round_limit_outcome(actor_id) {
-                    self.phase = BattlePhase::Ended(outcome);
-                    events.push(CombatEvent::BattleEnded { outcome });
                 }
             }
         }
@@ -988,9 +990,7 @@ impl BattleSimulation {
 
         self.process_reserve_replacements(&mut events);
 
-        let outcome = self
-            .check_round_limit_outcome(actor_id)
-            .unwrap_or_else(|| self.outcome());
+        let outcome = self.outcome();
         if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
             self.advance_chain_wave(&mut events);
             self.phase = BattlePhase::AtbRunning;
@@ -1010,7 +1010,7 @@ impl BattleSimulation {
         Ok(events)
     }
 
-    /// Original `pal4_dump.exe` (`0x0057b5e0..0x0057b665`): after an enemy actor completes a turn,
+    /// Original `pal4_dump.exe` (`0x0057b5e0..0x0057b665`): on enemy readiness, before action selection,
     /// if `giConfigCombatParam` set `round_limit > 0`, and this enemy's `monster_id` and
     /// `action_count` match `(round_limit_monster_id, round_limit)`, end combat immediately
     /// with `round_limit_outcome` (`0 = Defeat`, `1 = Victory`, `2 = Fled`).
@@ -3426,9 +3426,9 @@ mod tests {
 
     #[test]
     fn config_combat_param_round_limit_and_no_synthetic_boss_rage() {
-        // `pal4_dump.exe` (`0x0057b5e0..0x0057b665`): when `round_limit > 0`, after enemy
-        // `round_limit_monster_id` finishes turn `action_count == round_limit`, combat ends
-        // immediately with `round_limit_outcome` (`0=Defeat`, `1=Victory`, `2=Fled`).
+        use super::super::ai::{EAES_NORMAL, EATS_NORMAL};
+        use super::super::catalog::{AiConfigDefinition, AiPropertyDefinition};
+        use super::super::state::ActiveStatus;
         let mut hero = make_combatant(0, CombatSide::Player, 10, 500, 10);
         hero.atb_progress = 0.0;
         let mut boss = make_combatant(1, CombatSide::Enemy, 100, 1000, 20);
@@ -3437,6 +3437,7 @@ mod tests {
         boss.hp = 200; // 20% HP: must NOT gain synthetic rage from removed fake phase shifts
         boss.rage = 0;
         boss.atk_added_rage = 0;
+        boss.ai_type = 1;
         boss.atb_progress = 0.99;
 
         let mut cfg = BattleConfig::default();
@@ -3445,38 +3446,70 @@ mod tests {
         cfg.round_limit_outcome = 0; // Defeat
         cfg.allow_defeat_continue = true;
 
-        let mut sim = BattleSimulation::from_combatants(
-            Rc::new(GameplayCatalog::default()),
-            Rc::new(CombatCatalog::default()),
-            vec![hero, boss],
-            cfg,
+        let mut catalog = CombatCatalog::default();
+        catalog.ai_configs.insert(
+            1,
+            AiConfigDefinition {
+                ai_type: 1,
+                mate_dead: 1.0,
+                enemy_dead: 1.0,
+                ..Default::default()
+            },
         );
+        catalog.ai_properties.insert(
+            (1, EATS_NORMAL, EAES_NORMAL),
+            AiPropertyDefinition {
+                ai_type: 1,
+                team_state: EATS_NORMAL,
+                enemy_state: EAES_NORMAL,
+                normal_atk_rate: 1.0,
+                for_random: 1.0,
+                ..Default::default()
+            },
+        );
+        let catalog = Rc::new(catalog);
+        for bound in [false, true] {
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                catalog.clone(),
+                vec![hero.clone(), boss.clone()],
+                cfg.clone(),
+            );
+            let first = sim.tick(500.0);
+            assert_eq!(sim.combatant(1).unwrap().action_count, 1);
+            assert!(
+                first
+                    .iter()
+                    .any(|e| matches!(e, CombatEvent::AttackPerformed { attacker: 1, .. }))
+            );
+            assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+            assert!(sim.combatant(1).unwrap().rage <= 10);
 
-        // Turn 1 of boss 2601: battle stays Ongoing and boss gets no synthetic +35/+50 rage boost.
-        let _ = sim.tick(500.0);
-        assert_eq!(sim.combatant(1).unwrap().action_count, 1);
-        assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
-        assert!(sim.combatant(1).unwrap().rage <= 10);
-
-        // Turn 2 of boss 2601: triggers `round_limit_outcome == 0` -> Defeat immediately.
-        let mut ended_events = Vec::new();
-        for _ in 0..30 {
-            if let BattlePhase::AwaitingPlayerCommand(pid) = sim.phase {
-                ended_events.extend(sim.submit_command(pid, CombatCommand::Defend).unwrap());
+            let boss = sim.combatant_mut(1).unwrap();
+            boss.atb_progress = 1.0;
+            if bound {
+                boss.statuses.push(ActiveStatus {
+                    kind: StatusKind::Bound,
+                    remaining_turns: 2,
+                    ..Default::default()
+                });
             }
-            ended_events.extend(sim.tick(500.0));
-            if sim.outcome() != BattleOutcome::Ongoing {
-                break;
-            }
+            let mut rng = sim.rng.clone();
+            let events = sim.tick(1.0);
+            assert_eq!(sim.combatant(1).unwrap().action_count, 2);
+            assert_eq!(sim.combatant(1).unwrap().atb_progress, 1.0);
+            assert_eq!(sim.rng.next_u32(), rng.next_u32());
+            assert_eq!(sim.outcome(), BattleOutcome::Defeat);
+            assert!(matches!(
+                events.as_slice(),
+                [
+                    CombatEvent::TurnReady { actor: 1 },
+                    CombatEvent::BattleEnded {
+                        outcome: BattleOutcome::Defeat
+                    }
+                ]
+            ));
         }
-        assert_eq!(sim.combatant(1).unwrap().action_count, 2);
-        assert_eq!(sim.outcome(), BattleOutcome::Defeat);
-        assert!(ended_events.iter().any(|e| matches!(
-            e,
-            CombatEvent::BattleEnded {
-                outcome: BattleOutcome::Defeat
-            }
-        )));
     }
 
     #[test]
