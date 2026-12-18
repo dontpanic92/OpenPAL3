@@ -11,7 +11,7 @@ use crate::{
             trial::{self, StoryBattleTrial},
         },
         directors::SceneManagerExtensions,
-        ghost_hunt::{GhostHuntArena, SHADOW_TOOL},
+        ghost_hunt::{CLAMP_TOOL, GhostHuntArena, SHADOW_TOOL},
         loaders::stats::StatsData,
         minigames::{
             APPRAISAL_PAIRS, AppraisalPhase, AppraisalSession, HideAndSeekOutcome,
@@ -654,17 +654,14 @@ impl AdventureDirectorProps {
         let scene = arena.scene();
         scene.set_active(advance);
         let counters = arena.round_counters();
-        let held = self
-            .sce_vm
-            .global_state()
-            .persistent_state()
-            .inventory()
-            .quantity(SHADOW_TOOL)
-            .max(0);
+        let held = {
+            let state = self.sce_vm.global_state().persistent_state();
+            [CLAMP_TOOL, SHADOW_TOOL].map(|item| (item, state.inventory().quantity(item).max(0)))
+        };
         let ui = self.ui.ui();
         let mut start = false;
         let mut retry = false;
-        let mut use_tool = false;
+        let mut use_tool = None;
         let exit = ui
             .window("捉鬼小游戏（操作预览）")
             .always_auto_resize(true)
@@ -686,12 +683,16 @@ impl AdventureDirectorProps {
                             seconds % 60
                         ));
                         let stats = self.sce_vm.state().asset_mgr().stats_data();
-                        let name = stats
-                            .item(SHADOW_TOOL)
-                            .map_or("6705", |item| item.name.as_str());
-                        ui.disabled(held == 0 || !cfg!(vulkan), || {
-                            use_tool = ui.button(format!("使用{name}（{held}）"));
-                        });
+                        for (item, held) in held {
+                            let Some(definition) = stats.item(item) else {
+                                continue;
+                            };
+                            ui.disabled(held == 0 || (item == SHADOW_TOOL && !cfg!(vulkan)), || {
+                                if ui.button(format!("使用{}（{held}）", definition.name)) {
+                                    use_tool = Some(item);
+                                }
+                            });
+                        }
                     }
                 }
                 ui.same_line();
@@ -721,11 +722,26 @@ impl AdventureDirectorProps {
         } else if counters.is_some_and(|(seconds, health)| seconds > 0 && health > 0) {
             let direction = get_moving_direction(self.input_engine.clone(), scene);
             arena.update_player(direction, delta_sec);
+            let clamp_triggered = arena.update_ghosts(delta_sec);
+            let assets = self.sce_vm.state().asset_mgr().clone();
             let state = self.sce_vm.global_state_mut();
+            if clamp_triggered {
+                let _ = state.play_sound_with_count("wd047", 1);
+            }
             let defeated = arena.update_contact(delta_sec);
-            if use_tool && !defeated {
-                let spent = arena.use_shadow_tool(state.persistent_state_mut().inventory_mut());
-                if spent {
+            if !defeated {
+                let mirror_used = {
+                    let mut persistent = state.persistent_state_mut();
+                    match use_tool {
+                        Some(CLAMP_TOOL) => {
+                            arena.place_clamp(&assets, persistent.inventory_mut());
+                            false
+                        }
+                        Some(SHADOW_TOOL) => arena.use_shadow_tool(persistent.inventory_mut()),
+                        _ => false,
+                    }
+                };
+                if mirror_used {
                     let _ = state.play_sound_with_count("wd048", 1);
                 }
             }
