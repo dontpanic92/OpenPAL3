@@ -9006,6 +9006,17 @@ The shipped-task regression verifies that the combat scene entity
 publishes these translations and holds the last destination between
 tasks and after Stop. Clump face-target rotation remains separate.
 
+Cylinder Position getter/setter `0x0060c7c0` / `0x0060c870` operate on
+the cylinder data vector at `+0x24` through `0x00642d20`; reset
+`0x0060c4c0` reapplies the authored vector. SequnceAnimObject uses
+billboard data `+0x1c` via `0x00615730` / `0x00615800`, and
+`0x00615360` restores the authored position. Original tasks and
+adapter/reset routines executed with graphics rebuild calls bypassed
+produced Y `341 -> 228.5 -> 3.5` for H_090 (velocity) and
+`15 -> 29.583332 -> 50` for H_401_X01_1 (absolute), with the same
+position after Stop and the initial position after reset. Combat
+mesh regressions exercise both shipped bindings.
+
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
 `[-29.618946, 27.726595, 361]` at 60 seconds and
