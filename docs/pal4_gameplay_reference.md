@@ -9316,3 +9316,15 @@ store (`0x56159f`, `0x561700`). They are not raw MT modulo picks.
 Native probes matched 10,000 picks on both paths and seven branch
 fixtures. Seed 1 distinguishes the wide assigned comparison from the
 rounded weakest comparison at threshold bits `0x3f7b645b`.
+
+### Grade bonus items use a different upper endpoint
+
+The previously unidentified MT caller at `0x570c2a` picks a
+settlement bonus item from a `Property.PRIZE_LEVEL` tier. All 14
+grade-bonus pick sites truncate a wide interpolation from zero to
+`count - 1`, unlike the AI target picker, which uses `count`. For a
+two-item tier the original always selects the first item, and even a
+one-item tier still consumes a draw. Executing 10,000 picks across the
+14 native sites matched the index calculation, including singleton
+tiers. The runtime skips missing tiers rather than indexing an empty
+pool; monster money and drop sampling were not changed.

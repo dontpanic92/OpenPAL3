@@ -292,7 +292,9 @@ impl BattleSettlement {
             for &tier in grade.prize_level_tiers() {
                 if let Some(pool) = sim.catalog.prize_properties.get(&tier) {
                     if !pool.is_empty() {
-                        let idx = (sim.rng.next_u32() as usize) % pool.len();
+                        // Native interpolates to count - 1 before truncating, even for one item.
+                        let idx = (sim.rng.next_probability_wide() * (pool.len() - 1) as f32 as f64)
+                            as usize;
                         raw_bonus_items.push((pool[idx], 1));
                     }
                 }
@@ -762,6 +764,7 @@ mod tests {
         for tier in 1..=6 {
             catalog.prize_properties.insert(tier, vec![9000 + tier]);
         }
+        catalog.prize_properties.insert(4, vec![9004, 9104, 9204]);
         catalog.monsters.insert(
             2500,
             MonsterDefinition {
@@ -871,13 +874,14 @@ mod tests {
 
         // Normal combat -> Special grade: 6 prize tiers [4,3,2,1,5,6], 1.9x money/EXP, level-up learns stunt 7001.
         let mut sim_normal = make_sim(false);
+        sim_normal.rng = crate::openpal4::combat::CombatRng::new(1);
         let mut sett = BattleSettlement::compute(&mut sim_normal);
         assert_eq!(sett.grade, CombatGrade::Special);
         assert_eq!(sett.money_gained, 190);
         assert_eq!(
             sett.grade_bonus_items,
             vec![
-                (9004, 1),
+                (9104, 1),
                 (9003, 1),
                 (9002, 1),
                 (9001, 1),
@@ -885,6 +889,7 @@ mod tests {
                 (9006, 1)
             ]
         );
+        assert_eq!(sim_normal.rng.next_u32(), 3_989_107_140);
         let mut ps = Pal4PersistentState::new("OpenPAL4".to_string());
         sett.apply_to_persistent_state(&sim_normal, &mut ps, &gameplay);
         assert_eq!(ps.player(0).unwrap().level, 2);
