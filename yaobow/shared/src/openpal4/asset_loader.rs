@@ -131,6 +131,10 @@ impl AssetLoader {
         self.combat_random.for_battle(seed_override)
     }
 
+    pub(crate) fn open_help(&self) {
+        self.combat_random.open_help();
+    }
+
     pub fn audio_engine(&self) -> Rc<dyn AudioEngine> {
         Rc::new(SoundEngine {
             engine: self.audio_engine.clone(),

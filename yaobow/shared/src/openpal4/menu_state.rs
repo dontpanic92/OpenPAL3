@@ -876,6 +876,9 @@ impl IPal4MenuStateImpl for Pal4MenuState {
     }
 
     fn set_help_open(&self, open: bool) {
+        if open && let Some(loader) = self.loader.borrow().as_ref() {
+            loader.open_help();
+        }
         self.session.borrow().set_help_open(open);
     }
 

@@ -1,7 +1,6 @@
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, RefCell},
     rc::Rc,
-    time::Instant,
 };
 
 /// Native PAL4 MT19937 with the original 69069 seed recurrence.
@@ -26,45 +25,74 @@ impl Clone for CombatRng {
 }
 
 pub(crate) struct LiveCombatRandom {
-    started: Instant,
-    stream: OnceCell<CombatRng>,
+    stream: CombatRng,
+    help_initialized: Cell<bool>,
 }
 
 impl LiveCombatRandom {
     pub(crate) fn new() -> Self {
+        Self::with_seed(Self::ticks())
+    }
+
+    fn with_seed(seed: u32) -> Self {
         Self {
-            started: Instant::now(),
-            stream: OnceCell::new(),
+            stream: CombatRng::new(seed as u64),
+            help_initialized: Cell::new(false),
         }
     }
 
     pub(crate) fn for_battle(&self, seed_override: Option<u64>) -> CombatRng {
-        self.select_stream(seed_override, || self.started.elapsed().as_millis() as u32)
-    }
-
-    pub(super) fn select_stream(
-        &self,
-        seed_override: Option<u64>,
-        ticks: impl FnOnce() -> u32,
-    ) -> CombatRng {
         if let Some(seed) = seed_override {
             return CombatRng::new(seed);
         }
-        let rng = self.stream.get_or_init(|| CombatRng::new(ticks() as u64));
-        CombatRng { mt: rng.mt.clone() }
+        CombatRng {
+            mt: self.stream.mt.clone(),
+        }
+    }
+
+    pub(crate) fn open_help(&self) {
+        self.seed_on_first_help(Self::ticks);
+    }
+
+    #[cfg(windows)]
+    fn ticks() -> u32 {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeGetTime() -> u32;
+        }
+        unsafe { timeGetTime() }
+    }
+
+    #[cfg(not(windows))]
+    fn ticks() -> u32 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u32
+    }
+
+    fn seed_on_first_help(&self, ticks: impl FnOnce() -> u32) {
+        if !self.help_initialized.replace(true) {
+            *self.stream.mt.borrow_mut() = MtState::seeded(ticks());
+        }
+    }
+}
+
+impl MtState {
+    fn seeded(seed: u32) -> Self {
+        let mut state = [0; 624];
+        state[0] = seed;
+        for i in 1..624 {
+            state[i] = state[i - 1].wrapping_mul(69069);
+        }
+        Self { state, index: 624 }
     }
 }
 
 impl CombatRng {
     pub fn new(seed: u64) -> Self {
-        let mut state = [0; 624];
-        state[0] = seed as u32;
-        for i in 1..624 {
-            state[i] = state[i - 1].wrapping_mul(69069);
-        }
-
         Self {
-            mt: Rc::new(RefCell::new(MtState { state, index: 624 })),
+            mt: Rc::new(RefCell::new(MtState::seeded(seed as u32))),
         }
     }
 
@@ -127,25 +155,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_combat_stream_initializes_once_and_explicit_seeds_stay_isolated() {
-        let owner = LiveCombatRandom::new();
-        let unexpected_clock = || panic!("MT clock must only be sampled on first unseeded use");
-        assert_eq!(
-            owner.select_stream(Some(42), unexpected_clock).next_u32(),
-            2_205_006_796
-        );
+    fn live_combat_stream_continues_across_battles_and_explicit_seeds_stay_isolated() {
+        let owner = LiveCombatRandom::with_seed(1);
+        assert_eq!(owner.for_battle(Some(42)).next_u32(), 2_205_006_796);
         {
-            let mut first_battle = owner.select_stream(None, || 1);
+            let mut first_battle = owner.for_battle(None);
             assert_eq!(first_battle.next_u32(), 3_796_174_982);
-            assert_eq!(
-                owner.select_stream(Some(42), unexpected_clock).next_u32(),
-                2_205_006_796
-            );
+            assert_eq!(owner.for_battle(Some(42)).next_u32(), 2_205_006_796);
         }
-        let mut next_battle = owner.select_stream(None, unexpected_clock);
+        let mut next_battle = owner.for_battle(None);
         assert_eq!(next_battle.next_u32(), 4_182_529_786);
         assert_eq!(next_battle.clone().next_u32(), 2_180_050_607);
         assert_eq!(next_battle.next_u32(), 2_180_050_607);
+    }
+
+    #[test]
+    fn first_help_open_reseeds_existing_live_handles_only() {
+        let owner = LiveCombatRandom::with_seed(1);
+        let mut live = owner.for_battle(None);
+        let mut isolated = owner.for_battle(Some(1));
+        assert_eq!(live.next_u32(), isolated.next_u32());
+
+        owner.seed_on_first_help(|| 42);
+        assert_eq!(live.next_u32(), 2_205_006_796);
+        assert_eq!(isolated.next_u32(), 4_182_529_786);
+
+        owner.seed_on_first_help(|| panic!("reopening Help cannot reseed MT"));
+        let mut next = owner.for_battle(None);
+        assert_eq!(next.next_u32(), 3_208_168_527);
+    }
+
+    #[test]
+    fn help_opened_before_first_battle_supplies_its_seed() {
+        let owner = LiveCombatRandom::with_seed(1);
+        owner.seed_on_first_help(|| 42);
+        assert_eq!(owner.for_battle(None).next_u32(), 2_205_006_796);
     }
 
     #[test]

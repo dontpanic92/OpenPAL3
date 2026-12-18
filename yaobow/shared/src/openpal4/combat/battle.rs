@@ -5675,7 +5675,7 @@ mod tests {
             .unwrap()
         };
 
-        let live_rng = owner.select_stream(None, || 1);
+        let live_rng = owner.for_battle(None);
         let mut expected = live_rng.clone();
         let first = start(live_rng);
         for _ in 0..=first.combatants.len() {

@@ -9269,11 +9269,26 @@ Yaobow keeps an MT stream on the PAL4 asset loader and supplies it to
 unseeded live battles before initial status and ATB setup. Explicitly
 seeded battles and standalone simulations retain independent streams.
 This MT is separate from the CRT used by scripts and effects.
-Yaobow approximates first use by seeding on the first unseeded live
-battle with the low 32 bits of monotonic milliseconds since loader
-creation. The original factory's first-use timing, the `timeGetTime`
-clock origin, and the ordering of other native MT reseeds are not
-reproduced by this change.
+Original startup calls window initialization at `0x40b153` (MT seed
+`0x409b6d`), then game initialization at `0x40b162`. Game initialization
+creates the combat singleton at `0x5b53fd -> 0x574180`; its constructor
+reaches `CombatNSkill` through `0x574292 -> 0x5279b0 -> 0x528590`,
+replacing the window seed before play starts. Yaobow seeds at PAL4
+asset-loader creation rather than first battle, modeling the effective
+startup seed rather than the transient window seed. Windows uses the
+original `timeGetTime` API; other platforms use the low 32 bits of Unix
+wall-clock milliseconds as a fallback.
+
+The other verified MT reseed is in the `HelpWindow` constructor
+(`0x4a7010`, seed call `0x4a7085`). The show handler (`0x4a7240`)
+requests creation through `0x4a9aa0` only when the manager lacks the
+named instance. `0x4be610` calls the registered constructor and stores
+the result; closing and reopening a cached window do not seed again.
+Native execution of the seed site with a clock value of 42 produced
+`2205006796` followed by `3208168527`. Yaobow reseeds the shared MT on
+the first Help open per loader, even if a live battle already used it,
+without affecting isolated battle seeds. If Help opens before the
+first battle, the battle uses the reseeded stream.
 
 ### Protection uses the defender's favor and native rounding
 
