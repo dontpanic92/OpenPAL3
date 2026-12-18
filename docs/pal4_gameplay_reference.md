@@ -8309,8 +8309,13 @@ finished at the start of its poll (`0x005ec0f2`): a finite embedded
 child keeps its objects for the tick that finishes the last task,
 tears down on the next tick, and prepares on the following tick if
 looping. Yaobow now uses this poll for finite embedded groups instead
-of a duration estimate; top-level combat and indefinite ownership
-remain separate. An enclosing effect reset can also
+of a duration estimate. A combat one-shot created with repeat count 1
+(`0x00529d55` / `0x0055a79b`) uses the same root manager via
+`0x0053dbe0` → `0x0062f430`. A native manager probe observed the last
+task update, then child teardown before the object pass, then root
+release on the following manager tick. Finite one-shot combat roots
+now follow those same boundaries. Looping and indefinite combat owner
+behavior remain separate. An enclosing effect reset can also
 re-prepare the child through its reset virtual (`0x0060f9d4`). Each
 preparation applies the child's authored `CameraStart` draw even though
 Play subsequently copies the parent's permission. Native callback

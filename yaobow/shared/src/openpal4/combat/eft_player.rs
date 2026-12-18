@@ -1297,14 +1297,27 @@ impl EftCombatPlayer {
         };
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
-            let camera_start = out.camera_writes.len();
-            update_instance(inst, dt, cam_right, cam_up, &mut out, None);
-
             let has_looping_track = inst
                 .effect
                 .tasks
                 .iter()
                 .any(|t| matches!(t.kind, EftTaskKind::Track { looping: true, .. }));
+            let auto_retire = !(inst.non_blocking && (inst.duration <= 0.0 || has_looping_track));
+            let finite_one_shot = auto_retire && !inst.looping && has_finite_task_group(inst);
+            if finite_one_shot && inst.drain.is_none() {
+                if !inst.prepared {
+                    finished_indices.push(inst_idx);
+                    continue;
+                }
+                if task_group_finished(inst) {
+                    complete_task_group(inst, out.active_camera);
+                    continue;
+                }
+            }
+
+            let camera_start = out.camera_writes.len();
+            update_instance(inst, dt, cam_right, cam_up, &mut out, None);
+
             if inst.drain.is_some() {
                 if drain_finished(inst) {
                     stop_instance_cameras(inst, out.active_camera);
@@ -1320,10 +1333,11 @@ impl EftCombatPlayer {
                     inst.age %= inst.duration;
                     inst.task_clocks.fill(EftTaskClock::default());
                 }
-            } else if inst.age >= inst.duration
+            } else if !finite_one_shot
+                && auto_retire
+                && inst.age >= inst.duration
                 && tasks_allow_retirement(inst)
                 && !has_draining_children(inst)
-                && !(inst.non_blocking && (inst.duration <= 0.0 || has_looping_track))
             {
                 stop_instance_cameras(inst, out.active_camera);
                 out.camera_writes.truncate(camera_start);
@@ -1588,6 +1602,23 @@ fn tasks_allow_retirement(inst: &ActiveEftInstance) -> bool {
         .iter()
         .all(|clock| clock.finished_at.is_some())
         || inst.effect.tasks.iter().any(task_runs_until_stopped)
+}
+
+fn has_finite_task_group(inst: &ActiveEftInstance) -> bool {
+    !inst.task_clocks.is_empty() && !inst.effect.tasks.iter().any(task_runs_until_stopped)
+}
+
+fn task_group_finished(inst: &ActiveEftInstance) -> bool {
+    inst.task_clocks
+        .iter()
+        .all(|clock| clock.finished_at.is_some())
+        && !has_draining_children(inst)
+}
+
+fn complete_task_group(inst: &mut ActiveEftInstance, camera: &mut Option<EftCameraPose>) {
+    stop_instance_cameras(inst, camera);
+    hide_instance(inst);
+    inst.prepared = false;
 }
 
 fn has_draining_children(inst: &ActiveEftInstance) -> bool {
@@ -2480,20 +2511,10 @@ fn update_instance(
                     }
                     continue;
                 }
-                let finite_group = !sub.task_clocks.is_empty()
-                    && !sub.effect.tasks.iter().any(task_runs_until_stopped);
+                let finite_group = has_finite_task_group(sub);
                 // Native groups count only tasks already complete at the start of the poll.
-                if finite_group
-                    && sub.drain.is_none()
-                    && sub
-                        .task_clocks
-                        .iter()
-                        .all(|clock| clock.finished_at.is_some())
-                    && !has_draining_children(sub)
-                {
-                    stop_instance_cameras(sub, out.active_camera);
-                    hide_instance(sub);
-                    sub.prepared = false;
+                if finite_group && sub.drain.is_none() && task_group_finished(sub) {
+                    complete_task_group(sub, out.active_camera);
                     continue;
                 }
                 let camera_start = out.camera_writes.len();
@@ -2512,10 +2533,8 @@ fn update_instance(
                     && tasks_allow_retirement(sub)
                     && !has_draining_children(sub)
                 {
-                    stop_instance_cameras(sub, out.active_camera);
                     out.camera_writes.truncate(camera_start);
-                    hide_instance(sub);
-                    sub.prepared = false;
+                    complete_task_group(sub, out.active_camera);
                 }
             } else {
                 stop_instance_cameras(sub, out.active_camera);
@@ -5594,6 +5613,27 @@ mod tests {
     }
 
     #[test]
+    fn eft_finite_combat_root_detaches_then_releases_without_waiting_for_estimate() {
+        let mut player = nested_sub_effect_player();
+        let mut root = player.active[0].objects[0].sub_instance.take().unwrap();
+        root.duration = 10.0;
+        Rc::make_mut(&mut root.effect).tasks[0].expect_time = 0.0;
+        player.active[0] = *root;
+
+        player.update(0.125); // Start
+        player.update(0.125); // Finish the final task
+        assert_eq!(player.collect_sprites().len(), 1);
+        assert_eq!(player.active_count(), 1);
+
+        player.update(0.125); // Tear down the group before objects update
+        assert!(player.collect_sprites().is_empty());
+        assert_eq!(player.active_count(), 1);
+
+        player.update(0.125); // Release the one-shot root
+        assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
     fn eft_embedded_replay_draws_only_when_repreparing_on_the_shared_stream() {
         let random = Rc::new(crate::openpal4::random::Pal4CrtRandom::new());
         random.set_seed_override(Some(0));
@@ -5705,8 +5745,10 @@ mod tests {
             "stop's own running clock starts after startup"
         );
         player.update(0.25);
-        assert_eq!(player.active_count(), 0);
         assert!(player.collect_sprites().is_empty());
+        player.update(0.0); // Complete the parent task group.
+        player.update(0.0); // Release the parent root.
+        assert_eq!(player.active_count(), 0);
     }
 
     #[test]
@@ -5851,6 +5893,9 @@ mod tests {
         player.update(0.75);
         assert_eq!(player.active_count(), 1);
         player.update(0.25);
+        assert!(player.collect_sprites().is_empty());
+        player.update(0.0);
+        player.update(0.0);
         assert_eq!(player.active_count(), 0);
     }
 
@@ -5913,6 +5958,10 @@ mod tests {
             "zero-duration tasks still need a running update"
         );
         player.update(0.125);
+        assert_eq!(player.active_count(), 1, "the last task just finished");
+        player.update(0.0);
+        assert_eq!(player.active_count(), 1, "the root is still registered");
+        player.update(0.0);
         assert_eq!(player.active_count(), 0);
     }
 
@@ -7382,6 +7431,14 @@ mod tests {
             incress: false,
             time: 1.0,
         };
+        effect.tasks.push(EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 10.0,
+            expect_time: 0.0,
+            kind: EftTaskKind::HideObj,
+        });
+        instance.task_clocks.push(EftTaskClock::default());
         let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
             unreachable!()
         };
