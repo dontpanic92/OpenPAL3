@@ -688,27 +688,28 @@ pub fn render_combat_hud(
     // 3D arena raycast picking (only when cursor is in the 3D playfield, away from bottom HUD & right strip).
     let in_playfield = !ending && my > 64.0 && my < h - 140.0 && mx < w - 260.0;
     if in_playfield {
-        let (side_filter, alive_only) = if let Some(spec) = pick_spec {
-            (Some(spec.side), spec.alive_only)
-        } else if waiting_actor.is_some() {
-            (Some(CombatSide::Enemy), true)
-        } else {
-            (None, true)
-        };
+        let candidates = sim.combatants.iter().filter(|c| {
+            if let Some(spec) = pick_spec {
+                is_valid_pick_target(c, spec)
+            } else {
+                (waiting_actor.is_none() || c.side == CombatSide::Enemy)
+                    && !c.fled
+                    && if c.side == CombatSide::Enemy {
+                        c.is_targetable()
+                    } else {
+                        c.alive()
+                    }
+            }
+        });
         if let Some(ray_id) =
-            pres.pick_actor_at_screen(mx / w, my / h, aspect, side_filter, alive_only)
+            pres.pick_actor_at_screen(mx / w, my / h, aspect, candidates.map(|c| c.id))
         {
-            let ray_valid = sim
-                .combatant(ray_id)
-                .is_some_and(|c| !c.fled && (c.side != CombatSide::Enemy || c.is_targetable()));
-            if ray_valid {
-                hovered_target = Some(ray_id);
-                if clicked
-                    && (pick_spec.is_some()
-                        || (waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root))
-                {
-                    picked_target = Some(ray_id);
-                }
+            hovered_target = Some(ray_id);
+            if clicked
+                && (pick_spec.is_some()
+                    || (waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root))
+            {
+                picked_target = Some(ray_id);
             }
         }
     }

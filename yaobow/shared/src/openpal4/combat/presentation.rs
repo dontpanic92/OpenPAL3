@@ -9,12 +9,13 @@ use mini_fs::MiniFs;
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, Codec},
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
-    math::{Transform, Vec2, Vec3},
+    math::{Mat44, Transform, Vec2, Vec3},
     rendering::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram, TextureStore,
         VertexBuffer, VertexComponents,
     },
-    scene::{CoreEntity, CoreScene},
+    scene::{Camera, CoreEntity, CoreScene},
+    utils::ray_casting::RayCaster,
 };
 
 use super::{
@@ -347,6 +348,7 @@ struct ActorVisual {
     model_name: String,
     last_clip: String,
     entity: ComRc<IEntity>,
+    pick_mesh: RayCaster,
     anim: Option<ComRc<IPal4ActorAnimationController>>,
     /// Active alternate action model created by native `cbRole::playAction`
     /// (`pal4_dump.exe` `0x5391e0..0x539390`) when `<clip>.anm` lives in
@@ -722,10 +724,13 @@ impl CombatPresentation {
             };
 
             let entity_name = format!("combat_{:?}_{}", c.side, c.id);
-            let Ok(entity) = self
+            let Ok((entity, pick_mesh)) = self
                 .loader
-                .load_actor(&entity_name, &model_name, Some("Z01"))
-                .or_else(|_| self.loader.load_actor(&entity_name, &model_name, None))
+                .load_combat_actor(&entity_name, &model_name, Some("Z01"))
+                .or_else(|_| {
+                    self.loader
+                        .load_combat_actor(&entity_name, &model_name, None)
+                })
             else {
                 log::warn!(
                     "CombatPresentation: failed to load actor model '{}' for '{}'",
@@ -844,6 +849,7 @@ impl CombatPresentation {
                     model_name,
                     last_clip: String::new(),
                     entity,
+                    pick_mesh,
                     anim,
                     alt_model: None,
                     home_pos,
@@ -2471,6 +2477,23 @@ impl CombatPresentation {
         (right, cross3(right, forward), forward)
     }
 
+    fn camera_projection_scale(&self, aspect: f32) -> (f32, f32) {
+        let camera = self.scene.camera();
+        let aspect = aspect.max(0.1);
+        let scale = |p: &Mat44| (p[0][0], p[1][1]);
+        if (camera.aspect() - aspect).abs() < f32::EPSILON {
+            scale(camera.projection_matrix())
+        } else {
+            let resized = Camera::new_with_params(
+                camera.fov43(),
+                aspect,
+                camera.near_clip(),
+                camera.far_clip(),
+            );
+            scale(resized.projection_matrix())
+        }
+    }
+
     /// Projects a 3D world position through the active combat camera into
     /// normalized screen coordinates `(0..1, 0..1)` assuming a 4:3 viewport.
     pub fn project_world_to_norm(&self, world_pos: Vec3) -> Option<(f32, f32)> {
@@ -2494,10 +2517,9 @@ impl CombatPresentation {
         }
         let x = dot3(rel, right);
         let y = dot3(rel, up);
-        let tan_half_fov = (45.0_f32 * 0.5).to_radians().tan();
-        let aspect = aspect.max(0.1);
-        let ndc_x = x / (z * tan_half_fov * aspect);
-        let ndc_y = y / (z * tan_half_fov);
+        let (scale_x, scale_y) = self.camera_projection_scale(aspect);
+        let ndc_x = x * scale_x / z;
+        let ndc_y = y * scale_y / z;
         if ndc_x.abs() > 1.2 || ndc_y.abs() > 1.2 {
             return None;
         }
@@ -2517,77 +2539,51 @@ impl CombatPresentation {
         self.project_world_to_norm_aspect(Vec3::new(pos.x, pos.y + y_offset, pos.z), aspect)
     }
 
-    /// True 3D camera ray-cylinder picking against arena actors.
-    /// Returns the closest intersected actor along the ray matching `side_filter`
-    /// and `alive_only` (`false` for revive skills/items per `cbSelectPickActorIt`).
+    /// Returns the first eligible clump hit in selector order (`0x53b5f0`).
     pub fn pick_actor_at_screen(
         &self,
         norm_x: f32,
         norm_y: f32,
         aspect: f32,
-        side_filter: Option<CombatSide>,
-        alive_only: bool,
+        mut candidates: impl Iterator<Item = CombatantId>,
     ) -> Option<CombatantId> {
-        let eye = self.cam_pos;
         let (right, up, forward) = self.camera_axes();
 
-        let tan_half_fov = (45.0_f32 * 0.5).to_radians().tan();
-        let aspect = aspect.max(0.1);
-        let ndc_x = norm_x * 2.0 - 1.0;
-        let ndc_y = 1.0 - norm_y * 2.0;
+        let (scale_x, scale_y) = self.camera_projection_scale(aspect);
+        let ray_dir = Vec3::add(
+            &Vec3::add(
+                &forward,
+                &Vec3::scalar_mul((norm_x * 2. - 1.) / scale_x, &right),
+            ),
+            &Vec3::scalar_mul((1. - norm_y * 2.) / scale_y, &up),
+        );
+        let camera = self.scene.camera();
+        let length = camera.far_clip() - camera.near_clip();
+        let start = Vec3::add(
+            &self.cam_pos,
+            &Vec3::scalar_mul(camera.near_clip(), &ray_dir),
+        );
+        let next = Vec3::add(&start, &ray_dir);
 
-        let ray_dir = normalize3(Vec3::new(
-            forward.x + right.x * ndc_x * tan_half_fov * aspect + up.x * ndc_y * tan_half_fov,
-            forward.y + right.y * ndc_x * tan_half_fov * aspect + up.y * ndc_y * tan_half_fov,
-            forward.z + right.z * ndc_x * tan_half_fov * aspect + up.z * ndc_y * tan_half_fov,
-        ));
-
-        const PICK_RADIUS: f32 = 30.0;
-        const PICK_HEIGHT: f32 = 88.0;
-
-        let mut best: Option<(CombatantId, f32)> = None;
-        for (&id, actor) in &self.actors {
-            if alive_only && actor.dead {
-                continue;
-            }
-            if let Some(side) = side_filter {
-                if actor.side != side {
-                    continue;
-                }
-            }
-            let pos = actor.entity.transform().borrow().position();
-            // Intersect ray with vertical cylinder centered at `(pos.x, pos.z)` with `y in [pos.y, pos.y + PICK_HEIGHT]`.
-            let oc_x = eye.x - pos.x;
-            let oc_z = eye.z - pos.z;
-            let a = ray_dir.x * ray_dir.x + ray_dir.z * ray_dir.z;
-            if a < 1e-6 {
-                continue;
-            }
-            let b = 2.0 * (oc_x * ray_dir.x + oc_z * ray_dir.z);
-            let c = oc_x * oc_x + oc_z * oc_z - PICK_RADIUS * PICK_RADIUS;
-            let disc = b * b - 4.0 * a * c;
-            if disc < 0.0 {
-                continue;
-            }
-            let sqrt_d = disc.sqrt();
-            let t0 = (-b - sqrt_d) / (2.0 * a);
-            let t1 = (-b + sqrt_d) / (2.0 * a);
-            let hit_t = if t0 > 1.0 {
-                t0
-            } else if t1 > 1.0 {
-                t1
-            } else {
-                continue;
+        candidates.find(|id| {
+            let Some(actor) = self.actors.get(id) else {
+                return false;
             };
-            let hit_y = eye.y + ray_dir.y * hit_t;
-            if hit_y < pos.y - 6.0 || hit_y > pos.y + PICK_HEIGHT {
-                continue;
+            let inverse = Mat44::inversed(actor.entity.transform().borrow().matrix());
+            let origin = Vec3::crossed_mat(&start, &inverse);
+            let dir = Vec3::sub(&Vec3::crossed_mat(&next, &inverse), &origin);
+            if self
+                .loader
+                .actor_local_bounds(&actor.model_name)
+                .is_some_and(|(lo, hi)| !pick_ray_intersects_bounds(origin, dir, lo, hi, length))
+            {
+                return false;
             }
-            if best.is_none_or(|(_, best_t)| hit_t < best_t) {
-                best = Some((id, hit_t));
-            }
-        }
-        best.map(|(id, _)| id)
+            actor
+                .pick_mesh
+                .cast_ray(&origin, &dir)
+                .is_some_and(|t| t <= length)
+        })
     }
 
     fn update_target_ring(&mut self) {
@@ -4111,6 +4107,30 @@ const DEFAULT_ACTOR_HEAD_HEIGHT: f32 = 115.0;
 /// (`pal4_dump.exe` `0x52b3cb`, float constant at `0x842e54` = `20.0`).
 const TARGET_OM03_HEAD_OFFSET: f32 = 20.0;
 
+fn pick_ray_intersects_bounds(origin: Vec3, dir: Vec3, lo: Vec3, hi: Vec3, length: f32) -> bool {
+    let (mut near, mut far) = (0_f32, length);
+    for (origin, dir, lo, hi) in [
+        (origin.x, dir.x, lo.x, hi.x),
+        (origin.y, dir.y, lo.y, hi.y),
+        (origin.z, dir.z, lo.z, hi.z),
+    ] {
+        if dir == 0. {
+            if origin < lo || origin > hi {
+                return false;
+            }
+            continue;
+        }
+        let a = (lo - origin) / dir;
+        let b = (hi - origin) / dir;
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+        if far < near {
+            return false;
+        }
+    }
+    true
+}
+
 fn eft_ground_frame(transform: &Transform) -> (Vec3, Vec3) {
     let pos = transform.position();
     let anchor = Vec3::new(pos.x, 2., pos.z);
@@ -4662,6 +4682,28 @@ mod tests {
             .borrow_mut()
             .set_position(&Vec3::new(10., 25., -30.));
         let (_, max) = loader.actor_local_bounds("101").unwrap();
+        presentation.cam_pos = Vec3::new(10., 65., 180.);
+        presentation.cam_target = Vec3::new(10., 65., -30.);
+        assert_eq!(
+            presentation.pick_actor_at_screen(0.5, 0.5, 4. / 3., [1].into_iter()),
+            Some(1)
+        );
+        presentation.cam_pos.x += 25.;
+        presentation.cam_target.x += 25.;
+        assert_eq!(
+            presentation.pick_actor_at_screen(0.5, 0.5, 4. / 3., [1].into_iter()),
+            None,
+            "a ray inside the old selection cylinder can miss the actual model"
+        );
+        presentation.cam_pos.x = -60.;
+        presentation.cam_target.x = -60.;
+        let screen_x = 0.5 + 0.5 * (70. / 210.) / (22.5_f32.to_radians().tan());
+        assert_eq!(
+            presentation.pick_actor_at_screen(screen_x, 0.5, 4. / 3., [1].into_iter()),
+            Some(1),
+            "picking must use the rendered horizontal field of view"
+        );
+
         presentation.set_highlighted_target(Some(1));
         presentation.update_target_ring();
         presentation.eft_player.update(0.1);

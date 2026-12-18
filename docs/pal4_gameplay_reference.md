@@ -8369,8 +8369,11 @@ uniform scale. Party actors use unit scale. Selector exit
 (`0x0053b5a0`) deselects the actor and clears its stored target; Yaobow
 keeps pointer and keyboard confirmation on the same selected actor and
 clears the marker when leaving target selection. Pointer hit geometry
-is still different: the original queries atomic triangle intersections
-(`0x005f9180` → `0x007a4bd0`), not a fixed cylinder.
+uses atomic triangle intersections (`0x005f9180` → `0x007a4bd0`), not
+a fixed cylinder. Yaobow casts through the rendered camera projection
+against the loaded clump triangles, with a clump-local bounds precheck.
+Overlapping actor priority and pointer behavior still need a live
+original comparison.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

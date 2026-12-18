@@ -23,7 +23,7 @@ use radiance::{
     math::{Mat44, Vec3},
     rendering::{ComponentFactory, Sprite},
     scene::CoreScene,
-    utils::SeekRead,
+    utils::{SeekRead, ray_casting::RayCaster},
 };
 
 use crate::{
@@ -368,6 +368,28 @@ impl AssetLoader {
         actor_name: &str,
         default_act: Option<&str>,
     ) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_actor_impl(entity_name, actor_name, default_act, None)
+    }
+
+    pub(super) fn load_combat_actor(
+        self: &Rc<Self>,
+        entity_name: &str,
+        actor_name: &str,
+        default_act: Option<&str>,
+    ) -> anyhow::Result<(ComRc<IEntity>, RayCaster)> {
+        let mut pick_mesh = RayCaster::new();
+        let entity =
+            self.load_actor_impl(entity_name, actor_name, default_act, Some(&mut pick_mesh))?;
+        Ok((entity, pick_mesh))
+    }
+
+    fn load_actor_impl(
+        self: &Rc<Self>,
+        entity_name: &str,
+        actor_name: &str,
+        default_act: Option<&str>,
+        pick_mesh: Option<&mut RayCaster>,
+    ) -> anyhow::Result<ComRc<IEntity>> {
         let model_path = format!("/gamedata/PALActor/{}/{}.dff", actor_name, actor_name);
         let bytes = self
             .vfs
@@ -382,6 +404,9 @@ impl AssetLoader {
             self.actor_local_bounds
                 .borrow_mut()
                 .insert(actor_name.to_owned(), bounds);
+        }
+        if let Some(pick_mesh) = pick_mesh {
+            Self::add_actor_pick_meshes(pick_mesh, &chunks);
         }
         let entity = create_entity_from_dff_chunks(
             &self.component_factory,
@@ -502,6 +527,37 @@ impl AssetLoader {
             }
         }
         min.y.is_finite().then_some((min, max))
+    }
+
+    fn add_actor_pick_meshes(pick_mesh: &mut RayCaster, chunks: &[Clump]) {
+        for clump in chunks {
+            for atomic in &clump.atomics {
+                let Some(geometry) = clump.geometries.get(atomic.geometry as usize) else {
+                    continue;
+                };
+                let Some(vertices) = geometry
+                    .morph_targets
+                    .first()
+                    .and_then(|t| t.vertices.as_ref())
+                else {
+                    continue;
+                };
+                let indices: Vec<_> = geometry
+                    .triangles
+                    .iter()
+                    .filter(|t| t.index.iter().all(|&i| (i as usize) < vertices.len()))
+                    .flat_map(|t| t.index.map(u32::from))
+                    .collect();
+                if !indices.is_empty() {
+                    let transform = Self::atomic_to_clump(clump, atomic.frame as usize);
+                    let vertices = vertices
+                        .iter()
+                        .map(|v| Vec3::crossed_mat(&Vec3::new(v.x, v.y, v.z), &transform))
+                        .collect();
+                    pick_mesh.add_mesh(vertices, indices);
+                }
+            }
+        }
     }
 
     pub(crate) fn compute_actor_interaction_diameter(chunks: &[Clump]) -> f32 {
