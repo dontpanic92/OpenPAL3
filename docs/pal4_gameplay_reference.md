@@ -8879,8 +8879,64 @@ normalization bit patterns, signed speed, zero directions, bias-axis
 constraints and varying sampled magnitudes.
 
 Process-global CRT RNG ownership, native sampling arithmetic and draw
-interleaving remain unresolved. Combat still omits the lifetime draw,
-uses its local RNG, reuses direction samples for synthetic position
-jitter, and applies an approximate yaw-only transform. World draw order
-also remains approximate. These changes do not establish original-game
-visual acceptance or close any parity todo.
+interleaving remain unresolved. At this velocity milestone, combat still
+omitted the lifetime draw, used its local RNG, reused direction samples
+for synthetic position jitter, and applied an approximate yaw-only
+transform. World draw order also remained approximate. These changes
+did not establish original-game visual acceptance or close any parity
+todo.
+
+### Particle spawn volumes and position sampling
+
+The original reader at `0x612e19..0x612f40` decodes the GBK emitter
+names `长方体`, `圆柱体`, and `圆球体` as cuboid, cylinder, and sphere.
+Missing or unrecognized names select cuboid. `Attr_Prt_Size_x/y/z`
+default independently to zero and are not the particle-quad dimensions.
+The typed decoder now retains both emitter shape and these signed
+dimensions; it GBK-decodes the shape rather than using the generic
+lossy UTF-8 property accessor.
+
+Original normal-emitter initialization has three distinct distributions:
+
+- Cuboid (`0x646a63..0x646b3d`) samples `Size_x` onto X, `Size_y`
+  onto Z, and `Size_z` onto Y, in that draw order. Each span uses its
+  stored f32 negative/positive half-size bounds, a raw CRT draw, and the
+  f32 reciprocal-of-32767 constant without an intermediate f32 unit
+  sample.
+- Cylinder (`0x646b42..0x646c2b`) first stores an f32 angle using
+  multiplier bits `0x3949116c`. It independently samples the X and Z
+  radii between `Size_x/2` and `Size_y/2`, multiplies by sine/cosine
+  of the shared angle, then samples Y across `+/- Size_z/2`. It is
+  not a uniform-area annulus and must not reuse one sampled radius.
+- Sphere (`0x646c32..0x646cdc`) rejection-samples XYZ inside the unit
+  ball, consuming three draws on every attempt. X/Y are stored as f32
+  before the radius test; Z remains wider until the final position
+  store. All axes use `Size_x/2`; `Size_y/z` do not affect this mode.
+
+A session-local Unicorn probe executes the original sampler blocks,
+substituting only predetermined return values for CRT `rand()`.
+Across 1,000 cases per shape, all 3,000 reconstructed positions and
+consumed draw counts matched native output bits. Inputs include signed
+and reversed dimensions; a dedicated sphere case rejects a corner
+before accepting its next three samples. This is sampled evidence,
+not an all-input x87 or cross-platform transcendental identity claim.
+
+Combat now samples authored volumes separately from velocity instead
+of correlating position with direction samples through a fixed
+six-unit positive-Y jitter. Sampled offsets follow the current emitter
+anchor and heading. The bounded world path shares the sampler, fixing
+its former cuboid Y-before-Z draw order and cylinder arithmetic; its
+strict admission still supports only its previous cuboid/cylinder set.
+
+Validation passes 183 shared combat/object-blend/world-particle/dust
+tests, 19 decoder/corpus tests covering the 499 owned EFT files, five
+combat end-to-end tests, the game build, and targeted format/whitespace
+checks. Regressions retain six native-emulated position/draw-count
+goldens, GBK shape/default/signed-size decoding, zero-volume spawning
+at the emitter, and heading-rotated cuboid emission.
+
+Combat still uses its existing local LCG rather than the process-global
+CRT state, and world spawn attributes are still drawn in a different
+overall order from native. Complete emitter/parent frame transforms,
+star-vertex sampling, sparse slots, authored density, and original-game
+visual comparisons remain open. No parity todo is closed.

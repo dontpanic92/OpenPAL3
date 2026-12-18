@@ -24,7 +24,9 @@ use radiance::{
 
 use crate::openpal4::{
     asset_loader::AssetLoader,
-    effect_particles::{ParticleEmissionControl, normalize_particle_direction},
+    effect_particles::{
+        ParticleEmissionControl, normalize_particle_direction, sample_particle_position,
+    },
     object_blend::Model as ClumpColorModel,
 };
 
@@ -3027,6 +3029,12 @@ fn update_emitter(
                     yaw_rad,
                 );
                 let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
+                let offset = rotate_y(
+                    sample_particle_position(spec.emitter_shape, spec.emitter_size, || {
+                        (next_rand(&mut rt.emit_seed) >> 16) & 0x7fff
+                    }),
+                    yaw_rad,
+                );
                 rt.particles.push(LiveParticle {
                     cur_rgba: Some(
                         if rt.particle_color.total
@@ -3039,9 +3047,9 @@ fn update_emitter(
                         },
                     ),
                     pos: Vec3::new(
-                        world_pos.x + rx * 6.0,
-                        world_pos.y + ry.abs() * 6.0,
-                        world_pos.z + rz * 6.0,
+                        world_pos.x + offset.x,
+                        world_pos.y + offset.y,
+                        world_pos.z + offset.z,
                     ),
                     vel,
                     age: 0.0,
@@ -3111,8 +3119,12 @@ fn particle_rgba(p: &LiveParticle, alpha_auto_gradual: bool) -> [f32; 4] {
 }
 
 fn next_rand_signed(seed: &mut u32) -> f32 {
+    ((next_rand(seed) >> 8) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0
+}
+
+fn next_rand(seed: &mut u32) -> u32 {
     *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-    ((*seed >> 8) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0
+    *seed
 }
 
 fn vec3_from(v: [f32; 3]) -> Vec3 {
@@ -5433,6 +5445,67 @@ mod tests {
             player.active[0].objects[0].particles[0].vel.y,
             0.1 * (1.0 - dt),
         );
+    }
+
+    #[test]
+    fn eft_zero_volume_particles_spawn_at_the_emitter_without_synthetic_offsets() {
+        use fileformats::pal4::eft::EftEmitterShape;
+        for shape in [
+            EftEmitterShape::Cuboid,
+            EftEmitterShape::Cylinder,
+            EftEmitterShape::Sphere,
+        ] {
+            let mut player = particle_color_task_player(false);
+            let rt = &mut player.active[0].objects[0];
+            let spec = EftParticle {
+                emitter_shape: shape,
+                emit_gap: 0.,
+                prt_life: 2.,
+                prt_emit: 3,
+                max_prt: 16,
+                ..Default::default()
+            };
+            let anchor = Vec3::new(10., 20., -30.);
+            update_emitter(rt, &spec, anchor, 0.7, 0., false);
+            assert_eq!(rt.particles.len(), 3);
+            for p in &rt.particles {
+                assert_eq!([p.pos.x, p.pos.y, p.pos.z], [10., 20., -30.]);
+            }
+        }
+    }
+
+    #[test]
+    fn eft_cuboid_spawn_volume_rotates_with_the_emitter_heading() {
+        let mut saw_positive = false;
+        let mut saw_negative = false;
+        for seed in 1..=64 {
+            let mut player = particle_color_task_player(false);
+            let rt = &mut player.active[0].objects[0];
+            rt.emit_seed = seed;
+            let spec = EftParticle {
+                emitter_size: [200., 0., 0.],
+                emit_gap: 0.,
+                prt_life: 2.,
+                prt_emit: 1,
+                max_prt: 16,
+                ..Default::default()
+            };
+            update_emitter(
+                rt,
+                &spec,
+                Vec3::new(10., 20., -30.),
+                std::f32::consts::FRAC_PI_2,
+                0.,
+                false,
+            );
+            let p = &rt.particles[0];
+            assert!((p.pos.x - 10.).abs() < 1e-4);
+            assert_eq!(p.pos.y, 20.);
+            assert!((p.pos.z + 30.).abs() <= 100.);
+            saw_positive |= p.pos.z + 30. > 20.;
+            saw_negative |= p.pos.z + 30. < -20.;
+        }
+        assert!(saw_positive && saw_negative);
     }
 
     #[test]

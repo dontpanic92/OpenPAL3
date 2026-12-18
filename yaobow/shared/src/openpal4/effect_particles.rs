@@ -19,6 +19,49 @@ const CYLINDER_EMITTER_TYPE: &str = "圆柱体";
 const MAX_PARTICLES_LIMIT: i32 = 4096;
 const GRAVITATE_EPS: f32 = 1e-4;
 
+pub use fileformats::pal4::eft::EftEmitterShape as EmitterShape;
+
+pub(crate) fn sample_particle_position(
+    shape: EmitterShape,
+    size: [f32; 3],
+    mut next_rand: impl FnMut() -> u32,
+) -> Vec3 {
+    let span = |low: f32, high: f32, draw: u32| {
+        draw as f64 * (high as f64 - low as f64) * (1.0f32 / 32767.) as f64 + low as f64
+    };
+    match shape {
+        EmitterShape::Cuboid => {
+            // Native samples Size_x -> X, Size_y -> Z, then Size_z -> Y.
+            let x = span(size[0] * -0.5, size[0] * 0.5, next_rand()) as f32;
+            let z = span(size[1] * -0.5, size[1] * 0.5, next_rand()) as f32;
+            let y = span(size[2] * -0.5, size[2] * 0.5, next_rand()) as f32;
+            Vec3::new(x, y, z)
+        }
+        EmitterShape::Cylinder => {
+            // Native stores angle first and samples X/Z radii independently.
+            let angle = (next_rand() as f64 * f32::from_bits(0x3949116c) as f64) as f32;
+            let x = (span(size[0] * 0.5, size[1] * 0.5, next_rand()) * (angle as f64).sin()) as f32;
+            let z = (span(size[0] * 0.5, size[1] * 0.5, next_rand()) * (angle as f64).cos()) as f32;
+            let y = span(size[2] * -0.5, size[2] * 0.5, next_rand()) as f32;
+            Vec3::new(x, y, z)
+        }
+        EmitterShape::Sphere => loop {
+            let component = |draw: u32| draw as f64 * (2.0f32 / 32767.) as f64 - 1.;
+            let x = component(next_rand()) as f32;
+            let y = component(next_rand()) as f32;
+            let z = component(next_rand());
+            if z * z + y as f64 * y as f64 + x as f64 * x as f64 <= 1. {
+                // Native retains Z in x87 and uses only Size_x for all axes.
+                return Vec3::new(
+                    (x as f64 * size[0] as f64 * 0.5) as f32,
+                    (y as f64 * size[0] as f64 * 0.5) as f32,
+                    (z * size[0] as f64 * 0.5) as f32,
+                );
+            }
+        },
+    }
+}
+
 pub(crate) fn normalize_particle_direction(direction: Vec3) -> Vec3 {
     let squared = ((direction.x as f64 * direction.x as f64
         + direction.y as f64 * direction.y as f64)
@@ -99,12 +142,6 @@ fn native_particle_integer(value: f64) -> i32 {
     } else {
         0
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EmitterShape {
-    Cuboid,
-    Cylinder,
 }
 
 #[derive(Clone, Debug)]
@@ -827,30 +864,11 @@ impl ParticleRuntime {
     }
 
     fn init_particle(&mut self, ltm: &Mat44) -> Particle {
-        let local_pos = match self.definition.emitter_shape {
-            EmitterShape::Cuboid => {
-                // Native 0x646a63..0x646b3d maps Size_x -> X, Size_y -> Z, Size_z -> Y.
-                Vec3::new(
-                    self.definition.box_size[0] * (self.rand01() - 0.5),
-                    self.definition.box_size[2] * (self.rand01() - 0.5),
-                    self.definition.box_size[1] * (self.rand01() - 0.5),
-                )
-            }
-            EmitterShape::Cylinder => {
-                // Native 0x646b42..0x646c2b samples radius in [0.5*Size_x, 0.5*Size_y]
-                // on XZ with shared angle and vertical span [-0.5*Size_z, +0.5*Size_z].
-                let angle = self.rand01() * std::f32::consts::TAU;
-                let r_min = self.definition.box_size[0] * 0.5;
-                let r_max = self.definition.box_size[1] * 0.5;
-                let rx = r_min + (r_max - r_min) * self.rand01();
-                let rz = r_min + (r_max - r_min) * self.rand01();
-                Vec3::new(
-                    rx * angle.sin(),
-                    self.definition.box_size[2] * (self.rand01() - 0.5),
-                    rz * angle.cos(),
-                )
-            }
-        };
+        let local_pos = sample_particle_position(
+            self.definition.emitter_shape,
+            self.definition.box_size,
+            || self.next_rand(),
+        );
         let pos = transform_point(ltm, local_pos);
 
         let raw_dir = Vec3::new(
@@ -1273,6 +1291,66 @@ mod tests {
         control.emission_limit(4, 0.5);
         control.apply_task(true, true, 1., 4);
         assert_eq!(control.emission_limit(4, 0.5), 4);
+    }
+
+    #[test]
+    fn particle_spawn_positions_and_draw_counts_match_emulated_original() {
+        for (shape, size, draws, expected, count) in [
+            (
+                EmitterShape::Cuboid,
+                [20., 40., 60.],
+                vec![0, 16384, 32767],
+                [0xc1200000, 0x41f00000, 0x3a200000],
+                3,
+            ),
+            (
+                EmitterShape::Cuboid,
+                [-20., 40., 0.],
+                vec![32767, 0, 12345],
+                [0xc1200000, 0, 0xc1a00000],
+                3,
+            ),
+            (
+                EmitterShape::Cylinder,
+                [20., 60., 10.],
+                vec![0, 0, 32767, 0],
+                [0, 0xc0a00000, 0x41f00000],
+                4,
+            ),
+            (
+                EmitterShape::Cylinder,
+                [20., 60., 10.],
+                vec![8192, 0, 32767, 32767],
+                [0x41200000, 0x40a00000, 0xbabc2400],
+                4,
+            ),
+            (
+                EmitterShape::Cylinder,
+                [60., 20., -10.],
+                vec![12345, 23456, 3456, 5678],
+                [0x412f78cc, 0x40511922, 0xc19f7fc1],
+                4,
+            ),
+            (
+                EmitterShape::Sphere,
+                [20., 400., 600.],
+                vec![32767, 32767, 32767, 10000, 20000, 15000],
+                [0xc0795cf3, 0x400d461a, 0xbf582db0],
+                6,
+            ),
+        ] {
+            let mut draws = draws.into_iter();
+            let mut consumed = 0;
+            let result = sample_particle_position(shape, size, || {
+                consumed += 1;
+                draws.next().unwrap()
+            });
+            assert_eq!(
+                [result.x.to_bits(), result.y.to_bits(), result.z.to_bits()],
+                expected
+            );
+            assert_eq!(consumed, count);
+        }
     }
 
     #[test]

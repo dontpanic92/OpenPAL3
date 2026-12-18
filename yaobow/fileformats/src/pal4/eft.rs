@@ -60,12 +60,22 @@ pub struct EftClump {
     pub color_rgba: [u8; 4],
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub enum EftEmitterShape {
+    #[default]
+    Cuboid,
+    Cylinder,
+    Sphere,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct EftParticle {
     pub texture: String,
     pub position: [f32; 3],
     pub rotate: [f32; 3],
     pub scale: [f32; 3],
+    pub emitter_shape: EftEmitterShape,
+    pub emitter_size: [f32; 3],
     pub size: [f32; 2],
     pub size_gradual: bool,
     pub start_size: [f32; 2],
@@ -403,6 +413,19 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             position: prop_vec3(node, "Attr_Prt_Atomic_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_Prt_Atomic_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_Prt_Atomic_Scale", [1.0; 3]),
+            emitter_shape: match node
+                .get_property_by_name("Attr_Prt_EmitterType")
+                .and_then(|p| match p {
+                    Pal4NodeProperty::String(p) => p.value.to_string().ok(),
+                    _ => None,
+                })
+                .as_deref()
+            {
+                Some("圆柱体") => EftEmitterShape::Cylinder,
+                Some("圆球体") => EftEmitterShape::Sphere,
+                _ => EftEmitterShape::Cuboid,
+            },
+            emitter_size: prop_vec3(node, "Attr_Prt_Size", [0.0; 3]),
             size: [
                 prop_f32(node, "Attr_PrtSize_x", 4.0),
                 prop_f32(node, "Attr_PrtSize_y", 4.0),
@@ -1083,6 +1106,45 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn decode_particle_spawn_shape_uses_gbk_names_and_preserves_signed_dimensions() {
+        for (encoded, expected) in [
+            (&b"\xb3\xa4\xb7\xbd\xcc\xe5"[..], EftEmitterShape::Cuboid),
+            (&b"\xd4\xb2\xd6\xf9\xcc\xe5"[..], EftEmitterShape::Cylinder),
+            (&b"\xd4\xb2\xc7\xf2\xcc\xe5"[..], EftEmitterShape::Sphere),
+            (&b"unknown"[..], EftEmitterShape::Cuboid),
+        ] {
+            let properties = vec![
+                Pal4NodeProperty::String(Pal4NodePropertyValue {
+                    name: "Attr_Prt_EmitterType".into(),
+                    value: SizedString::from_bytes(encoded.to_vec()),
+                }),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Prt_Size_x".into(),
+                    value: -20.,
+                }),
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: "Attr_Prt_Size_z".into(),
+                    value: 60.,
+                }),
+            ];
+            let EftObjectKind::Particle(particle) =
+                decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+            else {
+                panic!("expected particle");
+            };
+            assert_eq!(particle.emitter_shape, expected);
+            assert_eq!(particle.emitter_size, [-20., 0., 60.]);
+        }
+        let EftObjectKind::Particle(defaults) =
+            decode_oxn_object(&node("RtkPrtStdAtomicObject", vec![], vec![])).kind
+        else {
+            panic!("expected particle");
+        };
+        assert_eq!(defaults.emitter_shape, EftEmitterShape::Cuboid);
+        assert_eq!(defaults.emitter_size, [0.; 3]);
     }
 
     #[test]
