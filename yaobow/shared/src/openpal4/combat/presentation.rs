@@ -659,6 +659,17 @@ impl CombatPresentation {
 
         pres.spawn_combatants(sim);
         pres.init_target_ring();
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        // combat_prepare creates the ground EFT before starting the intro. Its
+        // indefinite tasks keep publishing the base view beneath later shots.
+        let _ = pres.eft_player.play_owner_managed_tagged(
+            "ground_camera",
+            ground_eft,
+            origin,
+            origin,
+            &pres.scene,
+            &pres.loader,
+        );
         // Original PAL4 `cbWorldManager` (`pal4_dump.exe` `0x53ca90..0x53ccd5`):
         // Advantage selects CA1/CA2; normal encounters use the override or CA3..CA5.
         let intro_cam = select_intro_camera_eft(
@@ -666,13 +677,9 @@ impl CombatPresentation {
             sim.config.advantage,
             &camera_random,
         );
-        let _ = pres.eft_player.play(
-            intro_cam,
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 0.0, 0.0),
-            &pres.scene,
-            &pres.loader,
-        );
+        let _ = pres
+            .eft_player
+            .play(intro_cam, origin, origin, &pres.scene, &pres.loader);
         pres
     }
 
@@ -3472,8 +3479,7 @@ fn select_ui_control_camera_eft(role_slot: usize) -> Option<&'static str> {
 }
 
 fn resolve_overview_camera(loader: &AssetLoader, ground_eft: &str, has_boss: bool) -> (Vec3, Vec3) {
-    // Native `combat_prepare` (`0x53c920..0x53ca90`): extract the authored `CameraObject`
-    // pose from `giConfigCombatGroundCamera` or `CA9` / `CA10` / `CA11`.
+    // Seed the scene view before the ground EFT's first camera update.
     if let Some(effect) = loader.load_effect_script(ground_eft) {
         for obj in &effect.objects {
             if let fileformats::pal4::eft::EftObjectKind::Camera(cam) = &obj.kind {
@@ -4715,10 +4721,49 @@ mod tests {
             assert_eq!(*random.state(), expected_state);
             for _ in 0..10 {
                 pres.update(0.1, false, &sim);
+                assert!(pres.eft_player.active_camera.is_some());
+                assert!(!pres.eft_player.has_blocking_effect());
                 let eye = pres.scene.camera().transform().position();
                 assert!(Vec3::sub(&eye, &expected).norm() < 1e-4);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn moving_ground_camera_keeps_running_under_the_intro() {
+        use super::super::state::BattleConfig;
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let build = |intro: &str| {
+            let sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                Rc::new(CombatCatalog::default()),
+                Vec::new(),
+                BattleConfig {
+                    camera: Some(intro.into()),
+                    ground_camera: Some("CA50".into()),
+                    ..Default::default()
+                },
+            );
+            let pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            (sim, pres)
+        };
+        let (ground_sim, mut ground) = build("missing_test_intro");
+        let (intro_sim, mut with_intro) = build("CA49");
+        let mut intro_was_visible = false;
+        for _ in 0..150 {
+            ground.update(0.1, false, &ground_sim);
+            with_intro.update(0.1, false, &intro_sim);
+            intro_was_visible |= Vec3::sub(&ground.cam_pos, &with_intro.cam_pos).norm() > 1.0;
+        }
+        assert!(intro_was_visible);
+        assert!(!ground.is_action_busy());
+        assert!(!with_intro.is_action_busy());
+        assert!(Vec3::sub(&ground.cam_pos, &ground.overview_cam_pos).norm() > 1.0);
+        assert!(Vec3::sub(&ground.cam_pos, &with_intro.cam_pos).norm() < 1e-4);
     }
 
     #[test]
@@ -4757,6 +4802,7 @@ mod tests {
                 vec![Combatant::from_monster(0, 0, &def, 0.0)],
                 BattleConfig {
                     camera: Some("missing_test_intro".into()),
+                    ground_camera: Some("missing_test_ground".into()),
                     ..Default::default()
                 },
             );
@@ -4813,6 +4859,7 @@ mod tests {
             vec![caster],
             BattleConfig {
                 camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
                 ..Default::default()
             },
         );
@@ -4866,6 +4913,7 @@ mod tests {
                 vec![player, enemy],
                 BattleConfig {
                     camera: Some("missing_test_intro".into()),
+                    ground_camera: Some("missing_test_ground".into()),
                     ..Default::default()
                 },
             );
@@ -5110,6 +5158,7 @@ mod tests {
             vec![actor],
             BattleConfig {
                 camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
                 ..BattleConfig::default()
             },
         );
@@ -5345,6 +5394,7 @@ mod tests {
             vec![actor, overlapping],
             BattleConfig {
                 camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
                 ..BattleConfig::default()
             },
         );

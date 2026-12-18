@@ -8618,8 +8618,14 @@ Executing the original selection with string and EFT boundary calls
 stubbed gave CA11 then CA5 with seed 1 and no overrides; assigning
 both overrides left the seed unchanged. The two configuration names
 go to distinct EFT loader calls, not to the field `.cam` loader.
-The ground pose is still extracted in Yaobow; arbitrary custom
-ground timelines and their intervening RNG draws are not yet matched.
+The ground call uses the immediate prepare/play path (`0x0062fcf0`,
+`0x00629810`, `0x00629880`). The shipped CA9–CA14 ground cameras use
+indefinite show/start clocks; CA50 also runs 120-second Position and
+Revolute tasks. `M15.csb` function `func2003` passes CA49 to
+`giConfigCombatCamera` and CA50 to `giConfigCombatGroundCamera`.
+Yaobow queues the ground effect before the intro, leaves it running
+underneath later camera shots, and does not let the ground effect
+delay combat input.
 
 The `summon` subscriber (`0x0057a360`) requests a monster insertion
 for each requested reinforcement; it does not operate the camera.
