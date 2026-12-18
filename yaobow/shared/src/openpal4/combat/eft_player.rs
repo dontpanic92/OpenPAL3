@@ -93,6 +93,7 @@ struct EftObjectRuntime {
     /// Dynamic 3D billboard quad entity for Particle / Billboard emitters (depth-tested).
     quad_entity: Option<ComRc<IEntity>>,
     quad_capacity: usize,
+    quad_texture_dims: (u32, u32),
     base_pos: Vec3,
     base_rot: Vec3,
     base_scale: Vec3,
@@ -1252,11 +1253,11 @@ impl EftCombatPlayer {
                 e.set_visible(false);
             }
 
-            const CYLINDER_SEGMENTS: usize = 12;
             const DYNAMIC_STRIP_INITIAL_SEGMENTS: usize = 24;
             const THUNDER_SEGMENTS: usize = 12;
             let mut sequence = EftSequencePlayback::default();
             let mut trail = EftDynamicStripTrail::default();
+            let mut quad_texture_dims = (32, 32);
             let (quad_entity, quad_capacity) = match &obj.kind {
                 EftObjectKind::Particle(p) => {
                     let cap = p.max_prt.max(0) as usize;
@@ -1268,9 +1269,21 @@ impl EftCombatPlayer {
                     (ent, 1)
                 }
                 EftObjectKind::Cylinder(c) => {
-                    let ent =
-                        build_eft_quad_entity(loader, scene, &c.texture, true, CYLINDER_SEGMENTS);
-                    (ent, CYLINDER_SEGMENTS)
+                    if c.star {
+                        // Retain the legacy approximation for the unimplemented star mesh.
+                        (
+                            build_eft_quad_entity(loader, scene, &c.texture, true, 12),
+                            12,
+                        )
+                    } else if (3..=128).contains(&c.sides) {
+                        let cap = c.sides as usize;
+                        let (ent, dims) =
+                            build_eft_quad_entity_with_dims(loader, scene, &c.texture, true, cap);
+                        quad_texture_dims = dims;
+                        (ent, cap)
+                    } else {
+                        (None, 0)
+                    }
                 }
                 EftObjectKind::Strip(s) => {
                     let cap = if s.cylinder_creator {
@@ -1392,6 +1405,7 @@ impl EftCombatPlayer {
                 clump_color,
                 quad_entity,
                 quad_capacity,
+                quad_texture_dims,
                 base_pos,
                 base_rot,
                 base_scale,
@@ -2799,6 +2813,7 @@ fn update_instance(
                     qe,
                     obj_rt.visible,
                     obj_rt.quad_capacity,
+                    obj_rt.quad_texture_dims,
                     &object_frame,
                     c,
                     obj_rt.cur_color,
@@ -3465,6 +3480,7 @@ fn update_cylinder_quad_mesh(
     entity: &ComRc<IEntity>,
     visible: bool,
     segments: usize,
+    texture_dims: (u32, u32),
     frame: &Mat44,
     cylinder: &EftCylinder,
     color_rgba: [f32; 4],
@@ -3481,23 +3497,64 @@ fn update_cylinder_quad_mesh(
         return;
     };
     let argb = pack_argb_f32(color_rgba);
-    let bottom_radius = cylinder.bottom_radius.clamp(1.0, 180.0);
-    let top_radius = (cylinder.bottom_radius - cylinder.shrink_size).clamp(0.5, 180.0);
-    let height = cylinder.height.clamp(2.0, 320.0);
+    let (top, bottom, upper_y, lower_y, step) = if cylinder.star {
+        (
+            (cylinder.bottom_radius - cylinder.shrink_size).clamp(0.5, 180.0),
+            cylinder.bottom_radius.clamp(1.0, 180.0),
+            cylinder.height.clamp(2.0, 320.0),
+            0.0,
+            std::f32::consts::TAU / segments as f32,
+        )
+    } else {
+        let lower_y = if cylinder.centered {
+            -cylinder.height * 0.5
+        } else {
+            0.0
+        };
+        (
+            cylinder.top_radius,
+            cylinder.bottom_radius,
+            if cylinder.centered {
+                cylinder.height * 0.5
+            } else {
+                cylinder.height
+            },
+            lower_y,
+            (f64::from(cylinder.angle) * f64::from(std::f32::consts::PI / 180.0) / segments as f64)
+                as f32,
+        )
+    };
+    let half_u = 0.5 / texture_dims.0 as f32;
+    let half_v = 0.5 / texture_dims.1 as f32;
     ro.as_dyn().update_vertices(&|mut vb| {
-        let step = std::f32::consts::TAU / segments as f32;
         for i in 0..segments {
-            let (s0, c0) = (i as f32 * step).sin_cos();
-            let (s1, c1) = ((i + 1) as f32 * step).sin_cos();
-            let tl = Vec3::new(c0 * top_radius, height, s0 * top_radius);
-            let tr = Vec3::new(c1 * top_radius, height, s1 * top_radius);
-            let bl = Vec3::new(c0 * bottom_radius, 0.0, s0 * bottom_radius);
-            let br = Vec3::new(c1 * bottom_radius, 0.0, s1 * bottom_radius);
-            for (c, pos) in [tl, tr, bl, br].into_iter().enumerate() {
-                let vi = i * 4 + c;
+            for corner in 0..4 {
+                let (pair, upper) = if cylinder.star {
+                    (i + corner % 2, corner < 2)
+                } else {
+                    (i + corner / 2, corner % 2 == 0)
+                };
+                let (sin, cos) = f64::from(pair as f32 * step).sin_cos();
+                let (radius, y) = if upper {
+                    (top, upper_y)
+                } else {
+                    (bottom, lower_y)
+                };
+                let pos = Vec3::new(cos as f32 * radius, y, sin as f32 * radius);
+                let vi = i * 4 + corner;
                 vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
                     *p = transform_particle_point(frame, pos);
                 });
+                if !cylinder.star {
+                    let along = pair as f64 / segments as f64;
+                    let across = if upper { 0.0 } else { 1.0 };
+                    let uv = if cylinder.flip_uv {
+                        Vec2::new(half_u + across, (f64::from(half_v) + along) as f32)
+                    } else {
+                        Vec2::new((f64::from(half_u) + along) as f32, half_v + across)
+                    };
+                    vb.set_component(vi, VertexComponents::TEXCOORD, |out: &mut Vec2| *out = uv);
+                }
                 vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
                     *col = argb;
                 });
@@ -4673,6 +4730,7 @@ mod tests {
                 clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
+                quad_texture_dims: (32, 32),
                 base_pos: Vec3::new(0.0, 30.0, 80.0),
                 base_rot: Vec3::new(0.0, 0.0, 0.0),
                 base_scale: Vec3::new(1.0, 1.0, 1.0),
@@ -4708,6 +4766,7 @@ mod tests {
                 clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
+                quad_texture_dims: (32, 32),
                 base_pos: Vec3::new(0.0, 10.0, 0.0),
                 base_rot: Vec3::new(0.0, 0.0, 0.0),
                 base_scale: Vec3::new(1.0, 1.0, 1.0),
@@ -4743,6 +4802,7 @@ mod tests {
                 clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
+                quad_texture_dims: (32, 32),
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
                 base_rot: Vec3::new(0.0, 0.0, 0.0),
                 base_scale: Vec3::new(1.0, 1.0, 1.0),
@@ -4896,6 +4956,7 @@ mod tests {
                 clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
+                quad_texture_dims: (32, 32),
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
                 base_rot: Vec3::new(0.0, 0.0, 0.0),
                 base_scale: Vec3::new(1.0, 1.0, 1.0),
@@ -4992,6 +5053,7 @@ mod tests {
                 clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
+                quad_texture_dims: (32, 32),
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
                 base_rot: Vec3::new(0.0, 0.0, 0.0),
                 base_scale: Vec3::new(1.0, 1.0, 1.0),
@@ -5113,6 +5175,7 @@ mod tests {
                 clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
+                quad_texture_dims: (32, 32),
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
                 base_rot: Vec3::new(0.0, 0.0, 0.0),
                 base_scale: Vec3::new(1.0, 1.0, 1.0),
@@ -5929,6 +5992,7 @@ mod tests {
                 clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
+                quad_texture_dims: (32, 32),
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
@@ -6045,6 +6109,7 @@ mod tests {
                 clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
+                quad_texture_dims: (32, 32),
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
@@ -6236,6 +6301,7 @@ mod tests {
                 clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
+                quad_texture_dims: (32, 32),
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
@@ -6292,6 +6358,7 @@ mod tests {
                 clump_color: None,
                 quad_entity: None,
                 quad_capacity: 0,
+                quad_texture_dims: (32, 32),
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
@@ -8063,8 +8130,10 @@ mod tests {
         let child = parent.sub_instance.as_deref_mut().unwrap();
         Rc::make_mut(&mut child.effect).objects[0].kind = EftObjectKind::Cylinder(EftCylinder {
             bottom_radius: 3.0,
-            shrink_size: 1.0,
+            top_radius: 2.0,
             height: 5.0,
+            sides: 4,
+            angle: 180,
             ..Default::default()
         });
         let mesh = &mut child.objects[0];
@@ -8080,8 +8149,9 @@ mod tests {
         let vertices = draw.0.borrow();
         for (index, expected) in [
             (0, [15.0, -40.0, 36.0]),
-            (2, [15.0, 0.0, 39.0]),
-            (3, [18.0, 0.0, 30.0]),
+            (1, [15.0, 0.0, 39.0]),
+            (7, [18.0, 0.0, 30.0]),
+            (15, [15.0, 0.0, 21.0]),
         ] {
             let vertex = vertices.position(index).unwrap();
             for (actual, expected) in [vertex.x, vertex.y, vertex.z].into_iter().zip(expected) {
@@ -8089,6 +8159,98 @@ mod tests {
                     (actual - expected).abs() < 0.00001,
                     "{actual} vs {expected}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires extracted original EFT assets; set PAL4_ASSET_ROOT"]
+    fn eft_cylinder_mesh_matches_original_centered_and_unflipped_layouts() {
+        use fileformats::pal4::eft::EftFile;
+
+        fn find_cylinder(effect: &EftEffect, top: f32) -> Option<&EftCylinder> {
+            effect.objects.iter().find_map(|o| match &o.kind {
+                EftObjectKind::Cylinder(c) if c.top_radius == top => Some(c),
+                EftObjectKind::SubEffect(sub) => find_cylinder(sub.effect.as_ref()?, top),
+                _ => None,
+            })
+        }
+
+        let dir =
+            Path::new(&std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata/effect/Effect");
+        for (file, sides, top, bottom, upper_y, lower_y, first_uv, last_uv) in [
+            (
+                "H_082.eft",
+                10,
+                20.0,
+                6.0,
+                20.0,
+                -20.0,
+                [1.0 / 256.0, 1.0 / 256.0],
+                [1.0 + 1.0 / 256.0, 1.0 + 1.0 / 256.0],
+            ),
+            (
+                "H_090.eft",
+                8,
+                50.0,
+                30.0,
+                500.0,
+                0.0,
+                [1.0 / 128.0, 1.0 / 128.0],
+                [1.0 + 1.0 / 128.0, 1.0 + 1.0 / 128.0],
+            ),
+        ] {
+            let effect = EftFile::read(&std::fs::read(dir.join("script").join(file)).unwrap())
+                .unwrap()
+                .decode();
+            let spec = find_cylinder(&effect, top).unwrap_or_else(|| panic!("{file}: no Cylinder"));
+            assert_eq!(spec.sides, sides);
+            let texture = dir
+                .join("tex")
+                .join(spec.texture.replace('\\', "/"))
+                .with_extension("dds");
+            let dims = image::image_dimensions(texture).unwrap();
+            let entity = CoreEntity::create(file.into(), false);
+            let draw = capture_quad_mesh(&entity, sides as usize);
+            update_cylinder_quad_mesh(
+                &entity,
+                true,
+                sides as usize,
+                dims,
+                &Mat44::new_identity(),
+                spec,
+                [1.0; 4],
+            );
+            let vertices = draw.0.borrow();
+            let last = vertices.count() - 1;
+            for (index, expected) in [(0, [top, upper_y, 0.0]), (1, [bottom, lower_y, 0.0])] {
+                let vertex = vertices.position(index).unwrap();
+                assert_eq!(
+                    [vertex.x, vertex.y, vertex.z],
+                    expected,
+                    "{file}, vertex {index}"
+                );
+            }
+            let end = vertices.position(last).unwrap();
+            assert!((end.x - bottom).abs() < 1e-5 && end.z > 0.0 && end.z < 1e-5);
+            let first_lower = if file == "H_082.eft" {
+                [last_uv[0], first_uv[1]]
+            } else {
+                [first_uv[0], last_uv[1]]
+            };
+            let second_upper = if file == "H_082.eft" {
+                [first_uv[0], first_uv[1] + 0.1]
+            } else {
+                [first_uv[0] + 0.125, first_uv[1]]
+            };
+            for (index, expected) in [
+                (0, first_uv),
+                (1, first_lower),
+                (2, second_upper),
+                (last, last_uv),
+            ] {
+                let uv = vertices.tex_coord(index).unwrap();
+                assert_eq!([uv.x, uv.y], expected, "{file}, vertex {index}");
             }
         }
     }
@@ -8410,10 +8572,10 @@ mod tests {
                 .position(|o| o.label == label)
                 .unwrap();
             let definition = &effect.objects[index];
-            let (position, cylinder) = match &definition.kind {
-                EftObjectKind::Cylinder(spec) => (spec.position, true),
-                EftObjectKind::SequenceAnim(spec) => (spec.position, false),
-                EftObjectKind::Strip(spec) => (spec.position, false),
+            let (position, cylinder_sides) = match &definition.kind {
+                EftObjectKind::Cylinder(spec) => (spec.position, Some(spec.sides as usize)),
+                EftObjectKind::SequenceAnim(spec) => (spec.position, None),
+                EftObjectKind::Strip(spec) => (spec.position, None),
                 _ => unreachable!(),
             };
             let mut task = effect
@@ -8433,7 +8595,7 @@ mod tests {
             runtime.base_pos = vec3_from(position);
             runtime.cur_pos = runtime.base_pos;
             runtime.sub_instance = None;
-            runtime.quad_capacity = if cylinder { 3 } else { 1 };
+            runtime.quad_capacity = cylinder_sides.unwrap_or(1);
             let quad = CoreEntity::create(label.into(), false);
             let draw = capture_quad_mesh(&quad, runtime.quad_capacity);
             runtime.quad_entity = Some(quad.clone());
@@ -8445,11 +8607,10 @@ mod tests {
             let mesh_y = || {
                 assert!(quad.visible());
                 let vertices = draw.0.borrow();
-                let bottom = vertices.position(2).unwrap().y;
-                if cylinder {
-                    bottom
+                if cylinder_sides.is_some() {
+                    vertices.position(1).unwrap().y
                 } else {
-                    (vertices.position(0).unwrap().y + bottom) * 0.5
+                    (vertices.position(0).unwrap().y + vertices.position(2).unwrap().y) * 0.5
                 }
             };
             for (dt, y) in steps {

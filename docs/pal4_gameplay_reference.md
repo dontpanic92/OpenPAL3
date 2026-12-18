@@ -9590,6 +9590,28 @@ bottom edge stays at the authored position after roll and scale.
 All 72 SequenceAnim records in the local EFT corpus use centered
 geometry: 30 set the flag explicitly and 42 omit it.
 
+### EFT combat Cylinder geometry
+
+All 1,017 Cylinder nodes in the 499-file local EFT corpus use the
+non-star, 360-degree branch, with 3–30 authored sides. Combat now uses
+the same uncapped quad layout as the native builder (`0x00642da0`):
+separate top and bottom radii, authored height and side count, and no
+seam snap. `Shrink_Size` does not affect the non-star radii. Geometry
+is then transformed through the live composed object frame.
+
+Targeted emulation of the builder, intercepting pair insertion,
+confirmed that `Center` changes the Y extent from `[0, height]` to
+`[-height/2, height/2]`. `FlipUV` swaps which axis follows the arc and
+which spans the two rings, without swapping the texture dimensions
+used for their half-texel offsets. For a 64×32 texture, the first
+lower vertex changes from `(0.0078125, 1.015625)` to
+`(1.0078125, 0.015625)`. A 180-degree probe ended at the opposite
+radius, not at the first pair. Combat regressions use original
+`H_082` (centered and flipped) and `H_090` (uncentered and unflipped,
+height 500). The strict H_077 world-effect loader is unchanged.
+Combat star geometry retains its legacy approximation; combat
+Cylinder material and color behavior are separate from this fix.
+
 ### EFT DecressTask particle emission controls
 
 Clean-room inspection of the owned `pal4_dump.exe` establishes that

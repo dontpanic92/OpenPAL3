@@ -134,7 +134,13 @@ pub struct EftCylinder {
     pub rotate: [f32; 3],
     pub scale: [f32; 3],
     pub bottom_radius: f32,
+    pub top_radius: f32,
     pub height: f32,
+    pub sides: i32,
+    pub angle: i32,
+    pub centered: bool,
+    pub flip_uv: bool,
+    pub star: bool,
     pub shrink_size: f32,
 }
 
@@ -385,14 +391,25 @@ fn prop_i32(node: &Pal4Node, name: &str, default: i32) -> i32 {
 }
 
 fn prop_positive_flag(node: &Pal4Node, name: &str) -> bool {
+    prop_native_i32(node, name, 0) > 0
+}
+
+fn prop_native_i32(node: &Pal4Node, name: &str, default: i32) -> i32 {
     node.get_property_by_name(name)
         .and_then(|p| p.i32().or_else(|| p.f32().map(|value| value as i32)))
-        .is_some_and(|value| value > 0)
+        .unwrap_or(default)
 }
 
 fn prop_f32(node: &Pal4Node, name: &str, default: f32) -> f32 {
     node.get_property_by_name(name)
         .and_then(|p| p.f32())
+        .filter(|v| v.is_finite())
+        .unwrap_or(default)
+}
+
+fn prop_native_f32(node: &Pal4Node, name: &str, default: f32) -> f32 {
+    node.get_property_by_name(name)
+        .and_then(|p| p.f32().or_else(|| p.i32().map(|value| value as f32)))
         .filter(|v| v.is_finite())
         .unwrap_or(default)
 }
@@ -546,9 +563,15 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             position: prop_vec3(node, "Attr_Cylinder_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_Cylinder_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_Cylinder_Scale", [1.0; 3]),
-            bottom_radius: prop_f32(node, "Attr_Cylinder_Bottom_Raidus", 3.0),
-            height: prop_f32(node, "Attr_Cylinder_Height", 20.0),
-            shrink_size: prop_f32(node, "Attr_Cylinder_Shrink_Size", 1.0),
+            bottom_radius: prop_native_f32(node, "Attr_Cylinder_Bottom_Raidus", 6.0),
+            top_radius: prop_native_f32(node, "Attr_Cylinder_Top_Raidus", 3.0),
+            height: prop_native_f32(node, "Attr_Cylinder_Height", 5.0),
+            sides: prop_native_i32(node, "Attr_Cylinder_BorderNumb", 5),
+            angle: prop_native_i32(node, "Attr_Cylinder_Angel", 360),
+            centered: prop_native_i32(node, "Attr_Cylinder_Center", 1) > 0,
+            flip_uv: prop_positive_flag(node, "Attr_Cylinder_FlipUV"),
+            star: prop_native_i32(node, "Attr_Cylinder_Asterialize", 1) > 0,
+            shrink_size: prop_native_f32(node, "Attr_Cylinder_Shrink_Size", 2.0),
         }),
         "CameraObject" => EftObjectKind::Camera(EftCamera {
             position: prop_vec3(node, "Attr_Camera_Position", [0.0, 30.0, 80.0]),
@@ -2105,6 +2128,46 @@ mod tests {
             assert_eq!(spec.fps, 8);
             assert_eq!(spec.life, 0.03125);
         }
+    }
+
+    #[test]
+    fn cylinder_reads_independent_radii_and_native_numeric_flags() {
+        let EftObjectKind::Cylinder(default) =
+            decode_oxn_object(&node("CylinderObject", vec![], vec![])).kind
+        else {
+            panic!("expected a Cylinder object");
+        };
+        assert_eq!((default.sides, default.angle), (5, 360));
+        assert_eq!(
+            (default.top_radius, default.bottom_radius, default.height),
+            (3.0, 6.0, 5.0)
+        );
+        assert!(default.centered && default.star && !default.flip_uv);
+
+        let EftObjectKind::Cylinder(spec) = decode_oxn_object(&node(
+            "CylinderObject",
+            vec![
+                float_prop("Attr_Cylinder_BorderNumb", 4.75),
+                float_prop("Attr_Cylinder_Angel", 180.75),
+                integer("Attr_Cylinder_Top_Raidus", 0),
+                float_prop("Attr_Cylinder_Bottom_Raidus", 0.25),
+                integer("Attr_Cylinder_Height", 500),
+                float_prop("Attr_Cylinder_Center", 0.75),
+                float_prop("Attr_Cylinder_FlipUV", 1.75),
+                integer("Attr_Cylinder_Asterialize", -1),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected a Cylinder object");
+        };
+        assert_eq!((spec.sides, spec.angle), (4, 180));
+        assert_eq!(
+            (spec.top_radius, spec.bottom_radius, spec.height),
+            (0.0, 0.25, 500.0)
+        );
+        assert!(!spec.centered && !spec.star && spec.flip_uv);
     }
 
     #[test]
