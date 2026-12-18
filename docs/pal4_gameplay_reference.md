@@ -8867,8 +8867,17 @@ the stored attachment handles (`0x0052dc4c..0x0052dc68`).
 Yaobow starts each aura once and keeps its root clock running until
 owner cleanup rather than wrapping at the estimated visual duration.
 The original-asset regression covers hand `EFF22` and ground `H_B20`
-through knockout and reattachment. Alternate-model attachment
-visibility and live visual comparison remain separate checks.
+on their shipped models and bind sockets, through knockout and
+reattachment. Combat monsters use actor vtable slot `+0x234` →
+`0x0052b6e0`, which plays on the existing model at `+0x328`; its
+missing-clip fallback (`+0x238` → `0x005704e0`) is a no-op. The
+alternate action model swap (`0x00539180`, replacing `+0x328` at
+`0x005393bd`) is in the party-role implementation of the same slot,
+not the monster path, so boss aura playback does not need role-swap
+handling. Native named attachment searches the current model
+(`0x0052e2c5` → `0x0052b960`, `0x00662c50`) and parents to the
+matching frame (`0x00662e8d`). Full inherited socket transforms and
+live visual comparison remain separate checks.
 
 The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
 (`0x0058e0e4`) and dispatches `TimeScript` (`0x0058e0f5`) before its

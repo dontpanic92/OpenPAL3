@@ -4424,24 +4424,20 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_boss_auras_run_once_until_the_actor_loses_them() {
-        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+        use super::super::state::BattleConfig;
         use crate::openpal4::gameplay::GameplayCatalog;
 
         let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
         let loader = original_combat_effect_loader(&data);
+        let catalog = Rc::new(CombatCatalog::load(&packfs::init_virtual_fs(&data, None)).unwrap());
         let mut sim = BattleSimulation::from_combatants(
             Rc::new(GameplayCatalog::default()),
-            Rc::new(CombatCatalog::default()),
+            catalog.clone(),
             [2604, 2598]
                 .into_iter()
                 .enumerate()
                 .map(|(slot, id)| {
-                    let def = MonsterDefinition {
-                        id,
-                        model: "101".into(),
-                        ..Default::default()
-                    };
-                    Combatant::from_monster(slot as CombatantId, slot, &def, 0.0)
+                    Combatant::from_monster(slot as CombatantId, slot, &catalog.monsters[&id], 0.0)
                 })
                 .collect(),
             BattleConfig {
@@ -4459,6 +4455,21 @@ mod tests {
         for tag in &tags {
             assert_eq!(pres.eft_player.tag_age(tag), Some(0.0), "{tag}");
         }
+        for (actor, monster) in [(0, 2604), (1, 2598)] {
+            let model = &pres.actors[&actor].entity;
+            for (_, bind) in boss_innate_auras(monster) {
+                assert!(find_named_child(model, bind).is_some(), "{monster}: {bind}");
+            }
+            let clip = native_idle_clip_for(sim.combatant(actor).unwrap());
+            assert!(
+                loader
+                    .load_animation(&catalog.monsters[&monster].model, clip)
+                    .is_ok()
+            );
+            pres.play_actor_clip(actor, clip, Pal4ActorAnimationConfig::Looping);
+            assert!(pres.actors[&actor].alt_model.is_none());
+        }
+        pres.update_boss_aura_anchors();
         for _ in 0..32 {
             pres.eft_player.update(0.5);
         }
