@@ -1,42 +1,54 @@
-/// Deterministic xorshift64* PRNG for reproducible PAL4 combat simulation and tests.
+/// Native PAL4 MT19937 with the original 69069 seed recurrence.
 #[derive(Debug, Clone)]
 pub struct CombatRng {
-    state: u64,
+    state: [u32; 624],
+    index: usize,
 }
 
 impl CombatRng {
     pub fn new(seed: u64) -> Self {
-        Self {
-            state: if seed == 0 {
-                0x9E37_79B9_7F4A_7C15
-            } else {
-                seed
-            },
+        let mut state = [0; 624];
+        state[0] = seed as u32;
+        for i in 1..624 {
+            state[i] = state[i - 1].wrapping_mul(69069);
         }
+
+        Self { state, index: 624 }
     }
 
     pub fn next_u64(&mut self) -> u64 {
-        let mut x = self.state;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.state = x;
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        ((self.next_u32() as u64) << 32) | self.next_u32() as u64
     }
 
     pub fn next_u32(&mut self) -> u32 {
-        (self.next_u64() >> 32) as u32
+        if self.index == 624 {
+            for i in 0..624 {
+                let pair =
+                    (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % 624] & 0x7fff_ffff);
+                self.state[i] = self.state[(i + 397) % 624]
+                    ^ (pair >> 1)
+                    ^ if pair & 1 != 0 { 0x9908_b0df } else { 0 };
+            }
+            self.index = 0;
+        }
+        let mut value = self.state[self.index];
+        self.index += 1;
+        value ^= value >> 11;
+        value ^= (value << 7) & 0x9d2c_5680;
+        value ^= (value << 15) & 0xefc6_0000;
+        value ^ (value >> 18)
     }
 
     /// Returns a float in `[0.0, 1.0)`.
     pub fn next_f32(&mut self) -> f32 {
-        (self.next_u32() % 10_000) as f32 / 10_000.0
+        (self.next_u32() % 1000) as f32 * 0.001
     }
 
-    /// Returns a float in `[min, max]`, matching native `(rand() % 1000) * 0.001` interpolation.
+    /// Native 1,000-step interpolation between sorted endpoints.
     pub fn range_f32(&mut self, min: f32, max: f32) -> f32 {
-        let t = (self.next_u32() % 1000) as f32 * 0.001;
-        min + (max - min) * t
+        let (min, max) = if min > max { (max, min) } else { (min, max) };
+        let t = (self.next_u32() % 1000) as f64 * 0.001f32 as f64;
+        (min as f64 + (max as f64 - min as f64) * t) as f32
     }
 
     /// Returns an integer in `[min, max]` inclusive.
@@ -48,14 +60,56 @@ impl CombatRng {
         min + (self.next_u32() % span) as i32
     }
 
-    /// Returns `true` with probability `prob` (clamped to `[0.0, 1.0]`).
+    /// Samples even certain/impossible outcomes, matching native combat rolls.
     pub fn chance(&mut self, prob: f32) -> bool {
-        if prob <= 0.0 {
-            return false;
-        }
-        if prob >= 1.0 {
-            return true;
-        }
         self.next_f32() < prob
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_mt_matches_original_streams_across_multiple_twists() {
+        for (seed, expected) in [
+            (0, 0x79b4_da79_586c_df65),
+            (1, 0x2b19_33bb_4008_8d43),
+            (42, 0xfc3a_3c3f_464e_5106),
+            (4357, 0x91c7_f61a_fe78_c012),
+            (u32::MAX as u64, 0x45da_687a_ce90_d767),
+        ] {
+            let mut rng = CombatRng::new(seed);
+            let mut checksum = 0xcbf2_9ce4_8422_2325u64;
+            for _ in 0..2000 {
+                checksum = (checksum ^ rng.next_u32() as u64).wrapping_mul(0x100_0000_01b3);
+            }
+            assert_eq!(checksum, expected, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn native_probability_grid_draws_for_certain_and_impossible_outcomes() {
+        let mut rng = CombatRng::new(1);
+        assert!(!rng.chance(0.));
+        assert!(rng.chance(1.));
+        assert_eq!(rng.next_u32(), 2_180_050_607);
+        let mut rng = CombatRng::new(42);
+        assert_eq!(rng.next_f32(), 796. * 0.001);
+        assert_eq!(rng.next_u32(), 3_208_168_527);
+    }
+
+    #[test]
+    fn native_range_keeps_interpolation_precision_and_draws_for_equal_bounds() {
+        for (min, max, expected) in [
+            (0.35, 0.90, 0x3f49_ad43),
+            (0.90, 0.35, 0x3f49_ad43),
+            (-2., 3., 0x3ffd_70a5),
+            (1.5, 1.5, 0x3fc0_0000),
+        ] {
+            let mut rng = CombatRng::new(42);
+            assert_eq!(rng.range_f32(min, max).to_bits(), expected);
+            assert_eq!(rng.next_u32(), 3_208_168_527);
+        }
     }
 }

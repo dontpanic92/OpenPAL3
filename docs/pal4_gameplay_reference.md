@@ -9004,8 +9004,8 @@ An important newly verified seeding contract prevents closing RNG
 parity: emitter construction at `0x644205..0x644210` calls
 `time(NULL)` and `srand` (`0x6751de`), resetting every native CRT
 consumer. Other seed call sites are `0x5905c3`, `0x6675fd` and
-`0x66764d`. Gameplay still uses `CombatRng`'s separate xorshift64*
-state and scripting/world consumers are not unified. Clock injection,
+`0x66764d`. At this milestone gameplay still used `CombatRng`'s
+xorshift64* state, and scripting/world consumers were not unified. Clock injection,
 construction-time reseeding and cross-system draw order remain open.
 
 Combat emission now retains its sampled next interval, including across
@@ -9124,3 +9124,46 @@ milestone's 22 corpus tests also passed. Special particle frame branches,
 non-particle rotation adapters, full inherited-task contracts, global
 random ownership/seeding and running-original frame comparisons remain
 open. No full-parity todo is closed.
+
+### Combat MT and CRT are independent native random domains
+
+Tracing actual hit rolls (`0x57cc00`) and initial ATB
+(`0x527fc6`) corrects an important ownership assumption: they call
+`0x407400`, **not** CRT `rand` at `0x6751e8`. This is a separate
+process-global MT19937 generator with 624 words at `0x8dd5b8` and
+index at `0x8a2778`. Emitter-construction `srand` does not reset this
+combat MT state. Shared ownership must preserve both native domains,
+not merge gameplay into the EFT CRT stream.
+
+Seed routine `0x4073c0..0x4073fc` stores the low 32-bit seed then
+initializes each next word as `previous * 69069` modulo 2^32.
+This is the legacy recurrence, not modern MT19937 initialization.
+The lazy uninitialized-index path uses seed 4357. Explicit seed zero
+is preserved, including its all-zero stream. Twist/tempering are
+the standard 624/397-word MT19937 operations. `CombatRng` now uses
+these operations instead of xorshift64*, while retaining deterministic
+configured seeds for native comparisons and automation.
+
+Hit rolls consume a draw even for probability zero or one and compare
+against the stored f32 `(raw % 1000) * f32(0.001)`, not a 10,000-step
+grid. Combat probability sampling now preserves that grid and those
+unconditional draws. Native initial-ATB interpolation sorts bounds,
+always consumes a draw even when bounds match, and keeps the arithmetic
+wider until its final f32 write; `range_f32` now matches this path.
+Existing per-caller eligibility/short-circuit audits remain necessary.
+
+Unicorn matches 10,000 raw outputs across five seeds and multiple
+twists, another 10,000 ATB interpolation results, extreme-probability
+draw counts, lazy seed 4357 and CRT/MT independence. Rust regressions
+check full-stream checksums, threshold draw gates, sorted/equal bounds
+and native interpolation bits. Validation passes 200 shared tests,
+five combat E2E tests, all-targets checking, game build and scoped style
+checks; the earlier 22 decoder/corpus tests also passed.
+
+Global parity remains open: MT reseeds at `0x409b6d`, `0x4a7085`
+and `0x5890b7` obtain a value through IAT `0x8427e0`; that import's
+name/lifecycle still needs confirmation from the unpacked executable.
+The current simulation/player/world owners, construction-time CRT
+reseeding, script/world domain membership and complete cross-consumer
+ordering are not yet original-global behavior. No RNG parity todo
+is closed.
