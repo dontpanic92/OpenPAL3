@@ -488,31 +488,30 @@ impl Pal4BattleDirector {
                             return;
                         }
                     }
-                    // `pal4_dump.exe` `0x541500..0x5418ff`: arrow keys cycle the selected target.
                     if target_prev || target_next {
                         let sim = self.sim.borrow();
                         let mut hud = self.hud.borrow_mut();
-                        let (candidates, cur) = match hud.submenu {
-                            super::ui::CommandSubmenu::SelectTarget(pending) => (
-                                super::ui::target_pick_candidates(&sim, pending),
+                        if let super::ui::CommandSubmenu::SelectTarget(pending) = hud.submenu {
+                            hud.selector_target = super::ui::cycle_selector_target(
+                                &sim,
+                                pending,
                                 hud.selector_target,
-                            ),
-                            _ => (sim.alive_ids(CombatSide::Enemy), self.selected_target.get()),
-                        };
-                        if !candidates.is_empty() {
-                            let idx = cur
-                                .and_then(|id| candidates.iter().position(|&e| e == id))
-                                .unwrap_or(0);
-                            let next_idx = if target_prev {
-                                (idx + candidates.len() - 1) % candidates.len()
-                            } else {
-                                (idx + 1) % candidates.len()
-                            };
-                            let next = Some(candidates[next_idx]);
-                            if matches!(hud.submenu, super::ui::CommandSubmenu::SelectTarget(_)) {
-                                hud.selector_target = next;
-                            } else {
-                                self.selected_target.set(next);
+                                key_left || key_up,
+                            );
+                        } else {
+                            let candidates = sim.alive_ids(CombatSide::Enemy);
+                            if !candidates.is_empty() {
+                                let idx = self
+                                    .selected_target
+                                    .get()
+                                    .and_then(|id| candidates.iter().position(|&e| e == id))
+                                    .unwrap_or(0);
+                                let next_idx = if target_prev {
+                                    (idx + candidates.len() - 1) % candidates.len()
+                                } else {
+                                    (idx + 1) % candidates.len()
+                                };
+                                self.selected_target.set(Some(candidates[next_idx]));
                             }
                         }
                         return;

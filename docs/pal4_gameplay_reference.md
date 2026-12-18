@@ -8396,6 +8396,17 @@ alive-only predicate (`0x0053b810`), so it permits a fallen ally
 without preferring one. Closing the selector clears the stored actor
 (`0x0053b5e3`); reopening does not inherit the previous target.
 
+Arrow navigation sorts by the actor's current position index
+(`0x0054aab0` → `0x0052ef60` → `0x0056bed0`). Party insertion and
+monster insertion set this index via the actor virtual at `+0x18`
+(`0x0053ab64`, `0x0053ab70`, `0x00533355`); death sets it to 6
+(`0x0052dc89`). Left/Up advance and Right/Down go backward, with wrap
+(`0x005413e6..0x005418ed`). This is separate from the initial roster scan.
+Yaobow keeps its existing eligibility checks for all four arrows;
+the original Right branch skips the selector's explicit alive check
+(`0x00541440..0x00541474`), so iterator filtering and its behavior on
+fallen actors still need verification.
+
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
 relinquishes the selection handle. The strip trail tasks lose their
@@ -8430,6 +8441,15 @@ operations in event order, even when multiple operations collapse to
 one final status snapshot. An apply-then-dispel in one batch prepares
 and stops the attachment without ticking it. A rejected application
 does not touch the previous attachment.
+
+An unresolved EFT is not a prepared attachment: the name lookup exits
+before `0x00629810` and the actor inserts only a valid handle
+(`0x0052e4a1..0x0052e4a8`). Trying shipped skill `7446` leaves the
+shared CRT state unchanged. The three resolved asset trees all use
+`CameraStart = 1` (authored or default), so camera preparation does not
+draw, but their nested standard-particle objects can reseed on actual
+construction. Exact construction versus reuse on a status refresh is
+still open.
 
 On ordinary death the actor walks its skill-ID effect tree in ascending
 order, hard-stops each handle, then erases the tree

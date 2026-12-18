@@ -2753,16 +2753,17 @@ impl CombatPresentation {
             }
         };
         let tag = status_eft_tag(actor_id, skill_id);
-        let _ = self.eft_player.play_owner_managed_tagged(
+        if self.eft_player.play_owner_managed_tagged(
             &tag,
             ef,
             anchor,
             facing,
             &self.scene,
             &self.loader,
-        );
-        self.active_status_efts
-            .insert((actor_id, skill_id), bind.to_string());
+        ) {
+            self.active_status_efts
+                .insert((actor_id, skill_id), bind.to_string());
+        }
     }
 
     fn stop_status_effect(&mut self, actor_id: CombatantId, skill_id: i32) {
@@ -4516,6 +4517,8 @@ mod tests {
         assert_eq!(presentation.eft_player.pending_sounds, ["WE160.wav"]);
 
         for (skill_id, cue_count) in [(7446, 1), (status.skill_id, 2)] {
+            let random = loader.crt_random();
+            let seed = *random.state();
             presentation.on_events(
                 &[CombatEvent::StatusApplied {
                     target: 1,
@@ -4526,6 +4529,10 @@ mod tests {
                 &sim,
                 &catalog,
             );
+            if skill_id == 7446 {
+                assert!(!presentation.active_status_efts.contains_key(&(1, skill_id)));
+                assert_eq!(*random.state(), seed, "unresolved EFT must not consume RNG");
+            }
             for _ in 0..10 {
                 presentation.eft_player.update(0.1);
             }

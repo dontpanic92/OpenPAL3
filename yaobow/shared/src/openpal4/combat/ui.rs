@@ -3842,6 +3842,31 @@ pub(super) fn target_pick_candidates(
         .collect()
 }
 
+pub(super) fn cycle_selector_target(
+    sim: &BattleSimulation,
+    pending: PendingTargetAction,
+    selected: Option<CombatantId>,
+    forward: bool,
+) -> Option<CombatantId> {
+    let spec = target_pick_spec(pending, &sim.gameplay);
+    let mut candidates: Vec<_> = sim
+        .combatants
+        .iter()
+        .filter(|c| is_valid_pick_target(c, spec))
+        .collect();
+    let current = selected.or_else(|| candidates.first().map(|c| c.id))?;
+    // The native arrow comparator uses the assigned position index; death writes 6.
+    candidates.sort_by_key(|c| if c.alive() { c.slot } else { 6 });
+    let index = candidates.iter().position(|c| c.id == current)?;
+    let len = candidates.len();
+    let next = if forward {
+        (index + 1) % len
+    } else {
+        (index + len - 1) % len
+    };
+    Some(candidates[next].id)
+}
+
 fn target_pick_spec(
     pending: PendingTargetAction,
     gameplay: &crate::openpal4::gameplay::GameplayCatalog,
@@ -5050,6 +5075,18 @@ mod tests {
             target_pick_candidates(&sim2, PendingTargetAction::Magic(102)),
             vec![0]
         );
+        sim2.combatant_mut(1).unwrap().fled = false;
+        let mut third_ally = mk(4, CombatSide::Player, 100);
+        third_ally.slot = 2;
+        third_ally.role_slot = Some(2);
+        sim2.combatants.push(third_ally);
+        let revive = PendingTargetAction::Magic(102);
+        for (start, forward, expected) in [(0, true, 4), (0, false, 1), (1, true, 0)] {
+            assert_eq!(
+                cycle_selector_target(&sim2, revive, Some(start), forward),
+                Some(expected)
+            );
+        }
     }
 
     #[test]
