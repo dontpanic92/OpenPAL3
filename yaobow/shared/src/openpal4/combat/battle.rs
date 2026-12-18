@@ -2297,8 +2297,8 @@ impl BattleSimulation {
     }
 
     /// Intercepts death when `EAST_F == 1` (`pal4_dump.exe` `cbActor::setStateE(3)` at
-    /// `0x52ea80..0x52eaf0`): clears `EAST_F` (stat code `44`) and removes Skill `7432`
-    /// (`0x1d08`), restores HP to `effective_max_hp()`, and records `PrizeCategory::Revive`
+    /// `0x52ea80..0x52eaf0`): clears `EAST_F` (stat code `44`), restores HP, then removes
+    /// Skill `7432` (`0x1d08`); also records `PrizeCategory::Revive`
     /// (`0x573e00` -> `0x573e30(9, 1)`) for Player actors. Returns `true` if death was
     /// intercepted (actor remains alive with ATB and other buffs intact).
     pub(super) fn try_auto_revive(
@@ -2313,14 +2313,12 @@ impl BattleSimulation {
             return false;
         }
         let side = tgt.side;
-        tgt.statuses.retain(|s| {
-            let remove =
-                s.skill_id == 7432 || s.mutex_id == 44 || s.stat_deltas.contains_key("EAST_44");
-            if remove {
-                events.push(super::skills::status_expired(target_id, s));
+        for status in &mut tgt.statuses {
+            if let Some(flag) = status.stat_deltas.get_mut("EAST_44") {
+                *flag = 0.0;
             }
-            !remove
-        });
+        }
+        // Native restores HP at 0x52eab2 before the skill removal at 0x52eae1.
         let max_hp = tgt.effective_max_hp();
         let delta = max_hp - tgt.hp;
         tgt.hp = max_hp;
@@ -2328,6 +2326,13 @@ impl BattleSimulation {
             target: target_id,
             delta,
             new_hp: max_hp,
+        });
+        tgt.statuses.retain(|s| {
+            let remove = s.skill_id == 7432;
+            if remove {
+                events.push(super::skills::status_expired(target_id, s));
+            }
+            !remove
         });
         if side == CombatSide::Player {
             self.prize_tracker.record(PrizeCategory::Revive);
@@ -6463,7 +6468,7 @@ mod tests {
         });
         p0.statuses.push(ActiveStatus {
             skill_id: 7001,
-            mutex_id: 1,
+            mutex_id: 44,
             kind: StatusKind::StatMod,
             remaining_turns: 2,
             ..ActiveStatus::default()
@@ -6508,6 +6513,26 @@ mod tests {
             p0.statuses.iter().any(|s| s.skill_id == 7001),
             "unrelated timed buffs must not be stripped when death is intercepted"
         );
+        assert!(matches!(
+            events.as_slice(),
+            [
+                CombatEvent::HpChanged {
+                    target: 0,
+                    new_hp: 0,
+                    ..
+                },
+                CombatEvent::HpChanged {
+                    target: 0,
+                    new_hp: 500,
+                    ..
+                },
+                CombatEvent::StatusExpired {
+                    target: 0,
+                    skill_id: 7432,
+                    ..
+                },
+            ]
+        ));
         assert!(
             !events
                 .iter()

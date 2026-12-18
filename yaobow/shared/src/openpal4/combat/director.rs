@@ -170,6 +170,9 @@ impl Pal4BattleDirector {
         let res = self.sim.borrow_mut().submit_command(actor_id, cmd);
         match res {
             Ok(events) => {
+                self.hud
+                    .borrow_mut()
+                    .set_submenu(super::ui::CommandSubmenu::Root);
                 if let Some(pres) = self.presentation.borrow_mut().as_mut() {
                     pres.set_highlighted_target(None);
                 }
@@ -255,6 +258,15 @@ impl Pal4BattleDirector {
                 sim.phase = BattlePhase::AtbRunning;
             }
         }
+    }
+
+    fn command_pick_target(&self, pending: super::ui::PendingTargetAction) -> Option<CombatantId> {
+        let candidates = super::ui::target_pick_candidates(&self.sim.borrow(), pending);
+        self.hud
+            .borrow()
+            .selector_target
+            .filter(|id| candidates.contains(id))
+            .or_else(|| candidates.first().copied())
     }
 
     fn active_target(&self) -> Option<CombatantId> {
@@ -478,17 +490,16 @@ impl Pal4BattleDirector {
                     }
                     // `pal4_dump.exe` `0x541500..0x5418ff`: arrow keys cycle the selected target.
                     if target_prev || target_next {
-                        let candidates = {
-                            let sim = self.sim.borrow();
-                            match self.hud.borrow().submenu {
-                                super::ui::CommandSubmenu::SelectTarget(pending) => {
-                                    super::ui::target_pick_candidates(&sim, pending)
-                                }
-                                _ => sim.alive_ids(CombatSide::Enemy),
-                            }
+                        let sim = self.sim.borrow();
+                        let mut hud = self.hud.borrow_mut();
+                        let (candidates, cur) = match hud.submenu {
+                            super::ui::CommandSubmenu::SelectTarget(pending) => (
+                                super::ui::target_pick_candidates(&sim, pending),
+                                hud.selector_target,
+                            ),
+                            _ => (sim.alive_ids(CombatSide::Enemy), self.selected_target.get()),
                         };
                         if !candidates.is_empty() {
-                            let cur = self.selected_target.get();
                             let idx = cur
                                 .and_then(|id| candidates.iter().position(|&e| e == id))
                                 .unwrap_or(0);
@@ -497,7 +508,12 @@ impl Pal4BattleDirector {
                             } else {
                                 (idx + 1) % candidates.len()
                             };
-                            self.selected_target.set(Some(candidates[next_idx]));
+                            let next = Some(candidates[next_idx]);
+                            if matches!(hud.submenu, super::ui::CommandSubmenu::SelectTarget(_)) {
+                                hud.selector_target = next;
+                            } else {
+                                self.selected_target.set(next);
+                            }
                         }
                         return;
                     }
@@ -558,7 +574,9 @@ impl Pal4BattleDirector {
                             )
                         );
                         if already_attack_pick {
-                            if let Some(target) = self.active_target() {
+                            let target =
+                                self.command_pick_target(super::ui::PendingTargetAction::Attack);
+                            if let Some(target) = target {
                                 self.submit_command(actor_id, CombatCommand::Attack { target });
                             }
                         } else {
@@ -590,19 +608,9 @@ impl Pal4BattleDirector {
                             _ => None,
                         };
                         if let Some(pending) = pending_sel {
-                            let candidates =
-                                super::ui::target_pick_candidates(&self.sim.borrow(), pending);
-                            let target = self
-                                .selected_target
-                                .get()
-                                .filter(|id| candidates.contains(id))
-                                .or_else(|| candidates.first().copied());
-                            if let Some(target) = target {
+                            if let Some(target) = self.command_pick_target(pending) {
                                 let cmd = super::ui::build_targeted_command(pending, target);
                                 self.submit_command(actor_id, cmd);
-                                self.hud
-                                    .borrow_mut()
-                                    .set_submenu(super::ui::CommandSubmenu::Root);
                             }
                         } else if let Some(target) = self.active_target() {
                             self.submit_command(actor_id, CombatCommand::Attack { target });
@@ -889,7 +897,6 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 self.ending_timer.get(),
                 quick_combat_elapsed,
                 game_over_alpha,
-                &self.selected_target,
                 &mut hud,
             );
             if act.is_some() {

@@ -1,6 +1,6 @@
 //! PAL4 interactive combat HUD, command menu, target selector, and settlement overlay.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -446,6 +446,7 @@ pub struct CombatHudState {
     pub submenu_confirm: bool,
     pub magic_element_filter: Option<usize>,
     pub item_category_filter: Option<i32>,
+    pub(super) selector_target: Option<CombatantId>,
     last_target_pointer: Option<(f32, f32)>,
     pub portraits: Option<CombatPortraitAtlas>,
     pub chrome: Option<CombatChromeAtlas>,
@@ -534,6 +535,7 @@ impl CombatHudState {
         if self.last_turn_actor != actor {
             self.last_turn_actor = actor;
             self.submenu = CommandSubmenu::Root;
+            self.selector_target = None;
             self.submenu_scroll = 0;
             self.magic_element_filter = None;
             self.item_category_filter = None;
@@ -543,6 +545,7 @@ impl CombatHudState {
     pub(crate) fn set_submenu(&mut self, next: CommandSubmenu) {
         if self.submenu != next {
             self.submenu = next;
+            self.selector_target = None;
             self.submenu_scroll = 0;
             self.submenu_selected = 0;
             self.submenu_nav_delta = 0;
@@ -564,7 +567,6 @@ pub fn render_combat_hud(
     ending_elapsed: f32,
     quick_combat_elapsed: Option<f32>,
     game_over_alpha: Option<f32>,
-    selected_target: &Cell<Option<CombatantId>>,
     hud: &mut CombatHudState,
 ) -> Option<CombatUiAction> {
     let w = (ui.display_size_x().max(640)) as f32;
@@ -711,7 +713,7 @@ pub fn render_combat_hud(
         }
     }
 
-    // Active target highlighted by mouse hover, keyboard `Left`/`Right` (`selected_target`),
+    // Active target highlighted by mouse hover, keyboard `Left`/`Right`,
     // or default eligible target during `SelectTarget`.
     let active_pick_target = if ending {
         None
@@ -719,7 +721,7 @@ pub fn render_combat_hud(
         resolve_pick_target(
             sim,
             spec,
-            selected_target.get(),
+            hud.selector_target,
             hovered_target.filter(|_| pointer_changed),
         )
     } else {
@@ -784,7 +786,7 @@ pub fn render_combat_hud(
     }
 
     if pick_spec.is_some() {
-        selected_target.set(active_pick_target);
+        hud.selector_target = active_pick_target;
     }
 
     if let Some(target_id) = picked_target {
@@ -2108,7 +2110,7 @@ fn render_command_panel(
                 }
                 match triggered {
                     Some(0) => {
-                        hud.submenu = CommandSubmenu::SelectTarget(PendingTargetAction::Attack);
+                        hud.set_submenu(CommandSubmenu::SelectTarget(PendingTargetAction::Attack));
                     }
                     Some(1) => hud.submenu = CommandSubmenu::Magic,
                     Some(2) => hud.submenu = CommandSubmenu::Stunt,
@@ -2188,7 +2190,7 @@ fn render_command_panel(
                 true,
                 false,
             ) {
-                hud.submenu = CommandSubmenu::SelectTarget(PendingTargetAction::Attack);
+                hud.set_submenu(CommandSubmenu::SelectTarget(PendingTargetAction::Attack));
             }
             if draw_button(
                 ui,
@@ -4105,16 +4107,7 @@ fn resolve_pick_target(
 }
 
 fn default_pick_target(sim: &BattleSimulation, spec: TargetPickSpec) -> Option<CombatantId> {
-    if !spec.alive_only {
-        // Revive skills/items prefer highlighting a fallen (non-fled) ally first.
-        if let Some(dead) = sim
-            .combatants
-            .iter()
-            .find(|c| c.side == spec.side && !c.alive() && !c.fled)
-        {
-            return Some(dead.id);
-        }
-    }
+    // 0x53b926 takes the first eligible entry; revive disables the alive filter.
     sim.combatants
         .iter()
         .find(|c| is_valid_pick_target(c, spec))
@@ -5001,10 +4994,21 @@ mod tests {
             vec![0, 1]
         );
         let revive = target_pick_spec(PendingTargetAction::Magic(102), &sim.gameplay);
+        assert_eq!(resolve_pick_target(&sim, revive, None, None), Some(0));
         assert_eq!(resolve_pick_target(&sim, revive, Some(0), None), Some(0));
         assert_eq!(resolve_pick_target(&sim, revive, Some(0), Some(1)), Some(1));
         let heal = target_pick_spec(PendingTargetAction::Magic(101), &sim.gameplay);
         assert_eq!(resolve_pick_target(&sim, heal, Some(1), None), Some(0));
+        let mut hud = CombatHudState::default();
+        let revive_menu = CommandSubmenu::SelectTarget(PendingTargetAction::Magic(102));
+        hud.set_submenu(revive_menu);
+        hud.selector_target = Some(1);
+        hud.set_submenu(CommandSubmenu::Root);
+        hud.set_submenu(revive_menu);
+        assert_eq!(
+            resolve_pick_target(&sim, revive, hud.selector_target, None),
+            Some(0)
+        );
         assert_eq!(
             build_targeted_command(PendingTargetAction::Magic(102), 1),
             CombatCommand::Magic {

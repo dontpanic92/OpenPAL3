@@ -1,6 +1,10 @@
 //! 3D combat arena presentation, actor animations, dynamic camera, and SFX/VFX.
 
-use std::{collections::HashMap, path::Path, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    rc::Rc,
+};
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
@@ -492,7 +496,7 @@ pub struct CombatPresentation {
     actors: HashMap<CombatantId, ActorVisual>,
     /// Active per-actor status `.eft` map (`cbActor` `[esi+0x344]`,
     /// `pal4_dump.exe` `0x52e450` / `0x52e5f0`): `(actor_id, skill_id) -> bind_hook`.
-    active_status_efts: HashMap<(CombatantId, i32), String>,
+    active_status_efts: BTreeMap<(CombatantId, i32), String>,
     /// Active per-boss innate looping aura `.eft` map (`cbCombatMonster` `[ebp+0x36c]`/`[ebp+0x374]`,
     /// `pal4_dump.exe` `0x52cd93`, `0x531d6d`, stopped on death at `0x52dc4c`):
     /// `(actor_id, aura_idx) -> bind_hook`.
@@ -573,7 +577,7 @@ impl CombatPresentation {
             loader,
             audio_engine,
             actors: HashMap::new(),
-            active_status_efts: HashMap::new(),
+            active_status_efts: BTreeMap::new(),
             active_boss_auras: HashMap::new(),
             effects_3d: Vec::new(),
             pending_amf_efts: Vec::new(),
@@ -1759,6 +1763,7 @@ impl CombatPresentation {
                     }
                 }
                 CombatEvent::CombatantDefeated { id, .. } => {
+                    // onDie walks the skill-ID tree in order before clearing its handles.
                     self.active_status_efts.retain(|&(actor_id, skill_id), _| {
                         if actor_id != *id {
                             return true;
@@ -4588,6 +4593,10 @@ mod tests {
                 .eft_player
                 .has_tag(&status_eft_tag(1, transient))
         );
+        let mut events = Vec::new();
+        assert!(sim.apply_damage(1, 100, None, &mut events));
+        presentation.on_events(&events, &sim, &catalog);
+        assert!(!presentation.eft_player.has_tag(&tag));
     }
 
     #[test]

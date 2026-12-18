@@ -8390,6 +8390,12 @@ Yaobow applies this to arena clicks and keeps its separate HUD hit
 regions. Frame timing and exact HUD boundaries still need a live
 original comparison.
 
+On entry the selector scans its side's roster and takes the first
+eligible actor (`0x0053b926..0x0053b95b`). Revive type 5 disables the
+alive-only predicate (`0x0053b810`), so it permits a fallen ally
+without preferring one. Closing the selector clears the stored actor
+(`0x0053b5e3`); reopening does not inherit the previous target.
+
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
 relinquishes the selection handle. The strip trail tasks lose their
@@ -8424,6 +8430,12 @@ operations in event order, even when multiple operations collapse to
 one final status snapshot. An apply-then-dispel in one batch prepares
 and stops the attachment without ticking it. A rejected application
 does not touch the previous attachment.
+
+On ordinary death the actor walks its skill-ID effect tree in ascending
+order, hard-stops each handle, then erases the tree
+(`0x0052db59..0x0052dc4c`). Auto-revive bypasses that sweep: it clears
+`EAST_F`, restores HP, then removes only skill `7432` by ID
+(`0x0052ea90..0x0052eae1` → `0x00588540`).
 
 All three resolved status effects use `hook_ef_pos`, so their roots
 snapshot the actor's current X/Z, world Y=2, and actor yaw at application.
