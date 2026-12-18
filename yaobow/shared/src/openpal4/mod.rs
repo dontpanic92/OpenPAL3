@@ -43,6 +43,7 @@ pub mod pal4_debug;
 mod platform_motion;
 mod platforms;
 mod quake_motion;
+mod random;
 mod rewards;
 mod save_slots;
 pub mod scene;

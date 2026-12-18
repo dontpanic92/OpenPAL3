@@ -1,7 +1,7 @@
 //! Bounded non-star `RtkPrtStdAtomicObject` particle emitter (`H_077` dust and
 //! `H_187` effect wall). This does not admit a GOB effect.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use fileformats::utils::{Pal4Node, Pal4NodeProperty};
 use radiance::{
@@ -21,10 +21,7 @@ const GRAVITATE_EPS: f32 = 1e-4;
 
 pub use fileformats::pal4::eft::EftEmitterShape as EmitterShape;
 
-pub(crate) fn next_effect_rand(seed: &mut u32) -> u32 {
-    *seed = seed.wrapping_mul(214_013).wrapping_add(2_531_011);
-    (*seed >> 16) & 0x7fff
-}
+pub(crate) use super::random::next_effect_rand;
 
 pub(crate) fn sample_particle_scalar(base: f32, bias: f32, draw: u32) -> f32 {
     sample_particle_scalar_wide(base, bias, draw) as f32
@@ -714,6 +711,7 @@ pub struct ParticleRuntime {
     emit_accum: f32,
     emit_next: f32,
     rng_state: u32,
+    shared_random: Option<Rc<super::random::Pal4CrtRandom>>,
 }
 
 impl ParticleRuntime {
@@ -727,7 +725,18 @@ impl ParticleRuntime {
             emit_accum: emit_next,
             emit_next,
             rng_state: seed,
+            shared_random: None,
         }
+    }
+
+    pub(crate) fn new_shared(
+        definition: ParticleDefinition,
+        random: Rc<super::random::Pal4CrtRandom>,
+    ) -> Self {
+        random.construct_emitter();
+        let mut runtime = Self::new(definition, 1);
+        runtime.shared_random = Some(random);
+        runtime
     }
 
     pub fn definition(&self) -> &ParticleDefinition {
@@ -767,6 +776,18 @@ impl ParticleRuntime {
     }
 
     pub fn update(&mut self, dt: f32, owner_world: &Mat44) {
+        let random = self.shared_random.clone();
+        let mut shared_state = random.as_ref().map(|rng| rng.state());
+        if let Some(seed) = &shared_state {
+            self.rng_state = **seed;
+        }
+        self.update_particles(dt, owner_world);
+        if let Some(seed) = shared_state.as_mut() {
+            **seed = self.rng_state;
+        }
+    }
+
+    fn update_particles(&mut self, dt: f32, owner_world: &Mat44) {
         if !self.visible || !dt.is_finite() || dt < 0. {
             return;
         }
@@ -985,6 +1006,36 @@ impl ParticleRuntime {
     }
 
     fn init_particle(&mut self, ltm: &Mat44, slot: usize) -> Particle {
+        let life = sample_particle_scalar(
+            self.definition.prt_life,
+            self.definition.prt_life_bias,
+            self.next_rand(),
+        );
+        let speed = sample_particle_scalar(
+            self.definition.init_vel,
+            self.definition.init_vel_bias,
+            self.next_rand(),
+        );
+        let raw_dir = Vec3::new(
+            sample_particle_scalar(
+                self.definition.init_dir.x,
+                self.definition.init_dir_bias.x,
+                self.next_rand(),
+            ),
+            sample_particle_scalar(
+                self.definition.init_dir.y,
+                self.definition.init_dir_bias.y,
+                self.next_rand(),
+            ),
+            sample_particle_scalar(
+                self.definition.init_dir.z,
+                self.definition.init_dir_bias.z,
+                self.next_rand(),
+            ),
+        );
+        let dir = normalize_particle_direction(raw_dir);
+        let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
+
         let local_pos = sample_particle_position(
             self.definition.emitter_shape,
             self.definition.box_size,
@@ -992,28 +1043,22 @@ impl ParticleRuntime {
         );
         let pos = transform_point(ltm, local_pos);
 
-        let raw_dir = Vec3::new(
-            self.definition.init_dir.x + self.rand_signed() * self.definition.init_dir_bias.x,
-            self.definition.init_dir.y + self.rand_signed() * self.definition.init_dir_bias.y,
-            self.definition.init_dir.z + self.rand_signed() * self.definition.init_dir_bias.z,
+        let (start_color, color_rate) = sample_particle_ramp(
+            self.definition.start_color.map(|c| c as f32 * (1. / 255.)),
+            self.definition.end_color.map(|c| c as f32 * (1. / 255.)),
+            [0.; 4],
+            [0.; 4],
+            life,
+            || self.next_rand(),
         );
-        let dir = normalize_particle_direction(raw_dir);
-        let speed = self.definition.init_vel + self.rand_signed() * self.definition.init_vel_bias;
-        let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
-
-        let life = sample_particle_scalar(
-            self.definition.prt_life,
-            self.definition.prt_life_bias,
-            self.next_rand(),
+        let (start_size, size_rate) = sample_particle_ramp(
+            self.definition.start_size,
+            self.definition.end_size,
+            [0.; 2],
+            [0.; 2],
+            life,
+            || self.next_rand(),
         );
-
-        let start_color = self.definition.start_color.map(|c| c as f32 / 255.);
-        let end_color = self.definition.end_color.map(|c| c as f32 / 255.);
-        let color_rate = std::array::from_fn(|i| (end_color[i] - start_color[i]) / life);
-
-        let start_size = self.definition.start_size;
-        let end_size = self.definition.end_size;
-        let size_rate = std::array::from_fn(|i| (end_size[i] - start_size[i]) / life);
 
         // Native 0x64716f..0x647210 does not divide (end - start) by life.
         let (rot2d, rot2d_rate) = if self.definition.rot2d_gradual {
@@ -1047,14 +1092,6 @@ impl ParticleRuntime {
 
     fn next_rand(&mut self) -> u32 {
         next_effect_rand(&mut self.rng_state)
-    }
-
-    fn rand01(&mut self) -> f32 {
-        self.next_rand() as f32 * (1. / 32767.)
-    }
-
-    fn rand_signed(&mut self) -> f32 {
-        self.rand01() * 2. - 1.
     }
 }
 
@@ -1244,6 +1281,40 @@ mod tests {
             P::Float(p) => p.value = value,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn world_particles_share_native_birth_draw_order_with_script_random() {
+        let mut node = fixture();
+        set_prop(&mut node, "Attr_Prt_PrtEmit", 1.);
+        set_prop(&mut node, "Attr_Prt_PrtLife_Bias", 1.);
+        let definition = ParticleDefinition::from_node(&node).unwrap();
+        let random = Rc::new(super::super::random::Pal4CrtRandom::new());
+        random.set_seed_override(Some(1));
+        let mut first = ParticleRuntime::new_shared(definition.clone(), random.clone());
+        let mut second = ParticleRuntime::new_shared(definition, random.clone());
+        first.show();
+        second.show();
+        first.update(0., &Mat44::new_identity());
+        assert_eq!(first.particles.len(), 1);
+        assert_eq!(first.particles[0].life.to_bits(), 0x40082390);
+        let mut expected = 1;
+        // Gap, life, speed, XYZ, cuboid X/Z/Y, RGBA endpoints, sizes, angles.
+        for _ in 0..23 {
+            next_effect_rand(&mut expected);
+        }
+        assert_eq!(*random.state(), expected);
+        let script_draw = next_effect_rand(&mut expected) as i32;
+        assert_eq!(random.script_integer(0, 1000), script_draw % 1000);
+        second.update(0., &Mat44::new_identity());
+        for _ in 0..23 {
+            next_effect_rand(&mut expected);
+        }
+        assert_eq!(*random.state(), expected);
+        first.reset();
+        assert_eq!(*random.state(), expected);
+        let _third = ParticleRuntime::new_shared(first.definition.clone(), random.clone());
+        assert_eq!(random.script_integer(0, 1000), 41);
     }
 
     #[test]

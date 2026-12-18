@@ -96,6 +96,9 @@ impl Pal4BattleDirector {
             Rc::new(crate::openpal4::gameplay::GameplayCatalog::default())
         });
         let bgm_name = request.config.bgm.clone().filter(|s| !s.is_empty());
+        loader
+            .crt_random()
+            .set_seed_override(request.seed.map(|seed| seed as u32));
         let mut config = request.config;
         if let Some(seed) = request.seed {
             config.rng_seed = seed;
@@ -838,6 +841,7 @@ impl IDirectorImpl for Pal4BattleDirector {
     }
 
     fn deactivate(&self) {
+        self.loader.crt_random().set_seed_override(None);
         self.stop_bgm();
         *self.presentation.borrow_mut() = None;
         if self.pushed_scene.replace(false) {

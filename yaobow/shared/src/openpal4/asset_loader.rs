@@ -54,6 +54,7 @@ const ZJM_TRANS_DFF: &str = "/gamedata/ui/uiWorld/zjm/ZJM_trans.dff";
 const ZJM_TRANS_UVA: &str = "/gamedata/ui/uiWorld/zjm/ZJM_trans.uva";
 
 pub struct AssetLoader {
+    crt_random: Rc<super::random::Pal4CrtRandom>,
     audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
     vfs: Rc<MiniFs>,
     component_factory: Rc<dyn ComponentFactory>,
@@ -101,6 +102,7 @@ impl AssetLoader {
         let portraits = load_portraits(&component_factory, &vfs);
         let vfs = Rc::new(vfs);
         Rc::new(Self {
+            crt_random: Rc::new(super::random::Pal4CrtRandom::new()),
             audio_mix: std::sync::Arc::new(crate::audio_mix::AudioMix::load()),
             component_factory,
             audio_engine,
@@ -117,6 +119,10 @@ impl AssetLoader {
 
     pub fn component_factory(&self) -> Rc<dyn ComponentFactory> {
         self.component_factory.clone()
+    }
+
+    pub(crate) fn crt_random(&self) -> Rc<super::random::Pal4CrtRandom> {
+        self.crt_random.clone()
     }
 
     pub fn audio_engine(&self) -> Rc<dyn AudioEngine> {

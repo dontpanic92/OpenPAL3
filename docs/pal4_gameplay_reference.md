@@ -9160,10 +9160,63 @@ and native interpolation bits. Validation passes 200 shared tests,
 five combat E2E tests, all-targets checking, game build and scoped style
 checks; the earlier 22 decoder/corpus tests also passed.
 
-Global parity remains open: MT reseeds at `0x409b6d`, `0x4a7085`
+At this generator milestone, MT reseeds at `0x409b6d`, `0x4a7085`
 and `0x5890b7` obtain a value through IAT `0x8427e0`; that import's
 name/lifecycle still needs confirmation from the unpacked executable.
 The current simulation/player/world owners, construction-time CRT
 reseeding, script/world domain membership and complete cross-consumer
 ordering are not yet original-global behavior. No RNG parity todo
 is closed.
+
+### Game-owned CRT sharing, constructor reseeds and script bounds
+
+The owned `pal4_dump_SCY.exe` rebuilds imports: IAT `0x8427e0` is
+`winmm.dll!timeGetTime`. Its seed-call bytes match the primary dump
+at `0x409b66..0x409b72` and `0x5890a0..0x5890bc`, resolving the
+provider used by the independent MT seed paths. MT is not seeded by
+the emitter's epoch-second `time(NULL)` provider.
+
+Script signature `int giGetRandnum( int, int )` at `0x8a8df4` is
+registered to `0x5d3150` at `0x4610cc`. It consumes CRT `rand`, then
+returns `first + rand % (second - first)` with signed division and
+32-bit wrapping arithmetic. Positive bounds are **half-open**, not
+inclusive; reversed bounds are not sorted. For seed 1, `(2,5)` yields
+4, `(5,2)` yields 7 and `(0,41)` yields 0. Native equal bounds divide
+by zero after consuming a draw. The runtime deliberately keeps that
+invalid-input case nonfatal, returning the first bound after the draw.
+
+One PAL4 asset-loader-lifetime CRT owner now connects script random,
+all live combat EFT players/task timing, and supported world particle
+runtimes instead of separate script/thread/per-player/per-emitter
+sources. Actual particle-instance construction globally reseeds from
+epoch seconds, including nested EFT emitters. Standard restart and
+pooled world-effect reactivation retain the stream rather than
+reconstructing/reseeding it.
+
+Explicit agent battle seeds also select a fixed CRT constructor seed,
+keeping automated combat/effect runs reproducible. Battle deactivation
+clears that constructor override without rewinding the stream.
+Standalone pure runtimes retain their explicit/local seeds for tests.
+The independent combat MT generator is not merged into this owner.
+
+Bounded-world births now consume the native life, speed, XYZ direction,
+position, eight color, four size and optional two angle draws in order.
+Zero biases still consume draws. They use the existing native scalar/
+ramp helpers, removing the omitted color/size draws and old position-
+first order that would otherwise corrupt the newly shared stream.
+Their existing narrow property admission is unchanged.
+
+Unicorn verifies 10,000 script results and final CRT states, reversed
+bounds, the equal-bound exception's consumed draw, and the original
+constructor's time/seed instruction block. Regressions interleave
+script draws with two independent EFT players and with world emitters,
+check construction versus reset, and match native lifetime bits
+`0x40082390` at shared draw 2. Validation passes 211 shared tests,
+including owned-world-effect cases, five combat E2E tests, all-targets
+checking, the game build and scoped formatting/whitespace checks.
+
+This is not complete process-global parity: remaining CRT consumers
+(including thunder/other world/script random paths), world-task draw
+ordering, complete native construction/cache lifecycles, MT ownership/
+`timeGetTime` reseed lifecycles and original mixed-frame acceptance
+remain open. No RNG parity todo is closed.

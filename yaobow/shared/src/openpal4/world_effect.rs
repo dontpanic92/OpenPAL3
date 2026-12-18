@@ -624,7 +624,7 @@ impl ParticleSlot {
         material: &MaterialDef,
         factory: &Rc<dyn ComponentFactory>,
         scene: &ComRc<IScene>,
-        seed: u32,
+        random: Rc<super::random::Pal4CrtRandom>,
     ) -> Self {
         let max_quads = definition.max_prt.max(1) as usize;
         let vertices = VertexBuffer::new(
@@ -647,7 +647,7 @@ impl ParticleSlot {
         scene.add_entity(entity.clone());
         Self {
             entity,
-            runtime: ParticleRuntime::new(definition.clone(), seed),
+            runtime: ParticleRuntime::new_shared(definition.clone(), random),
         }
     }
 
@@ -833,7 +833,7 @@ impl DustInstance {
         factory: &Rc<dyn ComponentFactory>,
         scene: &ComRc<IScene>,
         name: &str,
-        seed_base: u32,
+        random: Rc<super::random::Pal4CrtRandom>,
     ) -> Self {
         let particles = std::array::from_fn(|index| {
             ParticleSlot::new(
@@ -842,7 +842,7 @@ impl DustInstance {
                 &definition.particle_materials[index],
                 factory,
                 scene,
-                seed_base.wrapping_add((index as u32 + 1).wrapping_mul(0x9e37_79b9)),
+                random.clone(),
             )
         });
         let cylinder = CylinderSlot::new(
@@ -892,6 +892,7 @@ impl DustInstance {
 }
 
 struct DustHost {
+    random: Rc<super::random::Pal4CrtRandom>,
     definition: Rc<DustDefinition>,
     factory: Rc<dyn ComponentFactory>,
     active: Option<DustInstance>,
@@ -923,7 +924,7 @@ impl DustHost {
                     &self.factory,
                     scene,
                     &format!("effect:{}:{}", owner.name(), self.serial),
-                    self.serial as u32,
+                    self.random.clone(),
                 )
             });
             instance.restart(frame);
@@ -1120,7 +1121,7 @@ impl WallInstance {
         factory: &Rc<dyn ComponentFactory>,
         scene: &ComRc<IScene>,
         name: &str,
-        seed_base: u32,
+        random: Rc<super::random::Pal4CrtRandom>,
     ) -> Self {
         let particles = std::array::from_fn(|index| {
             ParticleSlot::new(
@@ -1129,7 +1130,7 @@ impl WallInstance {
                 &definition.particle_materials[index],
                 factory,
                 scene,
-                seed_base.wrapping_add((index as u32 + 1).wrapping_mul(0x9e37_79b9)),
+                random.clone(),
             )
         });
         Self { particles }
@@ -1159,6 +1160,7 @@ impl WallInstance {
 }
 
 struct WallHost {
+    random: Rc<super::random::Pal4CrtRandom>,
     definition: Rc<WallDefinition>,
     factory: Rc<dyn ComponentFactory>,
     active: Option<WallInstance>,
@@ -1188,7 +1190,7 @@ impl WallHost {
                     &self.factory,
                     scene,
                     &format!("effect:{}:{}", owner.name(), self.serial),
-                    self.serial as u32,
+                    self.random.clone(),
                 )
             });
             instance.restart();
@@ -1276,6 +1278,7 @@ impl ObjectEffect {
             };
             return Some(Self {
                 kind: EffectKind::Dust(Box::new(DustHost {
+                    random: loader.crt_random(),
                     definition: Rc::new(definition),
                     factory: loader.component_factory(),
                     active: None,
@@ -1294,6 +1297,7 @@ impl ObjectEffect {
             };
             return Some(Self {
                 kind: EffectKind::Wall(Box::new(WallHost {
+                    random: loader.crt_random(),
                     definition: Rc::new(definition),
                     factory: loader.component_factory(),
                     active: None,
@@ -1906,8 +1910,11 @@ mod tests {
         assert_eq!(dust_count, 4);
 
         let factory = Rc::new(Factory::default());
+        let random = Rc::new(super::super::random::Pal4CrtRandom::new());
+        random.set_seed_override(Some(1));
         let mut effect = ObjectEffect {
             kind: EffectKind::Dust(Box::new(DustHost {
+                random,
                 definition: Rc::new(definition),
                 factory: factory.clone(),
                 active: None,
@@ -2006,8 +2013,11 @@ mod tests {
         assert_eq!(wall_count, 6);
 
         let factory = Rc::new(Factory::default());
+        let random = Rc::new(super::super::random::Pal4CrtRandom::new());
+        random.set_seed_override(Some(1));
         let mut effect = ObjectEffect {
             kind: EffectKind::Wall(Box::new(WallHost {
+                random,
                 definition: Rc::new(definition),
                 factory: factory.clone(),
                 active: None,

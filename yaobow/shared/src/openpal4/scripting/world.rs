@@ -173,13 +173,7 @@ pub(super) fn set_minimap_expmode(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> 
 
 pub(super) fn get_randnum(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, min: i32, max: i32);
-    use rand::Rng;
-    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    let v = if lo == hi {
-        lo
-    } else {
-        rand::thread_rng().gen_range(lo..=hi)
-    };
+    let v = vm.vm_context.loader.crt_random().script_integer(min, max);
     vm.set_ret_value(v);
     Pal4FunctionState::Completed
 }

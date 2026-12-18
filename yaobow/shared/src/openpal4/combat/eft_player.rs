@@ -580,6 +580,7 @@ pub struct EftCombatPlayer {
     active: Vec<ActiveEftInstance>,
     active_trails: Vec<ActiveWeaponTrail>,
     task_random_seed: u32,
+    shared_random: Option<Rc<crate::openpal4::random::Pal4CrtRandom>>,
     pub active_camera: Option<EftCameraPose>,
     /// Active `.eft` `WobbleTask` camera quake `(range, fps)`.
     pub active_wobble: Option<(f32, f32)>,
@@ -600,6 +601,7 @@ impl Default for EftCombatPlayer {
             active: Vec::new(),
             active_trails: Vec::new(),
             task_random_seed: 1,
+            shared_random: None,
             active_camera: None,
             active_wobble: None,
             active_time_scale: None,
@@ -813,6 +815,7 @@ impl EftCombatPlayer {
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
+        self.shared_random = Some(loader.crt_random());
         let key = effect_name.trim().to_ascii_uppercase();
         if key.is_empty() {
             return false;
@@ -878,6 +881,9 @@ impl EftCombatPlayer {
         const MAX_SUBEFFECT_DEPTH: usize = 8;
         let mut runtimes = Vec::with_capacity(effect.objects.len());
         for (idx, obj) in effect.objects.iter().enumerate() {
+            if matches!(obj.kind, EftObjectKind::Particle(_)) {
+                loader.crt_random().construct_emitter();
+            }
             let (base_pos, base_rot, base_scale, entity, clump_slot, cam_pos, cam_look) =
                 match &obj.kind {
                     EftObjectKind::Clump(c) => {
@@ -1187,6 +1193,8 @@ impl EftCombatPlayer {
     }
 
     pub fn update_with_camera(&mut self, dt: f32, cam_right: Vec3, cam_up: Vec3) {
+        let shared_random = self.shared_random.clone();
+        let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
         self.active_camera = None;
         self.active_wobble = None;
         self.active_time_scale = None;
@@ -1197,7 +1205,10 @@ impl EftCombatPlayer {
             active_time_scale: &mut self.active_time_scale,
             pending_sounds: &mut self.pending_sounds,
             pending_messages: &mut self.pending_messages,
-            task_random_seed: &mut self.task_random_seed,
+            task_random_seed: match shared_state.as_mut() {
+                Some(seed) => &mut **seed,
+                None => &mut self.task_random_seed,
+            },
         };
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
@@ -5688,6 +5699,24 @@ mod tests {
         {
             assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
         }
+    }
+
+    #[test]
+    fn eft_players_and_script_random_share_one_game_owned_crt_stream() {
+        let random = Rc::new(crate::openpal4::random::Pal4CrtRandom::new());
+        random.set_seed_override(Some(1));
+        let mut first = particle_color_task_player(false);
+        let mut second = particle_color_task_player(false);
+        first.shared_random = Some(random.clone());
+        second.shared_random = Some(random.clone());
+        random.construct_emitter();
+        random.construct_emitter();
+        first.update(0.);
+        assert_eq!(random.script_integer(0, 1000), 942);
+        second.update(0.);
+        assert_eq!(*random.state(), 0x074d495a);
+        random.construct_emitter();
+        assert_eq!(random.script_integer(0, 1000), 41);
     }
 
     #[test]
