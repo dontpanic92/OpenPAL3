@@ -602,7 +602,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         "SequnceAnimObject" => EftObjectKind::SequenceAnim(EftSequenceAnim {
             texture: prop_str(node, "Attr_SequenceAnim_Texture"),
             position: prop_vec3(node, "Attr_SequenceAnim_Position", [0.0; 3]),
-            rotate: prop_vec3(node, "Attr_SequenceAnim_Rotate", [0.0; 3]),
+            rotate: [prop_f32(node, "Attr_SequenceAnim_Rotate_x", 0.0), 0.0, 0.0],
             sub_tex_width: prop_f32(node, "Attr_SequenceAnim_SubTexWidth", 16.0).max(1.0),
             sub_tex_height: prop_f32(node, "Attr_SequenceAnim_SubTexHeight", 16.0).max(1.0),
             scale_width: prop_f32(node, "Attr_SequenceAnim_Scale_SubTexWidth", 1.0),
@@ -2088,6 +2088,24 @@ mod tests {
             };
             assert_eq!(spec.fps, expected);
         }
+    }
+
+    #[test]
+    fn sequence_animation_decodes_only_the_roll_channel() {
+        let EftObjectKind::SequenceAnim(spec) = decode_oxn_object(&node(
+            "SequnceAnimObject",
+            vec![
+                float_prop("Attr_SequenceAnim_Rotate_x", 30.0),
+                float_prop("Attr_SequenceAnim_Rotate_y", 60.0),
+                float_prop("Attr_SequenceAnim_Rotate_z", 90.0),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected a SequenceAnim object");
+        };
+        assert_eq!(spec.rotate, [30.0, 0.0, 0.0]);
     }
 
     #[test]

@@ -2479,7 +2479,7 @@ fn update_instance(
                 if !is_scale
                     && matches!(
                         inst.effect.objects[task.object_index].kind,
-                        EftObjectKind::Billboard(_)
+                        EftObjectKind::Billboard(_) | EftObjectKind::SequenceAnim(_)
                     )
                 {
                     current.y = 0.0;
@@ -2837,6 +2837,7 @@ fn update_instance(
                     obj_rt.sequence.uv_rect(),
                     world_pos,
                     eff_scale,
+                    obj_rt.cur_rot.x,
                     obj_rt.cur_color,
                     cam_right,
                     cam_up,
@@ -3802,6 +3803,7 @@ fn update_sequence_anim_quad_mesh(
     [u0, v0, u1, v1]: [f32; 4],
     world_pos: Vec3,
     cur_scale: Vec3,
+    roll_deg: f32,
     color_rgba: [f32; 4],
     cam_right: Vec3,
     cam_up: Vec3,
@@ -3817,13 +3819,20 @@ fn update_sequence_anim_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let half_w = (spec.sub_tex_width * cur_scale.x * 0.5).clamp(2.0, 160.0);
-    let half_h = (spec.sub_tex_height * cur_scale.y * 0.5).clamp(2.0, 160.0);
+    let half_w = spec.sub_tex_width.max(f32::EPSILON) * 0.5;
+    let half_h = spec.sub_tex_height.max(f32::EPSILON) * 0.5;
     let up = if spec.axis_billboard {
         Vec3::UP
     } else {
         cam_up
     };
+    let (right, up) = billboard_basis(
+        cam_right,
+        up,
+        roll_deg,
+        (half_w * cur_scale.x).clamp(2.0, 160.0) / half_w,
+        (half_h * cur_scale.y).clamp(2.0, 160.0) / half_h,
+    );
     let argb = pack_argb_f32(color_rgba);
     let uvs = [
         Vec2::new(u0, v0),
@@ -3832,7 +3841,7 @@ fn update_sequence_anim_quad_mesh(
         Vec2::new(u1, v1),
     ];
     ro.as_dyn().update_vertices(&|mut vb| {
-        write_quad_vertices(&mut vb, 0, world_pos, half_w, half_h, argb, cam_right, up);
+        write_quad_vertices(&mut vb, 0, world_pos, half_w, half_h, argb, right, up);
         for (c, uv) in uvs.into_iter().enumerate() {
             vb.set_component(c, VertexComponents::TEXCOORD, |t: &mut Vec2| {
                 *t = uv;
@@ -7906,6 +7915,50 @@ mod tests {
                     (actual - expected).abs() < 0.00001,
                     "{actual} vs {expected}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn eft_sequence_rotate_task_rolls_the_mesh_before_scaling() {
+        let mut player = rotation_task_player(EftTaskKind::Rotate {
+            angle: [180.0, 720.0, -360.0],
+            add_velocity: false,
+            end_velocity: [0.0; 3],
+            rollback: false,
+            time_bias: 0.0,
+            interval: 0.0,
+            interval2: 0.0,
+            locked_look_at: false,
+            is_absolute_target: true,
+        });
+        let instance = &mut player.active[0];
+        instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+        let spec = EftSequenceAnim {
+            sub_tex_width: 8.0,
+            sub_tex_height: 4.0,
+            ..Default::default()
+        };
+        let object = &mut instance.objects[0];
+        object.cur_pos = Vec3::new(0.0, 0.0, 0.0);
+        object.cur_rot = Vec3::new(0.0, 0.0, 0.0);
+        object.cur_scale = Vec3::new(2.0, 3.0, 1.0);
+        let entity = CoreEntity::create("sequence-roll".into(), false);
+        let draw = capture_quad_mesh(&entity, 1);
+        object.quad_entity = Some(entity.clone());
+        Rc::make_mut(&mut instance.effect).objects[0].kind = EftObjectKind::SequenceAnim(spec);
+        keep_position_fixture_visible(instance);
+
+        player.update(0.0);
+        player.update(0.5);
+        assert!(entity.visible());
+        let rotation = player.active[0].objects[0].cur_rot;
+        assert_eq!([rotation.x, rotation.y, rotation.z], [90.0, 0.0, 0.0]);
+        let vertices = draw.0.borrow();
+        for (index, expected) in [(0, [-4.0, -12.0, 0.0]), (3, [4.0, 12.0, 0.0])] {
+            let vertex = vertices.position(index).unwrap();
+            for (actual, expected) in [vertex.x, vertex.y, vertex.z].into_iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-5, "{actual} vs {expected}");
             }
         }
     }

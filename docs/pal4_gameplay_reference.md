@@ -9491,7 +9491,19 @@ Reset (`0x00615360`) restores the initial cell, UVs, and elapsed time.
 An emulated 100x80 atlas with 40x30 cells verified partial ticks, a
 multi-period tick, hidden ticks, row order and reset with graphics calls
 stubbed. The mesh regression checks the corresponding UV rectangles.
-Billboard alignment, rendering and live-original comparison remain open.
+
+SequenceAnim uses only authored `Attr_SequenceAnim_Rotate_x` and the
+X component of RotateTask. The adapter (`0x00615760`, getter
+`0x006156d0`) replaces or adds that value and reports zero on Y/Z.
+The upright frame writer (`0x006425e1`) applies it around the quad's
+local Z axis, then scales the plane before composing the facing basis.
+With scale `(2, 3)` and roll 90 degrees, an emulated camera-facing
+frame wrote right `(0, 3, 0)` and up `(-2, 0, 0)` with RenderWare
+math substituted. A combat mesh regression checks the resulting quad
+corners and ignored Y/Z task channels. The 499 shipped EFTs contain
+two bound nonzero-X SequenceAnim RotateTasks (`H_XS016`, `EFF22`);
+the bound quads all have zero initial roll. Camera/axis facing basis
+selection, other rendering differences and live comparison remain open.
 
 ### EFT DecressTask particle emission controls
 
