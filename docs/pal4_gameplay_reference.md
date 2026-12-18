@@ -9256,8 +9256,21 @@ fend-off `0.59700006`, protection passes on draw 1 at threshold bits
 `0x3f7b645b`, and joint attack rejects on draw 2 at `0x3f49374c`.
 Rounding the corresponding sample first flips all three outcomes.
 
-The MT reseed at `0x5890b7` is reached from the allocated combat-skill
-object's constructor (`0x588f70 -> 0x589020 -> 0x589090`). This does
-not establish that the object is rebuilt at every battle entry.
-Do not reseed each battle from `timeGetTime` without tracing the
-object's lifetime.
+### Unseeded live battles continue the combat MT stream
+
+The MT reseed at `0x5890b7` belongs to the combat-skill constructor
+(`0x588f70 -> 0x589020 -> 0x589090`). The accessor `0x588f30` checks
+the initialization bit at `0x8f7b64` and caches the result at
+`0x8f7b60`. Executing the accessor with registry helpers stubbed
+produced one registration and lookup followed by nine cached returns
+over ten calls. This constructor is not a per-battle reseed.
+
+Yaobow keeps an MT stream on the PAL4 asset loader and supplies it to
+unseeded live battles before initial status and ATB setup. Explicitly
+seeded battles and standalone simulations retain independent streams.
+This MT is separate from the CRT used by scripts and effects.
+Yaobow approximates first use by seeding on the first unseeded live
+battle with the low 32 bits of monotonic milliseconds since loader
+creation. The original factory's first-use timing, the `timeGetTime`
+clock origin, and the ordering of other native MT reseeds are not
+reproduced by this change.

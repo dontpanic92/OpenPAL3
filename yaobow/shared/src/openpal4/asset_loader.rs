@@ -55,6 +55,7 @@ const ZJM_TRANS_UVA: &str = "/gamedata/ui/uiWorld/zjm/ZJM_trans.uva";
 
 pub struct AssetLoader {
     crt_random: Rc<super::random::Pal4CrtRandom>,
+    combat_random: super::combat::rng::LiveCombatRandom,
     audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
     vfs: Rc<MiniFs>,
     component_factory: Rc<dyn ComponentFactory>,
@@ -103,6 +104,7 @@ impl AssetLoader {
         let vfs = Rc::new(vfs);
         Rc::new(Self {
             crt_random: Rc::new(super::random::Pal4CrtRandom::new()),
+            combat_random: super::combat::rng::LiveCombatRandom::new(),
             audio_mix: std::sync::Arc::new(crate::audio_mix::AudioMix::load()),
             component_factory,
             audio_engine,
@@ -123,6 +125,10 @@ impl AssetLoader {
 
     pub(crate) fn crt_random(&self) -> Rc<super::random::Pal4CrtRandom> {
         self.crt_random.clone()
+    }
+
+    pub(crate) fn combat_random(&self, seed_override: Option<u64>) -> super::combat::CombatRng {
+        self.combat_random.for_battle(seed_override)
     }
 
     pub fn audio_engine(&self) -> Rc<dyn AudioEngine> {

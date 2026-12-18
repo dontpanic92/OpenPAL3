@@ -99,10 +99,7 @@ impl Pal4BattleDirector {
         loader
             .crt_random()
             .set_seed_override(request.seed.map(|seed| seed as u32));
-        let mut config = request.config;
-        if let Some(seed) = request.seed {
-            config.rng_seed = seed;
-        }
+        let config = request.config;
         let mut monsters = request.monsters;
         if monsters.is_empty() {
             // Fallback to first monster in catalog if script called giStartCombat without monsters.
@@ -114,12 +111,13 @@ impl Pal4BattleDirector {
         }
         let sim = {
             let sess = session.borrow();
-            BattleSimulation::from_party_and_monster_slots(
+            BattleSimulation::from_party_and_monster_slots_with_rng(
                 gameplay,
                 catalog,
                 sess.state(),
                 &monsters,
                 config,
+                loader.combat_random(request.seed),
             )
             .expect("Pal4BattleDirector: failed to construct BattleSimulation")
         };

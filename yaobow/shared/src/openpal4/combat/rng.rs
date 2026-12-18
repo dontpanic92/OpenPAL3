@@ -1,8 +1,58 @@
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+    time::Instant,
+};
+
 /// Native PAL4 MT19937 with the original 69069 seed recurrence.
-#[derive(Debug, Clone)]
+/// Cloning snapshots the stream; only the live owner shares it across battles.
+#[derive(Debug)]
 pub struct CombatRng {
+    mt: Rc<RefCell<MtState>>,
+}
+
+#[derive(Debug, Clone)]
+struct MtState {
     state: [u32; 624],
     index: usize,
+}
+
+impl Clone for CombatRng {
+    fn clone(&self) -> Self {
+        Self {
+            mt: Rc::new(RefCell::new(self.mt.borrow().clone())),
+        }
+    }
+}
+
+pub(crate) struct LiveCombatRandom {
+    started: Instant,
+    stream: OnceCell<CombatRng>,
+}
+
+impl LiveCombatRandom {
+    pub(crate) fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            stream: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn for_battle(&self, seed_override: Option<u64>) -> CombatRng {
+        self.select_stream(seed_override, || self.started.elapsed().as_millis() as u32)
+    }
+
+    pub(super) fn select_stream(
+        &self,
+        seed_override: Option<u64>,
+        ticks: impl FnOnce() -> u32,
+    ) -> CombatRng {
+        if let Some(seed) = seed_override {
+            return CombatRng::new(seed);
+        }
+        let rng = self.stream.get_or_init(|| CombatRng::new(ticks() as u64));
+        CombatRng { mt: rng.mt.clone() }
+    }
 }
 
 impl CombatRng {
@@ -13,7 +63,9 @@ impl CombatRng {
             state[i] = state[i - 1].wrapping_mul(69069);
         }
 
-        Self { state, index: 624 }
+        Self {
+            mt: Rc::new(RefCell::new(MtState { state, index: 624 })),
+        }
     }
 
     pub fn next_u64(&mut self) -> u64 {
@@ -21,18 +73,18 @@ impl CombatRng {
     }
 
     pub fn next_u32(&mut self) -> u32 {
-        if self.index == 624 {
+        let mut mt = self.mt.borrow_mut();
+        if mt.index == 624 {
             for i in 0..624 {
-                let pair =
-                    (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % 624] & 0x7fff_ffff);
-                self.state[i] = self.state[(i + 397) % 624]
+                let pair = (mt.state[i] & 0x8000_0000) | (mt.state[(i + 1) % 624] & 0x7fff_ffff);
+                mt.state[i] = mt.state[(i + 397) % 624]
                     ^ (pair >> 1)
                     ^ if pair & 1 != 0 { 0x9908_b0df } else { 0 };
             }
-            self.index = 0;
+            mt.index = 0;
         }
-        let mut value = self.state[self.index];
-        self.index += 1;
+        let mut value = mt.state[mt.index];
+        mt.index += 1;
         value ^= value >> 11;
         value ^= (value << 7) & 0x9d2c_5680;
         value ^= (value << 15) & 0xefc6_0000;
@@ -73,6 +125,28 @@ impl CombatRng {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_combat_stream_initializes_once_and_explicit_seeds_stay_isolated() {
+        let owner = LiveCombatRandom::new();
+        let unexpected_clock = || panic!("MT clock must only be sampled on first unseeded use");
+        assert_eq!(
+            owner.select_stream(Some(42), unexpected_clock).next_u32(),
+            2_205_006_796
+        );
+        {
+            let mut first_battle = owner.select_stream(None, || 1);
+            assert_eq!(first_battle.next_u32(), 3_796_174_982);
+            assert_eq!(
+                owner.select_stream(Some(42), unexpected_clock).next_u32(),
+                2_205_006_796
+            );
+        }
+        let mut next_battle = owner.select_stream(None, unexpected_clock);
+        assert_eq!(next_battle.next_u32(), 4_182_529_786);
+        assert_eq!(next_battle.clone().next_u32(), 2_180_050_607);
+        assert_eq!(next_battle.next_u32(), 2_180_050_607);
+    }
 
     #[test]
     fn wide_probability_preserves_native_threshold_boundaries() {

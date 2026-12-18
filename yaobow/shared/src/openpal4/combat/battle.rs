@@ -89,7 +89,19 @@ impl BattleSimulation {
         catalog: Rc<CombatCatalog>,
         state: &Pal4PersistentState,
         monsters: &[(i32, usize)],
+        config: BattleConfig,
+    ) -> Result<Self> {
+        let rng = CombatRng::new(config.rng_seed);
+        Self::from_party_and_monster_slots_with_rng(gameplay, catalog, state, monsters, config, rng)
+    }
+
+    pub(crate) fn from_party_and_monster_slots_with_rng(
+        gameplay: Rc<GameplayCatalog>,
+        catalog: Rc<CombatCatalog>,
+        state: &Pal4PersistentState,
+        monsters: &[(i32, usize)],
         mut config: BattleConfig,
+        rng: CombatRng,
     ) -> Result<Self> {
         ensure!(!monsters.is_empty(), "cannot start combat with 0 monsters");
         // Native `giPlayerForbidenSkill` is stored on persistent role state and applies to
@@ -97,7 +109,6 @@ impl BattleSimulation {
         config
             .forbidden_skills
             .extend(state.forbidden_skills().iter().copied());
-        let rng = CombatRng::new(config.rng_seed);
         let mut combatants = Vec::new();
         let mut reserve = Vec::new();
         let mut next_id: CombatantId = 0;
@@ -5574,6 +5585,49 @@ mod tests {
             sim.is_skill_forbidden(0, 901),
             "persistent giPlayerForbidenSkill must apply even when BattleConfig::forbidden_skills is empty"
         );
+    }
+
+    #[test]
+    fn successive_live_battle_setups_consume_the_shared_mt_stream() {
+        let owner = crate::openpal4::combat::rng::LiveCombatRandom::new();
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            1001,
+            crate::openpal4::combat::catalog::MonsterDefinition {
+                id: 1001,
+                ..Default::default()
+            },
+        );
+        let catalog = Rc::new(catalog);
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let mut state = Pal4PersistentState::new("PAL4".to_string());
+        state.player_mut(0).in_team = true;
+        let start = |rng| {
+            BattleSimulation::from_party_and_monster_slots_with_rng(
+                gameplay.clone(),
+                catalog.clone(),
+                &state,
+                &[(1001, 0)],
+                BattleConfig::default(),
+                rng,
+            )
+            .unwrap()
+        };
+
+        let live_rng = owner.select_stream(None, || 1);
+        let mut expected = live_rng.clone();
+        let first = start(live_rng);
+        for _ in 0..=first.combatants.len() {
+            expected.next_u32();
+        }
+        drop(first);
+
+        drop(start(owner.for_battle(Some(42))));
+        let next = start(owner.for_battle(None));
+        for _ in 0..=next.combatants.len() {
+            expected.next_u32();
+        }
+        assert_eq!(owner.for_battle(None).next_u32(), expected.next_u32());
     }
 
     #[test]
