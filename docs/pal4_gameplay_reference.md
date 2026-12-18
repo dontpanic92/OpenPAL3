@@ -8988,7 +8988,13 @@ before clamping displacement (`0x0062611c`), then tests rollback
 completion against the rounded stored clock (`0x006261a1`). A tick
 can therefore flip the leg without moving all the way to the boundary.
 The combat vector Position path regression checks both effects and
-the CRT draw boundaries. The separate camera path was not changed.
+the CRT draw boundaries. Absolute Position also keeps the destination
+minus captured start at wide precision until storing velocity, both
+on Start (`0x00625e79`) and after a rollback return (`0x00626263`).
+With start Y `100.1`, destination `15.3`, and duration `0.3`, native
+execution yielded velocity bits `0xc38d5555` and first `0.125`-second
+position bits `0x42818888` on both outbound legs. The separate camera
+path was not changed.
 
 Billboards and particle emitters also store Position persistently, even
 when no Position task is running. The billboard interface at object

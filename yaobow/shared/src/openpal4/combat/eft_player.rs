@@ -308,10 +308,13 @@ impl EftVectorTaskState {
     fn set_velocity(&mut self, params: &EftVectorTaskParams) {
         for i in 0..3 {
             self.velocity[i] = if params.absolute {
-                if self.duration != 0.0 {
-                    (params.target[i] - self.start[i]) / self.duration
-                } else {
+                if self.duration == 0.0 {
                     0.0
+                } else if params.position {
+                    ((f64::from(params.target[i]) - f64::from(self.start[i]))
+                        / f64::from(self.duration)) as f32
+                } else {
+                    (params.target[i] - self.start[i]) / self.duration
                 }
             } else {
                 params.target[i]
@@ -6119,6 +6122,38 @@ mod tests {
         state.update(&params, &mut pos, 3.0 / 67_108_864.0, &mut seed);
         assert_eq!(pos.y.to_bits(), 0x33400000);
         assert!(state.returning);
+    }
+
+    #[test]
+    fn eft_absolute_position_uses_wide_velocity_on_start_and_after_rollback() {
+        let params = EftVectorTaskParams::from_task(&EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 0.0,
+            expect_time: 0.3,
+            kind: EftTaskKind::Position {
+                target: [0.0, 15.3, 0.0],
+                end_velocity: None,
+                face_target: false,
+                rollback: true,
+                time_bias: 0.0,
+                interval: 0.0,
+                interval2: 0.0,
+                is_absolute_target: true,
+            },
+        });
+        let mut seed = 1;
+        let mut pos = Vec3::new(0.0, 100.1, 0.0);
+        let mut state = EftVectorTaskState::new(&params, &pos, &mut seed);
+        for (dt, expected) in [
+            (0.125, 0x42818888),
+            (0.25, 0x4174ccc8),
+            (0.375, 0x42c83333),
+            (0.125, 0x42818888),
+        ] {
+            state.update(&params, &mut pos, dt, &mut seed);
+            assert_eq!(pos.y.to_bits(), expected);
+        }
     }
 
     #[test]
