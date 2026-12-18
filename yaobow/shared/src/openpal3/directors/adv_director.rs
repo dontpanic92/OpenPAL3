@@ -409,11 +409,15 @@ impl AdventureDirector {
             .set_rendering_engine(rendering_engine);
     }
 
-    pub fn install_combat_ui(
+    pub fn install_adventure_ui(
         &self,
         uploader: &radiance_scripting::services::sprite::SpriteUploader,
     ) {
         let mut props = self.props.borrow_mut();
+        props
+            .sce_vm
+            .state_mut()
+            .set_emote_uploader(uploader.clone());
         if !props.sce_vm.global_state().story_battle().trial_enabled() {
             return;
         }
@@ -553,6 +557,8 @@ impl IDirectorImpl for AdventureDirector {
         let (effective_dt, fast_forward, advance) = (delta_sec, false, true);
         let mut props = self.props_mut();
         if !advance && !props.sce_vm.global_state().story_battle().suspended() {
+            let scenes = props.scene_manager.clone();
+            props.sce_vm.state_mut().draw_emotes(&scenes);
             props.sce_vm.state().finish_native_fades(None, true);
             return None;
         }
@@ -571,7 +577,15 @@ impl IDirectorImpl for AdventureDirector {
         }
         props.sce_vm.state_mut().set_fast_forward(fast_forward);
         let was_loading = props.sce_vm.is_loading();
+        let scenes = props.scene_manager.clone();
+        props
+            .sce_vm
+            .state_mut()
+            .advance_emotes(&scenes, effective_dt);
         let next = props.do_update(effective_dt);
+        if !was_loading && !props.sce_vm.is_loading() {
+            props.sce_vm.state_mut().draw_emotes(&scenes);
+        }
         props.sce_vm.state().finish_native_fades(
             advance.then_some(effective_dt),
             !was_loading && !props.sce_vm.is_loading(),

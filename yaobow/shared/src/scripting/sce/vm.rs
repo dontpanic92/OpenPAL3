@@ -3,7 +3,7 @@ use crate::openpal3::loaders::sce_loader::SceFile;
 use crate::openpal3::states::global_state::{FopState, GlobalState};
 use crate::scripting::sce::SceCommandDebug;
 
-use super::{SceCommand, SceState, commands::*};
+use super::{SceCommand, SceState, commands::*, emote::SceCommandRoleEmote};
 use crosscom::ComRc;
 use encoding::{DecoderTrap, Encoding};
 use imgui::*;
@@ -815,8 +815,7 @@ impl SceProcContext {
                 command!(self, SceCommandRoleStop, role_id: i32)
             }
             72 => {
-                // RoleEmote
-                nop_command!(self, RoleEmote, i32, i32)
+                command!(self, SceCommandRoleEmote, role: i32, id: i32)
             }
             74 => {
                 // Climb
@@ -1453,6 +1452,11 @@ mod gameplay_tests {
         }
         inst.extend_from_slice(&4101i32.to_le_bytes());
         inst.extend_from_slice(&0i32.to_le_bytes());
+        for value in [72u16, 0] {
+            inst.extend_from_slice(&value.to_le_bytes());
+        }
+        inst.extend_from_slice(&12i32.to_le_bytes());
+        inst.extend_from_slice(&(-1i32).to_le_bytes());
         for value in [48u16, 0] {
             inst.extend_from_slice(&value.to_le_bytes());
         }
@@ -1515,6 +1519,7 @@ mod gameplay_tests {
             "SceCommandInTeam { role_id: 4, enabled: -7 }",
             "SceCommandIfInTeam { role_id: 4 }",
             "SceCommandAddSkill { role_id: 0, skill_id: 4101 }",
+            "SceCommandRoleEmote { role: -1, id: 12, waiting: false }",
             "SceCommandAddMoney { amount: -25 }",
             "SceCommandGetMoney { var: -10 }",
             "SceCommandFullRoleAtt { role_id: 6, attribute: 2 }",

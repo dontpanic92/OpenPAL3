@@ -547,7 +547,7 @@ impl IPal3ServiceImpl for Pal3Service {
             adv.set_agent_bridge(bridge.clone());
         }
         if let Some(uploader) = self.thumbnail_uploader.borrow().as_ref() {
-            adv.install_combat_ui(uploader);
+            adv.install_adventure_ui(uploader);
         }
         #[cfg(not(target_os = "vita"))]
         if let Some(cache) = self.texture_cache.borrow().as_ref() {
@@ -593,7 +593,7 @@ impl IPal3ServiceImpl for Pal3Service {
             adv.set_agent_bridge(bridge.clone());
         }
         if let Some(uploader) = self.thumbnail_uploader.borrow().as_ref() {
-            adv.install_combat_ui(uploader);
+            adv.install_adventure_ui(uploader);
         }
         #[cfg(not(target_os = "vita"))]
         if let Some(cache) = self.texture_cache.borrow().as_ref() {
@@ -756,7 +756,7 @@ impl IPal3ServiceImpl for Pal3Service {
             adv.set_agent_bridge(bridge.clone());
         }
         if let Some(uploader) = self.thumbnail_uploader.borrow().as_ref() {
-            adv.install_combat_ui(uploader);
+            adv.install_adventure_ui(uploader);
         }
         #[cfg(not(target_os = "vita"))]
         if let Some(cache) = self.texture_cache.borrow().as_ref() {

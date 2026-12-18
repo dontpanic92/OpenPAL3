@@ -27,6 +27,7 @@ use crate::openpal3::{
 use self::vm::{SceExecutionContext, SceExecutionOptions};
 
 pub mod commands;
+mod emote;
 pub mod fade;
 pub mod vm;
 
@@ -136,6 +137,7 @@ pub struct SceState {
     mechanism_notice: Option<(String, f32)>,
     reward_notices: Vec<RewardNotice>,
     hazard_damage_feedback: Vec<HazardDamageFeedback>,
+    emotion_marks: emote::EmotionMarks,
     pending_hide_and_seek_entry: bool,
     pending_appraisal_entry: bool,
     appraisal_active: bool,
@@ -226,6 +228,7 @@ impl SceState {
             mechanism_notice: None,
             reward_notices: vec![],
             hazard_damage_feedback: vec![],
+            emotion_marks: emote::EmotionMarks::default(),
             pending_hide_and_seek_entry: false,
             pending_appraisal_entry: false,
             appraisal_active: false,
@@ -236,6 +239,28 @@ impl SceState {
 
     pub fn request_hide_and_seek_entry(&mut self) {
         self.pending_hide_and_seek_entry = true;
+    }
+
+    pub(crate) fn set_emote_uploader(
+        &mut self,
+        uploader: radiance_scripting::services::sprite::SpriteUploader,
+    ) {
+        self.emotion_marks.set_uploader(uploader);
+    }
+
+    pub(crate) fn advance_emotes(&mut self, scenes: &ComRc<ISceneManager>, dt: f32) {
+        if !self.global_state.story_battle().suspended() {
+            self.emotion_marks.advance(scenes.scene(), dt);
+        }
+    }
+
+    pub(crate) fn draw_emotes(&mut self, scenes: &ComRc<ISceneManager>) {
+        if !self.global_state.story_battle().suspended()
+            && !self.status_renderer.is_menu_open()
+            && let Some(scene) = scenes.scene()
+        {
+            self.emotion_marks.draw(&scene, &self.ui, &self.asset_mgr);
+        }
     }
 
     pub fn take_hide_and_seek_entry(&mut self) -> bool {
