@@ -1,8 +1,8 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
 
-// Dynamically-lit static prop / actor shader (PAL5 `gloss_lit_np.vsh` +
-// `gloss.psh`, verified against RenderDoc captures):
+// Shared dynamic lighting. PAL5's opaque static gloss interpolates lighting
+// from vertices; other draws keep the per-fragment path:
 // - Zero-floor Lambert directional sun scaled by 0.6 (`c12 = 0.6 * sunColor`)
 // - Overbright excess (`max(ambient + sunDiff - 1.0, 0.0)`) + Phong specular
 //   (`pow(R·V, 32)` gated on `N·L >= 0` and shadow visibility) scaled by
@@ -11,6 +11,7 @@
 //   point lights, and premultiplied-alpha saturation before linear fog.
 
 layout(constant_id = 0) const bool ALPHA_TEST = true;
+layout(constant_id = 5) const bool VERTEX_GLOSS = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -39,6 +40,9 @@ layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in vec3 fragWorldPos;
 layout(location = 2) in vec3 fragNormal;
 layout(location = 3) flat in vec3 fragCrownDirection;
+layout(location = 4) in vec4 fragPointAndNdl;
+layout(location = 5) in vec3 fragDiffuse;
+layout(location = 6) in vec3 fragGloss;
 
 layout(location = 0) out vec4 outColor;
 
@@ -112,7 +116,18 @@ void main() {
     // `tree.psh`): no specular, averages crown sun exposure with
     // surface N·L, and sums
     // individually-saturated `oD0 = ambient` and `oD1 = 0.6 * sunColor * ndl`.
-    if (mat.misc.z > 0.5) {
+    if (VERTEX_GLOSS) {
+        vec3 points = fragPointAndNdl.rgb;
+        if (perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5) {
+            float ndl = max(fragPointAndNdl.w, 0.0);
+            vec3 direct = perFrameUbo.sunColor.rgb * (0.6 * ndl)
+                + perFrameUbo.ambient.rgb * (0.38 * clamp(ndl * 4.0, 0.0, 1.0));
+            vec3 diffuse = perFrameUbo.ambient.rgb * 0.62 + direct * sunVisibility(fragWorldPos);
+            diffLit = (diffuse + points) * mat.tint.rgb * (vec3(1.0) + fragGloss);
+        } else {
+            diffLit = fragDiffuse + points + fragGloss;
+        }
+    } else if (mat.misc.z > 0.5) {
         vec3 oD0 = clamp(perFrameUbo.ambient.rgb * mat.tint.rgb, vec3(0.0), vec3(1.0));
         vec3 oD1 = vec3(0.0);
         if (perFrameUbo.sunDir.w > 0.5) {
@@ -164,7 +179,7 @@ void main() {
         diffLit = clamp(baseLit * mat.tint.rgb, vec3(0.0), vec3(1.0));
     }
 
-    int count = int(perFrameUbo.ambient.w);
+    int count = VERTEX_GLOSS ? 0 : int(perFrameUbo.ambient.w);
     for (int i = 0; i < count; i++) {
         vec3 d = perFrameUbo.lightPos[i].xyz - fragWorldPos;
         float dist = length(d);

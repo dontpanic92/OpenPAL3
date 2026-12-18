@@ -85,8 +85,7 @@ pub struct DffLoaderConfig<'a> {
     /// Enable PAL5's implicit `<texture>_N.dds` sidecars and prelit-mesh path.
     /// Explicit MatFX normal textures do not need this opt-in.
     pub normal_maps: bool,
-    /// Original PAL5 title's unshadowed gloss/normal lighting, not gameplay CSM shading.
-    pub pal5_title_lighting: bool,
+    pub gloss_lighting: DffGlossLighting,
     pub billboard_lighting: Option<BillboardLighting>,
 
     /// When `true`, every `MaterialDef` built from this DFF is stamped with
@@ -104,6 +103,16 @@ pub struct DffLoaderConfig<'a> {
     /// games leave it `None` (their DFFs carry no `prt` tag, so the path is a
     /// no-op for them anyway). See `generated/pal5_leaf_re.md`.
     pub foliage_resolver: Option<&'a dyn FoliageResolver>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum DffGlossLighting {
+    #[default]
+    Default,
+    /// PAL5 title's unshadowed gloss and normal lighting.
+    Pal5Title,
+    /// Vertex gloss for ordinary opaque, dynamically-lit map geometry.
+    StaticVertex,
 }
 
 #[derive(Clone, Copy)]
@@ -124,7 +133,7 @@ impl<'a> DffLoaderConfig<'a> {
             bsp_lightmap_tint: None,
             dynamic_lighting: false,
             normal_maps: false,
-            pal5_title_lighting: false,
+            gloss_lighting: DffGlossLighting::Default,
             billboard_lighting: None,
             fog_exempt: false,
             foliage_resolver: None,
@@ -559,7 +568,13 @@ fn load_clump(
             config.normal_maps,
             config.fog_exempt,
             foliage_shadow,
-            config.pal5_title_lighting,
+            if config.gloss_lighting == DffGlossLighting::StaticVertex
+                && (is_skinned || two_sided || billboard)
+            {
+                DffGlossLighting::Default
+            } else {
+                config.gloss_lighting
+            },
         );
 
         if billboard {
@@ -885,7 +900,7 @@ fn create_foliage_geometry(
         normal_maps,
         fog_exempt,
         Some(shadow_alpha_ref),
-        false,
+        DffGlossLighting::Default,
     );
 }
 
@@ -905,7 +920,7 @@ fn create_geometry(
     normal_maps: bool,
     fog_exempt: bool,
     foliage_shadow: Option<f32>,
-    title_lighting: bool,
+    gloss_lighting: DffGlossLighting,
 ) {
     if geometry.morph_targets.len() == 0 {
         return;
@@ -1044,6 +1059,9 @@ fn create_geometry(
         })
     });
 
+    let light = geometry
+        .flags
+        .contains(fileformats::rwbs::FormatFlag::LIGHT);
     let children_before = entity.children().len();
     create_geometry_internal(
         entity.clone(),
@@ -1052,11 +1070,10 @@ fn create_geometry(
         normals,
         geometry.prelit.as_deref().filter(|_| {
             normal_maps
-                && !geometry
-                    .flags
-                    .contains(fileformats::rwbs::FormatFlag::LIGHT)
+                && !light
                 // Title tree cards use gloss; only their UV-animated cloud/water peers are prelit.
-                && !(title_lighting && materials.iter().all(|m| m.userdata_name.is_none()))
+                && !(gloss_lighting == DffGlossLighting::Pal5Title
+                    && materials.iter().all(|m| m.userdata_name.is_none()))
         }),
         triangles,
         &texcoord_sets,
@@ -1072,7 +1089,11 @@ fn create_geometry(
         normal_maps,
         fog_exempt,
         foliage_shadow,
-        title_lighting,
+        if gloss_lighting == DffGlossLighting::StaticVertex && !light {
+            DffGlossLighting::Default
+        } else {
+            gloss_lighting
+        },
     );
     if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
         let center = &geometry.morph_targets[0];
@@ -1118,7 +1139,7 @@ pub(crate) fn create_geometry_internal(
     normal_maps: bool,
     fog_exempt: bool,
     foliage_shadow: Option<f32>,
-    title_lighting: bool,
+    gloss_lighting: DffGlossLighting,
 ) {
     let mut r_vertices = vec![];
     // Forward per-vertex normals only when the geometry actually ships them
@@ -1316,7 +1337,22 @@ pub(crate) fn create_geometry_internal(
                     md = md.with_params(p);
                 }
                 #[cfg(not(vita))]
-                if title_lighting && has_normals {
+                if gloss_lighting == DffGlossLighting::StaticVertex
+                    && blend == BlendMode::Opaque
+                    && md.program() == radiance::rendering::ShaderProgram::TexturedDynamicLit
+                    && material.texture.is_some()
+                    && material.dual_uv_texture.is_none()
+                {
+                    let mut params = *md.params();
+                    params.tint = std::array::from_fn(|i| {
+                        ((material.color >> (i * 8)) & 0xff) as f32 / 255.0
+                    });
+                    md = md
+                        .with_program(radiance::rendering::ShaderProgram::StaticVertexGloss)
+                        .with_params(params);
+                }
+                #[cfg(not(vita))]
+                if gloss_lighting == DffGlossLighting::Pal5Title && has_normals {
                     use radiance::rendering::{DepthMode, ShaderProgram};
                     let mut params = *md.params();
                     match md.program() {
@@ -2435,7 +2471,7 @@ mod lightmap_cache_key_tests {
                 false,
                 false,
                 foliage_shadow,
-                false,
+                DffGlossLighting::Default,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
             component.inner::<StaticMeshComponent>().get_geometries()[0]
@@ -2558,19 +2594,48 @@ mod lightmap_cache_key_tests {
     }
 
     #[test]
-    fn pal5_unlit_prelit_mesh_preserves_vertex_fades_and_uv_animation_identity() {
+    fn pal5_dff_lighting_keeps_prelit_fades_and_only_upgrades_plain_lit_props() {
         use fileformats::rwbs::{FormatFlag, geometry::GeometryMorphTarget};
         use radiance::rendering::{DepthMode, ShaderProgram, VertexComponents};
         let vfs = MiniFs::new(false);
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let resolver = ConstResolver(one_by_one_png());
         let source_colors = [0x00fffef6, 0x19c6c6c6, 0x98fffef6];
-        for (normal_maps, lit, title_lighting) in [
-            (true, false, false),
-            (true, true, false),
-            (false, false, false),
-            (true, false, true),
-            (true, true, true),
+        use DffGlossLighting::{Default as DefaultGloss, Pal5Title, StaticVertex};
+        for (normal_maps, lit, profile, alpha, expected_program) in [
+            (true, false, DefaultGloss, 255, ShaderProgram::Pal4Effect),
+            (true, true, DefaultGloss, 255, ShaderProgram::Pal5NormalLit),
+            (
+                false,
+                false,
+                DefaultGloss,
+                255,
+                ShaderProgram::TexturedDynamicLit,
+            ),
+            (true, false, Pal5Title, 255, ShaderProgram::Pal4Effect),
+            (
+                true,
+                true,
+                Pal5Title,
+                255,
+                ShaderProgram::Pal5TitleNormalLit,
+            ),
+            (true, false, StaticVertex, 255, ShaderProgram::Pal4Effect),
+            (true, true, StaticVertex, 255, ShaderProgram::Pal5NormalLit),
+            (
+                false,
+                true,
+                StaticVertex,
+                255,
+                ShaderProgram::StaticVertexGloss,
+            ),
+            (
+                false,
+                true,
+                StaticVertex,
+                127,
+                ShaderProgram::TexturedDynamicLit,
+            ),
         ] {
             let entity = CoreEntity::create("prelit regression".into(), true);
             let geometry = fileformats::rwbs::geometry::Geometry {
@@ -2587,7 +2652,7 @@ mod lightmap_cache_key_tests {
                     material: 0,
                 }],
                 materials: vec![RwMaterial {
-                    color: u32::MAX,
+                    color: (alpha << 24) | 0x0040_80ff,
                     texture: Some(RwTexture {
                         name: "prelit-regression-cloud".into(),
                         ..Default::default()
@@ -2644,7 +2709,7 @@ mod lightmap_cache_key_tests {
                 normal_maps,
                 false,
                 None,
-                title_lighting,
+                profile,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
             let mesh = component.inner::<StaticMeshComponent>();
@@ -2652,9 +2717,14 @@ mod lightmap_cache_key_tests {
             assert_eq!(meshes.len(), 1);
             let mesh = &meshes[0];
             let prelit = normal_maps && !lit;
-            assert_eq!(mesh.material.program() == ShaderProgram::Pal4Effect, prelit);
-            if title_lighting && lit {
-                assert_eq!(mesh.material.program(), ShaderProgram::Pal5TitleNormalLit);
+            assert_eq!(mesh.material.program(), expected_program);
+            if expected_program == ShaderProgram::StaticVertexGloss {
+                assert_eq!(
+                    mesh.material.params().tint,
+                    [1., 128. / 255., 64. / 255., 1.]
+                );
+            }
+            if profile == Pal5Title && lit {
                 assert_eq!(mesh.material.params().ambient, [1., 1., 0.3, 32.]);
             }
             if prelit {
@@ -2859,7 +2929,7 @@ mod lightmap_cache_key_tests {
                 false,
                 false,
                 None,
-                false,
+                DffGlossLighting::Default,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
             let meshes = component.inner::<StaticMeshComponent>().get_geometries();

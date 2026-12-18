@@ -145,6 +145,12 @@ fn pal5_terrain_gpu_interpolates_vertex_lighting_and_blends_gloss_weights() {
 }
 
 #[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn pal5_static_gloss_gpu_interpolates_lighting_and_composes_shadowed_gloss() {
+    check_quad_gpu(None, Some(ShaderProgram::StaticVertexGloss));
+}
+
+#[test]
 #[ignore = "requires PAL3_QUAD_AUTHORED_FRAMES and a working Vulkan loader/ICD"]
 fn original_authored_quad_frames_match_reference_pixels_with_shipped_textures() {
     let frames = serde_json::from_slice(
@@ -324,7 +330,10 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &mut textures,
                 &mut target,
             );
-        } else if opacity == Some(ShaderProgram::TerrainSplat) {
+        } else if let Some(
+            program @ (ShaderProgram::TerrainSplat | ShaderProgram::StaticVertexGloss),
+        ) = opacity
+        {
             let shadow_map = super::super::shadow_map::ShadowMap::new(
                 device.clone(),
                 &instance,
@@ -332,7 +341,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &allocator,
             )
             .unwrap();
-            check_terrain_lighting(
+            check_vertex_lighting(
                 &device,
                 &allocator,
                 &runner,
@@ -342,6 +351,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &mut textures,
                 &mut target,
                 &shadow_map,
+                program,
             );
         } else if let Some(program) = opacity {
             if program == ShaderProgram::Pal3Actor {
@@ -1907,7 +1917,7 @@ fn check_dual_uv(
     }
 }
 
-fn check_terrain_lighting(
+fn check_vertex_lighting(
     device: &Rc<Device>,
     allocator: &Rc<vk_mem::Allocator>,
     runner: &Rc<AdhocCommandRunner>,
@@ -1917,9 +1927,11 @@ fn check_terrain_lighting(
     textures: &mut VulkanTextureStore,
     target: &mut QuadReadback<'_>,
     shadow_map: &super::super::shadow_map::ShadowMap,
+    program: ShaderProgram,
 ) {
-    use crate::{comdef::IEntityExt, math::Mat44, scene::CoreEntity};
+    use crate::{comdef::IEntityExt, math::Mat44, rendering::MaterialParams, scene::CoreEntity};
 
+    let terrain = program == ShaderProgram::TerrainSplat;
     let solid_texture = |name, rgba| {
         TextureStore::get_or_update_raw(name, || {
             Some(image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba)))
@@ -1928,8 +1940,17 @@ fn check_terrain_lighting(
     let first = solid_texture("test::terrain::base", [100, 60, 30, 255]);
     let second = solid_texture("test::terrain::overlay", [20, 40, 80, 0]);
     let weights = solid_texture("test::terrain::weights", [128, 127, 0, 0]);
-    let definition = MaterialDef::builder(ShaderProgram::TerrainSplat)
-        .textures(vec![first.clone(), second.clone(), first, second, weights])
+    let tint = [0.85, 0.7, 0.5, 1.0];
+    let definition = MaterialDef::builder(program)
+        .textures(if terrain {
+            vec![first.clone(), second.clone(), first, second, weights]
+        } else {
+            vec![first]
+        })
+        .params(MaterialParams {
+            tint: if terrain { [1.; 4] } else { tint },
+            ..Default::default()
+        })
         .cull(CullMode::None)
         .build();
     let material = Rc::new(VulkanMaterial::new(
@@ -1957,22 +1978,23 @@ fn check_terrain_lighting(
             (u32::MAX, 1.0)
         };
         bytes.extend([x, y, 0.5].into_iter().flat_map(f32::to_le_bytes));
-        bytes.extend(prelight.to_le_bytes());
+        if terrain {
+            bytes.extend(prelight.to_le_bytes());
+        }
         bytes.extend(
             [0.0, 0.0, nz, 0.5, 0.5]
                 .into_iter()
                 .flat_map(f32::to_le_bytes),
         );
     }
+    let mut components =
+        VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
+    if terrain {
+        components |= VertexComponents::DIFFUSE_ARGB;
+    }
     let object = Rc::new(
         VulkanRenderObject::new(
-            VertexBuffer::new_with_data_blob(
-                VertexComponents::POSITION
-                    | VertexComponents::NORMAL
-                    | VertexComponents::TEXCOORD
-                    | VertexComponents::DIFFUSE_ARGB,
-                bytes,
-            ),
+            VertexBuffer::new_with_data_blob(components, bytes),
             (0..6).collect(),
             material.clone(),
             false,
@@ -1983,7 +2005,7 @@ fn check_terrain_lighting(
         )
         .unwrap(),
     );
-    let entity = CoreEntity::create("terrain lighting GPU".into(), true);
+    let entity = CoreEntity::create("vertex lighting GPU".into(), true);
     let mut component = RenderingComponent::new();
     component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
     entity.set_rendering_component(Some(Rc::new(component)));
@@ -2017,9 +2039,19 @@ fn check_terrain_lighting(
             }
         })
         .unwrap();
-    for (shadow_path, occluded) in [(false, false), (true, false), (true, true)] {
+    let points = [([0., 0., -0.5], [0.2; 3], [0., 10.])];
+    for (shadow_path, occluded, point) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+        (true, true, true),
+    ] {
+        if terrain && point {
+            continue;
+        }
         let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &projection);
-        per_frame.set_lighting([0.2; 3], &[]);
+        per_frame.set_lighting([0.2; 3], if point { &points } else { &[] });
         per_frame.set_sun(Some(([0., 0., -1.], sun)));
         if shadow_path {
             let mut light = Mat44::new_identity();
@@ -2076,10 +2108,32 @@ fn check_terrain_lighting(
                     let lit = (0.2 + 0.6 * sun[c]) * baked * (1.0 - t) + 0.2 * t;
                     (lit, spec * sun[c])
                 };
-                let expected = (albedo * (1.0 + gloss * 128.0 / 255.0) * lit).round() as u8;
+                let expected = if terrain {
+                    albedo * (1.0 + gloss * 128.0 / 255.0) * lit
+                } else {
+                    let spec = spec * 0.6 * sun[c];
+                    let point_rgb = if point {
+                        0.2 * ((1.0 - t) / 1.0002f32.sqrt() + 0.2 * t)
+                    } else {
+                        0.0
+                    };
+                    let factor = if shadow_path {
+                        let ndl = (1.0 - 2.0 * t).max(0.0);
+                        let direct = if occluded {
+                            0.0
+                        } else {
+                            0.076 * (ndl * 4.0).min(1.0) + sun[c] * 0.6 * ndl
+                        };
+                        (0.124 + direct + point_rgb) * tint[c] * (1.0 + spec)
+                    } else {
+                        (0.2 + 0.6 * sun[c] * (1.0 - t)) * tint[c] + point_rgb + spec
+                    };
+                    [100., 60., 30.][c] * factor
+                }
+                .round() as u8;
                 assert!(
                     pixel[c].abs_diff(expected) <= 1,
-                    "shadow={shadow_path} occluded={occluded} pixel={i} channel={c}: got {}, expected {expected}",
+                    "{program:?} shadow={shadow_path} occluded={occluded} point={point} pixel={i} channel={c}: got {}, expected {expected}",
                     pixel[c]
                 );
             }

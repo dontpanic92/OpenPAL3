@@ -32,6 +32,9 @@ pub enum ShaderProgram {
     /// the lighting environment from the per-frame UBO (set 0); requires
     /// the `NORMAL` vertex component.
     TexturedDynamicLit,
+    /// RenderWare static gloss with vertex lighting and optional directional shadows.
+    #[cfg(not(vita))]
+    StaticVertexGloss,
 
     /// PAL5 normal-mapped actor/prop shader. The diffuse texture is paired
     /// with the `<name>_N.dds` tangent-space normal map that PAL5's DFF

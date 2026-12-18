@@ -19,7 +19,9 @@ use radiance::{
 
 use crate::loaders::{
     FoliageCard, FoliageResolver, Pal5TextureResolver,
-    dff::{BillboardLighting, DffLoaderConfig, create_entity_from_dff_chunks_ref},
+    dff::{
+        BillboardLighting, DffGlossLighting, DffLoaderConfig, create_entity_from_dff_chunks_ref,
+    },
 };
 
 /// PAL5 leaf/sprite-card resolver backed by `Config/uvlist.tb`. Maps a model's
@@ -415,11 +417,15 @@ impl AssetLoader {
     }
 
     pub fn load_model(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_model_ex(model_path, false)
+        self.load_model_ex(model_path, false, false)
+    }
+
+    pub(super) fn load_static_prop(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_model_ex(model_path, false, self.retail_pal5_scene)
     }
 
     pub fn load_model_fog_exempt(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_model_ex(model_path, true)
+        self.load_model_ex(model_path, true, false)
     }
 
     /// Like [`load_model`](Self::load_model) but lets the caller opt the
@@ -473,7 +479,12 @@ impl AssetLoader {
         parsed
     }
 
-    fn load_model_ex(&self, model_path: &str, fog_exempt: bool) -> anyhow::Result<ComRc<IEntity>> {
+    fn load_model_ex(
+        &self,
+        model_path: &str,
+        fog_exempt: bool,
+        static_prop: bool,
+    ) -> anyhow::Result<ComRc<IEntity>> {
         // PAL5's `role_*.bin` stores Windows backslash separators in
         // `file_path`; normalise to forward slashes so downstream log
         // lines (and `Pal5TextureResolver`'s path math) see a uniform
@@ -499,7 +510,13 @@ impl AssetLoader {
                 bsp_lightmap_tint: None,
                 dynamic_lighting: !fog_exempt,
                 normal_maps: !fog_exempt,
-                pal5_title_lighting: self.title_lighting && !fog_exempt,
+                gloss_lighting: if self.title_lighting && !fog_exempt {
+                    DffGlossLighting::Pal5Title
+                } else if static_prop && uva.is_none() {
+                    DffGlossLighting::StaticVertex
+                } else {
+                    DffGlossLighting::Default
+                },
                 billboard_lighting: (self.retail_pal5_scene && !fog_exempt).then_some(
                     BillboardLighting {
                         crown_lift: 20.0,
