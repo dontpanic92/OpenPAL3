@@ -107,8 +107,7 @@ struct EftObjectRuntime {
     emit_seed: u32,
     rump_accum: f32,
     particles: Vec<LiveParticle>,
-    /// Motion trail samples `(world_pos, age)` for `DynamicStripObject`.
-    trail: Vec<(Vec3, f32)>,
+    trail: EftDynamicStripTrail,
     sequence: EftSequencePlayback,
     /// Cached lightning bolt points and refresh timer for `ThunderObject`.
     thunder_points: Vec<Vec3>,
@@ -1395,7 +1394,7 @@ impl EftCombatPlayer {
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
                 rump_accum: 0.0,
                 particles: Vec::new(),
-                trail: Vec::new(),
+                trail: EftDynamicStripTrail::default(),
                 sequence,
                 thunder_points: Vec::new(),
                 thunder_timer: 0.0,
@@ -1680,7 +1679,8 @@ fn hide_instance(inst: &mut ActiveEftInstance) {
         obj.camera = EftCameraRuntime::default();
         obj.sub_playing = false;
         obj.particles.clear();
-        obj.trail.clear();
+        obj.trail.samples.clear();
+        obj.trail.last_endpoints = None;
         obj.thunder_points.clear();
         if let Some(ref ent) = obj.entity {
             ent.set_visible(false);
@@ -2805,18 +2805,17 @@ fn update_instance(
                 );
             }
         } else if let EftObjectKind::DynamicStrip(ds) = &def.kind {
-            update_dynamic_strip_trail(
-                &mut obj_rt.trail,
+            obj_rt.trail.update(
                 obj_rt.visible,
-                world_pos,
-                ds.life,
+                &object_frame,
+                ds,
                 obj_rt.quad_capacity + 1,
                 dt,
             );
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_dynamic_strip_quad_mesh(
                     qe,
-                    &obj_rt.trail,
+                    &obj_rt.trail.samples,
                     obj_rt.quad_capacity,
                     ds,
                     eff_scale,
@@ -3601,35 +3600,49 @@ fn update_strip_quad_mesh(
     });
 }
 
-fn update_dynamic_strip_trail(
-    trail: &mut Vec<(Vec3, f32)>,
-    visible: bool,
-    world_pos: Vec3,
-    life: f32,
-    max_samples: usize,
-    dt: f32,
-) {
-    let max_life = life.max(0.05);
-    for (_, age) in trail.iter_mut() {
-        *age += dt;
-    }
-    trail.retain(|(_, age)| *age < max_life);
-    if !visible {
-        return;
-    }
-    let should_push = match trail.last() {
-        None => true,
-        Some((prev, _)) => {
-            let dx = world_pos.x - prev.x;
-            let dy = world_pos.y - prev.y;
-            let dz = world_pos.z - prev.z;
-            dx * dx + dy * dy + dz * dz >= 4.0
+#[derive(Default)]
+struct EftDynamicStripTrail {
+    samples: Vec<(Vec3, f32)>,
+    // The native movement baseline survives expiration of the last sample.
+    last_endpoints: Option<[Vec3; 2]>,
+}
+
+impl EftDynamicStripTrail {
+    fn update(
+        &mut self,
+        visible: bool,
+        frame: &Mat44,
+        spec: &EftDynamicStrip,
+        max_samples: usize,
+        dt: f32,
+    ) {
+        let max_life = spec.life.max(0.05);
+        for (_, age) in &mut self.samples {
+            *age += dt;
         }
-    };
-    if should_push {
-        trail.push((world_pos, 0.0));
-        if trail.len() > max_samples {
-            trail.remove(0);
+        self.samples.retain(|(_, age)| *age < max_life);
+        if !visible {
+            return;
+        }
+        const ENDPOINT_EPSILON: f64 = 0.0001_f32 as f64;
+        let half_width = spec.width * 0.5;
+        let endpoints = [-half_width, half_width]
+            .map(|x| transform_particle_point(frame, Vec3::new(x, 0.0, 0.0)));
+        if let Some(previous) = self.last_endpoints
+            && previous.into_iter().zip(endpoints).all(|(old, new)| {
+                [old.x, old.y, old.z]
+                    .into_iter()
+                    .zip([new.x, new.y, new.z])
+                    .all(|(old, new)| (f64::from(old) - f64::from(new)).abs() < ENDPOINT_EPSILON)
+            })
+        {
+            return;
+        }
+        self.last_endpoints = Some(endpoints);
+        let center = transform_particle_point(frame, Vec3::new(0.0, 0.0, 0.0));
+        self.samples.push((center, 0.0));
+        if self.samples.len() > max_samples {
+            self.samples.remove(0);
         }
     }
 }
@@ -4577,7 +4590,7 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 particles: vec![],
-                trail: vec![],
+                trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
@@ -4612,7 +4625,7 @@ mod tests {
                 emit_seed: 2,
                 rump_accum: 0.0,
                 particles: vec![],
-                trail: vec![],
+                trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
@@ -4647,7 +4660,7 @@ mod tests {
                 emit_seed: 3,
                 rump_accum: 0.0,
                 particles: vec![],
-                trail: vec![],
+                trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
@@ -4800,7 +4813,7 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 particles: vec![],
-                trail: vec![],
+                trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
@@ -4896,7 +4909,7 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 particles: vec![],
-                trail: vec![],
+                trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
@@ -5017,7 +5030,7 @@ mod tests {
                 emit_seed: 1,
                 rump_accum: 0.0,
                 particles: vec![],
-                trail: vec![],
+                trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
@@ -5825,7 +5838,7 @@ mod tests {
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
-                trail: vec![],
+                trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
@@ -5941,7 +5954,7 @@ mod tests {
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
-                trail: vec![],
+                trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
@@ -5978,23 +5991,7 @@ mod tests {
     }
 
     #[test]
-    fn eft_player_evaluates_dynamic_strip_and_thunder_objects() {
-        let mut trail = Vec::new();
-        update_dynamic_strip_trail(&mut trail, true, Vec3::new(0.0, 0.0, 0.0), 0.5, 8, 0.1);
-        update_dynamic_strip_trail(&mut trail, true, Vec3::new(10.0, 0.0, 0.0), 0.5, 8, 0.1);
-        update_dynamic_strip_trail(&mut trail, true, Vec3::new(20.0, 0.0, 0.0), 0.5, 8, 0.1);
-        assert_eq!(
-            trail.len(),
-            3,
-            "DynamicStrip should accumulate moved trail samples"
-        );
-        // Advance past life (0.5s) while hidden -> all samples expire.
-        update_dynamic_strip_trail(&mut trail, false, Vec3::new(20.0, 0.0, 0.0), 0.5, 8, 0.6);
-        assert!(
-            trail.is_empty(),
-            "DynamicStrip samples should expire after life"
-        );
-
+    fn eft_player_evaluates_thunder_objects() {
         let th = EftThunder {
             position: [0.0, 200.0, 0.0],
             target: [0.0, -200.0, 0.0],
@@ -6148,7 +6145,7 @@ mod tests {
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
-                trail: vec![],
+                trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
@@ -6204,7 +6201,7 @@ mod tests {
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
-                trail: vec![],
+                trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
                 thunder_timer: 0.0,
@@ -6940,8 +6937,8 @@ mod tests {
         let grandchild = child.objects[0].sub_instance.as_ref().unwrap();
         assert_eq!(child.drain.as_ref().unwrap().duration, 1.5);
         assert!(!grandchild.objects[0].visible);
-        assert_eq!(grandchild.objects[0].trail.len(), 1);
-        assert_eq!(grandchild.objects[0].trail[0].1, 0.25);
+        assert_eq!(grandchild.objects[0].trail.samples.len(), 1);
+        assert_eq!(grandchild.objects[0].trail.samples[0].1, 0.25);
         player.update(0.5);
         assert_eq!(player.active_count(), 1);
         player.update(0.75);
@@ -8123,6 +8120,42 @@ mod tests {
     }
 
     #[test]
+    fn eft_dynamic_strip_admits_endpoint_movement_and_retains_the_baseline() {
+        let mut trail = EftDynamicStripTrail::default();
+        let spec = EftDynamicStrip {
+            width: 2.0,
+            life: 0.5,
+            ..Default::default()
+        };
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        for (y, roll, dt, samples) in [
+            (0.0, 0.0, 0.0, 1),
+            (0.00005, 0.0, 0.0, 1),
+            (0.0001, 0.0, 0.0, 2),
+            (0.0, 0.0, 0.0, 3),
+            (0.0, 90.0, 0.0, 4),
+            (0.0, 90.0, 0.5, 0),
+            (0.0, 90.0, 0.0, 0),
+            (0.001, 90.0, 0.0, 1),
+        ] {
+            let frame = particle_emitter_matrix(
+                Vec3::new(0.0, y, 0.0),
+                Vec3::new(0.0, 0.0, roll),
+                Vec3::new(1.0, 1.0, 1.0),
+            );
+            trail.update(true, &frame, &spec, 8, dt);
+            assert_eq!(trail.samples.len(), samples, "y={y}, roll={roll}, dt={dt}");
+            if samples == 4 {
+                let (position, _) = trail.samples[3];
+                assert_eq!(
+                    [position.x, position.y, position.z],
+                    [origin.x, origin.y, origin.z]
+                );
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires extracted original EFF13.eft; set PAL4_ASSET_ROOT"]
     fn eft_dynamic_strip_position_moves_the_trail_head_without_rewriting_history() {
         use fileformats::pal4::eft::EftFile;
@@ -8168,7 +8201,7 @@ mod tests {
             (0.0625, &[175.0, 437.5]),
         ] {
             player.update(dt);
-            let trail = &player.active[0].objects[0].trail;
+            let trail = &player.active[0].objects[0].trail.samples;
             assert_eq!(trail.len(), expected.len());
             for ((pos, _), z) in trail.iter().zip(expected) {
                 assert_eq!([pos.x, pos.y, pos.z], [0.0, 50.0, *z]);
@@ -8176,7 +8209,7 @@ mod tests {
         }
         restart_instance(&mut player.active[0]);
         player.update(0.0);
-        let trail = &player.active[0].objects[0].trail;
+        let trail = &player.active[0].objects[0].trail.samples;
         assert_eq!(trail.len(), 1);
         assert_eq!(trail[0].0.z, 0.0);
     }

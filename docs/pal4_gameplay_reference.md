@@ -9064,6 +9064,21 @@ origin on reset. Regressions check Strip mesh placement and translated
 DynamicStrip trail samples. Native trail cadence and attachment
 transforms are not established by these probes.
 
+DynamicStrip's sample-admission loop (`0x00648b10`–`0x00648d04`)
+compares the world translations of both endpoint frames, not the
+distance traveled by the strip center. It admits a sample when any
+component changes by at least `0.0001` from the last accepted pair.
+The last pair survives removal of expired entries. Emulation of the
+native loop with supplied frame translations confirmed both directions
+at the threshold, motion at only one endpoint, and no automatic
+resampling after expiration. Combat now tests both transformed edges
+of the authored width, including rotation without center movement.
+This changes admission only: the mesh still reconstructs ribbon edges
+from stored centers. Native first-sample age, attachment mode, positive
+FPS gating and exact ribbon geometry remain separate gaps. All 301
+authored `Attr_StripSystem_Fps` properties in the 499 shipped EFTs were
+zero; this count excludes weapon HEFs.
+
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
 `[-29.618946, 27.726595, 361]` at 60 seconds and
