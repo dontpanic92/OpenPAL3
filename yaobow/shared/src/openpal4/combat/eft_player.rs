@@ -50,6 +50,7 @@ pub struct EftParticleSprite {
 pub struct EftCameraPose {
     pub eye: Vec3,
     pub look_at: Vec3,
+    pub up: Option<Vec3>,
 }
 
 struct LiveParticle {
@@ -2173,14 +2174,44 @@ fn update_instance(
         if obj_rt.camera_active {
             let eye = transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cam_cur_pos);
             let look_at = transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cam_cur_look_at);
-            // Guard against degenerate zero-length look vectors.
-            let dx = eye.x - look_at.x;
-            let dy = eye.y - look_at.y;
-            let dz = eye.z - look_at.z;
-            if dx * dx + dy * dy + dz * dz > 1.0 {
-                *out.active_camera = Some(EftCameraPose { eye, look_at });
+            let distance = Vec3::sub(&look_at, &eye).norm();
+            if matches!(&def.kind, EftObjectKind::Camera(cam) if !cam.lock_look_at && !cam.inherit_current)
+            {
+                *out.active_camera = Some(unlocked_camera_pose(
+                    eye,
+                    obj_rt.cur_rot,
+                    inst.yaw_rad,
+                    distance,
+                ));
+            } else if distance > 1.0 {
+                *out.active_camera = Some(EftCameraPose {
+                    eye,
+                    look_at,
+                    up: None,
+                });
             }
         }
+    }
+}
+
+fn unlocked_camera_pose(
+    eye: Vec3,
+    rotation: Vec3,
+    anchor_yaw: f32,
+    distance: f32,
+) -> EftCameraPose {
+    // Native CameraObject (0x607e82) applies pitch, yaw and roll about X, Y and Z in order.
+    let frame =
+        particle_emitter_matrix(Vec3::new(0.0, 0.0, 0.0), rotation, Vec3::new(1.0, 1.0, 1.0));
+    let forward = rotate_y(
+        transform_particle_vector(&frame, Vec3::new(0.0, 0.0, 1.0)),
+        anchor_yaw,
+    );
+    let up = rotate_y(transform_particle_vector(&frame, Vec3::UP), anchor_yaw);
+    EftCameraPose {
+        eye,
+        look_at: Vec3::add(&eye, &Vec3::scalar_mul(distance.max(1.0), &forward)),
+        up: Some(up),
     }
 }
 
@@ -4062,6 +4093,50 @@ mod tests {
         player.stop_tag("target_pick");
         assert!(!player.has_tag("target_pick"));
         assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original CA6.eft; set PAL4_ASSET_ROOT"]
+    fn ca6_unlocked_camera_uses_original_euler_basis() {
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/CA6.eft");
+        let effect = fileformats::pal4::eft::EftFile::read(&std::fs::read(file).unwrap())
+            .unwrap()
+            .decode();
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let shot = &effect.objects[0];
+        let EftObjectKind::Camera(camera) = &shot.kind else {
+            panic!("expected CA6 camera");
+        };
+        let instance = &mut player.active[0];
+        let fixture = Rc::make_mut(&mut instance.effect);
+        fixture.objects[0] = shot.clone();
+        fixture.tasks[0] = effect
+            .tasks
+            .iter()
+            .find(|t| t.object_index == 0 && matches!(t.kind, EftTaskKind::StartCamera))
+            .unwrap()
+            .clone();
+        let obj = &mut instance.objects[0];
+        obj.cam_base_pos = vec3_from(camera.position);
+        obj.cam_base_look_at = vec3_from(camera.look_at);
+        obj.base_rot = Vec3::new(camera.pitch, camera.yaw, camera.roll);
+        obj.cur_rot = obj.base_rot;
+
+        player.update(0.0);
+        let pose = player.active_camera.unwrap();
+        assert_eq!([pose.eye.x, pose.eye.y, pose.eye.z], [-54.0, 38.0, -3.0]);
+        let forward = Vec3::normalized(&Vec3::sub(&pose.look_at, &pose.eye));
+        let up = pose.up.unwrap();
+        // Native CameraObject matrix from pitch -18, yaw -215, roll -370.
+        for (got, expected) in [forward.x, forward.y, forward.z, up.x, up.y, up.z]
+            .into_iter()
+            .zip([
+                0.5908764, 0.2095966, -0.77906, -0.0094027, 0.9673861, 0.2531319,
+            ])
+        {
+            assert!((got - expected).abs() < 1e-5, "{got} != {expected}");
+        }
     }
 
     #[test]

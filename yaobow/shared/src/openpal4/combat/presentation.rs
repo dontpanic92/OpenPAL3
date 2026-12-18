@@ -2141,11 +2141,7 @@ impl CombatPresentation {
         }
 
         // Advance authored .eft timelines, 3D billboard quads, sound cues, camera track, and WobbleTask quake.
-        let cam_fwd = normalize3(Vec3::new(
-            self.cam_target.x - self.cam_pos.x,
-            self.cam_target.y - self.cam_pos.y,
-            self.cam_target.z - self.cam_pos.z,
-        ));
+        let (cam_right, cam_up, _) = self.camera_axes();
         // Trigger any AMF `ef1`-timed secondary cast effects (`cbProcMsgTask` `0x55625e`).
         let mut ready_amf_efts = Vec::new();
         self.pending_amf_efts.retain_mut(|p| {
@@ -2161,8 +2157,6 @@ impl CombatPresentation {
             let _ = self.play_authored_eft_at_bind(&effect_name, &bind, caster, None);
         }
 
-        let cam_right = normalize3(cross3(cam_fwd, Vec3::UP));
-        let cam_up = cross3(cam_right, cam_fwd);
         self.eft_player
             .update_with_camera(raw_dt, cam_right, cam_up);
         let eft_sounds: Vec<String> = self.eft_player.pending_sounds.drain(..).collect();
@@ -2265,10 +2259,27 @@ impl CombatPresentation {
         }
 
         {
+            let authored_axes = self
+                .eft_player
+                .active_camera
+                .and_then(|pose| pose.up)
+                .map(|_| self.camera_axes());
             let mut cam = self.scene.camera_mut();
-            cam.transform_mut()
-                .set_position(&effective_cam_pos)
-                .look_at(&self.cam_target);
+            let transform = cam.transform_mut();
+            if let Some((right, up, forward)) = authored_axes {
+                let back = Vec3::scalar_mul(-1.0, &forward);
+                let mut frame = *transform.matrix();
+                for (column, axis) in [right, up, back].into_iter().enumerate() {
+                    frame[0][column] = axis.x;
+                    frame[1][column] = axis.y;
+                    frame[2][column] = axis.z;
+                }
+                transform.set_matrix(frame).set_position(&effective_cam_pos);
+            } else {
+                transform
+                    .set_position(&effective_cam_pos)
+                    .look_at(&self.cam_target);
+            }
         }
 
         // Advance floating popups, VFX bursts, banner, and screen flash.
@@ -2408,6 +2419,17 @@ impl CombatPresentation {
         )
     }
 
+    fn camera_axes(&self) -> (Vec3, Vec3, Vec3) {
+        let forward = normalize3(Vec3::sub(&self.cam_target, &self.cam_pos));
+        let up = self
+            .eft_player
+            .active_camera
+            .and_then(|pose| pose.up)
+            .unwrap_or(Vec3::UP);
+        let right = normalize3(cross3(forward, up));
+        (right, cross3(right, forward), forward)
+    }
+
     /// Projects a 3D world position through the active combat camera into
     /// normalized screen coordinates `(0..1, 0..1)` assuming a 4:3 viewport.
     pub fn project_world_to_norm(&self, world_pos: Vec3) -> Option<(f32, f32)> {
@@ -2418,13 +2440,7 @@ impl CombatPresentation {
     /// normalized screen coordinates `(0..1, 0..1)` for a given viewport aspect ratio.
     pub fn project_world_to_norm_aspect(&self, world_pos: Vec3, aspect: f32) -> Option<(f32, f32)> {
         let eye = self.cam_pos;
-        let forward = normalize3(Vec3::new(
-            self.cam_target.x - eye.x,
-            self.cam_target.y - eye.y,
-            self.cam_target.z - eye.z,
-        ));
-        let right = normalize3(cross3(forward, Vec3::UP));
-        let up = cross3(right, forward);
+        let (right, up, forward) = self.camera_axes();
 
         let rel = Vec3::new(
             world_pos.x - eye.x,
@@ -2472,13 +2488,7 @@ impl CombatPresentation {
         alive_only: bool,
     ) -> Option<CombatantId> {
         let eye = self.cam_pos;
-        let forward = normalize3(Vec3::new(
-            self.cam_target.x - eye.x,
-            self.cam_target.y - eye.y,
-            self.cam_target.z - eye.z,
-        ));
-        let right = normalize3(cross3(forward, Vec3::UP));
-        let up = cross3(right, forward);
+        let (right, up, forward) = self.camera_axes();
 
         let tan_half_fov = (45.0_f32 * 0.5).to_radians().tan();
         let aspect = aspect.max(0.1);

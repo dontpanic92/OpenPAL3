@@ -8165,8 +8165,19 @@ billboard and all have a nonzero primary X channel (e.g. CA43's `ggb3`).
 Alternate billboard alignment modes and a running-original visual
 comparison remain open.
 
-Clump matrix/Euler conventions, nested full-axis rotations and camera
-orientation still need their own tracing. Rotate Stop also
+Unlocked, non-inheriting cameras ignore the authored LookAt direction.
+The native frame update (`0x00607e82..0x00607ed6`) replaces rotation
+with pitch about X, then concatenates yaw about Y and roll about Z
+before translating the eye. Native matrix execution verified both CA6
+shots and a three-axis control. Yaobow uses the resulting positive
+forward and up vectors for the scene view, EFT billboard basis, and
+combat screen projection/picking. Screen shake translates this view
+without re-aiming it. Locked cameras retain the existing target-based
+path. Camera inheritance, target modes, and the full Revolute adapter
+remain open.
+
+Clump matrix/Euler conventions and nested full-axis rotations still
+need their own tracing. Rotate Stop also
 queries `StartCameraTask` and restores the authored `LockedLookAt` flag
 through camera-interface `+0x14` (`0x00620ec4..0x00620eee`); the combat
 player does not yet implement that restoration.
