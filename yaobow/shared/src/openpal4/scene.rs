@@ -305,6 +305,7 @@ pub struct Pal4Scene {
     pub(crate) field_monsters: Vec<FieldMonster>,
     pub(crate) platform_rider: RefCell<Option<super::platforms::PlatformRide>>,
     pub(crate) world_gobs: WorldGobs,
+    effect_playback_seq: Cell<u64>,
     applied_clip_distance: Cell<f32>,
 }
 
@@ -457,6 +458,7 @@ impl Pal4Scene {
             field_monsters: Vec::new(),
             platform_rider: RefCell::new(None),
             world_gobs: BTreeMap::new(),
+            effect_playback_seq: Cell::new(0),
             applied_clip_distance: Cell::new(1200.),
         }
     }
@@ -542,6 +544,7 @@ pub struct Pal4SceneLoader {
     /// Field monsters loaded from `mstInfo.mst` during `stage_npcs`.
     field_monsters: Vec<FieldMonster>,
     world_gobs: WorldGobs,
+    effect_playback_seq: Cell<u64>,
 }
 
 /// One stage's outcome: the cumulative post-stage progress fraction
@@ -580,6 +583,7 @@ impl Pal4SceneLoader {
             npc_functions: HashMap::new(),
             field_monsters: Vec::new(),
             world_gobs: BTreeMap::new(),
+            effect_playback_seq: Cell::new(0),
         }
     }
 
@@ -1322,7 +1326,12 @@ impl Pal4SceneLoader {
                     // Vecs and the `objects_gob` lookup table).
                     entity.add_tag(TAG_OBJECT);
                     if let Some(effect) = effect.as_mut() {
-                        effect.set_active(scene, &entity, entry.active != 0);
+                        effect.set_scene_active(
+                            scene,
+                            &entity,
+                            entry.active != 0,
+                            &self.effect_playback_seq,
+                        );
                     }
                     let component =
                         Pal4ObjectComponent::create(entry.clone(), object_type, initial_matrix);
@@ -1573,6 +1582,7 @@ impl Pal4SceneLoader {
             field_monsters: std::mem::take(&mut self.field_monsters),
             platform_rider: RefCell::new(None),
             world_gobs: std::mem::take(&mut self.world_gobs),
+            effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
             applied_clip_distance: Cell::new(1200.),
         })
     }
@@ -2217,7 +2227,7 @@ impl Pal4Scene {
         if let Some(component) = object_component(&entity) {
             let component = component.inner::<Pal4ObjectComponent>();
             if let Some(effect) = component.effect.borrow_mut().as_mut() {
-                effect.set_active(&self.scene, &entity, enable);
+                effect.set_scene_active(&self.scene, &entity, enable, &self.effect_playback_seq);
             }
             component.active.set(enable);
             if let Some(quake) = &component.quake {

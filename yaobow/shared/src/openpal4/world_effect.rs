@@ -1,4 +1,8 @@
-use std::{rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefMut},
+    rc::Rc,
+    sync::Arc,
+};
 
 use anyhow::{Context, bail};
 use common::store_ext::StoreExt2;
@@ -867,6 +871,7 @@ impl DustInstance {
         self.hide();
         self.tasks = DustTaskRuntime::new(self.definition.plan.clone());
         for slot in &mut self.objects.particles {
+            slot.runtime.hide();
             slot.runtime.reset();
         }
         self.objects.cylinder.reset(&self.definition.cylinder);
@@ -1236,6 +1241,24 @@ enum EffectKind {
 
 pub(crate) struct ObjectEffect {
     kind: EffectKind,
+    playback_order: u64,
+}
+
+pub(crate) fn advance_scene_effects<'a>(
+    effects: impl Iterator<Item = (&'a ComRc<IEntity>, RefMut<'a, ObjectEffect>)>,
+    delta: f32,
+    camera_right: Vec3,
+    camera_up: Vec3,
+) {
+    let mut effects: Vec<_> = effects.collect();
+    // The manager services all roots before visiting the particle class in append order.
+    for (entity, effect) in &mut effects {
+        effect.advance_tasks(delta, entity);
+    }
+    effects.sort_unstable_by_key(|(_, effect)| effect.playback_order);
+    for (entity, mut effect) in effects {
+        effect.advance_objects(delta, entity, camera_right, camera_up);
+    }
 }
 
 impl ObjectEffect {
@@ -1256,6 +1279,7 @@ impl ObjectEffect {
                 }
             };
             return Some(Self {
+                playback_order: 0,
                 kind: EffectKind::Strip(Box::new(StripHost {
                     definition: Rc::new(definition),
                     factory: loader.component_factory(),
@@ -1275,6 +1299,7 @@ impl ObjectEffect {
                 }
             };
             return Some(Self {
+                playback_order: 0,
                 kind: EffectKind::Dust(Box::new(DustHost {
                     random: loader.crt_random(),
                     definition: Rc::new(definition),
@@ -1294,6 +1319,7 @@ impl ObjectEffect {
                 }
             };
             return Some(Self {
+                playback_order: 0,
                 kind: EffectKind::Wall(Box::new(WallHost {
                     random: loader.crt_random(),
                     definition: Rc::new(definition),
@@ -1307,12 +1333,21 @@ impl ObjectEffect {
         None
     }
 
-    pub(crate) fn set_active(
+    pub(crate) fn set_scene_active(
         &mut self,
         scene: &ComRc<IScene>,
         owner: &ComRc<IEntity>,
         active: bool,
+        sequence: &Cell<u64>,
     ) {
+        if active {
+            self.playback_order = sequence.get();
+            sequence.set(self.playback_order + 1);
+        }
+        self.set_active(scene, owner, active);
+    }
+
+    fn set_active(&mut self, scene: &ComRc<IScene>, owner: &ComRc<IEntity>, active: bool) {
         match &mut self.kind {
             EffectKind::Strip(host) => {
                 let frame = *owner.transform().borrow().matrix();
@@ -1361,7 +1396,7 @@ impl ObjectEffect {
         self.advance_objects(delta, owner, camera_right, camera_up);
     }
 
-    pub(crate) fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>) {
+    fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>) {
         if delta.is_finite() && delta >= 0. {
             if let EffectKind::Dust(host) = &mut self.kind {
                 host.advance_tasks(delta, owner);
@@ -1369,7 +1404,7 @@ impl ObjectEffect {
         }
     }
 
-    pub(crate) fn advance_objects(
+    fn advance_objects(
         &mut self,
         delta: f32,
         owner: &ComRc<IEntity>,
@@ -1564,6 +1599,7 @@ mod tests {
         });
         let factory = Rc::new(Factory::default());
         let effect = ObjectEffect {
+            playback_order: 0,
             kind: EffectKind::Strip(Box::new(StripHost {
                 definition: Rc::new(Definition {
                     plan,
@@ -1931,6 +1967,7 @@ mod tests {
         let random = Rc::new(super::super::random::Pal4CrtRandom::new());
         random.set_seed_override(Some(1));
         let mut effect = ObjectEffect {
+            playback_order: 0,
             kind: EffectKind::Dust(Box::new(DustHost {
                 random: random.clone(),
                 definition: Rc::new(definition),
@@ -1989,6 +2026,72 @@ mod tests {
         effect.set_active(&scene, &owner, true);
         assert_eq!(factory.0.borrow().len(), 3);
         assert!(effect.dust().active.is_some());
+
+        let other_owner = CoreEntity::create("dust02".into(), true);
+        let other_effect = ObjectEffect {
+            playback_order: 0,
+            kind: EffectKind::Dust(Box::new(DustHost {
+                random: random.clone(),
+                definition: effect.dust().definition.clone(),
+                factory: factory.clone(),
+                active: None,
+                idle: Vec::new(),
+                serial: 0,
+            })),
+        };
+        let a = RefCell::new(effect);
+        let b = RefCell::new(other_effect);
+        let sequence = Cell::new(0);
+        let activate = |effect: &RefCell<ObjectEffect>, owner, active| {
+            effect
+                .borrow_mut()
+                .set_scene_active(&scene, owner, active, &sequence);
+        };
+        let snapshot = |effect: &RefCell<ObjectEffect>| {
+            effect
+                .borrow()
+                .dust()
+                .active
+                .as_ref()
+                .unwrap()
+                .objects
+                .particles
+                .iter()
+                .flat_map(|slot| slot.runtime.particles())
+                .map(|particle| (particle.life, particle.rot2d))
+                .collect::<Vec<_>>()
+        };
+        let run = || {
+            *random.state() = 1;
+            for _ in 0..10 {
+                advance_scene_effects(
+                    [(&owner, a.borrow_mut()), (&other_owner, b.borrow_mut())].into_iter(),
+                    0.05,
+                    Vec3::EAST,
+                    Vec3::UP,
+                );
+            }
+            (snapshot(&a), snapshot(&b), random.script_integer(0, 100))
+        };
+
+        activate(&b, &other_owner, true);
+        activate(&a, &owner, true);
+        let (second, first, next_script) = run();
+        assert!(!first.is_empty() && first != second);
+
+        activate(&a, &owner, true);
+        activate(&b, &other_owner, true);
+        let (a_samples, b_samples, script) = run();
+        assert!(a_samples == first && b_samples == second);
+        assert_eq!(script, next_script);
+
+        activate(&b, &other_owner, true);
+        activate(&a, &owner, false);
+        activate(&a, &owner, true);
+        let (a_samples, b_samples, script) = run();
+        assert!(a_samples == second && b_samples == first);
+        assert_eq!(script, next_script);
+        assert_eq!(factory.0.borrow().len(), 6, "replays reuse both draw pools");
     }
 
     #[test]
@@ -2044,6 +2147,7 @@ mod tests {
         let random = Rc::new(super::super::random::Pal4CrtRandom::new());
         random.set_seed_override(Some(1));
         let mut effect = ObjectEffect {
+            playback_order: 0,
             kind: EffectKind::Wall(Box::new(WallHost {
                 random,
                 definition: Rc::new(definition),

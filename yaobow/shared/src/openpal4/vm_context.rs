@@ -427,42 +427,27 @@ impl Pal4VmContext {
             )
         };
         use super::{object_component::Pal4ObjectComponent, scene::object_component};
-        let effects: Vec<_> = self
+        let objects: Vec<_> = self
             .scene
             .borrow()
             .object_entities()
             .into_iter()
             .filter_map(|entity| {
                 let component = object_component(&entity)?;
-                let has_effect = component
-                    .inner::<Pal4ObjectComponent>()
-                    .effect
-                    .borrow()
-                    .is_some();
-                has_effect.then_some((entity, component))
+                Some((entity, component))
             })
             .collect();
-        // The native manager services root task groups before its object class lists.
-        for (entity, component) in &effects {
-            if let Some(effect) = component
-                .inner::<Pal4ObjectComponent>()
-                .effect
-                .borrow_mut()
-                .as_mut()
-            {
-                effect.advance_tasks(delta_sec, entity);
-            }
-        }
-        for (entity, component) in effects {
-            if let Some(effect) = component
-                .inner::<Pal4ObjectComponent>()
-                .effect
-                .borrow_mut()
-                .as_mut()
-            {
-                effect.advance_objects(delta_sec, &entity, camera_right, camera_up);
-            }
-        }
+        super::world_effect::advance_scene_effects(
+            objects.iter().filter_map(|(entity, component)| {
+                let effect = component.inner::<Pal4ObjectComponent>().effect.borrow_mut();
+                RefMut::filter_map(effect, Option::as_mut)
+                    .ok()
+                    .map(|effect| (entity, effect))
+            }),
+            delta_sec,
+            camera_right,
+            camera_up,
+        );
     }
 
     pub fn player_rotate_to(&mut self, player: i32, target_deg: f32) {

@@ -8399,13 +8399,27 @@ append order, using synthetic callbacks and the real CRT. Yaobow now
 separates scene root task updates from object updates across all supported
 scene effects, rather than running both for each host in turn. The
 `H_077` asset verifies that root updates alone do not consume its particle
-birth draws. Yaobow still visits the object hosts in scene order pending
-verification of registration and removal across scene GOB activation,
-reuse, and reload.
+birth draws.
 
-Remaining gaps include the GOB families outside this traversal, EFT manager
-registration order, late interaction scripts, and a live mixed-frame
-comparison against the original.
+The EFFECT GOB's active-state virtual (`0x0059bc00`, vtable `0x00849c14`
+slot `+0x9c`) is called during initial object setup (`0x005998d6`) and
+on state restore (`0x0059be16`). Inactive setup without a valid handle does
+not create an effect. Enable forcibly releases a valid old playback
+(`0x00639a80` with argument 1), requests and prepares a new root
+(`0x00630170` → `0x00629810`), attaches it, and plays it. Repeated enable
+therefore appends new particle entries rather than preserving the old
+positions. Disable instead detaches the playback for draining
+(`0x00639b60` → `0x00629b60`); the particle virtual sets the no-birth
+flag passed to `0x006447c0`. A draining particle object can stay in the
+class list without drawing birth randomness.
+
+Yaobow orders the bounded scene particle hosts by playback activation,
+including repeat enables and re-enables using an existing draw pool. The
+sequence belongs to the scene and is initialized at load. A two-host
+`H_077` test reverses playback order without changing owner order and
+checks the per-host particle samples and the following script roll.
+Native drain lifetime, unsupported EFT classes, other GOB families, late
+interaction scripts, and a live mixed-frame comparison remain open.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame
