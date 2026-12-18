@@ -1839,7 +1839,10 @@ fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleS
 fn has_persistent_position(kind: &EftObjectKind) -> bool {
     matches!(
         kind,
-        EftObjectKind::SubEffect(_) | EftObjectKind::Billboard(_) | EftObjectKind::Particle(_)
+        EftObjectKind::SubEffect(_)
+            | EftObjectKind::Billboard(_)
+            | EftObjectKind::Particle(_)
+            | EftObjectKind::Clump(_)
     )
 }
 
@@ -7140,6 +7143,67 @@ mod tests {
         player.update(0.0);
         let pos = player.collect_sprites()[0].world_pos;
         assert_eq!([pos.x, pos.y, pos.z], [10.0, 20.0, 30.0]);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_B09_X02.2.eft; set PAL4_ASSET_ROOT"]
+    fn eft_clump_position_chain_moves_the_scene_entity_from_its_last_destination() {
+        use fileformats::pal4::eft::EftFile;
+
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/H_B09_X02.2.eft");
+        let authored = EftFile::read(&std::fs::read(file).unwrap())
+            .unwrap()
+            .decode();
+        let EftObjectKind::Clump(clump) = &authored.objects[0].kind else {
+            panic!("expected the original moving clump");
+        };
+        assert!(!clump.dummy);
+
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+        let object = &mut instance.objects[0];
+        object.base_pos = vec3_from(clump.position);
+        object.cur_pos = object.base_pos;
+        object.sub_instance = None;
+        object.visible = true;
+        let entity = CoreEntity::create("moving-clump".into(), false);
+        object.entity = Some(entity.clone());
+
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.objects[0] = authored.objects[0].clone();
+        effect.tasks = authored
+            .tasks
+            .into_iter()
+            .filter(|task| {
+                task.object_index == 0 && matches!(task.kind, EftTaskKind::Position { .. })
+            })
+            .collect();
+        assert_eq!(effect.tasks.len(), 3);
+        instance.task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
+        keep_position_fixture_visible(instance);
+
+        for (dt, y) in [
+            (2.0, 300.0),
+            (0.1, 175.0),
+            (0.15, 50.0),
+            (0.0, 50.0),
+            (0.01, 50.0),
+            (0.05, 55.0),
+            (0.075, 60.0),
+            (0.01, 60.0),
+            (0.05, 55.0),
+            (0.075, 50.0),
+            (0.25, 50.0),
+        ] {
+            player.update(dt);
+            let pos = entity.transform().borrow().position();
+            assert_eq!([pos.x, pos.y, pos.z], [0.0, y, 0.0]);
+        }
+        restart_instance(&mut player.active[0]);
+        player.update(0.0);
+        assert_eq!(entity.transform().borrow().position().y, 300.0);
     }
 
     #[test]

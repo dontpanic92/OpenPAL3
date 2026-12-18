@@ -8995,6 +8995,17 @@ verify that new particles spawn at these translated origins without
 relocating earlier births, and that an absolute billboard move retains
 its destination until restart. This is not a live-original render check.
 
+Clump Position uses the model translation at `+0xac`: getter
+`0x0060a080` reads it and setter `0x0060a0b0` adds or replaces it
+through model method `0x00665800`, which rebuilds the frame after the
+write. Clump reset `0x006099e0` passes authored translation at Clump
+`+0x128` to the same model method. Executing the original Position
+tasks for H_B09_X02.2 with the graphics calls bypassed produced local
+Y `300 -> 175 -> 50 -> 55 -> 60 -> 55 -> 50`; reset restored `300`.
+The shipped-task regression verifies that the combat scene entity
+publishes these translations and holds the last destination between
+tasks and after Stop. Clump face-target rotation remains separate.
+
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
 `[-29.618946, 27.726595, 361]` at 60 seconds and
