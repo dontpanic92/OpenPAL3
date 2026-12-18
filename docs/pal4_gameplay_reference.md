@@ -9568,8 +9568,18 @@ orthogonalizes up against the eye direction and right vector. An
 emulated update with an off-center quad and rolled camera confirmed both
 bases with RenderWare vector/matrix calls substituted. Combat now uses
 the resulting eye-relative basis instead of the screen-parallel camera
-right vector. Exact behavior under nonuniform parent scaling and live
-comparison remain open.
+right vector.
+
+The builder multiplies the inverse wrapper world matrix by its local
+matrix (native row-vector order), yielding the inverse parent matrix.
+It transforms facing directions through that inverse and normalizes
+them in parent-local space. The quad's roll and X/Y scale apply before
+the resulting basis is composed with the parent; scaling the world
+billboard axes component-wise is not equivalent. A probe using the
+original general inverse (`0x0069b370`) with a 90-degree parent roll
+and parent scale `(2, 3, 4)` confirmed the local axes in both modes.
+The combat mesh regression checks the resulting world-space center
+and edges. Live comparison remains open.
 
 ### EFT DecressTask particle emission controls
 

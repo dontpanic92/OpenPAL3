@@ -1191,7 +1191,7 @@ impl EftCombatPlayer {
                     EftObjectKind::SequenceAnim(sa) => (
                         vec3_from(sa.position),
                         vec3_from(sa.rotate),
-                        Vec3::new(sa.scale_width.max(0.05), sa.scale_height.max(0.05), 1.0),
+                        Vec3::new(sa.scale_width, sa.scale_height, 1.0),
                         None,
                         None,
                         Vec3::new(0.0, 0.0, 0.0),
@@ -2848,8 +2848,9 @@ fn update_instance(
                     obj_rt.visible && sa.fps >= 0.0,
                     sa,
                     obj_rt.sequence.uv_rect(),
+                    &world_frame,
                     world_pos,
-                    eff_scale,
+                    obj_rt.cur_scale,
                     obj_rt.cur_rot.x,
                     obj_rt.cur_color,
                     sequence_anim_facing_basis(
@@ -3867,6 +3868,7 @@ fn update_sequence_anim_quad_mesh(
     visible: bool,
     spec: &EftSequenceAnim,
     [u0, v0, u1, v1]: [f32; 4],
+    parent: &Mat44,
     world_pos: Vec3,
     cur_scale: Vec3,
     roll_deg: f32,
@@ -3886,13 +3888,10 @@ fn update_sequence_anim_quad_mesh(
     };
     let half_w = spec.sub_tex_width.max(f32::EPSILON) * 0.5;
     let half_h = spec.sub_tex_height.max(f32::EPSILON) * 0.5;
-    let (right, up) = billboard_basis(
-        right,
-        up,
-        roll_deg,
-        (half_w * cur_scale.x).clamp(2.0, 160.0) / half_w,
-        (half_h * cur_scale.y).clamp(2.0, 160.0) / half_h,
-    );
+    let (right, up) = sequence_anim_local_basis(parent, right, up);
+    let (right, up) = billboard_basis(right, up, roll_deg, cur_scale.x, cur_scale.y);
+    let right = transform_particle_vector(parent, right);
+    let up = transform_particle_vector(parent, up);
     let argb = pack_argb_f32(color_rgba);
     let uvs = [
         Vec2::new(u0, v0),
@@ -3908,6 +3907,27 @@ fn update_sequence_anim_quad_mesh(
             });
         }
     });
+}
+
+fn sequence_anim_local_basis(parent: &Mat44, right: Vec3, up: Vec3) -> (Vec3, Vec3) {
+    // Mat44::inversed only handles rigid frames. Use the linear inverse here,
+    // since a nested effect can contain anisotropic scale and shear.
+    let [x, y, z] = [Vec3::EAST, Vec3::UP, Vec3::new(0.0, 0.0, 1.0)]
+        .map(|axis| transform_particle_vector(parent, axis));
+    let rows = [
+        Vec3::cross(&y, &z),
+        Vec3::cross(&z, &x),
+        Vec3::cross(&x, &y),
+    ];
+    let determinant = Vec3::dot(&x, &rows[0]);
+    if determinant == 0.0 {
+        return (right, up);
+    }
+    let to_local = |axis| {
+        let [x, y, z] = rows.map(|row| Vec3::dot(&row, &axis) / determinant);
+        Vec3::normalized(&Vec3::new(x, y, z))
+    };
+    (to_local(right), to_local(up))
 }
 
 fn sequence_anim_facing_basis(
@@ -8168,6 +8188,73 @@ mod tests {
                 for (actual, expected) in [edge.x, edge.y, edge.z].into_iter().zip(expected) {
                     assert!(
                         (actual / 8.0 - expected).abs() < 0.00001,
+                        "{actual} vs {expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eft_nested_sequence_normalizes_facing_in_the_scaled_parent_frame() {
+        for (axis_billboard, expected_right, expected_up) in [
+            (
+                false,
+                [0.0, 3.794733, -2.529822],
+                [-8.259931, 1.906138, 2.859207],
+            ),
+            (true, [5.617975, 0.0, -2.808987], [0.0, 6.0, 0.0]),
+        ] {
+            let mut player = nested_sub_effect_player();
+            let root = &mut player.active[0];
+            root.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+            let parent = &mut root.objects[0];
+            parent.base_pos = Vec3::new(1.0, 2.0, 2.0);
+            parent.cur_pos = parent.base_pos;
+            parent.cur_rot = Vec3::new(0.0, 0.0, 90.0);
+            parent.cur_scale = Vec3::new(2.0, 3.0, 4.0);
+            let child = parent.sub_instance.as_deref_mut().unwrap();
+            Rc::make_mut(&mut child.effect).objects[0].kind =
+                EftObjectKind::SequenceAnim(EftSequenceAnim {
+                    sub_tex_width: 8.0,
+                    sub_tex_height: 8.0,
+                    axis_billboard,
+                    ..Default::default()
+                });
+            let object = &mut child.objects[0];
+            object.base_pos = Vec3::new(1.0, 0.0, 1.0);
+            object.base_scale = Vec3::new(2.0, 3.0, 1.0);
+            let entity = CoreEntity::create("nested-sequence-facing".into(), false);
+            let draw = capture_quad_mesh(&entity, 1);
+            object.quad_entity = Some(entity.clone());
+
+            player.update_with_camera(
+                0.0,
+                Vec3::EAST,
+                Vec3::UP,
+                Some(EftCameraPose {
+                    eye: Vec3::new(4.0, 8.0, 12.0),
+                    look_at: Vec3::new(4.0, 8.0, 11.0),
+                    up: Some(Vec3::new(-1.0, 0.0, 0.0)),
+                }),
+            );
+            assert!(entity.visible());
+            let vertices = draw.0.borrow();
+            let tl = vertices.position(0).unwrap();
+            let tr = vertices.position(1).unwrap();
+            let bl = vertices.position(2).unwrap();
+            let br = vertices.position(3).unwrap();
+            for (actual, expected) in [
+                (Vec3::scalar_mul(0.5, &Vec3::add(&tl, &br)), [1.0, 4.0, 6.0]),
+                (
+                    Vec3::scalar_mul(0.125, &Vec3::sub(&tr, &tl)),
+                    expected_right,
+                ),
+                (Vec3::scalar_mul(0.125, &Vec3::sub(&tl, &bl)), expected_up),
+            ] {
+                for (actual, expected) in [actual.x, actual.y, actual.z].into_iter().zip(expected) {
+                    assert!(
+                        (actual - expected).abs() < 0.00001,
                         "{actual} vs {expected}"
                     );
                 }
