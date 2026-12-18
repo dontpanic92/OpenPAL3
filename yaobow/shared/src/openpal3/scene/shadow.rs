@@ -99,6 +99,8 @@ pub struct Pal3aShadowFrames {
 
 #[cfg(vulkan)]
 impl Pal3aShadowFrames {
+    const DURATION: f32 = 2.5;
+
     pub(crate) fn start(
         factory: &Rc<dyn ComponentFactory>,
         vfs: &MiniFs,
@@ -153,8 +155,17 @@ impl Pal3aShadowFrames {
             draws,
             frame: 0,
             frame_elapsed: 0.,
-            remaining: 2.5,
+            remaining: Self::DURATION,
         })
+    }
+
+    /// The retail tool-use path refreshes the timer without restarting the atlas clock.
+    pub fn refresh(&mut self) -> bool {
+        if self.authored.is_none() || !self.owns_current_draw() {
+            return false;
+        }
+        self.remaining = Self::DURATION;
+        true
     }
 
     /// Advance the minigame's simulation clock; false means the blob is restored.
@@ -319,18 +330,29 @@ mod tests {
         ));
         // A long tick still advances one frame; seven further ticks wrap to frame zero.
         assert!(frames.update(0.3));
-        assert!(!Rc::ptr_eq(
-            &first,
+        let second = shadow.get_rendering_component().unwrap();
+        assert!(!Rc::ptr_eq(&first, &second));
+        assert!(frames.update(0.09));
+        assert!(frames.refresh());
+        assert!(Rc::ptr_eq(
+            &second,
             &shadow.get_rendering_component().unwrap()
         ));
-        for _ in 0..7 {
+        assert!(frames.update(0.02));
+        assert!(!Rc::ptr_eq(
+            &second,
+            &shadow.get_rendering_component().unwrap()
+        ));
+        for _ in 0..6 {
             assert!(frames.update(0.11));
         }
         assert!(Rc::ptr_eq(
             &first,
             &shadow.get_rendering_component().unwrap()
         ));
-        assert!(!frames.update(2.));
+        assert!(frames.update(1.81));
+        assert!(!frames.update(0.02));
+        assert!(!frames.refresh());
         assert!(Rc::ptr_eq(
             &authored,
             &shadow.get_rendering_component().unwrap()

@@ -47,11 +47,17 @@ impl Pal3QuadDraw {
         }
 
         if !matches!(
-            material.program(),
-            ShaderProgram::Pal3Quad | ShaderProgram::Pal3Particle
-        ) || !matches!(
-            material.blend(),
-            BlendMode::AlphaBlend | BlendMode::Additive
+            (material.program(), material.blend()),
+            (
+                ShaderProgram::Pal3Quad | ShaderProgram::Pal3Particle,
+                BlendMode::AlphaBlend | BlendMode::Additive
+            ) | (
+                ShaderProgram::Pal3Particle,
+                BlendMode::Opaque
+                    | BlendMode::SourceDestinationAlpha
+                    | BlendMode::AlphaScreen
+                    | BlendMode::ColorScreen
+            )
         ) || !matches!(material.depth(), DepthMode::TestOnly | DepthMode::Disabled)
             || (material.program() == ShaderProgram::Pal3Quad && material.cull() != CullMode::None)
             || (material.program() == ShaderProgram::Pal3Particle

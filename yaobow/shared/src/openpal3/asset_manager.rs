@@ -377,9 +377,8 @@ impl AssetManager {
         super::scene::build_role_shadow(&self.factory, &self.vfs, &self.basedata_path, self.game)
     }
 
-    /// Start the presentation for Ghost Hunt pickup 6705. The caller owns
-    /// the returned playback and drops it before restarting the effect or
-    /// when the minigame or scene ends.
+    /// Start the presentation after Ghost Hunt consumes tool 6705. Refresh an
+    /// existing playback for the same role; drop it when the session or role changes.
     #[cfg(vulkan)]
     pub fn start_ghost_hunt_shadow(
         &self,

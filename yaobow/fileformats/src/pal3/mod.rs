@@ -23,5 +23,6 @@ pub mod lgt;
 pub mod msh;
 pub mod particle;
 pub mod scene_names;
+pub mod sparticle;
 // pub mod dkl;  // added in the static-scenery baked-lighting phase
 // pub mod dkm;  // added in the static-scenery baked-lighting phase

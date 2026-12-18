@@ -21,6 +21,7 @@ use super::{
     particle_shapes::{ParticleEmitterShape, ParticleRng, csf_resource_name},
     quad_material::{QuadRenderContext, QuadTextureResource},
     quad_projection::QuadProjection,
+    sparticle::{SParticleAsset, SParticleRuntime},
 };
 
 const MAX_TRACKS: usize = 8;
@@ -42,7 +43,7 @@ pub struct ParticleTemplate {
 
 impl ParticleTemplate {
     pub fn from_template(template: &EffectTemplate) -> Result<Self, PlaybackError> {
-        if template.kind != EffectKind::Particle {
+        if !matches!(template.kind, EffectKind::Particle | EffectKind::SParticle) {
             return Err(PlaybackError::UnsupportedKind);
         }
         let resource_name = template
@@ -56,7 +57,11 @@ impl ParticleTemplate {
             f32::from_bits(template.properties[5]),
             f32::from_bits(template.properties[6]),
         ];
-        let raw_scale = f32::from_bits(template.properties[8]);
+        let raw_scale = if template.kind == EffectKind::SParticle {
+            1.
+        } else {
+            f32::from_bits(template.properties[8])
+        };
         if position_offset.iter().any(|v| !v.is_finite()) || !raw_scale.is_finite() {
             return Err(PlaybackError::InvalidParameters);
         }
@@ -97,10 +102,14 @@ pub struct ParticleTrack {
 }
 
 impl ParticleTrack {
-    pub fn from_track(track: &EffectTrack) -> Result<Self, PlaybackError> {
+    fn from_track(track: &EffectTrack, is_simple: bool) -> Result<Self, PlaybackError> {
         let delay = f32::from_bits(track.words[18]);
         let duration = f32::from_bits(track.words[19]);
-        let scale_speed = f32::from_bits(track.words[0]);
+        let scale_speed = if is_simple {
+            0.
+        } else {
+            f32::from_bits(track.words[0])
+        };
         let velocity = [
             f32::from_bits(track.words[1]),
             f32::from_bits(track.words[2]),
@@ -257,6 +266,9 @@ impl ParticleAsset {
 /// `ParticleRuntime` simulation state.
 pub struct ParticlePlayback {
     template: Rc<ParticleTemplate>,
+    is_simple: bool,
+    #[cfg(not(vita))]
+    simple_rotation: [[f32; 4]; 4],
     tracks: Vec<TrackSlot>,
     clock: f32,
     base_pos: [f32; 3],
@@ -267,6 +279,8 @@ pub struct ParticlePlayback {
     asset: Option<Rc<ParticleAsset>>,
     #[cfg(not(vita))]
     runtime: Option<ParticleRuntime>,
+    #[cfg(not(vita))]
+    simple: Option<SParticleRuntime>,
 }
 
 impl ParticlePlayback {
@@ -282,8 +296,19 @@ impl ParticlePlayback {
         if tracks.len() > MAX_TRACKS {
             return Err(PlaybackError::InvalidParameters);
         }
+        let is_simple = template.kind == EffectKind::SParticle;
+        #[cfg(not(vita))]
+        let simple_rotation = if is_simple {
+            let [x, y, z] = [12, 7, 13].map(|index| f32::from_bits(template.properties[index]));
+            let x = axis_angle_matrix([1., 0., 0.], x)?;
+            let y = axis_angle_matrix([0., 1., 0.], y)?;
+            let z = axis_angle_matrix([0., 0., 1.], z)?;
+            super::quad_draw::multiply_matrices(super::quad_draw::multiply_matrices(x, y), z)
+        } else {
+            super::quad_draw::IDENTITY
+        };
         let template = Rc::new(ParticleTemplate::from_template(template)?);
-        let parsed = parse_tracks(tracks, clock)?;
+        let parsed = parse_tracks(tracks, clock, is_simple)?;
         let base_pos = add3(origin, template.position_offset);
         if base_pos.iter().any(|v| !v.is_finite()) {
             return Err(PlaybackError::InvalidParameters);
@@ -291,6 +316,9 @@ impl ParticlePlayback {
         Ok(Self {
             scale: template.initial_scale,
             template,
+            is_simple,
+            #[cfg(not(vita))]
+            simple_rotation,
             tracks: parsed,
             clock,
             base_pos,
@@ -300,11 +328,18 @@ impl ParticlePlayback {
             asset: None,
             #[cfg(not(vita))]
             runtime: None,
+            #[cfg(not(vita))]
+            simple: None,
         })
     }
 
     pub fn resource_name(&self) -> &str {
         &self.template.resource_name
+    }
+
+    #[cfg(not(vita))]
+    pub(super) fn is_simple(&self) -> bool {
+        self.is_simple
     }
 
     pub fn position(&self) -> [f32; 3] {
@@ -327,6 +362,13 @@ impl ParticlePlayback {
         Ok(())
     }
 
+    #[cfg(not(vita))]
+    pub(super) fn attach_sparticle(&mut self, asset: Rc<SParticleAsset>) {
+        if self.simple.is_none() {
+            self.simple = Some(SParticleRuntime::new(asset));
+        }
+    }
+
     pub fn reset(&mut self, tracks: &[EffectTrack], origin: [f32; 3]) -> Result<(), PlaybackError> {
         if origin.iter().any(|v| !v.is_finite()) || tracks.len() > MAX_TRACKS {
             return Err(PlaybackError::InvalidParameters);
@@ -335,13 +377,17 @@ impl ParticlePlayback {
         if base_pos.iter().any(|v| !v.is_finite()) {
             return Err(PlaybackError::InvalidParameters);
         }
-        self.tracks = parse_tracks(tracks, self.clock)?;
+        self.tracks = parse_tracks(tracks, self.clock, self.is_simple)?;
         self.base_pos = base_pos;
         self.offset = [0.; 3];
         self.scale = self.template.initial_scale;
         self.emission_active = false;
         #[cfg(not(vita))]
         if let Some(runtime) = &mut self.runtime {
+            runtime.reset();
+        }
+        #[cfg(not(vita))]
+        if let Some(runtime) = &mut self.simple {
             runtime.reset();
         }
         Ok(())
@@ -359,6 +405,15 @@ impl ParticlePlayback {
         let dt = now - prev;
         self.clock = now;
 
+        #[cfg(not(vita))]
+        let mut simple_transition = None;
+        #[cfg(not(vita))]
+        if dt > 0.
+            && self.emission_active
+            && let Some(runtime) = &mut self.simple
+        {
+            runtime.step(dt, rng);
+        }
         if dt > 0. {
             let mut any_incomplete = false;
             for slot in &mut self.tracks {
@@ -368,6 +423,10 @@ impl ParticlePlayback {
                         if now - slot.queued_at >= slot.track.delay {
                             slot.state = TrackState::Active { start_time: now };
                             self.emission_active = true;
+                            #[cfg(not(vita))]
+                            if self.is_simple {
+                                simple_transition = Some(true);
+                            }
                             apply_track_step(
                                 &slot.track,
                                 dt,
@@ -378,6 +437,10 @@ impl ParticlePlayback {
                             )?;
                             if slot.track.duration <= 0. {
                                 slot.state = TrackState::Done;
+                                #[cfg(not(vita))]
+                                if self.is_simple {
+                                    simple_transition = Some(false);
+                                }
                             } else {
                                 any_incomplete = true;
                             }
@@ -397,6 +460,10 @@ impl ParticlePlayback {
                         )?;
                         if elapsed >= slot.track.duration {
                             slot.state = TrackState::Done;
+                            #[cfg(not(vita))]
+                            if self.is_simple {
+                                simple_transition = Some(false);
+                            }
                         } else {
                             any_incomplete = true;
                         }
@@ -412,6 +479,13 @@ impl ParticlePlayback {
         {
             let world = self.world_matrix();
             let emit = self.emission_active;
+            if let Some(active) = simple_transition
+                && let Some(runtime) = &mut self.simple
+            {
+                // Native CEffSParticle starts and stops by clearing the live group.
+                runtime.reset();
+                self.emission_active = active;
+            }
             if let (Some(asset), Some(runtime)) = (&self.asset, &mut self.runtime) {
                 if runtime.elapsed() < 0. {
                     runtime.update_frame(f64::from(prev), f64::from(prev), 1.)?;
@@ -434,6 +508,10 @@ impl ParticlePlayback {
     }
 
     pub fn finished(&self) -> bool {
+        #[cfg(not(vita))]
+        if self.is_simple && self.simple.is_none() {
+            return true;
+        }
         let tracks_done = self
             .tracks
             .iter()
@@ -442,7 +520,11 @@ impl ParticlePlayback {
         let live_particles = self.runtime.as_ref().map_or(0, ParticleRuntime::live_count);
         #[cfg(vita)]
         let live_particles = 0usize;
-        tracks_done && live_particles == 0
+        #[cfg(not(vita))]
+        let simple_empty = self.simple.as_ref().is_none_or(SParticleRuntime::is_empty);
+        #[cfg(vita)]
+        let simple_empty = true;
+        tracks_done && live_particles == 0 && simple_empty
     }
 
     #[cfg(not(vita))]
@@ -463,6 +545,17 @@ impl ParticlePlayback {
         quad_context: QuadRenderContext,
         out: &mut Vec<Pal3QuadDraw>,
     ) -> Result<(), PlaybackError> {
+        if let Some(runtime) = &self.simple {
+            return runtime.prepare_draws(
+                self.position(),
+                &self.simple_rotation,
+                view,
+                projection,
+                resources,
+                quad_context,
+                out,
+            );
+        }
         let (Some(asset), Some(runtime)) = (&self.asset, &self.runtime) else {
             return Ok(());
         };
@@ -511,11 +604,15 @@ pub fn particle_render_context(quad_context: QuadRenderContext) -> ParticleRende
     }
 }
 
-fn parse_tracks(tracks: &[EffectTrack], clock: f32) -> Result<Vec<TrackSlot>, PlaybackError> {
+fn parse_tracks(
+    tracks: &[EffectTrack],
+    clock: f32,
+    is_simple: bool,
+) -> Result<Vec<TrackSlot>, PlaybackError> {
     let mut parsed = Vec::with_capacity(tracks.len());
     for track in tracks {
         parsed.push(TrackSlot {
-            track: ParticleTrack::from_track(track)?,
+            track: ParticleTrack::from_track(track, is_simple)?,
             queued_at: clock,
             state: TrackState::Waiting,
         });
@@ -700,6 +797,29 @@ mod tests {
         );
         assert!(!playback.emission_active());
         assert!(playback.finished());
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn sparticle_playback_rotates_the_emitter_and_ignores_particle_scale_fields() {
+        let mut template = particle_template(Some("test.par"), [1., 2., 3.], f32::NAN);
+        template.kind = EffectKind::SParticle;
+        template.properties[12] = 90f32.to_bits();
+        template.properties[7] = 90f32.to_bits();
+        let track = particle_track(0., 1., f32::NAN, [2., 0., 0.], [0.; 3], 0., 0.);
+        let mut playback = ParticlePlayback::new(&template, &[track], [0.; 3], 0.).unwrap();
+        let mut rng = ParticleRng::new(1);
+
+        // Local +Y rotates to +Z about X, then to +X about Y.
+        for (got, expected) in playback.simple_rotation[1]
+            .into_iter()
+            .zip([1., 0., 0., 0.])
+        {
+            assert!((got - expected).abs() < 1e-5);
+        }
+        playback.advance_to(0.5, &mut rng).unwrap();
+        assert_eq!(playback.scale(), 1.);
+        assert_eq!(playback.position(), [2., 2., 3.]);
     }
 
     #[test]

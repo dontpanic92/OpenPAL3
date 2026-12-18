@@ -211,7 +211,10 @@ impl FrameScratch {
                     | BlendMode::Additive
                     | BlendMode::Multiply
                     | BlendMode::Screen
-                    | BlendMode::InverseAlphaBlend => {
+                    | BlendMode::InverseAlphaBlend
+                    | BlendMode::SourceDestinationAlpha
+                    | BlendMode::AlphaScreen
+                    | BlendMode::ColorScreen => {
                         if !visible {
                             continue;
                         }

@@ -10203,6 +10203,126 @@ fn shipped_pal3a_pol_battle_effects_mount_with_authored_alpha_tracks() {
 #[cfg(not(vita))]
 #[test]
 #[ignore = "requires local shipped PAL3A assets"]
+fn shipped_pal3a_sparticle_layers_submit_and_retire() {
+    use radiance::{
+        rendering::{BlendMode, Pal3QuadDraw, RenderingEngine, ShaderProgram},
+        scene::Camera,
+    };
+
+    #[derive(Default)]
+    struct Sink(Vec<Pal3QuadDraw>);
+
+    impl RenderingEngine for Sink {
+        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            self.0 = draws;
+            Ok(())
+        }
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+        }
+        fn render_scene_to_target(
+            &mut self,
+            _: crosscom::ComRc<radiance::comdef::IScene>,
+            _: &mut dyn radiance::rendering::RenderTarget,
+        ) {
+        }
+        fn view_extent(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+            Rc::new(UnusedFactory)
+        }
+    }
+
+    let assets = AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    );
+    let mut runtime = EffectRuntime::new(
+        assets.combat_effect_catalog(),
+        assets.vfs_rc(),
+        assets.component_factory(),
+        0.,
+    )
+    .unwrap();
+    let group = runtime.spawn_effect_at(294, [0.; 3]).unwrap().unwrap();
+    let camera = Camera::new();
+    let mut sink = Sink::default();
+    runtime.world.advance_to(0.01).unwrap();
+    runtime.world.advance_to(0.1).unwrap();
+    assert_eq!(runtime.submit_scene_quads(&mut sink, &camera).unwrap(), 2);
+    for draw in &sink.0 {
+        assert_eq!(draw.material().program(), ShaderProgram::Pal3Particle);
+        assert_eq!(draw.material().blend(), BlendMode::SourceDestinationAlpha);
+        assert!(draw.vertices().count() > 0);
+    }
+    let atlas = sink.0[1].vertices().data().to_vec();
+    runtime.world.advance_to(0.25).unwrap();
+    assert_eq!(runtime.submit_scene_quads(&mut sink, &camera).unwrap(), 2);
+    let uv = |stream: &[u8]| stream[16..24].to_vec();
+    assert_ne!(uv(&atlas), uv(sink.0[1].vertices().data()));
+
+    runtime.world.advance_to(100.2).unwrap();
+    assert!(!runtime.world.group_active(group).unwrap());
+    assert_eq!(runtime.submit_scene_quads(&mut sink, &camera).unwrap(), 0);
+
+    let group = runtime.spawn_effect_at(159, [0.; 3]).unwrap().unwrap();
+    let mut saw_simple = false;
+    let mut saw_sibling = false;
+    for frame in 1..=240 {
+        runtime
+            .world
+            .advance_to(100.2 + frame as f32 / 60.)
+            .unwrap();
+        sink.0.clear();
+        runtime.submit_scene_quads(&mut sink, &camera).unwrap();
+        saw_simple |= sink
+            .0
+            .iter()
+            .any(|draw| draw.material().debug_name().starts_with("Particle"));
+        saw_sibling |= sink
+            .0
+            .iter()
+            .any(|draw| !draw.material().debug_name().starts_with("Particle"))
+            || !runtime.world.active_model_poses().is_empty();
+        if saw_simple && saw_sibling {
+            break;
+        }
+    }
+    assert!(
+        saw_simple && saw_sibling,
+        "mixed group {group}: SParticle={saw_simple}, sibling={saw_sibling}"
+    );
+
+    runtime.world.advance_to(200.).unwrap();
+    runtime.spawn_effect_at(156, [0.; 3]).unwrap().unwrap();
+    let saw_point_list = (1..=120).any(|frame| {
+        runtime.world.advance_to(200. + frame as f32 / 60.).unwrap();
+        sink.0.clear();
+        runtime.submit_scene_quads(&mut sink, &camera).unwrap();
+        sink.0.iter().any(|draw| {
+            draw.material().debug_name().starts_with("Particle") && draw.vertices().count() > 0
+        })
+    });
+    assert!(
+        saw_point_list,
+        "effect 156 should draw its point-list emitter"
+    );
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3A assets"]
 fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     use super::super::arena::{ArenaConfig, BattleArena};
     use super::super::battle::{BattleState, PhysicalActor};

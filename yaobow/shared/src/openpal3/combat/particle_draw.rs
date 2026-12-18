@@ -158,7 +158,6 @@ impl ParticleDrawPacket {
         resource: &super::quad_material::QuadTextureResource,
         context: ParticleRenderContext,
     ) -> Result<radiance::rendering::Pal3QuadDraw, PlaybackError> {
-        use radiance::rendering::{Pal3QuadDraw, VertexBuffer, VertexComponents};
         if self.texture_name.as_ref().is_none_or(|name| {
             !name
                 .replace('\\', "/")
@@ -166,37 +165,50 @@ impl ParticleDrawPacket {
         }) {
             return Err(PlaybackError::InvalidParameters);
         }
-        let size = self
-            .vertices
-            .len()
-            .checked_mul(24)
-            .filter(|_| u32::try_from(self.vertices.len()).is_ok())
-            .ok_or(PlaybackError::AllocationFailed)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(size)
-            .map_err(|_| PlaybackError::AllocationFailed)?;
-        for vertex in &self.vertices {
-            for value in vertex.position {
-                bytes.extend(value.to_le_bytes());
-            }
-            bytes.extend(vertex.argb.to_le_bytes());
-            for value in vertex.uv {
-                bytes.extend(value.to_le_bytes());
-            }
-        }
-        Pal3QuadDraw::new(
-            VertexBuffer::new_with_data_blob(
-                VertexComponents::POSITION
-                    | VertexComponents::DIFFUSE_ARGB
-                    | VertexComponents::TEXCOORD,
-                bytes,
-            ),
+        gpu_draw(
+            &self.vertices,
+            projection,
             self.material.bind(resource.texture.clone(), context)?,
-            projection.clip_transform(super::quad_draw::IDENTITY)?,
         )
-        .map_err(|_| PlaybackError::InvalidParameters)
     }
+}
+
+#[cfg(not(vita))]
+pub(super) fn gpu_draw(
+    vertices: &[ParticleVertex],
+    projection: &super::quad_projection::QuadProjection,
+    material: radiance::rendering::MaterialDef,
+) -> Result<radiance::rendering::Pal3QuadDraw, PlaybackError> {
+    use radiance::rendering::{Pal3QuadDraw, VertexBuffer, VertexComponents};
+    let size = vertices
+        .len()
+        .checked_mul(24)
+        .filter(|_| u32::try_from(vertices.len()).is_ok())
+        .ok_or(PlaybackError::AllocationFailed)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| PlaybackError::AllocationFailed)?;
+    for vertex in vertices {
+        for value in vertex.position {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(vertex.argb.to_le_bytes());
+        for value in vertex.uv {
+            bytes.extend(value.to_le_bytes());
+        }
+    }
+    Pal3QuadDraw::new(
+        VertexBuffer::new_with_data_blob(
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+            bytes,
+        ),
+        material,
+        projection.clip_transform(super::quad_draw::IDENTITY)?,
+    )
+    .map_err(|_| PlaybackError::InvalidParameters)
 }
 
 /// Actual 1002b770 CPU preparation. `matrix` is the current native matrix-stack

@@ -44,18 +44,30 @@ pub struct ScnNode {
 }
 
 impl ScnNode {
-    pub(crate) fn scene_fire_variant(&self, game: GameType) -> Option<u32> {
+    fn special_effect_parameter(&self, game: GameType, class: u8) -> Option<i32> {
         match game {
-            GameType::PAL3 if self.name == "+3" => self.dw184.get(3).copied(),
+            GameType::PAL3 if self.name.as_bytes() == [b'+', b'0' + class] => {
+                self.dw184.get(3).copied().and_then(|id| id.try_into().ok())
+            }
             // PAL3A 0x4243e3: '+' dispatches by +0x19c and truncates the float at +0x60.
             GameType::PAL3A
-                if self.name.starts_with('+') && self.b.get(..4) == Some(&[3, 0, 0, 0]) =>
+                if self.name.starts_with('+') && self.b.get(..4) == Some(&[class, 0, 0, 0]) =>
             {
-                let variant = f32::from_le_bytes(self.b49.get(..4)?.try_into().ok()?);
-                (variant.is_finite() && (0. ..6.).contains(&variant)).then_some(variant as u32)
+                let id = f32::from_le_bytes(self.b49.get(..4)?.try_into().ok()?);
+                id.is_finite().then_some(id as i32)
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn scene_fire_variant(&self, game: GameType) -> Option<u32> {
+        let variant = self.special_effect_parameter(game, 3)?;
+        (0..6).contains(&variant).then_some(variant as u32)
+    }
+
+    #[cfg(not(vita))]
+    pub(crate) fn scene_emitter_effect(&self, game: GameType) -> Option<i32> {
+        self.special_effect_parameter(game, 4).filter(|id| *id >= 0)
     }
 
     /// PAL3 41fb47 clamps only the low layer byte before object registration.

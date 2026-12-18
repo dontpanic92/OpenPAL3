@@ -230,6 +230,24 @@ impl Pipeline {
                 vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
                 vk::BlendFactor::SRC_ALPHA,
             ),
+            BlendMode::SourceDestinationAlpha => (
+                true,
+                vk::BlendFactor::SRC_ALPHA,
+                vk::BlendFactor::DST_ALPHA,
+                vk::BlendFactor::SRC_ALPHA,
+                vk::BlendFactor::DST_ALPHA,
+            ),
+            BlendMode::AlphaScreen | BlendMode::ColorScreen => (
+                true,
+                if key.blend == BlendMode::AlphaScreen {
+                    vk::BlendFactor::SRC_ALPHA
+                } else {
+                    vk::BlendFactor::SRC_COLOR
+                },
+                vk::BlendFactor::ONE_MINUS_SRC_COLOR,
+                vk::BlendFactor::SRC_ALPHA,
+                vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+            ),
         };
         // Native quads sample straight RGB and use SRCALPHA for alpha too.
         let (src_color, src_alpha) = match (key.program, key.blend) {

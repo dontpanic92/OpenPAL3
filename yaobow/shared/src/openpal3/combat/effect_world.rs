@@ -26,7 +26,9 @@ use super::{
     time_playback::TimePlayback,
 };
 #[cfg(not(vita))]
-use super::{particle_playback::ParticleAsset, particle_shapes::ParticleRng};
+use super::{
+    particle_playback::ParticleAsset, particle_shapes::ParticleRng, sparticle::SParticleAsset,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectWorldError {
@@ -159,12 +161,9 @@ impl PlannedObject {
                 }
                 Playback::Time(playback)
             }
-            EffectKind::Particle => Playback::Particle(ParticlePlayback::new(
-                &self.template,
-                &self.object.tracks,
-                origin,
-                now,
-            )?),
+            EffectKind::Particle | EffectKind::SParticle => Playback::Particle(
+                ParticlePlayback::new(&self.template, &self.object.tracks, origin, now)?,
+            ),
             _ => return Err(PlaybackError::UnsupportedKind.into()),
         })
     }
@@ -213,9 +212,10 @@ impl EffectPlan {
             if !visiting.insert(id) {
                 return Err(EffectWorldError::Cycle(id));
             }
-            let mut objects = resolve(id)?;
-            // PAL3A's separate S-Particle simulator is not implemented. Keep
-            // the authored sibling layers instead of dropping the entire stage.
+            let objects = resolve(id)?;
+            #[cfg(vita)]
+            let mut objects = objects;
+            #[cfg(vita)]
             objects.retain(|object| object.template.kind != EffectKind::SParticle);
             for object in &objects {
                 // Vita has no quad/cylinder/shock/explosive/meteor/particle renderer.
@@ -289,10 +289,20 @@ impl EffectPlan {
 
     #[cfg(not(vita))]
     pub fn particle_resource_names(&self) -> Vec<String> {
+        self.particle_names_for_kind(EffectKind::Particle)
+    }
+
+    #[cfg(not(vita))]
+    pub(super) fn sparticle_resource_names(&self) -> Vec<String> {
+        self.particle_names_for_kind(EffectKind::SParticle)
+    }
+
+    #[cfg(not(vita))]
+    fn particle_names_for_kind(&self, kind: EffectKind) -> Vec<String> {
         let mut names = BTreeSet::new();
         for objects in self.effects.values() {
             for object in objects {
-                if object.template.kind == EffectKind::Particle
+                if object.template.kind == kind
                     && let Ok(particle) = ParticleTemplate::from_template(&object.template)
                 {
                     names.insert(particle.resource_name);
@@ -387,7 +397,11 @@ pub struct EffectWorld {
     #[cfg(not(vita))]
     particle_assets: BTreeMap<String, Rc<ParticleAsset>>,
     #[cfg(not(vita))]
+    sparticle_assets: BTreeMap<String, Rc<SParticleAsset>>,
+    #[cfg(not(vita))]
     particle_rng: ParticleRng,
+    #[cfg(not(vita))]
+    sparticle_rng: ParticleRng,
     pending_quake: Option<QuakeImpulse>,
     pending_camera_command: Option<EffectCameraCommand>,
     pending_action_commands: Vec<ActionCommand>,
@@ -404,7 +418,11 @@ impl EffectWorld {
             #[cfg(not(vita))]
             particle_assets: BTreeMap::new(),
             #[cfg(not(vita))]
+            sparticle_assets: BTreeMap::new(),
+            #[cfg(not(vita))]
             particle_rng: ParticleRng::new(1),
+            #[cfg(not(vita))]
+            sparticle_rng: ParticleRng::new(1),
             pending_quake: None,
             pending_camera_command: None,
             pending_action_commands: Vec::new(),
@@ -440,6 +458,11 @@ impl EffectWorld {
         self.particle_assets.insert(name, asset);
     }
 
+    #[cfg(not(vita))]
+    pub(super) fn register_sparticle_asset(&mut self, name: String, asset: Rc<SParticleAsset>) {
+        self.sparticle_assets.insert(name, asset);
+    }
+
     pub fn start(
         &mut self,
         ids: &mut EffectGroupIds,
@@ -459,6 +482,8 @@ impl EffectWorld {
             &mut self.pool,
             #[cfg(not(vita))]
             &self.particle_assets,
+            #[cfg(not(vita))]
+            &self.sparticle_assets,
             plan,
             root,
             origin,
@@ -487,6 +512,7 @@ impl EffectWorld {
     fn spawn(
         pool: &mut EffectInstancePool<Instance>,
         #[cfg(not(vita))] particle_assets: &BTreeMap<String, Rc<ParticleAsset>>,
+        #[cfg(not(vita))] sparticle_assets: &BTreeMap<String, Rc<SParticleAsset>>,
         plan: Rc<EffectPlan>,
         effect: i32,
         origin: [f32; 3],
@@ -672,12 +698,16 @@ impl EffectWorld {
                         .map_err(|_| InstanceError::Initialization)?
                 };
                 #[cfg(not(vita))]
-                if let Playback::Particle(particle) = &mut playback
-                    && let Some(asset) = particle_assets.get(particle.resource_name())
-                {
-                    particle
-                        .attach_asset(asset.clone())
-                        .map_err(|_| InstanceError::Initialization)?;
+                if let Playback::Particle(particle) = &mut playback {
+                    if object.template.kind == EffectKind::SParticle {
+                        if let Some(asset) = sparticle_assets.get(particle.resource_name()) {
+                            particle.attach_sparticle(asset.clone());
+                        }
+                    } else if let Some(asset) = particle_assets.get(particle.resource_name()) {
+                        particle
+                            .attach_asset(asset.clone())
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
                 }
                 Ok(Instance {
                     plan: plan.clone(),
@@ -696,6 +726,11 @@ impl EffectWorld {
         Ok(self.pool.group_active(group))
     }
 
+    #[cfg(not(vita))]
+    pub(in crate::openpal3) fn remove_group(&mut self, group: u32) {
+        self.pool.remove_group(group);
+    }
+
     pub fn advance_to(&mut self, now: f32) -> Result<Vec<AudioCue>, EffectWorldError> {
         if self.faulted {
             return Err(EffectWorldError::Faulted);
@@ -712,7 +747,11 @@ impl EffectWorld {
         #[cfg(not(vita))]
         let particle_assets = &self.particle_assets;
         #[cfg(not(vita))]
+        let sparticle_assets = &self.sparticle_assets;
+        #[cfg(not(vita))]
         let particle_rng = &mut self.particle_rng;
+        #[cfg(not(vita))]
+        let sparticle_rng = &mut self.sparticle_rng;
         let result: Result<(), EffectWorldError> = self.pool.advance_with(now, |pool, id, now| {
             let instance = pool.payload_mut(id)?;
             let plan = instance.plan.clone();
@@ -726,6 +765,8 @@ impl EffectWorld {
                             pool,
                             #[cfg(not(vita))]
                             particle_assets,
+                            #[cfg(not(vita))]
+                            sparticle_assets,
                             plan.clone(),
                             child.effect_id,
                             child.position,
@@ -807,7 +848,11 @@ impl EffectWorld {
                 Playback::Particle(playback) => Ok(playback.advance_to(
                     now,
                     #[cfg(not(vita))]
-                    particle_rng,
+                    if playback.is_simple() {
+                        sparticle_rng
+                    } else {
+                        particle_rng
+                    },
                 )?),
             }
         });

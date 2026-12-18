@@ -24,6 +24,12 @@ pub enum BlendMode {
     Screen,
     /// `src * (1 - src.a) + dst * src.a`; requires straight source RGB.
     InverseAlphaBlend,
+    /// `src * src.a + dst * dst.a`.
+    SourceDestinationAlpha,
+    /// `src * src.a + dst * (1 - src)`.
+    AlphaScreen,
+    /// `src * src + dst * (1 - src)`.
+    ColorScreen,
 }
 
 /// Depth test/write configuration for a material.
@@ -61,7 +67,10 @@ fn depth_for_blend(blend: BlendMode) -> DepthMode {
         | BlendMode::Additive
         | BlendMode::Multiply
         | BlendMode::Screen
-        | BlendMode::InverseAlphaBlend => DepthMode::TestOnly,
+        | BlendMode::InverseAlphaBlend
+        | BlendMode::SourceDestinationAlpha
+        | BlendMode::AlphaScreen
+        | BlendMode::ColorScreen => DepthMode::TestOnly,
     }
 }
 

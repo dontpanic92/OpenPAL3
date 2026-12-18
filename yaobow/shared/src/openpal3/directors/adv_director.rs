@@ -559,6 +559,8 @@ impl IDirectorImpl for AdventureDirector {
         if !advance && !props.sce_vm.global_state().story_battle().suspended() {
             let scenes = props.scene_manager.clone();
             props.sce_vm.state_mut().draw_emotes(&scenes);
+            #[cfg(not(vita))]
+            props.submit_scene_emitters();
             props.sce_vm.state().finish_native_fades(None, true);
             return None;
         }
@@ -585,6 +587,8 @@ impl IDirectorImpl for AdventureDirector {
         let next = props.do_update(effective_dt);
         if !was_loading && !props.sce_vm.is_loading() {
             props.sce_vm.state_mut().draw_emotes(&scenes);
+            #[cfg(not(vita))]
+            props.submit_scene_emitters();
         }
         props.sce_vm.state().finish_native_fades(
             advance.then_some(effective_dt),
@@ -1341,6 +1345,17 @@ impl AdventureDirectorProps {
         }
     }
 
+    #[cfg(not(vita))]
+    fn submit_scene_emitters(&self) {
+        if let Some(scene) = self.scene_manager.scn_scene()
+            && let Some(engine) = self.sce_vm.global_state().rendering_engine()
+        {
+            scene
+                .inner::<crate::openpal3::scene::ScnScene>()
+                .submit_scene_emitters(&mut *engine.borrow_mut());
+        }
+    }
+
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
         if self.update_appraisal(delta_sec) {
             return None;
@@ -1393,6 +1408,8 @@ impl AdventureDirectorProps {
 
         if let Some(scene) = self.scene_manager.scn_scene() {
             let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
+            #[cfg(not(vita))]
+            scene.update_scene_emitters(delta_sec, self.sce_vm.global_state_mut());
             let player = self
                 .scene_manager
                 .get_resolved_role(self.sce_vm.state(), -1)

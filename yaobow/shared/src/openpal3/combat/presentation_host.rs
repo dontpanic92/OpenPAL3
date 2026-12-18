@@ -95,7 +95,7 @@ impl PresentationHostStep {
     }
 }
 
-struct EffectRuntime {
+pub(in crate::openpal3) struct EffectRuntime {
     catalog: std::rc::Rc<fileformats::pal3::effect::EffectCatalog>,
     #[cfg(not(vita))]
     vfs: std::rc::Rc<mini_fs::MiniFs>,
@@ -106,17 +106,19 @@ struct EffectRuntime {
     particle_assets:
         std::collections::BTreeMap<String, std::rc::Rc<super::particle_playback::ParticleAsset>>,
     #[cfg(not(vita))]
+    sparticle_load_attempts: std::collections::BTreeSet<String>,
+    #[cfg(not(vita))]
     model_entities:
         std::collections::BTreeMap<u64, (String, u32, crosscom::ComRc<radiance::comdef::IEntity>)>,
     #[cfg(not(vita))]
     camera_catalog: Option<fileformats::pal3::camera::CameraCatalog>,
     plans: std::collections::HashMap<i32, Result<std::rc::Rc<EffectPlan>, EffectWorldError>>,
     ids: EffectGroupIds,
-    world: EffectWorld,
+    pub(in crate::openpal3) world: EffectWorld,
 }
 
 impl EffectRuntime {
-    fn new(
+    pub(in crate::openpal3) fn new(
         catalog: std::rc::Rc<fileformats::pal3::effect::EffectCatalog>,
         #[cfg(not(vita))] vfs: std::rc::Rc<mini_fs::MiniFs>,
         component_factory: std::rc::Rc<dyn radiance::rendering::ComponentFactory>,
@@ -139,6 +141,8 @@ impl EffectRuntime {
             #[cfg(not(vita))]
             particle_assets: std::collections::BTreeMap::new(),
             #[cfg(not(vita))]
+            sparticle_load_attempts: std::collections::BTreeSet::new(),
+            #[cfg(not(vita))]
             model_entities: std::collections::BTreeMap::new(),
             #[cfg(not(vita))]
             camera_catalog,
@@ -150,7 +154,10 @@ impl EffectRuntime {
     }
 
     #[cfg(not(vita))]
-    fn sync_models(&mut self, scene: &crosscom::ComRc<radiance::comdef::IScene>) {
+    pub(in crate::openpal3) fn sync_models(
+        &mut self,
+        scene: &crosscom::ComRc<radiance::comdef::IScene>,
+    ) {
         use radiance::{comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent};
 
         let apply_pose = |entity: &crosscom::ComRc<radiance::comdef::IEntity>,
@@ -260,7 +267,11 @@ impl EffectRuntime {
         self.spawn_effect_at(positioned.effect_id, positioned.position)
     }
 
-    fn spawn_effect_at(&mut self, effect_id: i32, position: [f32; 3]) -> Result<Option<u32>> {
+    pub(in crate::openpal3) fn spawn_effect_at(
+        &mut self,
+        effect_id: i32,
+        position: [f32; 3],
+    ) -> Result<Option<u32>> {
         let plan = self
             .plans
             .entry(effect_id)
@@ -325,11 +336,75 @@ impl EffectRuntime {
                 }
             }
         }
+        #[cfg(not(vita))]
+        for name in plan.sparticle_resource_names() {
+            if !self.sparticle_load_attempts.insert(name.clone()) {
+                continue;
+            }
+            match super::sparticle::SParticleAsset::load(&self.vfs, &name) {
+                Ok(asset) => {
+                    for texture in &asset.textures {
+                        if self.quad_textures.contains_key(texture) {
+                            continue;
+                        }
+                        match super::quad_material::QuadTextureResource::load(&self.vfs, texture) {
+                            Ok(resource) => {
+                                self.quad_textures.insert(texture.clone(), resource);
+                            }
+                            Err(error) => log::warn!("Skipping SParticle batch {texture}: {error}"),
+                        }
+                    }
+                    self.world
+                        .register_sparticle_asset(name, std::rc::Rc::new(asset));
+                }
+                Err(error) => log::warn!("Skipping SParticle layer {name}: {error}"),
+            }
+        }
         let group = self
             .world
             .start(&mut self.ids, plan, position)
             .map_err(|error| anyhow::anyhow!("Cannot start spell effect {effect_id}: {error:?}"))?;
         Ok(Some(group))
+    }
+
+    #[cfg(not(vita))]
+    pub(in crate::openpal3) fn submit_scene_quads(
+        &mut self,
+        engine: &mut dyn radiance::rendering::RenderingEngine,
+        camera: &radiance::scene::Camera,
+    ) -> Result<usize> {
+        if !self.world.has_active_quads() {
+            return Ok(0);
+        }
+        let projection = super::quad_projection::QuadProjection::for_scene(camera);
+        self.submit_quads(engine, camera, &projection)
+    }
+
+    #[cfg(not(vita))]
+    fn submit_quads(
+        &mut self,
+        engine: &mut dyn radiance::rendering::RenderingEngine,
+        camera: &radiance::scene::Camera,
+        projection: &super::quad_projection::QuadProjection,
+    ) -> Result<usize> {
+        let batch = self
+            .world
+            .prepare_quads(
+                &self.quad_textures,
+                camera,
+                projection,
+                super::quad_material::QuadRenderContext::frame_baseline(
+                    radiance::rendering::MipmapMode::Disabled,
+                ),
+            )
+            .map_err(|error| anyhow::anyhow!("Cannot prepare effect quads: {error:?}"))?;
+        let count = batch.len();
+        if count > 0 {
+            batch
+                .submit(engine)
+                .map_err(|_| anyhow::anyhow!("Rendering engine rejected quad submission"))?;
+        }
+        Ok(count)
     }
 }
 
@@ -1342,24 +1417,7 @@ impl BattlePresentationHost {
             0,
         )
         .map_err(|error| anyhow::anyhow!("Invalid quad projection: {error:?}"))?;
-        let batch = runtime
-            .world
-            .prepare_quads(
-                &runtime.quad_textures,
-                &camera,
-                &projection,
-                super::quad_material::QuadRenderContext::frame_baseline(
-                    radiance::rendering::MipmapMode::Disabled,
-                ),
-            )
-            .map_err(|error| anyhow::anyhow!("Cannot prepare effect quads: {error:?}"))?;
-        let count = batch.len();
-        if count > 0 {
-            batch
-                .submit(rendering_engine)
-                .map_err(|_| anyhow::anyhow!("Rendering engine rejected quad submission"))?;
-        }
-        Ok(count)
+        runtime.submit_quads(rendering_engine, &camera, &projection)
     }
 
     pub(crate) fn draw_trial_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {

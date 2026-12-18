@@ -67,6 +67,19 @@ pub struct QuadProjection {
 }
 
 impl QuadProjection {
+    #[cfg(not(vita))]
+    pub(super) fn for_scene(camera: &Camera) -> Self {
+        let gl = camera.projection_matrix();
+        // Transpose for D3D row vectors, flip the forward axis, and map depth to [0, 1].
+        Self {
+            uploaded: std::array::from_fn(|r| {
+                let z_sign = if r == 2 { -1. } else { 1. };
+                [gl[0][r], gl[1][r], (gl[2][r] + gl[3][r]) * 0.5, gl[3][r]]
+                    .map(|value| value * z_sign)
+            }),
+        }
+    }
+
     pub fn perspective(
         horizontal_fov_degrees: f32,
         width: u32,
@@ -171,6 +184,36 @@ mod tests {
     use super::*;
     use crate::openpal3::combat::camera::CameraPose;
     use serde_json::Value;
+
+    #[cfg(not(vita))]
+    #[test]
+    fn scene_effect_projection_preserves_the_scene_frustum_and_remaps_depth() {
+        let mut camera = Camera::new_with_params(0.7, 1.8, 10., 100.);
+        for orthographic in [false, true] {
+            if orthographic {
+                camera.set_orthographic(120.);
+            }
+            let projection = QuadProjection::for_scene(&camera)
+                .clip_transform(IDENTITY)
+                .unwrap();
+            for z in [-10., -37., -100.] {
+                let point = [5., 7., z, 1.];
+                let clip = |matrix: &[[f32; 4]; 4]| {
+                    std::array::from_fn::<_, 4, _>(|r| {
+                        (0..4).map(|c| matrix[r][c] * point[c]).sum::<f32>()
+                    })
+                };
+                let gl = clip(camera.projection_matrix().floats());
+                let d3d = clip(&std::array::from_fn(|r| {
+                    std::array::from_fn(|c| projection[c][r])
+                }));
+                for axis in [0, 1, 3] {
+                    assert!((d3d[axis] - gl[axis]).abs() < 1e-5);
+                }
+                assert!((d3d[2] - (gl[2] + gl[3]) * 0.5).abs() < 1e-5);
+            }
+        }
+    }
 
     #[test]
     fn reflected_camera_converts_native_world_points_and_rejects_nonrigid_transforms() {

@@ -6,6 +6,122 @@ use radiance::{
     scene::{CoreEntity, CoreScene},
 };
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_class_four_emitters_follow_title_specific_deactivation() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    use radiance::rendering::{ComponentFactory, Pal3QuadDraw, RenderTarget, RenderingEngine};
+
+    #[derive(Default)]
+    struct Sink(usize);
+
+    impl RenderingEngine for Sink {
+        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            self.0 += draws.len();
+            Ok(())
+        }
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<ComRc<IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+        }
+        fn render_scene_to_target(&mut self, _: ComRc<IScene>, _: &mut dyn RenderTarget) {}
+        fn view_extent(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn component_factory(&self) -> Rc<dyn ComponentFactory> {
+            super::super::alpha_test_factory()
+        }
+    }
+
+    for (game, env, map, block, id, effect) in [
+        (crate::GameType::PAL3, "PAL3_ASSET_PATH", "m25", "1", 6, 275),
+        (
+            crate::GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            "m06",
+            "3",
+            11,
+            161,
+        ),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(std::env::var(env).unwrap(), None)),
+            game,
+        ));
+        let root = assets.load_scn(map, block);
+        root.load();
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        let scene = component.inner::<ScnScene>();
+        let node = scene
+            .scn_file
+            .nodes
+            .iter()
+            .find(|node| node.index == id)
+            .unwrap();
+        assert_eq!(node.scene_emitter_effect(game), Some(effect));
+        assert_eq!(node.scene_fire_variant(game), None);
+        let anchor = scene.get_root_object(i32::from(id)).unwrap();
+        assert!(anchor.visible());
+        assert!(anchor.children().is_empty());
+        let mut sink = Sink::default();
+        let mut emitters = scene.emitters.borrow_mut();
+        for _ in 0..180 {
+            emitters.update(&assets, &root, 1. / 60.);
+            emitters.submit(&root, &mut sink).unwrap();
+            if sink.0 > 0 {
+                break;
+            }
+        }
+        assert!(
+            sink.0 > 0,
+            "shipped effect {effect} never reached the renderer"
+        );
+        let name = anchor.name();
+        let initial_group = emitters.group_for(&name).unwrap();
+        anchor.set_visible(false);
+        emitters.update(&assets, &root, 1. / 60.);
+        let draws = emitters.submit(&root, &mut Sink::default()).unwrap();
+        if game == crate::GameType::PAL3 {
+            assert!(draws > 0, "PAL3 lets the in-flight effect drain");
+            for _ in 0..(60 * 10) {
+                emitters.update(&assets, &root, 1. / 60.);
+            }
+            assert_eq!(emitters.group_for(&name), None);
+        } else {
+            assert_eq!(draws, 0, "PAL3A stops the group's draws immediately");
+        }
+        anchor.set_visible(true);
+        emitters.update(&assets, &root, 1. / 60.);
+        let restarted = emitters.group_for(&name).unwrap();
+        assert_ne!(initial_group, restarted);
+        if effect == 275 {
+            for _ in 0..(60 * 9) {
+                emitters.update(&assets, &root, 1. / 60.);
+            }
+            assert_eq!(emitters.group_for(&name), Some(restarted));
+            emitters.update(&assets, &root, 0.6);
+            assert_ne!(emitters.group_for(&name).unwrap(), restarted);
+        }
+        drop(emitters);
+        root.unload();
+        assert_eq!(
+            scene
+                .emitters
+                .borrow_mut()
+                .submit(&root, &mut Sink::default())
+                .unwrap(),
+            0
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
 fn shipped_scene_fires_and_models_follow_authored_and_saved_visibility() {

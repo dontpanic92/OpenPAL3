@@ -65,6 +65,8 @@ pub struct ScnScene {
     source_role_entities: RefCell<Vec<Option<ComRc<IEntity>>>>,
     bee: OnceCell<Option<RefCell<super::bee::BeeGuide>>>,
     mouse: OnceCell<Option<RefCell<super::treasure_mouse::TreasureMouse>>>,
+    #[cfg(not(vita))]
+    emitters: RefCell<super::scene_emitters::SceneEmitters>,
 }
 
 enum PickupWalk {
@@ -84,6 +86,8 @@ impl IComponentImpl for ScnScene {
     }
 
     fn on_unloading(&self) {
+        #[cfg(not(vita))]
+        self.emitters.take();
         self.source_role_entities.borrow_mut().fill(None);
         for queue in self.script_object_queues.borrow_mut().iter_mut() {
             queue.clear();
@@ -157,9 +161,38 @@ impl ScnScene {
             source_role_entities: RefCell::new(source_role_entities),
             bee: OnceCell::new(),
             mouse: OnceCell::new(),
+            #[cfg(not(vita))]
+            emitters: RefCell::default(),
         };
         scene.initialize_script_groups();
         scene
+    }
+
+    #[cfg(not(vita))]
+    pub(crate) fn update_scene_emitters(
+        &self,
+        delta: f32,
+        state: &mut crate::openpal3::states::global_state::GlobalState,
+    ) {
+        let cues = self
+            .emitters
+            .borrow_mut()
+            .update(&self.asset_mgr, &self.scene, delta);
+        for cue in cues {
+            if let Err(error) = cue.play(state) {
+                log::warn!("Cannot play scene effect sound: {error}");
+            }
+        }
+    }
+
+    #[cfg(not(vita))]
+    pub(crate) fn submit_scene_emitters(
+        &self,
+        engine: &mut dyn radiance::rendering::RenderingEngine,
+    ) {
+        if let Err(error) = self.emitters.borrow_mut().submit(&self.scene, engine) {
+            log::debug!("Cannot submit scene effects: {error}");
+        }
     }
 
     fn initialize_script_groups(&self) {
@@ -3863,6 +3896,15 @@ impl ScnScene {
                 },
             }
         } else if name.starts_with('+') {
+            #[cfg(not(vita))]
+            if let Some(effect) = obj.scene_emitter_effect(self.asset_mgr.game()) {
+                let anchor = radiance::scene::CoreEntity::create(
+                    format!("OBJECT_{}", obj.index),
+                    obj.active != 0,
+                );
+                self.emitters.borrow_mut().register(anchor.clone(), effect);
+                return (Some(anchor), 4);
+            }
             let entity = obj
                 .scene_fire_variant(self.asset_mgr.game())
                 .and_then(|id| self.asset_mgr.load_scene_effect(id, obj.index));

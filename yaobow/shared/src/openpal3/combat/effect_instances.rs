@@ -190,6 +190,18 @@ impl<T> EffectInstancePool<T> {
                 .any(|(_, instance)| instance.group_id == group_id && !instance.finished)
     }
 
+    #[cfg(not(vita))]
+    pub(super) fn remove_group(&mut self, group_id: u32) {
+        for entry in &mut self.instances {
+            if entry
+                .as_ref()
+                .is_some_and(|instance| instance.group_id == group_id)
+            {
+                *entry = None;
+            }
+        }
+    }
+
     /// The callback may insert children into this pool before returning.
     /// Visit slots in order, including new later slots in this same scan.
     /// Equal clocks still dispatch; individual payload schedulers gate delta=0.

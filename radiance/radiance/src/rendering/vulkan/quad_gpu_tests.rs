@@ -948,10 +948,25 @@ fn check_particles(
         let source = [120., 80., 40., f64::from(alpha)];
         let diffuse = [160., 64., 192., 128.];
         let source = std::array::from_fn::<_, 4, _>(|i| source[i] * diffuse[i] / (255. * 255.));
-        for blend in [BlendMode::Additive, BlendMode::AlphaBlend] {
+        for blend in [
+            BlendMode::Additive,
+            BlendMode::AlphaBlend,
+            BlendMode::SourceDestinationAlpha,
+            BlendMode::AlphaScreen,
+            BlendMode::ColorScreen,
+        ] {
+            let simple = !matches!(blend, BlendMode::Additive | BlendMode::AlphaBlend);
             for cull in [CullMode::None, CullMode::Back, CullMode::Front] {
                 for depth in [DepthMode::Disabled, DepthMode::TestOnly] {
                     for reference in [-1., 0., 127. / 255., 128. / 255., 1.] {
+                        if simple
+                            && (alpha != 64
+                                || cull != CullMode::Back
+                                || depth != DepthMode::TestOnly
+                                || reference >= 0.)
+                        {
+                            continue;
+                        }
                         let def = MaterialDef::builder(ShaderProgram::Pal3Particle)
                             .textures_with_samplers(
                                 vec![texture.clone()],
@@ -1029,17 +1044,18 @@ fn check_particles(
                                     {
                                         continue;
                                     }
-                                    let source_factor = if blend == BlendMode::Additive {
-                                        1.
-                                    } else {
-                                        source[3]
-                                    };
-                                    let destination_factor = if blend == BlendMode::Additive {
-                                        1.
-                                    } else {
-                                        1. - source[3]
-                                    };
+                                    let dst_alpha = f64::from(expected[3]) / 255.;
                                     for i in 0..4 {
+                                        let (source_factor, destination_factor) = match blend {
+                                            BlendMode::Additive => (1., 1.),
+                                            BlendMode::AlphaBlend => (source[3], 1. - source[3]),
+                                            BlendMode::SourceDestinationAlpha => {
+                                                (source[3], dst_alpha)
+                                            }
+                                            BlendMode::AlphaScreen => (source[3], 1. - source[i]),
+                                            BlendMode::ColorScreen => (source[i], 1. - source[i]),
+                                            _ => unreachable!(),
+                                        };
                                         expected[i] = (source[i] * source_factor * 255.
                                             + f64::from(expected[i]) * destination_factor)
                                             .round()

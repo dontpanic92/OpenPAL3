@@ -11,6 +11,8 @@ mod msh_actor;
 mod path;
 mod role_controller;
 mod scene;
+#[cfg(not(vita))]
+mod scene_emitters;
 mod script_action;
 mod script_footprint;
 mod script_movement;
