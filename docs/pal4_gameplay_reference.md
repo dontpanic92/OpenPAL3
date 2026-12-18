@@ -8309,6 +8309,29 @@ publication, not as a global XY shake. Non-Windows uses an elapsed
 monotonic millisecond clock with a local epoch; its live phase is not
 expected to coincide with a particular Windows boot clock.
 
+`SlowMotionTask` reads an unclamped float (default 0) and dispatches
+only from Start (`0x00623180`, reader `0x006231f0`). The CameraObject
+adapter (`0x00607f80`) forwards an object-name/ID pair and the scale to
+its owning group even when the camera is inactive. Both battle group
+vtables select `0x0053dc40`, which ignores the pair and writes the
+shared scale at `0x008e0e6c`; the base group discards the command.
+Emulation of the adapter and actual callback confirmed a `0.04` write
+from an inactive camera with ID `-1`, an ignored base-group command,
+and successive negative-scale and `1.0` writes. Stop and effect
+retirement do not undo the write.
+
+The native battle frame multiplies its incoming delta by the stored
+scale before invoking the battle update (`0x0053d764..0x0053d778`).
+The update passes that same delta to actor callbacks and the combat
+EFT group (`0x0057531b..0x0057536e`), so a write takes effect on the
+following frame and can delay its own authored restore. Yaobow uses
+the sampled scale for combat presentation timers, EFT playback, and
+simulation ticks. `H_TY06.1` starts at `0.04` and explicitly restores
+`1.0` after its predecessor completes and the scaled delay elapses.
+The separate native `tms`/`rtm` message handler (`0x00556570` /
+`0x0055659d`) and skeletal playback integration are not covered by
+this EFT task implementation.
+
 `CameraStart` is a permission probability for the effect, not a task
 start time. The reader (`0x00628d57..0x00628dd9`) defaults it to 1 and
 floors negative values at zero. Preparation (`0x00629810`) consumes one

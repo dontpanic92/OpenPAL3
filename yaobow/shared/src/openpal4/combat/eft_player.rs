@@ -622,7 +622,7 @@ struct EftUpdateOutputs<'a> {
     camera_writes: Vec<(u64, EftCameraWrite)>,
     next_camera_order: &'a mut u64,
     wobble_ticks: fn() -> u32,
-    active_time_scale: &'a mut Option<f32>,
+    time_scale: &'a mut f32,
     pending_sounds: &'a mut Vec<String>,
     pending_messages: &'a mut Vec<(String, Vec3)>,
     task_random_seed: &'a mut u32,
@@ -738,8 +738,7 @@ pub struct EftCombatPlayer {
     pub active_camera: Option<EftCameraPose>,
     pending_camera_restore: Option<EftCameraPose>,
     next_camera_order: u64,
-    /// Active `.eft` `SlowMotionTask` time scale (`Attr_Task_SlowMotion_ScaleTime`).
-    pub active_time_scale: Option<f32>,
+    pub(super) time_scale: f32,
     pub pending_sounds: Vec<String>,
     /// Authored `MessageTask` cues (`"ATK"`, `"ENDACT"`) emitted on their scheduled timestamp,
     /// paired with the effect's target world position.
@@ -760,7 +759,7 @@ impl Default for EftCombatPlayer {
             active_camera: None,
             pending_camera_restore: None,
             next_camera_order: 0,
-            active_time_scale: None,
+            time_scale: 1.0,
             pending_sounds: Vec::new(),
             pending_messages: Vec::new(),
         }
@@ -1494,10 +1493,11 @@ impl EftCombatPlayer {
         previous_camera: Option<EftCameraPose>,
         wobble_ticks: fn() -> u32,
     ) {
+        // The battle frame samples the scale before either EFT group starts its tasks.
+        let dt = dt * self.time_scale;
         let shared_random = self.shared_random.clone();
         let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
         self.active_camera = self.pending_camera_restore.take();
-        self.active_time_scale = None;
         let mut finished_indices = Vec::new();
         let mut out = EftUpdateOutputs {
             active_camera: &mut self.active_camera,
@@ -1505,7 +1505,7 @@ impl EftCombatPlayer {
             camera_writes: Vec::new(),
             next_camera_order: &mut self.next_camera_order,
             wobble_ticks,
-            active_time_scale: &mut self.active_time_scale,
+            time_scale: &mut self.time_scale,
             pending_sounds: &mut self.pending_sounds,
             pending_messages: &mut self.pending_messages,
             task_random_seed: match shared_state.as_mut() {
@@ -2668,8 +2668,14 @@ fn update_instance(
                 }
             }
             EftTaskKind::SlowMotion { scale_time } => {
-                if active_window {
-                    *out.active_time_scale = Some(*scale_time);
+                if just_started
+                    && matches!(
+                        inst.effect.objects[task.object_index].kind,
+                        EftObjectKind::Camera(_)
+                    )
+                {
+                    // This camera adapter forwards to the battle owner even if CameraStart denied it.
+                    *out.time_scale = *scale_time;
                 }
             }
             EftTaskKind::Message { what } => {
@@ -4959,6 +4965,95 @@ mod tests {
                 assert_eq!([eye.x, eye.y, eye.z], [12.0, expected_y, expected_z]);
             }
         }
+    }
+
+    #[test]
+    fn slow_motion_writes_once_without_an_active_camera() {
+        let task = |wait_time, expect_time, scale_time| EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time,
+            expect_time,
+            kind: EftTaskKind::SlowMotion { scale_time },
+        };
+        let mut player = camera_adapter_player(
+            EftCamera::default(),
+            vec![task(0.0, 2.0, 0.25), task(0.5, 0.0, 1.0)],
+        );
+        player.active[0].camera_allowed = false;
+
+        player.update(0.25);
+        assert_eq!(player.time_scale, 0.25);
+        assert!(player.active_camera.is_none());
+        assert_eq!(player.active[0].age, 0.25);
+        player.update(1.0);
+        assert_eq!(player.active[0].age, 0.5);
+        assert_eq!(player.time_scale, 1.0);
+        player.update(0.25);
+        assert_eq!(player.active[0].age, 0.75);
+        assert_eq!(
+            player.time_scale, 1.0,
+            "the earlier task must not write again"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_TY06.1.eft; set PAL4_ASSET_ROOT"]
+    fn h_ty06_slow_motion_persists_until_the_authored_scaled_restore() {
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/H_TY06.1.eft");
+        let effect = fileformats::pal4::eft::EftFile::read(&std::fs::read(file).unwrap())
+            .unwrap()
+            .decode();
+        fn slow_motion_group(effect: &EftEffect) -> Option<&EftEffect> {
+            if effect
+                .tasks
+                .iter()
+                .any(|task| matches!(task.kind, EftTaskKind::SlowMotion { .. }))
+            {
+                return Some(effect);
+            }
+            effect.objects.iter().find_map(|object| match &object.kind {
+                EftObjectKind::SubEffect(child) => {
+                    child.effect.as_deref().and_then(slow_motion_group)
+                }
+                _ => None,
+            })
+        }
+        let group = slow_motion_group(&effect).unwrap();
+        let authored: Vec<_> = group
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, task)| matches!(task.kind, EftTaskKind::SlowMotion { .. }))
+            .collect();
+        let [(first, slow), (second, restore)] = authored.as_slice() else {
+            panic!("expected a slow-motion command and restore");
+        };
+        assert_eq!(*first + 1, *second);
+        assert_eq!(slow.object_index, restore.object_index);
+        assert_eq!(slow.expect_time, 0.0);
+        assert_eq!(restore.wait_mode, 1);
+        let EftObjectKind::Camera(camera) = &group.objects[slow.object_index].kind else {
+            panic!("expected a camera binding");
+        };
+        let tasks = [*slow, *restore]
+            .into_iter()
+            .map(|task| EftTask {
+                object_index: 0,
+                ..task.clone()
+            })
+            .collect();
+        let mut player = camera_adapter_player(camera.clone(), tasks);
+
+        player.update(slow.wait_time);
+        assert_eq!(player.time_scale, 0.04);
+        player.update(1.0);
+        assert!(player.active[0].task_clocks[1].finished_at.is_some());
+        player.update(2.0);
+        assert_eq!(player.time_scale, 0.04);
+        player.update(1.0);
+        assert_eq!(player.time_scale, 1.0);
     }
 
     #[test]

@@ -720,7 +720,7 @@ impl IDirectorImpl for Pal4BattleDirector {
         self.handle_keyboard();
 
         let ending = self.phase.get() == BattleDirectorPhase::Ending;
-        if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+        let time_scale = if let Some(ref mut pres) = *self.presentation.borrow_mut() {
             let in_target_select = matches!(
                 self.hud.borrow().submenu,
                 super::ui::CommandSubmenu::SelectTarget(_)
@@ -738,8 +738,10 @@ impl IDirectorImpl for Pal4BattleDirector {
                 }
             };
             pres.sync_ui_control_camera(waiting_ui_actor);
-            pres.update(delta_sec, ending, &self.sim.borrow());
-        }
+            pres.update(delta_sec, ending, &self.sim.borrow())
+        } else {
+            1.0
+        };
 
         match self.phase.get() {
             BattleDirectorPhase::Fighting => {
@@ -764,7 +766,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                         .as_ref()
                         .is_some_and(|p| p.is_action_busy());
                 if !action_busy {
-                    let events = self.sim.borrow_mut().tick(delta_sec * 1000.0);
+                    let events = self.sim.borrow_mut().tick(delta_sec * time_scale * 1000.0);
                     self.push_events(events);
                 }
                 let outcome = self.sim.borrow().outcome();

@@ -1926,11 +1926,10 @@ impl CombatPresentation {
             .any(|a| a.lunge.is_some() || a.action_recover_timer > 0.0 || a.death_hide_timer > 0.0)
     }
 
-    pub fn update(&mut self, delta_sec: f32, ending: bool, sim: &BattleSimulation) {
+    pub fn update(&mut self, delta_sec: f32, ending: bool, sim: &BattleSimulation) -> f32 {
         let raw_dt = delta_sec.clamp(0.0, 0.1);
-        // Slow down presentation motion during an active `.eft` `SlowMotionTask`
-        // (`Attr_Task_SlowMotion_ScaleTime`).
-        let dt = raw_dt * self.eft_player.active_time_scale.unwrap_or(1.0);
+        let time_scale = self.eft_player.time_scale;
+        let dt = raw_dt * time_scale;
         self.elapsed += dt;
         if self.entry_fade > 0.0 {
             self.entry_fade = (self.entry_fade - raw_dt * 2.2).max(0.0);
@@ -2327,6 +2326,7 @@ impl CombatPresentation {
                 self.screen_flash = None;
             }
         }
+        time_scale
     }
 
     /// Schedules a secondary `EF1` effect at the caster's active animation `.amf`

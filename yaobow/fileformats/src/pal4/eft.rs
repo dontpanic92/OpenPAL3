@@ -779,7 +779,7 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             range: prop_native_f32(node, "Attr_Task_Wobble_Range", 0.0),
         },
         "SlowMotionTask" => EftTaskKind::SlowMotion {
-            scale_time: prop_f32(node, "Attr_Task_SlowMotion_ScaleTime", 1.0).clamp(0.05, 4.0),
+            scale_time: prop_f32(node, "Attr_Task_SlowMotion_ScaleTime", 0.0),
         },
         "TrackTask" => {
             let points = node
@@ -2198,6 +2198,28 @@ mod tests {
                 panic!("expected a Wobble task");
             };
             assert_eq!((fps, range), expected);
+        }
+    }
+
+    #[test]
+    fn slow_motion_defaults_to_zero_and_preserves_the_authored_scale() {
+        for (properties, expected) in [
+            (vec![], 0.0),
+            (
+                vec![float_prop("Attr_Task_SlowMotion_ScaleTime", 0.04)],
+                0.04,
+            ),
+            (
+                vec![float_prop("Attr_Task_SlowMotion_ScaleTime", -0.25)],
+                -0.25,
+            ),
+        ] {
+            let EftTaskKind::SlowMotion { scale_time } =
+                decode_task(0, &node("SlowMotionTask", properties, vec![])).kind
+            else {
+                panic!("expected a SlowMotion task");
+            };
+            assert_eq!(scale_time, expected);
         }
     }
 
