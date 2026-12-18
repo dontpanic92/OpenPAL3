@@ -8979,6 +8979,17 @@ origin, and CRT draws at startup and after the return even with zero
 time bias. Other adapters, property inheritance and facing/bias
 behavior beyond these probes remain open.
 
+Position rollback samples its leg duration with wide intermediates
+and the binary32 `1/32767` constant (`0x00625e3a`, `0x00626200`).
+With seed 1 and both Expect_Time and Time_Bias set to `0.05`, native
+execution produced duration bits `0x3903343a` at startup and
+`0x3d66d834` after the return. Update compares the wide elapsed sum
+before clamping displacement (`0x0062611c`), then tests rollback
+completion against the rounded stored clock (`0x006261a1`). A tick
+can therefore flip the leg without moving all the way to the boundary.
+The combat vector Position path regression checks both effects and
+the CRT draw boundaries. The separate camera path was not changed.
+
 Billboards and particle emitters also store Position persistently, even
 when no Position task is running. The billboard interface at object
 `+0x18` reads and writes billboard data `+0x1c` (`0x006052a0` /

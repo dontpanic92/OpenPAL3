@@ -261,6 +261,17 @@ impl EftVectorTaskParams {
             intervals,
         }
     }
+
+    fn rollback_duration(&self, seed: &mut u32) -> f32 {
+        if self.position {
+            let random = f64::from(next_effect_rand(seed));
+            let bias = f64::from(self.time_bias);
+            let scale = f64::from(1.0_f32 / 32767.0);
+            (random * (bias + bias) * scale + f64::from(self.expect_time) - bias) as f32
+        } else {
+            task_leg_duration(self.expect_time, self.time_bias, seed)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -277,7 +288,7 @@ struct EftVectorTaskState {
 impl EftVectorTaskState {
     fn new(params: &EftVectorTaskParams, current: &Vec3, seed: &mut u32) -> Self {
         let duration = if params.rollback {
-            task_leg_duration(params.expect_time, params.time_bias, seed)
+            params.rollback_duration(seed)
         } else {
             params.expect_time
         };
@@ -344,31 +355,45 @@ impl EftVectorTaskState {
             }
             self.interval_elapsed = None;
         }
-        let step = if params.rollback || params.absolute {
+        let step = if params.position && (params.rollback || params.absolute) {
+            // Native clamps the step using the unrounded sum, but tests
+            // rollback completion against the stored f32 clock.
+            let next = f64::from(self.elapsed) + f64::from(dt);
+            let duration = f64::from(self.duration);
+            if next >= duration {
+                let remaining = duration - f64::from(self.elapsed);
+                self.elapsed = self.duration;
+                remaining
+            } else {
+                self.elapsed = next as f32;
+                f64::from(dt)
+            }
+        } else if params.rollback || params.absolute {
             let next = self.elapsed + dt;
             if next >= self.duration {
                 let remaining = self.duration - self.elapsed;
                 self.elapsed = self.duration;
-                remaining
+                f64::from(remaining)
             } else {
                 self.elapsed = next;
-                dt
+                f64::from(dt)
             }
         } else {
-            dt
+            f64::from(dt)
         };
         // Add_Vel updates velocity before applying the frame's displacement.
         for i in 0..3 {
             if params.position {
                 self.velocity[i] =
-                    (self.velocity[i] as f64 + self.acceleration[i] as f64 * step as f64) as f32;
+                    (self.velocity[i] as f64 + self.acceleration[i] as f64 * step) as f32;
             } else {
-                self.velocity[i] += self.acceleration[i] * step;
+                self.velocity[i] += self.acceleration[i] * step as f32;
             }
         }
-        current.x += self.velocity[0] * step;
-        current.y += self.velocity[1] * step;
-        current.z += self.velocity[2] * step;
+        let displacement = |v: f32| (f64::from(v) * step) as f32;
+        current.x += displacement(self.velocity[0]);
+        current.y += displacement(self.velocity[1]);
+        current.z += displacement(self.velocity[2]);
         if params.rollback && self.elapsed >= self.duration {
             // Overshoot is discarded; at most one leg ends per running tick.
             self.elapsed = 0.0;
@@ -382,7 +407,7 @@ impl EftVectorTaskState {
                 }
             } else {
                 *current = Vec3::new(self.start[0], self.start[1], self.start[2]);
-                self.duration = task_leg_duration(params.expect_time, params.time_bias, seed);
+                self.duration = params.rollback_duration(seed);
                 self.set_velocity(params);
             }
             self.interval_elapsed = Some(0.0);
@@ -6052,6 +6077,48 @@ mod tests {
             assert_eq!(player.collect_sprites()[0].world_pos.y, 15.0 + local_y);
             assert_eq!(player.task_random_seed, rng);
         }
+    }
+
+    #[test]
+    fn eft_position_rollback_rounds_duration_and_displacement_at_native_boundaries() {
+        let mut params = EftVectorTaskParams::from_task(&EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 0.0,
+            expect_time: 0.05,
+            kind: EftTaskKind::Position {
+                target: [0.0, 2.0, 0.0],
+                end_velocity: None,
+                face_target: false,
+                rollback: true,
+                time_bias: 0.05,
+                interval: 0.0,
+                interval2: 0.0,
+                is_absolute_target: false,
+            },
+        });
+        let mut seed = 1;
+        let mut pos = Vec3::new(0.0, 0.0, 0.0);
+        let mut state = EftVectorTaskState::new(&params, &pos, &mut seed);
+        state.update(&params, &mut pos, 0.25, &mut seed);
+        assert_eq!(pos.y.to_bits(), 0x3983343a);
+        assert_eq!(seed, 0x0029e2c0);
+        state.update(&params, &mut pos, 0.25, &mut seed);
+        assert_eq!(pos.y, 0.0);
+        assert_eq!(state.duration.to_bits(), 0x3d66d834);
+        assert_eq!(seed, 0xc823f683);
+
+        params.expect_time = 1.0;
+        params.time_bias = 0.0;
+        params.target[1] = 1.0;
+        let first_step = f32::from_bits(0x3f7fffff);
+        pos.y = -first_step;
+        let mut state = EftVectorTaskState::new(&params, &pos, &mut seed);
+        state.update(&params, &mut pos, first_step, &mut seed);
+        assert_eq!(pos.y, 0.0);
+        state.update(&params, &mut pos, 3.0 / 67_108_864.0, &mut seed);
+        assert_eq!(pos.y.to_bits(), 0x33400000);
+        assert!(state.returning);
     }
 
     #[test]
