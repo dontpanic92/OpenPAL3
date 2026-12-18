@@ -1660,7 +1660,13 @@ impl AdventureDirectorProps {
             .unwrap();
         let role_controller = RoleController::get_role_controller(role.clone()).unwrap();
         let controller = role_controller.inner::<RoleController>();
+        let position = role.transform().borrow().position();
+        let scn = scene_manager.scn_scene().unwrap();
+        let scn = scn.inner::<crate::openpal3::scene::ScnScene>();
         let keyboard = if self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3 {
+            if !scn.treasure_mouse_active() {
+                scn.initialize_player_camera(position);
+            }
             pal3_keyboard_motion(
                 &*self.input_engine.borrow(),
                 &scene,
@@ -1675,22 +1681,16 @@ impl AdventureDirectorProps {
                 false,
             )
         });
-        let position = role.transform().borrow().position();
-
         let nav_layer = controller.nav_layer();
-        let target_position = {
-            let scn = scene_manager.scn_scene().unwrap();
-            let scene = scn.inner::<crate::openpal3::scene::ScnScene>();
-            scene.player_movement_target(
-                nav_layer,
-                position,
-                moving_direction,
-                delta_sec,
-                keyboard.map(|(_, walking)| if walking { 100. } else { 200. }),
-                self.sce_vm.global_state().pass_through_wall(),
-                Some(controller),
-            )
-        };
+        let target_position = scn.player_movement_target(
+            nav_layer,
+            position,
+            moving_direction,
+            delta_sec,
+            keyboard.map(|(_, walking)| if walking { 100. } else { 200. }),
+            self.sce_vm.global_state().pass_through_wall(),
+            Some(controller),
+        );
 
         if moving_direction.norm() > 0.5
             && let Some(target_position) = target_position
@@ -2058,8 +2058,11 @@ impl AdventureDirectorProps {
             }
         }
 
-        self.camera_rotation =
-            get_camera_rotation(self.input_engine.clone(), self.camera_rotation, delta_sec);
+        let native_camera = self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3;
+        if !native_camera {
+            self.camera_rotation =
+                get_camera_rotation(self.input_engine.clone(), self.camera_rotation, delta_sec);
+        }
 
         let (mut position, mut nav_layer) = {
             let role = self
@@ -2095,19 +2098,31 @@ impl AdventureDirectorProps {
             persistent.set_position(position);
             persistent.set_nav_layer(new_layer);
         }
-        if !scene_rc
-            .inner::<crate::openpal3::scene::ScnScene>()
-            .treasure_mouse_active()
-        {
-            self.scene_manager
-                .scene()
-                .unwrap()
-                .camera_mut()
-                .transform_mut()
-                .set_position(&Vec3::new(400., 400., 400.))
-                .rotate_axis_angle(&Vec3::UP, self.camera_rotation)
-                .translate(&position)
-                .look_at(&position);
+        let scn = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
+        if !scn.treasure_mouse_active() {
+            if native_camera {
+                let input = self.input_engine.borrow();
+                let turn = if input.get_key_state(Key::A).pressed() {
+                    Some(0.08)
+                } else if input.get_key_state(Key::D).pressed() {
+                    Some(-0.08)
+                } else {
+                    None
+                };
+                let stick = input.get_axis_state(Axis::RightStickX).value();
+                let stick = if stick.abs() < 0.1 { 0. } else { stick };
+                scn.update_player_camera(position, delta_sec, turn, stick);
+            } else {
+                self.scene_manager
+                    .scene()
+                    .unwrap()
+                    .camera_mut()
+                    .transform_mut()
+                    .set_position(&Vec3::new(400., 400., 400.))
+                    .rotate_axis_angle(&Vec3::UP, self.camera_rotation)
+                    .translate(&position)
+                    .look_at(&position);
+            }
         }
         let proc_id_opt = {
             let s = scene_rc.inner::<crate::openpal3::scene::ScnScene>();

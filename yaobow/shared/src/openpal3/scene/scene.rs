@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 pub struct ScnScene {
     scene: ComRc<IScene>,
+    adventure_camera: RefCell<Option<super::adventure_camera::AdventureCamera>>,
     asset_mgr: Rc<AssetManager>,
     cpk_name: String,
     scn_name: String,
@@ -128,6 +129,7 @@ impl ScnScene {
         };
         let scene = Self {
             scene,
+            adventure_camera: RefCell::new(None),
             asset_mgr: asset_mgr.clone(),
             cpk_name: cpk_name.to_string(),
             scn_name: scn_name.to_string(),
@@ -2420,6 +2422,36 @@ impl ScnScene {
 
     pub(crate) fn scene_type(&self) -> u32 {
         self.scn_file.scene_type
+    }
+
+    pub(crate) fn initialize_player_camera(&self, position: Vec3) {
+        let mut follow = self.adventure_camera.borrow_mut();
+        if follow.is_none() {
+            let camera =
+                super::adventure_camera::AdventureCamera::new(position, self.scene_type() == 1);
+            camera.apply(&mut self.scene.camera_mut());
+            *follow = Some(camera);
+        }
+    }
+
+    pub(crate) fn update_player_camera(
+        &self,
+        position: Vec3,
+        delta_sec: f32,
+        turn: Option<f32>,
+        stick: f32,
+    ) {
+        self.initialize_player_camera(position);
+        let bounds = self
+            .nav
+            .nav_file
+            .maps
+            .first()
+            .map(|map| (map.min_coord, map.max_coord));
+        if let Some(follow) = self.adventure_camera.borrow_mut().as_mut() {
+            follow.advance(position, bounds, delta_sec, turn, stick);
+            follow.apply(&mut self.scene.camera_mut());
+        }
     }
 
     fn treasure_mouse_target(&self) -> Option<(Vec3, usize)> {

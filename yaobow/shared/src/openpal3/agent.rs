@@ -27,7 +27,7 @@ use agent_server::protocol::{
     ScriptGlobalsResponse, SlotParams, StateSnapshot, StatusMenuParams, TeleportParams,
 };
 use crosscom::ComRc;
-use radiance::comdef::ISceneManager;
+use radiance::comdef::{ISceneExt, ISceneManager};
 use radiance::input::Key;
 use radiance::math::Vec3;
 
@@ -204,6 +204,10 @@ pub fn build_snapshot(ctx: &Pal3DispatchCtx) -> StateSnapshot {
     snap.leader = global.role_controlled();
     if let Some(pos) = director.controlled_role_position() {
         snap.leader_pos = [pos.x, pos.y, pos.z];
+    }
+    if let Some(scene) = ctx.scene_manager.scene() {
+        let eye = scene.camera().transform().position();
+        snap.camera_eye = [eye.x, eye.y, eye.z];
     }
 
     // PAL3's `adv_input_enabled` is set to `false` whenever the
