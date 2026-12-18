@@ -1303,10 +1303,20 @@ impl EftCombatPlayer {
                 .iter()
                 .any(|t| matches!(t.kind, EftTaskKind::Track { looping: true, .. }));
             let auto_retire = !(inst.non_blocking && (inst.duration <= 0.0 || has_looping_track));
-            let finite_one_shot = auto_retire && !inst.looping && has_finite_task_group(inst);
-            if finite_one_shot && inst.drain.is_none() {
+            let poll_group = has_finite_task_group(inst)
+                && if inst.looping {
+                    !has_looping_track
+                } else {
+                    auto_retire
+                };
+            if poll_group && inst.drain.is_none() {
                 if !inst.prepared {
-                    finished_indices.push(inst_idx);
+                    if inst.looping {
+                        restart_instance(inst);
+                        prepare_playback(inst, out.task_random_seed);
+                    } else {
+                        finished_indices.push(inst_idx);
+                    }
                     continue;
                 }
                 if task_group_finished(inst) {
@@ -1324,7 +1334,7 @@ impl EftCombatPlayer {
                     out.camera_writes.truncate(camera_start);
                     finished_indices.push(inst_idx);
                 }
-            } else if inst.looping {
+            } else if !poll_group && inst.looping {
                 if inst.duration > 0.0
                     && inst.age >= inst.duration
                     && tasks_allow_retirement(inst)
@@ -1333,7 +1343,7 @@ impl EftCombatPlayer {
                     inst.age %= inst.duration;
                     inst.task_clocks.fill(EftTaskClock::default());
                 }
-            } else if !finite_one_shot
+            } else if !poll_group
                 && auto_retire
                 && inst.age >= inst.duration
                 && tasks_allow_retirement(inst)
@@ -1531,7 +1541,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
     }
 }
 
-fn prepare_embedded_playback(inst: &mut ActiveEftInstance, seed: &mut u32) {
+fn prepare_playback(inst: &mut ActiveEftInstance, seed: &mut u32) {
     inst.prepared = true;
     inst.camera_allowed = sample_camera_permission(inst.effect.camera_start, seed);
     for sub in inst
@@ -1539,7 +1549,7 @@ fn prepare_embedded_playback(inst: &mut ActiveEftInstance, seed: &mut u32) {
         .iter_mut()
         .filter_map(|obj| obj.sub_instance.as_deref_mut())
     {
-        prepare_embedded_playback(sub, seed);
+        prepare_playback(sub, seed);
     }
 }
 
@@ -1854,7 +1864,7 @@ fn update_instance(
                         stop_instance_cameras(sub, out.active_camera);
                         restart_instance(sub);
                         if !sub.prepared {
-                            prepare_embedded_playback(sub, out.task_random_seed);
+                            prepare_playback(sub, out.task_random_seed);
                         }
                         sub.camera_allowed = inst.camera_allowed;
                     }
@@ -2504,7 +2514,7 @@ fn update_instance(
                     // prepares on its next object update, without ticking that group yet.
                     if sub.looping {
                         restart_instance(sub);
-                        prepare_embedded_playback(sub, out.task_random_seed);
+                        prepare_playback(sub, out.task_random_seed);
                         sub.camera_allowed = inst.camera_allowed;
                     } else {
                         obj_rt.sub_playing = false;
@@ -5630,6 +5640,41 @@ mod tests {
         assert_eq!(player.active_count(), 1);
 
         player.update(0.125); // Release the one-shot root
+        assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    fn eft_finite_loop_reprepares_without_ticking_the_new_group() {
+        let mut player = nested_sub_effect_player();
+        let mut root = player.active[0].objects[0].sub_instance.take().unwrap();
+        root.duration = 10.0;
+        root.looping = true;
+        root.tag = Some("loop".into());
+        let definition = Rc::make_mut(&mut root.effect);
+        definition.tasks[0].expect_time = 0.0;
+        definition.camera_start = 0.5;
+        player.active[0] = *root;
+        let random = Rc::new(crate::openpal4::random::Pal4CrtRandom::new());
+        *random.state() = 1;
+        player.shared_random = Some(random.clone());
+
+        player.update(0.125); // Start
+        player.update(0.125); // Finish the final task
+        assert_eq!(player.collect_sprites().len(), 1);
+        player.update(0.125); // Detach the completed group
+        assert!(player.collect_sprites().is_empty());
+        assert_eq!(*random.state(), 1);
+
+        player.update_tag_anchor("loop", Vec3::new(8.0, 3.0, 2.0));
+        player.update(0.125); // Prepare a new group at the current anchor
+        assert_eq!(*random.state(), 0x0029e2c0);
+        assert!(player.collect_sprites().is_empty());
+        assert!(player.active[0].task_clocks[0].elapsed.is_none());
+
+        player.update(0.125);
+        assert_eq!(player.collect_sprites()[0].world_pos.x, 8.0);
+        assert_eq!(*random.state(), 0x0029e2c0);
+        player.stop_tag("loop");
         assert_eq!(player.active_count(), 0);
     }
 

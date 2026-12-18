@@ -8313,9 +8313,15 @@ of a duration estimate. A combat one-shot created with repeat count 1
 (`0x00529d55` / `0x0055a79b`) uses the same root manager via
 `0x0053dbe0` → `0x0062f430`. A native manager probe observed the last
 task update, then child teardown before the object pass, then root
-release on the following manager tick. Finite one-shot combat roots
-now follow those same boundaries. Looping and indefinite combat owner
-behavior remain separate. An enclosing effect reset can also
+release on the following manager tick. The manager's infinite-repeat
+branch (`0x00630e94` / `0x00630ebd`) instead prepares and plays a new
+group on that following tick without advancing its tasks yet. A native
+probe of the combat wrapper reached the real preparation and CRT draw:
+the seed stayed at 1 on teardown and advanced to `0x0029e2c0` on
+preparation with `CameraStart=0.5`. Yaobow now follows these boundaries
+for finite one-shot and finite looping combat groups. Indefinite tasks
+and which combat owners request repeats or stop effects remain separate.
+An enclosing effect reset can also
 re-prepare the child through its reset virtual (`0x0060f9d4`). Each
 preparation applies the child's authored `CameraStart` draw even though
 Play subsequently copies the parent's permission. Native callback
