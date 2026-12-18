@@ -8421,8 +8421,17 @@ a fallen ally during normal ally selection, while opening, pointer picks
 and the other arrows still use the life-state filter. The other arrows
 leave the selection unchanged when their list omits the stored target.
 The confirmation subscriber (`0x0057b720`) forwards the stored actor
-without repeating the selector predicate. Special roster transitions
-and exact action execution timing still need live verification.
+without repeating the selector predicate. Single-target magic and items
+can run their attached skill on that fallen ally (`0x005585d1`,
+`0x0055c650`); normal healing (`9118`) rejects Conceal before its MT roll,
+then tests for death after the roll (`0x0057fbee`, `0x0057fc17`,
+`0x0057fc4d`). Thus a confirmed normal heal is spent without redirecting
+or reviving. A single-target revive first runs `9100` with `EAST_E=0` and
+then heals. Group magic and items skip fallen actors before running any
+attached skill (`0x005584e1`, `0x0055c7e1`), and stunts have their own
+life-state check (`0x0055b197`). The shipped revive magic `5002` and
+items `3029`–`3031` all use single-ally targeting. Special roster
+transitions and live input/HUD timing remain unverified.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

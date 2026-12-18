@@ -2260,16 +2260,9 @@ impl BattleSimulation {
         match target {
             CombatTarget::Single(id) => vec![id],
             CombatTarget::AllEnemies => self.alive_ids(opp),
-            // `pal4_dump.exe` `cbMagicAction` (`0x5584d4`) & `cbItemAction` (`0x55c7ae`) iterate
-            // all non-concealed team members (`0x5844e0`), including dead allies, so AoE revive
-            // items/magics (`9100` `EAST_E=0` -> `9118` heal) revive fallen party members while
-            // non-revive skills (`9118` `0x57fc4d`) skip dead targets.
-            CombatTarget::AllAllies => self
-                .combatants
-                .iter()
-                .filter(|c| c.side == side && !c.fled)
-                .map(|c| c.id)
-                .collect(),
+            // Group magic and items check life state before applying each skill
+            // (0x5584e1, 0x55c7e1); only the single-target path can reach a fallen ally.
+            CombatTarget::AllAllies => self.alive_ids(side),
             CombatTarget::SelfOnly => vec![actor_id],
         }
     }
@@ -5426,7 +5419,7 @@ mod tests {
     }
 
     #[test]
-    fn revive_9100_east_e_aoe_allallies_and_9118_dead_skip_match_binary() {
+    fn single_heals_roll_on_fallen_targets_but_group_skills_skip_them() {
         use crate::openpal4::combat::skills::ESTT_USE;
         use crate::openpal4::gameplay::{MagicDefinition, PropertyDefinition};
 
@@ -5442,7 +5435,7 @@ mod tests {
                 [1.0, 0.0, 0.0, 2.0, 200.0, 0.0, 0.0, 0.0, 0.0],
             ),
         );
-        // AoE revive: 9100 `EAST_E = 0` (code 43) with attached 9118 (+200 HP).
+        // Revive: 9100 `EAST_E = 0` (code 43) with attached 9118 (+200 HP).
         let mut revive_skill = make_skill(
             ESTT_USE,
             9100,
@@ -5475,9 +5468,18 @@ mod tests {
                 need_point: 0,
                 parent_magic: 0,
                 attached_skill: 8201,
-                consumed_mp: 0,
+                consumed_mp: 10,
                 target: 3,
                 ai_cmd_type: 2,
+            },
+        );
+        gp.magics.insert(
+            9200,
+            MagicDefinition {
+                id: 9200,
+                name: "SingleHeal".to_string(),
+                target: 1,
+                ..gp.magics[&9201].clone()
             },
         );
         gp.magics.insert(
@@ -5516,39 +5518,70 @@ mod tests {
                 skill_id: 8202,
             },
         );
+        gp.properties.insert(
+            6201,
+            PropertyDefinition {
+                id: 6201,
+                name: "HealingItem".to_string(),
+                skill_id: 8201,
+                ai_cmd_type: 2,
+                ..gp.properties[&6202].clone()
+            },
+        );
 
         let mut p0 = make_combatant(0, CombatSide::Player, 100, 500, 50);
         p0.hp = 200;
+        p0.mp = 50;
         let mut p1 = make_combatant(1, CombatSide::Player, 100, 500, 50);
         p1.hp = 0; // dead ally
         let e0 = make_combatant(2, CombatSide::Enemy, 10, 500, 50);
 
+        let seed = 42;
+        let mut expected = CombatRng::new(seed);
         let mut sim = BattleSimulation::from_combatants(
             Rc::new(gp),
             Rc::new(CombatCatalog::default()),
             vec![p0, p1, e0],
-            BattleConfig::default(),
+            BattleConfig {
+                rng_seed: seed,
+                ..Default::default()
+            },
         );
         let mut events = Vec::new();
 
-        // 1. Plain 9118 AoE heal heals living p0, leaves dead p1 at 0 HP.
+        // A confirmed fallen target is not redirected to the injured caster.
+        sim.resolve_magic(0, 9200, CombatTarget::Single(1), &mut events)
+            .unwrap();
+        sim.resolve_item(0, 6201, CombatTarget::Single(1), &mut events)
+            .unwrap();
+        assert_eq!(sim.combatant(0).unwrap().mp, 40);
+        assert_eq!(sim.live_item_count(1, 6201), 0);
+        assert_eq!(sim.combatant(0).unwrap().hp, 200);
+        assert_eq!(sim.combatant(1).unwrap().hp, 0);
+        expected.next_u32();
+        expected.next_u32();
+        assert_eq!(sim.rng.next_u32(), expected.next_u32());
+
+        // Only the living ally reaches the group heal's roll.
         sim.resolve_magic(0, 9201, CombatTarget::AllAllies, &mut events)
             .unwrap();
         assert_eq!(sim.combatant(0).unwrap().hp, 400);
-        assert_eq!(
-            sim.combatant(1).unwrap().hp,
-            0,
-            "9118 must skip dead targets (`0x57fc4b..0x57fc54`)"
-        );
+        expected.next_u32();
+        assert_eq!(sim.rng.next_u32(), expected.next_u32());
 
-        // 2. AoE revive (`AllAllies` includes dead non-fled allies) revives p1 via 9100 EAST_E=0
-        //    then heals via attached 9118, and records PrizeCategory::Revive.
+        // Group actions skip a fallen recipient even if given a revive skill.
         sim.resolve_magic(0, 9202, CombatTarget::AllAllies, &mut events)
+            .unwrap();
+        sim.resolve_item(0, 6202, CombatTarget::AllAllies, &mut events)
+            .unwrap();
+        assert_eq!(sim.combatant(1).unwrap().hp, 0);
+
+        sim.resolve_item(0, 6202, CombatTarget::Single(1), &mut events)
             .unwrap();
         assert_eq!(
             sim.combatant(1).unwrap().hp,
             201,
-            "AoE 9100 EAST_E=0 sets HP=1 then attached 9118 adds +200"
+            "Single-target 9100 EAST_E=0 sets HP=1, then attached 9118 adds +200"
         );
         assert_eq!(
             sim.prize_tracker
@@ -5559,7 +5592,6 @@ mod tests {
             "9100 EAST_E=0 revive must record PrizeCategory::Revive"
         );
 
-        // 3. `skill_is_revive` recognizes 9100 EAST_E=0 and rejects 9106 (Siphon).
         assert!(sim.skill_is_revive(8202));
         assert!(!sim.skill_is_revive(8201));
         assert!(!sim.skill_is_revive(8203));

@@ -1286,9 +1286,14 @@ pub(super) fn apply_9118_direct(
     events: &mut Vec<CombatEvent>,
 ) {
     let p = &skill.parameters;
-    let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
     for &tid in targets {
-        if !sim.rng.chance(prob) {
+        // 0x57fbee rejects Conceal before the roll; 0x57fc4d checks death after it.
+        if !sim
+            .combatant(tid)
+            .is_some_and(|tgt| !tgt.fled && !tgt.has_status(StatusKind::Conceal))
+            || sim.rng.next_probability_wide() > f64::from(p[0])
+            || !sim.combatant(tid).is_some_and(Combatant::alive)
+        {
             continue;
         }
         for start in [3, 6] {
@@ -1299,9 +1304,6 @@ pub(super) fn apply_9118_direct(
                 continue;
             }
             if let Some(tgt) = sim.combatant_mut(tid) {
-                // `pal4_dump.exe` `9118` (`0x57fbe0..0x57fc54`): calls `isDead()` (`0x5844c0`)
-                // and returns immediately for dead targets. Normal heals never revive; revive
-                // skills use `9100` `EAST_E = 0` (`code 43`) first and attach `9118` after.
                 if !tgt.alive() {
                     continue;
                 }
@@ -1688,6 +1690,51 @@ mod tests {
             acted_count: 0,
             took_damage: false,
         }
+    }
+
+    #[test]
+    fn recovery_skips_conceal_before_sampling_and_uses_authored_chance() {
+        use crate::openpal4::combat::rng::CombatRng;
+
+        let mut unit = make_unit(1, CombatSide::Player, 100);
+        unit.hp = 50;
+        unit.statuses.push(ActiveStatus {
+            kind: StatusKind::Conceal,
+            ..Default::default()
+        });
+        let mut skill = SkillDefinition {
+            kind: 0,
+            trigger: ESTT_USE,
+            duration: 0,
+            function: 9118,
+            parameters: [1.0, 0.0, 0.0, 2.0, 10.0, 0.0, 0.0, 0.0, 0.0],
+            attached: 0,
+            mutex: 0,
+            status: 0,
+        };
+        let seed = 42;
+        let mut expected = CombatRng::new(seed);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![unit],
+            BattleConfig {
+                rng_seed: seed,
+                ..Default::default()
+            },
+        );
+        let mut events = Vec::new();
+        apply_9118_direct(&mut sim, &skill, &[1], &mut events);
+        assert!(events.is_empty());
+        assert_eq!(sim.rng.next_u32(), expected.next_u32());
+
+        sim.combatant_mut(1).unwrap().statuses.clear();
+        skill.parameters[0] = 0.0;
+        apply_9118_direct(&mut sim, &skill, &[1], &mut events);
+        assert!(events.is_empty());
+        assert_eq!(sim.combatant(1).unwrap().hp, 50);
+        expected.next_u32();
+        assert_eq!(sim.rng.next_u32(), expected.next_u32());
     }
 
     #[test]
