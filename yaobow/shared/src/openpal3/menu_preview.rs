@@ -120,7 +120,7 @@ impl MenuPreview {
                 let (model, texture) = item_paths(item)?;
                 let entity = match create_menu_preview(
                     &self.assets.component_factory(),
-                    self.assets.vfs(),
+                    self.assets.texture_source(),
                     &model,
                     Some(&texture),
                 ) {
@@ -145,23 +145,25 @@ impl MenuPreview {
                         (126., 566., 298.),
                     )
                 };
-                self.assets.vfs().open(&path).ok()?;
                 let entity = if page != 6 {
                     create_menu_preview(
                         &self.assets.component_factory(),
-                        self.assets.vfs(),
+                        self.assets.texture_source(),
                         &path,
                         None,
                     )
                     .ok()?
                 } else {
-                    super::scene::create_entity_from_cvd_model(
+                    let file = self.assets.vfs().open(&path).ok()?;
+                    super::scene::create_cvd_entity_from_open_file(
                         self.assets.component_factory(),
-                        self.assets.vfs(),
-                        &path,
+                        self.assets.texture_source(),
+                        std::path::Path::new(&path),
+                        file,
                         path.clone(),
                         true,
                     )
+                    .unwrap()
                 };
                 (entity, framing)
             }

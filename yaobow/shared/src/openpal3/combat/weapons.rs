@@ -222,7 +222,7 @@ pub(super) fn attach(
         RoleController::get_role_controller(actor.clone()).context("Missing weapon owner")?;
     let folder = format!("/basedata/basedata/weapon/{}", item.model);
     let geometries = load_battle_weapon(
-        assets.vfs(),
+        assets.texture_source(),
         &format!("{folder}/{}.pol", item.model),
         &format!("{folder}/{}{}.tga", item.model, item.image),
     )?;
@@ -301,7 +301,7 @@ mod tests {
         {
             let folder = format!("/basedata/basedata/weapon/{}", item.model);
             let geometries = load_battle_weapon(
-                assets.vfs(),
+                assets.texture_source(),
                 &format!("{folder}/{}.pol", item.model),
                 &format!("{folder}/{}{}.tga", item.model, item.image),
             )

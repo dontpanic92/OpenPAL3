@@ -3,7 +3,7 @@ use crate::openpal3::loaders::cvd_loader::{
     CvdMaterial, CvdModelNode, CvdPositionKeyFrames, CvdRotationKeyFrames, CvdScaleKeyFrames,
     CvdVertex, cvd_load_from_open_file,
 };
-use crate::openpal3::loaders::texture::TextureProbe;
+use crate::openpal3::loaders::texture::{TextureKind, TextureRequest, TextureSource};
 use crosscom::ComRc;
 use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{IComponentImpl, IEntity, IEntityExt};
@@ -39,7 +39,7 @@ pub fn try_create_entity_from_cvd_model<P: AsRef<Path>>(
     let path = path.as_ref();
     create_cvd_entity_from_open_file(
         component_factory,
-        vfs,
+        TextureSource::new(vfs, None),
         path,
         vfs.open(path).unwrap(),
         name,
@@ -47,15 +47,16 @@ pub fn try_create_entity_from_cvd_model<P: AsRef<Path>>(
     )
 }
 
-pub(crate) fn create_cvd_entity_from_open_file(
+pub(in crate::openpal3) fn create_cvd_entity_from_open_file(
     component_factory: Rc<dyn ComponentFactory>,
-    vfs: &MiniFs,
+    source: TextureSource<'_>,
     path: &Path,
     file: mini_fs::File,
     name: String,
     visible: bool,
 ) -> anyhow::Result<ComRc<IEntity>> {
-    let cvd = cvd_load_from_open_file(vfs, path, file).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let cvd =
+        cvd_load_from_open_file(source.vfs, path, file).map_err(|e| anyhow::anyhow!("{e}"))?;
     let entity = CoreEntity::create(name, visible);
     let mut mesh_component = CvdModelComponent::new(entity.clone(), component_factory.clone());
     mesh_component.script_box = cvd.script_box;
@@ -67,7 +68,7 @@ pub(crate) fn create_cvd_entity_from_open_file(
     for (_i, node) in cvd.models.iter().enumerate() {
         entity.attach(new_from_cvd_model_node(
             component_factory.clone(),
-            vfs,
+            source,
             path,
             node,
             visible,
@@ -79,7 +80,7 @@ pub(crate) fn create_cvd_entity_from_open_file(
 
 fn new_from_cvd_model_node<P: AsRef<Path>>(
     component_factory: Rc<dyn ComponentFactory>,
-    vfs: &MiniFs,
+    source: TextureSource<'_>,
     path: P,
     node: &CvdModelNode,
     visible: bool,
@@ -106,7 +107,7 @@ fn new_from_cvd_model_node<P: AsRef<Path>>(
             meshes.push(CvdMesh::new(
                 &model.mesh.frames,
                 material,
-                load_texture(material, vfs, path.as_ref()),
+                load_texture(material, source, path.as_ref()),
             ));
         }
 
@@ -145,7 +146,7 @@ fn new_from_cvd_model_node<P: AsRef<Path>>(
         for child in children {
             entity.attach(new_from_cvd_model_node(
                 component_factory.clone(),
-                vfs,
+                source,
                 path.as_ref(),
                 &child,
                 visible,
@@ -158,14 +159,13 @@ fn new_from_cvd_model_node<P: AsRef<Path>>(
 
 fn load_texture<P: AsRef<Path>>(
     material: &CvdMaterial,
-    vfs: &MiniFs,
+    source: TextureSource<'_>,
     model_path: P,
 ) -> MaterialDef {
     let mut model_dir = model_path.as_ref().to_owned();
     model_dir.pop();
-    let texture =
-        TextureProbe::relative_dds_first(vfs, &model_dir, Path::new(&material.texture_name));
-    Pal3PropMaterialDef::create(texture.path().to_str().unwrap(), |_| texture.open(vfs).ok())
+    let texture = TextureRequest::relative_dds_first(&model_dir, Path::new(&material.texture_name));
+    Pal3PropMaterialDef::from_texture(texture.load(source, TextureKind::Prop, false).unwrap())
 }
 
 fn material_passes(material: MaterialDef, mode: u8) -> Vec<MaterialDef> {
@@ -953,7 +953,7 @@ mod animation_tests {
             };
             let entity = new_from_cvd_model_node(
                 Rc::new(super::super::mechanism_tests::UnusedFactory),
-                &MiniFs::new(true),
+                TextureSource::new(&MiniFs::new(true), None),
                 "fixture.cvd",
                 &node,
                 true,

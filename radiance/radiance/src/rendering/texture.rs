@@ -79,9 +79,47 @@ pub struct TextureDef {
     /// `Rc<VulkanTexture>` by asset name and alpha handling.
     image: Mutex<Option<RgbaImage>>,
     alpha_kind: AlphaKind,
+    loaded: bool,
 }
 
 impl TextureDef {
+    fn new(
+        name: String,
+        cache_key: String,
+        mut image: Option<RgbaImage>,
+        alpha: AlphaHandling,
+    ) -> Self {
+        let alpha_kind = match alpha {
+            AlphaHandling::Raw => AlphaKind::Opaque,
+            AlphaHandling::Straight => classify_alpha(image.as_ref()),
+            AlphaHandling::ForceOpaque => {
+                if let Some(img) = image.as_mut() {
+                    for px in img.pixels_mut() {
+                        px.0[3] = 255;
+                    }
+                }
+                AlphaKind::Opaque
+            }
+            AlphaHandling::Classify => {
+                let kind = classify_alpha(image.as_ref());
+                if kind != AlphaKind::Opaque {
+                    if let Some(img) = image.as_mut() {
+                        premultiply_alpha(img);
+                    }
+                }
+                kind
+            }
+        };
+        let loaded = image.is_some();
+        Self {
+            name,
+            cache_key,
+            image: Mutex::new(image),
+            alpha_kind,
+            loaded,
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -107,6 +145,11 @@ impl TextureDef {
 
     pub fn alpha_kind(&self) -> AlphaKind {
         self.alpha_kind
+    }
+
+    /// Whether pixels were supplied, even if a backend has since uploaded them.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
     }
 }
 
@@ -189,6 +232,19 @@ lazy_static::lazy_static! {
 }
 
 pub struct TextureStore;
+
+pub enum ResolvedTexture {
+    Asset {
+        name: String,
+        image: RgbaImage,
+        cacheable: bool,
+    },
+    Substitute {
+        name: String,
+        image: Option<RgbaImage>,
+    },
+}
+
 impl TextureStore {
     pub fn contains(name: &str) -> bool {
         Self::contains_inner(name, AlphaHandling::Classify)
@@ -260,6 +316,48 @@ impl TextureStore {
         Self::get_or_update_inner(name, update, AlphaHandling::Raw)
     }
 
+    /// Cache a resolved texture under a source-scoped request key, while
+    /// retaining the actual filename for callers. Substitutes and failed
+    /// loads must not occupy the logical key.
+    pub fn get_or_try_resolve<E>(
+        request_key: &str,
+        straight_alpha: bool,
+        resolve: impl FnOnce() -> Result<ResolvedTexture, E>,
+    ) -> Result<Arc<TextureDef>, E> {
+        let alpha = if straight_alpha {
+            AlphaHandling::Straight
+        } else {
+            AlphaHandling::Classify
+        };
+        let cache_key = format!("resolved:{}:{request_key}", alpha as u8);
+        let mut store = TEXTURE_STORE.write().unwrap();
+        if let Some(texture) = store.get(&cache_key) {
+            return Ok(texture.clone());
+        }
+
+        let (name, image, cacheable, kind) = match resolve()? {
+            ResolvedTexture::Asset {
+                name,
+                image,
+                cacheable,
+            } => (name, Some(image), cacheable, "file"),
+            ResolvedTexture::Substitute { name, image } => {
+                let kind = if image.is_some() {
+                    "substitute"
+                } else {
+                    "missing"
+                };
+                (name, image, false, kind)
+            }
+        };
+        let render_key = format!("{cache_key}:{kind}:{name}");
+        let texture = Arc::new(TextureDef::new(name, render_key, image, alpha));
+        if cacheable {
+            store.put(cache_key, texture.clone());
+        }
+        Ok(texture)
+    }
+
     fn get_or_update_inner(
         name: &str,
         update: impl FnOnce() -> Option<RgbaImage>,
@@ -271,35 +369,12 @@ impl TextureStore {
         if let Some(t) = store.get(&cache_key) {
             t.clone()
         } else {
-            let mut image = update();
-            let alpha_kind = match alpha {
-                // Keep channels verbatim, classify Opaque (no premultiply).
-                AlphaHandling::Raw => AlphaKind::Opaque,
-                AlphaHandling::Straight => classify_alpha(image.as_ref()),
-                AlphaHandling::ForceOpaque => {
-                    if let Some(img) = image.as_mut() {
-                        for px in img.pixels_mut() {
-                            px.0[3] = 255;
-                        }
-                    }
-                    AlphaKind::Opaque
-                }
-                AlphaHandling::Classify => {
-                    let kind = classify_alpha(image.as_ref());
-                    if kind != AlphaKind::Opaque {
-                        if let Some(img) = image.as_mut() {
-                            premultiply_alpha(img);
-                        }
-                    }
-                    kind
-                }
-            };
-            let t = Arc::new(TextureDef {
-                name: name.to_string(),
-                cache_key: cache_key.clone(),
-                image: Mutex::new(image),
-                alpha_kind,
-            });
+            let t = Arc::new(TextureDef::new(
+                name.to_string(),
+                cache_key.clone(),
+                update(),
+                alpha,
+            ));
             store.put(cache_key, t.clone());
             t
         }

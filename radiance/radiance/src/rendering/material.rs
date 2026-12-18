@@ -536,6 +536,15 @@ impl MaterialDefBuilder {
 /// shader-side math.
 pub struct SimpleMaterialDef;
 impl SimpleMaterialDef {
+    pub fn from_texture(texture: Arc<TextureDef>) -> MaterialDef {
+        single_texture_material(
+            ShaderProgram::TexturedNoLight,
+            "simple_material",
+            texture,
+            SamplerDef::default(),
+        )
+    }
+
     pub fn create<R: Read>(
         texture_name: &str,
         get_reader: impl FnOnce(&str) -> Option<R>,
@@ -991,6 +1000,14 @@ impl Pal3ActorMaterialDef {
         #[cfg(not(vulkan))]
         let texture = TextureStore::get_or_update(texture_name, load);
 
+        Self::from_texture_with_sampler(texture, sampler)
+    }
+
+    pub fn from_texture(texture: Arc<TextureDef>) -> MaterialDef {
+        Self::from_texture_with_sampler(texture, SamplerDef::default())
+    }
+
+    fn from_texture_with_sampler(texture: Arc<TextureDef>, sampler: SamplerDef) -> MaterialDef {
         single_texture_material(
             ShaderProgram::Pal3Actor,
             "pal3_actor_material",
@@ -1014,6 +1031,10 @@ impl Pal3GeomMaterialDef {
         let texture = TextureStore::get_or_update_straight(texture_name, load);
         #[cfg(not(vulkan))]
         let texture = TextureStore::get_or_update(texture_name, load);
+        Self::from_texture(texture)
+    }
+
+    pub fn from_texture(texture: Arc<TextureDef>) -> MaterialDef {
         single_texture_material(
             ShaderProgram::Pal3Geom,
             "pal3_geom_material",
@@ -1034,6 +1055,10 @@ impl Pal3PropMaterialDef {
         let texture = TextureStore::get_or_update_straight(texture_name, || {
             decode_texture_reader(get_reader(texture_name))
         });
+        Self::from_texture(texture)
+    }
+
+    pub fn from_texture(texture: Arc<TextureDef>) -> MaterialDef {
         single_texture_material(
             ShaderProgram::Pal3Prop,
             "pal3_prop_material",
@@ -1059,6 +1084,11 @@ impl LightMapMaterialDef {
                 }
             })
         });
+        Self::from_pal3_textures(textures)
+    }
+
+    #[cfg(vulkan)]
+    pub fn from_pal3_textures(textures: [Arc<TextureDef>; 2]) -> MaterialDef {
         MaterialDef::builder(ShaderProgram::Pal3Lightmap)
             .debug_name("pal3_lightmap_material")
             .textures_with_samplers(textures.into(), vec![SamplerDef::UI, SamplerDef::DEFAULT])
@@ -1108,6 +1138,10 @@ impl LightMapMaterialDef {
             })
             .collect();
 
+        Self::from_textures(textures, samplers)
+    }
+
+    pub fn from_textures(textures: Vec<Arc<TextureDef>>, samplers: Vec<SamplerDef>) -> MaterialDef {
         MaterialDef::builder(ShaderProgram::TexturedLightmap)
             .debug_name("lightmap_material")
             .textures_with_samplers(textures, samplers)

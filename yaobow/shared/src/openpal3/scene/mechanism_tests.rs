@@ -5421,7 +5421,7 @@ fn shipped_item_previews_load_variant_textures_and_reject_missing_assets() {
         let texture = format!("{folder}/{model}{image}.tga");
         let entity = create_menu_preview(
             &assets.component_factory(),
-            assets.vfs(),
+            assets.texture_source(),
             &format!("{folder}/{model}.pol"),
             Some(&texture),
         )
@@ -5453,7 +5453,7 @@ fn shipped_item_previews_load_variant_textures_and_reject_missing_assets() {
     assert!(
         create_menu_preview(
             &assets.component_factory(),
-            assets.vfs(),
+            assets.texture_source(),
             "/missing.pol",
             Some("/missing.tga")
         )
@@ -5462,7 +5462,7 @@ fn shipped_item_previews_load_variant_textures_and_reject_missing_assets() {
     assert!(
         create_menu_preview(
             &assets.component_factory(),
-            assets.vfs(),
+            assets.texture_source(),
             "/basedata/basedata/Item/MB/MB.pol",
             Some("/missing.tga")
         )
@@ -5471,7 +5471,7 @@ fn shipped_item_previews_load_variant_textures_and_reject_missing_assets() {
     for model in ["Lineup/wl.pol", "SWORD/Data/Sword.pol"] {
         let entity = create_menu_preview(
             &assets.component_factory(),
-            assets.vfs(),
+            assets.texture_source(),
             &format!("/basedata/basedata/ui/GameMainUI/{model}"),
             None,
         )

@@ -26,6 +26,7 @@ use super::loaders::sce_loader::SceFile;
 use super::loaders::sce_loader::sce_load_from_file;
 use super::loaders::scn_loader::{ScnFile, scn_load_from_file};
 use super::loaders::stats::StatsData;
+use super::loaders::texture::TextureSource;
 use super::scene::ScnScene;
 use super::scene::create_cvd_entity_from_open_file;
 use super::scene::create_mv3_animation_from_open_file;
@@ -58,6 +59,9 @@ pub struct AssetManager {
     snd_path: PathBuf,
     basedata_path: PathBuf,
     vfs: Rc<MiniFs>,
+    // Runtime mounts are fixed for this manager; editor previews use the
+    // unscoped loaders so a live overlay can change the selected extension.
+    texture_scope: u64,
     stats_data: OnceCell<Rc<StatsData>>,
     scene_names: OnceCell<Rc<SceneNames>>,
     combat_effect_links: OnceCell<Rc<EffectLinks>>,
@@ -88,6 +92,7 @@ impl AssetManager {
             movie_effect_path: PathBuf::from("/movie/movie/2deffect"),
             snd_path: PathBuf::from("/snd"),
             vfs,
+            texture_scope: TextureSource::new_scope(),
             stats_data: OnceCell::new(),
             scene_names: OnceCell::new(),
             combat_effect_links: OnceCell::new(),
@@ -97,6 +102,10 @@ impl AssetManager {
 
     pub fn vfs(&self) -> &MiniFs {
         &self.vfs
+    }
+
+    pub(super) fn texture_source(&self) -> TextureSource<'_> {
+        TextureSource::new(&self.vfs, Some(self.texture_scope))
     }
 
     pub fn game(&self) -> GameType {
@@ -533,7 +542,7 @@ impl AssetManager {
                 return Some(
                     create_pol_entity_from_open_file(
                         &self.factory,
-                        &self.vfs,
+                        self.texture_source(),
                         path,
                         file,
                         format!("OBJECT_{}", index),
@@ -568,7 +577,7 @@ impl AssetManager {
                 return Some(
                     create_cvd_entity_from_open_file(
                         self.factory.clone(),
-                        &self.vfs,
+                        self.texture_source(),
                         path,
                         file,
                         format!("OBJECT_{}", index),
@@ -593,7 +602,7 @@ impl AssetManager {
         Some(
             create_pol_entity_from_open_file(
                 &self.factory,
-                &self.vfs,
+                self.texture_source(),
                 &path,
                 file,
                 format!("OBJECT_{}", index),
@@ -614,7 +623,7 @@ impl AssetManager {
         Some(
             create_cvd_entity_from_open_file(
                 self.factory.clone(),
-                &self.vfs,
+                self.texture_source(),
                 &path,
                 file,
                 format!("OBJECT_{}", index),
