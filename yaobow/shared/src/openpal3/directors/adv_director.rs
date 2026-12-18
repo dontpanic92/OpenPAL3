@@ -568,6 +568,15 @@ impl AdventureDirector {
         self.props.borrow().ghost_hunt.is_some()
     }
 
+    #[cfg(feature = "agent")]
+    pub(crate) fn is_climbing(&self) -> bool {
+        self.props
+            .borrow()
+            .scene_manager
+            .scn_scene()
+            .is_some_and(|scene| scene.inner::<crate::openpal3::scene::ScnScene>().climb_in_progress())
+    }
+
     /// Resolve the currently-controlled role entity (player slot
     /// returned by `GlobalState::role_controlled`). `None` when no
     /// scene is mounted or the role cannot be resolved.
@@ -1886,10 +1895,16 @@ impl AdventureDirectorProps {
                 self.sce_vm.call_proc(proc_id);
             }
             if !adv_enabled || scene.mechanism_input_locked() {
-                if game == crate::GameType::PAL3
-                    && let Some((entity, _)) = player
-                {
-                    scene.update_locked_camera(entity.transform().borrow().position(), delta_sec);
+                if let Some((entity, _)) = player {
+                    let position = entity.transform().borrow().position();
+                    if game == crate::GameType::PAL3 {
+                        scene.update_locked_camera(position, delta_sec);
+                    } else if adv_enabled
+                        && scene.climb_in_progress()
+                        && !scene.treasure_mouse_active()
+                    {
+                        self.update_legacy_camera(position);
+                    }
                 }
                 return None;
             }
@@ -2118,15 +2133,7 @@ impl AdventureDirectorProps {
                 let stick = if stick.abs() < 0.1 { 0. } else { stick };
                 scn.update_player_camera(position, delta_sec, turn, stick);
             } else {
-                self.scene_manager
-                    .scene()
-                    .unwrap()
-                    .camera_mut()
-                    .transform_mut()
-                    .set_position(&Vec3::new(400., 400., 400.))
-                    .rotate_axis_angle(&Vec3::UP, self.camera_rotation)
-                    .translate(&position)
-                    .look_at(&position);
+                self.update_legacy_camera(position);
             }
         }
         let proc_id_opt = {
@@ -2153,10 +2160,7 @@ impl AdventureDirectorProps {
                 debug!("New proc triggerd: {}", proc_id);
                 self.sce_vm.call_proc(proc_id);
             }
-            if scene_rc
-                .inner::<crate::openpal3::scene::ScnScene>()
-                .mechanism_input_locked()
-            {
+            if trigger_proc_id.is_some() {
                 return None;
             }
 
@@ -2196,5 +2200,17 @@ impl AdventureDirectorProps {
         }
 
         None
+    }
+
+    fn update_legacy_camera(&self, position: Vec3) {
+        self.scene_manager
+            .scene()
+            .unwrap()
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(400., 400., 400.))
+            .rotate_axis_angle(&Vec3::UP, self.camera_rotation)
+            .translate(&position)
+            .look_at(&position);
     }
 }

@@ -7944,6 +7944,147 @@ pub(super) fn node(id: u16, kind: u16, target: u16) -> ScnNode {
     }
 }
 
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_ladders_approach_climb_and_land() {
+    use crate::GameType::{PAL3, PAL3A};
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    for (game, path, map, block, start_cell, end_cell, end_layer, clip) in [
+        (
+            PAL3,
+            "PAL3_ASSET_PATH",
+            "m02",
+            "1",
+            (236, 50),
+            (230, 50),
+            0,
+            "c05",
+        ),
+        (
+            PAL3,
+            "PAL3_ASSET_PATH",
+            "m02",
+            "1",
+            (230, 50),
+            (236, 50),
+            0,
+            "c052",
+        ),
+        (
+            PAL3,
+            "PAL3_ASSET_PATH",
+            "m08",
+            "1a",
+            (49, 38),
+            (45, 48),
+            1,
+            "c05",
+        ),
+        (
+            PAL3A,
+            "PAL3A_ASSET_PATH",
+            "m12",
+            "1",
+            (54, 202),
+            (54, 191),
+            1,
+            "c05",
+        ),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::path::Path::new(&std::env::var(path).unwrap()),
+                None,
+            )),
+            game,
+        ));
+        let root = assets.load_scn(map, block);
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        component.on_loading();
+        let component = component.query_interface::<IScnSceneComponent>().unwrap();
+        let scene = component.inner::<ScnScene>();
+        let player = scene.get_role_entity(0).unwrap();
+        let controller = super::RoleController::get_role_controller(player.clone()).unwrap();
+        let controller = controller.inner::<super::RoleController>();
+        controller.set_active(true);
+        player.load();
+        let mut start = scene.nav().role_grid_position(0, start_cell).unwrap();
+        start.y += 1.;
+        player.transform().borrow_mut().set_position(&start);
+        controller.sync_external_position(start);
+        scene.set_mechanism_player(Some((player.clone(), 0)));
+        assert_eq!(
+            scene.interact_world(0, &start, 0),
+            Some(None),
+            "{map}/{block}"
+        );
+        assert!(
+            scene.mechanism_input_locked(),
+            "{map}/{block}: {:?}",
+            scene.take_mechanism_notices()
+        );
+        assert_eq!(
+            Vec3::sub(&player.transform().borrow().position(), &start).norm2(),
+            0.
+        );
+        assert_eq!(scene.interact_world(0, &start, 0), Some(None));
+
+        let dt = 1. / 60.;
+        let mut saw_vertical_step = false;
+        for _ in 0..1200 {
+            let before = player.transform().borrow().position();
+            let was_climbing = controller.active_animation_name() == clip;
+            scene.update_mechanisms(dt);
+            player.update(dt);
+            if !scene.mechanism_input_locked() {
+                break;
+            }
+            assert_eq!(controller.nav_layer(), 0, "{map}/{block}");
+            let after = player.transform().borrow().position();
+            if was_climbing && ((after.y - before.y).abs() - 40. * dt).abs() < 0.001 {
+                assert_eq!((after.x, after.z), (before.x, before.z));
+                assert_eq!((after.y - before.y).is_sign_positive(), clip == "c05");
+                saw_vertical_step = true;
+            }
+        }
+        assert!(
+            saw_vertical_step,
+            "{path} {map}/{block}: {}",
+            controller.active_animation_name()
+        );
+        assert!(!scene.mechanism_input_locked(), "{map}/{block}");
+        assert_eq!(controller.nav_layer(), end_layer, "{map}/{block}");
+        let landed = player.transform().borrow().position();
+        let destination = scene.nav().role_grid_position(end_layer, end_cell).unwrap();
+        assert_eq!((landed.x, landed.z), (destination.x, destination.z));
+        assert_eq!(
+            landed.y,
+            scene.nav().role_ground_height(end_layer, &landed) + 1.
+        );
+        assert!(
+            (landed.y - start.y).abs() > 25.,
+            "{map}/{block}: {start:?} -> {landed:?}"
+        );
+    }
+}
+
+#[test]
+fn scripted_ladder_uses_the_world_interaction_and_respects_activity() {
+    let mut ladder = node(3, 15, u16::MAX);
+    ladder.position = Vec3::new(30., 80., 30.);
+    ladder.sce_proc_id = 105;
+    let scene = scene(vec![ladder]);
+    let position = Vec3::new(10., 80., 10.);
+    cache_player(&scene, position);
+    assert_eq!(scene.interact_world(0, &position, 0), Some(Some(105)));
+    assert!(!scene.mechanism_input_locked());
+    assert_eq!(scene.interact_world(1, &position, 0), None);
+    scene.get_root_object(3).unwrap().set_visible(false);
+    assert_eq!(scene.interact_world(0, &position, 0), None);
+}
+
 fn scene(nodes: Vec<ScnNode>) -> ScnScene {
     scene_with_nav(
         nodes,

@@ -6,11 +6,12 @@ use super::{
         SwitchInteraction, SwitchPhase, TransportPhase,
     },
     script_footprint::{ScriptPathBox, script_box_size},
-    script_movement::{ScriptFollowPath, ScriptFollowPlanner},
+    script_movement::{ScriptFollowPath, ScriptFollowPlanner, ScriptStraight},
     script_object_queue::{ScriptObjectEvent, ScriptObjectQueue, ScriptObjectTask},
     script_path::{
         ScriptInitialLayer, ScriptInitialNavigation, ScriptLoadedModel, ScriptMutableNavigation,
-        ScriptPathCell, ScriptPathObject, ScriptSavedRecord, script_polygon_contains,
+        ScriptPathCell, ScriptPathObject, ScriptSavedRecord, script_line_visible,
+        script_polygon_contains,
     },
     script_route::ScriptRoute,
 };
@@ -46,6 +47,7 @@ pub struct ScnScene {
     aabb_triggers: RefCell<Vec<SceAabbTrigger>>,
     item_triggers: RefCell<Vec<SceItemTrigger>>,
     ladder_triggers: RefCell<Vec<LadderTrigger>>,
+    climb: RefCell<Option<LadderClimb>>,
     mechanisms: RefCell<Vec<Mechanism>>,
     mechanism_procs: RefCell<Vec<u32>>,
     pickup_rewards: RefCell<Vec<(i32, i32)>>,
@@ -92,6 +94,7 @@ impl IComponentImpl for ScnScene {
         self.emitters.take();
         self.source_role_entities.borrow_mut().fill(None);
         self.adventure_camera.borrow_mut().take();
+        self.climb.borrow_mut().take();
         for queue in self.script_object_queues.borrow_mut().iter_mut() {
             queue.clear();
         }
@@ -141,6 +144,7 @@ impl ScnScene {
             aabb_triggers: RefCell::new(vec![]),
             item_triggers: RefCell::new(vec![]),
             ladder_triggers: RefCell::new(vec![]),
+            climb: RefCell::new(None),
             mechanisms: RefCell::new(mechanisms),
             mechanism_procs: RefCell::new(vec![]),
             pickup_rewards: RefCell::new(vec![]),
@@ -1028,21 +1032,25 @@ impl ScnScene {
     }
 
     pub fn mechanism_input_locked(&self) -> bool {
-        self.mechanisms.borrow().iter().any(|m| {
-            m.action_locked()
-                || m.state.interaction.is_some()
-                || m.pickup()
-                    .is_some_and(|p| p.interaction.is_some() || p.waiting_for_script)
-                || m.state
-                    .chest
-                    .as_ref()
-                    .is_some_and(|c| !matches!(c.phase, ChestPhase::Closed | ChestPhase::Opened))
-                || m.transport().is_some_and(|p| {
-                    !matches!(p.phase, TransportPhase::Start | TransportPhase::End)
-                        && p.rider.is_some()
-                        || p.approach.is_some()
-                })
-        })
+        self.climb.borrow().is_some()
+            || self.mechanisms.borrow().iter().any(|m| {
+                m.action_locked()
+                    || m.state.interaction.is_some()
+                    || m.pickup()
+                        .is_some_and(|p| p.interaction.is_some() || p.waiting_for_script)
+                    || m.state.chest.as_ref().is_some_and(|c| {
+                        !matches!(c.phase, ChestPhase::Closed | ChestPhase::Opened)
+                    })
+                    || m.transport().is_some_and(|p| {
+                        !matches!(p.phase, TransportPhase::Start | TransportPhase::End)
+                            && p.rider.is_some()
+                            || p.approach.is_some()
+                    })
+            })
+    }
+
+    pub(crate) fn climb_in_progress(&self) -> bool {
+        self.climb.borrow().is_some()
     }
 
     fn capture_platform_rider(&self, mechanism: &mut Mechanism) {
@@ -1127,7 +1135,13 @@ impl ScnScene {
         }
         // Native 420cd0 selects the nearest eligible object, retaining source order on ties.
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-        for (index, _) in candidates {
+        let ladder = self.climb_candidate(layer, position);
+        for (index, distance) in candidates {
+            if let Some((node, ladder_distance)) = ladder
+                && ladder_distance < distance
+            {
+                return Some(self.begin_climb(node, layer, *position));
+            }
             let mechanism = &mut mechanisms[index];
             mechanism.active = true;
             if mechanism.kind == 29 {
@@ -1337,7 +1351,7 @@ impl ScnScene {
                 }
             }
         }
-        None
+        ladder.map(|(node, _)| self.begin_climb(node, layer, *position))
     }
 
     fn mechanism_approach_target(&self, mechanism: &Mechanism, position: &Vec3) -> Vec3 {
@@ -1374,6 +1388,7 @@ impl ScnScene {
     }
 
     pub fn update_mechanisms(&self, delta_sec: f32) -> Vec<u32> {
+        self.update_climb(delta_sec);
         if let Some(Some(bee)) = self.bee.get() {
             bee.borrow_mut().update(delta_sec);
         }
@@ -2929,8 +2944,219 @@ impl ScnScene {
             .or_else(|| self.interact_mechanism(layer, position))
     }
 
+    fn climb_candidate(&self, layer: usize, position: &Vec3) -> Option<(&ScnNode, f32)> {
+        if !self.asset_mgr.game().is_pal3_family() {
+            return None;
+        }
+        let player = self.mechanism_player.borrow();
+        let (player, _) = player.as_ref()?;
+        let transform = player.transform();
+        let transform = transform.borrow();
+        let matrix = transform.matrix();
+        let forward = Vec3::normalized(&Vec3::new(-matrix[0][2], 0., -matrix[2][2]));
+        let live = self.script_mutable_navigation().ok();
+        let models = self.script_object_models.borrow();
+        let (node, distance, radius) = self
+            .scn_file
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, node)| {
+                if node.node_type != ScnNodeTypes::LADDER
+                    || node.nav_layer as u8 as usize != layer
+                    || node.remaining_triggers == 0
+                    || !live.as_ref().and_then(|nav| nav.object(slot)).map_or_else(
+                        || {
+                            self.get_root_object(node.index as i32)
+                                .map_or(node.active != 0, |entity| entity.visible())
+                        },
+                        |object| object.predicate.active,
+                    )
+                {
+                    return None;
+                }
+                let offset = Vec3::new(
+                    node.position.x - position.x,
+                    0.,
+                    node.position.z - position.z,
+                );
+                let distance = offset.norm2();
+                if distance > (0.87_f32 * 500.).powi(2)
+                    || (distance >= 96_f32.powi(2)
+                        && Vec3::dot(&forward, &offset) <= 0.87 * distance.sqrt())
+                {
+                    return None;
+                }
+                let radius = models[slot]
+                    .as_ref()
+                    .and_then(|model| model.bounds.as_ref())
+                    .map_or(1., |bounds| 0.5 * bounds.size.x.hypot(bounds.size.z));
+                Some((node, distance, radius))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (distance < radius * radius + 10000.).then_some((node, distance))
+    }
+
+    fn begin_climb(&self, node: &ScnNode, layer: usize, position: Vec3) -> Option<u32> {
+        if node.sce_proc_id != 0 {
+            return Some(node.sce_proc_id);
+        }
+        if self.try_begin_climb(node, layer, position).is_none() {
+            self.mechanism_notices.borrow_mut().push("距离太远".into());
+        }
+        None
+    }
+
+    fn try_begin_climb(&self, node: &ScnNode, layer: usize, position: Vec3) -> Option<()> {
+        let player = self.mechanism_player.borrow();
+        let (player, _) = player.as_ref()?;
+        let controller = RoleController::get_role_controller(player.clone())?;
+        let controller = controller.inner::<RoleController>();
+        let switch_layer = node.ladder_switch_layer != 0;
+        let a = self
+            .nav
+            .role_grid_position(if switch_layer { 0 } else { layer }, node.ladder_nav_coord1)?;
+        let b = self
+            .nav
+            .role_grid_position(if switch_layer { 1 } else { layer }, node.ladder_nav_coord2)?;
+        let (source, target) = if (a.y - position.y).abs() < (b.y - position.y).abs() {
+            (node.ladder_nav_coord1, b)
+        } else {
+            (node.ladder_nav_coord2, a)
+        };
+        let start = self.nav.role_cell(layer, &position)?;
+        let visible = self
+            .script_live_line_visible(layer, start, source)
+            .unwrap_or_else(|_| {
+                script_line_visible(start, source, |(x, z)| {
+                    let point = self.nav.get(layer, x, z)?;
+                    Some(ScriptPathCell::from_object(
+                        point.distance_to_border as u8,
+                        None,
+                    ))
+                })
+            });
+        if !visible {
+            return None;
+        }
+        let yaw = (node.rotation + 180.).to_radians();
+        let (sin, cos) = yaw.sin_cos();
+        let facing = Vec3::new(sin, 0., cos);
+        // Only the approach uses the model anchor; the exit goes to the opposite NAV cell.
+        let anchor = Vec3::new(node.position.x - 24. * sin, 0., node.position.z - 24. * cos);
+        let ascending = target.y > position.y;
+        let physical = Vec3::new(position.x, 0., position.z);
+        let approach = ScriptStraight::request(physical, anchor).ok()?;
+        controller.stop_script_work();
+        let speed = controller.script_speed_force(1).0;
+        if approach.is_some() {
+            controller.walk();
+        }
+        *self.climb.borrow_mut() = Some(LadderClimb {
+            player: player.clone(),
+            layer,
+            landing_layer: if switch_layer {
+                usize::from(ascending)
+            } else {
+                layer
+            },
+            target,
+            facing,
+            ascending,
+            speed,
+            phase: ClimbPhase::Approach(approach),
+        });
+        Some(())
+    }
+
+    fn update_climb(&self, delta_sec: f32) {
+        let mut work = self.climb.borrow_mut();
+        let Some(climb) = work.as_mut() else { return };
+        let Some(controller) = RoleController::get_role_controller(climb.player.clone()) else {
+            *work = None;
+            return;
+        };
+        let controller = controller.inner::<RoleController>();
+        if !controller.is_active() {
+            *work = None;
+            return;
+        }
+        let transform = climb.player.transform();
+        let mut transform = transform.borrow_mut();
+        let mut position = transform.position();
+        match &climb.phase {
+            ClimbPhase::Approach(approach) => {
+                let physical = Vec3::new(position.x, 0., position.z);
+                let walking = approach.as_ref().filter(|walk| !walk.reached(physical));
+                if let Some(walk) = walking {
+                    let velocity = walk.desired_velocity(physical, climb.speed);
+                    position = Vec3::add(&position, &Vec3::scalar_mul(delta_sec, &velocity));
+                    let height = self.nav.role_ground_height(climb.layer, &position) + 1.;
+                    if (position.y - height).abs() <= 20. {
+                        position.y = height;
+                    }
+                    let facing = Vec3::add(&position, &velocity);
+                    transform.set_position(&position).look_at(&facing);
+                } else {
+                    if let Some(walk) = approach {
+                        position.x = walk.target().x;
+                        position.z = walk.target().z;
+                        position.y = self.nav.role_ground_height(climb.layer, &position) + 1.;
+                    }
+                    let facing = Vec3::add(&position, &climb.facing);
+                    transform.set_position(&position).look_at(&facing);
+                    climb.phase = ClimbPhase::Vertical;
+                    drop(transform);
+                    controller.sync_carried_position(position);
+                    controller.try_play_anim(
+                        if climb.ascending { "c05" } else { "c052" },
+                        RoleAnimationRepeatMode::Loop,
+                    );
+                    return;
+                }
+            }
+            ClimbPhase::Vertical => {
+                position.y += if climb.ascending { 40. } else { -40. } * delta_sec;
+                if (climb.ascending && position.y > climb.target.y)
+                    || (!climb.ascending && position.y < climb.target.y)
+                {
+                    position.y = climb.target.y;
+                    let physical = Vec3::new(position.x, 0., position.z);
+                    let exit = ScriptStraight::request(physical, climb.target)
+                        .ok()
+                        .flatten();
+                    if exit.is_some() {
+                        controller.walk();
+                    }
+                    climb.phase = ClimbPhase::Exit(exit);
+                }
+                transform.set_position(&position);
+            }
+            ClimbPhase::Exit(exit) => {
+                let physical = Vec3::new(position.x, 0., position.z);
+                if let Some(walk) = exit.as_ref().filter(|walk| !walk.reached(physical)) {
+                    let velocity = walk.desired_velocity(physical, climb.speed);
+                    position = Vec3::add(&position, &Vec3::scalar_mul(delta_sec, &velocity));
+                    let facing = Vec3::add(&position, &velocity);
+                    transform.set_position(&position).look_at(&facing);
+                } else {
+                    position = climb.target;
+                    position.y = self.nav.role_ground_height(climb.landing_layer, &position) + 1.;
+                    transform.set_position(&position);
+                    drop(transform);
+                    controller.set_nav_layer(climb.landing_layer);
+                    controller.sync_carried_position(position);
+                    controller.stop_script_work();
+                    *work = None;
+                    return;
+                }
+            }
+        }
+        drop(transform);
+        controller.sync_carried_position(position);
+    }
+
     pub fn test_ladder(&self, layer: usize, coord: &Vec3) -> Option<LadderTestResult> {
-        println!("testing ladder layer {} coord {:?}", layer, coord);
         const D: f32 = 100.;
         let nav_coord = self
             .nav
@@ -4238,7 +4464,10 @@ impl ScnScene {
         }
 
         match obj.node_type {
-            ScnNodeTypes::LADDER | ScnNodeTypes::LADDER2 => {
+            ScnNodeTypes::LADDER | ScnNodeTypes::LADDER2
+                if obj.node_type == ScnNodeTypes::LADDER2
+                    || !self.asset_mgr.game().is_pal3_family() =>
+            {
                 self.ladder_triggers.borrow_mut().push(LadderTrigger {
                     position: obj.position,
                     nav_coord1: obj.ladder_nav_coord1,
@@ -5078,6 +5307,23 @@ pub struct LadderTrigger {
     nav_coord2: (i32, i32),
     switch_layer: bool,
     sce_proc_id: u32,
+}
+
+struct LadderClimb {
+    player: ComRc<IEntity>,
+    layer: usize,
+    landing_layer: usize,
+    target: Vec3,
+    facing: Vec3,
+    ascending: bool,
+    speed: f32,
+    phase: ClimbPhase,
+}
+
+enum ClimbPhase {
+    Approach(Option<ScriptStraight>),
+    Vertical,
+    Exit(Option<ScriptStraight>),
 }
 
 #[allow(dead_code)]

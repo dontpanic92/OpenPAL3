@@ -331,10 +331,17 @@ fn read_scn_node(reader: &mut dyn Read, game: GameType) -> ScnNode {
     let nav_coord_max_z = reader.read_i32::<LittleEndian>().unwrap();
     let node_type = reader.read_u16::<LittleEndian>().unwrap();
     let nav_layer = reader.read_u16::<LittleEndian>().unwrap();
-    let ladder_nav_coord1_x = reader.read_i32::<LittleEndian>().unwrap();
-    let ladder_nav_coord1_z = reader.read_i32::<LittleEndian>().unwrap();
-    let ladder_nav_coord2_x = reader.read_i32::<LittleEndian>().unwrap();
-    let ladder_nav_coord2_z = reader.read_i32::<LittleEndian>().unwrap();
+    let mut read_ladder_coord = || {
+        if game == GameType::PAL3A && node_type == 15 {
+            reader.read_f32::<LittleEndian>().unwrap() as i32
+        } else {
+            reader.read_i32::<LittleEndian>().unwrap()
+        }
+    };
+    let ladder_nav_coord1_x = read_ladder_coord();
+    let ladder_nav_coord1_z = read_ladder_coord();
+    let ladder_nav_coord2_x = read_ladder_coord();
+    let ladder_nav_coord2_z = read_ladder_coord();
     let ladder_switch_layer = reader.read_i32::<LittleEndian>().unwrap();
     let b49 = reader.read_u8_vec(6).unwrap();
     let w66 = reader.read_w_vec(4).unwrap();

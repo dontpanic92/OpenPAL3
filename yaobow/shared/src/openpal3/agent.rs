@@ -297,6 +297,11 @@ fn handle_save_slot(ctx: &Pal3DispatchCtx, params: SlotParams) -> AgentResponse 
             "PAL3 script is running; wait for player control before saving",
         ));
     }
+    if director.is_climbing() {
+        return AgentResponse::err(AgentError::conflict(
+            "PAL3 traversal is in progress; wait for landing before saving",
+        ));
+    }
     if let Some(engine) = ctx.bridge.rendering_engine.borrow().clone() {
         director
             .sce_vm()
