@@ -451,6 +451,42 @@ mod camera_tests {
     }
 
     #[test]
+    fn shipped_sluice_object_moves_decode_in_operand_order() {
+        // M01/1 procedure 500, commands at byte offsets 64 and 148.
+        let mut context = pal3_context(vec![
+            90, 0, 0, 0, 0, 0, 0xc0, 0x3f, 0, 0, 0x8c, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 22, 0, 0, 0,
+            90, 0, 0, 0, 0x0a, 0xd7, 0x23, 0x3c, 0, 0, 0x16, 0x43, 0, 0, 0, 0, 0, 0, 0, 0, 22, 0,
+            0, 0,
+        ]);
+        for (z, duration) in [(-70.0f32, 1.5f32), (150.0, 0.01)] {
+            assert_eq!(
+                context.get_next_cmd().unwrap().debug(),
+                format!(
+                    "SceCommandObjectMove {{ id: 22, offset: Vec3 {{ x: 0.0, y: 0.0, z: {z:?} }}, duration: {duration:?} }}"
+                ),
+            );
+        }
+        assert!(context.get_next_cmd().is_none());
+    }
+
+    #[test]
+    fn shipped_pal3a_water_platform_decodes_without_pal3_vm_overrides() {
+        // M07 procedure 1301 at byte offset 84, followed by SetRunMode.
+        let mut context = pal3_context(vec![
+            90, 0, 0, 0, 0, 0, 0, 0x40, 0xcd, 0xcc, 4, 0x41, 0, 0, 0, 0, 0, 0x40, 0x1c, 0x44, 6, 0,
+            0, 0, 2, 0, 0, 0, 1, 0, 0, 0,
+        ]);
+        context.native_pal3 = false;
+        assert_eq!(
+            context.get_next_cmd().unwrap().debug(),
+            "SceCommandObjectMove { id: 6, offset: Vec3 { x: 625.0, y: 0.0, z: 8.3 }, duration: 2.0 }"
+        );
+        assert_eq!(context.program_counter, 24);
+        assert!(context.get_next_cmd().is_some());
+        assert!(context.get_next_cmd().is_none());
+    }
+
+    #[test]
     fn object_focus_consumes_one_operand_before_the_next_shipped_command() {
         // Q05 procedure 1602: CameraFocusObject(60), then the sound opcode.
         let mut context = pal3_context(vec![251, 0, 0, 0, 60, 0, 0, 0, 79, 0, 0, 0]);
@@ -977,8 +1013,7 @@ impl SceProcContext {
                 )
             }
             90 => {
-                // ObjectMove
-                nop_command!(self, ObjectMove, i32, f32, f32, f32, f32)
+                command!(self, SceCommandObjectMove, id: i32, x: f32, y: f32, z: f32, duration: f32)
             }
             91 => {
                 // FadeInWhite

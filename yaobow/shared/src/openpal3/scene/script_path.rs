@@ -1033,7 +1033,7 @@ impl ScriptMutableNavigation {
         match event {
             ScriptObjectEvent::PassState(value) => object.predicate.pass_state = value != 0,
             ScriptObjectEvent::Activity(value) => object.predicate.active = value != 0,
-            ScriptObjectEvent::Footprint(_) => {
+            ScriptObjectEvent::Footprint(_) | ScriptObjectEvent::MoveFootprint(_) => {
                 bail!("PAL3 queued footprint redraw requires live model-pose ownership")
             }
         }
@@ -1054,7 +1054,7 @@ impl ScriptMutableNavigation {
             ScriptObjectEvent::PassState(_) | ScriptObjectEvent::Activity(_) => {
                 self.apply_object_event(slot, event)
             }
-            ScriptObjectEvent::Footprint(remove) => {
+            ScriptObjectEvent::Footprint(remove) | ScriptObjectEvent::MoveFootprint(remove) => {
                 ensure!(
                     slot < 255,
                     "PAL3 queued footprint slot {slot} exceeds verified range"
@@ -1092,6 +1092,9 @@ impl ScriptMutableNavigation {
                         if remove == 0 { slot as u8 } else { u8::MAX },
                     )?;
                     self.objects[slot].as_mut().unwrap().footprint = Some(footprint);
+                }
+                if event == ScriptObjectEvent::MoveFootprint(0) {
+                    self.objects[slot].as_mut().unwrap().position = position;
                 }
                 Ok(())
             }

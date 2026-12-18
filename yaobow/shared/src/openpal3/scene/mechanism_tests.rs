@@ -5623,6 +5623,201 @@ fn shipped_cvd_loops_switches_and_bridge_deform_and_restore_both_render_passes()
 
 #[test]
 #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_sluice_object_moves_relocate_its_footprint_but_restore_only_its_pose() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    let path = std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH");
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+    ));
+    let load = || {
+        let root = assets.load_scn("m01", "1");
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        component.on_loading();
+        (
+            root,
+            component.query_interface::<IScnSceneComponent>().unwrap(),
+        )
+    };
+    let (_root, component) = load();
+    let scene = component.inner::<ScnScene>();
+    let entity = scene.get_root_object(22).unwrap();
+    let scn = crate::openpal3::loaders::scn_loader::scn_load_from_file(
+        assets.vfs(),
+        "/scene/m01/1.scn",
+        crate::GameType::PAL3,
+    );
+    let slot = scn.nodes.iter().position(|node| node.index == 22).unwrap();
+    let footprint = |scene: &ScnScene| {
+        scene
+            .script_mutable_navigation()
+            .unwrap()
+            .object(slot)
+            .unwrap()
+            .footprint
+            .clone()
+            .unwrap()
+    };
+    let owned_cells = |scene: &ScnScene, bounds: [i32; 4]| {
+        let nav = scene.script_mutable_navigation().unwrap();
+        let grid = nav.grid(nav.object(slot).unwrap().layer).unwrap();
+        let [x1, z1, x2, z2] = bounds;
+        (z1..=z2)
+            .flat_map(|z| (x1..=x2).map(move |x| (x, z)))
+            .filter(|&cell| grid.object_at(cell) == Some(slot as u8))
+            .collect::<Vec<_>>()
+    };
+    let assert_z = |z: f32| assert!((entity.transform().borrow().position().z - z).abs() < 0.001);
+    assert!(
+        scene
+            .script_mutable_navigation()
+            .unwrap()
+            .object(slot)
+            .unwrap()
+            .footprint
+            .is_none()
+    );
+    scene
+        .move_script_object(22, Vec3::new(0., 0., -70.), 1.5)
+        .unwrap();
+    let initial = footprint(scene);
+    assert!(owned_cells(scene, initial.bounds).is_empty());
+    scene.update_mechanisms(0.75);
+    assert_z(492.02795);
+    assert!(owned_cells(scene, initial.bounds).is_empty());
+    scene.update_mechanisms(0.75);
+    assert_z(457.02795);
+    let first = footprint(scene);
+    assert_ne!(initial, first);
+    assert!(!owned_cells(scene, first.bounds).is_empty());
+
+    scene
+        .move_script_object(22, Vec3::new(0., 0., 150.), 0.01)
+        .unwrap();
+    assert!(owned_cells(scene, first.bounds).is_empty());
+    scene.update_mechanisms(0.02);
+    scene.update_mechanisms(0.1);
+    assert_z(607.02795);
+    let settled = footprint(scene);
+    let cells = owned_cells(scene, settled.bounds);
+    assert!(!cells.is_empty());
+
+    let mut saved = PersistentState::new("OpenPAL3".into());
+    scene.snapshot_mechanisms(&mut saved);
+    let saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (_restored_root, restored_component) = load();
+    let restored = restored_component.inner::<ScnScene>();
+    restored.restore_mechanisms(&saved);
+    restored.update_mechanisms(0.1);
+    assert!(
+        (restored
+            .get_root_object(22)
+            .unwrap()
+            .transform()
+            .borrow()
+            .position()
+            .z
+            - 607.02795)
+            .abs()
+            < 0.001
+    );
+    // Kind 31 has no initial footprint, and the final native pose restore does not rasterize it.
+    assert!(owned_cells(restored, settled.bounds).is_empty());
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_water_platform_moves_and_toggles_its_idle_phase() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    use radiance::comdef::IEntity;
+    let path = std::env::var("PAL3A_ASSET_PATH").expect("PAL3A_ASSET_PATH");
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+        crate::GameType::PAL3A,
+    ));
+    let load = || {
+        let root = assets.load_scn("m07", "1");
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        component.on_loading();
+        (
+            root,
+            component.query_interface::<IScnSceneComponent>().unwrap(),
+        )
+    };
+    let (_root, component) = load();
+    let scene = component.inner::<ScnScene>();
+    let entity = scene.get_root_object(6).unwrap();
+    let initial = entity.transform().borrow().position();
+    let offset = Vec3::new(625., 0., 8.3);
+    let expected = Vec3::add(&initial, &offset);
+    let assert_position = |entity: &crosscom::ComRc<IEntity>, expected: Vec3| {
+        assert!(Vec3::sub(&entity.transform().borrow().position(), &expected).norm() < 0.001);
+    };
+    let passable = || {
+        scene
+            .script_mutable_navigation()
+            .unwrap()
+            .object(5)
+            .unwrap()
+            .predicate
+            .pass_state
+    };
+    let footprint_cell = || {
+        let nav = scene.script_mutable_navigation().unwrap();
+        let [x1, z1, x2, z2] = nav.object(5).unwrap().footprint.as_ref().unwrap().bounds;
+        ((x1 + x2) / 2, (z1 + z2) / 2)
+    };
+    let owner = |cell| {
+        scene
+            .script_mutable_navigation()
+            .unwrap()
+            .grid(0)
+            .unwrap()
+            .object_at(cell)
+    };
+    let original_cell = footprint_cell();
+    assert_eq!(scene.node_wait_state(6).unwrap().state, 0);
+    assert!(!passable());
+    assert_eq!(owner(original_cell), Some(5));
+    scene.move_script_object(6, offset, 2.).unwrap();
+    assert_eq!(scene.node_wait_state(6).unwrap().state, 2);
+    assert!(passable());
+    assert_ne!(owner(original_cell), Some(5));
+    scene.update_mechanisms(1.);
+    assert_position(
+        &entity,
+        Vec3::add(&initial, &Vec3::scalar_mul(0.5, &offset)),
+    );
+    scene.update_mechanisms(1.);
+    scene.update_mechanisms(0.1);
+    assert_position(&entity, expected);
+    assert_eq!(owner(footprint_cell()), Some(5));
+    assert_ne!(owner(original_cell), Some(5));
+
+    let mut saved = PersistentState::new("OpenPAL3A".into());
+    scene.snapshot_mechanisms(&mut saved);
+    let (_restored_root, restored_component) = load();
+    let restored = restored_component.inner::<ScnScene>();
+    restored.restore_mechanisms(&saved);
+    restored.update_mechanisms(0.1);
+    assert_position(&restored.get_root_object(6).unwrap(), expected);
+    assert_eq!(restored.node_wait_state(6).unwrap().state, 2);
+
+    scene
+        .move_script_object(6, Vec3::scalar_mul(-1., &offset), 2.)
+        .unwrap();
+    assert_eq!(scene.node_wait_state(6).unwrap().state, 0);
+    assert!(
+        passable(),
+        "both phase transitions set the native pass byte"
+    );
+    scene.update_mechanisms(2.);
+    assert_position(&entity, initial);
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
 fn shipped_chest_world_interaction_settles_and_releases_control() {
     use crate::openpal3::comdef::IScnSceneComponent;
     let path = std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH");

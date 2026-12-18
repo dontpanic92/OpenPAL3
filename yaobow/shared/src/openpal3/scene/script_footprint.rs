@@ -31,16 +31,18 @@ pub enum ScriptPathFootprintShape {
 }
 
 impl ScriptPathBox {
-    pub(super) fn for_pal3_effect(name: &str) -> Option<Self> {
-        // Model-kind 4 virtual box getters: 4bd9c0, 4bf6c0, and 4b81a0.
+    pub(super) fn for_scene_effect(node: &ScnNode, game: crate::GameType) -> Option<Self> {
+        use crate::GameType::{PAL3, PAL3A};
         let mut transform = Mat44::new_identity();
-        let size = match name {
-            "+0" => {
+        // PAL3A takes the effect class from SCN +0x19c and swaps the class 1/2 box sizes.
+        // Box getters: PAL3 4bd9c0/4bf6c0/4b81a0; PAL3A 4adbb9/4a9e93/4af4da.
+        let size = match (game, node.name.as_str(), node.b.get(..4)) {
+            (PAL3, "+0", _) | (PAL3A, _, Some([0, 0, 0, 0])) => {
                 transform[1][3] = 40.;
                 Vec3::new(60., 48., 48.)
             }
-            "+1" => Vec3::new(40., 60., 40.),
-            "+2" => Vec3::new(48., 60., 48.),
+            (PAL3, "+1", _) | (PAL3A, _, Some([2, 0, 0, 0])) => Vec3::new(40., 60., 40.),
+            (PAL3, "+2", _) | (PAL3A, _, Some([1, 0, 0, 0])) => Vec3::new(48., 60., 48.),
             _ => return None,
         };
         Some(Self { transform, size })

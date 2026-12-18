@@ -1,16 +1,28 @@
 use anyhow::{Result, bail, ensure};
+use radiance::math::Vec3;
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScriptObjectTask {
+    MoveFootprint(u32),
     Footprint(u32),
     PassState(u32),
     Activity(u32),
-    Wait { duration: f32, elapsed: f32 },
+    Wait {
+        duration: f32,
+        elapsed: f32,
+    },
+    Move {
+        start: [f32; 3],
+        end: [f32; 3],
+        duration: f32,
+        elapsed: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScriptObjectEvent {
+    MoveFootprint(u32),
     Footprint(u32),
     PassState(u8),
     Activity(u8),
@@ -24,7 +36,11 @@ pub struct ScriptObjectQueue {
 
 impl ScriptObjectQueue {
     pub fn push(&mut self, task: ScriptObjectTask) -> Result<()> {
-        if let ScriptObjectTask::Wait { duration, elapsed } = task {
+        if let ScriptObjectTask::Wait { duration, elapsed }
+        | ScriptObjectTask::Move {
+            duration, elapsed, ..
+        } = task
+        {
             ensure!(
                 duration.is_finite() && duration >= 0. && elapsed.is_finite() && elapsed >= 0.,
                 "Unverified PAL3 object wait clock"
@@ -52,9 +68,10 @@ impl ScriptObjectQueue {
         while let Some(task) = self.tasks.front() {
             let event = match *task {
                 ScriptObjectTask::Footprint(value) => ScriptObjectEvent::Footprint(value),
+                ScriptObjectTask::MoveFootprint(value) => ScriptObjectEvent::MoveFootprint(value),
                 ScriptObjectTask::PassState(value) => ScriptObjectEvent::PassState(value as u8),
                 ScriptObjectTask::Activity(value) => ScriptObjectEvent::Activity(value as u8),
-                ScriptObjectTask::Wait { .. } => break,
+                ScriptObjectTask::Wait { .. } | ScriptObjectTask::Move { .. } => break,
             };
             apply(event)?;
             self.tasks.pop_front();
@@ -62,6 +79,56 @@ impl ScriptObjectQueue {
         Ok(())
     }
 
+    pub fn push_move(&mut self, start: Vec3, end: Vec3, duration: f32) -> Result<()> {
+        let start = [start.x, start.y, start.z];
+        let end = [end.x, end.y, end.z];
+        ensure!(
+            duration.is_finite()
+                && duration >= 0.
+                && start.into_iter().chain(end).all(f32::is_finite),
+            "Invalid PAL3 object move"
+        );
+        self.tasks.extend([
+            ScriptObjectTask::MoveFootprint(1),
+            ScriptObjectTask::Move {
+                start,
+                end,
+                duration,
+                elapsed: 0.,
+            },
+            ScriptObjectTask::MoveFootprint(0),
+        ]);
+        Ok(())
+    }
+
+    pub fn advance_move(&mut self, delta_sec: f32) -> Option<(Vec3, bool)> {
+        let ScriptObjectTask::Move {
+            start,
+            end,
+            duration,
+            elapsed,
+        } = self.tasks.front_mut()?
+        else {
+            return None;
+        };
+        let sum = f64::from(*elapsed) + f64::from(delta_sec);
+        let complete = sum >= f64::from(*duration);
+        // Avoid the native 0/0 for a zero-duration task.
+        let position = if complete {
+            Vec3::from(*end)
+        } else {
+            *elapsed = sum as f32;
+            let t = f64::from(*elapsed / *duration) * f64::from(std::f32::consts::PI);
+            let weight = (1. - t.cos()) * 0.5;
+            Vec3::from(std::array::from_fn(|i| {
+                ((1. - weight) * f64::from(start[i]) + weight * f64::from(end[i])) as f32
+            }))
+        };
+        if complete {
+            self.tasks.pop_front();
+        }
+        Some((position, complete))
+    }
     /// Native 42f460 advances one wait, discards overshoot, then resumes 42ebe0.
     pub fn advance_wait(
         &mut self,
@@ -92,6 +159,102 @@ impl ScriptObjectQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_completion_drains_footprints_without_spending_overshoot_on_next_move() {
+        let mut queue = ScriptObjectQueue::default();
+        let start = Vec3::new(1., 2., 3.);
+        let end = Vec3::new(21., -13., 7.);
+        queue.push_move(start, end, 2.).unwrap();
+        queue.push_move(start, Vec3::new(0., 0., 0.), 1.).unwrap();
+        let mut events = Vec::new();
+        let mut record = |event| {
+            events.push(event);
+            Ok(())
+        };
+        queue.drain(&mut record).unwrap();
+        let (position, complete) = queue.advance_move(0.5).unwrap();
+        assert!(!complete);
+        assert!((position.x - 3.9289322).abs() < 0.00001);
+        let (position, complete) = queue.advance_move(9.).unwrap();
+        assert!(complete);
+        assert_eq!(position.x, end.x);
+        queue.drain(&mut record).unwrap();
+        assert_eq!(
+            events,
+            [
+                ScriptObjectEvent::MoveFootprint(1),
+                ScriptObjectEvent::MoveFootprint(0),
+                ScriptObjectEvent::MoveFootprint(1),
+            ]
+        );
+        let (position, complete) = queue.advance_move(0.).unwrap();
+        assert!(!complete);
+        assert_eq!(position.x, start.x);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_OBJECT_MOVE_ORACLE from the original x86 task"]
+    fn native_object_move_oracle_replay() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            start: [f32; 3],
+            end: [f32; 3],
+            duration: f32,
+            steps: Vec<Step>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Step {
+            delta: f32,
+            position: [f32; 3],
+            complete: bool,
+        }
+        let path = std::env::var("PAL3_OBJECT_MOVE_ORACLE").unwrap();
+        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let mut queue = ScriptObjectQueue::default();
+            queue
+                .push_move(Vec3::from(case.start), Vec3::from(case.end), case.duration)
+                .unwrap();
+            queue
+                .drain(|event| {
+                    assert_eq!(event, ScriptObjectEvent::MoveFootprint(1));
+                    Ok(())
+                })
+                .unwrap();
+            let mut settled = false;
+            for step in case.steps {
+                if settled {
+                    assert!(step.complete);
+                    assert!(queue.advance_move(step.delta).is_none());
+                    continue;
+                }
+                let (position, complete) = queue.advance_move(step.delta).unwrap();
+                for (got, expected) in [position.x, position.y, position.z]
+                    .into_iter()
+                    .zip(step.position)
+                {
+                    assert!(
+                        (got - expected).abs() <= 0.000001 * expected.abs().max(1.),
+                        "{got} vs {expected}"
+                    );
+                }
+                assert_eq!(complete, step.complete);
+                if complete {
+                    queue
+                        .drain(|event| {
+                            assert_eq!(event, ScriptObjectEvent::MoveFootprint(0));
+                            Ok(())
+                        })
+                        .unwrap();
+                    settled = true;
+                }
+            }
+            assert!(settled);
+            assert!(queue.is_empty());
+        }
+    }
 
     #[test]
     fn zero_waits_and_overshoot_preserve_update_boundaries() {
@@ -259,7 +422,8 @@ mod tests {
             for frame in case["frames"].as_array().unwrap() {
                 let mut apply = |event| {
                     let (kind, value) = match event {
-                        ScriptObjectEvent::Footprint(value) => (9, value),
+                        ScriptObjectEvent::Footprint(value)
+                        | ScriptObjectEvent::MoveFootprint(value) => (9, value),
                         ScriptObjectEvent::PassState(value) => {
                             pass_state = value;
                             (10, u32::from(value))

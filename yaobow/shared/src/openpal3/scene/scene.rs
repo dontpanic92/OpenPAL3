@@ -60,6 +60,7 @@ pub struct ScnScene {
     loading_cursor: Cell<Option<usize>>,
     script_object_models: RefCell<Vec<Option<ScriptLoadedModel>>>,
     script_object_queues: RefCell<Vec<ScriptObjectQueue>>,
+    script_object_positions: RefCell<BTreeMap<u16, Vec3>>,
     type37_global_switch: Cell<Option<bool>>,
     script_initial_navigation: OnceCell<Result<ScriptInitialNavigation, String>>,
     script_mutable_navigation: Rc<RefCell<Option<ScriptMutableNavigation>>>,
@@ -152,6 +153,7 @@ impl ScnScene {
             mechanism_sounds: RefCell::new(vec![]),
             hazard_bounds: RefCell::new(BTreeMap::new()),
             loading_cursor: Cell::new(None),
+            script_object_positions: RefCell::new(BTreeMap::new()),
             script_object_queues: RefCell::new(
                 (0..script_object_models.len())
                     .map(|_| ScriptObjectQueue::default())
@@ -373,6 +375,17 @@ impl ScnScene {
                 })
                 .collect(),
         );
+        if self.asset_mgr.game().is_pal3_family() && self.persists_script_object_moves() {
+            state.set_script_object_positions(
+                self.name(),
+                self.sub_name(),
+                self.script_object_positions
+                    .borrow()
+                    .iter()
+                    .map(|(&id, &pos)| (id, pos))
+                    .collect(),
+            );
+        }
         if let Some(enabled) = self.type37_global_switch.get() {
             state.set_type37_global_switch(Some(enabled));
         }
@@ -394,6 +407,13 @@ impl ScnScene {
         }
         for queue in self.script_object_queues.borrow_mut().iter_mut() {
             queue.clear();
+        }
+        for id in self.script_object_positions.take().into_keys() {
+            if let Some(node) = self.scn_file.nodes.iter().find(|node| node.index == id)
+                && let Some(entity) = self.get_root_object(i32::from(id))
+            {
+                entity.transform().borrow_mut().set_position(&node.position);
+            }
         }
         if let Some(Ok(initial)) = self.script_initial_navigation.get() {
             let mut mutable = self.script_mutable_navigation.borrow_mut();
@@ -492,6 +512,17 @@ impl ScnScene {
                 self.set_mechanism_active(id, visible);
                 if let Some(entity) = self.get_root_object(id as i32) {
                     entity.set_visible(visible);
+                }
+            }
+        }
+        if self.asset_mgr.game().is_pal3_family()
+            && self.persists_script_object_moves()
+            && let Some(positions) = state.script_object_positions(self.name(), self.sub_name())
+        {
+            // PAL3 42bdf4 / PAL3A 42fada apply the saved position after kind-specific restoration.
+            for node in &self.scn_file.nodes {
+                if let Some(&position) = positions.get(&node.index) {
+                    self.publish_script_object_position(node.index, position);
                 }
             }
         }
@@ -627,6 +658,14 @@ impl ScnScene {
                 let mut transform = transform.borrow_mut();
                 let mut position = transform.position();
                 position.y = mechanism.state.height;
+                if let Some(script_position) = self
+                    .script_object_positions
+                    .borrow_mut()
+                    .get_mut(&mechanism.id)
+                {
+                    script_position.y = position.y;
+                    position = *script_position;
+                }
                 transform.set_position(&position);
                 drop(transform);
                 let rotation = self
@@ -651,6 +690,11 @@ impl ScnScene {
                     }
                 });
                 cvd_entity::set_animation_time(&entity, time);
+            }
+            if mechanism.kind != 22
+                && let Some(position) = self.script_object_positions.borrow().get(&mechanism.id)
+            {
+                entity.transform().borrow_mut().set_position(position);
             }
         }
     }
@@ -3810,18 +3854,123 @@ impl ScnScene {
             .map(ScriptObjectQueue::len)
     }
 
+    fn persists_script_object_moves(&self) -> bool {
+        if self.asset_mgr.game() == crate::GameType::PAL3A {
+            return true;
+        }
+        !(self.name().eq_ignore_ascii_case("m08") && self.sub_name() == "3"
+            || self.name().eq_ignore_ascii_case("m15")
+                && ["A", "B", "C", "D", "A1", "B1", "C1", "D1"]
+                    .iter()
+                    .any(|block| self.sub_name().eq_ignore_ascii_case(block)))
+    }
+
+    pub(crate) fn move_script_object(
+        &self,
+        id: u16,
+        offset: Vec3,
+        duration: f32,
+    ) -> anyhow::Result<()> {
+        let Some(slot) = self.scn_file.nodes.iter().position(|node| node.index == id) else {
+            return Ok(());
+        };
+        let (position, yaw, roll) = self.script_object_pose(slot).unwrap();
+        let mut queues = self.script_object_queues.borrow_mut();
+        let queue = &mut queues[slot];
+        queue.push_move(position, Vec3::add(&position, &offset), duration)?;
+        let mut nav = self.script_mutable_navigation_mut();
+        queue.drain(|event| {
+            Self::apply_script_queue_event(
+                &mut nav,
+                slot,
+                &self.scn_file.nodes[slot],
+                (position, yaw, roll),
+                event,
+            )
+        })?;
+        // PAL3A 43fc86 toggles an idle platform's work phase and sets its live pass byte.
+        if self.asset_mgr.game() == crate::GameType::PAL3A
+            && self.scn_file.nodes[slot].node_type == 22
+            && let Some(platform) = self.mechanisms.borrow_mut().iter_mut().find(|m| m.id == id)
+            && platform.state.motion.is_none()
+        {
+            platform.state.raised = !platform.state.raised;
+            if let Ok(nav) = &mut nav {
+                nav.apply_object_event(slot, ScriptObjectEvent::PassState(1))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_script_queue_event(
+        nav: &mut anyhow::Result<std::cell::RefMut<'_, ScriptMutableNavigation>>,
+        slot: usize,
+        node: &ScnNode,
+        (position, yaw, roll): (Vec3, f32, f32),
+        event: ScriptObjectEvent,
+    ) -> anyhow::Result<()> {
+        let result = match nav {
+            Ok(nav) => nav.apply_object_event_at_pose(slot, node, position, yaw, roll, event),
+            Err(error) => Err(anyhow::anyhow!("{error:#}")),
+        };
+        // An unsupported footprint must not stall a scripted visual move.
+        if let (ScriptObjectEvent::MoveFootprint(_), Err(error)) = (event, &result) {
+            log::debug!(
+                "PAL3 ObjectMove {} footprint skipped: {error:#}",
+                node.index
+            );
+            return Ok(());
+        }
+        result
+    }
+
+    fn publish_script_object_position(&self, id: u16, position: Vec3) {
+        self.script_object_positions
+            .borrow_mut()
+            .insert(id, position);
+        let entity = self.get_root_object(i32::from(id));
+        if let Some(entity) = &entity {
+            entity.transform().borrow_mut().set_position(&position);
+        }
+        if let Some(node) = self
+            .scn_file
+            .nodes
+            .iter()
+            .find(|n| n.index == id && n.node_type == 22)
+            && let Some(platform) = self.mechanisms.borrow_mut().iter_mut().find(|m| m.id == id)
+        {
+            platform.state.height = position.y;
+            if let Some(entity) = &entity {
+                self.update_mechanism_floor(platform, entity, node.rotation);
+            }
+        }
+    }
+
     fn script_object_pose(&self, slot: usize) -> Option<(Vec3, f32, f32)> {
         let node = self.scn_file.nodes.get(slot)?;
-        if let Some(pose) = self
+        let (position, yaw) = self
             .mechanisms
             .borrow()
             .iter()
             .find(|m| m.id == node.index)
-            .and_then(|m| self.mechanism_script_pose(m))
-        {
-            return Some((pose.0, pose.1, 0.));
-        }
-        Some((node.position, node.rotation, 0.))
+            .and_then(|m| {
+                if m.kind == 22 {
+                    Some((
+                        Vec3::new(node.position.x, m.state.height, node.position.z),
+                        node.rotation,
+                    ))
+                } else {
+                    self.mechanism_script_pose(m)
+                }
+            })
+            .unwrap_or((node.position, node.rotation));
+        let position = self
+            .script_object_positions
+            .borrow()
+            .get(&node.index)
+            .copied()
+            .unwrap_or(position);
+        Some((position, yaw, 0.))
     }
 
     pub fn step_script_object_queues(&self, delta_sec: f32) -> anyhow::Result<()> {
@@ -3833,25 +3982,39 @@ impl ScnScene {
         if queues.iter().all(ScriptObjectQueue::is_empty) {
             return Ok(());
         }
-        let mut nav = self.script_mutable_navigation_mut()?;
+        let mut nav = self.script_mutable_navigation_mut();
+        let mut result = Ok(());
         for (slot, queue) in queues.iter_mut().enumerate() {
             if queue.is_empty() {
                 continue;
             }
             let node = &self.scn_file.nodes[slot];
-            let (position, yaw, roll) = self
-                .script_object_pose(slot)
-                .unwrap_or((node.position, node.rotation, 0.));
-            queue.drain(|event| {
-                nav.apply_object_event_at_pose(slot, node, position, yaw, roll, event)
-            })?;
-            if !queue.is_empty() {
-                queue.advance_wait(delta_sec, |event| {
-                    nav.apply_object_event_at_pose(slot, node, position, yaw, roll, event)
-                })?;
+            let (mut position, yaw, roll) =
+                self.script_object_pose(slot)
+                    .unwrap_or((node.position, node.rotation, 0.));
+            let mut apply = |position, event| {
+                Self::apply_script_queue_event(&mut nav, slot, node, (position, yaw, roll), event)
+            };
+            if let Err(error) = queue.drain(|event| apply(position, event)) {
+                result = Err(error);
+                continue;
+            }
+            if let Some((new_position, complete)) = queue.advance_move(delta_sec) {
+                position = new_position;
+                self.publish_script_object_position(node.index, position);
+                if complete {
+                    log::debug!("PAL3 ObjectMove {} settled at {:?}", node.index, position);
+                    if let Err(error) = queue.drain(|event| apply(position, event)) {
+                        result = Err(error);
+                    }
+                }
+            } else if !queue.is_empty()
+                && let Err(error) = queue.advance_wait(delta_sec, |event| apply(position, event))
+            {
+                result = Err(error);
             }
         }
-        Ok(())
+        result
     }
 
     pub fn destroy_script_object(
@@ -4063,10 +4226,8 @@ impl ScnScene {
                 3 => cvd_entity::script_model_box(entity),
                 _ => None,
             });
-            let bounds = if model_kind == 4 && self.asset_mgr.game() == crate::GameType::PAL3 {
-                load_name
-                    .as_deref()
-                    .and_then(ScriptPathBox::for_pal3_effect)
+            let bounds = if model_kind == 4 {
+                ScriptPathBox::for_scene_effect(obj, self.asset_mgr.game())
             } else {
                 bounds
             };
