@@ -3892,6 +3892,11 @@ fn update_sequence_anim_quad_mesh(
     let (right, up) = billboard_basis(right, up, roll_deg, cur_scale.x, cur_scale.y);
     let right = transform_particle_vector(parent, right);
     let up = transform_particle_vector(parent, up);
+    let center = if spec.bottom_anchored {
+        Vec3::add(&world_pos, &Vec3::scalar_mul(half_h, &up))
+    } else {
+        world_pos
+    };
     let argb = pack_argb_f32(color_rgba);
     let uvs = [
         Vec2::new(u0, v0),
@@ -3900,7 +3905,7 @@ fn update_sequence_anim_quad_mesh(
         Vec2::new(u1, v1),
     ];
     ro.as_dyn().update_vertices(&|mut vb| {
-        write_quad_vertices(&mut vb, 0, world_pos, half_w, half_h, argb, right, up);
+        write_quad_vertices(&mut vb, 0, center, half_w, half_h, argb, right, up);
         for (c, uv) in uvs.into_iter().enumerate() {
             vb.set_component(c, VertexComponents::TEXCOORD, |t: &mut Vec2| {
                 *t = uv;
@@ -8258,6 +8263,42 @@ mod tests {
                         "{actual} vs {expected}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn eft_sequence_bottom_anchor_stays_at_the_authored_position_after_roll() {
+        let entity = CoreEntity::create("sequence-origin".into(), false);
+        let draw = capture_quad_mesh(&entity, 1);
+        for (bottom_anchored, left, right) in [(false, -9.0, 3.0), (true, -15.0, -3.0)] {
+            let spec = EftSequenceAnim {
+                sub_tex_width: 8.0,
+                sub_tex_height: 6.0,
+                bottom_anchored,
+                ..Default::default()
+            };
+            update_sequence_anim_quad_mesh(
+                &entity,
+                true,
+                &spec,
+                [0.0, 0.0, 1.0, 1.0],
+                &Mat44::new_identity(),
+                Vec3::new(-3.0, 4.0, 7.0),
+                Vec3::new(2.0, 3.0, 1.0),
+                90.0,
+                [1.0; 4],
+                (Vec3::EAST, Vec3::UP),
+            );
+            let vertices = draw.0.borrow();
+            for (index, (x, y)) in [(left, -8.0), (left, 16.0), (right, -8.0), (right, 16.0)]
+                .into_iter()
+                .enumerate()
+            {
+                let v = vertices.position(index).unwrap();
+                assert!((v.x - x).abs() < 0.00001, "{index}: {}", v.x);
+                assert!((v.y - y).abs() < 0.00001, "{index}: {}", v.y);
+                assert_eq!(v.z, 7.0);
             }
         }
     }

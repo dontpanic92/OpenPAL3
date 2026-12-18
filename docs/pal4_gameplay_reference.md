@@ -9581,6 +9581,15 @@ and parent scale `(2, 3, 4)` confirmed the local axes in both modes.
 The combat mesh regression checks the resulting world-space center
 and edges. Live comparison remains open.
 
+`Attr_Center` defaults to 1 and is enabled only when its integer value
+is positive. The shared native quad constructor (`0x006476b0`) centers
+both axes in that mode. Otherwise, X stays centered and local Y runs
+from zero to the full cell height. Emulation of the corner writer
+confirmed both modes for an 8-by-6 cell, with unchanged UVs. The
+bottom edge stays at the authored position after roll and scale.
+All 72 SequenceAnim records in the local EFT corpus use centered
+geometry: 30 set the flag explicitly and 42 omit it.
+
 ### EFT DecressTask particle emission controls
 
 Clean-room inspection of the owned `pal4_dump.exe` establishes that
