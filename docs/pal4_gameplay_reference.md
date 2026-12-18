@@ -8394,7 +8394,15 @@ On entry the selector scans its side's roster and takes the first
 eligible actor (`0x0053b926..0x0053b95b`). Revive type 5 disables the
 selector's actor-state check (`0x0053b810` → `0x005844e0`, which
 rejects virtual state 3), rather than running a second pass that prefers
-a fallen ally. Closing the selector clears the stored actor
+a fallen ally. This selector check is distinct from hit eligibility.
+The Conceal policy (`0x00847ee8`) forwards the life-state virtual
+(`0x0056ddc0`) but rejects the action query at `0x0056d000`. An
+instruction probe with that policy and a stubbed base life state
+selected concealed state 0, rejected state 3 with the selector filter
+enabled, and rejected the magic action query in both states. Yaobow
+therefore allows a living concealed enemy in the explicit selector,
+without changing action resolution or AI targetability.
+Closing the selector clears the stored actor
 (`0x0053b5e3`); reopening does not inherit the previous target.
 
 Arrow navigation sorts by the actor's current position index

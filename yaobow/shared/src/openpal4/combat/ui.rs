@@ -779,7 +779,6 @@ pub fn render_combat_hud(
             mx,
             my,
             clicked,
-            selecting_enemy,
         ) {
             picked_target = Some(target_id);
         }
@@ -1352,11 +1351,14 @@ fn render_world_enemy_labels(
     let mut clicked_id = None;
     let label_w = 132.0_f32;
 
-    for c in sim
-        .combatants
-        .iter()
-        .filter(|c| c.side == CombatSide::Enemy && c.is_targetable())
-    {
+    for c in sim.combatants.iter().filter(|c| {
+        c.side == CombatSide::Enemy
+            && if target_mode {
+                c.alive()
+            } else {
+                c.is_targetable()
+            }
+    }) {
         let Some((nx, ny)) = pres.actor_screen_pos(c.id, 82.0, aspect) else {
             continue;
         };
@@ -1480,7 +1482,6 @@ fn render_enemy_strip(
     mx: f32,
     my: f32,
     clicked: bool,
-    target_mode: bool,
 ) -> Option<CombatantId> {
     let ui_scale = (h / 600.0).clamp(0.75, 1.5);
     let card_w = (216.0 * ui_scale).min(w * 0.32);
@@ -1494,18 +1495,15 @@ fn render_enemy_strip(
         .iter()
         .filter(|c| c.side == CombatSide::Enemy && c.alive())
     {
-        let targetable = c.is_targetable();
         let hovered = mx >= x0 && mx <= x0 + card_w && my >= y && my <= y + card_h;
-        let bg = if target_mode && targetable && hovered {
+        let bg = if hovered {
             (0.32, 0.14, 0.12, 0.92)
         } else {
             (0.08, 0.07, 0.11, 0.84)
         };
         ui.fill_rect(x0, y, x0 + card_w, y + card_h, bg.0, bg.1, bg.2, bg.3);
-        if target_mode && targetable {
-            let border_a = if hovered { 1.0 } else { 0.55 };
-            ui.fill_rect(x0, y, x0 + card_w, y + 2.0, 1.0, 0.78, 0.25, border_a);
-        }
+        let border_a = if hovered { 1.0 } else { 0.55 };
+        ui.fill_rect(x0, y, x0 + card_w, y + 2.0, 1.0, 0.78, 0.25, border_a);
 
         let portrait_sz = 32.0 * ui_scale;
         let drew_portrait = portraits.is_some_and(|atlas| {
@@ -1571,7 +1569,7 @@ fn render_enemy_strip(
         let hp_txt = format!("{}/{}", c.hp, c.stats.max_hp);
         ui.text_at_small(bx + 4.0, by - 2.0, 1.0, 1.0, 1.0, 0.95, &hp_txt);
 
-        if target_mode && targetable && hovered && clicked {
+        if hovered && clicked {
             picked = Some(c.id);
         }
         y += card_h + 6.0;
@@ -4101,18 +4099,8 @@ fn remaining_enemy_count(sim: &BattleSimulation) -> usize {
 }
 
 fn is_valid_pick_target(c: &super::state::Combatant, spec: TargetPickSpec) -> bool {
-    if c.side != spec.side || c.fled {
-        return false;
-    }
-    if spec.alive_only {
-        if spec.side == CombatSide::Enemy {
-            c.is_targetable()
-        } else {
-            c.alive()
-        }
-    } else {
-        true
-    }
+    // 0x53b810 checks life state, not the action predicate overridden by Conceal.
+    c.side == spec.side && !c.fled && (!spec.alive_only || c.alive())
 }
 
 fn resolve_pick_target(
@@ -5056,8 +5044,7 @@ mod tests {
             }
         );
 
-        // Concealed enemy is excluded from hostile target pick, fled ally is excluded from revive,
-        // and guaishuliang counts both active alive enemies and reserve_enemies (`0x54c440`).
+        // guaishuliang counts both active alive enemies and reserve_enemies (0x54c440).
         let mut sim2 = sim;
         sim2.reserve_enemies.push_back(2009);
         sim2.reserve_enemies.push_back(2010);
@@ -5068,7 +5055,12 @@ mod tests {
             remaining_turns: 2,
             ..Default::default()
         });
-        assert!(target_pick_candidates(&sim2, PendingTargetAction::Attack).is_empty());
+        sim2.combatants.push(mk(5, CombatSide::Enemy, 100));
+        let attack = PendingTargetAction::Attack;
+        let attack_spec = target_pick_spec(attack, &sim2.gameplay);
+        assert_eq!(target_pick_candidates(&sim2, attack), vec![2, 5]);
+        assert_eq!(resolve_pick_target(&sim2, attack_spec, None, None), Some(2));
+        assert_eq!(cycle_selector_target(&sim2, attack, Some(5), true), Some(2));
 
         sim2.combatant_mut(1).unwrap().fled = true;
         assert_eq!(
