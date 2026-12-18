@@ -197,6 +197,40 @@ fn original_recovery_skills_use_verified_parameters_and_consume_once() {
 
 #[test]
 #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+fn original_smithery_recipe_is_free_in_the_adventure_menu() {
+    let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+    let catalog = Rc::new(GameplayCatalog::load(&init_virtual_fs(&root, None)).unwrap());
+    let recipe = &catalog.prescriptions[&8000];
+    assert_eq!(recipe.kind, 1);
+    assert_eq!(recipe.price, 20);
+    assert_eq!(recipe.need_potential, 1);
+    assert_eq!(recipe.materials[0], (3131, 2));
+    let session = Rc::new(RefCell::new(Pal4Session::new()));
+    {
+        let mut session = session.borrow_mut();
+        session.install_catalog(catalog.clone()).unwrap();
+        session.set_menu_host_available(true);
+        let state = session.state_mut();
+        state.set_player_locked(false);
+        state.grant_smith_system(false, true, false, false);
+        state.add_prescription(8000);
+        state.add_player_equip(0, 3505, &catalog).unwrap();
+        state.add_property(3131, 2, &catalog).unwrap();
+    }
+    let menu = Pal4MenuState::create(session);
+    menu.inner::<Pal4MenuState>().set_available(true);
+    assert!(menu.open(4));
+    let before = menu.equipped_potential_remaining(0, 0);
+    assert!(before > 0);
+    assert!(menu.apply_smith(0, 0, 8000));
+    assert_eq!(menu.equipped_potential_remaining(0, 0), before - 1);
+    assert_eq!(menu.equipped_forged_count(0, 0), 1);
+    assert_eq!(menu.item_quantity(3131), 0);
+    assert_eq!(menu.money(), 0);
+}
+
+#[test]
+#[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
 fn original_adventure_items_route_portable_save_without_enabling_battle_only_cures() {
     let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
     let mut catalog = GameplayCatalog::load(&init_virtual_fs(&root, None)).unwrap();

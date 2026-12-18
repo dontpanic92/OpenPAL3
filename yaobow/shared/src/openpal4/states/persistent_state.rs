@@ -6,6 +6,7 @@ use radiance::math::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::openpal4::gameplay::{CharacterStats, EquipmentSlot, GameplayCatalog, PlayerEquipment};
+use crate::openpal4::random::Pal4CrtRandom;
 use crate::ydirs;
 
 /// Number of fixed party slots in PAL4 (YunTianhe / HanLingsha /
@@ -1345,7 +1346,7 @@ impl Pal4PersistentState {
             .and_then(|p| p.equipment_instances.get(equip_slot).copied().flatten())
             .and_then(|inst_id| self.forged_instances.get(&inst_id))
             .map_or(0, |f| f.used_potential);
-        (equip.forge_potential - used).max(0)
+        equip.forge_potential - used
     }
 
     pub fn equipped_forged_instance(
@@ -1399,8 +1400,7 @@ impl Pal4PersistentState {
         if !matches!(recipe.kind, 1 | 2)
             || !self.smith_mode_granted(recipe.kind as usize)
             || !recipe.equip_types[equip.kind as usize]
-            || recipe.price < 0
-            || self.money < recipe.price
+            || (recipe.kind == 2 && (recipe.price < 0 || self.money < recipe.price))
         {
             return false;
         }
@@ -1408,7 +1408,7 @@ impl Pal4PersistentState {
             .and_then(|inst_id| self.forged_instances.get(&inst_id));
         if recipe.kind == 1 {
             let used = existing.map_or(0, |f| f.used_potential);
-            if recipe.need_potential <= 0 || used + recipe.need_potential > equip.forge_potential {
+            if recipe.need_potential <= 0 || used >= equip.forge_potential {
                 return false;
             }
         } else if existing.is_some_and(|f| f.magic_prescription.is_some()) {
@@ -1417,6 +1417,9 @@ impl Pal4PersistentState {
         let mut required: HashMap<i32, i32> = HashMap::new();
         for &(mat_id, count) in &recipe.materials {
             if mat_id > 0 && count > 0 {
+                if recipe.kind == 1 && !catalog.properties.contains_key(&mat_id) {
+                    return false;
+                }
                 let entry = required.entry(mat_id).or_default();
                 *entry = entry.saturating_add(count);
             }
@@ -1426,12 +1429,13 @@ impl Pal4PersistentState {
             .all(|(mat_id, count)| self.equipment_count(mat_id) >= count)
     }
 
-    pub fn apply_smith_to_equipped(
+    pub(crate) fn apply_smith_to_equipped(
         &mut self,
         role: usize,
         equip_slot: usize,
         prescription_id: i32,
         catalog: &GameplayCatalog,
+        random: &Pal4CrtRandom,
     ) -> bool {
         if !self.can_apply_smith_to_equipped(role, equip_slot, prescription_id, catalog) {
             return false;
@@ -1442,7 +1446,9 @@ impl Pal4PersistentState {
         let Some(recipe) = catalog.prescriptions.get(&prescription_id) else {
             return false;
         };
-        self.money -= recipe.price;
+        if recipe.kind == 2 {
+            self.money -= recipe.price;
+        }
         for &(mat_id, count) in &recipe.materials {
             if mat_id > 0 && count > 0 {
                 let _ = self.add_property(mat_id, -count, catalog);
@@ -1469,7 +1475,18 @@ impl Pal4PersistentState {
                     ..Default::default()
                 });
         if recipe.kind == 1 {
+            random.reseed_from_seconds();
+            let roll = random.script_integer(0, 100);
             entry.used_potential += recipe.need_potential;
+            let remaining = catalog.equipment[&item_id].forge_potential - entry.used_potential;
+            let chance = match remaining {
+                0.. => 100,
+                -4..=-1 => 11 + remaining,
+                _ => 6,
+            };
+            if roll >= chance {
+                return false;
+            }
             entry.smith_prescriptions.push(prescription_id);
         } else {
             entry.magic_prescription = Some(prescription_id);

@@ -8,6 +8,7 @@ pub struct ForgingMenu(
     pub game: &openpal4.IPal4MenuState,
     pub input: &scripting_services.IInputService,
     pub layout: &native.NativeLayout,
+    pub dialog: &native.NativeLayout,
     pub list_sprites: array<&native.Sprite>,
     pub mode: int,
     pub selected: int,
@@ -16,9 +17,13 @@ pub struct ForgingMenu(
     hovered_rx: int,
     hovered_eq: int,
     held: int,
+    pending: int,
+    feedback: string,
 ) {
-    pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
+    pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle,
+        dialog: ?&scripting_services.IUiLayoutHandle) {
         self.layout = native.make(layout);
+        self.dialog = native.make(dialog);
         self.layout.image("zuozi", 0, "zi0", "zhuzao");
         let images: array<string> = [
             "xian", "MultiListSelectionBrush", "xuanzhekuang", "tiao",
@@ -56,6 +61,32 @@ pub struct ForgingMenu(
         self.hovered_rx = -1;
         self.hovered_eq = -1;
         self.held = -1;
+        self.pending = 0;
+        self.feedback = "";
+    }
+
+    pub fn captures_input(self: &Self) -> bool { self.pending != 0 || self.feedback != "" }
+
+    pub fn cancel(self: &Self) -> bool {
+        if !self.captures_input() { return false; }
+        self.pending = 0;
+        self.feedback = "";
+        self.held = -1;
+        true
+    }
+
+    fn activate(self: &Self, role: int, id: int) {
+        if self.mode == 0 { self.game.forge(id); }
+        else { if self.mode == 1 { self.pending = id; }
+        else { self.game.apply_smith(role, self.equip_slot, id); } }
+    }
+
+    fn confirm(self: &Self, role: int) {
+        let id = self.pending;
+        self.cancel();
+        if id > 0 && !self.game.apply_smith(role, self.equip_slot, id) {
+            self.feedback = "锻造失败。";
+        }
     }
 
     fn hit(self: &Self, key: int, rect: gui.Rect, enabled: bool,
@@ -133,19 +164,21 @@ pub struct ForgingMenu(
     }
 
     pub fn tick(self: &Self, role: int) {
+        let accept = self.input.key_pressed(51) || self.input.key_pressed(0);
+        if self.captures_input() {
+            if accept { self.confirm(role); }
+            return;
+        }
         let count = self.game.prescription_count(self.mode);
         if self.selected >= count { self.selected = max(0, count - 1); }
         if self.input.key_pressed(40) && self.selected > 0 { self.selected = self.selected - 1; }
         if self.input.key_pressed(42) && self.selected + 1 < count { self.selected = self.selected + 1; }
-        if self.input.key_pressed(51) || self.input.key_pressed(0) {
+        if accept {
             let id = self.game.prescription_id(self.mode, self.selected);
             if id > 0 {
-                if self.mode == 0 && self.game.can_forge(id) {
-                    self.game.forge(id);
-                } else {
-                    if self.mode > 0 && self.game.can_apply_smith(role, self.equip_slot, id) {
-                        self.game.apply_smith(role, self.equip_slot, id);
-                    }
+                if (self.mode == 0 && self.game.can_forge(id))
+                    || (self.mode > 0 && self.game.can_apply_smith(role, self.equip_slot, id)) {
+                    self.activate(role, id);
                 }
             }
         }
@@ -239,7 +272,54 @@ pub struct ForgingMenu(
         self.list_sprites[base + 2].draw(ui, gui.Rect(thumb.x, thumb.y + thumb.h - 11.0, 12.0, 11.0), ox, oy, scale);
     }
 
+    fn paint_dialog(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool, press: bool, release: bool, role: int) {
+        let dx = 263.5; let dy = 230.0;
+        let left = ox + dx * scale; let top = oy + dy * scale;
+        ui.fill_rect(ox, oy, ox + 800.0 * scale, oy + 524.0 * scale, 0.0, 0.0, 0.0, 0.35);
+        ui.fill_rect(left, top, left + 273.0 * scale, top + 107.0 * scale, 0.1, 0.07, 0.05, 0.96);
+        let message = if self.pending == 0 { self.feedback } else {
+            if self.game.prescription_need_potential(self.pending)
+                > self.game.equipped_potential_remaining(role, self.equip_slot) {
+                "灵蕴不足，锻造可能失败。确定继续？"
+            } else { "确定要锻造？" }
+        };
+        ui.text_at_native(0, left + 22.0 * scale, top + 18.0 * scale,
+            13.0 * scale, 232.0 * scale, 0.0, 1.0, 1.0, 1.0, 1.0, message);
+        let yes = if self.pending == 0 { "BtOk" } else { "BtYes" };
+        if self.dialog.handle != null {
+            let handle = self.dialog.handle!;
+            for i in Range(0, handle.draw_count()) {
+                let id = handle.draw_window_id(i);
+                let name = self.dialog.names[id];
+                if name != yes && !(self.pending != 0 && name == "BtNo") { continue; }
+                let sprite = &native.Sprite(handle.draw_texture_com_id(i), handle.draw_u0(i),
+                    handle.draw_v0(i), handle.draw_u1(i), handle.draw_v1(i));
+                sprite.draw(ui, self.dialog.rects[id], left, top, scale);
+            }
+        }
+        if self.hit(6500, self.dialog.rect(yes), true, x - dx, y - dy, press, release) {
+            self.confirm(role);
+        } else {
+            if self.hit(6501, self.dialog.rect("BtNo"), self.pending != 0,
+                x - dx, y - dy, press, release) { self.cancel(); }
+        }
+        if !down { self.held = -1; }
+    }
+
     pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool, press: bool, release: bool, role: int) -> int {
+        if self.captures_input() {
+            let held = self.held;
+            self.paint_tab(ui, ox, oy, scale, -1.0, -1.0, false, false, false, role);
+            self.held = held;
+            self.paint_dialog(ui, ox, oy, scale, x, y, down, press, release, role);
+            return 0;
+        }
+        self.paint_tab(ui, ox, oy, scale, x, y, down, press, release, role)
+    }
+
+    fn paint_tab(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
         x: float, y: float, down: bool, press: bool, release: bool, role: int) -> int {
         let mut role_delta = 0;
         let count = self.game.prescription_count(self.mode);
@@ -438,7 +518,9 @@ pub struct ForgingMenu(
             self.formatted(ui, "EditPrescriptionInfo", self.game.prescription_description(selected_id), ox, oy, scale);
             let price = self.game.prescription_price(selected_id);
             let effect = self.game.prescription_effect(selected_id);
-            let attr = if effect == "" { "费用：" + number(price) } else { effect + "\n费用：" + number(price) };
+            let attr = if self.mode == 1 { effect } else {
+                if effect == "" { "费用：" + number(price) } else { effect + "\n费用：" + number(price) }
+            };
             self.formatted(ui, "EditPrescriptionAttr", attr, ox, oy, scale);
             if self.mode == 0 {
                 let product = self.game.prescription_product(selected_id);
@@ -455,11 +537,7 @@ pub struct ForgingMenu(
             ui.text_at_native(1, ox + (action_btn.x + 30.0) * scale, oy + (action_btn.y + 4.0) * scale,
                 13.0 * scale, 0.0, 0.0, gray, gray, gray, 1.0, label);
             if self.hit(6300, action_btn, can_act, x, y, press, release) {
-                if self.mode == 0 {
-                    self.game.forge(selected_id);
-                } else {
-                    self.game.apply_smith(role, self.equip_slot, selected_id);
-                }
+                self.activate(role, selected_id);
             }
         }
         if !down { self.held = -1; }
@@ -468,7 +546,7 @@ pub struct ForgingMenu(
 }
 
 pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &ForgingMenu {
-    return &ForgingMenu(game, input, native.make(null), [], 0, 0, 0, 0.0, -1, -1, -1);
+    return &ForgingMenu(game, input, native.make(null), native.make(null), [], 0, 0, 0, 0.0, -1, -1, -1, 0, "");
 }
 
 fn equipment_kind_label(kind: int) -> string {

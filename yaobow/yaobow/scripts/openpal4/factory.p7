@@ -45,7 +45,9 @@ pub struct[openpal4.IPal4ScriptFactory] Pal4ScriptFactory(
             self.service.open_layout("/gamedata/ui/layouts/RoleSelectorWindow.xml"),
             self.service.open_layout("/gamedata/ui/layouts/CommonDialog.xml"));
         menu.install_magic(self.service.open_layout("/gamedata/ui/layouts/magicWindow.xml"));
-        menu.install_forging(self.service.open_layout("/gamedata/ui/layouts/SmithWindow.xml"));
+        menu.install_forging(
+            self.service.open_layout("/gamedata/ui/layouts/SmithWindow.xml"),
+            self.service.open_layout("/gamedata/ui/layouts/CommonDialog.xml"));
         menu.install_mission(self.service.open_layout("/gamedata/ui/layouts/MissionWindow.xml"));
         menu.install_help(self.service.open_layout("/gamedata/ui/layouts/HelpWindow.xml"));
         menu.install_minimap(self.service.open_layout("/gamedata/ui/layouts/minimap.xml"));

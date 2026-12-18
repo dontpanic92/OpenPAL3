@@ -86,6 +86,7 @@ fn catalog() -> Rc<GameplayCatalog> {
                 name: format!("Role {role}"),
                 model: String::new(),
                 physical_atk_range: 0,
+                physical_atk_target: 0,
                 stats: stats.clone(),
             },
         );
@@ -576,6 +577,9 @@ impl Harness {
                 anchor(menu.actions.dialog, "BtYes",43.0,77.0,60.0,26.0);
                 anchor(menu.actions.dialog, "BtNo",172.0,77.0,60.0,26.0);
                 anchor(menu.actions.dialog, "BtOk",107.0,77.0,60.0,26.0);
+                anchor(menu.forging.dialog, "BtYes",43.0,77.0,60.0,26.0);
+                anchor(menu.forging.dialog, "BtNo",172.0,77.0,60.0,26.0);
+                anchor(menu.forging.dialog, "BtOk",107.0,77.0,60.0,26.0);
                 let digits: array<string> = ["0","1","2","3"];
                 for role in Range(0,4) {
                     let x = 19.0+(role as float)*166.0;
@@ -7690,7 +7694,7 @@ fn forging_tab_enforces_grants_and_atomically_crafts_founding_recipes() {
                 kind: 1,
                 equip_types: [true, true, true, false, false, false, false],
                 product_id: 0,
-                need_potential: 1,
+                need_potential: 2,
                 skill_id: 0,
                 price: 20,
                 materials: [(3100, 1), (0, 0), (0, 0), (0, 0)],
@@ -7769,11 +7773,42 @@ fn forging_tab_enforces_grants_and_atomically_crafts_founding_recipes() {
         assert!(h.bridge.can_apply_smith(0, 0, 8000));
         assert_eq!(h.bridge.equipped_potential_remaining(0, 0), 3);
         h.click(&ui, ox + 520. * scale, 488. * scale);
-        assert_eq!(h.bridge.money(), 30);
+        assert_eq!(
+            h.bridge.item_quantity(3100),
+            1,
+            "opening confirmation does not spend materials"
+        );
+        h.click(&ui, ox + 450. * scale, 320. * scale);
+        assert_eq!(
+            h.bridge.item_quantity(3100),
+            1,
+            "cancel does not spend materials"
+        );
+        h.click(&ui, ox + 520. * scale, 488. * scale);
+        h.click(&ui, ox + 330. * scale, 320. * scale);
+        assert_eq!(h.bridge.money(), 50);
         assert_eq!(h.bridge.item_quantity(3100), 0);
-        assert_eq!(h.bridge.equipped_potential_remaining(0, 0), 2);
+        assert_eq!(h.bridge.equipped_potential_remaining(0, 0), 1);
         assert_eq!(h.bridge.equipped_forged_count(0, 0), 1);
         assert_eq!(h.bridge.member_value(0, 5), phys_before + 20);
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .add_property(3100, 1, &catalog())
+            .unwrap();
+        h.click(&ui, ox + 520. * scale, 488. * scale);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(
+            recorder
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s.contains("灵蕴不足")))
+        );
+        h.click(&ui, ox + 450. * scale, 320. * scale);
+        assert_eq!(h.bridge.item_quantity(3100), 1);
+        assert_eq!(h.bridge.equipped_potential_remaining(0, 0), 1);
         // Plain backpack copy (3502) does not inherit the forged instance's bonus when swapped.
         assert!(h.bridge.open(2));
         assert!(h.bridge.equip(0, 3502));

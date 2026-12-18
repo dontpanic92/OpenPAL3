@@ -52,6 +52,10 @@ impl Pal4CrtRandom {
     }
 
     pub(crate) fn construct_emitter(&self) {
+        self.reseed_from_seconds();
+    }
+
+    pub(crate) fn reseed_from_seconds(&self) {
         *self.state.borrow_mut() = self.fixed_seed.get().unwrap_or_else(|| {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

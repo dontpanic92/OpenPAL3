@@ -9,12 +9,14 @@ use crosscom::ComRc;
 use super::{
     comdef::{IPal4MenuState, IPal4MenuStateImpl},
     gameplay::{EquipmentType, GameplayCatalog},
+    random::Pal4CrtRandom,
     session::Pal4Session,
 };
 
 pub struct Pal4MenuState {
     session: Rc<RefCell<Pal4Session>>,
     catalog: Rc<GameplayCatalog>,
+    random: Rc<Pal4CrtRandom>,
     available: Cell<bool>,
     descriptions: HashMap<i32, String>,
     effects: HashMap<i32, String>,
@@ -148,6 +150,7 @@ impl Pal4MenuState {
     pub fn create(session: Rc<RefCell<Pal4Session>>) -> ComRc<IPal4MenuState> {
         Self::create_internal(
             session,
+            Rc::new(Pal4CrtRandom::new()),
             std::sync::Arc::new(crate::audio_mix::AudioMix::default()),
             false,
         )
@@ -155,6 +158,7 @@ impl Pal4MenuState {
 
     fn create_internal(
         session: Rc<RefCell<Pal4Session>>,
+        random: Rc<Pal4CrtRandom>,
         audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
         persist_audio: bool,
     ) -> ComRc<IPal4MenuState> {
@@ -184,6 +188,7 @@ impl Pal4MenuState {
         ComRc::from_object(Self {
             session,
             catalog,
+            random,
             descriptions,
             effects,
             preview: RefCell::new(None),
@@ -204,9 +209,10 @@ impl Pal4MenuState {
 
     pub(crate) fn create_with_audio(
         session: Rc<RefCell<Pal4Session>>,
+        random: Rc<Pal4CrtRandom>,
         audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
     ) -> ComRc<IPal4MenuState> {
-        Self::create_internal(session, audio_mix, true)
+        Self::create_internal(session, random, audio_mix, true)
     }
 
     pub fn set_available(&self, available: bool) {
@@ -775,7 +781,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         self.catalog
             .prescriptions
             .get(&id)
-            .map_or(0, |recipe| recipe.price)
+            .map_or(0, |recipe| if recipe.kind == 1 { 0 } else { recipe.price })
     }
 
     fn prescription_product(&self, id: i32) -> i32 {
@@ -872,7 +878,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         self.session
             .borrow_mut()
             .state_mut()
-            .apply_smith_to_equipped(role, slot, prescription_id, &self.catalog)
+            .apply_smith_to_equipped(role, slot, prescription_id, &self.catalog, &self.random)
     }
 
     fn set_help_open(&self, open: bool) {
@@ -1675,8 +1681,9 @@ mod tests {
             st.add_prescription(8101);
             st.add_equipment(3501, 1);
             st.equip_from_inventory(0, 3501, &catalog).unwrap();
-            assert!(st.apply_smith_to_equipped(0, 2, 8100, &catalog));
-            assert!(st.apply_smith_to_equipped(0, 2, 8101, &catalog));
+            let random = Pal4CrtRandom::new();
+            assert!(st.apply_smith_to_equipped(0, 2, 8100, &catalog, &random));
+            assert!(st.apply_smith_to_equipped(0, 2, 8101, &catalog, &random));
             st.unequip_to_inventory(0, 2, &catalog).unwrap();
         }
         let session = Rc::new(RefCell::new(session));

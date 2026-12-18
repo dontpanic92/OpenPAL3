@@ -411,15 +411,17 @@ impl OpenPAL4Director {
     /// scenes attach the same scripted controller. Idempotent; the
     /// last call wins.
     pub fn set_actor_controller_factory(&self, factory: ComRc<super::comdef::IPal4ScriptFactory>) {
-        let (session, input, audio_mix) = {
+        let (session, input, random, audio_mix) = {
             let vm = self.vm.borrow();
             (
                 vm.vm_context.session_handle(),
                 vm.vm_context.input.clone(),
+                vm.vm_context.loader.crt_random(),
                 vm.vm_context.loader.audio_mix(),
             )
         };
-        let state = super::menu_state::Pal4MenuState::create_with_audio(session.clone(), audio_mix);
+        let state =
+            super::menu_state::Pal4MenuState::create_with_audio(session.clone(), random, audio_mix);
         let input = radiance_scripting::services::input::InputService::create(input);
         let menu = factory.make_pal4_game_menu(state.clone(), input);
         session.borrow().set_menu_host_available(true);

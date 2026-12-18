@@ -7013,9 +7013,25 @@ owned resources cleaned.
 `Pal4PersistentState` persists `forged_instances: HashMap<u64, ForgedEquipmentInstance>`
 keyed by unique equipment instance ID, applied in `recalculate_player` so
 forged bonuses survive level-ups and never alias plain grouped backpack copies.
-`can_apply_smith_to_equipped` and `apply_smith_to_equipped` enforce mode grants,
-unlocked prescriptions, `EET_*` type compatibility, potential budget (`TYPE == 1`)
-or single-灵 limit (`TYPE == 2`), money, and aggregated material stock atomically.
+The upgrade path checks mode grants, unlocked prescriptions, `EET_*` type
+compatibility, and aggregated material stock. AddMagic retains its single-灵
+limit and does not draw from the CRT stream.
+
+For Smithery, `0x49c22d` checks that the equipment's current potential is
+positive. The normal Forging toolbar sets the free-menu flag (`0x482cfb`).
+That path offers confirmation for both ordinary attempts (`0x49c5d5`) and
+overdrafts (`0x49c4d1`), with a distinct warning for the latter. The fixed
+80-money charge at settlement belongs to the separate flag-zero path.
+Founding and AddMagic fees are outside this Smithery change.
+
+After processing materials, `0x590565` subtracts the recipe's potential cost.
+`0x5905bd` then seeds the shared CRT with `time(NULL)` and draws once, even
+when success is guaranteed. Success requires `rand() % 100 < chance`:
+100 for nonnegative remaining potential, 10/9/8/7 for −1/−2/−3/−4, and 6
+for −5 or less. Potential is written before the comparison. A failure spends
+materials and signed potential but applies no bonus; an unresolved material
+returns before the RNG path. Native instruction probes exercise both sides
+of each cutoff and verify the resulting CRT state.
 
 `IPal4MenuState` exposes 4 per-instance Forging methods, and `forging_menu.p7`
 renders the active role's equipped items in `ListEquipment` (`ButtonLeft`/
@@ -7023,7 +7039,8 @@ renders the active role's equipped items in `ListEquipment` (`ButtonLeft`/
 count in `EditEquipmentAttr`, and wires `anniu1` ("锻造" / "注灵") to
 `apply_smith`.
 
-Validation: 132/132 `shared` `openpal4::` tests, 3/3 real-asset
+Initial upgrade implementation validation (before the native Smithery
+fee and RNG corrections above): 132/132 `shared` `openpal4::` tests, 3/3 real-asset
 `pal4_gameplay_data` tests, expanded 3-scale
 `forging_tab_enforces_grants_and_atomically_crafts_founding_recipes` (covering
 Founding, per-instance Smithery, distinct-instance isolation on swap, and

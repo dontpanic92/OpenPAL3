@@ -832,8 +832,9 @@ fn equipment_comparison_preserves_magic_affinity_and_unrelated_forged_bonuses() 
     state.grant_smith_system(true, true, true, true);
     state.add_prescription(8000);
     state.add_prescription(8001);
-    assert!(state.apply_smith_to_equipped(0, 0, 8000, &catalog));
-    assert!(state.apply_smith_to_equipped(0, 2, 8001, &catalog));
+    let random = Pal4CrtRandom::new();
+    assert!(state.apply_smith_to_equipped(0, 0, 8000, &catalog, &random));
+    assert!(state.apply_smith_to_equipped(0, 2, 8001, &catalog, &random));
 
     // Magic affinity (EFE_WATER +5) and unrelated forged body (+10 CA_TOUGHNESS)
     // must remain 0 delta when comparing a weapon candidate.
@@ -855,6 +856,109 @@ fn equipment_comparison_preserves_magic_affinity_and_unrelated_forged_bonuses() 
         state.compare_equipment_stat(0, 3501, "CA_PHYSICAL", &catalog),
         -12
     );
+}
+
+#[test]
+fn smithery_spends_potential_and_materials_before_resolving_the_native_roll() {
+    use crate::openpal4::gameplay::{PrescriptionDefinition, PropertyDefinition};
+    let mut catalog = catalog();
+    catalog.properties.insert(
+        3100,
+        PropertyDefinition {
+            id: 3100,
+            name: String::new(),
+            description: String::new(),
+            detail: String::new(),
+            category: 0,
+            ai_cmd_type: 0,
+            target: 0,
+            model: String::new(),
+            texture: String::new(),
+            usable_by: [false; 4],
+            usable_in_menu: false,
+            droppable: true,
+            price: 0,
+            skill_id: 0,
+        },
+    );
+    let mut bonus = CharacterStats::default();
+    bonus.integers.insert("CA_PHYSICAL".into(), 20);
+    catalog.prescriptions.insert(
+        8000,
+        PrescriptionDefinition {
+            id: 8000,
+            name: String::new(),
+            description: String::new(),
+            property: String::new(),
+            kind: 1,
+            equip_types: [true; 7],
+            product_id: 0,
+            need_potential: 0,
+            skill_id: 0,
+            price: 20,
+            materials: [(3100, 1), (3100, 1), (0, 0), (0, 0)],
+            bonus_stats: bonus,
+        },
+    );
+
+    for (remaining, seconds, succeeded, next_draw) in [
+        (0, 80, true, 24),
+        (-1, 83, true, 1),
+        (-1, 22, false, 8),
+        (-2, 52, true, 80),
+        (-2, 83, false, 1),
+        (-3, 21, true, 60),
+        (-3, 52, false, 80),
+        (-4, 82, true, 52),
+        (-4, 21, false, 60),
+        (-5, 51, true, 0),
+        (-5, 82, false, 52),
+        (-99, 51, true, 0),
+        (-99, 82, false, 52),
+    ] {
+        catalog.prescriptions.get_mut(&8000).unwrap().need_potential = 3 - remaining;
+        let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+        state.player_mut(0).in_team = true;
+        state.player_mut(0).level = 5;
+        state.add_equipment(3501, 1);
+        state.equip_from_inventory(0, 3501, &catalog).unwrap();
+        state.grant_smith_system(false, true, false, false);
+        state.add_prescription(8000);
+        state.add_property(3100, 1, &catalog).unwrap();
+
+        let random = Pal4CrtRandom::new();
+        random.set_seed_override(Some(seconds));
+        *random.state() = 0x1234_5678;
+        assert!(!state.apply_smith_to_equipped(0, 0, 8000, &catalog, &random));
+        assert_eq!(*random.state(), 0x1234_5678);
+        assert_eq!(state.equipment_count(3100), 1);
+
+        state.add_property(3100, 1, &catalog).unwrap();
+        assert_eq!(
+            state.apply_smith_to_equipped(0, 0, 8000, &catalog, &random),
+            succeeded,
+            "remaining={remaining}, seconds={seconds}"
+        );
+        assert_eq!(state.equipment_count(3100), 0);
+        assert_eq!(state.money(), 0);
+        assert_eq!(
+            state.equipped_potential_remaining(0, 0, &catalog),
+            remaining
+        );
+        let forged = state.equipped_forged_instance(0, 0).unwrap();
+        assert_eq!(forged.smith_prescriptions.len(), usize::from(succeeded));
+        assert_eq!(
+            forged.bonus_stats.integers.get("CA_PHYSICAL").copied(),
+            succeeded.then_some(20)
+        );
+        assert_eq!(random.script_integer(0, 100), next_draw);
+
+        state.add_property(3100, 2, &catalog).unwrap();
+        let after = *random.state();
+        assert!(!state.apply_smith_to_equipped(0, 0, 8000, &catalog, &random));
+        assert_eq!(*random.state(), after);
+        assert_eq!(state.equipment_count(3100), 2);
+    }
 }
 
 #[test]
@@ -938,8 +1042,11 @@ fn forged_equipment_effect_combines_bonus_stats_and_native_ling_info() {
         "武+10 <br/><colour red=0 green=0 blue=0 alpha=255>(基础灵蕴) </colour>"
     );
 
-    assert!(state.apply_smith_to_equipped(0, 0, 8100, &catalog));
-    assert!(state.apply_smith_to_equipped(0, 0, 8101, &catalog));
+    let random = Pal4CrtRandom::new();
+    assert!(state.apply_smith_to_equipped(0, 0, 8100, &catalog, &random));
+    let after_smithery = *random.state();
+    assert!(state.apply_smith_to_equipped(0, 0, 8101, &catalog, &random));
+    assert_eq!(*random.state(), after_smithery);
     let forged = state.equipped_forged_instance(0, 0).unwrap();
     let extra = forged
         .magic_prescription
@@ -1060,7 +1167,8 @@ fn forged_equipment_survives_unequip_swap_preview_and_prunes_on_discard() {
     // 1. Forge equipped body armor (+15 defense), unequip -> preview delta includes +15 -> re-equip preserves it.
     state.add_equipment(3601, 1);
     state.equip_from_inventory(0, 3601, &catalog).unwrap();
-    assert!(state.apply_smith_to_equipped(0, 2, 8200, &catalog));
+    let random = Pal4CrtRandom::new();
+    assert!(state.apply_smith_to_equipped(0, 2, 8200, &catalog, &random));
     assert_eq!(
         state
             .player(0)
@@ -1100,7 +1208,7 @@ fn forged_equipment_survives_unequip_swap_preview_and_prunes_on_discard() {
     state.add_equipment(3501, 1);
     state.add_equipment(3502, 1);
     state.equip_from_inventory(0, 3501, &catalog).unwrap();
-    assert!(state.apply_smith_to_equipped(0, 0, 8201, &catalog));
+    assert!(state.apply_smith_to_equipped(0, 0, 8201, &catalog, &random));
     assert_eq!(
         state
             .player(0)

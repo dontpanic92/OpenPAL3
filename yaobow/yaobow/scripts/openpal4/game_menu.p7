@@ -209,8 +209,9 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     pub fn install_magic(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.magic.install(layout);
     }
-    pub fn install_forging(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
-        self.forging.install(layout);
+    pub fn install_forging(self: &Self, layout: ?&scripting_services.IUiLayoutHandle,
+        dialog: ?&scripting_services.IUiLayoutHandle) {
+        self.forging.install(layout, dialog);
     }
     pub fn install_mission(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.mission.install(layout);
@@ -250,6 +251,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let before = self.game.active_tab();
         if self.input.key_pressed(38) || self.input.key_pressed(43) {
             if self.actions.cancel() { self.guard_click = true; return 0; }
+            if before == 4 && self.forging.cancel() { return 0; }
             if before == 6 { if self.system.cancel() { return 0; } }
             if before >= 0 { self.game.close(); } else { self.game.open(0); }
             self.sync_tab();
@@ -276,6 +278,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             return 0;
         }
         if tab == 4 {
+            if self.forging.captures_input() { self.forging.tick(self.role); return 0; }
             for i in Range(0, 6) {
                 if self.input.key_pressed(27 + i) {
                     if self.game.open(i) { self.reset_selection(); self.previous_tab = i; return 0; }
@@ -825,7 +828,8 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             if tab != 6 { self.ensure_selection(); }
             ui.fill_rect(0.0, 0.0, viewport.w, viewport.h, 0.0, 0.0, 0.0, 0.55);
             let layout = if tab == 0 { self.status } else { if tab == 1 || portable { self.properties } else { self.equipment } };
-            let blocked = self.help.active || self.actions.active() || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
+            let blocked = self.help.active || self.actions.active() || (tab == 4 && self.forging.captures_input())
+                || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
             let toolbar_blocked = blocked || self.game.portable_save_active();
             if tab != 6 || portable {
                 self.draw(c,self.info,6,if toolbar_blocked { -1.0 } else { x },y,down && !toolbar_blocked);
