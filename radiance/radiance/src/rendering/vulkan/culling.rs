@@ -14,7 +14,7 @@ use crate::{
     comdef::{IBillboardComponent, IEntity, IEntityExt},
     components::billboard::{BillboardComponent, TreeWind},
     math::{Mat44, Vec3},
-    rendering::{BlendMode, RenderObject, ShaderProgram},
+    rendering::{BlendMode, DepthMode, RenderObject, ShaderProgram},
     scene::Camera,
 };
 
@@ -25,10 +25,11 @@ type CasterCandidate = (
 );
 
 #[inline]
-fn material_sort_key(obj: &VulkanRenderObject) -> (u8, u8, u8, u8, usize) {
+fn material_sort_key(obj: &VulkanRenderObject) -> (bool, u8, u8, u8, u8, usize) {
     let mat = obj.material();
     let key = mat.key();
     (
+        key.depth != DepthMode::Skybox,
         key.program as u8,
         key.blend as u8,
         key.depth as u8,
@@ -153,6 +154,14 @@ impl FrameScratch {
             let shadow_instance =
                 PerInstanceUniformBuffer::_new(&shadow_mat).with_tree_wind(shadow_wind);
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
+                if vro.material().key().depth == DepthMode::Skybox {
+                    // Sky is a background, not a world-space occluder or caster.
+                    self.visible_for_prepare
+                        .push((vro.clone(), PerInstanceUniformBuffer::_new(&world)));
+                    self.opaque.push(vro.clone());
+                    total_count += 1;
+                    continue;
+                }
                 let world = if vro.material().key().program == ShaderProgram::Pal3SceneSprite {
                     // The native quad transforms only its anchor, then expands in view XY.
                     let mut billboard = *camera_matrix;

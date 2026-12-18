@@ -85,6 +85,7 @@ impl Pipeline {
                 ShaderProgram::Pal5SkinLit | ShaderProgram::Pal5SkinNormalLit
             ))
             .to_ne_bytes(),
+            u32::from(key.depth == DepthMode::Skybox).to_ne_bytes(),
         ]
         .concat();
         let spec_map_entries = [
@@ -115,6 +116,10 @@ impl Pipeline {
             vk::SpecializationMapEntry::default()
                 .constant_id(6)
                 .offset(24)
+                .size(std::mem::size_of::<u32>()),
+            vk::SpecializationMapEntry::default()
+                .constant_id(7)
+                .offset(28)
                 .size(std::mem::size_of::<u32>()),
         ];
         let spec_info = vk::SpecializationInfo::default()
@@ -310,13 +315,17 @@ impl Pipeline {
 
         let (depth_test, depth_write) = match key.depth {
             DepthMode::TestWrite => (true, true),
-            DepthMode::TestOnly => (true, false),
+            DepthMode::TestOnly | DepthMode::Skybox => (true, false),
             DepthMode::Disabled => (false, false),
         };
         let depth_stencil_state_create_info = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(depth_test)
             .depth_write_enable(depth_write)
-            .depth_compare_op(vk::CompareOp::LESS)
+            .depth_compare_op(if key.depth == DepthMode::Skybox {
+                vk::CompareOp::LESS_OR_EQUAL
+            } else {
+                vk::CompareOp::LESS
+            })
             .depth_bounds_test_enable(false)
             .stencil_test_enable(false);
 

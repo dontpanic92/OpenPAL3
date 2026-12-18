@@ -31,7 +31,7 @@ use radiance::comdef::{IEntity, IEntityExt, ISceneManager};
 use radiance::input::{InputEngine, Key};
 use radiance::math::Vec3;
 use radiance::radiance::UiManager;
-use radiance::rendering::{ComponentFactory, VideoPlayer};
+use radiance::rendering::{ComponentFactory, RenderingEngine, VideoPlayer};
 use radiance::utils::act_drop::ActDrop;
 use radiance::utils::interp_value::InterpValue;
 use radiance::video::VideoStreamState;
@@ -146,6 +146,7 @@ pub struct Pal5ScriptContext {
     script_index: Rc<ScriptIndex>,
     scene_manager: ComRc<ISceneManager>,
     component_factory: Rc<dyn ComponentFactory>,
+    rendering_engine: Rc<RefCell<dyn RenderingEngine>>,
     audio_engine: Rc<dyn AudioEngine>,
     input_engine: Rc<RefCell<dyn InputEngine>>,
     ui: Rc<UiManager>,
@@ -220,6 +221,7 @@ impl Pal5ScriptContext {
         script_index: Rc<ScriptIndex>,
         scene_manager: ComRc<ISceneManager>,
         component_factory: Rc<dyn ComponentFactory>,
+        rendering_engine: Rc<RefCell<dyn RenderingEngine>>,
         audio_engine: Rc<dyn AudioEngine>,
         input_engine: Rc<RefCell<dyn InputEngine>>,
         ui: Rc<UiManager>,
@@ -233,6 +235,7 @@ impl Pal5ScriptContext {
             script_index,
             scene_manager,
             component_factory,
+            rendering_engine,
             audio_engine,
             input_engine,
             ui,
@@ -585,9 +588,9 @@ impl Pal5ScriptContext {
         self.actdrop.update(self.ui.ui(), delta_sec);
         self.update_audio(delta_sec);
         self.update_video();
-        self.update_wide_screen();
+        let dialog_inset = self.update_wide_screen();
         self.update_scene_title(delta_sec);
-        self.update_dialog();
+        self.update_dialog(dialog_inset);
         self.update_battle();
         self.update_choice();
         self.update_pause_menu();

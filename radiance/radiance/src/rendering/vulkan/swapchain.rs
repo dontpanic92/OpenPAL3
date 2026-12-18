@@ -678,7 +678,7 @@ impl SwapChain {
         cutout_objects: &[Rc<VulkanRenderObject>],
         transparent_objects: &[Rc<VulkanRenderObject>],
         dub_manager: &DrawFrame,
-        _viewport: Viewport,
+        viewport: Viewport,
         ui_frame: ImguiFrame,
         clear_values: &[vk::ClearValue],
         bloom: Option<Bloom>,
@@ -711,21 +711,9 @@ impl SwapChain {
             vk::SubpassContents::INLINE,
         );
 
-        // Viewport always covers the full logical extent. The camera's
-        // aspect / projection has already been set by `core_engine` to
-        // match `view_extent()`, which returns `logical_extent` in this
-        // mode — so we ignore the caller-supplied `Viewport::*` rect
-        // (which is itself derived from `view_extent()` and would just
-        // produce the same rect).
-        self.device.cmd_set_viewport(
-            command_buffer,
-            crate::math::Rect::new(
-                0.0,
-                0.0,
-                logical_extent.width as f32,
-                logical_extent.height as f32,
-            ),
-        );
+        // The camera viewport is in scene-target pixels, before DPI upscaling.
+        let (Viewport::CustomViewport(rect) | Viewport::FullExtent(rect)) = viewport;
+        self.device.cmd_set_viewport(command_buffer, rect);
 
         self.bind_per_frame_set_if_any(
             command_buffer,

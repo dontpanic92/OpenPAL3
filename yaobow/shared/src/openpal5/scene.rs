@@ -1,4 +1,5 @@
 use crosscom::ComRc;
+use fileformats::pal5::mapinfo::DEFAULT_VIS_LEN_SCALE;
 use radiance::{comdef::IScene, math::Vec3, scene::CoreScene};
 
 use super::asset_loader::AssetLoader;
@@ -35,7 +36,17 @@ impl Pal5Scene {
         let _upload_batch =
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
         let scene = CoreScene::create();
-        scene.camera_mut().set_fov43(45_f32.to_radians());
+        let map_lighting = asset_loader.load_map_lighting(scene_name);
+        let far = map_lighting
+            .as_ref()
+            .map(|map| map.vis_len_scale)
+            .filter(|&distance| distance > 10)
+            .unwrap_or(DEFAULT_VIS_LEN_SCALE);
+        {
+            let mut camera = scene.camera_mut();
+            camera.set_perspective_vertical_half_tan(0.375);
+            camera.set_clip_planes(10., far as f32);
+        }
 
         // Per-map atmosphere (`envinfo.env`): a dim ambient fill plus a
         // directional sun. PAL5 ships no per-scene `.lgt`; its terrain and
@@ -46,7 +57,6 @@ impl Pal5Scene {
         // `.env` is missing, fall back to full ambient so geometry never
         // renders black.
         let mut sun_billboard = None;
-        let map_lighting = asset_loader.load_map_lighting(scene_name);
         match asset_loader.load_map_env(scene_name) {
             Some(env) => {
                 // PAL5's sun *direction* lives in `Config/Data.pkg::MapInfo.ini`

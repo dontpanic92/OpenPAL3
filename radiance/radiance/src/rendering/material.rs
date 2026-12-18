@@ -41,6 +41,8 @@ pub enum DepthMode {
     TestOnly,
     /// Test and write both disabled. Use for overlays / UI / debug.
     Disabled,
+    /// Unlit sky geometry at the far depth, without writing the depth buffer.
+    Skybox,
 }
 
 /// Cull mode for a material.

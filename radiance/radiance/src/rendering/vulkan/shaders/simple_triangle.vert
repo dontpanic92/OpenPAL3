@@ -2,6 +2,7 @@
 #extension GL_ARB_separate_shader_objects : enable
 
 layout(constant_id = 3) const bool PAL3A_SHADOW = false;
+layout(constant_id = 7) const bool SKYBOX = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -51,6 +52,9 @@ mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
 void main() {
     vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
     gl_Position = world * perFrameUbo.view * perFrameUbo.proj * clip;
+    if (SKYBOX) {
+        gl_Position.z = gl_Position.w;
+    }
     fragWorldPos = world.xyz;
     fragTexCoord = inTexCoord * mat.uv_xform.xy + mat.uv_xform.zw;
     shadowVisibility = 1.0;

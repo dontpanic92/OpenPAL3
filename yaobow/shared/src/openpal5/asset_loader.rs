@@ -11,9 +11,9 @@ use fileformats::{
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
-    comdef::{IComponent, IEntity, IEntityExt, ISkyboxComponent},
-    components::skybox::SkyboxComponent,
-    rendering::ComponentFactory,
+    comdef::{IComponent, IEntity, IEntityExt, ISkyboxComponent, IStaticMeshComponent},
+    components::{mesh::StaticMeshComponent, skybox::SkyboxComponent},
+    rendering::{ComponentFactory, DepthMode},
     utils::SeekRead,
 };
 
@@ -644,6 +644,7 @@ impl AssetLoader {
             }
         };
 
+        set_skybox_depth(&entity);
         let component = SkyboxComponent::create(entity.clone());
         entity.add_component(
             ISkyboxComponent::uuid(),
@@ -651,6 +652,19 @@ impl AssetLoader {
         );
         log::info!("Pal5 skybox loaded: asset {} -> '{}'", asset_id, file_path);
         Some(entity)
+    }
+}
+
+fn set_skybox_depth(entity: &ComRc<IEntity>) {
+    if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
+        let mesh = component.inner::<StaticMeshComponent>();
+        for i in 0..mesh.geometry_count() {
+            let material = mesh.get_geometries()[i].material.clone();
+            mesh.replace_material(i, material.with_depth(DepthMode::Skybox));
+        }
+    }
+    for child in entity.children() {
+        set_skybox_depth(&child);
     }
 }
 

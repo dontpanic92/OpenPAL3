@@ -5,8 +5,11 @@ use encoding::{DecoderTrap, Encoding};
 use fileformats::pal5::uvlist::UvListFile;
 use mini_fs::MiniFs;
 use radiance::audio::Codec;
+use radiance::comdef::ISceneExt;
 use radiance::input::Key;
+use radiance::math::Rect;
 use radiance::rendering::{ComponentFactory, Sprite};
+use radiance::scene::Viewport;
 
 use super::{ActiveBattle, ActiveChoice, Dialog, Pal5SaveData, Pal5ScriptContext};
 
@@ -417,7 +420,7 @@ impl Pal5ScriptContext {
         }
     }
 
-    pub(super) fn update_dialog(&mut self) {
+    pub(super) fn update_dialog(&mut self, bottom_inset: f32) {
         if self.anykey_latch {
             self.dismiss_dialog();
         }
@@ -426,7 +429,7 @@ impl Pal5ScriptContext {
             let display = ui.io().display_size;
             let layout = &self.dialog_layouts[dialog_layout_index(display)];
             let (scale, ox, oy) = dialog_canvas(display, layout.canvas[0], layout.canvas[1]);
-            let oy = oy - letterbox_height(display[1], self.wide_screen);
+            let oy = oy - bottom_inset;
             let position = |rect: [f32; 4]| [ox + scale * rect[0], oy + scale * rect[1]];
             let size = |rect: [f32; 4]| [rect[2] * scale, rect[3] * scale];
             // The original label renderer places its glyphs below the XML control origin.
@@ -491,34 +494,37 @@ impl Pal5ScriptContext {
         }
     }
 
-    pub(super) fn update_wide_screen(&mut self) {
-        if !self.wide_screen {
-            return;
+    pub(in crate::openpal5) fn update_wide_screen(&self) -> f32 {
+        let extent = self
+            .wide_screen
+            .then(|| self.rendering_engine.borrow().view_extent());
+        let viewport = extent.and_then(cinematic_viewport);
+        if let Some(scene) = self.scene_manager.scene() {
+            let mut camera = scene.camera_mut();
+            if let Some(rect) = viewport {
+                camera.set_viewport(Viewport::CustomViewport(rect));
+            } else if matches!(camera.viewport(), Viewport::CustomViewport(_)) {
+                camera.set_viewport(Viewport::FullExtent(Rect::new(0., 0., 0., 0.)));
+            }
         }
+        let (Some(rect), Some((_, height))) = (viewport, extent) else {
+            return 0.;
+        };
         let ui = self.ui.ui();
         let [w, h] = ui.io().display_size;
-        let bar = letterbox_height(h, true);
-        let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
-        let color = ui.push_style_color(imgui::StyleColor::WindowBg, [0.0, 0.0, 0.0, 1.0]);
-        for (name, y) in [
-            ("pal5_letterbox_top", 0.0),
-            ("pal5_letterbox_bottom", h - bar),
-        ] {
-            ui.window(name)
-                .position([0.0, y], imgui::Condition::Always)
-                .size([w, bar], imgui::Condition::Always)
-                .movable(false)
-                .resizable(false)
-                .collapsible(false)
-                .title_bar(false)
-                .no_decoration()
-                .no_inputs()
-                .draw_background(true)
-                .bg_alpha(1.0)
-                .build(|| {});
+        let scale = h / height as f32;
+        let top = rect.y * scale;
+        let bottom = (rect.y + rect.height) * scale;
+        // Mask any bloom spilling out of the world viewport, underneath the UI.
+        let draw = ui.get_background_draw_list();
+        for (y0, y1) in [(0., top), (bottom, h)] {
+            if y1 > y0 {
+                draw.add_rect([0., y0], [w, y1], [0., 0., 0., 1.])
+                    .filled(true)
+                    .build();
+            }
         }
-        color.pop();
-        border.pop();
+        h - bottom
     }
 
     pub fn ui_dialog(
@@ -630,12 +636,13 @@ pub(super) fn dialog_layout_index([w, h]: [f32; 2]) -> usize {
     usize::from(w >= h * 1.5)
 }
 
-fn letterbox_height(height: f32, wide_screen: bool) -> f32 {
-    if wide_screen {
-        (height * 0.05).round()
-    } else {
-        0.0
-    }
+fn cinematic_viewport((width, height): (u32, u32)) -> Option<Rect> {
+    let active_height = (u64::from(width) * 9 / 16) as u32;
+    // Keep the full viewport if the render target cannot fit the retail sub-raster.
+    (active_height > 0 && active_height < height).then(|| {
+        let y = (height - active_height) / 2;
+        Rect::new(0., y as f32, width as f32, active_height as f32)
+    })
 }
 
 fn dialog_portrait(pic: u32, placement: i32) -> Option<(u32, usize)> {
@@ -782,6 +789,20 @@ impl UiAtlas {
 #[cfg(test)]
 mod dialog_tests {
     use super::*;
+
+    #[test]
+    fn cinematic_viewport_uses_width_and_integer_centering() {
+        let rect = cinematic_viewport((1280, 800)).unwrap();
+        assert_eq!(
+            [rect.x, rect.y, rect.width, rect.height],
+            [0., 40., 1280., 720.]
+        );
+        let rect = cinematic_viewport((1023, 768)).unwrap();
+        assert_eq!([rect.y, rect.height], [96., 575.]);
+        assert!(cinematic_viewport((1920, 1080)).is_none());
+        assert!(cinematic_viewport((2560, 1080)).is_none());
+        assert!(cinematic_viewport((0, 0)).is_none());
+    }
 
     #[test]
     fn fallback_dialog_font_keeps_its_size_across_frames_and_script_overrides() {

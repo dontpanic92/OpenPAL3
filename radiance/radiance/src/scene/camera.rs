@@ -17,6 +17,7 @@ pub struct Camera {
     near_clip: f32,
     far_clip: f32,
     orthographic_height: Option<f32>,
+    perspective_vertical_half_tan: Option<f32>,
 }
 
 /// Six-plane world-space view frustum.
@@ -44,6 +45,7 @@ impl Camera {
             near_clip,
             far_clip,
             orthographic_height: None,
+            perspective_vertical_half_tan: None,
         }
     }
 
@@ -57,10 +59,26 @@ impl Camera {
 
     pub fn set_fov43(&mut self, fov: f32) {
         self.orthographic_height = None;
+        self.perspective_vertical_half_tan = None;
         if (fov - self.fov43).abs() > std::f32::EPSILON {
             self.fov43 = fov;
         }
 
+        self.update_projection_matrix();
+    }
+
+    /// Perspective with a fixed vertical field of view, expressed as tan(FOVy / 2).
+    pub fn set_perspective_vertical_half_tan(&mut self, half_tan: f32) {
+        assert!(half_tan.is_finite() && half_tan > 0.);
+        self.orthographic_height = None;
+        self.perspective_vertical_half_tan = Some(half_tan);
+        self.update_projection_matrix();
+    }
+
+    pub fn set_clip_planes(&mut self, near: f32, far: f32) {
+        assert!(near.is_finite() && far.is_finite() && near > 0. && far > near);
+        self.near_clip = near;
+        self.far_clip = far;
         self.update_projection_matrix();
     }
 
@@ -91,9 +109,7 @@ impl Camera {
         &self.projection
     }
 
-    /// Vertical-reference field of view (4:3 basis) in radians, as supplied to
-    /// the projection. Used by the shadow system to reconstruct the view
-    /// frustum's split corners.
+    /// Field of view in radians for the legacy 4:3-reference projection.
     pub fn fov43(&self) -> f32 {
         self.fov43
     }
@@ -186,21 +202,33 @@ impl Camera {
             self.projection = projection;
             return;
         }
-        self.projection = Self::generate_projection_matrix(
-            self.fov43,
-            self.aspect,
-            self.near_clip,
-            self.far_clip,
-        );
+        self.projection = if let Some(half_tan) = self.perspective_vertical_half_tan {
+            Self::perspective_matrix(
+                1. / (half_tan * self.aspect),
+                1. / half_tan,
+                self.near_clip,
+                self.far_clip,
+            )
+        } else {
+            Self::generate_projection_matrix(self.fov43, self.aspect, self.near_clip, self.far_clip)
+        };
     }
 
     fn generate_projection_matrix(fov43: f32, aspect: f32, near_clip: f32, far_clip: f32) -> Mat44 {
         let fov = Self::calculate_fov(fov43, aspect);
-        let mut mat = Mat44::new_zero();
         let fti = 1. / (fov / 2.).tan();
+        Self::perspective_matrix(
+            if aspect < 1. { fti / aspect } else { fti },
+            if aspect < 1. { fti } else { fti * aspect },
+            near_clip,
+            far_clip,
+        )
+    }
 
-        mat[0][0] = if aspect < 1. { fti / aspect } else { fti };
-        mat[1][1] = if aspect < 1. { fti } else { fti * aspect };
+    fn perspective_matrix(x: f32, y: f32, near_clip: f32, far_clip: f32) -> Mat44 {
+        let mut mat = Mat44::new_zero();
+        mat[0][0] = x;
+        mat[1][1] = y;
         mat[2][2] = -(far_clip + near_clip) / (far_clip - near_clip);
         mat[2][3] = -2. * near_clip * far_clip / (far_clip - near_clip);
         mat[3][2] = -1.;
@@ -220,6 +248,24 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_vertical_perspective_matches_renderware_view_window() {
+        let mut camera = Camera::new();
+        camera.set_perspective_vertical_half_tan(0.375);
+        camera.set_clip_planes(10., 3600.);
+        for (aspect, expected_x) in [(1280. / 720., 1.5), (1280. / 800., 5. / 3.)] {
+            camera.set_aspect(aspect);
+            let p = camera.projection_matrix();
+            assert!((p[0][0] - expected_x).abs() < 1e-6);
+            assert!((p[1][1] - 8. / 3.).abs() < 1e-6);
+            for (depth, expected_z) in [(10., -1.), (3600., 1.)] {
+                assert!(((p[2][2] * -depth + p[2][3]) / depth - expected_z).abs() < 1e-6);
+            }
+        }
+        camera.set_fov43(0.5);
+        assert!((camera.projection_matrix()[1][1] - 8. / 3.).abs() > 0.1);
+    }
 
     #[test]
     fn orthographic_projection_preserves_span_on_resize_and_can_return_to_perspective() {

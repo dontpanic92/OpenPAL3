@@ -230,6 +230,7 @@ impl IDirectorImpl for Pal5StoryDirector {
             if let Some(scene) = self.scene_manager.scene() {
                 self.free_view.update(scene, delta_sec);
             }
+            self.context.borrow().update_wide_screen();
             self.draw_debug_cam_overlay();
             return None;
         }

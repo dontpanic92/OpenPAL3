@@ -174,7 +174,7 @@ impl Platform {
     pub fn logical_inner_extent(&self) -> Option<(u32, u32)> {
         let mut rc: winapi::shared::windef::RECT = unsafe { std::mem::zeroed() };
         let ok = unsafe { winuser::GetClientRect(self.hwnd, &mut rc) };
-        if ok == 0 {
+        if ok == 0 || rc.right <= rc.left || rc.bottom <= rc.top {
             return None;
         }
         let scale = (self.dpi_scale as f64).max(0.0001);

@@ -168,6 +168,11 @@ impl IApplicationImpl for Application {
 
         #[cfg(windows)]
         {
+            let logical = matches!(
+                self.engine_options.scene_scale_mode,
+                crate::rendering::SceneScaleMode::Logical
+            );
+            let mut extent = self.platform.borrow().logical_inner_extent();
             // The legacy Win32 Platform has no first-resumed concept —
             // the window already exists by the time `Platform::new`
             // returns. Bootstrap the engine inline so `engine_ready`
@@ -179,7 +184,22 @@ impl IApplicationImpl for Application {
                 &self.engine_ready,
                 self.engine_options,
             );
-            self.platform.borrow().run_event_loop(tick);
+            let platform = self.platform.borrow();
+            let mut tick = tick;
+            platform.run_event_loop(|| {
+                if logical
+                    && let Some(size) = platform.logical_inner_extent()
+                    && extent != Some(size)
+                {
+                    extent = Some(size);
+                    self.engine()
+                        .borrow()
+                        .rendering_engine()
+                        .borrow_mut()
+                        .notify_resized(size);
+                }
+                tick();
+            });
         }
 
         // On platforms where the event loop returns cleanly (Vita,

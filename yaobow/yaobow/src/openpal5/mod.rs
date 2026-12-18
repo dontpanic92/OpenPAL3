@@ -129,6 +129,7 @@ fn create_story_director_with_slot(
     let engine_rc = app.engine();
     let engine = engine_rc.borrow();
     let component_factory = engine.rendering_component_factory();
+    let rendering_engine = engine.rendering_engine();
     let audio_engine = engine.audio_engine();
     let scene_manager = engine.scene_manager().clone();
     let ui = engine.ui_manager();
@@ -170,6 +171,7 @@ fn create_story_director_with_slot(
         script_index,
         scene_manager.clone(),
         component_factory,
+        rendering_engine,
         audio_engine,
         input_engine.clone(),
         ui.clone(),
