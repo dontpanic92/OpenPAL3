@@ -799,7 +799,7 @@ fn execute_single_skill(
                 // Splash to horizontal formation neighbors (`pal4_dump.exe` `0x57f8dd..0x57fa39`,
                 // `cbActor::vtable[+0x15c]` at `0x52c950`).
                 if splash_prob > 0.0 && splash_mult > 0.0 && sim.rng.chance(splash_prob) {
-                    let neighbors = splash_neighbor_ids(sim, tgt.side, tgt.slot);
+                    let neighbors = splash_neighbor_ids(sim, tid);
                     for nid in neighbors {
                         let Some(ntgt) = sim.combatant(nid).cloned() else {
                             continue;
@@ -868,7 +868,7 @@ fn execute_single_skill(
                 if splash_prob > 0.0 && splash_mult > 0.0 && sim.rng.chance(splash_prob) {
                     let splash_dmg = (out.target_damage as f32 * splash_mult).trunc() as i32;
                     if splash_dmg > 0 {
-                        let neighbors = splash_neighbor_ids(sim, tgt.side, tgt.slot);
+                        let neighbors = splash_neighbor_ids(sim, tid);
                         for nid in neighbors {
                             if sim.combatant(nid).is_some_and(|n| {
                                 n.alive() && !n.has_status(StatusKind::ImmunePhysical)
@@ -1627,11 +1627,26 @@ fn adjacent_formation_slots(slot: usize) -> &'static [usize] {
     }
 }
 
-fn splash_neighbor_ids(sim: &BattleSimulation, side: CombatSide, slot: usize) -> Vec<CombatantId> {
-    let adj = adjacent_formation_slots(slot);
+fn splash_neighbor_ids(sim: &BattleSimulation, target: CombatantId) -> Vec<CombatantId> {
+    let Some(source) = sim.combatant(target) else {
+        return Vec::new();
+    };
+    // Both splash callbacks read the actor's position after damage. Ordinary
+    // monsters are removed even without a reserve; only their snapshot remains.
+    if source.fled
+        || (source.side == CombatSide::Enemy
+            && !source.alive()
+            && !sim
+                .config
+                .vip_monster_id
+                .is_some_and(|vip| source.monster_id == Some(vip)))
+    {
+        return Vec::new();
+    }
+    let adj = adjacent_formation_slots(source.slot);
     sim.combatants
         .iter()
-        .filter(|c| c.side == side && c.alive() && adj.contains(&c.slot))
+        .filter(|c| c.side == source.side && c.is_targetable() && adj.contains(&c.slot))
         .map(|c| c.id)
         .collect()
 }
@@ -2455,6 +2470,84 @@ mod tests {
         );
         execute_skill_chain(&mut sim, 0, 17047, None, 0.0, &[1], &mut events, 0);
         assert!(!sim.combatant(1).unwrap().alive());
+    }
+
+    #[test]
+    fn lethal_splash_uses_the_targets_post_hit_formation_position() {
+        use crate::openpal4::combat::catalog::MonsterDefinition;
+
+        for function in [9116, 9117] {
+            for (side, reserve) in [
+                (CombatSide::Enemy, false),
+                (CombatSide::Enemy, true),
+                (CombatSide::Player, false),
+            ] {
+                let mut gp = GameplayCatalog::default();
+                gp.skills.insert(
+                    1,
+                    SkillDefinition {
+                        kind: 0,
+                        function,
+                        trigger: 2,
+                        duration: 0,
+                        parameters: [1.0, 1.0, 1.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                        attached: 0,
+                        mutex: 0,
+                        status: 0,
+                    },
+                );
+                let mut catalog = CombatCatalog::default();
+                catalog.monsters.insert(2501, MonsterDefinition::default());
+                let caster_side = if side == CombatSide::Enemy {
+                    CombatSide::Player
+                } else {
+                    CombatSide::Enemy
+                };
+                let caster = make_unit(0, caster_side, 1000);
+                let primary = make_unit(1, side, 1);
+                let mut visible = make_unit(2, side, 1000);
+                visible.slot = 0;
+                let mut concealed = make_unit(3, side, 1000);
+                concealed.slot = 2;
+                concealed.statuses.push(ActiveStatus {
+                    kind: StatusKind::Conceal,
+                    remaining_turns: 3,
+                    ..Default::default()
+                });
+                let mut sim = BattleSimulation::from_combatants(
+                    Rc::new(gp),
+                    Rc::new(catalog),
+                    vec![caster, primary, visible, concealed],
+                    BattleConfig::default(),
+                );
+                if reserve {
+                    sim.reserve_enemies.push_back(2501);
+                }
+
+                let mut events = Vec::new();
+                execute_skill_chain(&mut sim, 0, 1, Some(1), 0.0, &[1], &mut events, 0);
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| matches!(event, CombatEvent::CombatantDefeated { id: 1, .. }))
+                );
+                assert_eq!(
+                    events.iter().any(|event| matches!(
+                        event,
+                        CombatEvent::HpChanged { target: 2, delta, .. } if *delta < 0
+                    )),
+                    side == CombatSide::Player,
+                    "skill {function}, side {side:?}, reserve {reserve}"
+                );
+                assert_eq!(sim.combatant(3).unwrap().hp, 1000);
+                if reserve {
+                    assert!(events.iter().any(|event| matches!(
+                        event,
+                        CombatEvent::ReserveEnemyEntered { replaced_id: 1, .. }
+                    )));
+                }
+            }
+        }
     }
 
     #[test]

@@ -8462,6 +8462,19 @@ end of the action. VIP defeat bypasses promotion. The replaced actor
 stays available to presentation through the current event batch for
 its final hit. Live timing and rendering still need verification.
 
+Magic `9116` and physical skill `9117` gather splash candidates only
+after primary damage (`0x0057f963`, `0x0057fb5b`). The neighbor query
+reads the primary actor's current position (`0x0052c96e`), not the
+position at action start. Ordinary monster knockout removes the actor
+even without a reserve (`0x0057a518..0x0057a520`); full removal sets
+position 6 (`0x0052dc85..0x0052dc89`). A native instruction probe found
+a candidate in slot 2 from slot 1 and none from position 6. Thus a
+lethal primary hit on a removed monster does not splash into its old
+formation neighbors. A knocked-out party member who stays in formation
+can still be the splash origin. Both callbacks skip concealed splash
+recipients before applying damage (`0x0057f995..0x0057f9ae`,
+`0x0057fb81..0x0057fb9a`).
+
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
 relinquishes the selection handle. The strip trail tasks lose their
