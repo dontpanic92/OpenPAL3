@@ -81,7 +81,62 @@ mod tests {
             screen.material.depth(),
             radiance::rendering::DepthMode::TestOnly
         );
-        assert!(baked_alpha_blend_pass(screen).is_none());
+        assert!(pol_alpha_blend_pass(screen).is_none());
+    }
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_unbaked_pol_preserves_authored_vertex_color_and_coverage() {
+        use radiance::rendering::{DepthMode, VertexComponents};
+
+        for (root, path) in [
+            ("PAL3_ASSET_PATH", "/scene/m23/4/_a.pol"),
+            ("PAL3A_ASSET_PATH", "/scene/m17/4/_j.pol"),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(root).unwrap(), None);
+            let pol = read_pol(&mut BufReader::new(vfs.open(path).unwrap())).unwrap();
+            let (mesh, subset) = pol
+                .meshes
+                .iter()
+                .filter(|mesh| {
+                    mesh.vertex_type
+                        .has(fileformats::pol::PolVertexComponents::UNKNOWN4)
+                })
+                .find_map(|mesh| {
+                    mesh.material_info
+                        .iter()
+                        .find(|m| m.use_alpha == 1 && !m.triangles.is_empty())
+                        .map(|m| (mesh, m))
+                })
+                .unwrap();
+            let vertex = &mesh.vertices[usize::from(subset.triangles[0].indices[0])];
+            let expected = vertex.unknown4.unwrap().to_bits();
+            let (geometry, _, _) = load_pol_model(&vfs, path).unwrap();
+            let passes = geometry
+                .windows(2)
+                .find(|passes| {
+                    let (coverage, blended) = (&passes[0], &passes[1]);
+                    let color = coverage
+                        .vertices
+                        .layout()
+                        .get_offset(VertexComponents::DIFFUSE_ARGB);
+                    coverage.material.program() == ShaderProgram::Pal3Geom
+                        && coverage.material.params().pal3_vertex_color
+                        && coverage.material.blend() == BlendMode::AlphaTest
+                        && blended.material.blend() == BlendMode::AlphaBlend
+                        && color.is_some_and(|offset| {
+                            coverage.vertices.data().get(offset..offset + 4)
+                                == Some(expected.to_ne_bytes().as_slice())
+                        })
+                })
+                .expect("authored color survived loading into both transparency passes");
+            let coverage = &passes[0].material;
+            assert_eq!(coverage.params().pal3_light_sample, Some([0.; 3]));
+            assert_eq!(coverage.params().alpha_ref, 245. / 255.);
+            assert_eq!(coverage.depth(), DepthMode::TestWrite);
+            assert_eq!(passes[1].material.depth(), DepthMode::TestOnly);
+        }
     }
 
     #[cfg(vulkan)]
@@ -101,7 +156,7 @@ mod tests {
             triangle_count: 0,
             triangles: vec![],
         };
-        let baked = load_material(&material, &MiniFs::new(false), "/test/pol/model.pol");
+        let baked = load_material(&material, false, &MiniFs::new(false), "/test/pol/model.pol");
         assert_eq!(baked.program(), ShaderProgram::Pal3Lightmap);
         assert_eq!(baked.blend(), BlendMode::Additive);
         assert_eq!(baked.depth(), radiance::rendering::DepthMode::TestOnly);
@@ -279,7 +334,10 @@ fn load_pol_model<P: AsRef<Path>>(
     let mut geometries = vec![];
     for mesh in &pol.meshes {
         for material in &mesh.material_info {
-            let material_def = load_material(material, vfs, path.as_ref());
+            let vertex_color = mesh
+                .vertex_type
+                .has(fileformats::pol::PolVertexComponents::UNKNOWN4);
+            let material_def = load_material(material, vertex_color, vfs, path.as_ref());
             let normals = material.texture_count == 1;
             #[cfg(vulkan)]
             let normals = normals || material_def.program() == ShaderProgram::Pal3Lightmap;
@@ -287,7 +345,7 @@ fn load_pol_model<P: AsRef<Path>>(
                 create_geometry(&mesh.vertices, &material.triangles, material_def, normals);
 
             #[cfg(vulkan)]
-            let blended = baked_alpha_blend_pass(&geometry);
+            let blended = pol_alpha_blend_pass(&geometry);
             geometries.push(geometry);
             #[cfg(vulkan)]
             geometries.extend(blended);
@@ -298,10 +356,17 @@ fn load_pol_model<P: AsRef<Path>>(
 }
 
 #[cfg(vulkan)]
-fn baked_alpha_blend_pass(coverage: &Geometry) -> Option<Geometry> {
-    if coverage.material.program() != ShaderProgram::Pal3Lightmap
-        || coverage.material.blend() != BlendMode::AlphaTest
-        || (coverage.material.params().tint[3] >= 0.5
+fn pol_alpha_blend_pass(coverage: &Geometry) -> Option<Geometry> {
+    let material = &coverage.material;
+    let params = material.params();
+    let opaque_threshold = match material.program() {
+        ShaderProgram::Pal3Lightmap => 0.5,
+        ShaderProgram::Pal3Geom => params.alpha_ref,
+        _ => return None,
+    };
+    if material.blend() != BlendMode::AlphaTest
+        || (!params.pal3_vertex_color
+            && params.tint[3] >= opaque_threshold
             && coverage
                 .material
                 .textures()
@@ -343,6 +408,7 @@ pub(crate) fn load_battle_weapon(
                 BlendMode::AlphaTest
             };
             let mut params = *material.params();
+            params.pal3_light_sample = Some([0.; 3]);
             params
                 .pal3_actor_diffuse
                 .copy_from_slice(&info.unknown_68[..4]);
@@ -361,7 +427,12 @@ pub(crate) fn load_battle_weapon(
     Ok(geometries)
 }
 
-fn load_material<P: AsRef<Path>>(material: &PolMaterialInfo, vfs: &MiniFs, path: P) -> MaterialDef {
+fn load_material<P: AsRef<Path>>(
+    material: &PolMaterialInfo,
+    vertex_color: bool,
+    vfs: &MiniFs,
+    path: P,
+) -> MaterialDef {
     let texture_paths: Vec<PathBuf> = material
         .texture_names
         .iter()
@@ -388,6 +459,7 @@ fn load_material<P: AsRef<Path>>(material: &PolMaterialInfo, vfs: &MiniFs, path:
             |name| vfs.open(name).ok(),
         );
         let mut params = *baked.params();
+        params.pal3_light_sample = Some([0.; 3]);
         // The serialized D3DMATERIAL9 prefix is diffuse, ambient, specular, emissive.
         params.tint.copy_from_slice(&material.unknown_68[..4]);
         params.ambient.copy_from_slice(&material.unknown_68[4..8]);
@@ -411,14 +483,29 @@ fn load_material<P: AsRef<Path>>(material: &PolMaterialInfo, vfs: &MiniFs, path:
         BlendMode::AlphaTest
     };
 
-    if texture_paths.len() == 1 {
-        // No baked lightmap: shade dynamically from the scene `.lgt` lights
-        // (matches the original engine, which lit these placed props/surfaces
-        // with the D3D scene lights). `create_geometry` supplies normals.
-        Pal3GeomMaterialDef::create(texture_paths[0].to_str().unwrap(), |name| {
-            vfs.open(name).ok()
-        })
-        .with_blend(blend)
+    if let [texture] = texture_paths.as_slice() {
+        let geom =
+            Pal3GeomMaterialDef::create(texture.to_str().unwrap(), |name| vfs.open(name).ok());
+        #[cfg(not(vulkan))]
+        let _ = vertex_color;
+        #[cfg(not(vulkan))]
+        return geom.with_blend(blend);
+        #[cfg(vulkan)]
+        {
+            let mut params = *geom.params();
+            // Standard POL subsets retain their initialized local origin (+0x9c).
+            params.pal3_light_sample = Some([0.; 3]);
+            params.pal3_vertex_color = vertex_color;
+            params.tint.copy_from_slice(&material.unknown_68[..4]);
+            params.ambient.copy_from_slice(&material.unknown_68[4..8]);
+            params
+                .emissive
+                .copy_from_slice(&material.unknown_68[12..16]);
+            if blend == BlendMode::AlphaTest {
+                params.alpha_ref = 245. / 255.;
+            }
+            geom.with_blend(blend).with_params(params)
+        }
     } else {
         let textures: Vec<_> = texture_paths.iter().map(|p| p.to_str().unwrap()).collect();
         LightMapMaterialDef::create(textures, |name| {
@@ -437,7 +524,7 @@ fn load_material<P: AsRef<Path>>(material: &PolMaterialInfo, vfs: &MiniFs, path:
 }
 
 fn create_geometry(
-    all_vertices: &Vec<PolVertex>,
+    all_vertices: &[PolVertex],
     triangles: &[PolTriangle],
     material: MaterialDef,
     lit: bool,
@@ -478,6 +565,23 @@ fn create_geometry(
         }
     }
 
+    #[cfg(vulkan)]
+    if material.program() == ShaderProgram::Pal3Geom {
+        let normals = build_normals(all_vertices, &reversed_index, &vertices, &indices, false);
+        let colors: Vec<_> = reversed_index
+            .iter()
+            .map(|&i| all_vertices[i].unknown4.map_or(u32::MAX, f32::to_bits))
+            .collect();
+        return Geometry::new_with_colors(
+            &vertices,
+            Some(&normals),
+            &colors,
+            &[texcoord1],
+            indices,
+            material,
+        );
+    }
+
     let texcoords = if texcoord2.is_empty() {
         vec![texcoord1]
     } else {
@@ -505,6 +609,7 @@ fn create_geometry(
             &reversed_index,
             &vertices,
             &indices,
+            true,
         ))
     } else {
         None
@@ -521,6 +626,7 @@ fn build_normals(
     reversed_index: &[usize],
     vertices: &[Vec3],
     indices: &[u32],
+    normalize_stored: bool,
 ) -> Vec<Vec3> {
     let has_stored = all_vertices
         .get(reversed_index.first().copied().unwrap_or(0))
@@ -533,7 +639,10 @@ fn build_normals(
                 all_vertices[src]
                     .normal
                     .as_ref()
-                    .map(|n| normalize(Vec3::new(n.x, n.y, n.z)))
+                    .map(|n| {
+                        let n = Vec3::new(n.x, n.y, n.z);
+                        if normalize_stored { normalize(n) } else { n }
+                    })
                     .unwrap_or_else(|| Vec3::new(0.0, 1.0, 0.0))
             })
             .collect();

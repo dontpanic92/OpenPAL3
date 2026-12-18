@@ -170,6 +170,18 @@ fn material_cache_separates_native_colors_emission_strength_and_selected_lights(
             light_attenuation: [[1., 0., 0., 0.], [0.01, 0.01, 0., 0.]],
             ..base
         },
+        MaterialParams {
+            pal3_actor_diffuse: [0.5, 0.8, 1., 1.],
+            ..base
+        },
+        MaterialParams {
+            pal3_light_sample: Some([0.; 3]),
+            ..base
+        },
+        MaterialParams {
+            pal3_vertex_color: true,
+            ..base
+        },
     ];
     let baseline = MaterialParamsBits::from(&base);
     for params in variants {

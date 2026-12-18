@@ -225,6 +225,7 @@ impl CvdSceneLighting {
                         diffuse: l.color,
                         ambient: l.color,
                         attenuation: [1., 0., 0.],
+                        affects_pal3_lightmap: false,
                     })
                 })
                 .collect(),
@@ -1080,6 +1081,7 @@ mod animation_tests {
             diffuse: lamp.color,
             ambient: [0.; 3],
             attenuation: [0.01, 1. / 100., 0.],
+            affects_pal3_lightmap: false,
         });
         let scene = SceneLighting::new(
             [0.1; 3],

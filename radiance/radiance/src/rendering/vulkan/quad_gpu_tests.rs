@@ -128,7 +128,7 @@ fn dual_uv_gpu_preserves_mask_lighting_and_read_only_scene_depth() {
 
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
-fn pal3_baked_pol_gpu_matches_combine_lighting_and_blend_modes() {
+fn pal3_pol_gpu_matches_baked_and_unbaked_lighting_and_blend_modes() {
     check_quad_gpu(None, Some(ShaderProgram::Pal3Lightmap));
 }
 
@@ -286,7 +286,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &mut target,
             );
         } else if opacity == Some(ShaderProgram::Pal3Lightmap) {
-            check_pal3_baked_pol(
+            check_pal3_pol(
                 &device,
                 &allocator,
                 &runner,
@@ -1152,7 +1152,7 @@ impl QuadReadback<'_> {
     }
 }
 
-fn check_pal3_baked_pol(
+fn check_pal3_pol(
     device: &Rc<Device>,
     allocator: &Rc<vk_mem::Allocator>,
     runner: &Rc<AdhocCommandRunner>,
@@ -1211,6 +1211,7 @@ fn check_pal3_baked_pol(
         diffuse: [0.2, 0.4, 0.6],
         ambient: [0.1, 0.2, 0.1],
         attenuation: [2., 0., 0.],
+        affects_pal3_lightmap: true,
     };
     let mut lights = vec![
         SceneLightShading {
@@ -1220,34 +1221,58 @@ fn check_pal3_baked_pol(
         };
         16
     ];
+    lights.push(SceneLightShading {
+        diffuse: [2.; 3],
+        affects_pal3_lightmap: false,
+        ..strongest
+    });
     lights.push(strongest);
-    for (u, mode, lit, normal_z, expected) in [
-        (
-            1.125_f32,
-            BlendMode::AlphaTest,
-            false,
-            1.,
-            [100_u8, 80, 80, 250],
-        ),
-        (1.375, BlendMode::AlphaTest, false, 1., [60, 60, 70, 168]),
-        (1.375, BlendMode::Opaque, false, 1., [100, 80, 80, 255]),
-        (1.375, BlendMode::Opaque, true, 1., [180, 128, 80, 255]),
-        (1.375, BlendMode::AlphaTest, true, 1., [180, 128, 80, 255]),
-        (1.375, BlendMode::Opaque, true, -1., [160, 96, 80, 255]),
-        (1.625, BlendMode::Screen, true, 1., [112, 107, 121, 168]),
-        (1.625, BlendMode::Additive, true, 1., [120, 120, 140, 208]),
-    ] {
-        let mut bytes = vec![];
-        for (x, y) in [
+    let mut render = |base: &MaterialDef, mode, u, normal_z, lights: &[SceneLightShading]| {
+        let baked = base.program() == ShaderProgram::Pal3Lightmap;
+        let mut world = identity;
+        if !baked {
+            world[2][2] = 2.;
+        }
+        let components =
+            VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
+        let mut vertices = VertexBuffer::new(
+            components
+                | if baked {
+                    VertexComponents::TEXCOORD2
+                } else {
+                    VertexComponents::DIFFUSE_ARGB
+                },
+            6,
+        );
+        for (i, (x, y)) in [
             (-1., -1.),
             (1., -1.),
             (-1., 1.),
             (-1., 1.),
             (1., -1.),
             (1., 1.),
-        ] {
-            for value in [x, y, 0., 0., 0., normal_z, u, 0.5, -0.25, 0.5] {
-                bytes.extend_from_slice(&value.to_le_bytes());
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            use crate::math::Vec2;
+            vertices.set_component(i, VertexComponents::POSITION, |out: &mut Vec3| {
+                *out = Vec3::new(x, y, 0.)
+            });
+            vertices.set_component(i, VertexComponents::NORMAL, |out: &mut Vec3| {
+                *out = Vec3::new(0., 0., normal_z)
+            });
+            vertices.set_component(i, VertexComponents::TEXCOORD, |out: &mut Vec2| {
+                *out = Vec2::new(u, 0.5)
+            });
+            if baked {
+                vertices.set_component(i, VertexComponents::TEXCOORD2, |out: &mut Vec2| {
+                    *out = Vec2::new(-0.25, 0.5)
+                });
+            } else {
+                vertices.set_component(i, VertexComponents::DIFFUSE_ARGB, |out: &mut u32| {
+                    *out = 0xff8040c0
+                });
             }
         }
         let mut coverage = *base.params();
@@ -1275,13 +1300,7 @@ fn check_pal3_baked_pol(
             ));
             let object = Rc::new(
                 VulkanRenderObject::new(
-                    VertexBuffer::new_with_data_blob(
-                        VertexComponents::POSITION
-                            | VertexComponents::NORMAL
-                            | VertexComponents::TEXCOORD
-                            | VertexComponents::TEXCOORD2,
-                        bytes.clone(),
-                    ),
+                    vertices.clone(),
                     (0..6).collect(),
                     material.clone(),
                     false,
@@ -1297,10 +1316,10 @@ fn check_pal3_baked_pol(
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
         let visible: Vec<_> = objects
             .iter()
-            .map(|(_, object)| (object.clone(), identity))
+            .map(|(_, object)| (object.clone(), world))
             .collect();
-        frame.prepare_visible_with_quads(&visible, &[], &[], if lit { &lights } else { &[] });
-        let pixels = target.render_with(1., |device, cb, pipelines| {
+        frame.prepare_visible_with_quads(&visible, &[], &[], lights);
+        target.render_with(1., |device, cb, pipelines| {
             for (material, object) in &objects {
                 let pipeline = pipelines.create_pipeline_if_not_exist(material);
                 device.cmd_bind_pipeline(
@@ -1324,12 +1343,83 @@ fn check_pal3_baked_pol(
                 );
                 unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
             }
-        });
+        })
+    };
+    for (u, mode, lit, normal_z, expected) in [
+        (
+            1.125,
+            BlendMode::AlphaTest,
+            false,
+            1.,
+            [100_u8, 80, 80, 250],
+        ),
+        (1.375, BlendMode::AlphaTest, false, 1., [60, 60, 70, 168]),
+        (1.375, BlendMode::Opaque, false, 1., [100, 80, 80, 255]),
+        (1.375, BlendMode::Opaque, true, 1., [180, 128, 80, 255]),
+        (1.375, BlendMode::AlphaTest, true, 1., [180, 128, 80, 255]),
+        (1.375, BlendMode::Opaque, true, -1., [160, 96, 80, 255]),
+        (1.625, BlendMode::Screen, true, 1., [112, 107, 121, 168]),
+        (1.625, BlendMode::Additive, true, 1., [120, 120, 140, 208]),
+    ] {
+        let pixels = render(&base, mode, u, normal_z, if lit { &lights } else { &[] });
         for pixel in pixels.chunks_exact(4) {
             assert!(
                 pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
                 "u={u} mode={mode:?} lit={lit} normal={normal_z} actual={pixel:?} expected={expected:?}"
             );
+        }
+
+        let unbaked = MaterialDef::builder(ShaderProgram::Pal3Geom)
+            .textures_with_samplers(vec![base.textures()[1].clone()], vec![SamplerDef::DEFAULT])
+            .params(crate::rendering::MaterialParams {
+                emissive: [0.1, 0.2, 0.3, 1.],
+                pal3_light_sample: Some([0.; 3]),
+                ..*base.params()
+            })
+            .build()
+            .with_cull(CullMode::None);
+        let scene_lights = [
+            SceneLightShading {
+                // Distance is 500 in the scaled mesh's space, giving attenuation 1/2.
+                attenuation: [1., 0., 4e-6],
+                affects_pal3_lightmap: false,
+                ..strongest
+            },
+            SceneLightShading {
+                diffuse: [0., 0.2, 0.],
+                ambient: [0., 0., 0.2],
+                attenuation: [1., 0., 0.],
+                affects_pal3_lightmap: false,
+                ..strongest
+            },
+        ];
+        for (u, count, vertex_color, expected) in [
+            (1.125, 0, false, [20_u8, 8, 6, 250]),
+            (1.125, 1, false, [35, 24, 10, 250]),
+            (1.125, 2, false, [55, 40, 20, 250]),
+            (1.375, 0, false, [20, 24, 33, 168]),
+            (1.875, 0, false, [20, 40, 60, 80]),
+            (1.125, 2, true, [100, 20, 30, 250]),
+        ] {
+            let material = unbaked
+                .clone()
+                .with_params(crate::rendering::MaterialParams {
+                    pal3_vertex_color: vertex_color,
+                    ..*unbaked.params()
+                });
+            let pixels = render(
+                &material,
+                BlendMode::AlphaTest,
+                u,
+                0.5,
+                &scene_lights[..count],
+            );
+            for pixel in pixels.chunks_exact(4) {
+                assert!(
+                    pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                    "u={u} count={count} vertex_color={vertex_color} actual={pixel:?} expected={expected:?}"
+                );
+            }
         }
     }
     descriptors.free_per_frame_descriptor_sets(&frame_sets);
@@ -1734,6 +1824,7 @@ fn check_actor_sampling(
             diffuse: [0.01; 3],
             ambient: [0.; 3],
             attenuation: [1., 0., 0.],
+            affects_pal3_lightmap: false,
         };
         16
     ];
@@ -1742,6 +1833,7 @@ fn check_actor_sampling(
         diffuse: [0.3, 0., 0.],
         ambient: [0.6, 0., 0.],
         attenuation: [2., 0., 0.],
+        affects_pal3_lightmap: false,
     });
     let sample_lights = [
         SceneLightShading {
@@ -1749,12 +1841,14 @@ fn check_actor_sampling(
             diffuse: [0.8, 0., 0.],
             ambient: [0.4, 0., 0.],
             attenuation: [1., 1., 0.],
+            affects_pal3_lightmap: false,
         },
         SceneLightShading {
             position: Vec3::new(0., 0., -2.),
             diffuse: [0.8, 0., 0.],
             ambient: [0.4, 0., 0.],
             attenuation: [1., 1., 0.],
+            affects_pal3_lightmap: false,
         },
         SceneLightShading {
             position: Vec3::new(0., 0., 100.),

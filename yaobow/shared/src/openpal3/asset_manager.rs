@@ -288,6 +288,7 @@ impl AssetManager {
                         diffuse: l.diffuse_color(),
                         ambient: l.ambient_color(),
                         attenuation: l.attenuation(),
+                        affects_pal3_lightmap: false,
                     });
                     light
                 })

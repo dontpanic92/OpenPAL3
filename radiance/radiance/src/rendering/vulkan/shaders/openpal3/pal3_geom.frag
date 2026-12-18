@@ -1,14 +1,11 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : enable
 
-// PAL3 static geometry shader (POL/CVD) — fragment stage. Lighting is computed
-// per-vertex in `pal3_geom.vert` (faithful to the original `vs_1_1`
-// geom_1L/geom_2L.gbf Gouraud model); this stage only performs the texture
-// combine the effect script declares: finalPixel = texture * vertexColor
-// (ColorOp[0] = Modulate). Per-vertex (not per-pixel) shading is what keeps the
-// original's flat look.
+// Single-texture POL: geom_t draws a depth-writing coverage pass followed by
+// a strictly depth-tested blend pass.
 
 layout(constant_id = 0) const bool ALPHA_TEST = true;
+layout(constant_id = 1) const bool ALPHA_BLEND = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -34,19 +31,15 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in vec3 fragWorldPos;
-layout(location = 2) in vec3 fragColor;   // per-vertex Gouraud color (clamped)
+layout(location = 2) in vec4 fragColor;
 
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    vec4 sampled = texture(texSampler, fragTexCoord);
-    if (ALPHA_TEST && sampled.a < mat.misc.x) {
+    vec4 color = texture(texSampler, fragTexCoord) * fragColor;
+    if ((ALPHA_TEST && color.a < mat.misc.x) || (ALPHA_BLEND && color.a <= 0.0)) {
         discard;
     }
-
-    // finalPixel = texture * interpolated vertex color (ColorOp = Modulate).
-    vec3 rgb = sampled.rgb * fragColor * mat.tint.rgb * mat.tint.a;
-    outColor = vec4(rgb, sampled.a * mat.tint.a);
 
     // Linear distance fog, matching the shared shaders' eye-space fog.
     if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
@@ -54,6 +47,7 @@ void main() {
         float fStart = perFrameUbo.fogParams.y;
         float fEnd = perFrameUbo.fogParams.z;
         float vis = clamp((fEnd - dist) / max(fEnd - fStart, 1e-4), 0.0, 1.0);
-        outColor.rgb = mix(perFrameUbo.fogColor.rgb * outColor.a, outColor.rgb, vis);
+        color.rgb = mix(perFrameUbo.fogColor.rgb, color.rgb, vis);
     }
+    outColor = vec4(ALPHA_BLEND ? color.rgb * color.a : color.rgb, color.a);
 }

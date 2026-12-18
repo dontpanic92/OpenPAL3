@@ -304,6 +304,7 @@ pub struct MaterialParamsGpu {
     pub light_ambient: [[f32; 4]; 2],
     pub light_attenuation: [[f32; 4]; 2],
     pub pal3_actor_diffuse: [f32; 4],
+    pub pal3_geom_flags: [f32; 4],
 }
 
 impl MaterialParamsGpu {
@@ -324,6 +325,7 @@ impl MaterialParamsGpu {
             light_ambient: p.light_ambient,
             light_attenuation: p.light_attenuation,
             pal3_actor_diffuse: p.pal3_actor_diffuse,
+            pal3_geom_flags: [u32::from(p.pal3_vertex_color) as f32, 0., 0., 0.],
         }
     }
 }

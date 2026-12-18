@@ -44,7 +44,7 @@ pub struct PolVertex {
     #[brw(args{half_float: false})]
     pub normal: Option<Vec3f>,
     #[br(if(t.has(PolVertexComponents::UNKNOWN4)))]
-    pub unknown4: Option<f32>,
+    pub unknown4: Option<f32>, // Packed D3DCOLOR (ARGB); interpret the bits, not the float.
     #[br(if(t.has(PolVertexComponents::UNKNOWN8)))]
     pub unknown8: Option<f32>,
     pub tex_coord: TexCoord,

@@ -22,6 +22,8 @@ pub struct SceneLightShading {
     pub ambient: [f32; 3],
     /// Constant, linear and quadratic denominator coefficients.
     pub attenuation: [f32; 3],
+    /// Scene and arena LGT lights are excluded from the baked POL pass.
+    pub affects_pal3_lightmap: bool,
 }
 
 impl SceneLightShading {

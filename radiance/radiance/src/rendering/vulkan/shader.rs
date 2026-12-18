@@ -346,7 +346,10 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
             "pal3_geom",
             PAL3_GEOM_VERT,
             PAL3_GEOM_FRAG,
-            VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD,
+            VertexComponents::POSITION
+                | VertexComponents::NORMAL
+                | VertexComponents::TEXCOORD
+                | VertexComponents::DIFFUSE_ARGB,
         ),
         ShaderProgram::Pal3Prop => ShaderProgramData::new(
             "pal3_prop",

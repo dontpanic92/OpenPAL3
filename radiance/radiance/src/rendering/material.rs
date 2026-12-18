@@ -83,6 +83,8 @@ pub struct MaterialParams {
     pub pal3_actor_diffuse: [f32; 4],
     /// PAL3 mesh-wide local light selection point, when known.
     pub pal3_light_sample: Option<[f32; 3]>,
+    /// POL's authored D3DCOLOR stream takes the place of point shading.
+    pub pal3_vertex_color: bool,
     /// PAL3 particles use strict GREATER; a negative reference disables testing.
     pub alpha_ref: f32,
     /// Per-material scalar uploaded to the fragment shader as
@@ -134,6 +136,7 @@ impl Default for MaterialParams {
             light_attenuation: [[1., 0., 0., 0.]; 2],
             pal3_actor_diffuse: [1.; 4],
             pal3_light_sample: None,
+            pal3_vertex_color: false,
             // Alpha-test punch-through threshold (half coverage). Texels
             // below 50% alpha are discarded; the rest are kept. This is how
             // RenderWare 3.x / Gamebox rendered hair, fur, and foliage —
@@ -945,18 +948,19 @@ impl Pal3ActorMaterialDef {
 }
 
 /// Builds a PAL3 static-geometry material ([`ShaderProgram::Pal3Geom`]) for
-/// non-skinned POL/CVD scenery. Same single-texture Lambert model as
-/// [`Pal3ActorMaterialDef`] (`gfxscript/geom_1L/2L`); lightmapped POL surfaces
-/// use [`LightMapMaterialDef`] instead.
+/// single-texture POL scenery. Lightmapped POL surfaces use
+/// [`LightMapMaterialDef`] instead.
 pub struct Pal3GeomMaterialDef;
 impl Pal3GeomMaterialDef {
     pub fn create<R: Read>(
         texture_name: &str,
         get_reader: impl FnOnce(&str) -> Option<R>,
     ) -> MaterialDef {
-        let texture = TextureStore::get_or_update(texture_name, || {
-            decode_texture_reader(get_reader(texture_name))
-        });
+        let load = || decode_texture_reader(get_reader(texture_name));
+        #[cfg(vulkan)]
+        let texture = TextureStore::get_or_update_straight(texture_name, load);
+        #[cfg(not(vulkan))]
+        let texture = TextureStore::get_or_update(texture_name, load);
         single_texture_material(
             ShaderProgram::Pal3Geom,
             "pal3_geom_material",

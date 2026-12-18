@@ -231,7 +231,7 @@ impl Pipeline {
         let blend_enable = blend_enable
             && !(matches!(
                 key.program,
-                ShaderProgram::Pal3Prop | ShaderProgram::Pal3Lightmap
+                ShaderProgram::Pal3Prop | ShaderProgram::Pal3Lightmap | ShaderProgram::Pal3Geom
             ) && key.blend == BlendMode::AlphaTest);
 
         let pipeline_color_blend_attachment_state =

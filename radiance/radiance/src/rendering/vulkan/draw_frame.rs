@@ -144,21 +144,21 @@ impl DrawFrame {
             self.prepare_object(object);
             let mut instance = PerInstanceUniformBuffer::_new(world);
             let key = object.material().key();
+            let params = object.material().params();
             let baked = key.program == ShaderProgram::Pal3Lightmap
                 && matches!(
                     key.blend,
                     BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend
                 );
             if !pal3_lights.is_empty()
+                && !params.pal3_vertex_color
                 && (baked
                     || matches!(
                         key.program,
                         ShaderProgram::Pal3Actor | ShaderProgram::Pal3Geom
                     ))
             {
-                let center = object
-                    .material()
-                    .params()
+                let center = params
                     .pal3_light_sample
                     .unwrap_or_else(|| object.local_centroid());
                 let point = Vec3::new(
@@ -175,8 +175,11 @@ impl DrawFrame {
                         + world[2][2] * center[2]
                         + world[2][3],
                 );
-                let mut selected =
-                    SceneLightShading::select_pal3(point, pal3_lights.iter().copied());
+                let lights = pal3_lights
+                    .iter()
+                    .copied()
+                    .filter(|light| !baked || light.affects_pal3_lightmap);
+                let mut selected = SceneLightShading::select_pal3(point, lights);
                 if baked {
                     selected[1] = None;
                 }
