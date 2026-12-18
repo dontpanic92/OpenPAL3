@@ -2065,29 +2065,19 @@ impl ObjectSwitch {
 }
 
 impl Pal4VmContext {
-    pub(crate) fn tick_object_links(&mut self, delta_sec: f32) {
-        let entities = self.scene.borrow().scene.find_entities_by_tag(TAG_OBJECT);
-        for entity in entities {
-            if !entity.enabled() {
-                continue;
-            }
-            let Some(component) = object_component(&entity) else {
-                continue;
-            };
-            let Some(links) = component.inner::<Pal4ObjectComponent>().links.as_ref() else {
-                continue;
-            };
-            let targets = {
-                let mut links = links.borrow_mut();
-                if !links.targets_supported(&self.scene.borrow().scene) {
-                    continue;
-                }
-                links.advance(delta_sec)
-            };
-            for target in targets {
-                self.touch_object_motion(&target);
-                log::debug!("PAL4 linked touch: {} -> {}", entity.name(), target);
-            }
+    fn tick_object_links(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        links: &RefCell<ObjectLinks>,
+        delta_sec: f32,
+    ) {
+        if !links.borrow().targets_supported(&self.scene.borrow().scene) {
+            return;
+        }
+        let targets = links.borrow_mut().advance(delta_sec);
+        for target in targets {
+            self.touch_object_motion(&target);
+            log::debug!("PAL4 linked touch: {} -> {}", entity.name(), target);
         }
     }
 }
@@ -2134,6 +2124,12 @@ impl ScriptVm<Pal4VmContext> {
                 return;
             };
             let component = component.inner::<Pal4ObjectComponent>();
+            if entity.enabled() {
+                if let Some(links) = &component.links {
+                    self.vm_context_mut()
+                        .tick_object_links(&entity, links, delta_sec);
+                }
+            }
             let Some(obstacle) = &component.obstacle else {
                 if let Some(module) = &module {
                     if entity.enabled() {

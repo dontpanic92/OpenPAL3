@@ -1222,7 +1222,11 @@ fn world_gob_pass_interleaves_sound_obstacle_and_timer_draws() {
             WorldGob::Object(CoreEntity::create("b_launch".into(), true)),
         ),
         (
-            (b"c_timer".to_vec(), 4),
+            (b"c_links".to_vec(), 5),
+            WorldGob::Object(CoreEntity::create("links".into(), true)),
+        ),
+        (
+            (b"d_timer".to_vec(), 4),
             WorldGob::Object(CoreEntity::create("timer".into(), true)),
         ),
     ];
@@ -1245,19 +1249,35 @@ fn world_gob_pass_interleaves_sound_obstacle_and_timer_draws() {
         render_ready: true,
         action_ready: true,
     };
+    let mut links = ObjectLinks {
+        targets: vec![("linked_obstacle".into(), 0.)],
+        clocks: None,
+        automatic_pending: true,
+        render_ready: true,
+    };
+    assert!(links.advance(0.25).is_empty()); // Group startup.
+    assert!(links.advance(0.25).is_empty()); // Task startup.
 
     scene.scene.load();
     assert_eq!(random.script_integer(0, 100), 41);
     visit_world_gobs(
         scene.world_gobs.values().cloned().collect(),
         0.25,
-        |entity| {
-            seen.borrow_mut().push((entity.name(), *random.state()));
-            if entity.name() == "timer" {
+        |entity| match entity.name().as_str() {
+            "links" => {
+                for target in links.advance(0.25) {
+                    seen.borrow_mut().push((target, *random.state()));
+                    random.tick_seeded_range(1., 1.);
+                }
+            }
+            "timer" => {
+                seen.borrow_mut().push((entity.name(), *random.state()));
                 assert!(timer.advance_tasks(0.25, &random).is_empty());
                 assert!(timer.clocks.is_some());
-            } else {
-                random.tick_seeded_range(1.0, 1.0);
+            }
+            _ => {
+                seen.borrow_mut().push((entity.name(), *random.state()));
+                random.tick_seeded_range(1., 1.);
             }
         },
     );
@@ -1267,11 +1287,12 @@ fn world_gob_pass_interleaves_sound_obstacle_and_timer_draws() {
         [
             ("a_sound".into(), 0x0029e2c0),
             ("b_launch".into(), 0xc823f683),
-            ("timer".into(), 0x18be873a),
-            ("z_sound".into(), 0xe7847115),
+            ("linked_obstacle".into(), 0x18be873a),
+            ("timer".into(), 0xe7847115),
+            ("z_sound".into(), 0xcae1df84),
         ]
     );
-    assert_eq!(random.script_integer(0, 100), 24);
+    assert_eq!(random.script_integer(0, 100), 78);
     scene.scene.unload();
 }
 

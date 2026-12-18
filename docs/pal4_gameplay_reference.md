@@ -8351,6 +8351,15 @@ around four world draws. Yaobow now registers supported MACHINE timers,
 FLOAT boarding callbacks, and item-activation tasks in that same raw-name
 pass. The regression uses an actual timer startup draw and verifies that
 the subsequent engine tick does not advance ambient RNG again.
+Supported Task 17 linked-touch controllers now dispatch in that pass too.
+Executing the native `0x00598aa0` update confirmed that the target's
+`+0x50` touch virtual runs synchronously on the first update and is not
+reissued after completion. For an obstacle, an accepted touch can sample
+its Task 19 waits immediately at the source's visit. The target's own
+update still occurs at its registry position: later targets can advance
+in the same pass, while earlier ones have already had their update.
+The expanded synthetic mixed regression includes that synchronous draw
+and moves the next script result from 24 to 78.
 Yaobow resumes the main VM and existing task contexts before the
 world pass, then checks the opt-in periodic timer. Both a newly queued
 periodic function and a newly queued GOB task 2 function wait until the

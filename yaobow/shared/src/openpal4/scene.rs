@@ -1334,6 +1334,7 @@ impl Pal4SceneLoader {
                             .sample_launch_interval(&self.asset_loader.crt_random());
                     }
                     if object.obstacle.is_some()
+                        || object.links.is_some()
                         || object.timer.is_some()
                         || object.platform_script.is_some()
                         || object.item_activation.is_some()

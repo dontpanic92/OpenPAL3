@@ -377,7 +377,6 @@ impl Pal4VmContext {
         self.scene.borrow().prepare_platform_rider(leader);
         self.tick_object_motions(notice_dt);
         self.tick_object_switches(notice_dt);
-        self.tick_object_links(notice_dt);
         Some(notice_dt)
     }
 
