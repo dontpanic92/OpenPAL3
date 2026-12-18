@@ -8437,6 +8437,14 @@ An original cylinder probe with mocked color access and publishing
 produced 123 → 121 → 119 over two 0.01-second ticks with unchanged RGB.
 The shipped `H_077` regression checks the detached fade, stopped scale
 and particle births, overlapping replay, and eventual pool retirement.
+Natural completion has a different boundary: `0x00629c50` resets and
+deregisters the children as soon as the task group reports completion,
+before the object phase. On the next root update `0x006310fb` decrements
+the remaining turns and releases a one-shot root at zero. Native
+execution with mocked task and management leaves confirmed the reset,
+one-shot release and two-turn reprepare branches. The `H_077` host
+likewise stops object updates on the completion tick and pools the root
+on the following root tick.
 Unsupported EFT classes, other GOB families, late interaction scripts,
 and a live mixed-frame comparison remain open.
 

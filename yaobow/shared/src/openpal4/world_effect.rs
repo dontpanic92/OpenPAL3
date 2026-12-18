@@ -938,13 +938,17 @@ impl DustHost {
                 for slot in &mut instance.objects.particles {
                     slot.runtime.stop_emitting();
                 }
-                self.draining.push(DrainingDust {
-                    remaining: self
-                        .definition
+                let remaining = if instance.tasks.finished() {
+                    0.
+                } else {
+                    self.definition
                         .particles
                         .iter()
                         .map(|p| p.prt_life + p.prt_life_bias)
-                        .fold(FADE_TIME, f32::max),
+                        .fold(FADE_TIME, f32::max)
+                };
+                self.draining.push(DrainingDust {
+                    remaining,
                     alpha_rate: instance.objects.cylinder.color[3] as f32 / FADE_TIME,
                     instance,
                 });
@@ -967,8 +971,17 @@ impl DustHost {
     }
 
     fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>) {
-        if let Some(instance) = &mut self.active {
-            instance.advance_tasks(delta, *owner.transform().borrow().matrix());
+        let Some(instance) = &mut self.active else {
+            return;
+        };
+        // The last group update detaches its children; the next root poll releases the root.
+        if instance.tasks.finished() {
+            self.idle.push(self.active.take().unwrap());
+            return;
+        }
+        instance.advance_tasks(delta, *owner.transform().borrow().matrix());
+        if instance.tasks.finished() {
+            instance.hide();
         }
     }
 
@@ -994,14 +1007,8 @@ impl DustHost {
                 i += 1;
             }
         }
-        let Some(instance) = &mut self.active else {
-            return;
-        };
-        instance.advance_particles(delta, camera_right, camera_up);
-        if instance.tasks.finished() {
-            let mut instance = self.active.take().unwrap();
-            instance.hide();
-            self.idle.push(instance);
+        if let Some(instance) = self.active.as_mut().filter(|i| !i.tasks.finished()) {
+            instance.advance_particles(delta, camera_right, camera_up);
         }
     }
 }
@@ -2070,9 +2077,14 @@ mod tests {
 
         let mut saw_particles = false;
         let mut saw_cylinder = false;
+        let mut saw_completion = false;
         for _ in 0..80 {
             let before = *random.state();
             effect.advance_tasks(0.05, &owner);
+            if saw_completion {
+                assert!(effect.dust().active.is_none());
+                assert_eq!(effect.dust().idle.len(), 1);
+            }
             assert_eq!(
                 *random.state(),
                 before,
@@ -2080,6 +2092,13 @@ mod tests {
             );
             effect.advance_objects(0.05, &owner, Vec3::EAST, Vec3::UP);
             if let Some(active) = effect.dust().active.as_ref() {
+                if active.tasks.finished() {
+                    saw_completion = true;
+                    assert!(effect.dust().idle.is_empty());
+                    assert_eq!(*random.state(), before);
+                    assert!(active.objects.particles.iter().all(|p| !p.entity.visible()));
+                    assert!(!active.objects.cylinder.entity.visible());
+                }
                 if active.objects.particles.iter().any(|p| p.entity.visible()) {
                     if !saw_particles {
                         assert_ne!(*random.state(), before, "first emission consumes CRT draws");
@@ -2093,7 +2112,7 @@ mod tests {
                 break;
             }
         }
-        assert!(saw_particles && saw_cylinder);
+        assert!(saw_particles && saw_cylinder && saw_completion);
         assert!(effect.dust().active.is_none(), "H_077 must retire finitely");
         assert_eq!(effect.dust().idle.len(), 1);
         assert!(
