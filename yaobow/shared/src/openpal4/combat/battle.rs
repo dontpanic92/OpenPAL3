@@ -1146,53 +1146,7 @@ impl BattleSimulation {
                             .position(|c| c.side == CombatSide::Player)
                     });
                 if let Some(active_idx) = target_idx {
-                    let incoming = self.reserve.remove(res_idx);
-                    let in_role = incoming.role_slot;
-                    let actor_id = self.combatants[active_idx].id;
-                    let outgoing = &mut self.combatants[active_idx];
-                    let slot = outgoing.slot;
-                    let out_role = outgoing.role_slot.unwrap_or(0);
-
-                    let moved_to_reserve = ReserveMember {
-                        role_slot: out_role,
-                        name: outgoing.name.clone(),
-                        model: outgoing.model.clone(),
-                        stats: outgoing.stats.clone(),
-                        hp: outgoing.hp,
-                        mp: outgoing.mp,
-                        rage: outgoing.rage,
-                        magics: outgoing.magics.clone(),
-                        stunts: outgoing.stunts.clone(),
-                        equip_skills: outgoing.equip_skills.clone(),
-                        equipped_weapon: outgoing.equipped_weapon,
-                        physical_atk_target: outgoing.physical_atk_target,
-                        physical_atk_range: outgoing.physical_atk_range,
-                    };
-
-                    outgoing.role_slot = Some(incoming.role_slot);
-                    outgoing.name = incoming.name;
-                    outgoing.model = incoming.model;
-                    outgoing.stats = incoming.stats;
-                    outgoing.hp = incoming.hp;
-                    outgoing.mp = incoming.mp;
-                    outgoing.rage = incoming.rage;
-                    outgoing.magics = incoming.magics;
-                    outgoing.stunts = incoming.stunts;
-                    outgoing.equip_skills = incoming.equip_skills;
-                    outgoing.equipped_weapon = incoming.equipped_weapon;
-                    outgoing.physical_atk_target = incoming.physical_atk_target;
-                    outgoing.physical_atk_range = incoming.physical_atk_range;
-                    outgoing.statuses.clear();
-                    outgoing.defending = false;
-                    outgoing.atb_progress = 0.0;
-
-                    self.reserve.push(moved_to_reserve);
-                    self.apply_everlasting_skills_for(actor_id, events);
-                    events.push(CombatEvent::MemberSwapped {
-                        slot,
-                        out_role,
-                        in_role,
-                    });
+                    self.swap_party_member(active_idx, res_idx, events);
                 }
             }
         }
@@ -1935,10 +1889,22 @@ impl BattleSimulation {
             .position(|c| c.id == actor_id && c.side == CombatSide::Player)
             .ok_or_else(|| anyhow::anyhow!("active player {actor_id} not found"))?;
 
+        self.swap_party_member(active_idx, res_idx, events);
+        Ok(())
+    }
+
+    fn swap_party_member(
+        &mut self,
+        active_idx: usize,
+        res_idx: usize,
+        events: &mut Vec<CombatEvent>,
+    ) {
         let incoming = self.reserve.remove(res_idx);
         let outgoing = &mut self.combatants[active_idx];
+        let actor_id = outgoing.id;
         let slot = outgoing.slot;
         let out_role = outgoing.role_slot.unwrap_or(0);
+        let in_role = incoming.role_slot;
 
         let moved_to_reserve = ReserveMember {
             role_slot: out_role,
@@ -1976,14 +1942,22 @@ impl BattleSimulation {
         // player's ATB is also reset to 0.0 at turn end (`0x57ba27`).
         outgoing.atb_progress = 0.0;
 
+        // Native exit erases the roster entry (0x53aff0); entry appends it
+        // (0x53ae30). Formation slots and selector scan order are distinct.
+        if let Some(last_player) = self
+            .combatants
+            .iter()
+            .rposition(|c| c.side == CombatSide::Player)
+        {
+            self.combatants[active_idx..=last_player].rotate_left(1);
+        }
         self.reserve.push(moved_to_reserve);
         self.apply_everlasting_skills_for(actor_id, events);
         events.push(CombatEvent::MemberSwapped {
             slot,
             out_role,
-            in_role: reserve_role_slot,
+            in_role,
         });
-        Ok(())
     }
 
     fn resolve_magic(
@@ -5108,7 +5082,7 @@ mod tests {
         let mut sim = BattleSimulation::from_combatants(
             Rc::new(GameplayCatalog::default()),
             Rc::new(CombatCatalog::default()),
-            vec![p0, p1, enemy],
+            vec![p1, p0, enemy],
             BattleConfig::default(),
         );
         sim.reserve.push(ReserveMember {
@@ -5161,6 +5135,7 @@ mod tests {
         assert_eq!(swapped.role_slot, Some(3));
         assert_eq!(swapped.hp, 900);
         assert_eq!(swapped.atb_progress, 0.0);
+        assert_eq!(sim.alive_ids(CombatSide::Player), [0, 1]);
         // Dead role 1 moved to reserve (hp == 0).
         assert!(sim.reserve.iter().any(|r| r.role_slot == 1 && r.hp == 0));
     }
@@ -6072,8 +6047,27 @@ mod tests {
     #[test]
     fn reserve_player_auto_enters_slot_zero_on_frontline_wipe() {
         use crate::openpal4::combat::catalog::MonsterDefinition;
+        use crate::openpal4::combat::ui::{PendingTargetAction, command_pick_target};
+        use crate::openpal4::gameplay::MagicDefinition;
 
-        let gp = Rc::new(GameplayCatalog::default());
+        let mut gp = GameplayCatalog::default();
+        gp.magics.insert(
+            5002,
+            MagicDefinition {
+                id: 5002,
+                name: String::new(),
+                description: String::new(),
+                prop: String::new(),
+                element: 2,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 7502,
+                consumed_mp: 0,
+                target: 1,
+                ai_cmd_type: 5,
+            },
+        );
         let mut catalog = CombatCatalog::default();
         catalog.monsters.insert(
             3001,
@@ -6101,7 +6095,7 @@ mod tests {
         }
 
         let mut sim = BattleSimulation::from_party_and_monster_slots(
-            gp,
+            Rc::new(gp),
             catalog,
             &state,
             &[(3001, 1)],
@@ -6142,6 +6136,17 @@ mod tests {
             .unwrap();
         assert_eq!(slot0.role_slot, Some(3));
         assert!(slot0.alive());
+
+        let slot1 = sim
+            .combatants
+            .iter()
+            .find(|c| c.side == CombatSide::Player && c.slot == 1)
+            .unwrap();
+        assert_eq!(
+            command_pick_target(&sim, PendingTargetAction::Magic(5002), None),
+            Some(slot1.id),
+            "revive opens on the first roster entry, not the incoming member in slot zero"
+        );
 
         // Now kill the 4th member too -> Defeat.
         sim.combatant_mut(slot0.id).unwrap().hp = 0;

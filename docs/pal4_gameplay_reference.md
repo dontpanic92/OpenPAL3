@@ -8433,6 +8433,17 @@ life-state check (`0x0055b197`). The shipped revive magic `5002` and
 items `3029`–`3031` all use single-ally targeting. Special roster
 transitions and live input/HUD timing remain unverified.
 
+Automatic party replacement scans for slot zero only after finding no
+living front-line member (`0x0057a552..0x0057a5c9`). Like manual swap
+(`0x0057b9dd..0x0057ba0a`), it removes the outgoing actor before entering
+the reserve actor in the old formation slot. The active roster erases
+the old entry (`0x0053aff0`) and appends the replacement (`0x0053ae30`);
+a native instruction probe confirmed both operations. Since opening
+the selector scans roster order rather than sorted slots (`0x0053b926`),
+the surviving roster entries precede the replacement even when it
+occupies slot zero. Sub-action replacement timing and live behavior
+have not yet been matched.
+
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
 relinquishes the selection handle. The strip trail tasks lose their
