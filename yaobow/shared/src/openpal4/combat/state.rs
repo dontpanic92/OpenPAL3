@@ -663,6 +663,11 @@ impl Combatant {
 /// and reserve EXP (`cfg[30] = 0.9`).
 #[derive(Debug, Clone)]
 pub struct ReserveMember {
+    pub id: CombatantId,
+    pub last_active_slot: Option<usize>,
+    pub action_count: i32,
+    pub acted_count: u32,
+    pub took_damage: bool,
     pub role_slot: usize,
     pub name: String,
     pub model: String,

@@ -8447,7 +8447,12 @@ On a party wipe, the native scan saves only the fallen actor in slot
 zero (`0x0057a595..0x0057a5a5`). If that slot has no actor, it skips the
 replacement call (`0x0057a5bd..0x0057a5c4`) rather than using another
 slot. The following battle-end check still counts waiting reserve actors
-(`0x0057ab9e..0x0057abb2`).
+(`0x0057ab9e..0x0057abb2`). When there is a replacement, the callback
+removes the fallen actor and calls `enterField` on the distinct
+incoming actor before the hit returns (`0x0057a751..0x0057a75a`). Manual
+replacement also enters a distinct actor (`0x0057ba01..0x0057ba0a`).
+Yaobow keeps each role's combatant ID across swaps, so a captured
+target ID does not follow the occupied slot.
 
 Enemy knockout calls the reserve-entry helper synchronously from the
 knockout notification (`0x0052bf40` → `0x0057a513` → `0x0057a75a`).
@@ -8455,8 +8460,7 @@ Yaobow promotes the next reserve monster in the defeated actor's slot
 before the action resumes, rather than choosing an empty slot at the
 end of the action. VIP defeat bypasses promotion. The replaced actor
 stays available to presentation through the current event batch for
-its final hit. Party wipe replacement timing and live rendering still
-need verification.
+its final hit. Live timing and rendering still need verification.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

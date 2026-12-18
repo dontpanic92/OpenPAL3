@@ -236,6 +236,11 @@ impl BattleSimulation {
                 next_id += 1;
             } else {
                 reserve.push(ReserveMember {
+                    id: next_id,
+                    last_active_slot: None,
+                    action_count: 0,
+                    acted_count: 0,
+                    took_damage: false,
                     role_slot,
                     name,
                     model,
@@ -250,6 +255,7 @@ impl BattleSimulation {
                     physical_atk_target,
                     physical_atk_range,
                 });
+                next_id += 1;
             }
         }
 
@@ -667,10 +673,12 @@ impl BattleSimulation {
             self.phase == BattlePhase::AwaitingPlayerCommand(actor_id),
             "not awaiting command for combatant {actor_id}"
         );
+        let command_key = self
+            .combatant(actor_id)
+            .map(|actor| actor.role_slot.unwrap_or(actor.id as usize));
         let events = self.execute_command(actor_id, command.clone())?;
         if !matches!(command, CombatCommand::Swap { .. }) {
-            if let Some(actor) = self.combatant(actor_id) {
-                let key = actor.role_slot.unwrap_or(actor.id as usize);
+            if let Some(key) = command_key {
                 self.last_commands.insert(key, command);
             }
         }
@@ -1097,6 +1105,10 @@ impl BattleSimulation {
             }
         }
 
+        self.promote_reserve_party_on_wipe(events);
+    }
+
+    fn promote_reserve_party_on_wipe(&mut self, events: &mut Vec<CombatEvent>) {
         // Player front-line wipe auto-swap (`0x57a552..0x57a5c9` -> `0x57a690`).
         let any_active_player_alive = self
             .combatants
@@ -1914,12 +1926,17 @@ impl BattleSimulation {
     ) {
         let incoming = self.reserve.remove(res_idx);
         let outgoing = &mut self.combatants[active_idx];
-        let actor_id = outgoing.id;
+        let actor_id = incoming.id;
         let slot = outgoing.slot;
         let out_role = outgoing.role_slot.unwrap_or(0);
         let in_role = incoming.role_slot;
 
         let moved_to_reserve = ReserveMember {
+            id: outgoing.id,
+            last_active_slot: Some(slot),
+            action_count: outgoing.action_count,
+            acted_count: outgoing.acted_count,
+            took_damage: outgoing.took_damage,
             role_slot: out_role,
             name: outgoing.name.clone(),
             model: outgoing.model.clone(),
@@ -1935,6 +1952,7 @@ impl BattleSimulation {
             physical_atk_range: outgoing.physical_atk_range,
         };
 
+        outgoing.id = actor_id;
         outgoing.role_slot = Some(incoming.role_slot);
         outgoing.name = incoming.name;
         outgoing.model = incoming.model;
@@ -1950,6 +1968,11 @@ impl BattleSimulation {
         outgoing.physical_atk_range = incoming.physical_atk_range;
         outgoing.statuses.clear();
         outgoing.defending = false;
+        outgoing.fled = false;
+        outgoing.action_count = incoming.action_count;
+        outgoing.acted_count = incoming.acted_count;
+        outgoing.took_damage = incoming.took_damage;
+        outgoing.pending_extra_attacks = 0;
         // Original `pal4_dump.exe` `0x52cce0` + `0x57b930`: incoming reserve member starts at
         // ATB 0.0 and re-applies `ESTT_EVER_LASTING` skills (`0x5312e0`), while the acting
         // player's ATB is also reset to 0.0 at turn end (`0x57ba27`).
@@ -2381,6 +2404,8 @@ impl BattleSimulation {
                 // The knockout subscriber enters the reserve before returning
                 // to the current action (0x52bf40 -> 0x57a513 -> 0x57a75a).
                 self.promote_reserve_enemy(target_id, events);
+            } else {
+                self.promote_reserve_party_on_wipe(events);
             }
             return true;
         }
@@ -5104,6 +5129,11 @@ mod tests {
             BattleConfig::default(),
         );
         sim.reserve.push(ReserveMember {
+            id: 3,
+            last_active_slot: None,
+            action_count: 0,
+            acted_count: 0,
+            took_damage: false,
             role_slot: 3,
             name: "Reserve3".to_string(),
             model: String::new(),
@@ -5149,11 +5179,12 @@ mod tests {
         // Acting player 0's turn is consumed (ATB reset to 0.0, 0x57ba27).
         assert_eq!(sim.combatant(0).unwrap().atb_progress, 0.0);
         // Slot 1 now holds reserve role 3 with full HP and ATB 0.0 (`0x52cce0`).
-        let swapped = sim.combatant(1).unwrap();
+        assert!(sim.combatant(1).is_none());
+        let swapped = sim.combatant(3).unwrap();
         assert_eq!(swapped.role_slot, Some(3));
         assert_eq!(swapped.hp, 900);
         assert_eq!(swapped.atb_progress, 0.0);
-        assert_eq!(sim.alive_ids(CombatSide::Player), [0, 1]);
+        assert_eq!(sim.alive_ids(CombatSide::Player), [0, 3]);
         // Dead role 1 moved to reserve (hp == 0).
         assert!(sim.reserve.iter().any(|r| r.role_slot == 1 && r.hp == 0));
     }
@@ -6148,7 +6179,7 @@ mod tests {
             .iter()
             .position(|c| c.side == CombatSide::Player && c.slot == 0)
             .unwrap();
-        let fallen_slot0 = sim.combatants.remove(slot0_idx);
+        let mut fallen_slot0 = sim.combatants.remove(slot0_idx);
         sim.process_reserve_replacements(&mut events);
         assert!(
             events.is_empty(),
@@ -6156,27 +6187,56 @@ mod tests {
         );
         assert_eq!(sim.reserve[0].role_slot, 3);
         assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+        let outgoing_id = fallen_slot0.id;
+        let incoming_id = sim.reserve[0].id;
+        let incoming_hp = sim.reserve[0].hp;
+        fallen_slot0.hp = 1;
         sim.combatants.insert(slot0_idx, fallen_slot0);
 
-        sim.process_reserve_replacements(&mut events);
-        assert!(
-            events.iter().any(|e| matches!(
-                e,
+        let enemy_id = sim.alive_ids(CombatSide::Enemy)[0];
+        let enemy = sim.combatant_mut(enemy_id).unwrap();
+        enemy.stats.physical = 10_000;
+        enemy.stats.additional_hitting = 10.0;
+        let events = sim
+            .execute_command(
+                enemy_id,
+                CombatCommand::Attack {
+                    target: outgoing_id,
+                },
+            )
+            .unwrap();
+        let defeated = events.iter().position(|event| {
+            matches!(
+                event, CombatEvent::CombatantDefeated { id, .. } if *id == outgoing_id
+            )
+        });
+        let swapped = events.iter().position(|event| {
+            matches!(
+                event,
                 CombatEvent::MemberSwapped {
                     slot: 0,
                     out_role: 0,
                     in_role: 3
                 }
-            )),
-            "reserve role 3 must automatically enter slot 0 on front-line wipe (0x57a552..0x57a5c9)"
+            )
+        });
+        let hit = events.iter().position(|event| matches!(
+            event, CombatEvent::AttackPerformed { target, hit: true, .. } if *target == outgoing_id
+        ));
+        assert!(
+            matches!((defeated, swapped, hit), (Some(d), Some(s), Some(h)) if d < s && s < h),
+            "{events:?}"
         );
+        assert!(sim.combatant(outgoing_id).is_none());
+        assert!(!sim.apply_damage(outgoing_id, 1, Some(enemy_id), &mut Vec::new()));
         let slot0 = sim
             .combatants
             .iter()
             .find(|c| c.side == CombatSide::Player && c.slot == 0)
             .unwrap();
         assert_eq!(slot0.role_slot, Some(3));
-        assert!(slot0.alive());
+        assert_eq!(slot0.id, incoming_id);
+        assert_eq!(slot0.hp, incoming_hp);
 
         let slot1 = sim
             .combatants
@@ -6495,18 +6555,25 @@ mod tests {
             },
         )
         .unwrap();
-        // Incoming role 3 (reusing actor_id 0) has no last command yet (`0x539ea0`).
+        let incoming_id = sim
+            .combatants
+            .iter()
+            .find(|c| c.role_slot == Some(3))
+            .unwrap()
+            .id;
+        assert_ne!(incoming_id, 0);
+        // Incoming role 3 has no last command yet (`0x539ea0`).
         assert_eq!(
-            sim.build_repeat_command(0, |_| 0, 0),
+            sim.build_repeat_command(incoming_id, |_| 0, 0),
             None,
             "swapping in reserve role 3 must not inherit outgoing role 0's last_commands"
         );
         // Swapping role 0 back restores role 0's own last command.
-        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        sim.phase = BattlePhase::AwaitingPlayerCommand(incoming_id);
         sim.submit_command(
-            0,
+            incoming_id,
             CombatCommand::Swap {
-                out_actor: Some(0),
+                out_actor: Some(incoming_id),
                 reserve_role_slot: 0,
             },
         )

@@ -1635,20 +1635,7 @@ impl CombatPresentation {
                     };
                     self.show_hint_toast(msg, COMBAT_HINT_DURATION);
                 }
-                CombatEvent::MemberSwapped { slot, .. } => {
-                    // Hide the replaced player actor and spawn the swapped-in party member.
-                    let mut removed_ids = Vec::new();
-                    for (&id, visual) in &self.actors {
-                        if visual.side == CombatSide::Player
-                            && sim.combatant(id).is_some_and(|c| c.slot == *slot)
-                        {
-                            visual.entity.set_visible(false);
-                            removed_ids.push(id);
-                        }
-                    }
-                    for id in removed_ids {
-                        self.actors.remove(&id);
-                    }
+                CombatEvent::MemberSwapped { .. } => {
                     self.spawn_side_actors(sim, CombatSide::Player);
                     self.show_hint_toast("换人!", 1.2);
                     self.play_sfx_first(&["WA09", "WA10"]);
@@ -1819,7 +1806,7 @@ impl CombatPresentation {
                 _ => {}
             }
         }
-        // A reserve can enter before the batch reports the outgoing actor's final hit.
+        // Keep outgoing actors available until the batch reports their final hits.
         self.actors.retain(|id, actor| {
             let active = sim.combatant(*id).is_some();
             if !active {
@@ -3175,6 +3162,14 @@ impl CombatPresentation {
                     if c.slot < 3 { 0.38 } else { 0.28 },
                 ),
             })
+            .or_else(|| {
+                let slot = sim
+                    .reserve
+                    .iter()
+                    .find(|r| r.id == target)?
+                    .last_active_slot?;
+                Some((0.28 + (slot as f32) * 0.16, 0.62))
+            })
             .unwrap_or((0.5, 0.45))
     }
 
@@ -3210,7 +3205,8 @@ impl CombatPresentation {
         let (norm_x, norm_y) = Self::screen_anchor_for(target, sim);
         let is_player_target = sim
             .combatant(target)
-            .is_some_and(|c| c.side == CombatSide::Player);
+            .is_some_and(|c| c.side == CombatSide::Player)
+            || sim.reserve.iter().any(|r| r.id == target);
         let jitter = ((self.popups.len() as f32) * 0.018) % 0.06;
         self.popups.push(CombatPopup {
             text,
@@ -3233,12 +3229,19 @@ impl CombatPresentation {
         sim: &BattleSimulation,
         catalog: &CombatCatalog,
     ) -> Option<String> {
-        let c = sim
+        let (role_slot, monster_id) = sim
             .combatant(target)
-            .or_else(|| sim.defeated_monsters.iter().find(|c| c.id == target))?;
-        let role_id = c.role_slot.map(|s| 1001 + s as i32);
+            .or_else(|| sim.defeated_monsters.iter().find(|c| c.id == target))
+            .map(|c| (c.role_slot, c.monster_id))
+            .or_else(|| {
+                sim.reserve
+                    .iter()
+                    .find(|r| r.id == target)
+                    .map(|r| (Some(r.role_slot), None))
+            })?;
+        let role_id = role_slot.map(|s| 1001 + s as i32);
         catalog
-            .combatant_wounded_sound(role_id, c.monster_id, 0)
+            .combatant_wounded_sound(role_id, monster_id, 0)
             .map(str::to_string)
     }
 
@@ -4507,6 +4510,71 @@ mod tests {
         );
         assert!(!presentation.actors.contains_key(&1));
         assert!(presentation.actors.contains_key(&2));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn party_wipe_keeps_the_fallen_actor_as_the_final_hit_anchor() {
+        use super::super::catalog::MonsterDefinition;
+        use super::super::state::BattleConfig;
+        use crate::openpal4::gameplay::GameplayCatalog;
+        use crate::openpal4::states::persistent_state::Pal4PersistentState;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            2,
+            MonsterDefinition {
+                id: 2,
+                model: "101".into(),
+                ..Default::default()
+            },
+        );
+        let catalog = Rc::new(catalog);
+        let mut state = Pal4PersistentState::new("PAL4".into());
+        for role in 0..4 {
+            state.player_mut(role).in_team = true;
+            state.player_mut(role).hp = 1;
+        }
+        let mut sim = BattleSimulation::from_party_and_monster_slots(
+            Rc::new(GameplayCatalog::default()),
+            catalog.clone(),
+            &state,
+            &[(2, 1)],
+            BattleConfig::default(),
+        )
+        .unwrap();
+        let players = sim.alive_ids(CombatSide::Player);
+        let outgoing = players[0];
+        let incoming = sim.reserve[0].id;
+        let attacker = sim.alive_ids(CombatSide::Enemy)[0];
+        for &id in &players[1..] {
+            sim.combatant_mut(id).unwrap().hp = 0;
+        }
+        let mut presentation =
+            CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let anchor = CombatPresentation::screen_anchor_for(outgoing, &sim);
+        let mut events = Vec::new();
+        assert!(sim.apply_damage(outgoing, 1, Some(attacker), &mut events));
+        events.push(CombatEvent::AttackPerformed {
+            attacker,
+            target: outgoing,
+            protected_by: None,
+            hit: true,
+            blocked: false,
+            crit: false,
+            damage: 1,
+            reflect_damage: 0,
+        });
+        presentation.on_events(&events, &sim, &catalog);
+        assert!(presentation.actors[&attacker].lunge.is_some());
+        assert_eq!(
+            CombatPresentation::screen_anchor_for(outgoing, &sim),
+            anchor
+        );
+        assert!(!presentation.actors.contains_key(&outgoing));
+        assert!(presentation.actors.contains_key(&incoming));
     }
 
     #[test]

@@ -143,6 +143,11 @@ impl BattleSettlement {
                 }
             }
         }
+        for r in &sim.reserve {
+            if r.took_damage && r.role_slot < damaged_slots.len() {
+                damaged_slots[r.role_slot] = true;
+            }
+        }
         let unattacked_slots = damaged_slots.iter().filter(|&&d| !d).count() as u32;
         sim.prize_tracker
             .record_n(PrizeCategory::Unattacked, unattacked_slots);
@@ -1687,6 +1692,11 @@ mod tests {
         e0.hp = 0; // already defeated
 
         let mk_reserve = |hp: i32| ReserveMember {
+            id: 2,
+            last_active_slot: None,
+            action_count: 0,
+            acted_count: 0,
+            took_damage: false,
             role_slot: 3,
             name: "Reserve3".to_string(),
             model: String::new(),
