@@ -2584,12 +2584,11 @@ impl CombatPresentation {
         const TARGET_CURSOR_TAG: &str = "target_om03";
 
         let target_info = self.highlighted_target.and_then(|target_id| {
-            let actor = self.actors.get(&target_id).filter(|a| !a.dead)?;
-            let pos = actor.entity.transform().borrow().position();
-            Some((target_id, pos, actor.facing_target))
+            let actor = self.actors.get(&target_id).filter(|a| !a.fled)?;
+            Some((target_id, actor))
         });
 
-        let Some((target_id, pos, facing_target)) = target_info else {
+        let Some((target_id, actor)) = target_info else {
             if self.highlighted_eft_target.take().is_some() {
                 self.eft_player.drain_tag(TARGET_PICK_TAG);
                 self.eft_player.stop_tag(TARGET_CURSOR_TAG);
@@ -2600,32 +2599,38 @@ impl CombatPresentation {
             return;
         };
 
-        let cursor_pos = native_target_cursor_pos(pos, DEFAULT_ACTOR_HEAD_HEIGHT);
+        let transform = actor.entity.transform().borrow().clone();
+        let pos = transform.position();
         if self.highlighted_eft_target != Some(target_id) {
             self.highlighted_eft_target = Some(target_id);
             self.eft_player.drain_tag(TARGET_PICK_TAG);
             self.eft_player.stop_tag(TARGET_CURSOR_TAG);
+            let pick_pos = Vec3::new(pos.x, 2.0, pos.z);
+            let pick_target = Vec3::add(
+                &pick_pos,
+                &Vec3::new(transform.matrix()[0][2], 0., transform.matrix()[2][2]),
+            );
             let _ = self.eft_player.play_owner_managed_tagged(
                 TARGET_PICK_TAG,
                 "pick",
-                pos,
-                facing_target,
+                pick_pos,
+                pick_target,
                 &self.scene,
                 &self.loader,
             );
-            // The native cursor uses one repeat and an indefinite Show; deselection stops it.
+            let cursor_pos = native_target_cursor_pos(
+                &transform,
+                self.loader.actor_local_bounds(&actor.model_name),
+            );
+            // Both registrations snapshot their pose; OM03 has no actor bind frame.
             let _ = self.eft_player.play_owner_managed_tagged(
                 TARGET_CURSOR_TAG,
                 "OM03",
                 cursor_pos,
-                facing_target,
+                cursor_pos,
                 &self.scene,
                 &self.loader,
             );
-        } else {
-            self.eft_player.update_tag_anchor(TARGET_PICK_TAG, pos);
-            self.eft_player
-                .update_tag_anchor(TARGET_CURSOR_TAG, cursor_pos);
         }
 
         // Fall back to procedural target ring only when native `pick.eft` has no rendered geometry.
@@ -4066,12 +4071,20 @@ const DEFAULT_ACTOR_HEAD_HEIGHT: f32 = 115.0;
 /// (`pal4_dump.exe` `0x52b3cb`, float constant at `0x842e54` = `20.0`).
 const TARGET_OM03_HEAD_OFFSET: f32 = 20.0;
 
-/// Computes the world position for the native PAL4 hovering target cursor (`OM03.eft`,
-/// `pal4_dump.exe` `0x52b3c0..0x52b3fb`): `(pos.x, pos.y + actor_height + 20.0, pos.z)`.
-fn native_target_cursor_pos(actor_pos: Vec3, actor_height: f32) -> Vec3 {
+/// Native adds the published world AABB's upper Y, not the box's height.
+fn native_target_cursor_pos(transform: &Transform, local_bounds: Option<(Vec3, Vec3)>) -> Vec3 {
+    let actor_pos = transform.position();
+    let top = local_bounds.map_or(DEFAULT_ACTOR_HEAD_HEIGHT, |(min, max)| {
+        let row = &transform.matrix()[1];
+        let upper = |coefficient, lo, hi| coefficient * if coefficient < 0. { lo } else { hi };
+        upper(row[0], min.x, max.x)
+            + upper(row[1], min.y, max.y)
+            + upper(row[2], min.z, max.z)
+            + row[3]
+    });
     Vec3::new(
         actor_pos.x,
-        actor_pos.y + actor_height + TARGET_OM03_HEAD_OFFSET,
+        (f64::from(actor_pos.y) + f64::from(top) + f64::from(TARGET_OM03_HEAD_OFFSET)) as f32,
         actor_pos.z,
     )
 }
@@ -4350,18 +4363,10 @@ mod tests {
         assert_eq!(status_eft_tag(1, 17001), "status_1_17001");
     }
 
-    #[test]
-    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn original_status_entry_sound_plays_once_per_attachment_or_refresh() {
-        use super::super::state::{ActiveStatus, BattleConfig, Combatant};
-        use crate::openpal4::{gameplay::GameplayCatalog, object_blend::tests::eft_fixture_loader};
-
-        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
-        let vfs = packfs::init_virtual_fs(&data, None);
-        let catalog = Rc::new(CombatCatalog::load(&vfs).unwrap());
-        let gameplay = Rc::new(GameplayCatalog::load(&vfs).unwrap());
+    fn original_combat_effect_loader(data: &Path) -> Rc<AssetLoader> {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
         let gamedata = data.join("gamedata");
-        let loader = eft_fixture_loader(
+        eft_fixture_loader(
             mini_fs::MiniFs::new(false)
                 .mount(
                     "/gamedata/PALActor",
@@ -4371,7 +4376,20 @@ mod tests {
                     "/gamedata/effect/Effect",
                     mini_fs::LocalFs::new(gamedata.join("effect/Effect")),
                 ),
-        );
+        )
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_status_entry_sound_plays_once_per_attachment_or_refresh() {
+        use super::super::state::{ActiveStatus, BattleConfig, Combatant};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let vfs = packfs::init_virtual_fs(&data, None);
+        let catalog = Rc::new(CombatCatalog::load(&vfs).unwrap());
+        let gameplay = Rc::new(GameplayCatalog::load(&vfs).unwrap());
+        let loader = original_combat_effect_loader(&data);
         let mut actor = Combatant::from_monster(1, 0, &Default::default(), 0.);
         actor.model = "101".into();
         actor.hp = 100;
@@ -4499,12 +4517,74 @@ mod tests {
     }
 
     #[test]
-    fn native_target_cursor_pos_adds_height_and_20_offset() {
+    fn native_target_cursor_pos_uses_transformed_bounds_upper_y() {
         let pos = Vec3::new(10.0, 5.0, -30.0);
-        let cursor = native_target_cursor_pos(pos, 115.0);
+        let mut transform = Transform::new();
+        transform
+            .set_position(&pos)
+            .scale_local(&Vec3::new(1.0, 2.0, 1.0));
+        let bounds = (Vec3::new(-1., -8., -3.), Vec3::new(4., 40., 9.));
+        let cursor = native_target_cursor_pos(&transform, Some(bounds));
         assert_eq!(cursor.x, 10.0);
-        assert_eq!(cursor.y, 140.0);
+        assert_eq!(cursor.y, 110.0);
         assert_eq!(cursor.z, -30.0);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_target_cursor_snapshots_the_selected_fallen_ally() {
+        use super::super::state::{BattleConfig, Combatant};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let mut actor = Combatant::from_monster(1, 0, &Default::default(), 0.);
+        actor.side = CombatSide::Player;
+        actor.hp = 0;
+        actor.stats.max_hp = 100;
+        actor.model = "101".into();
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![actor],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ..BattleConfig::default()
+            },
+        );
+        let mut presentation =
+            CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let actor = presentation.actors[&1].entity.clone();
+        actor
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(10., 25., -30.));
+        let (_, max) = loader.actor_local_bounds("101").unwrap();
+        presentation.set_highlighted_target(Some(1));
+        presentation.update_target_ring();
+        presentation.eft_player.update(0.1);
+        let cursor = presentation
+            .scene
+            .root_entities()
+            .into_iter()
+            .find(|entity| entity.name() == "eft_OM03")
+            .unwrap();
+        assert!(cursor.visible());
+        let initial = cursor.transform().borrow().position();
+        assert!((initial.y - (max.y + 70.)).abs() < 0.001, "{initial:?}");
+
+        actor
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(45., 100., 80.));
+        presentation.update_target_ring();
+        presentation.eft_player.update(0.1);
+        assert!((Vec3::sub(&cursor.transform().borrow().position(), &initial)).norm() < 0.001);
+
+        presentation.set_highlighted_target(None);
+        presentation.update_target_ring();
+        assert!(!cursor.visible());
+        assert_eq!(presentation.eft_player.active_count(), 1);
     }
 
     #[test]

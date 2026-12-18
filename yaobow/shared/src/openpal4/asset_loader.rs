@@ -72,6 +72,7 @@ pub struct AssetLoader {
     combat_catalog: OnceCell<Rc<CombatCatalog>>,
     dialog_artwork: OnceCell<Option<Rc<super::native_dialog::DialogArtwork>>>,
     actor_interaction_diameters: RefCell<HashMap<String, f32>>,
+    actor_local_bounds: RefCell<HashMap<String, (Vec3, Vec3)>>,
 }
 
 struct SoundEngine {
@@ -116,6 +117,7 @@ impl AssetLoader {
             combat_catalog: OnceCell::new(),
             dialog_artwork: OnceCell::new(),
             actor_interaction_diameters: RefCell::new(HashMap::new()),
+            actor_local_bounds: RefCell::new(HashMap::new()),
         })
     }
 
@@ -376,6 +378,11 @@ impl AssetLoader {
             actor_name.to_owned(),
             Self::compute_actor_interaction_diameter(&chunks),
         );
+        if let Some(bounds) = Self::compute_actor_local_bounds(&chunks) {
+            self.actor_local_bounds
+                .borrow_mut()
+                .insert(actor_name.to_owned(), bounds);
+        }
         let entity = create_entity_from_dff_chunks(
             &self.component_factory,
             &self.vfs,
@@ -428,6 +435,10 @@ impl AssetLoader {
             .unwrap_or(0.)
     }
 
+    pub(crate) fn actor_local_bounds(&self, actor_name: &str) -> Option<(Vec3, Vec3)> {
+        self.actor_local_bounds.borrow().get(actor_name).copied()
+    }
+
     pub fn load_evf(&self, scene_name: &str, block_name: &str) -> anyhow::Result<EvfFile> {
         let path = format!(
             "/gamedata/scenedata/{}/{}/{}.evf",
@@ -440,6 +451,57 @@ impl AssetLoader {
                 .with_context(|| format!("opening EVF {}", path))?,
         );
         Ok(EvfFile::read(&mut reader).with_context(|| format!("parsing EVF {}", path))?)
+    }
+
+    fn atomic_to_clump(clump: &Clump, mut frame_index: usize) -> Mat44 {
+        let mut transform = Mat44::new_identity();
+        for _ in 0..clump.frames.len() {
+            let Some(frame) = clump.frames.get(frame_index) else {
+                break;
+            };
+            // Native local bounds cancel the clump root's world transform.
+            if frame.parent < 0 || frame.parent as usize == frame_index {
+                break;
+            }
+            let mut local = Mat44::new_identity();
+            for (column, vector) in [&frame.right, &frame.up, &frame.at, &frame.pos]
+                .iter()
+                .enumerate()
+            {
+                local.floats_mut()[0][column] = vector.x;
+                local.floats_mut()[1][column] = vector.y;
+                local.floats_mut()[2][column] = vector.z;
+            }
+            transform = Mat44::multiplied(&local, &transform);
+            frame_index = frame.parent as usize;
+        }
+        transform
+    }
+
+    fn compute_actor_local_bounds(chunks: &[Clump]) -> Option<(Vec3, Vec3)> {
+        let mut min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for clump in chunks {
+            for atomic in &clump.atomics {
+                let Some(vertices) = clump
+                    .geometries
+                    .get(atomic.geometry as usize)
+                    .and_then(|geometry| geometry.morph_targets.first())
+                    .and_then(|target| target.vertices.as_ref())
+                else {
+                    continue;
+                };
+                let transform = Self::atomic_to_clump(clump, atomic.frame as usize);
+                for v in vertices {
+                    let p = Vec3::crossed_mat(&Vec3::new(v.x, v.y, v.z), &transform);
+                    if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+                        min = Vec3::new(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z));
+                        max = Vec3::new(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z));
+                    }
+                }
+            }
+        }
+        min.y.is_finite().then_some((min, max))
     }
 
     pub(crate) fn compute_actor_interaction_diameter(chunks: &[Clump]) -> f32 {
@@ -457,28 +519,7 @@ impl AssetLoader {
                 if !target.radius.is_finite() || target.radius < 0. {
                     continue;
                 }
-                let mut transform = Mat44::new_identity();
-                let mut frame_index = atomic.frame as usize;
-                for _ in 0..clump.frames.len() {
-                    let Some(frame) = clump.frames.get(frame_index) else {
-                        break;
-                    };
-                    // Native local bounds cancel the clump root's world transform.
-                    if frame.parent < 0 || frame.parent as usize == frame_index {
-                        break;
-                    }
-                    let mut local = Mat44::new_identity();
-                    for (column, vector) in [&frame.right, &frame.up, &frame.at, &frame.pos]
-                        .iter()
-                        .enumerate()
-                    {
-                        local.floats_mut()[0][column] = vector.x;
-                        local.floats_mut()[1][column] = vector.y;
-                        local.floats_mut()[2][column] = vector.z;
-                    }
-                    transform = Mat44::multiplied(&local, &transform);
-                    frame_index = frame.parent as usize;
-                }
+                let transform = Self::atomic_to_clump(clump, atomic.frame as usize);
                 let center = Vec3::crossed_mat(
                     &Vec3::new(
                         target.bounding_sphere_x,

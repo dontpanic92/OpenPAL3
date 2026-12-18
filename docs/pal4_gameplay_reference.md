@@ -8341,6 +8341,15 @@ is not implied by the cursor fix. Yaobow now starts `OM03` once as a
 nonblocking effect and bypasses the estimated timeout while its owner
 holds it.
 
+`OM03` snapshots the actor position at selection, adding the published
+world AABB's upper Y and 20 to actor Y (`0x0052b398..0x0052b3fb`).
+The bounds use the atomics' first morph-target vertices in clump-local
+space (`0x005f8b10`), then transform the local box into world space
+(`0x005f8e20`). Upper Y is a coordinate, not a height: a vertical
+translation contributes to both the actor position and the bound.
+Yaobow keeps this snapshot until deselection, including for a fallen
+ally selected by a revival command.
+
 The separate `pick` marker also starts once. The `push 1` at
 `0x0052b2f6` is consumed by string allocation, not by the actor virtual.
 Slot `+0x180` (`0x0052dff0`) passes the repeat count of 1 itself to
@@ -8350,6 +8359,10 @@ context leaves stubbed confirmed the `pick` name, count 1 and flag 0.
 The shipped root indefinitely plays `pick_1`, which owns three
 `StripObject`s. On a target switch the original deselects the old actor
 before selecting the new one (`0x0053b7f9`, `0x0053b805`).
+The `hook_ef_pos` bind publishes `(actor.x, 2, actor.z)` and actor
+rotation at registration (`0x0052e0f9..0x0052e1c7`), and binds the
+actor to `T1`. Yaobow snapshots the marker's base position and yaw
+rather than moving the root with the actor every frame.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately
