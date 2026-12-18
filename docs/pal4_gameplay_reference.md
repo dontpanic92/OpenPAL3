@@ -8948,6 +8948,17 @@ regressions exercise both intro sequences. This slice does not change
 non-camera Position playback, rollback intervals, or explicit
 interruption behavior, and does not establish live-original parity.
 
+For an absolute camera destination such as H_TL06.2's
+`[56.9, 93.5, 174.2]`, native Stop at `0x006263f0` writes the saved
+destination through the position adapter with `additive = 0`. The
+scheduler calls Stop immediately after the final Update. In an emulated
+overlapping-motion fixture, the final additive update left the camera
+at `[40, 35, 70]`, then Stop overwrote it with `[30, 40, 50]`. An
+inherited camera likewise replaced its `[15, 20, 25]` offset with
+`[30, 40, 50]`, without changing the existing view basis. Yaobow now
+publishes the matching result on the completion poll for both camera
+modes, with velocity-mode motion unchanged.
+
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
 `[-29.618946, 27.726595, 361]` at 60 seconds and

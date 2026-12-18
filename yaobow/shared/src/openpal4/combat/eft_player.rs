@@ -2104,11 +2104,16 @@ fn update_instance(
                             );
                         }
                         if obj_rt.camera_active {
-                            let delta = Vec3::scalar_mul(step, velocity);
-                            obj_rt.cam_cur_pos = if camera.inherit_current {
-                                delta
+                            obj_rt.cam_cur_pos = if just_completed && *is_absolute_target {
+                                // Native Stop overwrites the additive update in the same poll.
+                                vec3_from(*target)
                             } else {
-                                Vec3::add(&obj_rt.cam_cur_pos, &delta)
+                                let delta = Vec3::scalar_mul(step, velocity);
+                                if camera.inherit_current {
+                                    delta
+                                } else {
+                                    Vec3::add(&obj_rt.cam_cur_pos, &delta)
+                                }
                             };
                         }
                     }
@@ -4912,6 +4917,62 @@ mod tests {
         instance.duration = 10.0;
         instance.task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
         player
+    }
+
+    #[test]
+    fn absolute_camera_position_snaps_after_overlapping_motion() {
+        let stage = EftCameraPose {
+            eye: Vec3::new(100.0, 200.0, 300.0),
+            look_at: Vec3::new(100.0, 200.0, 350.0),
+            up: None,
+        };
+        for inherit_current in [false, true] {
+            let camera = EftCamera {
+                position: [10.0, 20.0, 30.0],
+                look_at: [8.0, 18.0, 90.0],
+                pitch: 0.0,
+                yaw: 0.0,
+                roll: 0.0,
+                lock_look_at: true,
+                inherit_current,
+                target_mode: 0,
+                target_name: String::new(),
+            };
+            let position = |target, expect_time, is_absolute_target| EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time,
+                kind: EftTaskKind::Position {
+                    target,
+                    end_velocity: None,
+                    face_target: false,
+                    rollback: false,
+                    is_absolute_target,
+                },
+            };
+            let mut player = camera_adapter_player(
+                camera,
+                vec![
+                    position([4.0, -2.0, 8.0], 3.0, false),
+                    position([30.0, 40.0, 50.0], 2.0, true),
+                ],
+            );
+            player.update_with_camera(0.0, Vec3::EAST, Vec3::UP, Some(stage));
+            for (dt, world_eye, inherited_eye) in [
+                (1.0, [24.0, 28.0, 48.0], [115.0, 220.0, 325.0]),
+                (1.5, [30.0, 40.0, 50.0], [130.0, 240.0, 350.0]),
+            ] {
+                player.update_with_camera(dt, Vec3::EAST, Vec3::UP, Some(stage));
+                let eye = player.active_camera.unwrap().eye;
+                let expected = if inherit_current {
+                    inherited_eye
+                } else {
+                    world_eye
+                };
+                assert_eq!([eye.x, eye.y, eye.z], expected, "inherit={inherit_current}");
+            }
+        }
     }
 
     #[test]
