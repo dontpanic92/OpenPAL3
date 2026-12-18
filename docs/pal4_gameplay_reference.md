@@ -8832,3 +8832,55 @@ comparison remain open. The projected fallback still has its existing
 pixel-size clamps and approximate glow rather than original textured
 rendering. Wider arithmetic here does not claim x87 bit identity.
 No parity todo is closed.
+
+### Particle velocity biases and lookup normalization
+
+The owned binary's velocity reader at `0x611f38..0x6120f0` defaults
+speed, direction and every bias channel to zero. The speed-bias property
+is spelled `Attr_Prt_initVel_Bias` (lowercase initial `i`); direction
+biases are `Attr_Prt_InitDir_Bias_x/y/z`. Spawn code
+`0x6467ed..0x646934` samples signed speed, then each direction component,
+normalizes the direction through `0x694260`, and multiplies by speed.
+The preceding lifetime draw and these four velocity draws occur even
+when their biases are zero. Negative sampled speed reverses direction;
+zero direction stays zero rather than acquiring an upward fallback.
+
+The normalizer is not exact Euclidean normalization. It stores squared
+length as an f32, adds `0x800` to its bits, selects a 12-bit index
+`(rounded >> 12) & 0xfff`, and reconstructs inverse length by adding
+`(!rounded >> 1) & 0x3fc00000` to the selected inverse-square-root table
+entry. Original table generation at `0x694884..0x69490c` computes
+reciprocals of square roots with x87 before storing f32 entries.
+The implementation synthesizes the selected entry instead of embedding
+a copied binary table. Zero squared length bypasses the table.
+
+A session-local Unicorn probe executed the owned binary's original table
+generator and normalization helper. All 4,096 reconstructed table
+entries and 10,000 deterministic sampled-vector outputs matched their
+native f32 bits. Native error-reporting callbacks were stubbed in emulator
+memory only; no owned binary was modified. The Rust helper reproduces
+the vector result, not those RenderWare logging hooks. Its f64 dot
+product is not a claim of all-input x87 extended-precision identity.
+
+The 499-file bound-object audit found 1,368 particle occurrences with
+direction bias, 1,664 with speed bias, 896 nonzero nonunit base
+directions, and 124 zero unbiased directions with nonzero base or biased
+speed. For example, `H_136/lz3.2` has zero base direction with `(2,0,2)`
+bias and speed 100; `HW_XS013/lz5.1` uses direction `(0,0.1,0)`,
+direction bias `(0.1,0,0.1)` and speed `4 +/- 2`.
+
+Combat now uses authored velocity biases instead of fixed `0.35`
+direction jitter. Both combat and bounded world particles use the
+lookup normalizer, and the world path no longer invents upward motion
+for a zero direction. Validation passes 180 shared tests, 18
+decoder/corpus tests, five combat end-to-end tests, the game build and
+targeted format/whitespace checks. Regressions include native-emulated
+normalization bit patterns, signed speed, zero directions, bias-axis
+constraints and varying sampled magnitudes.
+
+Process-global CRT RNG ownership, native sampling arithmetic and draw
+interleaving remain unresolved. Combat still omits the lifetime draw,
+uses its local RNG, reuses direction samples for synthetic position
+jitter, and applies an approximate yaw-only transform. World draw order
+also remains approximate. These changes do not establish original-game
+visual acceptance or close any parity todo.

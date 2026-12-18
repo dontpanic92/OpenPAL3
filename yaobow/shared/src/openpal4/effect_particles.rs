@@ -19,6 +19,33 @@ const CYLINDER_EMITTER_TYPE: &str = "圆柱体";
 const MAX_PARTICLES_LIMIT: i32 = 4096;
 const GRAVITATE_EPS: f32 = 1e-4;
 
+pub(crate) fn normalize_particle_direction(direction: Vec3) -> Vec3 {
+    let squared = ((direction.x as f64 * direction.x as f64
+        + direction.y as f64 * direction.y as f64)
+        + direction.z as f64 * direction.z as f64) as f32;
+    let inverse = if squared.to_bits() == 0 {
+        0.
+    } else {
+        // Native 0x694260 rounds into an inverse-sqrt table; synthesize its selected entry.
+        let rounded = squared.to_bits().wrapping_add(0x800);
+        let index = (rounded >> 12) & 0xfff;
+        let (sample, offset) = if index >= 0x800 {
+            (0x3f800000 + ((index - 0x800) << 12), 0x20000000)
+        } else {
+            (0x40000000 + (index << 12), 0x1fc00000)
+        };
+        let entry = ((1. / (f32::from_bits(sample) as f64).sqrt()) as f32)
+            .to_bits()
+            .wrapping_sub(offset);
+        f32::from_bits(entry.wrapping_add((!rounded >> 1) & 0x3fc00000))
+    };
+    Vec3::new(
+        direction.x * inverse,
+        direction.y * inverse,
+        direction.z * inverse,
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct ParticleEmissionControl {
     stopped: bool,
@@ -831,17 +858,7 @@ impl ParticleRuntime {
             self.definition.init_dir.y + self.rand_signed() * self.definition.init_dir_bias.y,
             self.definition.init_dir.z + self.rand_signed() * self.definition.init_dir_bias.z,
         );
-        let dir_len =
-            (raw_dir.x * raw_dir.x + raw_dir.y * raw_dir.y + raw_dir.z * raw_dir.z).sqrt();
-        let dir = if dir_len > 0. {
-            Vec3::new(
-                raw_dir.x / dir_len,
-                raw_dir.y / dir_len,
-                raw_dir.z / dir_len,
-            )
-        } else {
-            Vec3::new(0., 1., 0.)
-        };
+        let dir = normalize_particle_direction(raw_dir);
         let speed = self.definition.init_vel + self.rand_signed() * self.definition.init_vel_bias;
         let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
 
@@ -1256,6 +1273,44 @@ mod tests {
         control.emission_limit(4, 0.5);
         control.apply_task(true, true, 1., 4);
         assert_eq!(control.emission_limit(4, 0.5), 4);
+    }
+
+    #[test]
+    fn particle_normalization_matches_emulated_original_lookup_outputs() {
+        for (direction, expected) in [
+            ([0., 0., 0.], [0, 0, 0]),
+            ([3., 4., 0.], [0x3f19999a, 0x3f4ccccd, 0]),
+            (
+                [1.2345, -2.6789, 0.314159],
+                [0x3ed50f2e, 0xbf672c1e, 0x3dd8e133],
+            ),
+            ([0.1, 0.2, 0.3], [0x3e88d4a3, 0x3f08d4a3, 0x3f4d3ef4]),
+            ([1e-12, -2e-12, 3e-12], [0x3e88d9a9, 0xbf08d9a9, 0x3f4d467d]),
+        ] {
+            let result =
+                normalize_particle_direction(Vec3::new(direction[0], direction[1], direction[2]));
+            assert_eq!(
+                [result.x.to_bits(), result.y.to_bits(), result.z.to_bits()],
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn zero_direction_particles_do_not_gain_an_upward_velocity() {
+        let mut node = fixture();
+        for axis in ["x", "y", "z"] {
+            set_prop(&mut node, &format!("Attr_Prt_InitDir_{axis}"), 0.);
+            set_prop(&mut node, &format!("Attr_Prt_InitDir_Bias_{axis}"), 0.);
+        }
+        set_prop(&mut node, "Attr_Prt_InitVel", 5.);
+        let mut runtime = ParticleRuntime::new(ParticleDefinition::from_node(&node).unwrap(), 1);
+        runtime.show();
+        runtime.update(0., &Mat44::new_identity());
+        assert!(!runtime.particles().is_empty());
+        for particle in runtime.particles() {
+            assert_eq!([particle.vel.x, particle.vel.y, particle.vel.z], [0.; 3]);
+        }
     }
 
     #[test]

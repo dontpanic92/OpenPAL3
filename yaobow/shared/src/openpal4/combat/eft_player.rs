@@ -23,7 +23,8 @@ use radiance::{
 };
 
 use crate::openpal4::{
-    asset_loader::AssetLoader, effect_particles::ParticleEmissionControl,
+    asset_loader::AssetLoader,
+    effect_particles::{ParticleEmissionControl, normalize_particle_direction},
     object_blend::Model as ClumpColorModel,
 };
 
@@ -3012,22 +3013,20 @@ fn update_emitter(
                 if rt.particles.len() >= max_prt {
                     break;
                 }
+                let speed =
+                    spec.init_vel + next_rand_signed(&mut rt.emit_seed) * spec.init_vel_bias;
                 let rx = next_rand_signed(&mut rt.emit_seed);
                 let ry = next_rand_signed(&mut rt.emit_seed);
                 let rz = next_rand_signed(&mut rt.emit_seed);
                 let dir = rotate_y(
-                    Vec3::new(
-                        spec.init_dir[0] + rx * 0.35,
-                        spec.init_dir[1] + ry * 0.35,
-                        spec.init_dir[2] + rz * 0.35,
-                    ),
+                    normalize_particle_direction(Vec3::new(
+                        spec.init_dir[0] + rx * spec.init_dir_bias[0],
+                        spec.init_dir[1] + ry * spec.init_dir_bias[1],
+                        spec.init_dir[2] + rz * spec.init_dir_bias[2],
+                    )),
                     yaw_rad,
                 );
-                let vel = Vec3::new(
-                    dir.x * spec.init_vel,
-                    dir.y * spec.init_vel,
-                    dir.z * spec.init_vel,
-                );
+                let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
                 rt.particles.push(LiveParticle {
                     cur_rgba: Some(
                         if rt.particle_color.total
@@ -5434,6 +5433,61 @@ mod tests {
             player.active[0].objects[0].particles[0].vel.y,
             0.1 * (1.0 - dt),
         );
+    }
+
+    #[test]
+    fn eft_unbiased_particle_velocity_normalizes_direction_without_synthetic_jitter() {
+        for (direction, speed, expected) in [
+            ([3., 4., 0.], 10., [6., 8., 0.]),
+            ([3., 4., 0.], -10., [-6., -8., 0.]),
+            ([0.; 3], 10., [0.; 3]),
+        ] {
+            let mut player = particle_color_task_player(false);
+            let effect = Rc::make_mut(&mut player.active[0].effect);
+            effect.tasks[0].wait_time = 10.;
+            let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                unreachable!()
+            };
+            spec.init_dir = direction;
+            spec.init_vel = speed;
+            restart_instance(&mut player.active[0]);
+            player.active[0].objects[0].visible = true;
+            player.update(0.);
+            let velocity = player.active[0].objects[0].particles[0].vel;
+            assert_eq!([velocity.x, velocity.y, velocity.z], expected);
+        }
+    }
+
+    #[test]
+    fn eft_particle_velocity_uses_authored_bias_axes_and_signed_speed_range() {
+        let mut saw_positive_y = false;
+        let mut saw_negative_y = false;
+        let mut saw_speed_offset = false;
+        for seed in 1..=64 {
+            let mut player = particle_color_task_player(false);
+            let effect = Rc::make_mut(&mut player.active[0].effect);
+            effect.tasks[0].wait_time = 10.;
+            let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                unreachable!()
+            };
+            spec.init_dir = [0., 0., 1.];
+            spec.init_dir_bias = [0., 4., 0.];
+            spec.init_vel = -3.;
+            spec.init_vel_bias = 0.5;
+            restart_instance(&mut player.active[0]);
+            player.active[0].objects[0].visible = true;
+            player.active[0].objects[0].emit_seed = seed;
+            player.update(0.);
+            let velocity = player.active[0].objects[0].particles[0].vel;
+            assert_eq!(velocity.x, 0.);
+            assert!(velocity.z < 0.);
+            let speed = (velocity.x.powi(2) + velocity.y.powi(2) + velocity.z.powi(2)).sqrt();
+            assert!((2.49..=3.51).contains(&speed));
+            saw_speed_offset |= (speed - 3.).abs() > 0.1;
+            saw_positive_y |= velocity.y > 0.;
+            saw_negative_y |= velocity.y < 0.;
+        }
+        assert!(saw_positive_y && saw_negative_y && saw_speed_offset);
     }
 
     #[test]
