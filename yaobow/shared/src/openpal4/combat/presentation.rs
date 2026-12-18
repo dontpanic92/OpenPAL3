@@ -2142,6 +2142,18 @@ impl CombatPresentation {
             );
         }
 
+        for actor in self.actors.values() {
+            let active_model = actor
+                .alt_model
+                .as_ref()
+                .map(|(_, model, _)| model)
+                .filter(|model| model.visible())
+                .unwrap_or(&actor.entity);
+            active_model
+                .inner::<CoreEntity>()
+                .publish_animation_before_scene(raw_dt);
+        }
+
         // Advance authored .eft timelines, 3D billboard quads, sound cues, camera track, and WobbleTask quake.
         let (cam_right, cam_up, _) = self.camera_axes();
         // Trigger any AMF `ef1`-timed secondary cast effects (`cbProcMsgTask` `0x55625e`).
@@ -4520,14 +4532,20 @@ mod tests {
             },
         );
         let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        pres.scene.update(0.0);
+        let actor = pres.actors[&0].entity.clone();
         let socket = find_named_child(&pres.actors[&0].entity, "hook_ef_bottom").unwrap();
+        let old_position = socket.world_transform().position();
+        actor
+            .transform()
+            .borrow_mut()
+            .translate(&Vec3::new(20.0, -5.0, 12.0));
         socket
             .transform()
             .borrow_mut()
-            .translate(&Vec3::new(20.0, -5.0, 12.0))
             .rotate_axis_angle_local(&Vec3::UP, 0.7)
             .scale_local(&Vec3::new(1.25, 0.75, 1.5));
-        let socket_frame = *socket.world_transform().matrix();
 
         let mut unbound = EftCombatPlayer::new();
         let origin = Vec3::new(0.0, 0.0, 0.0);
@@ -4542,7 +4560,14 @@ mod tests {
         *loader.crt_random().state() = 41;
         unbound.update(0.0);
         *loader.crt_random().state() = 41;
-        pres.eft_player.update(0.0);
+        pres.update(0.0, false, &sim);
+        let pose = socket.world_transform();
+        assert!(
+            (pose.position().x - old_position.x - 20.0).abs() < 0.001,
+            "{old_position:?} -> {:?}",
+            pose.position()
+        );
+        let socket_frame = *pose.matrix();
         let local = unbound.collect_sprites();
         let attached = pres.eft_player.collect_sprites();
         assert!(!local.is_empty());
@@ -5113,6 +5138,7 @@ mod tests {
 
         pres.eft_player.time_scale = 0.25;
         pres.update(0.1, false, &sim);
+        assert_eq!(base.inner::<ArmatureComponent>().animation_tick(), 0.025);
         pres.scene.update(0.1);
         world.update(0.1);
         assert_eq!(base.inner::<ArmatureComponent>().animation_tick(), 0.025);
@@ -5146,6 +5172,10 @@ mod tests {
         );
 
         pres.update(0.1, false, &sim);
+        assert_eq!(
+            alternate.inner::<ArmatureComponent>().animation_state(),
+            AnimationState::Paused
+        );
         pres.scene.update(0.1);
         assert_eq!(
             alternate.inner::<ArmatureComponent>().animation_tick(),

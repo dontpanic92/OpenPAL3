@@ -8887,10 +8887,14 @@ the same authored effect unbound, with a translated, rotated, and
 nonuniformly scaled socket.
 
 The original advances actor animation before the battle EFT group
-(`0x00575333` before `0x00575369`). Yaobow reads the most recently
-published skeletal pose during the director update; this change does
-not reorder the scene's later animation update. Exact same-frame
-pose timing and live visual comparison remain separate checks.
+(`0x00575333` before `0x00575369`). Yaobow publishes the active
+combat model's detached pose, socket transforms and markers before
+advancing the effects. The scene pass still updates the skin mesh
+but does not advance that armature again. An alternate model first
+created after the early pass can still receive its first tick in the
+scene pass at the frame-start rate. The packed `H_B20` test checks
+that a changed actor transform reaches emission without waiting for
+the scene pass. Live visual comparison remains a separate check.
 
 The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
 (`0x0058e0e4`) and dispatches `TimeScript` (`0x0058e0f5`) before its

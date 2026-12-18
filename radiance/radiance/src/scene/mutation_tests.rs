@@ -319,11 +319,19 @@ fn descendant_skin_update_reads_the_same_pose_as_the_socket() {
     armature
         .inner::<ArmatureComponent>()
         .bind_playback_rate(Rc::new(Cell::new(0.25)));
+    actor.load();
+    actor
+        .inner::<CoreEntity>()
+        .publish_animation_before_scene(0.5);
+    assert!((socket.world_transform().position().x - 5.0).abs() < 1e-5);
     actor.update(0.5);
     actor.update_world_transform(&Transform::new());
     let pose = sampled.borrow().unwrap();
     assert!((pose[0][3] - 5.0).abs() < 1e-5);
     assert_eq!(pose.floats(), socket.world_transform().matrix().floats());
+
+    actor.update(0.5);
+    assert!((sampled.borrow().unwrap()[0][3] - 6.0).abs() < 1e-5);
 }
 
 #[test]

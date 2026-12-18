@@ -58,6 +58,7 @@ pub struct ArmatureComponent {
     /// follow the animated skeleton.
     frame_mirrors: RefCell<Vec<(ComRc<IEntity>, ComRc<IEntity>)>>,
     playback_rate: RefCell<Option<Rc<Cell<f32>>>>,
+    skip_scene_pose: Cell<bool>,
     animation_tick: RefCell<f32>,
     event_manager: RefCell<AnimationEventManager>,
 }
@@ -83,6 +84,7 @@ impl ArmatureComponent {
             frame_driven: false,
             frame_mirrors: RefCell::new(Vec::new()),
             playback_rate: RefCell::new(None),
+            skip_scene_pose: Cell::new(false),
             animation_tick: RefCell::new(0.),
             event_manager: RefCell::new(AnimationEventManager::new()),
         }
@@ -107,6 +109,7 @@ impl ArmatureComponent {
             frame_driven: true,
             frame_mirrors: RefCell::new(Vec::new()),
             playback_rate: RefCell::new(None),
+            skip_scene_pose: Cell::new(false),
             animation_tick: RefCell::new(0.),
             event_manager: RefCell::new(AnimationEventManager::new()),
         }
@@ -323,6 +326,18 @@ impl ArmatureComponent {
         self.frame_driven
     }
 
+    pub(crate) fn advance_before_scene_pose(&self, delta_sec: f32) -> Option<f32> {
+        self.skip_scene_pose.set(true);
+        self.advance_pose(delta_sec)
+    }
+
+    pub(crate) fn advance_scene_pose(&self, delta_sec: f32) -> Option<f32> {
+        if self.skip_scene_pose.replace(false) {
+            return None;
+        }
+        self.advance_pose(delta_sec)
+    }
+
     pub(crate) fn advance_pose(&self, delta_sec: f32) -> Option<f32> {
         if self.animation_state() == AnimationState::Playing {
             let delta_sec = delta_sec
@@ -404,11 +419,12 @@ impl IComponentImpl for ArmatureComponent {
     fn on_loading(&self) {}
 
     fn on_unloading(&self) {
+        self.skip_scene_pose.set(false);
         self.event_manager.borrow_mut().clear_observers();
     }
 
     fn on_updating(&self, delta_sec: f32) {
-        if let Some(delta_sec) = self.advance_pose(delta_sec) {
+        if let Some(delta_sec) = self.advance_scene_pose(delta_sec) {
             self.dispatch_events(delta_sec);
         }
     }

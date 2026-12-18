@@ -212,6 +212,31 @@ impl CoreEntity {
         self.props().world_transform.clone()
     }
 
+    /// Publishes a loaded scene root's detached pose and socket transforms before
+    /// the normal scene update, which will not advance this armature a second time.
+    pub fn publish_animation_before_scene(&self, delta_sec: f32) {
+        if !self.loaded.get() || !self.props().enabled {
+            return;
+        }
+        let guard = self.mutations.iter_guard();
+        let armature = self
+            .components
+            .get(IArmatureComponent::uuid())
+            .and_then(|c| c.query_interface::<IArmatureComponent>());
+        let armature = armature.as_ref().map(|a| a.inner::<ArmatureComponent>());
+        let advanced = armature
+            .filter(|a| !a.is_frame_driven())
+            .and_then(|a| a.advance_before_scene_pose(delta_sec));
+        self.update_world_transform_root(&Transform::new());
+        if let (Some(armature), Some(delta)) = (armature, advanced) {
+            armature.dispatch_events(delta);
+        }
+        drop(guard);
+        if !self.mutations.is_iterating() {
+            self.drain_pending();
+        }
+    }
+
     pub(crate) fn update_fast(&self, delta_sec: f32) {
         let has_updatable = self.components.has_updatable();
         let children_len = {
@@ -239,7 +264,7 @@ impl CoreEntity {
         let animation_delta = armature.as_ref().and_then(|armature| {
             armature
                 .inner::<ArmatureComponent>()
-                .advance_pose(delta_sec)
+                .advance_scene_pose(delta_sec)
         });
         for i in 0..children_len {
             let child = { self.props().children[i].clone() };
