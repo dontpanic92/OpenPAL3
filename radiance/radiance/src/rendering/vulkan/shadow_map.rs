@@ -468,6 +468,7 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
         ShaderProgram::GradientY => VertexComponents::POSITION | VertexComponents::TEXCOORD,
         ShaderProgram::TexturedDynamicLit
         | ShaderProgram::StaticVertexGloss
+        | ShaderProgram::Pal5SkinLit
         | ShaderProgram::Pal5NormalLit
         | ShaderProgram::Pal5TitleLit
         | ShaderProgram::Pal5TitleNormalLit => {

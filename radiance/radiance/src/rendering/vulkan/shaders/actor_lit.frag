@@ -12,6 +12,7 @@
 
 layout(constant_id = 0) const bool ALPHA_TEST = true;
 layout(constant_id = 5) const bool VERTEX_GLOSS = false;
+layout(constant_id = 6) const bool PAL5_SKIN = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -116,7 +117,18 @@ void main() {
     // `tree.psh`): no specular, averages crown sun exposure with
     // surface N·L, and sums
     // individually-saturated `oD0 = ambient` and `oD1 = 0.6 * sunColor * ndl`.
-    if (VERTEX_GLOSS) {
+    if (PAL5_SKIN) {
+        if (perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5) {
+            float ndl = max(fragPointAndNdl.w, 0.0);
+            vec3 sun = perFrameUbo.sunColor.rgb * (0.6 * ndl)
+                + perFrameUbo.ambient.rgb * (0.38 * clamp(ndl * 4.0, 0.0, 1.0));
+            vec3 lit = perFrameUbo.ambient.rgb * 0.62 + sun * sunVisibility(fragWorldPos)
+                + fragPointAndNdl.rgb;
+            diffLit = min(lit, vec3(1.0)) * mat.tint.rgb;
+        } else {
+            diffLit = fragDiffuse;
+        }
+    } else if (VERTEX_GLOSS) {
         vec3 points = fragPointAndNdl.rgb;
         if (perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5) {
             float ndl = max(fragPointAndNdl.w, 0.0);
@@ -182,7 +194,7 @@ void main() {
         diffLit = clamp(baseLit * mat.tint.rgb, vec3(0.0), vec3(1.0));
     }
 
-    int count = VERTEX_GLOSS ? 0 : int(perFrameUbo.ambient.w);
+    int count = VERTEX_GLOSS || PAL5_SKIN ? 0 : int(perFrameUbo.ambient.w);
     for (int i = 0; i < count; i++) {
         vec3 d = perFrameUbo.lightPos[i].xyz - fragWorldPos;
         float dist = length(d);

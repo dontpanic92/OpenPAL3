@@ -119,7 +119,7 @@ impl Pal5ScriptContext {
                 let anchor = self
                     .players
                     .get(&self.leader_role_id())
-                    .map(|actor| light_anchor(actor, light.socket));
+                    .map(|actor| socket_anchor(actor, light.socket));
                 let color = light.rgb.map(|channel| channel * light.gain);
                 let point = SceneLight::with_range(Vec3::new_zeros(), color, [0.0, light.radius]);
                 (point, anchor)
@@ -129,7 +129,7 @@ impl Pal5ScriptContext {
     }
 }
 
-fn light_anchor(actor: &ComRc<IEntity>, socket: u8) -> ComRc<IEntity> {
+pub(super) fn socket_anchor(actor: &ComRc<IEntity>, socket: u8) -> ComRc<IEntity> {
     socket_slot(socket)
         .and_then(|slot| {
             let tag = format!("[@{}]", char::from(socket));
@@ -205,11 +205,11 @@ mod tests {
                 .unwrap(),
         );
 
-        assert_eq!(light_anchor(&actor, 90).name(), socket.name());
+        assert_eq!(socket_anchor(&actor, 90).name(), socket.name());
         socket.set_name("untagged");
-        assert_eq!(light_anchor(&actor, 90).name(), mirror.name());
-        assert_eq!(light_anchor(&actor, 160).name(), actor.name());
-        assert_eq!(light_anchor(&actor, b'X').name(), actor.name());
+        assert_eq!(socket_anchor(&actor, 90).name(), mirror.name());
+        assert_eq!(socket_anchor(&actor, 160).name(), actor.name());
+        assert_eq!(socket_anchor(&actor, b'X').name(), actor.name());
     }
 
     #[test]

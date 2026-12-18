@@ -306,14 +306,14 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
             // itself ignores `inTexCoord`.
             VertexComponents::POSITION | VertexComponents::TEXCOORD,
         ),
-        ShaderProgram::TexturedDynamicLit | ShaderProgram::StaticVertexGloss => {
-            ShaderProgramData::new(
-                "actor_lit",
-                ACTOR_LIT_VERT,
-                ACTOR_LIT_FRAG,
-                VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD,
-            )
-        }
+        ShaderProgram::TexturedDynamicLit
+        | ShaderProgram::StaticVertexGloss
+        | ShaderProgram::Pal5SkinLit => ShaderProgramData::new(
+            "actor_lit",
+            ACTOR_LIT_VERT,
+            ACTOR_LIT_FRAG,
+            VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD,
+        ),
         ShaderProgram::Pal5TitleLit => ShaderProgramData::new(
             "pal5_title_lit",
             PAL5_TITLE_LIT_VERT,

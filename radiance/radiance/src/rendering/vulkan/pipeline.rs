@@ -65,7 +65,7 @@ impl Pipeline {
             .module(shader.vk_vert_shader_module());
 
         // Specialization: 0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 2 -> TITLE_LIGHTING,
-        // 3 -> PAL3A_SHADOW, 4 -> PAL3_SCENE_SPRITE, 5 -> VERTEX_GLOSS.
+        // 3 -> PAL3A_SHADOW, 4 -> PAL3_SCENE_SPRITE, 5 -> VERTEX_GLOSS, 6 -> PAL5_SKIN.
         // Set to 1 only for `BlendMode::AlphaTest`; every other mode runs the
         // opaque variant so early-Z is preserved.
         let alpha_test_value: u32 = match key.blend {
@@ -80,6 +80,7 @@ impl Pipeline {
             u32::from(key.program == ShaderProgram::Pal3aShadow).to_ne_bytes(),
             u32::from(key.program == ShaderProgram::Pal3SceneSprite).to_ne_bytes(),
             u32::from(key.program == ShaderProgram::StaticVertexGloss).to_ne_bytes(),
+            u32::from(key.program == ShaderProgram::Pal5SkinLit).to_ne_bytes(),
         ]
         .concat();
         let spec_map_entries = [
@@ -106,6 +107,10 @@ impl Pipeline {
             vk::SpecializationMapEntry::default()
                 .constant_id(5)
                 .offset(20)
+                .size(std::mem::size_of::<u32>()),
+            vk::SpecializationMapEntry::default()
+                .constant_id(6)
+                .offset(24)
                 .size(std::mem::size_of::<u32>()),
         ];
         let spec_info = vk::SpecializationInfo::default()

@@ -11,6 +11,7 @@
 //! - [`ui`]: dialog rendering, choices, pause menu, battle overlay, and GBK/markup helpers.
 
 mod actors;
+mod attachments;
 mod camera;
 mod point_light;
 mod ui;
@@ -82,6 +83,8 @@ pub struct Pal5SaveData {
     pub player_pos: [f32; 3],
     pub player_facing: [f32; 3],
     pub party: Vec<i32>,
+    #[serde(default)]
+    pub player_weapons: HashMap<i32, i32>,
     pub flags: HashMap<i32, i32>,
     pub inventory: HashMap<i32, i32>,
     pub money: i32,
@@ -162,6 +165,7 @@ pub struct Pal5ScriptContext {
     magics: Vec<i32>,
     npcs: HashMap<i32, Npc>,
     players: HashMap<i32, ComRc<IEntity>>,
+    player_weapons: HashMap<i32, i32>,
     party: Vec<i32>,
     player_pos: Vec3,
     player_facing: Vec3,
@@ -245,6 +249,7 @@ impl Pal5ScriptContext {
             magics: Vec::new(),
             npcs: HashMap::new(),
             players: HashMap::new(),
+            player_weapons: HashMap::new(),
             party: Vec::new(),
             player_pos: Vec3::new_zeros(),
             player_facing: Vec3::new(0.0, 0.0, 1.0),
@@ -367,6 +372,7 @@ impl Pal5ScriptContext {
                 self.player_facing.z,
             ],
             party: self.party.clone(),
+            player_weapons: self.player_weapons.clone(),
             flags: self.flags.clone(),
             inventory: self.inventory.clone(),
             money: self.money,
@@ -423,6 +429,7 @@ impl Pal5ScriptContext {
         self.money = data.money;
         self.magics = data.magics;
         self.party = data.party;
+        self.player_weapons = data.player_weapons;
         self.player_facing = Vec3::new(
             data.player_facing[0],
             data.player_facing[1],
@@ -433,6 +440,11 @@ impl Pal5ScriptContext {
         self.map_events.clear();
         self.interactables.clear();
         self.player_remove_point_light();
+        if self.scene_loaded && self.current_map_id == Some(data.map_id) {
+            for (&role_id, player) in &self.players {
+                self.refresh_field_weapons(role_id, player);
+            }
+        }
         self.ensure_scene(data.map_id);
         if let Some(sid) = self.asset_loader.map_script_id(data.map_id) {
             if sid != 0 {
@@ -1011,6 +1023,7 @@ mod tests {
             player_pos: [3218.0, 12.5, 1829.0],
             player_facing: [0.0, 0.0, -1.0],
             party: vec![1, 2],
+            player_weapons: HashMap::from([(2, 2073)]),
             flags,
             inventory,
             money: 1500,

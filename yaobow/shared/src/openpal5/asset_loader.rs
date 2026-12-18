@@ -11,7 +11,7 @@ use fileformats::{
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
-    comdef::{IComponent, IEntity, ISkyboxComponent},
+    comdef::{IComponent, IEntity, IEntityExt, ISkyboxComponent},
     components::skybox::SkyboxComponent,
     rendering::ComponentFactory,
     utils::SeekRead,
@@ -99,6 +99,8 @@ pub struct AssetLoader {
     map_names: HashMap<i32, String>,
     map_scripts: HashMap<i32, u32>,
     battle_teams: HashMap<u32, BattleTeam>,
+    weapon_models: HashMap<i32, [u32; 2]>,
+    weapon_mounts: HashMap<usize, WeaponMount>,
     strings: HashMap<i32, String>,
     music_paths: HashMap<i32, String>,
     sound_paths: HashMap<i32, String>,
@@ -151,6 +153,17 @@ impl AssetLoader {
         let npc_names = load_npc_names(&vfs);
         let (map_names, map_scripts) = load_map_info(&vfs);
         let battle_teams = load_battle_teams(&vfs);
+        let weapon_models = vfs
+            .read_to_end("/Config/Data/weapon.xml")
+            .ok()
+            .map(|raw| parse_weapon_models(&decode_gbk(raw)))
+            .unwrap_or_default();
+        let weapon_mounts = vfs
+            .read_to_end("/Config/Data/ref.ini")
+            .or_else(|_| vfs.read_to_end("/Config/ref.ini"))
+            .ok()
+            .map(|raw| parse_weapon_mounts(&decode_gbk(raw)))
+            .unwrap_or_default();
         let strings = load_strings(&vfs);
         let music_paths = load_path_list(&vfs, "/Config/Data/music.lst");
         let sound_paths = load_path_list(&vfs, "/Config/Data/sound.lst");
@@ -163,6 +176,8 @@ impl AssetLoader {
             map_names,
             map_scripts,
             battle_teams,
+            weapon_models,
+            weapon_mounts,
             strings,
             music_paths,
             sound_paths,
@@ -442,6 +457,41 @@ impl AssetLoader {
         self.load_model_ex(model_path, false, false)
     }
 
+    pub fn weapon_models(&self, item_id: i32) -> Option<[u32; 2]> {
+        self.weapon_models.get(&item_id).copied()
+    }
+
+    pub fn field_weapon_mounts(&self, role_id: i32) -> [Option<WeaponMount>; 2] {
+        // Field presets, in weapon.xml model-column order. Retail uses
+        // different reference IDs when switching to combat stance.
+        let refs = match role_id {
+            1 => [3, 4],
+            2 => [5, 0],
+            4 => [6, 0],
+            8 => [7, 0],
+            _ => return [None; 2],
+        };
+        refs.map(|id| self.weapon_mounts.get(&id).copied())
+    }
+
+    pub fn load_attachment_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        let asset = self
+            .index
+            .get(&model_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown attachment model {model_id}"))?;
+        let path = asset.file_path.to_string();
+        anyhow::ensure!(path.to_ascii_lowercase().ends_with(".dff"));
+        let entity = self.load_model(&path)?;
+        // The socket replaces each RenderWare clump root, not its children.
+        // Keep the latter's authored geometry and helper-frame transforms.
+        for root in entity.children() {
+            root.transform()
+                .borrow_mut()
+                .set_matrix(radiance::math::Mat44::new_identity());
+        }
+        Ok(entity)
+    }
+
     pub(super) fn load_static_prop(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
         self.load_model_ex(model_path, false, self.retail_pal5_scene)
     }
@@ -536,6 +586,8 @@ impl AssetLoader {
                     DffGlossLighting::Pal5Title
                 } else if static_prop && uva.is_none() {
                     DffGlossLighting::StaticVertex
+                } else if self.retail_pal5_scene && !static_prop && !fog_exempt {
+                    DffGlossLighting::Pal5Skin
                 } else {
                     DffGlossLighting::Default
                 },
@@ -692,6 +744,63 @@ fn load_battle_teams(vfs: &MiniFs) -> HashMap<u32, BattleTeam> {
         return HashMap::new();
     };
     parse_mstteam_xml(&decode_gbk(raw))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WeaponMount {
+    pub socket: u8,
+    pub rotation: [f32; 3],
+    pub translation: [f32; 3],
+}
+
+fn parse_weapon_models(text: &str) -> HashMap<i32, [u32; 2]> {
+    text.lines()
+        .filter_map(|row| {
+            let id = xml_attr(row, "编号")?.parse().ok()?;
+            let model = |key| xml_attr(row, key).and_then(|v| v.parse().ok()).unwrap_or(0);
+            Some((id, [model("模型id"), model("模型id2")]))
+        })
+        .collect()
+}
+
+fn parse_weapon_mounts(text: &str) -> HashMap<usize, WeaponMount> {
+    text.lines()
+        .filter_map(|row| {
+            let (key, values) = row.trim().split_once('=')?;
+            let id = key.trim().strip_prefix("ref_")?.parse().ok()?;
+            let mut values = values.split(',').map(str::trim);
+            let socket = values.next()?.parse::<u8>().ok()?;
+            if socket == 0 {
+                return None;
+            }
+            let mut next = || values.next()?.parse::<f32>().ok().filter(|v| v.is_finite());
+            Some((
+                id,
+                WeaponMount {
+                    socket: b'0'.checked_add(socket)?,
+                    rotation: [next()?, next()?, next()?],
+                    translation: [next()?, next()?, next()?],
+                },
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn pal5_weapon_tables_keep_model_columns_and_disable_empty_mounts() {
+    let models = parse_weapon_models(
+        r#"<row 编号="2046" 模型id="6046" 模型id2="" />
+           <row 编号="2003" 模型id="6003" 模型id2="6026" />"#,
+    );
+    assert_eq!(models[&2046], [6046, 0]);
+    assert_eq!(models[&2003], [6003, 6026]);
+    let mounts = parse_weapon_mounts(
+        "[WEAPONREF]\nref_0=0,0,0,0,0,0,0\nref_6=8,10,180,-55,8,-4,3\nref_9=8,NaN,0,0,0,0,0",
+    );
+    assert_eq!(mounts.len(), 1);
+    assert_eq!(mounts[&6].socket, b'8');
+    assert_eq!(mounts[&6].rotation, [10., 180., -55.]);
+    assert_eq!(mounts[&6].translation, [8., -4., 3.]);
 }
 
 fn parse_mstteam_xml(text: &str) -> HashMap<u32, BattleTeam> {

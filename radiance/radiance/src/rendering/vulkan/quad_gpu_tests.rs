@@ -153,6 +153,12 @@ fn pal5_static_gloss_gpu_interpolates_lighting_and_composes_shadowed_gloss() {
 }
 
 #[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn pal5_skin_gpu_interpolates_vertex_lambert_and_keeps_points_in_shadow() {
+    check_quad_gpu(None, Some(ShaderProgram::Pal5SkinLit));
+}
+
+#[test]
 #[ignore = "requires a Vulkan device"]
 fn pal5_tree_lod_gpu_uses_constant_diffuse_even_in_shadow() {
     check_quad_gpu(None, Some(ShaderProgram::TexturedDynamicLit));
@@ -369,6 +375,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
         } else if let Some(
             program @ (ShaderProgram::TerrainSplat
             | ShaderProgram::StaticVertexGloss
+            | ShaderProgram::Pal5SkinLit
             | ShaderProgram::TexturedDynamicLit),
         ) = opacity
         {
@@ -2259,6 +2266,7 @@ fn check_vertex_lighting(
 
     let terrain = program == ShaderProgram::TerrainSplat;
     let foliage = program == ShaderProgram::TexturedDynamicLit;
+    let skin = program == ShaderProgram::Pal5SkinLit;
     let solid_texture = |name, rgba| {
         TextureStore::get_or_update_raw(name, || {
             Some(image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba)))
@@ -2269,6 +2277,8 @@ fn check_vertex_lighting(
         "test::terrain::base"
     } else if foliage {
         "test::tree_lod::base"
+    } else if skin {
+        "test::pal5_skin::base"
     } else {
         "test::static_gloss::base"
     };
@@ -2491,6 +2501,19 @@ fn check_vertex_lighting(
                         0.0
                     };
                     [100., 60., 30.][c] * (0.2 * tint[c] + 0.6 * sun[c] * exposure)
+                } else if skin {
+                    let light = if shadow_path {
+                        let ndl = (1.0 - 2.0 * t).max(0.0);
+                        let direct = if occluded {
+                            0.0
+                        } else {
+                            0.076 * (ndl * 4.0).min(1.0) + sun[c] * 0.6 * ndl
+                        };
+                        (0.124 + direct + point_rgb).min(1.0)
+                    } else {
+                        0.2 + 0.6 * sun[c] * (1.0 - t) + point_rgb
+                    };
+                    [100., 60., 30.][c] * light * tint[c]
                 } else {
                     let spec = spec * 0.6 * sun[c];
                     let factor = if shadow_path {

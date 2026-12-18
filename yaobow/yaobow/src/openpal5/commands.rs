@@ -290,9 +290,12 @@ extern "C" fn pal5_set_script_active(state: *mut lua_State) -> i32 {
 
 extern "C" fn pal5_player_get_weapon_model_id(state: *mut lua_State) -> i32 {
     unsafe {
+        let context = borrow_ctx!(state);
+        let role_id = lua50_32_sys::lua_tonumber(state, 1) as i32;
+        let [first, second] = context.borrow().player_weapon_models(role_id);
         lua50_32_sys::lua_settop(state, 0);
-        lua50_32_sys::lua_pushnumber(state, 0.0);
-        lua50_32_sys::lua_pushnumber(state, 0.0);
+        lua50_32_sys::lua_pushnumber(state, f64::from(first));
+        lua50_32_sys::lua_pushnumber(state, f64::from(second));
     }
     2
 }
@@ -468,6 +471,7 @@ pub fn create_lua_vm(
     cmd!(vm, "player", "GetMainPlayer", player_get_main_player => num);
     cmd!(vm, "player", "SetMainPlayer", player_set_main_player, a: number);
     cmd!(vm, "player", "SetVisible", player_set_visible, a: number, b: number);
+    cmd!(vm, "player", "SetWeapon", player_set_weapon, item: number, role: number);
     cmd!(vm, "player", "Remove", player_remove, a: number);
     cmd!(vm, "player", "AddPointLight", player_add_point_light,
         socket: number, r: number, g: number, b: number, radius: number, gain: number);
@@ -487,6 +491,8 @@ pub fn create_lua_vm(
 
     // ---- npc ----
     cmd!(vm, "npc", "Create", npc_create, a: number, b: number, c: number, d: number);
+    cmd!(vm, "npc", "AddRefItem", npc_add_ref_item, handle: number, socket: number, model: number);
+    cmd!(vm, "npc", "RemoveRefItem", npc_remove_ref_item, handle: number, socket: number);
     cmd!(vm, "npc", "CreateFloat", npc_create_float, a: number, b: number, c: number, d: number, e: number);
     cmd!(vm, "npc", "CreateMonster", npc_create_monster, a: number, b: number, c: number, d: number);
     cmd!(vm, "npc", "CreateObject", npc_create_object, a: number, b: number, c: number, d: number, e: number);
@@ -596,7 +602,6 @@ const STUBS: &[(&str, &str)] = &[
     ("player", "CreateSE"),
     ("player", "SetMoveMode"),
     ("player", "SetSpeed"),
-    ("player", "SetWeapon"),
     ("player", "SetXiuWei"),
     // npc AI / collision / attachments / props.
     ("npc", "AddPatrolPoint"),
@@ -616,8 +621,6 @@ const STUBS: &[(&str, &str)] = &[
     ("npc", "SetSEVisible"),
     ("npc", "SetViewSpace"),
     ("npc", "StopSE"),
-    ("npc", "AddRefItem"),
-    ("npc", "RemoveRefItem"),
     // camera extras.
     ("camera", "Shake"),
     // map / effect / ui extras.

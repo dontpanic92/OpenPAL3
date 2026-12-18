@@ -111,6 +111,8 @@ pub enum DffGlossLighting {
     Default,
     /// PAL5 title's unshadowed gloss and normal lighting.
     Pal5Title,
+    /// PAL5 gameplay vertex lighting for plain skinned materials.
+    Pal5Skin,
     /// Vertex gloss for ordinary opaque, dynamically-lit map geometry.
     StaticVertex,
 }
@@ -1344,19 +1346,27 @@ pub(crate) fn create_geometry_internal(
                     md = md.with_params(p);
                 }
                 #[cfg(not(vita))]
-                if gloss_lighting == DffGlossLighting::StaticVertex
-                    && blend == BlendMode::Opaque
-                    && md.program() == radiance::rendering::ShaderProgram::TexturedDynamicLit
+                if md.program() == radiance::rendering::ShaderProgram::TexturedDynamicLit
                     && material.texture.is_some()
                     && material.dual_uv_texture.is_none()
                 {
-                    let mut params = *md.params();
-                    params.tint = std::array::from_fn(|i| {
-                        ((material.color >> (i * 8)) & 0xff) as f32 / 255.0
-                    });
-                    md = md
-                        .with_program(radiance::rendering::ShaderProgram::StaticVertexGloss)
-                        .with_params(params);
+                    use radiance::rendering::ShaderProgram;
+                    let program = match gloss_lighting {
+                        DffGlossLighting::StaticVertex if blend == BlendMode::Opaque => {
+                            Some(ShaderProgram::StaticVertexGloss)
+                        }
+                        DffGlossLighting::Pal5Skin if skin_info.is_some() => {
+                            Some(ShaderProgram::Pal5SkinLit)
+                        }
+                        _ => None,
+                    };
+                    if let Some(program) = program {
+                        let mut params = *md.params();
+                        params.tint = std::array::from_fn(|i| {
+                            ((material.color >> (i * 8)) & 0xff) as f32 / 255.0
+                        });
+                        md = md.with_program(program).with_params(params);
+                    }
                 }
                 #[cfg(not(vita))]
                 if gloss_lighting == DffGlossLighting::Pal5Title && has_normals {
@@ -2600,6 +2610,44 @@ mod lightmap_cache_key_tests {
         }
     }
 
+    #[cfg(feature = "pal5-runtime")]
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
+    fn installed_pal5_weapon_attachment_discards_clump_root_offset() {
+        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            &root,
+            crate::GameType::PAL5.pkg_key(),
+        ));
+        let loader = crate::openpal5::asset_loader::AssetLoader::new(
+            Rc::new(UnrenderedFactory),
+            vfs,
+            crate::GameType::PAL5,
+        );
+        let [model, _] = loader.weapon_models(2046).unwrap();
+        let mount = loader.field_weapon_mounts(4)[0].unwrap();
+        assert_eq!(mount.socket, b'8');
+        let path = loader.index[&model].file_path.to_string();
+        let ordinary = loader.load_model(&path).unwrap();
+        assert!(
+            ordinary.children()[0]
+                .transform()
+                .borrow()
+                .position()
+                .y
+                .abs()
+                > 1.
+        );
+        let attached = loader.load_attachment_model(model).unwrap();
+        assert_eq!(attached.children().len(), ordinary.children().len());
+        for root in attached.children() {
+            assert_eq!(
+                root.transform().borrow().matrix().floats(),
+                Mat44::new_identity().floats()
+            );
+        }
+    }
+
     #[test]
     fn pal5_dff_lighting_keeps_prelit_fades_and_only_upgrades_plain_lit_props() {
         use fileformats::rwbs::{FormatFlag, geometry::GeometryMorphTarget};
@@ -2608,7 +2656,7 @@ mod lightmap_cache_key_tests {
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let resolver = ConstResolver(one_by_one_png());
         let source_colors = [0x00fffef6, 0x19c6c6c6, 0x98fffef6];
-        use DffGlossLighting::{Default as DefaultGloss, Pal5Title, StaticVertex};
+        use DffGlossLighting::{Default as DefaultGloss, Pal5Skin, Pal5Title, StaticVertex};
         for (normal_maps, lit, profile, alpha, expected_program) in [
             (true, false, DefaultGloss, 255, ShaderProgram::Pal4Effect),
             (true, true, DefaultGloss, 255, ShaderProgram::Pal5NormalLit),
@@ -2629,6 +2677,14 @@ mod lightmap_cache_key_tests {
             ),
             (true, false, StaticVertex, 255, ShaderProgram::Pal4Effect),
             (true, true, StaticVertex, 255, ShaderProgram::Pal5NormalLit),
+            (true, true, Pal5Skin, 255, ShaderProgram::Pal5NormalLit),
+            (
+                false,
+                true,
+                Pal5Skin,
+                255,
+                ShaderProgram::TexturedDynamicLit,
+            ),
             (
                 false,
                 true,

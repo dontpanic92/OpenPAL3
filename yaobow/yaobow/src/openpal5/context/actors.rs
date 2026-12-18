@@ -244,6 +244,12 @@ impl Pal5ScriptContext {
         }
     }
 
+    fn spawn_player_model(&self, role_id: i32, x: f32, z: f32) -> Option<ComRc<IEntity>> {
+        let player = self.spawn_model(role_id, x, z)?;
+        self.refresh_field_weapons(role_id, &player);
+        Some(player)
+    }
+
     // ---- command handlers: global --------------------------------
 
     pub(super) fn respawn_party(&mut self) {
@@ -254,7 +260,7 @@ impl Pal5ScriptContext {
         let leader = self.leader_role_id();
         let vis = *self.player_visible.get(&leader).unwrap_or(&true);
         if vis {
-            if let Some(e) = self.spawn_model(leader, pos.x, pos.z) {
+            if let Some(e) = self.spawn_player_model(leader, pos.x, pos.z) {
                 e.set_visible(true);
                 self.players.insert(leader, e);
             }
@@ -282,7 +288,7 @@ impl Pal5ScriptContext {
         if !is_leader || !vis {
             return;
         }
-        if let Some(e) = self.spawn_model(role_id, x as f32, z as f32) {
+        if let Some(e) = self.spawn_player_model(role_id, x as f32, z as f32) {
             e.set_visible(true);
             self.players.insert(role_id, e);
             self.player_anim = None;
@@ -392,7 +398,7 @@ impl Pal5ScriptContext {
             && self.player_visible.get(&leader).copied().unwrap_or(true)
         {
             let pos = self.player_pos;
-            if let Some(e) = self.spawn_model(leader, pos.x, pos.z) {
+            if let Some(e) = self.spawn_player_model(leader, pos.x, pos.z) {
                 e.set_visible(true);
                 self.players.insert(leader, e);
             }
@@ -411,7 +417,7 @@ impl Pal5ScriptContext {
             e.set_visible(vis && role_id == self.leader_role_id());
         } else if vis && role_id == self.leader_role_id() {
             let pos = self.player_pos;
-            if let Some(e) = self.spawn_model(role_id, pos.x, pos.z) {
+            if let Some(e) = self.spawn_player_model(role_id, pos.x, pos.z) {
                 e.set_visible(true);
                 self.players.insert(role_id, e);
                 self.apply_player_facing(self.player_facing);
