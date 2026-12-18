@@ -4349,7 +4349,7 @@ mod tests {
                     kind: EftTaskKind::Position {
                         target: [0.0, 50.0, 120.0],
                         end_velocity: None,
-                        face_target: false,
+                        modifiers: Default::default(),
                         rollback: false,
                         time_bias: 0.0,
                         interval: 0.0,
@@ -5003,7 +5003,7 @@ mod tests {
                     kind: EftTaskKind::Position {
                         target: [2.0, -3.0, 7.0],
                         end_velocity: None,
-                        face_target: false,
+                        modifiers: Default::default(),
                         rollback: false,
                         time_bias: 0.0,
                         interval: 0.0,
@@ -5099,7 +5099,7 @@ mod tests {
                 kind: EftTaskKind::Position {
                     target,
                     end_velocity: None,
-                    face_target: false,
+                    modifiers: Default::default(),
                     rollback: false,
                     time_bias: 0.0,
                     interval: 0.0,
@@ -5153,7 +5153,7 @@ mod tests {
                 kind: EftTaskKind::Position {
                     target: [0.0, 42.3, 0.0],
                     end_velocity: None,
-                    face_target: false,
+                    modifiers: Default::default(),
                     rollback: false,
                     time_bias: 0.0,
                     interval: 0.0,
@@ -5191,7 +5191,7 @@ mod tests {
                     kind: EftTaskKind::Position {
                         target: [0.0, 2.0, 0.0],
                         end_velocity: None,
-                        face_target: false,
+                        modifiers: Default::default(),
                         rollback: true,
                         time_bias: 0.0,
                         interval: 0.25,
@@ -5611,7 +5611,7 @@ mod tests {
                     kind: EftTaskKind::Position {
                         target: [0.0, 2.0, 0.0],
                         end_velocity: Some([0.0; 3]),
-                        face_target: false,
+                        modifiers: Default::default(),
                         rollback: false,
                         time_bias: 0.0,
                         interval: 0.0,
@@ -6170,7 +6170,7 @@ mod tests {
             kind: EftTaskKind::Position {
                 target: [0.0, 12.5, 27.5],
                 end_velocity: None,
-                face_target: false,
+                modifiers: Default::default(),
                 rollback: false,
                 time_bias: 0.0,
                 interval: 0.0,
@@ -6210,7 +6210,7 @@ mod tests {
                 kind: EftTaskKind::Position {
                     target: [0.0, 2.0, 0.0],
                     end_velocity: None,
-                    face_target: false,
+                    modifiers: Default::default(),
                     rollback: true,
                     time_bias: 0.0,
                     interval: 0.25,
@@ -6245,7 +6245,7 @@ mod tests {
             kind: EftTaskKind::Position {
                 target: [0.0, 2.0, 0.0],
                 end_velocity: None,
-                face_target: false,
+                modifiers: Default::default(),
                 rollback: true,
                 time_bias: 0.05,
                 interval: 0.0,
@@ -6287,7 +6287,7 @@ mod tests {
             kind: EftTaskKind::Position {
                 target: [0.0, 15.3, 0.0],
                 end_velocity: None,
-                face_target: false,
+                modifiers: Default::default(),
                 rollback: true,
                 time_bias: 0.0,
                 interval: 0.0,
@@ -7334,7 +7334,7 @@ mod tests {
             kind: EftTaskKind::Position {
                 target: [0.0, 50.0, 0.0],
                 end_velocity: Some([0.0; 3]),
-                face_target: false,
+                modifiers: Default::default(),
                 rollback: false,
                 time_bias: 0.0,
                 interval: 0.0,
@@ -7379,7 +7379,7 @@ mod tests {
         effect.tasks[0].kind = EftTaskKind::Position {
             target: [-1.0, 5.0, 11.0],
             end_velocity: None,
-            face_target: false,
+            modifiers: Default::default(),
             rollback: false,
             time_bias: 0.0,
             interval: 0.0,

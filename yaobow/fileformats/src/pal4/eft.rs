@@ -259,7 +259,8 @@ pub enum EftTaskKind {
     Position {
         target: [f32; 3],
         end_velocity: Option<[f32; 3]>,
-        face_target: bool,
+        #[serde(flatten)]
+        modifiers: EftPositionModifiers,
         rollback: bool,
         time_bias: f32,
         interval: f32,
@@ -357,6 +358,14 @@ pub enum EftTaskKind {
         check_change: bool,
     },
     Other(String),
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct EftPositionModifiers {
+    pub face_target: bool,
+    pub fixed_rotation: [f32; 3],
+    pub position_bias: [f32; 3],
+    pub rotation_bias: [f32; 3],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -648,8 +657,13 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             target: prop_vec3(node, "Attr_Task_Position", [0.0; 3]),
             end_velocity: prop_positive_flag(node, "Attr_Add_Vel")
                 .then(|| prop_vec3(node, "Attr_Add_Vel", [0.0; 3])),
-            face_target: prop_i32(node, "Attr_Task_Position_Face_Target", 0) != 0,
-            rollback: prop_i32(node, "Attr_Task_Position_Rollback", 0) != 0,
+            modifiers: EftPositionModifiers {
+                face_target: prop_positive_flag(node, "Attr_Task_Position_Face_Target"),
+                fixed_rotation: prop_vec3(node, "Attr_Task_Position_Rot_Fixed", [0.0; 3]),
+                position_bias: prop_vec3(node, "Attr_Task_Position_Pos_Bias", [0.0; 3]),
+                rotation_bias: prop_vec3(node, "Attr_Task_Position_Rot_Bias", [0.0; 3]),
+            },
+            rollback: prop_positive_flag(node, "Attr_Task_Position_Rollback"),
             time_bias: prop_f32(node, "Attr_Task_Position_Time_Bias", 0.0),
             interval: prop_f32(node, "Attr_Time_Interval", 0.0),
             interval2: prop_f32(node, "Attr_Time_Interval2", 0.0),
@@ -2061,6 +2075,39 @@ mod tests {
         // wait_mode == 1 waits 0.25s after predecessor (end=2.5) -> start=2.75
         assert!((sched[1].start_time - 2.75).abs() < 1e-5);
         assert!((sched[2].start_time - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn decodes_position_modifiers_and_disables_negative_flags() {
+        for (flag, enabled) in [(2, true), (-1, false)] {
+            let task = decode_task(
+                0,
+                &node(
+                    "PositionTask",
+                    vec![
+                        integer("Attr_Task_Position_Face_Target", flag),
+                        integer("Attr_Task_Position_Rollback", flag),
+                        float_prop("Attr_Task_Position_Rot_Fixed_x", 45.0),
+                        float_prop("Attr_Task_Position_Pos_Bias_y", -3.0),
+                        float_prop("Attr_Task_Position_Rot_Bias_z", 12.0),
+                    ],
+                    vec![],
+                ),
+            );
+            let EftTaskKind::Position {
+                modifiers,
+                rollback,
+                ..
+            } = task.kind
+            else {
+                panic!("expected a Position task");
+            };
+            assert_eq!(modifiers.face_target, enabled);
+            assert_eq!(rollback, enabled);
+            assert_eq!(modifiers.fixed_rotation, [45.0, 0.0, 0.0]);
+            assert_eq!(modifiers.position_bias, [0.0, -3.0, 0.0]);
+            assert_eq!(modifiers.rotation_bias, [0.0, 0.0, 12.0]);
+        }
     }
 
     #[test]

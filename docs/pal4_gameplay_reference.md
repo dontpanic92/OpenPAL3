@@ -9383,6 +9383,34 @@ and positive are covered. This establishes loader suppression, not
 full dummy task/lifecycle or visual parity; no running-original visual
 comparison was performed and no parity todo is closed.
 
+### EFT Position facing and authored bias
+
+The Position reader at `0x00625780` treats both facing and rollback flags
+as positive-only. It loads `Attr_Task_Position_Rot_Fixed_{x,y,z}` and
+the `Attr_Task_Position_Pos_Bias_{x,y,z}` and
+`Attr_Task_Position_Rot_Bias_{x,y,z}` vectors. The decoder preserves
+these values; playback does not yet apply them.
+
+The reader samples position bias on X/Y/Z only in absolute mode and
+rotation bias on X/Y/Z regardless of mode or facing. It uses
+`0x0063c160` with bounds `[-bias, bias]`, even for zero-width axes.
+This is not the CRT rollback timing stream: the singleton at
+`0x00939e94` uses `state = state * 0x472e396d + 12345` (wrapping)
+and normalizes its low 16 bits by `65536`. Native emulation starting from
+seed 1 gave `-0.52386474609375` for width 3, then advanced to
+`0xaa1d21e7` on a zero-width draw. The EFT manager allocates the
+singleton at `0x00635247` with seed zero, selecting its time-based
+fallback at `0x00675102`. Shared consumption order still needs verification
+before advancing this stream in Yaobow.
+
+Facing queries the object's `MoveToTargetTask` capability. Start
+publishes the captured destination in absolute mode or velocity times
+100 in relative mode, then the sampled fixed rotation and an enable flag.
+Relative updates republish the velocity-based target. Of the 220 positive
+facing flags in the shipped scripts, 203 bind to EffectObject, 16 to
+ClumpObject and one to CameraObject. Adapter transforms and ownership
+remain open; a flag does not imply that its object supports the capability.
+
 ### EFT DecressTask particle emission controls
 
 Clean-room inspection of the owned `pal4_dump.exe` establishes that
