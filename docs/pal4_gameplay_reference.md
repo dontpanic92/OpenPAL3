@@ -8214,6 +8214,26 @@ rotation. The camera rig therefore keeps its authored orientation rather
 than facing the actor's current heading. All three shipped tracks use
 the target reference `[8, 0, 156]`.
 
+The manager updates root task groups (`0x0062f451` → `0x00630e50`)
+before the camera-object pass (`0x0062f484` → `0x00631350`). Camera
+Start removes the old registration and appends the camera to the class
+list (`0x006070b9`, `0x006070fe`, `0x0062f866`, `0x00632aa0`); the
+visitor runs `CameraObject::Update` in that list's order
+(`0x00631387` → `0x00607020`). Two cameras starting in the same frame
+therefore both save the pre-publication view unless a task restores
+a different snapshot between their starts. A camera that starts late
+can also take precedence over a camera from a newer effect.
+
+The original task group and camera snapshot adapters were executed
+with CA45's authored clocks and stubbed stage pose copies. With
+quarter-second ticks, the first shot starts at zero and completes its
+Start task at 0.25 s. The second shot starts at 1.0 s and saves the
+first shot; the first camera stops at 1.5 s, after the strict
+one-second wait from 0.25 s. The second camera still publishes on that
+tick. It stops at 4.25 s and restores the first shot it saved, not the
+pre-effect view. The shipped CA45 playback test covers the cut and
+restoration.
+
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame
 with `0x006677d0` before applying the write. Rotate Stop (`0x00620ea0`)
@@ -8237,9 +8257,10 @@ X/Z; the separate Position task adds 12 for a final eye of
 `[-5, 100, -74]`. Native probes also verified an oblique three-axis
 orbit with acceleration and Stop overshoot.
 
-Other combat call sites supplying named targets, native effect-manager
-update ordering, Clump matrix/Euler conventions and nested full-axis
-rotations still need tracing and live visual verification.
+Other combat call sites supplying named targets, nested effect
+permission and manager lifetime rules, Clump matrix/Euler conventions
+and nested full-axis rotations still need tracing and live visual
+verification.
 
 Focused regressions cover velocity-first acceleration and final-frame
 overshoot, current-pose capture, the distinct completion snap, repeat/hold

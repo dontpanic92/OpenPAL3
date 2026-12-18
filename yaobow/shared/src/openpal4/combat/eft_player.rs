@@ -82,6 +82,7 @@ struct EftCameraRuntime {
     locked: Option<bool>,
     saved_rotation: Option<Vec3>,
     saved_view: Option<EftCameraPose>,
+    registration_order: u64,
 }
 
 struct EftObjectRuntime {
@@ -486,9 +487,16 @@ struct EftDrain {
     alpha_rates: Vec<f32>,
 }
 
+enum EftCameraWrite {
+    Pose(EftCameraPose),
+    Translate(Vec3),
+}
+
 struct EftUpdateOutputs<'a> {
     active_camera: &'a mut Option<EftCameraPose>,
     previous_camera: Option<EftCameraPose>,
+    camera_writes: Vec<(u64, EftCameraWrite)>,
+    next_camera_order: &'a mut u64,
     active_wobble: &'a mut Option<(f32, f32)>,
     active_time_scale: &'a mut Option<f32>,
     pending_sounds: &'a mut Vec<String>,
@@ -603,6 +611,7 @@ pub struct EftCombatPlayer {
     shared_random: Option<Rc<crate::openpal4::random::Pal4CrtRandom>>,
     pub active_camera: Option<EftCameraPose>,
     pending_camera_restore: Option<EftCameraPose>,
+    next_camera_order: u64,
     /// Active `.eft` `WobbleTask` camera quake `(range, fps)`.
     pub active_wobble: Option<(f32, f32)>,
     /// Active `.eft` `SlowMotionTask` time scale (`Attr_Task_SlowMotion_ScaleTime`).
@@ -625,6 +634,7 @@ impl Default for EftCombatPlayer {
             shared_random: None,
             active_camera: None,
             pending_camera_restore: None,
+            next_camera_order: 0,
             active_wobble: None,
             active_time_scale: None,
             pending_sounds: Vec::new(),
@@ -1267,6 +1277,8 @@ impl EftCombatPlayer {
         let mut out = EftUpdateOutputs {
             active_camera: &mut self.active_camera,
             previous_camera,
+            camera_writes: Vec::new(),
+            next_camera_order: &mut self.next_camera_order,
             active_wobble: &mut self.active_wobble,
             active_time_scale: &mut self.active_time_scale,
             pending_sounds: &mut self.pending_sounds,
@@ -1278,6 +1290,7 @@ impl EftCombatPlayer {
         };
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
+            let camera_start = out.camera_writes.len();
             update_instance(inst, dt, cam_right, cam_up, &mut out, None);
 
             let has_looping_track = inst
@@ -1288,6 +1301,7 @@ impl EftCombatPlayer {
             if inst.drain.is_some() {
                 if drain_finished(inst) {
                     stop_instance_cameras(inst, out.active_camera);
+                    out.camera_writes.truncate(camera_start);
                     finished_indices.push(inst_idx);
                 }
             } else if inst.looping {
@@ -1305,7 +1319,23 @@ impl EftCombatPlayer {
                 && !(inst.non_blocking && (inst.duration <= 0.0 || has_looping_track))
             {
                 stop_instance_cameras(inst, out.active_camera);
+                out.camera_writes.truncate(camera_start);
                 finished_indices.push(inst_idx);
+            }
+        }
+
+        // The native manager publishes cameras only after effect tasks, in registration order.
+        out.camera_writes.sort_unstable_by_key(|(order, _)| *order);
+        for (_, write) in out.camera_writes {
+            match write {
+                EftCameraWrite::Pose(pose) => *out.active_camera = Some(pose),
+                EftCameraWrite::Translate(offset) => {
+                    if let Some(mut pose) = (*out.active_camera).or(out.previous_camera) {
+                        pose.eye = Vec3::add(&pose.eye, &offset);
+                        pose.look_at = Vec3::add(&pose.look_at, &offset);
+                        *out.active_camera = Some(pose);
+                    }
+                }
             }
         }
 
@@ -1811,6 +1841,8 @@ fn update_instance(
                 {
                     obj_rt.camera_active = true;
                     obj_rt.camera.saved_view = (*out.active_camera).or(out.previous_camera);
+                    obj_rt.camera.registration_order = *out.next_camera_order;
+                    *out.next_camera_order += 1;
                 }
             }
             EftTaskKind::StopCamera => {
@@ -2400,6 +2432,7 @@ fn update_instance(
                 sub.yaw_rad = inst.yaw_rad + obj_rt.cur_rot.y.to_radians();
                 sub.parent_scale = eff_scale;
                 sub.looping = obj_rt.sub_looping;
+                let camera_start = out.camera_writes.len();
                 update_instance(
                     sub,
                     dt,
@@ -2423,6 +2456,7 @@ fn update_instance(
                     && !has_draining_children(sub)
                 {
                     stop_instance_cameras(sub, out.active_camera);
+                    out.camera_writes.truncate(camera_start);
                     hide_instance(sub);
                     obj_rt.sub_playing = false;
                 }
@@ -2434,27 +2468,20 @@ fn update_instance(
 
         if obj_rt.camera_active {
             if matches!(&def.kind, EftObjectKind::Camera(cam) if cam.inherit_current) {
-                if let Some(mut pose) = (*out.active_camera).or(out.previous_camera) {
-                    let offset = obj_rt.cam_cur_pos;
-                    pose.eye = Vec3::add(&pose.eye, &offset);
-                    pose.look_at = Vec3::add(&pose.look_at, &offset);
-                    *out.active_camera = Some(pose);
-                }
+                out.camera_writes.push((
+                    obj_rt.camera.registration_order,
+                    EftCameraWrite::Translate(obj_rt.cam_cur_pos),
+                ));
                 continue;
             }
             let eye = transform_particle_point(&world_frame, obj_rt.cam_cur_pos);
             let look_at = transform_particle_point(&world_frame, obj_rt.cam_cur_look_at);
             let distance = Vec3::sub(&look_at, &eye).norm();
-            if matches!(&def.kind, EftObjectKind::Camera(cam) if !obj_rt.camera.locked.unwrap_or(cam.lock_look_at) && !cam.inherit_current)
+            let pose = if matches!(&def.kind, EftObjectKind::Camera(cam) if !obj_rt.camera.locked.unwrap_or(cam.lock_look_at) && !cam.inherit_current)
             {
-                *out.active_camera = Some(unlocked_camera_pose(
-                    eye,
-                    obj_rt.cur_rot,
-                    &world_frame,
-                    distance,
-                ));
+                unlocked_camera_pose(eye, obj_rt.cur_rot, &world_frame, distance)
             } else if distance > 1.0 {
-                *out.active_camera = Some(EftCameraPose {
+                EftCameraPose {
                     eye,
                     look_at,
                     up: if parent_frame.is_some() {
@@ -2470,8 +2497,12 @@ fn update_instance(
                     } else {
                         None
                     },
-                });
-            }
+                }
+            } else {
+                continue;
+            };
+            out.camera_writes
+                .push((obj_rt.camera.registration_order, EftCameraWrite::Pose(pose)));
         }
     }
 }
@@ -4739,6 +4770,55 @@ mod tests {
             player.active_camera.is_none(),
             "restoration must not keep an interrupted track active"
         );
+    }
+
+    #[test]
+    fn camera_writes_follow_all_start_tasks_in_registration_order() {
+        let camera = |x| EftCamera {
+            position: [x, 5.0, 6.0],
+            look_at: [30.0, 40.0, 50.0],
+            pitch: 0.0,
+            yaw: 0.0,
+            roll: 0.0,
+            lock_look_at: true,
+            inherit_current: false,
+            target_mode: 0,
+            target_name: String::new(),
+        };
+        let initial = EftCameraPose {
+            eye: Vec3::new(1.0, 2.0, 3.0),
+            look_at: Vec3::new(1.0, 2.0, 20.0),
+            up: Some(Vec3::UP),
+        };
+
+        for delayed_first in [false, true] {
+            let mut player = camera_adapter_player(camera(4.0), vec![]);
+            player.active[0].tag = Some("first effect".into());
+            if delayed_first {
+                Rc::make_mut(&mut player.active[0].effect).tasks[0].wait_time = 1.0;
+            }
+            let mut second = camera_adapter_player(camera(7.0), vec![])
+                .active
+                .pop()
+                .unwrap();
+            second.tag = Some("second effect".into());
+            player.active.push(second);
+            player.update_with_camera(0.0, Vec3::EAST, Vec3::UP, Some(initial));
+            assert_eq!(player.active_camera.unwrap().eye.x, 7.0);
+            if delayed_first {
+                player.update(1.0);
+                assert_eq!(player.active_camera.unwrap().eye.x, 4.0);
+                player.stop_tag("second effect");
+                player.stop_tag("first effect");
+            } else {
+                player.stop_tag("first effect");
+                player.stop_tag("second effect");
+            }
+            player.update(0.0);
+            // Same-tick starts both saved the original view. A later start saves the visible shot.
+            let expected = if delayed_first { 7.0 } else { 1.0 };
+            assert_eq!(player.active_camera.unwrap().eye.x, expected);
+        }
     }
 
     #[test]

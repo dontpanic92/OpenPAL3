@@ -807,6 +807,22 @@ mod tests {
                 aim,
                 "{name}"
             );
+            if name == "CA45" {
+                for _ in 0..3 {
+                    player.update(0.25);
+                    assert_eq!(player.active_camera.unwrap().eye.x, eye[0]);
+                }
+                player.update(0.25);
+                let cut = player.active_camera.expect("CA45 second camera");
+                assert_ne!(cut.eye.x, eye[0]);
+                for _ in 0..12 {
+                    player.update(0.25);
+                    assert_ne!(player.active_camera.unwrap().eye.x, eye[0]);
+                }
+                player.update(0.25);
+                let restored = player.active_camera.expect("CA45 restores its first shot");
+                assert_eq!([restored.eye.x, restored.eye.y, restored.eye.z], eye);
+            }
         }
     }
 
