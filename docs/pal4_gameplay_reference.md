@@ -8998,7 +8998,13 @@ path also keeps the subtraction and quotient wide and uses the
 stored pre-tick clock to clamp displacement. Native CameraObject
 `0x00607880` / `0x00607920` produced eye Y bits `0x40bec16c` at
 `0.125` seconds moving from `0.1` to `42.3` over `0.9` seconds;
-completion snaps to `0x42293333`. The camera rollback path is unchanged.
+completion snaps to `0x42293333`. World-eye camera rollback uses the
+shared Position leg clock: a native CameraObject probe starting at
+Y=0 with velocity 2, one-second legs and holds of 0.25 and 0.5 seconds
+produced Y `0, 1, 2, 2, 1, 0, 0, 0.5` and drew CRT samples at Start
+and on return completion. The inherited camera uses an overwrite
+adapter instead of adding displacement to the current eye; its
+rollback and frame publication remain separate open work.
 
 Billboards and particle emitters also store Position persistently, even
 when no Position task is running. The billboard interface at object

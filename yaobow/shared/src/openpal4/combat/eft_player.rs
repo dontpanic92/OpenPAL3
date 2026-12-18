@@ -2147,6 +2147,34 @@ fn update_instance(
                 }
                 if let EftObjectKind::Camera(camera) = &inst.effect.objects[task.object_index].kind
                 {
+                    if *rollback && !camera.inherit_current {
+                        let params = EftVectorTaskParams::from_task(task);
+                        if just_started {
+                            let start = if obj_rt.camera_active {
+                                obj_rt.cam_cur_pos
+                            } else {
+                                Vec3::new(0.0, 0.0, 0.0)
+                            };
+                            clock.vector = Some(EftVectorTaskState::new(
+                                &params,
+                                &start,
+                                out.task_random_seed,
+                            ));
+                        } else if active_window {
+                            // Even when the adapter rejects writes, the task clock still runs.
+                            let mut eye = obj_rt.cam_cur_pos;
+                            clock.vector.as_mut().unwrap().update(
+                                &params,
+                                &mut eye,
+                                dt,
+                                out.task_random_seed,
+                            );
+                            if obj_rt.camera_active {
+                                obj_rt.cam_cur_pos = eye;
+                            }
+                        }
+                        continue;
+                    }
                     if just_started {
                         let start = if camera.inherit_current || !obj_rt.camera_active {
                             Vec3::new(0.0, 0.0, 0.0)
@@ -5129,6 +5157,56 @@ mod tests {
         for (dt, expected) in [(0.0, 0x3dcccccd), (0.125, 0x40bec16c), (1.0, 0x42293333)] {
             player.update_with_camera(dt, Vec3::EAST, Vec3::UP, None);
             assert_eq!(player.active_camera.unwrap().eye.y.to_bits(), expected);
+        }
+    }
+
+    #[test]
+    fn camera_position_rollback_holds_and_restores_the_captured_eye() {
+        let mut player = camera_adapter_player(
+            EftCamera {
+                position: [0.0, 0.0, 0.0],
+                look_at: [0.0, 0.0, 90.0],
+                pitch: 0.0,
+                yaw: 0.0,
+                roll: 0.0,
+                lock_look_at: true,
+                inherit_current: false,
+                target_mode: 0,
+                target_name: String::new(),
+            },
+            vec![EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 1.0,
+                kind: EftTaskKind::Position {
+                    target: [0.0, 2.0, 0.0],
+                    end_velocity: None,
+                    face_target: false,
+                    rollback: true,
+                    time_bias: 0.0,
+                    interval: 0.25,
+                    interval2: 0.5,
+                    is_absolute_target: false,
+                },
+            }],
+        );
+        player.active[0].duration = 0.0;
+        player.active[0].non_blocking = true;
+        player.task_random_seed = 1;
+        for (dt, y, seed) in [
+            (0.0, 0.0, 0x0029e2c0),
+            (0.5, 1.0, 0x0029e2c0),
+            (0.75, 2.0, 0x0029e2c0),
+            (0.25, 2.0, 0x0029e2c0),
+            (0.5, 1.0, 0x0029e2c0),
+            (0.5, 0.0, 0xc823f683),
+            (0.5, 0.0, 0xc823f683),
+            (0.25, 0.5, 0xc823f683),
+        ] {
+            player.update_with_camera(dt, Vec3::EAST, Vec3::UP, None);
+            assert_eq!(player.active_camera.unwrap().eye.y, y);
+            assert_eq!(player.task_random_seed, seed);
         }
     }
 
