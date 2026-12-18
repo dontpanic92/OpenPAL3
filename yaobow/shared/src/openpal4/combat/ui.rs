@@ -394,14 +394,11 @@ impl CombatChromeAtlas {
         &self,
         ui: &ComRc<IUiHost>,
         digits: &str,
-        x: f32,
-        y: f32,
-        digit_h: f32,
+        cell: ScreenRect,
+        advance: f32,
         opacity: f32,
     ) -> bool {
-        let digit_w = digit_h * (19.0 / 25.0);
-        let step = digit_w * 0.88;
-        let mut cx = x;
+        let mut cx = cell.x;
         let mut drew_any = false;
         for ch in digits.chars() {
             let Some(key) = bitmap_digit_glyph_key(ch) else {
@@ -411,16 +408,36 @@ impl CombatChromeAtlas {
                 ui,
                 key,
                 cx,
-                y,
-                cx + digit_w,
-                y + digit_h,
+                cell.y,
+                cx + cell.w,
+                cell.y + cell.h,
                 [1.0, 1.0, 1.0, opacity],
             ) {
-                cx += step;
+                cx += advance;
                 drew_any = true;
             }
         }
         drew_any
+    }
+}
+
+fn centered_number_cell(
+    digits: &str,
+    center: (f32, f32),
+    viewport: (f32, f32),
+    scale: f32,
+) -> ScreenRect {
+    let w = 19.0 * (viewport.0 / 800.0) * scale;
+    let h = 25.0 * (viewport.1 / 600.0) * scale;
+    let count = digits
+        .chars()
+        .filter(|&ch| bitmap_digit_glyph_key(ch).is_some())
+        .count();
+    ScreenRect {
+        x: center.0 - w * count as f32 * 0.5,
+        y: center.1 - h * 0.5,
+        w,
+        h,
     }
 }
 
@@ -950,18 +967,28 @@ pub fn render_combat_hud(
             PopupKind::Status => (0.55, 0.82, 1.0, 17.0),
             PopupKind::Banner => (1.0, 0.95, 0.75, 22.0),
         };
-        let (px, py) = if super::presentation::is_resource_number(p.kind) {
-            let Some((x, y)) = p.number_screen_anchor(w, h) else {
+        let number_cell = if super::presentation::is_resource_number(p.kind) {
+            let Some(center) = p.number_screen_anchor(w, h) else {
                 continue;
             };
-            (x - 28.0, y)
+            Some(centered_number_cell(
+                &p.text,
+                center,
+                (w, h),
+                p.number_scale(),
+            ))
+        } else {
+            None
+        };
+        let (px, py, size) = if let Some(cell) = number_cell {
+            (cell.x, cell.y, cell.h)
         } else {
             let (x, y) = p
                 .target_id
                 .and_then(|tid| pres.actor_screen_pos(tid, 56.0, aspect))
                 .map(|(nx, ny)| (nx * w - 28.0, ny * h - p.age * 42.0))
                 .unwrap_or_else(|| (p.norm_x * w, p.norm_y * h - p.age * 32.0));
-            (x.clamp(20.0, w - 120.0), y.clamp(60.0, h - 160.0))
+            (x.clamp(20.0, w - 120.0), y.clamp(60.0, h - 160.0), size)
         };
 
         // Native `zi_0.imageset` floating calligraphy sprites (`pal4_dump.exe` `0x53f649`
@@ -992,39 +1019,9 @@ pub fn render_combat_hud(
             PopupKind::MpHeal => hud.mp_inc.as_ref(),
             _ => None,
         };
-        let mut drew_bitmap = false;
-        if let Some(atlas) = bitmap_atlas {
-            // Split optional leading label (e.g. "暴击 -145", "合击 -210", "反击 -50")
-            // from the numeric tail so both the label and native bitmap digits render cleanly.
-            let num_start = p
-                .text
-                .find(|c: char| c.is_ascii_digit() || c == '-' || c == '+');
-            if let Some(idx) = num_start {
-                let prefix = p.text[..idx].trim();
-                let digits = p.text[idx..].trim();
-                let digit_h = if p.kind == PopupKind::Crit {
-                    32.0 * (h / 600.0).clamp(0.85, 1.4)
-                } else {
-                    25.0 * (h / 600.0).clamp(0.85, 1.4)
-                };
-                let mut dx = px;
-                if !prefix.is_empty() {
-                    ui.text_at_size(
-                        dx + 1.0,
-                        py + 1.0,
-                        18.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                        alpha * 0.85,
-                        prefix,
-                    );
-                    ui.text_at_size(dx, py, 18.0, r, g, b, alpha, prefix);
-                    dx += (prefix.chars().count() as f32) * 18.0 + 4.0;
-                }
-                drew_bitmap = atlas.draw_bitmap_digits(ui, digits, dx, py, digit_h, alpha);
-            }
-        }
+        let drew_bitmap = bitmap_atlas.zip(number_cell).is_some_and(|(atlas, cell)| {
+            atlas.draw_bitmap_digits(ui, &p.text, cell, cell.w, alpha)
+        });
         if !drew_bitmap {
             ui.text_at_size(
                 px + 1.0,
@@ -1205,7 +1202,15 @@ fn render_atb_bar(
         if let Some(cr) = find_window_rect(mw, "guaishuliang", w, h) {
             let count_str = remaining_enemies.to_string();
             let drew_digits = role_hp_dec.is_some_and(|atlas| {
-                atlas.draw_bitmap_digits(ui, &count_str, cr.x, cr.y, cr.h.min(28.0), 1.0)
+                let h = cr.h.min(28.0);
+                let w = h * (19.0 / 25.0);
+                let cell = ScreenRect {
+                    x: cr.x,
+                    y: cr.y,
+                    w,
+                    h,
+                };
+                atlas.draw_bitmap_digits(ui, &count_str, cell, w * 0.88, 1.0)
             });
             if !drew_digits {
                 ui.text_at_size(cr.x, cr.y + 4.0, 18.0, 0.98, 0.95, 0.80, 1.0, &count_str);
@@ -4616,6 +4621,20 @@ mod tests {
     use crate::openpal4::gameplay::{
         GameplayCatalog, MagicDefinition, PropertyDefinition, StuntDefinition,
     };
+
+    #[test]
+    fn popup_bitmap_run_centers_the_sign_and_all_digits_at_the_current_scale() {
+        let short = centered_number_cell("-7", (400.0, 300.0), (800.0, 600.0), 1.0);
+        assert_eq!(
+            (short.x, short.y, short.w, short.h),
+            (381.0, 287.5, 19.0, 25.0)
+        );
+        let long = centered_number_cell("+123", (800.0, 450.0), (1600.0, 900.0), 1.5);
+        assert_eq!(
+            (long.x, long.y, long.w, long.h),
+            (686.0, 421.875, 57.0, 56.25)
+        );
+    }
 
     #[test]
     fn numeric_popups_hold_then_fade_like_the_native_update() {

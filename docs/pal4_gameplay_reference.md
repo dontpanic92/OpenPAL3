@@ -8534,8 +8534,24 @@ the current camera, and stores the logical canvas coordinates
 per second in the 600-unit-high UI canvas (`0x004c245e`,
 `0x004111f6..0x00411202`). An instruction probe confirmed the
 creation offset and a 20-unit rise over a 0.25-second update.
-Font metrics, calligraphy placement and live camera framing
-remain open.
+The same callback also pulses both axes from scale 1, adding
+5 per second until the outbound timer is strictly greater than
+0.1 seconds, then subtracting 5 per second while its signed
+return clock has advanced less than 0.1 seconds (`0x004270a0`).
+Neither leg clamps the size or splits the threshold-crossing
+tick. In a native probe, updates of 0.09, 0.02, 0.08 and 0.09
+seconds produced scales 1.45, 1.55, 1.15 and 0.70, and later
+ticks retained 0.70. Delayed numbers don't pulse until active.
+
+The four shipped popup fonts use 19x25 cells at 800x600, including
+the sign. The original CEGUI mapping defaults omitted
+`HorzAdvance` to image width plus X offset (zero for these glyphs;
+`CEGUIBase.dll` RVA `0x000b9874`), so the cells don't overlap.
+The draw routine subtracts half the text extent and half the font
+height from the saved center (`0x004c2099`, `0x004c2160`).
+Yaobow centers the scaled signed number without adding a synthetic
+critical/block text prefix. Pixel quantization at other viewport
+sizes, calligraphy placement, and live camera framing remain open.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

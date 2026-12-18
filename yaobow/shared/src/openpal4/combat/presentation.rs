@@ -229,12 +229,50 @@ pub struct CombatPopup {
     pub lifetime: f32,
     motion_delay: f32,
     number_anchor: Option<(f32, f32)>,
+    number_pulse: NumberPulse,
 }
 
 impl CombatPopup {
     pub(super) fn number_screen_anchor(&self, width: f32, height: f32) -> Option<(f32, f32)> {
         let (x, y) = self.number_anchor?;
         Some((x * width, (y - self.age * (80.0 / 600.0)) * height))
+    }
+
+    pub(super) fn number_scale(&self) -> f32 {
+        self.number_pulse.scale
+    }
+}
+
+#[derive(Debug, Clone)]
+struct NumberPulse {
+    scale: f32,
+    phase: f32,
+}
+
+impl Default for NumberPulse {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            phase: 0.0,
+        }
+    }
+}
+
+impl NumberPulse {
+    fn advance(&mut self, dt: f32) {
+        if self.phase >= 0.0 {
+            let elapsed = self.phase as f64 + dt as f64;
+            self.scale = dt.mul_add(5.0, self.scale);
+            // The original compares the x87 sum before rounding it to f32.
+            self.phase = if elapsed > 0.1_f32 as f64 {
+                -0.0001
+            } else {
+                elapsed as f32
+            };
+        } else if self.phase > -0.1 {
+            self.scale = dt.mul_add(-5.0, self.scale);
+            self.phase -= dt;
+        }
     }
 }
 
@@ -1044,15 +1082,16 @@ impl CombatPresentation {
                         } else {
                             [1.0, 0.95, 0.85, 0.85]
                         };
-                        let popup = if !show_damage {
-                            None
-                        } else if *crit {
-                            Some((format!("暴击 -{}", damage), PopupKind::Crit))
-                        } else if *blocked {
-                            Some((format!("格挡 -{}", damage), PopupKind::Damage))
-                        } else {
-                            Some((format!("-{}", damage), PopupKind::Damage))
-                        };
+                        let popup = show_damage.then(|| {
+                            (
+                                format!("-{}", damage),
+                                if *crit {
+                                    PopupKind::Crit
+                                } else {
+                                    PopupKind::Damage
+                                },
+                            )
+                        });
                         let authored_eft = if *crit {
                             Some(("EFF3".to_string(), String::new(), effective_target))
                         } else if *blocked {
@@ -2326,6 +2365,9 @@ impl CombatPresentation {
             }
             p.age += dt;
             p.norm_y -= dt * 0.055;
+            if is_resource_number(p.kind) {
+                p.number_pulse.advance(dt);
+            }
         }
         self.popups.retain(|p| p.age < p.lifetime);
 
@@ -3269,6 +3311,7 @@ impl CombatPresentation {
             lifetime: 1.5,
             motion_delay,
             number_anchor,
+            number_pulse: NumberPulse::default(),
         });
     }
 
@@ -4507,6 +4550,22 @@ mod tests {
     }
 
     #[test]
+    fn number_pulse_keeps_the_native_threshold_step_and_return_overshoot() {
+        let mut pulse = NumberPulse::default();
+        for (dt, scale) in [
+            (0.05, 1.25),
+            (0.05, 1.50),
+            (0.02, 1.60),
+            (0.08, 1.20),
+            (0.09, 0.75),
+            (0.09, 0.75),
+        ] {
+            pulse.advance(dt);
+            assert!((pulse.scale - scale).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn actor_popup_queue_delays_motion_without_accumulating_delays() {
         use super::super::state::BattleConfig;
         use crate::openpal4::gameplay::GameplayCatalog;
@@ -4538,6 +4597,9 @@ mod tests {
             assert_eq!(pres.popups.len(), expected.len());
             for (popup, age) in pres.popups.iter().zip(expected) {
                 assert!((popup.age - age).abs() < 1e-6);
+            }
+            if expected[1] == 0.0 {
+                assert_eq!(pres.popups[1].number_scale(), 1.0);
             }
         }
         pres.push_popup(0, "-3".into(), PopupKind::Damage, &sim);
