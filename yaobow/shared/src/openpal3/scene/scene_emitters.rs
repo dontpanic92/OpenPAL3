@@ -14,6 +14,8 @@ use crate::openpal3::{
 pub(super) struct SceneEmitters {
     nodes: Vec<Emitter>,
     pending_direct: Vec<(Vec3, i32)>,
+    pending_round: Vec<(Vec3, i32)>,
+    round_groups: Vec<u32>,
     playback: Option<EffectRuntime>,
     time: f32,
     faulted: bool,
@@ -50,6 +52,20 @@ impl SceneEmitters {
         self.pending_direct.push((position, effect));
     }
 
+    pub(super) fn register_round_effect(&mut self, position: Vec3, effect: i32) {
+        self.pending_round.push((position, effect));
+    }
+
+    pub(super) fn clear_round_effects(&mut self, scene: &ComRc<IScene>) {
+        self.pending_round.clear();
+        if let Some(playback) = self.playback.as_mut() {
+            for group in self.round_groups.drain(..) {
+                playback.world.remove_group(group);
+            }
+            playback.sync_models(scene);
+        }
+    }
+
     pub(super) fn update(
         &mut self,
         assets: &AssetManager,
@@ -77,6 +93,7 @@ impl SceneEmitters {
     ) -> anyhow::Result<Vec<AudioCue>> {
         if self.playback.is_none() {
             if self.pending_direct.is_empty()
+                && self.pending_round.is_empty()
                 && !self.nodes.iter().any(|node| node.anchor.visible())
             {
                 return Ok(vec![]);
@@ -108,6 +125,13 @@ impl SceneEmitters {
         for (position, effect) in self.pending_direct.drain(..) {
             Self::spawn(playback, position, effect);
         }
+        self.round_groups
+            .retain(|&group| playback.world.group_active(group).unwrap_or(true));
+        self.round_groups.extend(
+            self.pending_round
+                .drain(..)
+                .filter_map(|(position, effect)| Self::spawn(playback, position, effect)),
+        );
         for node in self
             .nodes
             .iter_mut()

@@ -84,6 +84,16 @@ pub fn dispatch_pal3_command(ctx: &Pal3DispatchCtx, command: AgentCommand) -> Ag
             "PAL3 combat owns the adventure session",
         ));
     }
+    if ctx.director.is_some_and(AdventureDirector::is_in_ghost_hunt)
+        && matches!(
+            &command,
+            C::SaveSlot(_) | C::TeleportPlayer(_) | C::SetStatusMenu(_) | C::AdvanceDialog
+        )
+    {
+        return AgentResponse::err(AgentError::conflict(
+            "PAL3A Ghost Hunt owns the adventure session",
+        ));
+    }
 
     match command {
         // --- generic bridge / observability -------------------------------

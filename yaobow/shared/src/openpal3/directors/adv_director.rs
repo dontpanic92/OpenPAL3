@@ -11,7 +11,10 @@ use crate::{
             trial::{self, StoryBattleTrial},
         },
         directors::SceneManagerExtensions,
-        ghost_hunt::{CLAMP_TOOL, GhostHuntArena, GhostHuntResult, SHADOW_TOOL},
+        ghost_hunt::{
+            CLAMP_TOOL, CURSE_TOOL, FIRE_TOOL, GhostHuntArena, GhostHuntResult, PAPER_TOOL,
+            SHADOW_TOOL, SHOP_TOOLS,
+        },
         loaders::stats::StatsData,
         minigames::{
             APPRAISAL_PAIRS, AppraisalPhase, AppraisalSession, HideAndSeekOutcome,
@@ -452,6 +455,11 @@ impl AdventureDirector {
             .suspended()
     }
 
+    #[cfg(feature = "agent")]
+    pub(crate) fn is_in_ghost_hunt(&self) -> bool {
+        self.props.borrow().ghost_hunt.is_some()
+    }
+
     /// Resolve the currently-controlled role entity (player slot
     /// returned by `GlobalState::role_controlled`). `None` when no
     /// scene is mounted or the role cannot be resolved.
@@ -652,35 +660,88 @@ impl AdventureDirectorProps {
             return;
         }
         let scene = arena.scene();
-        scene.set_active(advance);
+        scene.set_active(advance && !arena.shop_open);
         let counters = arena.round_counters();
         let result = arena.result();
         let (held, money) = {
             let state = self.sce_vm.global_state().persistent_state();
             (
-                [CLAMP_TOOL, SHADOW_TOOL].map(|item| (item, state.inventory().quantity(item).max(0))),
+                SHOP_TOOLS.map(|item| (item, state.inventory().quantity(item).max(0))),
                 state.money(),
             )
         };
         let ui = self.ui.ui();
+        let escape = self.input_engine.borrow().get_key_state(Key::Escape).pressed();
+        if arena.shop_open {
+            let assets = self.sce_vm.state().asset_mgr().clone();
+            let stats = assets.stats_data();
+            let mut buy = None;
+            let mut quantity = arena.shop_quantity;
+            let close = ui.window("捉鬼道具商店").always_auto_resize(true).build(|| {
+                ui.text(format!("金钱 {money}"));
+                ui.input_int("数量", &mut quantity).build();
+                quantity = quantity.clamp(1, 99);
+                for (id, count) in held {
+                    if let Some(item) = stats.item(id) {
+                        let label = format!("购买{}（{}，持有 {}）", item.name, item.price, count);
+                        ui.disabled(count + quantity > 99 || money < item.price.saturating_mul(quantity), || {
+                            if ui.button(label) {
+                                buy = Some(id);
+                            }
+                        });
+                    }
+                }
+                ui.button("返回捉鬼")
+            }).unwrap_or(false) || escape;
+            if advance {
+                arena.shop_quantity = quantity;
+                if close {
+                    arena.shop_open = false;
+                } else if let Some(item) = buy {
+                    let state = self.sce_vm.global_state_mut();
+                    if arena.buy_tool(&assets, &mut state.persistent_state_mut(), item, quantity) {
+                        let _ = state.play_sound_with_count("wa001", 1);
+                    }
+                }
+            }
+            return;
+        }
         let mut start = false;
         let mut retry = false;
         let mut next = false;
+        let mut undo = false;
+        let mut shop = false;
         let mut use_tool = None;
+        let mut selected_trap = arena.selected_trap;
+        let mut facing = arena.trap_facing;
         let exit = ui
-            .window("捉鬼小游戏（操作预览）")
+            .window("捉鬼小游戏")
             .always_auto_resize(true)
             .build(|| {
                 ui.text(format!("第 {} 关", arena.level()));
                 match (&result, counters) {
                     (None, None) => {
-                        if let Some(trap) = arena.floor_trap() {
-                            ui.text(format!(
-                                "金钱 {money}  左键布置{}（{}）",
-                                trap.name, trap.price
-                            ));
+                        ui.text(format!("金钱 {money}  左键布置机关"));
+                        if let Some(trap) = arena.traps().get(selected_trap) {
+                            if let Some(_combo) = ui.begin_combo("机关", &trap.name) {
+                                for (index, trap) in arena.traps().iter().enumerate() {
+                                    if ui.selectable_config(format!("{}（{}）", trap.name, trap.price))
+                                        .selected(index == selected_trap).build()
+                                    {
+                                        selected_trap = index;
+                                    }
+                                }
+                            }
+                            ui.text_wrapped(&trap.description);
+                            if trap.trigger == 1
+                                && ui.button(format!("旋转方向（{}）", ["东", "南", "西", "北"][facing]))
+                            {
+                                facing = (facing + 1) % 4;
+                            }
                         }
                         start = ui.button("开始");
+                        ui.same_line();
+                        undo = ui.button("撤销上一个机关");
                     }
                     (Some(GhostHuntResult::Won), _) => {
                         ui.text("捉鬼成功");
@@ -707,38 +768,55 @@ impl AdventureDirectorProps {
                         ));
                         ui.text(format!("鬼王体力 {}", arena.boss_health().unwrap()));
                         let stats = self.sce_vm.state().asset_mgr().stats_data();
-                        for (item, held) in held {
+                        for (item, count) in held {
+                            let held = if item == CURSE_TOOL { health - 1 } else { count };
                             let Some(definition) = stats.item(item) else {
                                 continue;
                             };
                             ui.disabled(held == 0 || (item == SHADOW_TOOL && !cfg!(vulkan)), || {
-                                if ui.button(format!("使用{}（{held}）", definition.name)) {
+                                let label = if item == CURSE_TOOL {
+                                    format!("使用{}（1 体力）", definition.name)
+                                } else if arena.aiming_tool() == Some(item) {
+                                    format!("取消投掷{}", definition.name)
+                                } else {
+                                    format!("使用{}（{held}）", definition.name)
+                                };
+                                if ui.button(label) {
                                     use_tool = Some(item);
                                 }
                             });
                         }
+                        if arena.aiming_tool().is_some() {
+                            ui.text("左键选择投掷方向");
+                        }
+                        shop = ui.button("道具商店");
                     }
                 }
                 ui.same_line();
                 ui.button("返回")
             })
             .unwrap_or(false)
-            || self
-                .input_engine
-                .borrow()
-                .get_key_state(Key::Escape)
-                .pressed();
-        let place = counters.is_none()
-            && !ui.io().want_capture_mouse
-            && ui.is_mouse_clicked(imgui::MouseButton::Left);
+            || escape;
+        let scene_click =
+            !ui.io().want_capture_mouse && ui.is_mouse_clicked(imgui::MouseButton::Left);
         let (size, mouse) = (ui.io().display_size, ui.io().mouse_pos);
         if !advance {
             return;
         }
         self.sce_vm.global_state_mut().update(delta_sec);
+        #[cfg(not(vita))]
+        if let Some(scene) = self.scene_manager.scn_scene() {
+            scene.inner::<super::super::scene::ScnScene>()
+                .update_scene_emitters(delta_sec, self.sce_vm.global_state_mut());
+        }
         if exit {
             arena.refund_setup(&mut self.sce_vm.global_state_mut().persistent_state_mut());
             self.leave_ghost_hunt();
+            return;
+        }
+        if shop && !arena.switch_running() {
+            arena.shop_open = true;
+            scene.set_active(false);
             return;
         }
         if retry {
@@ -752,10 +830,14 @@ impl AdventureDirectorProps {
                 self.leave_ghost_hunt();
             }
         } else if counters.is_none() {
-            if place && let Some(cell) = arena.setup_cell(size, mouse) {
+            arena.selected_trap = selected_trap;
+            arena.trap_facing = facing;
+            if undo {
+                arena.undo_trap(&mut self.sce_vm.global_state_mut().persistent_state_mut());
+            } else if scene_click && let Some(cell) = arena.nav_cell_at_screen(size, mouse) {
                 let assets = self.sce_vm.state().asset_mgr().clone();
                 let mut persistent = self.sce_vm.global_state_mut().persistent_state_mut();
-                arena.place_floor_trap(&assets, &mut persistent, cell);
+                arena.place_trap(&assets, &mut persistent, cell, selected_trap, facing);
             }
             let direction = get_moving_direction(self.input_engine.clone(), scene);
             arena.pan_setup(direction, delta_sec);
@@ -768,25 +850,47 @@ impl AdventureDirectorProps {
             if clamp_triggered {
                 let _ = state.play_sound_with_count("wd047", 1);
             }
-            if arena.update_floor_traps(delta_sec, &mut state.persistent_state_mut()) {
-                let _ = state.play_sound_with_count("wa036", 1);
+            let ended = arena.update_traps(delta_sec, &mut state.persistent_state_mut());
+            for cue in arena.take_trap_cues() {
+                let _ = state.play_sound_with_count(cue, 1);
+            }
+            if ended {
+                arena.save_campaign_progress();
+                let _ = state.play_sound_with_count(
+                    if arena.result() == Some(GhostHuntResult::Won) { "wa036" } else { "wa037" },
+                    1,
+                );
+                return;
+            }
+            if arena.switch_running() {
                 return;
             }
             let defeated = arena.update_contact(delta_sec);
             if !defeated {
-                let mirror_used = {
+                let cue = {
                     let mut persistent = state.persistent_state_mut();
                     match use_tool {
                         Some(CLAMP_TOOL) => {
                             arena.place_clamp(&assets, persistent.inventory_mut());
-                            false
+                            None
                         }
-                        Some(SHADOW_TOOL) => arena.use_shadow_tool(persistent.inventory_mut()),
-                        _ => false,
+                        Some(CURSE_TOOL) => {
+                            arena.place_curse(&assets);
+                            None
+                        }
+                        Some(item @ (PAPER_TOOL | FIRE_TOOL)) => {
+                            arena.toggle_throw_aim(item);
+                            None
+                        }
+                        Some(SHADOW_TOOL) => arena.use_shadow_tool(persistent.inventory_mut()).then_some("wd048"),
+                        _ if scene_click && arena.aiming_tool().is_some() => arena.nav_cell_at_screen(size, mouse)
+                            .filter(|&cell| arena.throw_tool(&assets, persistent.inventory_mut(), cell))
+                            .map(|_| "wd049"),
+                        _ => None,
                     }
                 };
-                if mirror_used {
-                    let _ = state.play_sound_with_count("wd048", 1);
+                if let Some(cue) = cue {
+                    let _ = state.play_sound_with_count(cue, 1);
                 }
             }
             if defeated || arena.tick_countdown(delta_sec) {
@@ -797,7 +901,11 @@ impl AdventureDirectorProps {
 
     fn leave_ghost_hunt(&mut self) {
         if let Some(arena) = self.ghost_hunt.take() {
+            let restore_bgm = arena.owns_bgm;
             arena.leave(&self.scene_manager);
+            if restore_bgm {
+                self.sce_vm.global_state_mut().restore_adventure_bgm();
+            }
         }
     }
 
@@ -1532,7 +1640,10 @@ impl AdventureDirectorProps {
         self.sce_vm.update(delta_sec);
         if self.sce_vm.state_mut().take_ghost_hunt_entry() {
             match GhostHuntArena::enter(self.sce_vm.state().asset_mgr(), &self.scene_manager) {
-                Ok(arena) => {
+                Ok(mut arena) => {
+                    arena.load_campaign_progress();
+                    // PAL3A 0x515fb3 starts Music\P53.mp3 for the arena.
+                    arena.owns_bgm = self.sce_vm.global_state_mut().play_temporary_bgm("P53");
                     self.ghost_hunt = Some(arena);
                     return None;
                 }

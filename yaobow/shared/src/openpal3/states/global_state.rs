@@ -315,7 +315,11 @@ impl GlobalState {
         let Some(name) = self.combat_bgm(scene_name).map(str::to_owned) else {
             return false;
         };
-        let Ok(data) = self.asset_mgr.try_load_music_data(&name) else {
+        self.play_temporary_bgm(&name)
+    }
+
+    pub(crate) fn play_temporary_bgm(&mut self, name: &str) -> bool {
+        let Ok(data) = self.asset_mgr.try_load_music_data(name) else {
             return false;
         };
         if self.pre_combat_bgm.is_none() {

@@ -169,6 +169,16 @@ impl ScnScene {
     }
 
     #[cfg(not(vita))]
+    pub(crate) fn queue_round_effect(&self, position: Vec3, effect: i32) {
+        self.emitters.borrow_mut().register_round_effect(position, effect);
+    }
+
+    #[cfg(not(vita))]
+    pub(crate) fn clear_round_effects(&self) {
+        self.emitters.borrow_mut().clear_round_effects(&self.scene);
+    }
+
+    #[cfg(not(vita))]
     pub(crate) fn update_scene_emitters(
         &self,
         delta: f32,
