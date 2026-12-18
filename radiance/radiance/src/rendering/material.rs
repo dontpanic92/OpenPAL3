@@ -666,8 +666,8 @@ fn single_texture_material(
 }
 
 /// Builds a PAL5 grass-wind material ([`ShaderProgram::GrassWind`]). The vertex
-/// stage sways geometry by the second texcoord set (`inTexCoord2.x`: 0 root
-/// pinned, 1 tip moves) over the per-frame `time` uniform. `wind_strength` is
+/// stage sways geometry where atlas V is below the cutoff, scaled by the
+/// second texcoord set (`inTexCoord2.x`) over the per-frame `time` uniform. `wind_strength` is
 /// the max tip displacement in world units and `wind_speed` the oscillation
 /// rate (radians/sec); both reach the vertex shader via
 /// `MaterialParams.uv_xform.xy`. The fragment stage computes

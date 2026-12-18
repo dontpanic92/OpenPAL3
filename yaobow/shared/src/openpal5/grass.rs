@@ -15,7 +15,9 @@ use radiance::scene::CoreEntity;
 use super::asset_loader::{AssetLoader, MapBlock};
 
 const CONFIG_PATH: &str = "/Config/Data/G_textureConfig.ini";
+const VARIATION_PATH: &str = "/Texture/shader/randommap.tga";
 const DRAW_DISTANCE: f32 = 2200.0;
+const CARDS_PER_PLACEMENT: usize = 3;
 
 #[derive(Clone, Copy)]
 struct Slice {
@@ -32,14 +34,23 @@ struct Atlas {
 
 pub(super) struct GrassRenderer {
     atlases: HashMap<i32, Atlas>,
+    variation: Vec<u8>,
     materials: HashMap<(i32, [u32; 2]), Option<MaterialDef>>,
 }
 
 impl GrassRenderer {
     pub(super) fn load(loader: &AssetLoader) -> anyhow::Result<Self> {
         let config = loader.read_file(CONFIG_PATH)?;
+        let variation = loader
+            .read_file(VARIATION_PATH)
+            .and_then(|bytes| decode_variation(&bytes))
+            .unwrap_or_else(|err| {
+                log::warn!("PAL5 grass: cannot load {VARIATION_PATH}: {err:#}");
+                Vec::new()
+            });
         Ok(Self {
             atlases: parse_atlases(std::str::from_utf8(&config)?.trim_start_matches('\u{feff}'))?,
+            variation,
             materials: HashMap::new(),
         })
     }
@@ -64,7 +75,10 @@ impl GrassRenderer {
                 });
                 continue;
             };
-            batches.entry(id).or_default().add_patch(patch, atlas);
+            batches
+                .entry(id)
+                .or_default()
+                .add_patch(patch, atlas, &self.variation);
         }
 
         batches
@@ -174,6 +188,18 @@ fn decode_atlas(bytes: &[u8]) -> image::ImageResult<image::RgbaImage> {
     Ok(image::load_from_memory_with_format(bytes, image::ImageFormat::Dds)?.to_rgba8())
 }
 
+fn decode_variation(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Tga)?.to_rgb8();
+    let len = PATCH_EDGE * PATCH_EDGE * 4;
+    anyhow::ensure!(
+        image.width() == image.height() && image.as_raw().len() / 3 >= len,
+        "invalid grass variation raster dimensions"
+    );
+    // The retail BGRA copy advances the destination by one byte per pixel.
+    // Each next pixel's blue overwrites the preceding pixel's other channels.
+    Ok(image.pixels().take(len).map(|p| p[2]).collect())
+}
+
 #[derive(Default)]
 struct Mesh {
     vertices: Vec<Vec3>,
@@ -189,7 +215,7 @@ mod tests {
     use fileformats::pal5::mp::{MpFile, MpGrassInstance};
 
     #[test]
-    fn card_uses_authored_anchor_size_uv_and_wind() {
+    fn placement_emits_three_jittered_cards_with_authored_uvs() {
         let atlases = parse_atlases(
             "[asymmetric]\nTextureID=42\nmove=0\nUVCount=3\n\
                      T3U1=0.25\nT3V1=0.125\nT3U2=0.75\nT3V2=0.5\nT3W=30\nT3H=18\n",
@@ -212,18 +238,46 @@ mod tests {
             ],
         };
         let mut mesh = Mesh::default();
-        mesh.add_patch(&patch, &atlases[&42]);
-        assert_eq!(mesh.vertices.len(), 8);
+        let mut variation = vec![0; PATCH_EDGE * PATCH_EDGE * 4];
+        variation[vertex * 4..vertex * 4 + 4].copy_from_slice(&[0, 255, 255, 64]);
+        mesh.add_patch(&patch, &atlases[&42], &variation);
+        assert_eq!(mesh.vertices.len(), 12);
+        assert_eq!(mesh.indices.len(), 18);
         let [a, b, top, ..] = mesh.vertices.as_slice() else {
             unreachable!();
         };
-        assert!(((a.x + b.x) * 0.5 - 380.0).abs() < 0.01);
-        assert!(((a.z + b.z) * 0.5 - 680.0).abs() < 0.01);
-        assert!(((a.x - b.x).hypot(a.z - b.z) - 30.0).abs() < 0.01);
-        assert_eq!((a.y, top.y), (77.0, 95.0));
-        assert_eq!((mesh.uv[0].u, mesh.uv[0].v), (0.25, 0.5));
-        assert_eq!((mesh.uv[3].u, mesh.uv[3].v), (0.75, 0.125));
+        assert!(((a.x + b.x) * 0.5 - 385.0).abs() < 0.01);
+        assert!(((a.z + b.z) * 0.5 - 675.0).abs() < 0.01);
+        let direction = |i: usize| Vec3::sub(&mesh.vertices[i + 1], &mesh.vertices[i]);
+        let first = direction(0);
+        assert!(first.x.abs() < 1.0 && (first.z - 60.0).abs() < 0.01);
+        assert!((Vec3::dot(&first, &direction(4)) / 3600.0 - 0.5).abs() < 0.001);
+        assert!((Vec3::dot(&first, &direction(8)) / 3600.0 + 0.5).abs() < 0.001);
+        assert_eq!((a.y, top.y), (73.0, 101.0));
+        assert_eq!((mesh.uv[0].u, mesh.uv[0].v), (0.75, 0.5));
+        assert_eq!((mesh.uv[3].u, mesh.uv[3].v), (0.25, 0.125));
         assert!(mesh.wind.iter().all(|uv| uv.u == 0.0));
+        let slice = atlases[&42].slices[2].unwrap();
+        let mut mesh = Mesh::default();
+        mesh.add_cards(Vec3::new(0.0, 0.0, 0.0), slice, [0, 0, 0, 64], true);
+        assert!(mesh.wind.iter().all(|uv| uv.u == 0.5));
+    }
+
+    #[test]
+    fn variation_uses_consecutive_blue_samples_in_raster_order() {
+        let edge = (PATCH_EDGE * 2) as u16;
+        let mut tga = vec![0; 18 + usize::from(edge).pow(2) * 3];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&edge.to_le_bytes());
+        tga[14..16].copy_from_slice(&edge.to_le_bytes());
+        tga[16] = 24;
+        tga[17] = 0x20;
+        tga[18..30].copy_from_slice(&[11, 99, 99, 22, 99, 99, 33, 99, 99, 44, 99, 99]);
+        let next_row = 18 + usize::from(edge) * 3;
+        tga[next_row] = 55;
+        let decoded = decode_variation(&tga).unwrap();
+        assert_eq!(&decoded[..4], &[11, 22, 33, 44]);
+        assert_eq!(decoded[usize::from(edge)], 55);
     }
 
     #[test]
@@ -233,6 +287,7 @@ mod tests {
         let vfs = packfs::init_virtual_fs(&root, crate::GameType::PAL5.pkg_key());
         let config = vfs.read_to_end(CONFIG_PATH).unwrap();
         let atlases = parse_atlases(std::str::from_utf8(&config).unwrap()).unwrap();
+        let variation = decode_variation(&vfs.read_to_end(VARIATION_PATH).unwrap()).unwrap();
 
         for (map, expected) in [
             ("kuangfengzhai", &[(51, 120), (52, 2144)][..]),
@@ -262,12 +317,12 @@ mod tests {
                     meshes
                         .entry(id)
                         .or_default()
-                        .add_patch(patch, &atlases[&id]);
+                        .add_patch(patch, &atlases[&id], &variation);
                 }
             }
             let counts: Vec<_> = meshes
                 .iter()
-                .map(|(&id, mesh)| (id, mesh.vertices.len() / 8))
+                .map(|(&id, mesh)| (id, mesh.vertices.len() / (4 * CARDS_PER_PLACEMENT)))
                 .collect();
             assert_eq!(counts, expected, "{map}");
             for (id, _) in counts {
@@ -279,8 +334,8 @@ mod tests {
     }
 }
 impl Mesh {
-    fn add_patch(&mut self, patch: &MpPatch, atlas: &Atlas) {
-        for (index, placement) in patch.grass.iter().enumerate() {
+    fn add_patch(&mut self, patch: &MpPatch, atlas: &Atlas, variation: &[u8]) {
+        for placement in &patch.grass {
             let Some(Some(slice)) = atlas.slices.get(placement.slice) else {
                 continue;
             };
@@ -289,43 +344,48 @@ impl Mesh {
             let x = patch.min_x + col as f32 * CELL_WORLD_SIZE;
             let z = patch.min_z + row as f32 * CELL_WORLD_SIZE;
             let anchor = Vec3::new(x, patch.heights[placement.vertex], z);
-            // Orient the existing crossed cards deterministically; the retail
-            // card construction and jitter are separate from authored placement.
-            let seed = x.to_bits() ^ z.to_bits().rotate_left(11) ^ index as u32;
-            let angle =
-                (seed.wrapping_mul(0x9e37_79b9) >> 16) as f32 * (std::f32::consts::PI / 65536.0);
-            self.add_cards(anchor, *slice, angle, atlas.moves);
+            let offset = placement.vertex * 4;
+            let noise = variation
+                .get(offset..offset + 4)
+                .and_then(|bytes| bytes.try_into().ok())
+                .unwrap_or_else(|| {
+                    (placement.vertex as u32 + 1)
+                        .wrapping_mul(0x9e37_79b9)
+                        .to_le_bytes()
+                });
+            self.add_cards(anchor, *slice, noise, atlas.moves);
         }
     }
 
-    fn add_cards(&mut self, anchor: Vec3, slice: Slice, angle: f32, moves: bool) {
-        let (sin, cos) = angle.sin_cos();
-        let half_width = slice.width * 0.5;
+    fn add_cards(&mut self, anchor: Vec3, slice: Slice, noise: [u8; 4], moves: bool) {
+        use std::f32::consts::{FRAC_PI_3, TAU};
+
+        let [z, height, x, yaw] = noise.map(|channel| f32::from(channel) / 255.0);
+        let x = anchor.x + (x - 0.5) * 10.0;
+        let z = anchor.z + (z - 0.5) * 10.0;
+        let bottom = anchor.y - 4.0;
+        let top = bottom + slice.height + height * 10.0;
+        let weight = if moves { yaw.max(0.5) } else { 0.0 };
         let [u0, v0, u1, v1] = slice.uv;
-        for (dx, dz) in [(cos, sin), (-sin, cos)] {
-            let (dx, dz) = (dx * half_width, dz * half_width);
+        for card in 0..CARDS_PER_PLACEMENT {
+            let (sin, cos) = (yaw * TAU + card as f32 * FRAC_PI_3).sin_cos();
+            let (dx, dz) = (cos * slice.width, sin * slice.width);
             let base = self.vertices.len() as u32;
             self.vertices.extend([
-                Vec3::new(anchor.x - dx, anchor.y, anchor.z - dz),
-                Vec3::new(anchor.x + dx, anchor.y, anchor.z + dz),
-                Vec3::new(anchor.x - dx, anchor.y + slice.height, anchor.z - dz),
-                Vec3::new(anchor.x + dx, anchor.y + slice.height, anchor.z + dz),
+                Vec3::new(x - dx, bottom, z - dz),
+                Vec3::new(x + dx, bottom, z + dz),
+                Vec3::new(x - dx, top, z - dz),
+                Vec3::new(x + dx, top, z + dz),
             ]);
             self.uv.extend([
-                TexCoord::new(u0, v1),
                 TexCoord::new(u1, v1),
-                TexCoord::new(u0, v0),
+                TexCoord::new(u0, v1),
                 TexCoord::new(u1, v0),
+                TexCoord::new(u0, v0),
             ]);
-            let tip = if moves { 1.0 } else { 0.0 };
-            self.wind.extend([
-                TexCoord::new(0.0, 1.0),
-                TexCoord::new(0.0, 1.0),
-                TexCoord::new(tip, 1.0),
-                TexCoord::new(tip, 1.0),
-            ]);
+            self.wind.extend([TexCoord::new(weight, 1.0); 4]);
             self.indices
-                .extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+                .extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
         }
     }
 
