@@ -2371,8 +2371,7 @@ impl BattleSimulation {
             }
             if let Some(tgt) = self.combatant_mut(target_id) {
                 // Knockout (0x52bef0 -> 0x5889b0) drains timed rows, then
-                // everlasting rows, before publishing defeat. Retain the
-                // passive modifiers that the game rebuilds after the drain.
+                // everlasting rows, before rebuilding equipment passives.
                 for everlasting in [false, true] {
                     for status in &tgt.statuses {
                         if (status.remaining_turns < 0) == everlasting {
@@ -2380,10 +2379,11 @@ impl BattleSimulation {
                         }
                     }
                 }
-                tgt.statuses.retain(|s| s.remaining_turns < 0);
+                tgt.statuses.clear();
                 tgt.atb_progress = 0.0;
                 tgt.defending = false;
             }
+            super::skills::rebuild_knockout_passives(self, target_id, events);
             if side == CombatSide::Enemy {
                 self.prize_tracker.record(PrizeCategory::MonsterDead);
                 self.last_hit_actor = attacker_id;
@@ -3204,14 +3204,80 @@ mod tests {
         assert_eq!(c.atb_progress, 0.0);
         assert!(!c.defending);
         assert_eq!(c.rage, 45);
-        assert_eq!(c.statuses.len(), 1);
-        assert_eq!(c.statuses[0].skill_id, 20);
+        assert!(c.statuses.is_empty());
 
         // Even if ATB had any stale value while dead, revive resets ATB to 0.0 (`onActionTakerAlive`, `0x527da0`).
         c.atb_progress = 0.5;
         c.apply_hp_delta(100);
         assert_eq!(c.hp, 100);
         assert_eq!(c.atb_progress, 0.0);
+    }
+
+    #[test]
+    fn knockout_rebuilds_equipment_passives_but_not_acquired_everlasting_statuses() {
+        use crate::openpal4::combat::state::ActiveStatus;
+        use crate::openpal4::gameplay::SkillDefinition;
+
+        let mut gameplay = GameplayCatalog::default();
+        gameplay.skills.insert(
+            7069,
+            SkillDefinition {
+                kind: 0,
+                function: 9100,
+                trigger: super::super::skills::ESTT_EVER_LASTING,
+                duration: -1,
+                parameters: [1.0, 0.0, 0.0, 48.0, 0.3, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        let mut player = make_combatant(0, CombatSide::Player, 50, 200, 30);
+        player.equip_skills.push(7069);
+        player.statuses.push(ActiveStatus {
+            skill_id: 7445,
+            remaining_turns: -1,
+            ..Default::default()
+        });
+        let seed = 42;
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(CombatCatalog::default()),
+            vec![player, make_combatant(1, CombatSide::Player, 50, 200, 30)],
+            BattleConfig {
+                rng_seed: seed,
+                ..Default::default()
+            },
+        );
+        let mut events = Vec::new();
+        assert!(sim.apply_damage(0, 200, None, &mut events));
+        assert!(matches!(
+            events.as_slice(),
+            [
+                CombatEvent::HpChanged { new_hp: 0, .. },
+                CombatEvent::StatusExpired { skill_id: 7445, .. },
+                CombatEvent::StatusExpired { skill_id: 7069, .. },
+                CombatEvent::StatusApplied { skill_id: 7069, .. },
+                CombatEvent::CombatantDefeated { id: 0, .. },
+            ]
+        ));
+        sim.apply_hp_change(0, 100, None, &mut events);
+        let player = sim.combatant(0).unwrap();
+        assert!(player.alive());
+        assert_eq!(
+            player
+                .statuses
+                .iter()
+                .map(|s| s.skill_id)
+                .collect::<Vec<_>>(),
+            [7069]
+        );
+        assert_eq!(player.phys_atk_mult(), 1.3);
+        let mut expected = CombatRng::new(seed);
+        expected.next_u32(); // initialization
+        expected.next_u32(); // reapplication to the source
+        expected.next_u32(); // secondary branch
+        assert_eq!(sim.rng.next_u32(), expected.next_u32());
     }
 
     #[test]

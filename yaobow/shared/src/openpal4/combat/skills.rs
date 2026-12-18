@@ -106,12 +106,58 @@ pub fn immunity_for_status(target: &Combatant, kind: StatusKind) -> f32 {
 pub fn execute_skill_chain(
     sim: &mut BattleSimulation,
     caster_id: CombatantId,
+    skill_id: i32,
+    element_hint: Option<usize>,
+    hit_extra: f32,
+    targets: &[CombatantId],
+    events: &mut Vec<CombatEvent>,
+    depth: usize,
+) {
+    execute_chain(
+        sim,
+        caster_id,
+        skill_id,
+        element_hint,
+        hit_extra,
+        targets,
+        events,
+        depth,
+        false,
+    );
+}
+
+pub(super) fn rebuild_knockout_passives(
+    sim: &mut BattleSimulation,
+    actor_id: CombatantId,
+    events: &mut Vec<CombatEvent>,
+) {
+    let skills = sim
+        .combatant(actor_id)
+        .map(|c| c.equip_skills.clone())
+        .unwrap_or_default();
+    for id in skills {
+        if sim
+            .gameplay
+            .skills
+            .get(&id)
+            .is_some_and(|s| s.duration == -1 && s.trigger == ESTT_EVER_LASTING)
+        {
+            execute_chain(sim, actor_id, id, None, 0.0, &[actor_id], events, 1, true);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_chain(
+    sim: &mut BattleSimulation,
+    caster_id: CombatantId,
     mut skill_id: i32,
     element_hint: Option<usize>,
     hit_extra: f32,
     targets: &[CombatantId],
     events: &mut Vec<CombatEvent>,
     depth: usize,
+    rebuilding_passives: bool,
 ) {
     if depth >= 16 {
         return;
@@ -132,6 +178,7 @@ pub fn execute_skill_chain(
             targets,
             events,
             depth,
+            rebuilding_passives,
         );
         skill_id = skill.attached;
     }
@@ -148,6 +195,7 @@ fn execute_single_skill(
     targets: &[CombatantId],
     events: &mut Vec<CombatEvent>,
     depth: usize,
+    rebuilding_passives: bool,
 ) {
     let p = skill.parameters;
     let Some(caster) = sim.combatant(caster_id).cloned() else {
@@ -229,7 +277,7 @@ fn execute_single_skill(
                 let Some(tgt_snap) = sim.combatant(tid).cloned() else {
                     continue;
                 };
-                if !tgt_snap.alive() && !is_revive {
+                if !tgt_snap.alive() && !is_revive && !rebuilding_passives {
                     continue;
                 }
                 if kind.is_poison() && tgt_snap.has_status(StatusKind::ImmunePoison) {
@@ -242,7 +290,11 @@ fn execute_single_skill(
                     continue;
                 }
                 let eff_prob = (prob * (1.0 - imm)).clamp(0.0, 1.0);
-                if !sim.rng.chance(eff_prob) {
+                if rebuilding_passives {
+                    if sim.rng.next_probability_wide() > f64::from(p[0]) {
+                        continue;
+                    }
+                } else if !sim.rng.chance(eff_prob) {
                     continue;
                 }
                 let mut stat_deltas = BTreeMap::new();
@@ -320,6 +372,11 @@ fn execute_single_skill(
                             &mut magic_atk_mult,
                         ),
                     }
+                }
+                if rebuilding_passives {
+                    // 0x57f0be samples the secondary branch even though shipped
+                    // equipment passives set its probability to zero.
+                    sim.rng.next_u32();
                 }
                 if instant_applied
                     && stat_deltas.is_empty()

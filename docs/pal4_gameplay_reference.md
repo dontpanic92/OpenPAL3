@@ -8515,8 +8515,16 @@ the everlasting list, in vector order within each
 notification. A probe of the native drain with synthetic rows
 confirmed that it does not sort by skill ID. Full actor removal
 separately sweeps remaining handles in ascending skill-ID order
-(`0x0052db59..0x0052dc4c`). Yaobow emits the ordered removals but retains
-passive modifiers rather than replaying native equipment reapplication.
+(`0x0052db59..0x0052dc4c`). Before publishing knockout, the party actor
+collects everlasting definitions from equipment, forge, and infusion
+sources (`0x00539480` → `0x0042e6b0`, `0x0042fb20`, `0x0042fb70`)
+and registers those definitions again through `0x00588260`. An acquired
+everlasting status such as `7445` is not replayed just because its
+duration is `-1`. The shipped equipment-triggered everlasting chains
+use `9100` and have no attached `EF`; their primary modifier still
+applies at zero HP. The handler samples combat MT for the primary
+modifier and then for the secondary branch (`0x0057f02b`, `0x0057f0be`)
+even though these equipment chains set the latter chance to zero.
 Auto-revive bypasses the drain: it clears `EAST_F`, restores HP, then
 removes only skill `7432` by ID
 (`0x0052ea90..0x0052eae1` → `0x00588540`).

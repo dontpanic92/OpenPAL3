@@ -4535,12 +4535,14 @@ mod tests {
         assert_eq!(unresolved.bind, "hook_ef_bottom");
         assert!(loader.load_effect_script(&unresolved.ef).is_none());
         let mut actor = Combatant::from_monster(1, 0, &Default::default(), 0.);
+        actor.side = CombatSide::Player;
+        actor.role_slot = Some(0);
         actor.model = "101".into();
         actor.hp = 100;
         actor.stats.max_hp = 100;
         let status = ActiveStatus {
             skill_id: 7445,
-            remaining_turns: 3,
+            remaining_turns: gameplay.skills[&7445].duration,
             ..ActiveStatus::default()
         };
         actor.statuses.push(status.clone());
@@ -4675,6 +4677,18 @@ mod tests {
         assert!(sim.apply_damage(1, 100, None, &mut events));
         presentation.on_events(&events, &sim, &catalog);
         assert!(!presentation.eft_player.has_tag(&tag));
+        events.clear();
+        sim.apply_hp_change(1, 100, None, &mut events);
+        presentation.on_events(&events, &sim, &catalog);
+        for _ in 0..10 {
+            presentation.eft_player.update(0.1);
+        }
+        assert!(sim.combatant(1).unwrap().alive());
+        assert!(!presentation.eft_player.has_tag(&tag));
+        assert_eq!(
+            presentation.eft_player.pending_sounds,
+            ["WE160.wav", "WE160.wav", "WE160.wav"]
+        );
     }
 
     #[test]
