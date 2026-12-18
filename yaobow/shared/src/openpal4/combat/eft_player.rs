@@ -1845,6 +1845,8 @@ fn has_persistent_position(kind: &EftObjectKind) -> bool {
             | EftObjectKind::Clump(_)
             | EftObjectKind::Cylinder(_)
             | EftObjectKind::SequenceAnim(_)
+            | EftObjectKind::Strip(_)
+            | EftObjectKind::DynamicStrip(_)
     )
 }
 
@@ -7209,8 +7211,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original H_090 and H_401_X01_1 EFT assets; set PAL4_ASSET_ROOT"]
-    fn eft_cylinder_and_sequence_position_persist_in_rendered_meshes_until_reset() {
+    #[ignore = "requires extracted original EFT assets; set PAL4_ASSET_ROOT"]
+    fn eft_quad_position_persists_in_rendered_meshes_until_reset() {
         use fileformats::pal4::eft::EftFile;
         use radiance::rendering::{RenderObject, RenderObjectHandle, RenderingComponent};
         use std::cell::{RefCell, RefMut};
@@ -7224,13 +7226,24 @@ mod tests {
 
         let dir = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect/script");
-        for (file, nested, label, expected) in [
-            ("H_090.eft", false, "yzt", [341.0, 228.5, 3.5, 3.5]),
+        for (file, nested, label, steps) in [
+            (
+                "H_090.eft",
+                false,
+                "yzt",
+                [(0.0, 341.0), (0.125, 228.5), (0.25, 3.5), (0.125, 3.5)],
+            ),
             (
                 "H_401_X01_1.eft",
                 true,
                 "xlz",
-                [15.0, 29.583332, 50.0, 50.0],
+                [(0.0, 15.0), (0.125, 29.583332), (0.25, 50.0), (0.125, 50.0)],
+            ),
+            (
+                "H_496_X01.eft",
+                false,
+                "tdt2.1",
+                [(0.5, 100.0), (0.5, 50.0), (0.75, 0.0), (0.125, 0.0)],
             ),
         ] {
             let authored = EftFile::read(&std::fs::read(dir.join(file)).unwrap())
@@ -7256,9 +7269,10 @@ mod tests {
                 .position(|o| o.label == label)
                 .unwrap();
             let definition = &effect.objects[index];
-            let position = match &definition.kind {
-                EftObjectKind::Cylinder(spec) => spec.position,
-                EftObjectKind::SequenceAnim(spec) => spec.position,
+            let (position, cylinder) = match &definition.kind {
+                EftObjectKind::Cylinder(spec) => (spec.position, true),
+                EftObjectKind::SequenceAnim(spec) => (spec.position, false),
+                EftObjectKind::Strip(spec) => (spec.position, false),
                 _ => unreachable!(),
             };
             let mut task = effect
@@ -7278,7 +7292,7 @@ mod tests {
             runtime.base_pos = vec3_from(position);
             runtime.cur_pos = runtime.base_pos;
             runtime.sub_instance = None;
-            runtime.quad_capacity = if nested { 1 } else { 3 };
+            runtime.quad_capacity = if cylinder { 3 } else { 1 };
             let quad = CoreEntity::create(label.into(), false);
             let draw = Rc::new(Draw(RefCell::new(VertexBuffer::new(
                 VertexComponents::POSITION
@@ -7299,20 +7313,79 @@ mod tests {
                 assert!(quad.visible());
                 let vertices = draw.0.borrow();
                 let bottom = vertices.position(2).unwrap().y;
-                if nested {
-                    (vertices.position(0).unwrap().y + bottom) * 0.5
-                } else {
+                if cylinder {
                     bottom
+                } else {
+                    (vertices.position(0).unwrap().y + bottom) * 0.5
                 }
             };
-            for (dt, y) in [0.0, 0.125, 0.25, 0.125].into_iter().zip(expected) {
+            for (dt, y) in steps {
                 player.update(dt);
                 assert!((mesh_y() - y).abs() < 1e-5, "{file}, y={y}");
             }
             restart_instance(&mut player.active[0]);
             player.update(0.0);
-            assert!((mesh_y() - expected[0]).abs() < 1e-5, "{file}, reset");
+            assert!((mesh_y() - steps[0].1).abs() < 1e-5, "{file}, reset");
         }
+    }
+
+    #[test]
+    #[ignore = "requires extracted original EFF13.eft; set PAL4_ASSET_ROOT"]
+    fn eft_dynamic_strip_position_moves_the_trail_head_without_rewriting_history() {
+        use fileformats::pal4::eft::EftFile;
+
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/EFF13.eft");
+        let authored = EftFile::read(&std::fs::read(file).unwrap())
+            .unwrap()
+            .decode();
+        let index = authored
+            .objects
+            .iter()
+            .position(|o| o.label == "tdtd")
+            .unwrap();
+        let definition = &authored.objects[index];
+        let EftObjectKind::DynamicStrip(spec) = &definition.kind else {
+            panic!("expected the original moving trail");
+        };
+        let mut task = authored
+            .tasks
+            .into_iter()
+            .find(|t| t.object_index == index && matches!(t.kind, EftTaskKind::Position { .. }))
+            .unwrap();
+        task.object_index = 0;
+
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+        let runtime = &mut instance.objects[0];
+        runtime.base_pos = vec3_from(spec.position);
+        runtime.cur_pos = runtime.base_pos;
+        runtime.sub_instance = None;
+        runtime.quad_capacity = 8;
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.objects[0] = definition.clone();
+        effect.tasks[0] = task;
+        keep_position_fixture_visible(instance);
+
+        for (dt, expected) in [
+            (0.0, &[0.0][..]),
+            (0.25, &[0.0, 175.0]),
+            (0.375, &[175.0, 437.5]),
+            (0.0625, &[175.0, 437.5]),
+        ] {
+            player.update(dt);
+            let trail = &player.active[0].objects[0].trail;
+            assert_eq!(trail.len(), expected.len());
+            for ((pos, _), z) in trail.iter().zip(expected) {
+                assert_eq!([pos.x, pos.y, pos.z], [0.0, 50.0, *z]);
+            }
+        }
+        restart_instance(&mut player.active[0]);
+        player.update(0.0);
+        let trail = &player.active[0].objects[0].trail;
+        assert_eq!(trail.len(), 1);
+        assert_eq!(trail[0].0.z, 0.0);
     }
 
     #[test]

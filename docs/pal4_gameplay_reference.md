@@ -9017,6 +9017,20 @@ produced Y `341 -> 228.5 -> 3.5` for H_090 (velocity) and
 position after Stop and the initial position after reset. Combat
 mesh regressions exercise both shipped bindings.
 
+Strip Position `0x00618f60` / `0x00619070` stores translation at object
+`+0x58`. It publishes through the ordinary frame rebuild `0x00619a70`
+or the attachment offset setter `0x006474b0`; reset `0x00618a60`
+restores the authored value. DynamicStrip `0x0060e580` / `0x0060e730`
+stores the current origin at `+0x5c`; emitter frame rebuild
+`0x00649450` does not rewrite trail history, which advances separately
+via `0x0060e3d0` / `0x006489e0`. Executing the original task and
+adapter/reset paths with graphics bypassed confirmed H_496_X01 Strip Y
+`100 -> 50 -> 0` and EFF13 DynamicStrip Z `0 -> 175 -> 437.5`, both
+holding their last value through Stop and returning to the authored
+origin on reset. Regressions check Strip mesh placement and translated
+DynamicStrip trail samples. Native trail cadence and attachment
+transforms are not established by these probes.
+
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
 `[-29.618946, 27.726595, 361]` at 60 seconds and
