@@ -2729,22 +2729,24 @@ fn update_instance(
             }
             entity.set_visible(obj_rt.visible);
             if obj_rt.visible {
-                let sx = eff_scale.x.clamp(0.05, 12.0);
-                let sy = eff_scale.y.clamp(0.05, 12.0);
-                let sz = eff_scale.z.clamp(0.05, 12.0);
-                let mut parent = Transform::new();
-                parent
-                    .translate(&world_pos)
-                    .rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad);
-                let orientation = particle_emitter_matrix(
-                    Vec3::new(0.0, 0.0, 0.0),
-                    obj_rt.cur_rot,
-                    Vec3::new(sx, sy, sz),
-                );
-                entity
-                    .transform()
-                    .borrow_mut()
-                    .set_matrix(Mat44::multiplied(parent.matrix(), &orientation));
+                let matrix = if parent_frame.is_some() {
+                    object_frame
+                } else {
+                    let sx = eff_scale.x.clamp(0.05, 12.0);
+                    let sy = eff_scale.y.clamp(0.05, 12.0);
+                    let sz = eff_scale.z.clamp(0.05, 12.0);
+                    let mut parent = Transform::new();
+                    parent
+                        .translate(&world_pos)
+                        .rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad);
+                    let orientation = particle_emitter_matrix(
+                        Vec3::new(0.0, 0.0, 0.0),
+                        obj_rt.cur_rot,
+                        Vec3::new(sx, sy, sz),
+                    );
+                    Mat44::multiplied(parent.matrix(), &orientation)
+                };
+                entity.transform().borrow_mut().set_matrix(matrix);
             }
         }
 
@@ -6187,6 +6189,48 @@ mod tests {
         });
 
         player
+    }
+
+    #[test]
+    fn nested_clump_publishes_the_full_live_parent_frame() {
+        use fileformats::pal4::eft::EftClump;
+
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0].objects[0];
+        parent.cur_scale = Vec3::new(2.0, 3.0, 4.0);
+        let child = parent.sub_instance.as_deref_mut().unwrap();
+        Rc::make_mut(&mut child.effect).objects[0].kind = EftObjectKind::Clump(EftClump::default());
+        let entity = CoreEntity::create("nested-clump".into(), false);
+        let mesh = &mut child.objects[0];
+        mesh.entity = Some(entity.clone());
+        mesh.base_rot = Vec3::new(0.0, 90.0, 0.0);
+        let fixtures = [
+            (
+                [90.0, 0.0, 0.0],
+                [[0., 4., 0.], [0., 0., 3.], [2., 0., 0.], [15., 0., 30.]],
+            ),
+            (
+                [0.0, 0.0, 90.0],
+                [[0., 0., -4.], [-3., 0., 0.], [0., 2., 0.], [-15., 0., 0.]],
+            ),
+        ];
+        for (rotation, expected) in fixtures {
+            player.active[0].objects[0].cur_rot = vec3_from(rotation);
+            player.update(0.0);
+            assert!(entity.visible());
+            let transform = entity.transform();
+            let transform = transform.borrow();
+            let matrix = transform.matrix();
+            for (column, expected) in expected.into_iter().enumerate() {
+                for (row, expected) in expected.into_iter().enumerate() {
+                    let actual = matrix[row][column];
+                    assert!(
+                        (actual - expected).abs() < 0.00001,
+                        "{actual} vs {expected}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

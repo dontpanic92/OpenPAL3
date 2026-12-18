@@ -9443,8 +9443,22 @@ RenderWare callbacks. A shipped-asset regression checks the forward
 axis on the scene entity at Start and after the absolute position snap.
 Camera's query (`0x006063d0`) returns no interface, including for the
 flagged task in `H_TY04.1`, so the flag leaves Camera facing unchanged.
-Full parent-frame orientation for all nested renderables, other object
-adapters, and live visual comparison remain open.
+
+Nested Clumps also inherit the complete parent frame. Group preparation
+attaches the Clump's object frame to the group root (`0x006296fe`).
+EffectObject attaches that child group root to its own frame on both
+creation (`0x0060fb5f`) and playback (`0x0060fcea`). RenderWare's dirty
+frame walk (`0x006aa2c8`, `0x006aa32a`) passes the child local matrix
+followed by the parent world matrix to the row-vector multiply at
+`0x0069aac0`, equivalent to `parent_world * child_local` in Yaobow.
+The scene mesh now uses that composed matrix directly rather than
+reconstructing its basis from accumulated yaw and componentwise scale.
+Top-level Clumps retain the existing scale clamp. A scene-entity
+regression checks all three basis vectors and translation under live
+parent pitch and roll, nonuniform scale and child yaw. Expected values
+come from emulating native frame attach and synchronization with a
+substituted matrix multiply callback. Other nested renderable adapters
+and live visual comparison remain open.
 
 ### EFT DecressTask particle emission controls
 
