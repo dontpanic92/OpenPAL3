@@ -1793,7 +1793,7 @@ impl ObjectTimer {
                 TimerTaskKind::Wait {
                     duration,
                     max_duration,
-                } => random.task_wait_duration(duration, max_duration),
+                } => random.tick_seeded_range(duration, max_duration),
                 _ => 0.0,
             })
             .collect();
@@ -2120,7 +2120,7 @@ impl Pal4VmContext {
             let step = obstacle.advance_tasks(&entity, delta_sec);
             pending_touches.extend(step.linked_touches);
             if let Some(launch) = step.launch_target {
-                pending_launches.push(launch);
+                pending_launches.push((component.clone(), launch));
             }
             if !player_locked {
                 let impact = obstacle.apply_player_interaction(
@@ -2141,7 +2141,8 @@ impl Pal4VmContext {
         for target in pending_touches {
             self.touch_object_motion(&target);
         }
-        for (launch_name, pos) in pending_launches {
+        let random = self.loader.crt_random();
+        for (launcher, (launch_name, pos)) in pending_launches {
             let proj = self.scene.borrow().get_object(&launch_name);
             if let Some(proj) = proj {
                 proj.transform().borrow_mut().set_position(&pos);
@@ -2150,6 +2151,9 @@ impl Pal4VmContext {
                     if let Some(obs) = comp.inner::<Pal4ObjectComponent>().obstacle.as_ref() {
                         obs.borrow_mut().start(&proj);
                     }
+                }
+                if let Some(obstacle) = launcher.inner::<Pal4ObjectComponent>().obstacle.as_ref() {
+                    obstacle.borrow_mut().sample_launch_interval(&random);
                 }
             }
         }

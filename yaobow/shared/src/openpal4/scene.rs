@@ -1253,7 +1253,14 @@ impl Pal4SceneLoader {
                     }
                     let component =
                         Pal4ObjectComponent::create(entry.clone(), object_type, initial_matrix);
-                    *component.inner::<Pal4ObjectComponent>().effect.borrow_mut() = effect;
+                    let object = component.inner::<Pal4ObjectComponent>();
+                    if let Some(obstacle) = &object.obstacle {
+                        // The native obstacle property reader draws even without a launch target.
+                        obstacle
+                            .borrow_mut()
+                            .sample_launch_interval(&self.asset_loader.crt_random());
+                    }
+                    *object.effect.borrow_mut() = effect;
                     entity.add_component(
                         IPal4ObjectComponent::uuid(),
                         component.query_interface::<IComponent>().unwrap(),

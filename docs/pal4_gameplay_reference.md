@@ -7896,10 +7896,16 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   over `expt_time`; `direct=1` translates along the object's local +Z forward
   axis by `directDist * t`; non-zero `speed_X/Y/Z` rotates around local axes
   by `speed * dt` degrees per tick.
-- **Launcher (`0x005a42d0`):** When `CSTR_GAMEOBJECT_obstacle_launch_name` is
-  set (`M17/1` & `M17/3` `cookie*_1`), counts down `[launch_tMin, launch_tMax]`,
-  repositions the projectile (`cookie*_2`) to the launcher's position, enables
-  and starts its task program, and resamples.
+- **Launcher RNG:** `ReadProperties` samples `[launch_tMin, launch_tMax]`
+  (defaults `0, 1`) via the shared CRT at `0x005a4c42`, even without a launch
+  name. For the direct launch path (`0x005a4454`), a positive countdown can
+  cross zero or hit it exactly. A missing target leaves it exhausted without
+  another draw. On success the target is positioned, enabled, and started
+  before resampling at `0x005a4537`. Loading and successful launches both
+  use the `timeGetTime`-seeded range helper. Verified the load branch for
+  empty/nonempty launch names and the direct launch expiry/lookup gates by
+  executing the original routines with an injected clock. The launch-effect
+  callback path and obstacle task-wait preparation remain separate gaps.
 - **Proximity physics & damage (`0x005a3fd0`, `0x00426500`):** Horizontal range
   `<= trigger_distance` and vertical `|player.y - obj.y| <= player_height`
   applies `suction` pull (stopping within `0.8 * combined_radius`), `thrust`

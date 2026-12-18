@@ -71,7 +71,7 @@ impl Pal4CrtRandom {
         }
     }
 
-    pub(crate) fn task_wait_duration(&self, min: f32, max: f32) -> f32 {
+    pub(crate) fn tick_seeded_range(&self, min: f32, max: f32) -> f32 {
         let ticks = self.fixed_seed.get().unwrap_or_else(multimedia_ticks);
         let mut state = self.state();
         if ticks != 0 {
@@ -137,13 +137,13 @@ mod tests {
     fn task_wait_reseeds_the_script_stream_even_for_fixed_bounds() {
         let rng = Pal4CrtRandom::new();
         rng.set_seed_override(Some(16_777_217));
-        assert_eq!(rng.task_wait_duration(90.0, 90.0), 90.0);
+        assert_eq!(rng.tick_seeded_range(90.0, 90.0), 90.0);
         assert_eq!(*rng.state(), 0xfd26_9ec3);
         assert_eq!(rng.script_integer(0, 100), 23);
 
         rng.set_seed_override(Some(0));
         *rng.state() = 0x1234_5678;
-        assert_eq!(rng.task_wait_duration(15.0, 40.0).to_bits(), 0x41c9_1cb2);
+        assert_eq!(rng.tick_seeded_range(15.0, 40.0).to_bits(), 0x41c9_1cb2);
         assert_eq!(rng.script_integer(0, 100), 59);
     }
 

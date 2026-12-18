@@ -235,8 +235,8 @@ impl ObjectObstacle {
         let eff_duration = param_f32(Obstacle::EFF_DURATION, 0.0).max(0.0);
         let eff_hurt = param_f32(Obstacle::EFF_HURT, 0.0).max(0.0);
         let launch_name = param_str(Obstacle::LAUNCH_NAME);
-        let launch_t_min = param_f32(Obstacle::LAUNCH_TMIN, 0.0).max(0.0);
-        let launch_t_max = param_f32(Obstacle::LAUNCH_TMAX, 1.0).max(launch_t_min);
+        let launch_t_min = param_f32(Obstacle::LAUNCH_TMIN, 0.0);
+        let launch_t_max = param_f32(Obstacle::LAUNCH_TMAX, 1.0);
         let launch_eff = param_str(Obstacle::LAUNCH_EFF);
         let repeat = param_i32(Machine::REPEAT, 0) != 0;
         let auto_touch = param_i32(Machine::AUTO_TOUCH, 0) != 0;
@@ -342,7 +342,7 @@ impl ObjectObstacle {
             })
             | 1;
 
-        let mut obstacle = Self {
+        Some(RefCell::new(Self {
             self_visible,
             suction,
             thrust,
@@ -380,11 +380,12 @@ impl ObjectObstacle {
             active_thrust: 0.0,
             thrust_dir: Vec3::new(0.0, 0.0, 0.0),
             rng_state: seed,
-        };
-        if !obstacle.launch_name.is_empty() {
-            obstacle.launch_countdown = Some(obstacle.sample_range(launch_t_min, launch_t_max));
-        }
-        Some(RefCell::new(obstacle))
+        }))
+    }
+
+    pub(crate) fn sample_launch_interval(&mut self, random: &super::random::Pal4CrtRandom) {
+        self.launch_countdown =
+            Some(random.tick_seeded_range(self.launch_t_min, self.launch_t_max));
     }
 
     fn sample_unit(&mut self) -> f32 {
@@ -430,8 +431,6 @@ impl ObjectObstacle {
     pub(crate) fn set_active(&mut self, active: bool) {
         if !active {
             self.cancel();
-        } else if !self.launch_name.is_empty() && self.launch_countdown.is_none() {
-            self.launch_countdown = Some(self.sample_range(self.launch_t_min, self.launch_t_max));
         }
     }
 
@@ -524,20 +523,15 @@ impl ObjectObstacle {
             return step;
         }
 
-        // Periodic launcher (`0x5a42d0`) runs whenever enabled and `launch_name` is set.
-        if !self.launch_name.is_empty() {
-            if self.launch_countdown.is_none() {
-                let sampled = self.sample_range(self.launch_t_min, self.launch_t_max);
-                self.launch_countdown = Some(sampled);
-            }
-            if let Some(countdown) = self.launch_countdown.as_mut() {
-                *countdown -= delta_sec;
-                if *countdown <= 0.0 {
-                    let pos = entity.transform().borrow().position();
-                    step.launch_target = Some((self.launch_name.clone(), pos));
-                    self.launch_countdown =
-                        Some(self.sample_range(self.launch_t_min, self.launch_t_max));
-                }
+        if !self.launch_name.is_empty()
+            && let Some(countdown) = self.launch_countdown.as_mut()
+            && *countdown > 0.0
+        {
+            *countdown -= delta_sec;
+            if *countdown <= 0.0 {
+                let pos = entity.transform().borrow().position();
+                step.launch_target = Some((self.launch_name.clone(), pos));
+                self.launch_countdown = None;
             }
         }
 
@@ -928,6 +922,10 @@ mod tests {
         let mut obs = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
             .unwrap()
             .into_inner();
+        let random = super::super::random::Pal4CrtRandom::new();
+        random.set_seed_override(Some(1));
+        obs.sample_launch_interval(&random);
+        assert_eq!(*random.state(), 0x0029_e2c0);
         let entity = CoreEntity::create("launcher".to_owned(), true);
         entity
             .transform()
@@ -938,6 +936,13 @@ mod tests {
         let fired = obs.advance_tasks(&entity, 1.0).launch_target.unwrap();
         assert_eq!(fired.0, "cookie01_2");
         assert!((fired.1.x - 10.0).abs() < 1e-3 && (fired.1.z - 20.0).abs() < 1e-3);
+        assert_eq!(random.script_integer(0, 100), 67);
+        obs.set_active(false);
+        obs.set_active(true);
+        assert!(obs.advance_tasks(&entity, 2.0).launch_target.is_none());
+        obs.sample_launch_interval(&random);
+        assert_eq!(random.script_integer(0, 100), 67);
+        assert!(obs.advance_tasks(&entity, 2.0).launch_target.is_some());
 
         let hit =
             obs.apply_player_interaction(&entity, Vec3::new(10.0, 0.0, 30.0), 10.0, 50.0, 0.5);
@@ -969,6 +974,9 @@ mod tests {
             ("Q06", "Q06QY"),
         ];
         let mut total = 0usize;
+        let mut saw_cookie_launcher = false;
+        let random = super::super::random::Pal4CrtRandom::new();
+        random.set_seed_override(Some(1));
         for (scene, block) in blocks {
             let gob = GobFile::read(&mut std::io::Cursor::new(
                 vfs.read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/GameObjs.gob"))
@@ -979,15 +987,31 @@ mod tests {
                 if gob.header.object_types[i] != GobObjectType::OBSTACLE {
                     continue;
                 }
-                let parsed = ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE);
-                assert!(
-                    parsed.is_some(),
-                    "failed to parse OBSTACLE {scene}/{block}/{}",
-                    entry.name.to_string().unwrap_or_default()
-                );
+                let name = entry.name.to_string().unwrap_or_default();
+                let mut obstacle = ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE)
+                    .unwrap_or_else(|| panic!("failed to parse OBSTACLE {scene}/{block}/{name}"))
+                    .into_inner();
+                *random.state() = 0x1234_5678;
+                obstacle.sample_launch_interval(&random);
+                assert_eq!(*random.state(), 0x0029_e2c0, "{scene}/{block}/{name}");
+                if scene == "M17" && block == "1" && name == "cookie01_1" {
+                    saw_cookie_launcher = true;
+                    let entity = CoreEntity::create(name, true);
+                    let duration = obstacle.launch_countdown.unwrap();
+                    assert!(duration > 0.0);
+                    assert_eq!(
+                        obstacle
+                            .advance_tasks(&entity, duration)
+                            .launch_target
+                            .unwrap()
+                            .0,
+                        "cookie01_2"
+                    );
+                }
                 total += 1;
             }
         }
         assert_eq!(total, 237);
+        assert!(saw_cookie_launcher);
     }
 }
