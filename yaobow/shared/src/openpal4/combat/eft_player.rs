@@ -9,8 +9,8 @@ use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal4::eft::{
-    EftDynamicStrip, EftEffect, EftObjectKind, EftParticle, EftSequenceAnim, EftStrip, EftTarget,
-    EftTaskKind, EftThunder, ScheduledEftTask,
+    EftCylinder, EftDynamicStrip, EftEffect, EftObjectKind, EftParticle, EftSequenceAnim, EftStrip,
+    EftTarget, EftTaskKind, EftThunder, ScheduledEftTask,
 };
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
@@ -2782,16 +2782,12 @@ fn update_instance(
             }
         } else if let EftObjectKind::Cylinder(c) = &def.kind {
             if let Some(ref qe) = obj_rt.quad_entity {
-                let rot_y = inst.yaw_rad + obj_rt.cur_rot.y.to_radians();
                 update_cylinder_quad_mesh(
                     qe,
                     obj_rt.visible,
                     obj_rt.quad_capacity,
-                    world_pos,
-                    rot_y,
-                    (c.bottom_radius * eff_scale.x).clamp(1.0, 180.0),
-                    ((c.bottom_radius - c.shrink_size).max(0.5) * eff_scale.x).clamp(0.5, 180.0),
-                    (c.height * eff_scale.y).clamp(2.0, 320.0),
+                    &object_frame,
+                    c,
                     obj_rt.cur_color,
                 );
             }
@@ -3416,11 +3412,8 @@ fn update_cylinder_quad_mesh(
     entity: &ComRc<IEntity>,
     visible: bool,
     segments: usize,
-    world_pos: Vec3,
-    rot_y: f32,
-    bottom_radius: f32,
-    top_radius: f32,
-    height: f32,
+    frame: &Mat44,
+    cylinder: &EftCylinder,
     color_rgba: [f32; 4],
 ) {
     if !visible || segments == 0 || color_rgba[3] <= 0.005 {
@@ -3435,37 +3428,22 @@ fn update_cylinder_quad_mesh(
         return;
     };
     let argb = pack_argb_f32(color_rgba);
+    let bottom_radius = cylinder.bottom_radius.clamp(1.0, 180.0);
+    let top_radius = (cylinder.bottom_radius - cylinder.shrink_size).clamp(0.5, 180.0);
+    let height = cylinder.height.clamp(2.0, 320.0);
     ro.as_dyn().update_vertices(&|mut vb| {
         let step = std::f32::consts::TAU / segments as f32;
         for i in 0..segments {
-            let a0 = rot_y + i as f32 * step;
-            let a1 = rot_y + (i + 1) as f32 * step;
-            let (s0, c0) = a0.sin_cos();
-            let (s1, c1) = a1.sin_cos();
-            let tl = Vec3::new(
-                world_pos.x + c0 * top_radius,
-                world_pos.y + height,
-                world_pos.z + s0 * top_radius,
-            );
-            let tr = Vec3::new(
-                world_pos.x + c1 * top_radius,
-                world_pos.y + height,
-                world_pos.z + s1 * top_radius,
-            );
-            let bl = Vec3::new(
-                world_pos.x + c0 * bottom_radius,
-                world_pos.y,
-                world_pos.z + s0 * bottom_radius,
-            );
-            let br = Vec3::new(
-                world_pos.x + c1 * bottom_radius,
-                world_pos.y,
-                world_pos.z + s1 * bottom_radius,
-            );
+            let (s0, c0) = (i as f32 * step).sin_cos();
+            let (s1, c1) = ((i + 1) as f32 * step).sin_cos();
+            let tl = Vec3::new(c0 * top_radius, height, s0 * top_radius);
+            let tr = Vec3::new(c1 * top_radius, height, s1 * top_radius);
+            let bl = Vec3::new(c0 * bottom_radius, 0.0, s0 * bottom_radius);
+            let br = Vec3::new(c1 * bottom_radius, 0.0, s1 * bottom_radius);
             for (c, pos) in [tl, tr, bl, br].into_iter().enumerate() {
                 let vi = i * 4 + c;
                 vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
-                    *p = pos;
+                    *p = transform_particle_point(frame, pos);
                 });
                 vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
                     *col = argb;
@@ -7825,19 +7803,72 @@ mod tests {
         assert_eq!(entity.transform().borrow().position().y, 300.0);
     }
 
+    fn capture_quad_mesh(entity: &ComRc<IEntity>, quads: usize) -> Rc<QuadMeshCapture> {
+        use radiance::rendering::{RenderObjectHandle, RenderingComponent};
+
+        let draw = Rc::new(QuadMeshCapture(RefCell::new(VertexBuffer::new(
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+            quads * 4,
+        ))));
+        let mut rendering = RenderingComponent::new();
+        rendering.push_render_object(RenderObjectHandle::from_dyn(draw.clone()));
+        entity.set_rendering_component(Some(Rc::new(rendering)));
+        draw
+    }
+
+    struct QuadMeshCapture(RefCell<VertexBuffer>);
+
+    impl radiance::rendering::RenderObject for QuadMeshCapture {
+        fn update_vertices(&self, update: &dyn Fn(std::cell::RefMut<VertexBuffer>)) {
+            update(self.0.borrow_mut());
+        }
+    }
+
+    #[test]
+    fn eft_nested_cylinder_transforms_local_vertices_with_the_live_frame() {
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0].objects[0];
+        parent.cur_rot = Vec3::new(90.0, 0.0, 0.0);
+        parent.cur_scale = Vec3::new(2.0, 3.0, 4.0);
+        let child = parent.sub_instance.as_deref_mut().unwrap();
+        Rc::make_mut(&mut child.effect).objects[0].kind = EftObjectKind::Cylinder(EftCylinder {
+            bottom_radius: 3.0,
+            shrink_size: 1.0,
+            height: 5.0,
+            ..Default::default()
+        });
+        let mesh = &mut child.objects[0];
+        mesh.base_rot = Vec3::new(90.0, 0.0, 90.0);
+        mesh.base_scale = Vec3::new(1.0, 2.0, 0.5);
+        mesh.quad_capacity = 4;
+        let entity = CoreEntity::create("nested-cylinder".into(), false);
+        let draw = capture_quad_mesh(&entity, mesh.quad_capacity);
+        mesh.quad_entity = Some(entity.clone());
+
+        player.update(0.0);
+        assert!(entity.visible());
+        let vertices = draw.0.borrow();
+        for (index, expected) in [
+            (0, [15.0, -40.0, 36.0]),
+            (2, [15.0, 0.0, 39.0]),
+            (3, [18.0, 0.0, 30.0]),
+        ] {
+            let vertex = vertices.position(index).unwrap();
+            for (actual, expected) in [vertex.x, vertex.y, vertex.z].into_iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() < 0.00001,
+                    "{actual} vs {expected}"
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires extracted original EFT assets; set PAL4_ASSET_ROOT"]
     fn eft_quad_position_persists_in_rendered_meshes_until_reset() {
         use fileformats::pal4::eft::EftFile;
-        use radiance::rendering::{RenderObject, RenderObjectHandle, RenderingComponent};
-        use std::cell::{RefCell, RefMut};
-
-        struct Draw(RefCell<VertexBuffer>);
-        impl RenderObject for Draw {
-            fn update_vertices(&self, update: &dyn Fn(RefMut<VertexBuffer>)) {
-                update(self.0.borrow_mut());
-            }
-        }
 
         let dir = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect/script");
@@ -7909,15 +7940,7 @@ mod tests {
             runtime.sub_instance = None;
             runtime.quad_capacity = if cylinder { 3 } else { 1 };
             let quad = CoreEntity::create(label.into(), false);
-            let draw = Rc::new(Draw(RefCell::new(VertexBuffer::new(
-                VertexComponents::POSITION
-                    | VertexComponents::DIFFUSE_ARGB
-                    | VertexComponents::TEXCOORD,
-                runtime.quad_capacity * 4,
-            ))));
-            let mut rendering = RenderingComponent::new();
-            rendering.push_render_object(RenderObjectHandle::from_dyn(draw.clone()));
-            quad.set_rendering_component(Some(Rc::new(rendering)));
+            let draw = capture_quad_mesh(&quad, runtime.quad_capacity);
             runtime.quad_entity = Some(quad.clone());
             let effect = Rc::make_mut(&mut instance.effect);
             effect.objects[0] = definition.clone();

@@ -9460,6 +9460,19 @@ come from emulating native frame attach and synchronization with a
 substituted matrix multiply callback. Other nested renderable adapters
 and live visual comparison remain open.
 
+Cylinder uses the same full frame hierarchy. Its constructor attaches
+each render atomic's frame under the cylinder frame (`0x006438ee`).
+The Rotate, Scale and Position setters call `0x00643b90`, which
+rebuilds that frame as row-vector `S * Rx * Ry * Rz * T`. Yaobow now
+transforms the local cylinder vertices with the complete object frame
+instead of folding yaw and X/Y scale into the mesh generator. This
+preserves parent rotations and independently scales the two radial
+axes. The regression compares mesh vertices under nested pitch, roll
+and nonuniform scales with a native frame probe that substitutes the
+RenderWare frame setters and executes the original attachment,
+synchronization and scalar multiply. Cylinder tessellation, local
+dimension bounds, UVs and materials are outside this transform change.
+
 ### EFT DecressTask particle emission controls
 
 Clean-room inspection of the owned `pal4_dump.exe` establishes that
