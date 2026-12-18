@@ -2105,10 +2105,7 @@ impl BattlePresentationHost {
         Ok(id)
     }
 
-    pub(crate) fn queue_ready_trial_enemies(
-        &mut self,
-        data: &crate::openpal3::loaders::stats::StatsData,
-    ) -> Result<()> {
+    fn queue_ready_trial_enemies(&mut self) -> Result<()> {
         if !self.entry_finished
             || !self.turns_allowed
             || self.round_limit_reached
@@ -2116,6 +2113,9 @@ impl BattlePresentationHost {
         {
             return Ok(());
         }
+        let Some((data, _)) = self.trial_casting.as_ref() else {
+            return Ok(());
+        };
         let ready: Vec<_> = self
             .commands
             .ready_actors()
@@ -2129,9 +2129,6 @@ impl BattlePresentationHost {
                 && self.casts[source].is_none()
                 && self.arena.actor_at_rest(source)?
             {
-                if self.trial_casting.is_none() {
-                    bail!("Trial offensive AI has not been admitted");
-                }
                 let role = self
                     .commands
                     .battle()
@@ -2346,6 +2343,17 @@ impl BattlePresentationHost {
                 }
                 report.entry_finished = true;
                 return Ok(report);
+            }
+            // PAL3 0x513060 runs the ready-actor callback (0x513840) before
+            // stage movement (0x4fc0a0). A pending approach must not move
+            // the target before the enemy samples its position this frame.
+            // A turn-triggered summon has no arena entity until trial handoff.
+            if !report
+                .turns
+                .as_ref()
+                .is_some_and(|turns| turns.turns.iter().any(|turn| turn.summoned.is_some()))
+            {
+                self.queue_ready_trial_enemies()?;
             }
             self.advance_presentations(delta_sec, &mut report)?;
             if report.escaped {

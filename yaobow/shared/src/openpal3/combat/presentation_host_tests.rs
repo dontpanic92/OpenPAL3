@@ -132,6 +132,63 @@ fn shipped_overlapping_melees_keep_a_surviving_enemy_visible_and_return_it_to_re
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH for shipped melee animations"]
+fn shipped_ready_enemy_attacks_before_the_party_leaves_its_rest_position() {
+    use super::super::{battle::AttackOutcome, timeline::READY_THRESHOLD};
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let mut host = Box::new(live_admission_host(assets.clone(), 0, 0));
+    host.enable_trial_casting(&assets).unwrap();
+    let battle = host.commands.battle_mut_for_test();
+    for slot in [4, 10] {
+        let actor = battle.actor_mut_for_test(slot).unwrap();
+        actor.vitals.enabled = false;
+        actor.vitals.removed = true;
+    }
+    battle.timeline_mut().set_progress(5, 0, 0, false);
+    host.queue_attack_command(0, 5).unwrap();
+    let mut terminal = BattleTerminal::new(Default::default());
+    // Let the party enqueue its approach, but make the enemy ready before
+    // the frame that actually moves the target out of rest range.
+    host.advance_trial(1. / 60., &mut terminal).unwrap();
+    host.arena.scene.update(1. / 60.);
+    assert!(host.melees[0].is_some());
+    assert!(host.arena.actor_at_rest(0).unwrap());
+    host.commands
+        .battle_mut_for_test()
+        .timeline_mut()
+        .set_progress(5, READY_THRESHOLD, 0, false);
+    let mut overlapped = false;
+    let mut missed = false;
+    for _ in 0..180 {
+        let step = host.advance_trial(1. / 60., &mut terminal).unwrap();
+        overlapped |= host.melees[0].is_some() && host.melees[5].is_some();
+        missed |= step.melees.iter().any(|(slot, melee)| {
+            *slot == 5
+                && melee.hits.iter().any(|hit| {
+                    hit.outcome == AttackOutcome::Miss && !host.arena.actor_at_rest(0).unwrap()
+                })
+        });
+        if missed {
+            break;
+        }
+        host.arena.scene.update(1. / 60.);
+    }
+    assert!(
+        overlapped,
+        "a ready enemy should attack during party travel"
+    );
+    assert!(missed, "the attack should miss the displaced party member");
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH for shipped melee animations"]
 fn shipped_melee_checks_both_sides_rest_distance_at_the_hit_marker() {
     use super::super::battle::AttackOutcome;
 

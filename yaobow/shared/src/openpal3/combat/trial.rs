@@ -344,8 +344,6 @@ impl ActiveTrial {
                     return Ok(None);
                 }
             } else {
-                self.host
-                    .queue_ready_trial_enemies(&state.asset_mgr().stats_data())?;
                 self.host.draw_trial_ui(ui, &self.names);
                 #[cfg(not(vita))]
                 if let Some(engine) = state.rendering_engine() {
