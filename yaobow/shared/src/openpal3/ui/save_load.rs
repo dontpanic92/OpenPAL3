@@ -14,6 +14,7 @@ pub(super) struct BrowserKeys {
     pub left: bool,
     pub right: bool,
     pub confirm: bool,
+    pub space: bool,
     pub cancel: bool,
 }
 
@@ -25,6 +26,7 @@ impl BrowserKeys {
             left: input.key_pressed(Key::Left as i32),
             right: input.key_pressed(Key::Right as i32),
             confirm: input.key_pressed(Key::Enter as i32),
+            space: input.key_pressed(Key::Space as i32),
             cancel: input.key_pressed(Key::Escape as i32),
         }
     }
@@ -339,7 +341,7 @@ impl Browser {
         });
         let enabled = self.selected < 99 && slots.status(self.selected) == 1;
         for (id, x, name) in [(109, 98., "load"), (110, 548., "scjd")] {
-            let over = interactive && p.over(x, 523., 118., 33.);
+            let over = interactive && enabled && p.over(x, 523., 118., 33.);
             c.blit(
                 &format!(
                     "{ROOT}{name}{}.tga",
@@ -353,11 +355,6 @@ impl Browser {
             if interactive && p.button(&mut self.held, id, over) {
                 self.activate(self.selected);
                 self.deleting = id == 110;
-                if self.selected == 99 {
-                    self.confirmation = 0;
-                    self.notice = true;
-                    self.feedback = "此存档不可读取或删除".into();
-                }
             }
         }
         let back = interactive && p.over(745., 537., 56., 63.);
@@ -407,13 +404,14 @@ impl Browser {
         let top = if standalone { 62. } else { 40. };
         let bottom = if standalone { 526. } else { 500. };
         let keys = std::mem::take(&mut self.keys);
+        let confirm_modal = keys.confirm || (!self.pal3 && keys.space);
         let was_modal = self.is_modal();
         let mut action = 0;
         let mut consumed = false;
         if !blocked {
             if was_modal {
-                if keys.confirm || (keys.cancel && !self.notice) {
-                    if keys.confirm && !self.notice {
+                if confirm_modal || (keys.cancel && !self.notice) {
+                    if confirm_modal && !self.notice {
                         if self.deleting {
                             self.delete_requested = self.confirmation;
                         } else {
@@ -425,7 +423,7 @@ impl Browser {
                     self.feedback.clear();
                     self.held = -1;
                 }
-                consumed = keys.confirm || keys.cancel;
+                consumed = confirm_modal || keys.cancel;
             } else if keys.cancel {
                 action = -1;
                 consumed = true;
@@ -1261,17 +1259,10 @@ mod tests {
             frame(&c, &mut browser, 0., 0., 0);
         }
         assert_eq!((browser.selected, browser.first), (99, 94));
-        frame(&c, &mut browser, 150., 540., 1);
-        assert_eq!(frame(&c, &mut browser, 150., 540., -1), 0);
-        assert!(
-            browser.notice,
-            "the reserved slot cannot be loaded despite valid metadata"
-        );
-        browser.keys.cancel = true;
-        assert_eq!(frame(&c, &mut browser, 0., 0., 0), 0);
-        assert!(browser.notice, "Escape is swallowed by a one-button notice");
-        browser.keys.confirm = true;
-        frame(&c, &mut browser, 0., 0., 0);
+        for x in [150., 600.] {
+            frame(&c, &mut browser, x, 540., 1);
+            assert_eq!(frame(&c, &mut browser, x, 540., -1), 0);
+        }
         assert!(!browser.is_modal());
         browser.keys.left = true;
         frame(&c, &mut browser, 0., 0., 0);
@@ -1287,6 +1278,78 @@ mod tests {
         frame(&c, &mut browser, 95., 60., 1);
         frame(&c, &mut browser, 95., 60., -1);
         assert_eq!((browser.selected, browser.first), (1, 0));
+    }
+
+    #[test]
+    fn browser_modal_space_is_pal3a_only_and_never_activates_a_background_row() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let c = Canvas::fitted(&ui, None).unwrap();
+        for pal3 in [true, false] {
+            let mut browser = Browser::new(pal3);
+            browser.begin(
+                ComRc::from_object(Slots(if pal3 { 36 } else { 99 }, 1)),
+                false,
+            );
+            browser.keys.space = true;
+            assert_eq!(frame(&c, &mut browser, 0., 0., 0), 0);
+            assert!(!browser.is_modal(), "Space is not a load shortcut");
+            browser.activate(1);
+            browser.keys.space = true;
+            assert_eq!(frame(&c, &mut browser, 100., 100., 1), i32::from(!pal3));
+            assert_eq!(browser.is_modal(), pal3);
+            assert_eq!(
+                browser.held, -1,
+                "modal input must not arm a background control"
+            );
+            browser.keys.cancel = true;
+            frame(&c, &mut browser, 0., 0., 0);
+            browser.activate(2);
+            browser.keys.space = true;
+            browser.keys.cancel = true;
+            assert_eq!(frame(&c, &mut browser, 0., 0., 0), 0);
+            assert_eq!(browser.notice, pal3, "Escape alone cannot dismiss a notice");
+            browser.keys.confirm = true;
+            frame(&c, &mut browser, 0., 0., 0);
+            browser.activate(1);
+            browser.keys.space = true;
+            browser.keys.cancel = true;
+            assert_eq!(
+                frame(&c, &mut browser, 0., 0., 0),
+                i32::from(!pal3),
+                "PAL3A Space, like Enter, takes priority over Escape"
+            );
+            assert!(!browser.is_modal());
+        }
+    }
+
+    #[test]
+    fn pal3a_disabled_actions_are_inert_including_a_slot_change_during_a_press() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let c = Canvas::fitted(&ui, None).unwrap();
+        let mut browser = Browser::new(false);
+        for slot in [2, 3, 99] {
+            browser.begin(ComRc::from_object(Slots(99, slot)), false);
+            for x in [150., 600.] {
+                frame(&c, &mut browser, x, 540., 1);
+                assert_eq!(frame(&c, &mut browser, x, 540., -1), 0);
+                assert!(
+                    !browser.is_modal(),
+                    "disabled actions must not open a notice"
+                );
+                assert_eq!(browser.delete_requested, 0);
+            }
+        }
+        for x in [150., 600.] {
+            browser.begin(ComRc::from_object(Slots(99, 1)), false);
+            frame(&c, &mut browser, x, 540., 1);
+            browser.keys.down = true;
+            assert_eq!(frame(&c, &mut browser, x, 540., -1), 0);
+            assert_eq!(browser.selected, 2);
+            assert!(!browser.is_modal());
+            assert_eq!(browser.delete_requested, 0);
+        }
     }
 
     #[test]

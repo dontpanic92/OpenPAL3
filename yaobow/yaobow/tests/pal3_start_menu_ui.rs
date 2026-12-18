@@ -743,23 +743,35 @@ fn native_cover_load_browser_and_deferred_load_failures() {
         if kind == CoverKind::Pal3 {
             cover_key(&native, Key::Down);
             cover_key(&native, Key::Enter);
-        } else {
-            cover_click(&native, 100., 170.);
-            cover_click(&native, 150., 540.);
-        }
-        cover_key(&native, Key::Escape);
-        assert!(
-            native.recorder.calls.borrow().iter().any(|call| matches!(
-                call, UiCall::TextAt { s, .. } if s.contains("损坏")
-            )),
-            "Escape must not dismiss an invalid-slot notice"
-        );
-        cover_key(&native, Key::Enter);
-        if kind == CoverKind::Pal3 {
+            cover_key(&native, Key::Escape);
+            assert!(
+                native.recorder.calls.borrow().iter().any(|call| matches!(
+                    call, UiCall::TextAt { s, .. } if s.contains("损坏")
+                )),
+                "Escape must not dismiss an invalid-slot notice"
+            );
+            cover_key(&native, Key::Enter);
             cover_key(&native, Key::Up);
             cover_key(&native, Key::Enter);
         } else {
+            cover_click(&native, 100., 170.);
+            cover_click(&native, 150., 540.);
+            assert!(
+                !native.recorder.calls.borrow().iter().any(|call| matches!(
+                    call, UiCall::TextAt { s, .. } if s.contains("读取存档")
+                )),
+                "PAL3A disabled actions must not open a modal"
+            );
             cover_key(&native, Key::Left);
+            for key in [Key::Enter, Key::Space] {
+                cover_key(&native, key);
+                assert!(
+                    !native.recorder.calls.borrow().iter().any(|call| matches!(
+                        call, UiCall::TextAt { s, .. } if s.contains("读取存档")
+                    )),
+                    "neither key loads a PAL3A row without clicking Load"
+                );
+            }
             cover_click(&native, 150., 540.);
         }
         assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
@@ -773,7 +785,14 @@ fn native_cover_load_browser_and_deferred_load_failures() {
         } else {
             cover_click(&native, 150., 540.);
         }
-        cover_key(&native, Key::Enter);
+        cover_key(
+            &native,
+            if kind == CoverKind::Pal3 {
+                Key::Enter
+            } else {
+                Key::Space
+            },
+        );
         assert!(
             native.calls.loads.borrow().is_empty(),
             "load is deferred outside render"
@@ -816,7 +835,7 @@ fn native_pal3a_delete_is_confirmed_deferred_and_refreshes_the_browser_without_l
     cover_update(&native);
     assert!(native.calls.deletes.borrow().is_empty());
     cover_click(&native, 600., 540.);
-    cover_click(&native, 320., 290.);
+    cover_key(&native, Key::Space);
     assert!(
         native.calls.deletes.borrow().is_empty(),
         "no filesystem mutation during render"
@@ -833,11 +852,13 @@ fn native_pal3a_delete_is_confirmed_deferred_and_refreshes_the_browser_without_l
         "refreshing the snapshot disables the deleted slot"
     );
     cover_click(&native, 150., 540.);
-    cover_key(&native, Key::Escape);
-    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
-        call, UiCall::TextAt { s, .. } if s.contains("空存档")
-    )));
-    cover_key(&native, Key::Enter);
+    assert!(
+        native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == cover_sprite_id("ui/GameMainUI/System/load3.tga")
+        )),
+        "disabled clicks leave the browser visible without a notice"
+    );
     cover_key(&native, Key::Escape);
     cover_click(&native, 200., 40.);
     assert!(cover_update(&native));
