@@ -8508,8 +8508,14 @@ queue a damage number. The joint notification records the participants
 (`0x0054c250`) and its continuation starts a QuickAttack
 (`0x0054c2f0..0x0054c311`), not another numeric popup. Yaobow retains
 the follow-up cues but no longer repeats the attack number in them.
-Ordinary-hit event ordering, popup stacking and live camera framing
-remain separate from this verified distinction.
+The ordinary physical hit and its reflect are separate HP adjustments
+(`0x005571ef`, `0x00557223`); a protection/block hit similarly adjusts
+the protector's HP at `0x00557440`. The resource listener creates one
+number per HP-loss notification and inserts it in the actor's queue
+(`0x0053fc48..0x0053fce2`). Yaobow routes the primary physical HP loss
+to its delayed impact cue exactly once and presents independent HP
+losses separately, even on an actor with a pending hit. Popup stacking
+and live camera framing remain open.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

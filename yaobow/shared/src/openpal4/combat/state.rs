@@ -886,6 +886,8 @@ pub enum CombatEvent {
         target: CombatantId,
         delta: i32,
         new_hp: i32,
+        /// The primary physical hit is presented by the following `AttackPerformed`.
+        attack_impact: bool,
     },
     MpChanged {
         target: CombatantId,

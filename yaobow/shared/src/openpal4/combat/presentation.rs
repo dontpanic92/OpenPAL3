@@ -901,6 +901,7 @@ impl CombatPresentation {
         let mut last_offensive_item_caster: Option<CombatantId> = None;
         let mut last_offensive_item_target_ef: Option<(&'static str, &'static str)> = None;
         let mut last_offensive_item_hit_targets: Vec<CombatantId> = Vec::new();
+        let mut attack_hp_target = None;
         for (ev_idx, ev) in events.iter().enumerate() {
             match ev {
                 CombatEvent::WaveStarted {
@@ -952,6 +953,7 @@ impl CombatPresentation {
                     ..
                 } => {
                     let effective_target = protected_by.unwrap_or(*target);
+                    let show_damage = attack_hp_target.take() == Some(effective_target);
                     if let Some(protector) = *protected_by {
                         self.trigger_protect_dash(protector, *target);
                         // Native `ae_protect_action` (`pal4_dump.exe` `0x53f6a0..0x53f703`):
@@ -1026,12 +1028,14 @@ impl CombatPresentation {
                         } else {
                             [1.0, 0.95, 0.85, 0.85]
                         };
-                        let label = if *crit {
-                            format!("暴击 -{}", damage)
+                        let popup = if !show_damage {
+                            None
+                        } else if *crit {
+                            Some((format!("暴击 -{}", damage), PopupKind::Crit))
                         } else if *blocked {
-                            format!("格挡 -{}", damage)
+                            Some((format!("格挡 -{}", damage), PopupKind::Damage))
                         } else {
-                            format!("-{}", damage)
+                            Some((format!("-{}", damage), PopupKind::Damage))
                         };
                         let authored_eft = if *crit {
                             Some(("EFF3".to_string(), String::new(), effective_target))
@@ -1050,14 +1054,7 @@ impl CombatPresentation {
                             wait_for_eft_atk: false,
                             target_id: effective_target,
                             react_clip: Some(native_reaction_clip(true, *blocked)),
-                            popup: Some((
-                                label,
-                                if *crit {
-                                    PopupKind::Crit
-                                } else {
-                                    PopupKind::Damage
-                                },
-                            )),
+                            popup,
                             vfx: Some((VfxKind::SlashImpact, slash_rgba, 0.38)),
                             effect_3d: Some((Effect3DKind::ImpactRing, 36.0, 0.45)),
                             authored_eft,
@@ -1395,7 +1392,12 @@ impl CombatPresentation {
                         }
                     }
                 }
-                CombatEvent::HpChanged { target, delta, .. } => {
+                CombatEvent::HpChanged {
+                    target,
+                    delta,
+                    attack_impact,
+                    ..
+                } => {
                     if let (Some(caster), Some((target_ef, target_bind))) =
                         (last_spell_caster, &last_spell_target_ef)
                     {
@@ -1455,73 +1457,55 @@ impl CombatPresentation {
                         );
                         self.spawn_3d_effect(Effect3DKind::HealDome, *target, 4.0, 0.90);
                     } else if *delta < 0 {
-                        // Damage from AttackPerformed/JointAttack/CounterAttack already queued a
-                        // hit cue; only add here for spell/stunt/item/poison damage when no
-                        // immediate popup or pending hit cue already exists for this target.
-                        let already = self
-                            .popups
-                            .iter()
-                            .any(|p| p.target_id == Some(*target) && p.age < 0.05)
-                            || self
-                                .pending_hit_cues
-                                .iter()
-                                .any(|c| c.target_id == *target && c.popup.is_some());
-                        if !already {
-                            if let Some(caster) = last_spell_caster {
-                                if caster != *target {
-                                    self.spawn_3d_effect_between(
-                                        Effect3DKind::SpellOrb,
-                                        caster,
-                                        *target,
-                                        42.0,
-                                        45.0,
-                                        0.62,
-                                    );
-                                }
-                            }
-                            let mut sfx = Vec::new();
-                            if let Some(w) = self.resolve_wounded_sfx(*target, sim, catalog) {
-                                sfx.push(w);
-                            }
-                            if last_action_hit_delay > 0.0 || last_action_wait_eft_atk {
-                                self.pending_hit_cues.push(PendingHitCue {
-                                    delay_sec: last_action_hit_delay,
-                                    wait_for_eft_atk: last_action_wait_eft_atk,
-                                    target_id: *target,
-                                    react_clip: Some(self.hurt_clip_for(*target)),
-                                    popup: Some((format!("{}", delta), PopupKind::Damage)),
-                                    vfx: Some((
-                                        VfxKind::SlashImpact,
-                                        [1.0, 0.38, 0.28, 0.85],
-                                        0.42,
-                                    )),
-                                    effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.58)),
-                                    authored_eft: None,
-                                    screen_flash: None,
-                                    sfx_candidates: sfx,
-                                });
-                            } else {
-                                let hurt_clip = self.hurt_clip_for(*target);
-                                self.play_actor_clip(
+                        if *attack_impact {
+                            attack_hp_target = Some(*target);
+                            continue;
+                        }
+                        if let Some(caster) = last_spell_caster {
+                            if caster != *target {
+                                self.spawn_3d_effect_between(
+                                    Effect3DKind::SpellOrb,
+                                    caster,
                                     *target,
-                                    hurt_clip,
-                                    Pal4ActorAnimationConfig::OneTime,
+                                    42.0,
+                                    45.0,
+                                    0.62,
                                 );
-                                self.push_popup(
-                                    *target,
-                                    format!("{}", delta),
-                                    PopupKind::Damage,
-                                    sim,
-                                );
-                                self.push_vfx(
-                                    *target,
-                                    VfxKind::SlashImpact,
-                                    [1.0, 0.38, 0.28, 0.85],
-                                    0.42,
-                                    sim,
-                                );
-                                self.spawn_3d_effect(Effect3DKind::ImpactRing, *target, 38.0, 0.58);
                             }
+                        }
+                        let mut sfx = Vec::new();
+                        if let Some(w) = self.resolve_wounded_sfx(*target, sim, catalog) {
+                            sfx.push(w);
+                        }
+                        if last_action_hit_delay > 0.0 || last_action_wait_eft_atk {
+                            self.pending_hit_cues.push(PendingHitCue {
+                                delay_sec: last_action_hit_delay,
+                                wait_for_eft_atk: last_action_wait_eft_atk,
+                                target_id: *target,
+                                react_clip: Some(self.hurt_clip_for(*target)),
+                                popup: Some((format!("{}", delta), PopupKind::Damage)),
+                                vfx: Some((VfxKind::SlashImpact, [1.0, 0.38, 0.28, 0.85], 0.42)),
+                                effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.58)),
+                                authored_eft: None,
+                                screen_flash: None,
+                                sfx_candidates: sfx,
+                            });
+                        } else {
+                            let hurt_clip = self.hurt_clip_for(*target);
+                            self.play_actor_clip(
+                                *target,
+                                hurt_clip,
+                                Pal4ActorAnimationConfig::OneTime,
+                            );
+                            self.push_popup(*target, format!("{}", delta), PopupKind::Damage, sim);
+                            self.push_vfx(
+                                *target,
+                                VfxKind::SlashImpact,
+                                [1.0, 0.38, 0.28, 0.85],
+                                0.42,
+                                sim,
+                            );
+                            self.spawn_3d_effect(Effect3DKind::ImpactRing, *target, 38.0, 0.58);
                         }
                     }
                 }
@@ -4484,7 +4468,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn follow_up_notifications_do_not_add_another_damage_number() {
+    fn attack_impact_owns_its_number_without_hiding_other_hp_losses() {
         use super::super::catalog::MonsterDefinition;
         use super::super::state::{BattleConfig, Combatant};
         use crate::openpal4::gameplay::GameplayCatalog;
@@ -4524,6 +4508,12 @@ mod tests {
                 CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
             presentation.on_events(
                 &[
+                    CombatEvent::HpChanged {
+                        target: 2,
+                        delta: -28,
+                        new_hp: 72,
+                        attack_impact: true,
+                    },
                     CombatEvent::AttackPerformed {
                         attacker: 1,
                         target: 2,
@@ -4535,6 +4525,12 @@ mod tests {
                         reflect_damage: 0,
                     },
                     follow_up,
+                    CombatEvent::HpChanged {
+                        target: 2,
+                        delta: -17,
+                        new_hp: 55,
+                        attack_impact: false,
+                    },
                 ],
                 &sim,
                 &catalog,
@@ -4545,6 +4541,13 @@ mod tests {
                 .filter_map(|cue| cue.popup.as_ref().map(|(text, _)| text.as_str()))
                 .collect();
             assert_eq!(numbers, ["-28"]);
+            let immediate: Vec<_> = presentation
+                .popups
+                .iter()
+                .filter(|popup| popup.target_id == Some(2))
+                .map(|popup| popup.text.as_str())
+                .collect();
+            assert_eq!(immediate, ["-17"]);
         }
     }
 

@@ -354,6 +354,7 @@ fn execute_single_skill(
                                         target: tid,
                                         delta: 1,
                                         new_hp: t.hp,
+                                        attack_impact: false,
                                     });
                                 }
                             }

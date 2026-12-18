@@ -1477,7 +1477,7 @@ impl BattleSimulation {
         // 2. Protect interception (`0x005570aa`, `[esi+0x48] != 0`) unconditionally executes Block
         // (`0x00557410`): protector takes 1 HP (`vtable[+0x54](7, -1)`), skipping crit/miss/rage/reflect/counter.
         if protected_by.is_some() {
-            let _ = self.apply_damage(effective_target_id, 1, Some(attacker_id), events);
+            self.apply_attack_damage(effective_target_id, 1, attacker_id, events);
             if target.side == CombatSide::Player {
                 self.prize_tracker.record(PrizeCategory::FendOff);
             }
@@ -1512,7 +1512,7 @@ impl BattleSimulation {
                 && !target.cannot_act()
                 && roll_block(target.effective_fend_off(), &mut self.rng);
             if blocked {
-                let _ = self.apply_damage(effective_target_id, 1, Some(attacker_id), events);
+                self.apply_attack_damage(effective_target_id, 1, attacker_id, events);
                 if target.side == CombatSide::Player {
                     self.prize_tracker.record(PrizeCategory::FendOff);
                 }
@@ -1586,10 +1586,10 @@ impl BattleSimulation {
             }
             false
         } else {
-            self.apply_damage(
+            self.apply_attack_damage(
                 effective_target_id,
                 dmg_out.target_damage,
-                Some(attacker_id),
+                attacker_id,
                 events,
             )
         };
@@ -2366,6 +2366,7 @@ impl BattleSimulation {
             target: target_id,
             delta,
             new_hp: max_hp,
+            attack_impact: false,
         });
         tgt.statuses.retain(|s| {
             let remove = s.skill_id == 7432;
@@ -2397,6 +2398,27 @@ impl BattleSimulation {
         attacker_id: Option<CombatantId>,
         events: &mut Vec<CombatEvent>,
     ) -> bool {
+        self.apply_hp_change_inner(target_id, delta, attacker_id, false, events)
+    }
+
+    fn apply_attack_damage(
+        &mut self,
+        target_id: CombatantId,
+        damage: i32,
+        attacker_id: CombatantId,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
+        self.apply_hp_change_inner(target_id, -damage, Some(attacker_id), true, events)
+    }
+
+    fn apply_hp_change_inner(
+        &mut self,
+        target_id: CombatantId,
+        delta: i32,
+        attacker_id: Option<CombatantId>,
+        attack_impact: bool,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
         let Some(tgt) = self.combatant_mut(target_id) else {
             return false;
         };
@@ -2408,6 +2430,7 @@ impl BattleSimulation {
             target: target_id,
             delta,
             new_hp,
+            attack_impact,
         });
         if was_alive && new_hp <= 0 {
             if self.try_auto_revive(target_id, events) {
@@ -2486,6 +2509,7 @@ impl BattleSimulation {
                                 target: actor_id,
                                 delta: applied,
                                 new_hp: c.hp,
+                                attack_impact: false,
                             });
                         }
                     }
@@ -2544,6 +2568,7 @@ impl BattleSimulation {
                                 target: actor_id,
                                 delta: applied,
                                 new_hp: c.hp,
+                                attack_impact: false,
                             });
                         }
                     }
@@ -4109,6 +4134,19 @@ mod tests {
                 ..
             } if *reflect_damage > 0
         )));
+        let hp_losses: Vec<_> = melee_ev
+            .iter()
+            .filter_map(|event| match event {
+                CombatEvent::HpChanged {
+                    target,
+                    delta,
+                    attack_impact,
+                    ..
+                } if *delta < 0 => Some((*target, *attack_impact)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hp_losses, [(1, true), (0, false)]);
 
         // 3. Joint Attack (`flag3 = 1` at `0x0054c2f8`) skips Block (`0x5570ea`),
         // skips Miss (`0x557145`), and bypasses Defend halving (`0x57c334`/`0x57c5c4`).
