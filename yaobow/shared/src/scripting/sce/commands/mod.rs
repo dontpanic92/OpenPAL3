@@ -7,6 +7,7 @@ mod camera_move;
 mod camera_rotate;
 mod camera_set;
 mod camera_tween;
+mod climb;
 mod cmp;
 mod combat;
 mod dlg;
@@ -79,6 +80,7 @@ pub use camera_move::SceCommandCameraMove;
 pub use camera_rotate::SceCommandCameraRotate;
 pub use camera_set::SceCommandCameraSet;
 pub(crate) use camera_tween::SceCommandCameraTween;
+pub(crate) use climb::SceCommandClimb;
 pub(crate) use object_move::SceCommandObjectMove;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ScalarOperand {

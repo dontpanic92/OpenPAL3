@@ -8085,6 +8085,71 @@ fn scripted_ladder_uses_the_world_interaction_and_respects_activity() {
     assert_eq!(scene.interact_world(0, &position, 0), None);
 }
 
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_scripted_climb_releases_at_height_without_a_ladder_exit() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let root = assets.load_scn("m08", "1a");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let player = scene.get_role_entity(0).unwrap();
+    let controller = super::RoleController::get_role_controller(player.clone()).unwrap();
+    let controller = controller.inner::<super::RoleController>();
+    controller.set_active(true);
+    player.load();
+    let mut start = Vec3::new(-778.6038, 0., 53.642944);
+    start.y = scene.nav().role_ground_height(0, &start) + 1.;
+    player.transform().borrow_mut().set_position(&start);
+    controller.sync_external_position(start);
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+    assert_eq!(scene.interact_world(0, &start, 0), Some(Some(113)));
+    assert!(!scene.begin_script_climb(player.clone(), 250, 1));
+    assert!(scene.begin_script_climb(player.clone(), 6, 1));
+    let anchor_z = start.z + 24.;
+    assert!(!scene.script_live_cell(0, 13, 38).unwrap().unwrap().walkable);
+    let at = || player.transform().borrow().position();
+    scene.update_mechanisms(0.5);
+    let approach_end = at();
+    assert!(approach_end.z > anchor_z + 1.);
+    scene.update_mechanisms(0.01);
+    assert_eq!(
+        (at().x, at().y, at().z),
+        (approach_end.x, approach_end.y, approach_end.z)
+    );
+
+    let dt = 1. / 60.;
+    let mut step_count = 0;
+    for _ in 0..300 {
+        let before = at();
+        let was_climbing = controller.active_animation_name() == "c05";
+        scene.update_mechanisms(dt);
+        player.update(dt);
+        let after = at();
+        if was_climbing {
+            assert_eq!((after.x, after.z), (before.x, before.z));
+            assert!((after.y - before.y - 40. * dt).abs() < 0.001);
+            step_count += 1;
+        }
+        if !scene.climb_in_progress() {
+            break;
+        }
+    }
+    assert!(!scene.climb_in_progress());
+    assert!(step_count > 15);
+    assert_eq!(controller.nav_layer(), 0);
+    assert!(at().y > start.y + 10.);
+    assert_eq!((at().x, at().z), (approach_end.x, approach_end.z));
+}
+
 fn scene(nodes: Vec<ScnNode>) -> ScnScene {
     scene_with_nav(
         nodes,

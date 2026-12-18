@@ -952,10 +952,19 @@ impl SceProcContext {
             72 => {
                 command!(self, SceCommandRoleEmote, role: i32, id: i32)
             }
-            74 => {
-                // Climb
-                nop_command!(self, Climb, i32, i32)
+            74 if self.native_pal3 || pal3a => {
+                let mut operand = |mask| {
+                    if access_local_var & mask != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                };
+                let direction = operand(2);
+                let object = operand(1);
+                Some(Box::new(SceCommandClimb::new(object, direction)))
             }
+            74 => nop_command!(self, Climb, i32, i32),
             76 => {
                 // DlgTime
                 command!(self, SceCommandDlgTime, text: string)
@@ -1380,6 +1389,54 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn scripted_climb_decodes_in_stack_order_and_blocks_following_commands() {
+        for (encoded, description) in [
+            (
+                &[74, 0, 0, 0, 1, 0, 0, 0, 6, 0, 0, 0][..],
+                "SceCommandClimb { object: Literal(6), direction: Literal(1), waiting: false }",
+            ),
+            (
+                &[74, 0, 2, 0, 3, 0, 6, 0, 0, 0][..],
+                "SceCommandClimb { object: Literal(6), direction: Variable(3), waiting: false }",
+            ),
+        ] {
+            let mut inst = encoded.to_vec();
+            inst.extend([2, 0, 0, 0, 2, 0, 0, 0]);
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 113,
+                    offset: 0,
+                    name: "test".into(),
+                }],
+                procs: HashMap::from([(
+                    113,
+                    SceProc {
+                        id: 113,
+                        name: "test".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            for pal3a in [false, true] {
+                let mut context = SceProcContext::new_from_id(sce.clone(), 113);
+                if !pal3a {
+                    context.enable_native_pal3();
+                }
+                let cmd = context.decode_next_cmd(pal3a).unwrap();
+                assert_eq!(cmd.debug(), description);
+                assert!(cmd.blocks_script());
+                assert_eq!(
+                    context.decode_next_cmd(pal3a).unwrap().debug(),
+                    "SceCommandScriptRunMode { mode: Literal(2) }"
+                );
+                assert!(context.proc_completed());
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]
@@ -2108,6 +2165,12 @@ impl SceExecutionContext {
 
     pub fn jump_to(&mut self, addr: u32) {
         self.active_proc_context_mut().unwrap().jump_to(addr);
+    }
+
+    pub(super) fn finish_current_proc(&mut self) {
+        if let Some(context) = self.active_proc_context_mut() {
+            context.program_counter = context.sce.procs[&context.proc_id].inst.len();
+        }
     }
 
     pub fn set_local(&mut self, var: i16, value: i32) {

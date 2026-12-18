@@ -3024,9 +3024,31 @@ impl ScnScene {
         } else {
             (node.ladder_nav_coord2, a)
         };
-        let start = self.nav.role_cell(layer, &position)?;
-        let visible = self
-            .script_live_line_visible(layer, start, source)
+        if !self.climb_line_visible(layer, position, source) {
+            return None;
+        }
+        let ascending = target.y > position.y;
+        self.start_climb(
+            player.clone(),
+            controller,
+            node,
+            ascending,
+            ClimbGoal::Exit {
+                target,
+                layer: if switch_layer {
+                    usize::from(ascending)
+                } else {
+                    layer
+                },
+            },
+        )
+    }
+
+    fn climb_line_visible(&self, layer: usize, position: Vec3, source: (i32, i32)) -> bool {
+        let Some(start) = self.nav.role_cell(layer, &position) else {
+            return false;
+        };
+        self.script_live_line_visible(layer, start, source)
             .unwrap_or_else(|_| {
                 script_line_visible(start, source, |(x, z)| {
                     let point = self.nav.get(layer, x, z)?;
@@ -3035,16 +3057,101 @@ impl ScnScene {
                         None,
                     ))
                 })
-            });
-        if !visible {
-            return None;
-        }
+            })
+    }
+
+    fn climb_facing(node: &ScnNode) -> Vec3 {
         let yaw = (node.rotation + 180.).to_radians();
         let (sin, cos) = yaw.sin_cos();
-        let facing = Vec3::new(sin, 0., cos);
-        // Only the approach uses the model anchor; the exit goes to the opposite NAV cell.
-        let anchor = Vec3::new(node.position.x - 24. * sin, 0., node.position.z - 24. * cos);
-        let ascending = target.y > position.y;
+        Vec3::new(sin, 0., cos)
+    }
+
+    fn climb_anchor(node: &ScnNode, facing: Vec3) -> Vec3 {
+        Vec3::new(
+            node.position.x - 24. * facing.x,
+            0.,
+            node.position.z - 24. * facing.z,
+        )
+    }
+
+    fn script_climb_can_snap(&self, layer: usize, target: Vec3) -> bool {
+        let Some((x, z)) = self.nav.role_cell(layer, &target) else {
+            return false;
+        };
+        match self.script_live_cell(layer, x, z) {
+            Ok(cell) => cell.is_some_and(|cell| cell.walkable),
+            Err(_) => self
+                .nav
+                .get(layer, x, z)
+                .is_some_and(|point| point.distance_to_border > 1),
+        }
+    }
+
+    pub(crate) fn begin_script_climb(
+        &self,
+        player: ComRc<IEntity>,
+        id: u16,
+        direction: i32,
+    ) -> bool {
+        let Some((slot, node)) = self
+            .scn_file
+            .nodes
+            .iter()
+            .enumerate()
+            .find(|(_, node)| node.index == id)
+        else {
+            return false;
+        };
+        let Some(owner) = RoleController::get_role_controller(player.clone()) else {
+            return false;
+        };
+        let controller = owner.inner::<RoleController>();
+        let position = player.transform().borrow().position();
+        let layer = controller.nav_layer();
+        let facing = Self::climb_facing(node);
+        let anchor = Self::climb_anchor(node, facing);
+        let distance = (position.x - anchor.x).hypot(position.z - anchor.z);
+        if distance > 60.
+            && !self
+                .nav
+                .role_cell(layer, &anchor)
+                .is_some_and(|cell| self.climb_line_visible(layer, position, cell))
+        {
+            self.mechanism_notices.borrow_mut().push("距离太远".into());
+            return false;
+        }
+        let height = self.script_object_models.borrow()[slot]
+            .as_ref()
+            .and_then(|model| model.bounds.as_ref())
+            .map_or(0., |bounds| bounds.size.y);
+        // State 8 finishes on strict displacement from ground, without an exit route.
+        self.start_climb(
+            player,
+            controller,
+            node,
+            direction == 1,
+            ClimbGoal::Displacement {
+                limit: (height * 0.6).min(100.),
+                ground: self.nav.role_ground_height(layer, &position),
+            },
+        )
+        .is_some()
+    }
+
+    fn start_climb(
+        &self,
+        player: ComRc<IEntity>,
+        controller: &RoleController,
+        node: &ScnNode,
+        ascending: bool,
+        goal: ClimbGoal,
+    ) -> Option<()> {
+        if self.climb_in_progress() || !controller.is_active() {
+            return None;
+        }
+        let facing = Self::climb_facing(node);
+        let anchor = Self::climb_anchor(node, facing);
+        let position = player.transform().borrow().position();
         let physical = Vec3::new(position.x, 0., position.z);
         let approach = ScriptStraight::request(physical, anchor).ok()?;
         controller.stop_script_work();
@@ -3053,14 +3160,9 @@ impl ScnScene {
             controller.walk();
         }
         *self.climb.borrow_mut() = Some(LadderClimb {
-            player: player.clone(),
-            layer,
-            landing_layer: if switch_layer {
-                usize::from(ascending)
-            } else {
-                layer
-            },
-            target,
+            player,
+            layer: controller.nav_layer(),
+            goal,
             facing,
             ascending,
             speed,
@@ -3091,21 +3193,31 @@ impl ScnScene {
                 if let Some(walk) = walking {
                     let velocity = walk.desired_velocity(physical, climb.speed);
                     position = Vec3::add(&position, &Vec3::scalar_mul(delta_sec, &velocity));
-                    let height = self.nav.role_ground_height(climb.layer, &position) + 1.;
-                    if (position.y - height).abs() <= 20. {
-                        position.y = height;
+                    if matches!(climb.goal, ClimbGoal::Exit { .. }) {
+                        let height = self.nav.role_ground_height(climb.layer, &position) + 1.;
+                        if (position.y - height).abs() <= 20. {
+                            position.y = height;
+                        }
                     }
                     let facing = Vec3::add(&position, &velocity);
                     transform.set_position(&position).look_at(&facing);
                 } else {
+                    let scripted = matches!(climb.goal, ClimbGoal::Displacement { .. });
+                    let mut ground = match climb.goal {
+                        ClimbGoal::Displacement { ground, .. } => ground,
+                        ClimbGoal::Exit { .. } => 0.,
+                    };
                     if let Some(walk) = approach {
-                        position.x = walk.target().x;
-                        position.z = walk.target().z;
-                        position.y = self.nav.role_ground_height(climb.layer, &position) + 1.;
+                        let target = walk.target();
+                        // Scripted straight work can retire without installing a blocked endpoint.
+                        if !scripted || self.script_climb_can_snap(climb.layer, target) {
+                            ground = self.nav.role_ground_height(climb.layer, &target);
+                            position = Vec3::new(target.x, ground + 1., target.z);
+                        }
                     }
                     let facing = Vec3::add(&position, &climb.facing);
                     transform.set_position(&position).look_at(&facing);
-                    climb.phase = ClimbPhase::Vertical;
+                    climb.phase = ClimbPhase::Vertical { ground };
                     drop(transform);
                     controller.sync_carried_position(position);
                     controller.try_play_anim(
@@ -3115,36 +3227,53 @@ impl ScnScene {
                     return;
                 }
             }
-            ClimbPhase::Vertical => {
+            ClimbPhase::Vertical { ground } => {
                 position.y += if climb.ascending { 40. } else { -40. } * delta_sec;
-                if (climb.ascending && position.y > climb.target.y)
-                    || (!climb.ascending && position.y < climb.target.y)
-                {
-                    position.y = climb.target.y;
-                    let physical = Vec3::new(position.x, 0., position.z);
-                    let exit = ScriptStraight::request(physical, climb.target)
-                        .ok()
-                        .flatten();
-                    if exit.is_some() {
-                        controller.walk();
-                    }
-                    climb.phase = ClimbPhase::Exit(exit);
-                }
                 transform.set_position(&position);
+                match climb.goal {
+                    ClimbGoal::Displacement { limit, .. } if (position.y - ground).abs() > limit => {
+                        drop(transform);
+                        controller.sync_carried_position(position);
+                        *work = None;
+                        return;
+                    }
+                    ClimbGoal::Exit { target, layer }
+                        if (climb.ascending && position.y > target.y)
+                            || (!climb.ascending && position.y < target.y) =>
+                    {
+                        position.y = target.y;
+                        let physical = Vec3::new(position.x, 0., position.z);
+                        let walk = ScriptStraight::request(physical, target).ok().flatten();
+                        if walk.is_some() {
+                            controller.walk();
+                        }
+                        transform.set_position(&position);
+                        climb.phase = ClimbPhase::Exit {
+                            walk,
+                            target,
+                            layer,
+                        };
+                    }
+                    _ => {}
+                }
             }
-            ClimbPhase::Exit(exit) => {
+            ClimbPhase::Exit {
+                walk,
+                target,
+                layer,
+            } => {
                 let physical = Vec3::new(position.x, 0., position.z);
-                if let Some(walk) = exit.as_ref().filter(|walk| !walk.reached(physical)) {
+                if let Some(walk) = walk.as_ref().filter(|walk| !walk.reached(physical)) {
                     let velocity = walk.desired_velocity(physical, climb.speed);
                     position = Vec3::add(&position, &Vec3::scalar_mul(delta_sec, &velocity));
                     let facing = Vec3::add(&position, &velocity);
                     transform.set_position(&position).look_at(&facing);
                 } else {
-                    position = climb.target;
-                    position.y = self.nav.role_ground_height(climb.landing_layer, &position) + 1.;
+                    position = *target;
+                    position.y = self.nav.role_ground_height(*layer, &position) + 1.;
                     transform.set_position(&position);
                     drop(transform);
-                    controller.set_nav_layer(climb.landing_layer);
+                    controller.set_nav_layer(*layer);
                     controller.sync_carried_position(position);
                     controller.stop_script_work();
                     *work = None;
@@ -5312,8 +5441,7 @@ pub struct LadderTrigger {
 struct LadderClimb {
     player: ComRc<IEntity>,
     layer: usize,
-    landing_layer: usize,
-    target: Vec3,
+    goal: ClimbGoal,
     facing: Vec3,
     ascending: bool,
     speed: f32,
@@ -5322,8 +5450,19 @@ struct LadderClimb {
 
 enum ClimbPhase {
     Approach(Option<ScriptStraight>),
-    Vertical,
-    Exit(Option<ScriptStraight>),
+    Vertical {
+        ground: f32,
+    },
+    Exit {
+        walk: Option<ScriptStraight>,
+        target: Vec3,
+        layer: usize,
+    },
+}
+
+enum ClimbGoal {
+    Exit { target: Vec3, layer: usize },
+    Displacement { limit: f32, ground: f32 },
 }
 
 #[allow(dead_code)]
