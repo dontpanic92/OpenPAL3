@@ -250,6 +250,9 @@ pub enum EftTaskKind {
         end_velocity: Option<[f32; 3]>,
         face_target: bool,
         rollback: bool,
+        time_bias: f32,
+        interval: f32,
+        interval2: f32,
         /// Native `Attr_Task_Position_Result > 0` (`pal4_dump.exe` `0x6257c7`, `0x625e71..0x625ef3`):
         /// `true` (`1`) interpolates to `target` as an absolute destination `(target - start) / expect_time`;
         /// `false` (`0`) uses `target` as the initial velocity in units/sec.
@@ -636,6 +639,9 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
                 .then(|| prop_vec3(node, "Attr_Add_Vel", [0.0; 3])),
             face_target: prop_i32(node, "Attr_Task_Position_Face_Target", 0) != 0,
             rollback: prop_i32(node, "Attr_Task_Position_Rollback", 0) != 0,
+            time_bias: prop_f32(node, "Attr_Task_Position_Time_Bias", 0.0),
+            interval: prop_f32(node, "Attr_Time_Interval", 0.0),
+            interval2: prop_f32(node, "Attr_Time_Interval2", 0.0),
             is_absolute_target: prop_i32(node, "Attr_Task_Position_Result", 0) > 0,
         },
         "RotateTask" => EftTaskKind::Rotate {
@@ -1937,6 +1943,10 @@ mod tests {
                                 float_prop("Attr_Task_Position_x", 10.0),
                                 float_prop("Attr_Task_Position_y", 20.0),
                                 float_prop("Attr_Task_Position_z", 30.0),
+                                integer("Attr_Task_Position_Rollback", 1),
+                                float_prop("Attr_Task_Position_Time_Bias", 0.125),
+                                float_prop("Attr_Time_Interval", 0.25),
+                                float_prop("Attr_Time_Interval2", 0.5),
                             ],
                             vec![],
                         ),
@@ -1995,6 +2005,16 @@ mod tests {
         assert_eq!(eft.objects.len(), 2);
         assert!(matches!(eft.objects[0].kind, EftObjectKind::Camera(_)));
         assert!(matches!(eft.objects[1].kind, EftObjectKind::Clump(_)));
+        assert!(matches!(
+            eft.tasks[0].kind,
+            EftTaskKind::Position {
+                rollback: true,
+                time_bias: 0.125,
+                interval: 0.25,
+                interval2: 0.5,
+                ..
+            }
+        ));
 
         let sched = eft.scheduled_tasks();
         assert_eq!(sched.len(), 3);

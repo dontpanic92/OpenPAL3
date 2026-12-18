@@ -179,6 +179,7 @@ struct EftCameraOrbit {
 
 #[derive(Clone, Copy)]
 struct EftVectorTaskParams {
+    position: bool,
     target: [f32; 3],
     stop_target: [f32; 3],
     end_velocity: Option<[f32; 3]>,
@@ -193,6 +194,24 @@ impl EftVectorTaskParams {
     fn from_task(task: &fileformats::pal4::eft::EftTask) -> Self {
         let (target, stop_target, end_velocity, absolute, rollback, time_bias, intervals) =
             match task.kind {
+                EftTaskKind::Position {
+                    target,
+                    end_velocity,
+                    rollback,
+                    time_bias,
+                    interval,
+                    interval2,
+                    is_absolute_target,
+                    ..
+                } => (
+                    target,
+                    target,
+                    end_velocity,
+                    is_absolute_target,
+                    rollback,
+                    time_bias,
+                    [interval, interval2],
+                ),
                 EftTaskKind::Scale {
                     scale,
                     rollback,
@@ -231,6 +250,7 @@ impl EftVectorTaskParams {
                 _ => unreachable!(),
             };
         Self {
+            position: matches!(task.kind, EftTaskKind::Position { .. }),
             target,
             stop_target,
             end_velocity,
@@ -285,7 +305,16 @@ impl EftVectorTaskState {
             } else {
                 params.target[i]
             };
-            self.acceleration[i] = if !params.absolute && self.duration != 0.0 {
+            self.acceleration[i] = if !params.absolute && params.position {
+                let duration = if self.duration > 0.0 {
+                    self.duration as f64
+                } else {
+                    1.0
+                };
+                params.end_velocity.map_or(0.0, |end| {
+                    ((end[i] as f64 - params.target[i] as f64) / duration) as f32
+                })
+            } else if !params.absolute && self.duration != 0.0 {
                 params
                     .end_velocity
                     .map_or(0.0, |end| (end[i] - params.target[i]) / self.duration)
@@ -328,9 +357,14 @@ impl EftVectorTaskState {
         } else {
             dt
         };
-        // Rotation's Add_Vel updates velocity before applying the frame's turn.
+        // Add_Vel updates velocity before applying the frame's displacement.
         for i in 0..3 {
-            self.velocity[i] += self.acceleration[i] * step;
+            if params.position {
+                self.velocity[i] =
+                    (self.velocity[i] as f64 + self.acceleration[i] as f64 * step as f64) as f32;
+            } else {
+                self.velocity[i] += self.acceleration[i] * step;
+            }
         }
         current.x += self.velocity[0] * step;
         current.y += self.velocity[1] * step;
@@ -343,7 +377,7 @@ impl EftVectorTaskState {
                 for v in &mut self.velocity {
                     *v = -*v;
                 }
-                if params.absolute {
+                if params.absolute && !params.position {
                     *current = Vec3::new(params.target[0], params.target[1], params.target[2]);
                 }
             } else {
@@ -1851,7 +1885,12 @@ fn update_instance(
                     / 255.0;
             }
         } else {
-            obj.cur_pos = obj.base_pos;
+            if !matches!(
+                inst.effect.objects[obj_idx].kind,
+                EftObjectKind::SubEffect(_)
+            ) {
+                obj.cur_pos = obj.base_pos;
+            }
             obj.cam_cur_look_at = obj.cam_base_look_at;
             if let EftObjectKind::Camera(camera) = &inst.effect.objects[obj_idx].kind {
                 if camera.inherit_current {
@@ -2048,6 +2087,27 @@ fn update_instance(
                 is_absolute_target,
                 ..
             } => {
+                if matches!(
+                    inst.effect.objects[task.object_index].kind,
+                    EftObjectKind::SubEffect(_)
+                ) {
+                    let params = EftVectorTaskParams::from_task(task);
+                    if just_started {
+                        clock.vector = Some(EftVectorTaskState::new(
+                            &params,
+                            &obj_rt.cur_pos,
+                            out.task_random_seed,
+                        ));
+                    } else if active_window {
+                        if let Some(state) = clock.vector.as_mut() {
+                            state.update(&params, &mut obj_rt.cur_pos, dt, out.task_random_seed);
+                        }
+                        if just_completed && params.absolute {
+                            obj_rt.cur_pos = vec3_from(params.stop_target);
+                        }
+                    }
+                    continue;
+                }
                 if let EftObjectKind::Camera(camera) = &inst.effect.objects[task.object_index].kind
                 {
                     if just_started {
@@ -4204,6 +4264,9 @@ mod tests {
                         end_velocity: None,
                         face_target: false,
                         rollback: false,
+                        time_bias: 0.0,
+                        interval: 0.0,
+                        interval2: 0.0,
                         is_absolute_target: true,
                     },
                 },
@@ -4855,6 +4918,9 @@ mod tests {
                         end_velocity: None,
                         face_target: false,
                         rollback: false,
+                        time_bias: 0.0,
+                        interval: 0.0,
+                        interval2: 0.0,
                         is_absolute_target: false,
                     },
                 },
@@ -4948,6 +5014,9 @@ mod tests {
                     end_velocity: None,
                     face_target: false,
                     rollback: false,
+                    time_bias: 0.0,
+                    interval: 0.0,
+                    interval2: 0.0,
                     is_absolute_target,
                 },
             };
@@ -5355,6 +5424,9 @@ mod tests {
                         end_velocity: Some([0.0; 3]),
                         face_target: false,
                         rollback: false,
+                        time_bias: 0.0,
+                        interval: 0.0,
+                        interval2: 0.0,
                         is_absolute_target: false,
                     },
                 },
@@ -5852,6 +5924,126 @@ mod tests {
 
         player.stop_tag("target_pick");
         assert!(player.collect_sprites().is_empty());
+    }
+
+    fn nested_position_player(base: [f32; 3], positions: Vec<EftTask>) -> EftCombatPlayer {
+        let mut player = nested_sub_effect_player();
+        let root = &mut player.active[0];
+        root.duration = 0.0;
+        let obj = &mut root.objects[0];
+        obj.base_pos = vec3_from(base);
+        obj.cur_pos = obj.base_pos;
+        let sub = obj.sub_instance.as_mut().unwrap();
+        sub.duration = 0.0;
+        let child = Rc::make_mut(&mut sub.effect);
+        child.camera_start = 1.0;
+        child.tasks[0].expect_time = -1.0;
+        let effect = Rc::make_mut(&mut root.effect);
+        effect.tasks.truncate(1);
+        effect.tasks.extend(positions);
+        root.task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
+        player.task_random_seed = 1;
+        player
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_142.eft; set PAL4_ASSET_ROOT"]
+    fn nested_position_retains_shipped_velocity_then_captures_it_for_absolute_motion() {
+        use fileformats::pal4::eft::EftFile;
+
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/H_142.eft");
+        let effect = EftFile::read(&std::fs::read(file).unwrap())
+            .unwrap()
+            .decode();
+        let EftObjectKind::SubEffect(outer) = &effect.objects[0].kind else {
+            panic!("expected the original nested effect");
+        };
+        let outer = outer.effect.as_ref().unwrap();
+        let EftObjectKind::SubEffect(branch) = &outer.objects[0].kind else {
+            panic!("expected the original nested branch");
+        };
+        let branch = branch.effect.as_ref().unwrap();
+        let EftObjectKind::SubEffect(inner) = &branch.objects[0].kind else {
+            panic!("expected the original moving child");
+        };
+        let velocity = branch
+            .tasks
+            .iter()
+            .find(|t| t.object_index == 0 && matches!(t.kind, EftTaskKind::Position { .. }))
+            .unwrap()
+            .clone();
+        let absolute = EftTask {
+            object_index: 0,
+            wait_mode: 1,
+            wait_time: 0.0,
+            expect_time: 0.5,
+            kind: EftTaskKind::Position {
+                target: [0.0, 12.5, 27.5],
+                end_velocity: None,
+                face_target: false,
+                rollback: false,
+                time_bias: 0.0,
+                interval: 0.0,
+                interval2: 0.0,
+                is_absolute_target: true,
+            },
+        };
+        let mut player = nested_position_player(inner.position, vec![velocity, absolute]);
+        for (dt, world_y, world_z) in [
+            (0.0, -85.0, -110.0),
+            (0.25, 227.5, 427.5),
+            (0.25, 227.5, 1427.5),
+            (0.125, 227.5, 1427.5),
+            (0.25, 127.5, 727.5),
+            (0.5, 27.5, 27.5),
+            (0.125, 27.5, 27.5),
+        ] {
+            player.update(dt);
+            let pos = player.collect_sprites()[0].world_pos;
+            assert_eq!([pos.x, pos.y, pos.z], [10.0, world_y, world_z]);
+        }
+        restart_instance(&mut player.active[0]);
+        player.update(0.0);
+        let pos = player.collect_sprites()[0].world_pos;
+        assert_eq!([pos.x, pos.y, pos.z], [10.0, -85.0, -110.0]);
+    }
+
+    #[test]
+    fn nested_position_rollback_holds_and_rerolls_only_after_the_return_leg() {
+        let mut player = nested_position_player(
+            [5.0, 0.0, 0.0],
+            vec![EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 1.0,
+                kind: EftTaskKind::Position {
+                    target: [0.0, 2.0, 0.0],
+                    end_velocity: None,
+                    face_target: false,
+                    rollback: true,
+                    time_bias: 0.0,
+                    interval: 0.25,
+                    interval2: 0.5,
+                    is_absolute_target: false,
+                },
+            }],
+        );
+        for (dt, local_y, rng) in [
+            (0.0, 0.0, 0x0029e2c0),
+            (0.5, 1.0, 0x0029e2c0),
+            (0.75, 2.0, 0x0029e2c0),
+            (0.25, 2.0, 0x0029e2c0),
+            (0.5, 1.0, 0x0029e2c0),
+            (0.5, 0.0, 0xc823f683),
+            (0.5, 0.0, 0xc823f683),
+            (0.25, 0.5, 0xc823f683),
+        ] {
+            player.update(dt);
+            assert_eq!(player.collect_sprites()[0].world_pos.y, 15.0 + local_y);
+            assert_eq!(player.task_random_seed, rng);
+        }
     }
 
     #[test]
@@ -7154,7 +7346,7 @@ mod tests {
         let parent = &mut player.active[0];
         parent.anchor_pos = Vec3::new(0., 0., 0.);
         let object = &mut parent.objects[0];
-        object.base_pos = Vec3::new(10., 20., 30.);
+        object.cur_pos = Vec3::new(10., 20., 30.);
         object.cur_rot = Vec3::new(30., 45., 60.);
         object.cur_scale = Vec3::new(2., -3., 4.);
         let child = object.sub_instance.as_mut().unwrap();

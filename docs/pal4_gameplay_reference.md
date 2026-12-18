@@ -8959,6 +8959,26 @@ inherited camera likewise replaced its `[15, 20, 25]` offset with
 publishes the matching result on the completion poll for both camera
 modes, with velocity-mode motion unchanged.
 
+Nested EffectObject Position tasks use the same task clocks but a
+different adapter: `0x0060f347` resolves Position to subobject `+0x1c`.
+Its getter `0x0060fe60` reads the current local translation; setter
+`0x0060ff50` adds or replaces that translation and calls `0x00610200`
+to rebuild the child frame. The authored translation is restored by
+object reset (`0x0060f930`), not by each update. Yaobow now keeps that
+local position between ticks, captures it for the next task, and
+holds the final translation after a finite movement ends.
+
+The original PositionTask and nested adapter, executed with no child
+renderer, moved an H_142 fixture from `[0, -100, -110]` to
+`[0, 212.5, 427.5]` and `[0, 212.5, 1427.5]` in two quarter-second
+updates. A regression uses the task decoded from shipped H_142 and
+checks the position inherited by a child sprite, a following absolute
+move, and reset. Native rollback probes verified discarded overshoot,
+separate outbound and return holds, a return snap to the captured
+origin, and CRT draws at startup and after the return even with zero
+time bias. Other adapters, property inheritance and facing/bias
+behavior beyond these probes remain open.
+
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
 `[-29.618946, 27.726595, 361]` at 60 seconds and
