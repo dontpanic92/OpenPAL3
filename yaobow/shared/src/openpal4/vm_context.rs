@@ -398,6 +398,9 @@ impl Pal4VmContext {
             self.tick_camera_run(delta_sec);
         }
         self.tick_camera_quake(delta_sec);
+    }
+
+    pub(crate) fn tick_world_effects(&self, delta_sec: f32) {
         let (camera_right, camera_up) = {
             let scene = self.scene.borrow();
             let camera = scene.scene.camera();

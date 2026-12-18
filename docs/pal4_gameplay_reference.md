@@ -8360,10 +8360,21 @@ produce script rolls 41, 34, 24 around three world draws from CRT seed 1.
 Yaobow applies the periodic dispatch gate and keeps `TimeScript` and
 `palGameOMTask_script` as separate queue identities even when they name
 the same function. The native GOB task 2 startup uses the same mode gate
-(`0x00597e41..0x00597e6c`), but its per-object startup and status polling
-still need to be matched. New interaction scripts still start late in
-the frame; context-specific immediate modes and a complete live
-mixed-frame comparison also remain open.
+(`0x00597e41..0x00597e6c`); Yaobow applies it to boarding, timer, and
+item-activation tasks. These task groups settle independently of
+their queued callbacks because the native status poll uses the bare key.
+
+Yaobow advances scene effects after these GOB callbacks and timer
+resampling. In a native scene-dispatch probe, an initial script drew 41
+from seed 1; the GOB hook seeded 7 and drew 61, the EFT hook drew 17422,
+and the next script drew 15215 (raw CRT values). Reversing the GOB and EFT
+hooks would change both the effect sample and the next script sample.
+The hooks exercised the real CRT routines with synthetic consumers, not
+all the original task implementations. The scene's skip flag bypassed
+both native passes; the mapping of that flag to all adventure modes has
+not been established. Yaobow preserves its existing menu behavior.
+Mixed-family GOB ordering, EFT manager registration order, late
+interaction scripts, and complete live mixed-frame comparison remain open.
 
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame
