@@ -37,6 +37,7 @@ use crate::{
         asset_loader::{AssetLoader, CombatPickAtomic},
         comdef::IPal4ActorAnimationController,
         gameplay::EquipmentType,
+        random::{Pal4CrtRandom, next_effect_rand},
     },
 };
 
@@ -599,13 +600,13 @@ impl CombatPresentation {
                 CoreScene::create()
             });
 
+        let camera_random = loader.crt_random();
+        let ground_eft =
+            select_ground_camera_eft(sim.config.ground_camera.as_deref(), &camera_random);
         let (overview_pos, overview_target) = resolve_overview_camera(
             &loader,
-            &sim.config.combat_scene,
-            sim.config.camera.as_deref(),
-            sim.config.ground_camera.as_deref(),
+            ground_eft,
             sim.combatants.iter().any(|c| c.is_boss),
-            sim.combatants.len(),
         );
 
         {
@@ -659,12 +660,11 @@ impl CombatPresentation {
         pres.spawn_combatants(sim);
         pres.init_target_ring();
         // Original PAL4 `cbWorldManager` (`pal4_dump.exe` `0x53ca90..0x53ccd5`):
-        // play the configured combat intro camera `.eft` or select `CA1` (player sneak),
-        // `CA2` (enemy ambush), or `CA3`/`CA4`/`CA5` (normal encounter).
+        // Advantage selects CA1/CA2; normal encounters use the override or CA3..CA5.
         let intro_cam = select_intro_camera_eft(
             sim.config.camera.as_deref(),
             sim.config.advantage,
-            sim.combatants.len(),
+            &camera_random,
         );
         let _ = pres.eft_player.play(
             intro_cam,
@@ -3425,26 +3425,23 @@ const VICTORY_CAMERA_EFT: &str = "CA47";
 
 /// Selects the native PAL4 battle-intro camera `.eft` script
 /// (`cbWorldManager`, `pal4_dump.exe` `0x53ca90..0x53ccd5`):
-/// - explicit `giConfigCombatCamera` override when non-empty
 /// - `CA1` on player sneak attack (`advantage == 1`)
 /// - `CA2` on enemy ambush (`advantage == 2`)
-/// - `CA3` / `CA4` / `CA5` on normal encounter (`advantage == 0`)
-fn select_intro_camera_eft(
-    configured: Option<&str>,
+/// - `giConfigCombatCamera` override or a CRT draw for `CA3` / `CA4` / `CA5` otherwise.
+fn select_intro_camera_eft<'a>(
+    configured: Option<&'a str>,
     advantage: super::state::EncounterAdvantage,
-    variant_seed: usize,
-) -> &str {
-    if let Some(name) = configured.map(str::trim).filter(|s| !s.is_empty()) {
-        return name;
-    }
+    random: &Pal4CrtRandom,
+) -> &'a str {
     match advantage {
         super::state::EncounterAdvantage::PlayerSneak => "CA1",
         super::state::EncounterAdvantage::EnemyAmbush => "CA2",
-        super::state::EncounterAdvantage::Normal => match variant_seed % 3 {
-            0 => "CA3",
-            1 => "CA4",
-            _ => "CA5",
-        },
+        super::state::EncounterAdvantage::Normal => configured
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                ["CA3", "CA4", "CA5"][next_effect_rand(&mut random.state()) as usize % 3]
+            }),
     }
 }
 
@@ -3452,15 +3449,13 @@ fn select_intro_camera_eft(
 /// (`cbWorldManager::combat_prepare`, `pal4_dump.exe` `0x53c920..0x53ca90`):
 /// - explicit `giConfigCombatGroundCamera` override when non-empty
 /// - otherwise random 1 of `CA9`, `CA10`, `CA11`.
-fn select_ground_camera_eft(configured: Option<&str>, variant_seed: usize) -> &str {
-    if let Some(name) = configured.map(str::trim).filter(|s| !s.is_empty()) {
-        return name;
-    }
-    match variant_seed % 3 {
-        0 => "CA9",
-        1 => "CA10",
-        _ => "CA11",
-    }
+fn select_ground_camera_eft<'a>(configured: Option<&'a str>, random: &Pal4CrtRandom) -> &'a str {
+    configured
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            ["CA9", "CA10", "CA11"][next_effect_rand(&mut random.state()) as usize % 3]
+        })
 }
 
 /// Selects the native PAL4 command-input orbit camera `.eft` script
@@ -3476,45 +3471,9 @@ fn select_ui_control_camera_eft(role_slot: usize) -> Option<&'static str> {
     }
 }
 
-fn resolve_overview_camera(
-    loader: &AssetLoader,
-    combat_scene: &str,
-    camera: Option<&str>,
-    ground_camera: Option<&str>,
-    has_boss: bool,
-    variant_seed: usize,
-) -> (Vec3, Vec3) {
-    // Try loading an authored PAL4 .cam entry when configured by giConfigCombatCamera /
-    // giConfigCombatGroundCamera before falling back to `CA9..CA11` `.eft` or presets.
-    for raw in [camera, ground_camera].into_iter().flatten() {
-        let name = raw.trim().trim_end_matches(".cam").trim_end_matches(".CAM");
-        if name.is_empty() {
-            continue;
-        }
-        for block in ["1", combat_scene] {
-            if let Ok(cam_file) = loader.load_camera_data(name, combat_scene, block) {
-                if let Some(entry) = cam_file
-                    .get_camera_data(name)
-                    .or_else(|| cam_file.entries().first())
-                {
-                    let pos = entry.keyframes().first().copied();
-                    let look = entry.get_look_at();
-                    if let Some(p) = pos {
-                        if p.iter().all(|v| v.is_finite()) && look.iter().all(|v| v.is_finite()) {
-                            return (
-                                Vec3::new(p[0], p[1], p[2]),
-                                Vec3::new(look[0], look[1], look[2]),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+fn resolve_overview_camera(loader: &AssetLoader, ground_eft: &str, has_boss: bool) -> (Vec3, Vec3) {
     // Native `combat_prepare` (`0x53c920..0x53ca90`): extract the authored `CameraObject`
     // pose from `giConfigCombatGroundCamera` or `CA9` / `CA10` / `CA11`.
-    let ground_eft = select_ground_camera_eft(ground_camera, variant_seed);
     if let Some(effect) = loader.load_effect_script(ground_eft) {
         for obj in &effect.objects {
             if let fileformats::pal4::eft::EftObjectKind::Camera(cam) = &obj.kind {
@@ -3532,10 +3491,7 @@ fn resolve_overview_camera(
         }
     }
 
-    let hint = camera
-        .or(ground_camera)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let hint = ground_eft.to_ascii_lowercase();
     if hint.contains("high") || hint.contains("far") {
         return (Vec3::new(0.0, 210.0, 410.0), Vec3::new(0.0, 30.0, -30.0));
     }
@@ -4729,8 +4685,16 @@ mod tests {
 
         let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
         let loader = original_combat_effect_loader(&data);
-        for ground in ["CA9", "CA10", "CA11"] {
-            let script = loader.load_effect_script(ground).unwrap();
+        let random = loader.crt_random();
+        for (ground, expected_name, expected_state) in [
+            (Some("CA9"), "CA9", 1),
+            (Some("CA10"), "CA10", 1),
+            (Some("CA11"), "CA11", 1),
+            (None, "CA11", 0x0029_e2c0),
+        ] {
+            *random.state() = 1;
+            let script = loader.load_effect_script(expected_name).unwrap();
+            assert_eq!(script.camera_start, 1.0);
             let eye = script.objects.iter().find_map(|obj| match &obj.kind {
                 fileformats::pal4::eft::EftObjectKind::Camera(camera) => Some(camera.position),
                 _ => None,
@@ -4743,11 +4707,12 @@ mod tests {
                 Vec::new(),
                 BattleConfig {
                     camera: Some("missing_test_intro".into()),
-                    ground_camera: Some(ground.into()),
+                    ground_camera: ground.map(str::to_owned),
                     ..Default::default()
                 },
             );
             let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            assert_eq!(*random.state(), expected_state);
             for _ in 0..10 {
                 pres.update(0.1, false, &sim);
                 let eye = pres.scene.camera().transform().position();
@@ -5637,36 +5602,48 @@ mod tests {
     }
 
     #[test]
-    fn combat_camera_eft_selectors_match_cb_world_manager_binary() {
+    fn combat_prepare_draws_ground_before_intro_and_skips_overridden_draws() {
         use super::super::state::EncounterAdvantage;
-        // `combat_prepare` (`0x53c920..0x53ca90`): ground camera defaults to CA9/CA10/CA11.
-        assert_eq!(select_ground_camera_eft(None, 0), "CA9");
-        assert_eq!(select_ground_camera_eft(None, 1), "CA10");
-        assert_eq!(select_ground_camera_eft(None, 2), "CA11");
-        assert_eq!(select_ground_camera_eft(Some("CA20"), 0), "CA20");
+        use EncounterAdvantage::{EnemyAmbush, Normal, PlayerSneak};
+        for (seed, advantage, ground, intro, expected, state) in [
+            (1, Normal, None, None, ["CA11", "CA5"], 0xc823_f683),
+            (5, Normal, None, None, ["CA9", "CA4"], 0x7015_96a7),
+            (8, Normal, None, None, ["CA10", "CA3"], 0x6e0a_cec2),
+            (1, Normal, Some("CA20"), None, ["CA20", "CA5"], 0x0029_e2c0),
+            (1, Normal, None, Some("CA6"), ["CA11", "CA6"], 0x0029_e2c0),
+            (1, Normal, Some("CA20"), Some("CA6"), ["CA20", "CA6"], 1),
+            (
+                1,
+                PlayerSneak,
+                Some("CA20"),
+                Some("CA6"),
+                ["CA20", "CA1"],
+                1,
+            ),
+            (
+                1,
+                EnemyAmbush,
+                None,
+                Some("CA6"),
+                ["CA11", "CA2"],
+                0x0029_e2c0,
+            ),
+        ] {
+            let random = Pal4CrtRandom::new();
+            *random.state() = seed;
+            assert_eq!(
+                [
+                    select_ground_camera_eft(ground, &random),
+                    select_intro_camera_eft(intro, advantage, &random),
+                ],
+                expected
+            );
+            assert_eq!(*random.state(), state);
+        }
+    }
 
-        // `combat_prepare` (`0x53ca90..0x53ccd5`): intro camera CA1/CA2/CA3..CA5.
-        assert_eq!(
-            select_intro_camera_eft(None, EncounterAdvantage::PlayerSneak, 0),
-            "CA1"
-        );
-        assert_eq!(
-            select_intro_camera_eft(None, EncounterAdvantage::EnemyAmbush, 0),
-            "CA2"
-        );
-        assert_eq!(
-            select_intro_camera_eft(None, EncounterAdvantage::Normal, 0),
-            "CA3"
-        );
-        assert_eq!(
-            select_intro_camera_eft(None, EncounterAdvantage::Normal, 1),
-            "CA4"
-        );
-        assert_eq!(
-            select_intro_camera_eft(None, EncounterAdvantage::Normal, 2),
-            "CA5"
-        );
-
+    #[test]
+    fn command_camera_eft_matches_cb_world_manager_binary() {
         // `re_start_ui_control` (`0x53cdf0..0x53cee5`): per-hero CA15..CA18.
         assert_eq!(select_ui_control_camera_eft(0), Some("CA15"));
         assert_eq!(select_ui_control_camera_eft(1), Some("CA16"));

@@ -8609,6 +8609,18 @@ The native camera update (`0x00607020`) publishes the resulting
 frame without reading frame delta. Yaobow holds the overview eye
 steady rather than adding a sinusoidal idle drift.
 
+In `combat_prepare` (`0x0053c920`), the ground EFT is chosen before
+the intro. An unconfigured ground track uses CRT `rand() % 3`
+(`0x0053ca08`), then a normal encounter with no intro override draws
+again for CA3–CA5 (`0x0053ccb3`). Sneak and ambush select CA1/CA2
+before the intro override check and do not roll for an intro.
+Executing the original selection with string and EFT boundary calls
+stubbed gave CA11 then CA5 with seed 1 and no overrides; assigning
+both overrides left the seed unchanged. The two configuration names
+go to distinct EFT loader calls, not to the field `.cam` loader.
+The ground pose is still extracted in Yaobow; arbitrary custom
+ground timelines and their intervening RNG draws are not yet matched.
+
 The `summon` subscriber (`0x0057a360`) requests a monster insertion
 for each requested reinforcement; it does not operate the camera.
 When a monster enters the stage, `me_join_stage` (`0x0053d3a0`)
