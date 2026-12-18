@@ -334,10 +334,18 @@ struct ActionVisualStage {
     targets_enemies: bool,
 }
 
+#[derive(Default)]
 struct ActionPose {
+    skill_impact: Option<SkillImpact>,
     animation: Option<ActorAnimation>,
     visuals: Vec<ActionVisualStage>,
     active_effects: Vec<u32>,
+}
+
+struct SkillImpact {
+    command: ActionId,
+    at: f32,
+    wait_for_pose: bool,
 }
 
 struct ActionBanner {
@@ -3103,7 +3111,7 @@ impl BattlePresentationHost {
                 self.queued[source] = None;
             }
             CommandEvent::SkillReady { id, source } if self.queued[source] == Some(id) => {
-                self.resolve_skill_ready(id, source, now, report)?;
+                self.start_skill(id, source, now)?;
             }
             CommandEvent::SkillCancelled { id, source } if self.queued[source] == Some(id) => {
                 self.queued[source] = None;
@@ -3207,7 +3215,51 @@ impl BattlePresentationHost {
         self.finish_direct_action_reactions(&damaged, report)
     }
 
-    fn resolve_skill_ready(
+    fn start_skill(&mut self, id: ActionId, source: usize, now: f32) -> Result<()> {
+        let (skill_id, targets) = self
+            .commands
+            .skill_action(id)
+            .map_err(|error| anyhow::anyhow!("Skill presentation missing command: {error:?}"))?;
+        let skill_def = self
+            .ui
+            .spell_data_ref()
+            .and_then(|data| data.magic(skill_id));
+        let targets_enemies =
+            skill_def.is_none_or(|def| def.kind == 2 || matches!(def.target_mode, 3 | 4));
+        if let Some(name) = skill_def.map(|def| def.name.clone()) {
+            self.show_action_banner(source, name, now, 1.0, true, false);
+        }
+        let clips = self.commands.battle().action_clips();
+        let (clip, fallback) = skill_action_clip(self.commands.battle().game(), clips, skill_id);
+        let target = match targets {
+            super::magic::SpellTargets::Single(target) => Some(target),
+            super::magic::SpellTargets::Group(_) => None,
+        };
+        let delay = self
+            .trial_casting
+            .as_ref()
+            .and_then(|(_, links)| links.get(skill_id))
+            .map_or(0.0, |link| link.effect_time.max(0.0));
+        self.start_action_pose(
+            source,
+            clip,
+            fallback,
+            skill_id,
+            target,
+            targets_enemies,
+            now,
+        )?;
+        let pose = self.action_poses[source].get_or_insert_with(ActionPose::default);
+        pose.skill_impact = Some(SkillImpact {
+            command: id,
+            at: now + delay,
+            // Both native callbacks defer Flying Dragon to the actor's return to idle.
+            wait_for_pose: skill_id == 4101,
+        });
+        Ok(())
+    }
+
+    fn resolve_skill_impact(
         &mut self,
         id: ActionId,
         source: usize,
@@ -3224,18 +3276,30 @@ impl BattlePresentationHost {
         let inventory = self.ui.inventory_ref().cloned();
         let groups = &mut self.groups;
         let feedbacks = &mut self.feedbacks;
-        let skill_report = self
-            .commands
-            .resolve_player_skill_command_with_notices(
-                id,
-                inventory.as_ref(),
-                &data,
-                visible,
-                |root, target, notice| {
-                    publish_feedback_group(groups, feedbacks, root, target, notice, now)
-                },
-            )
-            .map_err(|error| anyhow::anyhow!("Skill resolution failed: {error:?}"))?;
+        let skill_report = match self.commands.resolve_player_skill_command_with_notices(
+            id,
+            inventory.as_ref(),
+            &data,
+            visible,
+            |root, target, notice| {
+                publish_feedback_group(groups, feedbacks, root, target, notice, now)
+            },
+        ) {
+            Ok(report) => report,
+            Err(CommandError::Spell(_)) => {
+                // A concurrent action can invalidate the caster, target or cost
+                // while the skill is playing.
+                self.commands
+                    .battle_mut()
+                    .timeline_mut()
+                    .reset_progress(source);
+                self.commands
+                    .cancel(id)
+                    .map_err(|error| anyhow::anyhow!("Skill cancellation failed: {error:?}"))?;
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow::anyhow!("Skill resolution failed: {error:?}")),
+        };
         if let Some(item_id) = skill_report.consumed_item_id {
             if let Some(inv) = self.ui.inventory_mut() {
                 inv.remove_one(item_id);
@@ -3248,26 +3312,6 @@ impl BattlePresentationHost {
             }
             report.stolen_items.push((item_id, count));
         }
-        let skill_def = data.magic(skill_report.skill_id);
-        if let Some(def) = skill_def {
-            self.show_action_banner(source, def.name.clone(), now, 1.0, true, false);
-        }
-        let clips = self.commands.battle().action_clips();
-        let (clip, fallback) =
-            skill_action_clip(self.commands.battle().game(), clips, skill_report.skill_id);
-        let targets_enemies =
-            skill_def.is_none_or(|def| def.kind == 2 || matches!(def.target_mode, 3 | 4));
-        let primary_target =
-            (skill_report.targets.len() == 1).then(|| skill_report.targets[0].target);
-        self.start_action_pose(
-            source,
-            clip,
-            fallback,
-            skill_report.skill_id,
-            primary_target,
-            targets_enemies,
-            now,
-        )?;
         let damaged: Vec<usize> = skill_report
             .targets
             .iter()
@@ -3469,6 +3513,7 @@ impl BattlePresentationHost {
                     animation,
                     visuals,
                     active_effects,
+                    skill_impact: None,
                 })
             } else {
                 None
@@ -3494,8 +3539,7 @@ impl BattlePresentationHost {
         } else {
             self.action_poses[slot] = Some(ActionPose {
                 animation: Some(animation),
-                visuals: Vec::new(),
-                active_effects: Vec::new(),
+                ..ActionPose::default()
             });
         }
     }
@@ -3528,7 +3572,7 @@ impl BattlePresentationHost {
             })
     }
 
-    fn advance_action_poses(&mut self) -> Result<()> {
+    fn advance_action_poses(&mut self, report: &mut PresentationHostStep) -> Result<()> {
         let now = self.time;
         let clips = self.commands.battle().action_clips();
         for slot in 0..ACTOR_SLOTS {
@@ -3592,9 +3636,22 @@ impl BattlePresentationHost {
                     }
                 }
             }
-            if pose.animation.is_none() && pose.visuals.is_empty() && pose.active_effects.is_empty()
+            let impact = if pose.skill_impact.as_ref().is_some_and(|impact| {
+                now >= impact.at && (!impact.wait_for_pose || pose.animation.is_none())
+            }) {
+                pose.skill_impact.take()
+            } else {
+                None
+            };
+            if pose.animation.is_none()
+                && pose.visuals.is_empty()
+                && pose.active_effects.is_empty()
+                && pose.skill_impact.is_none()
             {
                 self.action_poses[slot] = None;
+            }
+            if let Some(impact) = impact {
+                self.resolve_skill_impact(impact.command, slot, now, report)?;
             }
         }
         if let Some(layout) = &self.combined_layout
@@ -3758,7 +3815,7 @@ impl BattlePresentationHost {
             }
         }
         self.advance_lineup_moves(delta_sec, report)?;
-        self.advance_action_poses()?;
+        self.advance_action_poses(report)?;
         // Native 4fca80 scans groups in ascending group-slot order (0..256),
         // not actor-slot order. Clearing the text queue precedes 4fca80, and
         // scanning live slots preserves same-scan later-slot execution vs

@@ -2903,6 +2903,21 @@ impl BattleState {
         visible: [bool; ACTOR_SLOTS],
         publish: impl FnMut(usize, ResourceNotice) -> bool,
     ) -> Result<SkillReport, SpellError> {
+        let targets = match targets {
+            SpellTargets::Group(mut mask) => {
+                let can_revive = data
+                    .magic(skill_id)
+                    .is_some_and(|def| def.target_mode == 2 && def.conditions[24] == 2);
+                for (slot, selected) in mask.iter_mut().enumerate() {
+                    *selected &= self.actor(slot).is_some_and(|actor| {
+                        !actor.vitals.removed
+                            && (can_revive || (actor.vitals.enabled && actor.vitals.current.hp > 0))
+                    });
+                }
+                SpellTargets::Group(mask)
+            }
+            single => single,
+        };
         let selected = self.validate_player_skill(source, skill_id, targets, inventory, data)?;
         let is_multi_target = matches!(targets, SpellTargets::Group(_));
         Ok(self.apply_skill_effect_with_notices(

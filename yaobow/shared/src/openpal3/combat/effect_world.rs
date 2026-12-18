@@ -170,8 +170,7 @@ impl PlannedObject {
     }
 }
 
-/// Immutable, fully checked reachable graph. Callback/audio-only roots are not
-/// sufficient: every descendant must have an implemented backend.
+/// Immutable, fully checked reachable graph of the objects we can play.
 pub struct EffectPlan {
     root: i32,
     effects: BTreeMap<i32, Vec<PlannedObject>>,
@@ -214,7 +213,10 @@ impl EffectPlan {
             if !visiting.insert(id) {
                 return Err(EffectWorldError::Cycle(id));
             }
-            let objects = resolve(id)?;
+            let mut objects = resolve(id)?;
+            // PAL3A's separate S-Particle simulator is not implemented. Keep
+            // the authored sibling layers instead of dropping the entire stage.
+            objects.retain(|object| object.template.kind != EffectKind::SParticle);
             for object in &objects {
                 // Vita has no quad/cylinder/shock/explosive/meteor/particle renderer.
                 #[cfg(vita)]

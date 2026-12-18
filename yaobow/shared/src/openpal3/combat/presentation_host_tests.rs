@@ -292,6 +292,67 @@ fn casting_host(assets: Rc<AssetManager>, source: usize) -> Box<BattlePresentati
     host
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires original assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_spell_and_skill_stages_load_with_remaining_layers() {
+    let assets = AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    );
+    let links = assets.combat_effect_links();
+    let mut effects = EffectRuntime::new(
+        assets.combat_effect_catalog(),
+        assets.vfs_rc(),
+        assets.component_factory(),
+        0.0,
+    )
+    .unwrap();
+    let camera = radiance::scene::Camera::new();
+    let projection =
+        super::super::quad_projection::QuadProjection::perspective(50., 800, 600, 1., 1000., 0)
+            .unwrap();
+    let context = super::super::quad_material::QuadRenderContext::frame_baseline(
+        radiance::rendering::MipmapMode::Disabled,
+    );
+    let mut time = 0.0;
+    // Warm Mist and Spirit Formation include S-Particle objects (also nested);
+    // Tiger Strike needs an authored BMP texture.
+    for action in [302, 4102, 4201] {
+        for stage in links.get(action).unwrap().stages {
+            if stage.effect_id >= 0 {
+                assert!(
+                    effects
+                        .spawn_effect_at(stage.effect_id, [0.0; 3])
+                        .unwrap()
+                        .is_some(),
+                    "action {action}, visual stage {} was dropped",
+                    stage.effect_id
+                );
+                let produced_draws = (0..120).any(|_| {
+                    time += 1. / 60.;
+                    effects.world.advance_to(time).unwrap();
+                    !effects
+                        .world
+                        .prepare_quads(&effects.quad_textures, &camera, &projection, context)
+                        .unwrap()
+                        .is_empty()
+                });
+                assert!(
+                    produced_draws,
+                    "stage {} produced no draws",
+                    stage.effect_id
+                );
+                effects.world.clear();
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3_MELEE_ROOT_COMPLETION_ORACLE; actual models and native-art UI"]
 fn shipped_melee_return_releases_tasks_then_retires_group_and_root_in_separate_phases() {
@@ -8605,12 +8666,24 @@ fn shipped_player_skill_and_item_play_native_clips_and_hit_reactions() {
         .queue_player_skill(0, 4103, SpellTargets::Single(5), Some(&inventory), &data)
         .unwrap();
     host.queued[0] = Some(skill_id);
+    let caster_resources = |host: &BattlePresentationHost| {
+        let current = host.commands.battle().actor(0).unwrap().vitals.current;
+        (current.qi, current.mp)
+    };
+    let before = caster_resources(&host);
+    let impact_delay = assets.combat_effect_links().get(4103).unwrap().effect_time;
+    let mut started_at = None;
+    let mut spent_at = None;
     let mut saw_skill1_clip = false;
     for _ in 0..600 {
         let _ = host.advance(1. / 60.).unwrap();
         let role = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
         if role.inner::<RoleController>().active_animation_name() == "z09" {
             saw_skill1_clip = true;
+            started_at.get_or_insert(host.time);
+        }
+        if caster_resources(&host) != before {
+            spent_at.get_or_insert(host.time);
         }
         host.arena.scene.update(1. / 60.);
         if saw_skill1_clip && !host.has_pending_presentations() {
@@ -8618,6 +8691,13 @@ fn shipped_player_skill_and_item_play_native_clips_and_hit_reactions() {
         }
     }
     assert!(saw_skill1_clip, "PAL3 skill 4103 must play z09");
+    let elapsed = spent_at.expect("skill must spend resources") - started_at.unwrap();
+    assert!((impact_delay..=impact_delay + 1. / 60.).contains(&elapsed));
+    let skill = data.magic(4103).unwrap();
+    assert_eq!(
+        caster_resources(&host),
+        (before.0 - skill.qi_cost, before.1 - skill.mp_cost)
+    );
     assert!(!host.has_pending_presentations());
     assert!(host.blocked().is_none());
     host.arena.scene.unload();

@@ -99,7 +99,7 @@ impl QuadMaterial {
 }
 
 /// Selected encoded resource, before GPU upload or texture-store conversion.
-/// DDS is preferred over the authored TGA/JPG fallback. Decoding preserves
+/// DDS is preferred over the authored TGA/JPG/BMP fallback. Decoding preserves
 /// straight alpha; the native effects do not premultiply.
 pub struct QuadTexture {
     pub resource_name: String,
@@ -131,6 +131,8 @@ impl QuadTexture {
                     ImageFormat::Tga
                 } else if extension.eq_ignore_ascii_case("jpg") {
                     ImageFormat::Jpeg
+                } else if extension.eq_ignore_ascii_case("bmp") {
+                    ImageFormat::Bmp
                 } else {
                     return Err(error);
                 };

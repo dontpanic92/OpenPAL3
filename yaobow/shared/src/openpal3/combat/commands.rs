@@ -1806,6 +1806,12 @@ impl BattleCommands {
         Ok((command.source, spell.spell_id))
     }
 
+    pub(super) fn skill_action(&self, id: ActionId) -> Result<(u32, SpellTargets), CommandError> {
+        let command = self.queue[self.find(id)?].unwrap();
+        let skill = command.skill.ok_or(CommandError::WrongCommand)?;
+        Ok((skill.skill_id, skill.targets))
+    }
+
     pub(super) fn spell_single_target(&self, id: ActionId) -> Result<Option<usize>, CommandError> {
         let command = self.queue[self.find(id)?].unwrap();
         let spell = command.spell.ok_or(CommandError::WrongCommand)?;
@@ -2277,7 +2283,9 @@ impl BattleCommands {
             } else {
                 self.battle.timeline_mut().cancel_action(command.source);
             }
-        } else if command.kind == CommandKind::Attack && command.started {
+        } else if matches!(command.kind, CommandKind::Attack | CommandKind::Skill)
+            && command.started
+        {
             self.battle.timeline_mut().hold_actor(command.source, false);
         } else if !command.started {
             self.release_pending_hold(command.source);

@@ -3217,7 +3217,7 @@ fn skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled()
     let mut attack_skill = MagicDefinition {
         id: 4111,
         kind: 0,
-        target_mode: 3,
+        target_mode: 4,
         qi_cost: 20,
         prerequisite: -1,
         name: "飞岩术".into(),
@@ -3273,6 +3273,7 @@ fn skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled()
             mp: 0,
         },
     ));
+    actors[6] = actors[5].clone();
     let battle = BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
     let mut commands = BattleCommands::new(battle);
 
@@ -3306,15 +3307,16 @@ fn skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled()
     assert!(notices >= 1);
     assert!(commands.find(id).is_err());
 
-    // Single-enemy skill applies -100 ±10% (-109..=-91) and deducts 20 Qi.
+    // A group skill still hits the surviving target if another dies before impact.
     commands.battle_mut_for_test().timeline_mut().set_progress(
         0,
         super::super::timeline::READY_THRESHOLD,
         0,
         false,
     );
+    let targets = SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 6)));
     let id_atk = commands
-        .queue_player_skill(0, 4111, SpellTargets::Single(5), None, &data)
+        .queue_player_skill(0, 4111, targets, None, &data)
         .unwrap();
     let events = commands.advance_to(0.10).unwrap();
     assert!(
@@ -3322,9 +3324,18 @@ fn skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled()
             |e| matches!(e, CommandEvent::SkillReady { id: eid, source: 0 } if *eid == id_atk)
         )
     );
+    commands
+        .battle_mut_for_test()
+        .actor_mut_for_test(6)
+        .unwrap()
+        .vitals
+        .current
+        .hp = 0;
     let rep = commands
         .resolve_player_skill_command(id_atk, None, &data)
         .unwrap();
+    assert_eq!(rep.targets.len(), 1);
+    assert_eq!(rep.targets[0].target, 5);
     assert!((-109..=-91).contains(&rep.targets[0].hp_change));
     assert_eq!(commands.battle().actor(0).unwrap().vitals.current.qi, 15);
 
@@ -3343,7 +3354,13 @@ fn skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled()
         .current
         .qi = 30;
     let id_cancel = commands
-        .queue_player_skill(0, 4111, SpellTargets::Single(5), None, &data)
+        .queue_player_skill(
+            0,
+            4111,
+            SpellTargets::Group(std::array::from_fn(|slot| slot == 5)),
+            None,
+            &data,
+        )
         .unwrap();
     commands
         .battle_mut_for_test()

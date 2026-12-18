@@ -17,6 +17,7 @@ const TRACK_SIZE: usize = 124;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectKind {
     Particle,
+    SParticle,
     Quad,
     Action,
     Camera,
@@ -38,6 +39,8 @@ impl EffectKind {
     fn from_native(value: u32) -> Self {
         match value {
             0xf3669c0c => Self::Particle,
+            // PAL3A registers "S-Particle" separately from "particle" at 0x4bcf93.
+            0x8438975e => Self::SParticle,
             0x71756164 => Self::Quad,
             0x993b8f14 => Self::Action,
             0x2947377a => Self::Camera,
@@ -147,6 +150,7 @@ impl EffectCatalog {
                 kind,
                 EffectKind::Audio
                     | EffectKind::Particle
+                    | EffectKind::SParticle
                     | EffectKind::Quad
                     | EffectKind::Cylinder
                     | EffectKind::Shock
