@@ -767,6 +767,25 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_combat_effect_respects_its_half_probability_camera_gate() {
+        use crate::openpal4::combat::eft_player::EftCombatPlayer;
+        use radiance::{math::Vec3, scene::CoreScene};
+
+        let (_, loader) = original_eft_test_loader();
+        let scene = CoreScene::create();
+        let anchor = Vec3::new(0.0, 0.0, 0.0);
+        for (seed, allowed) in [(1, true), (0xc000, false)] {
+            loader.crt_random().set_seed_override(Some(seed));
+            let mut player = EftCombatPlayer::new();
+            assert!(player.play("H_TH01.1", anchor, anchor, &scene, &loader));
+            player.update(0.0);
+            assert!(player.has_blocking_effect());
+            assert_eq!(player.active_camera.is_some(), allowed, "seed {seed:#x}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_final_hit_camera_tracks_the_defeated_actor_without_rotating_the_rig() {
         use crate::openpal4::combat::eft_player::EftCombatPlayer;
         use radiance::{

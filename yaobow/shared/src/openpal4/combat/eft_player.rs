@@ -134,6 +134,7 @@ struct ActiveEftInstance {
     anchor_pos: Vec3,
     target_pos: Vec3,
     camera_target: Option<ComRc<IEntity>>,
+    camera_allowed: bool,
     yaw_rad: f32,
     parent_scale: Vec3,
     age: f32,
@@ -942,6 +943,9 @@ impl EftCombatPlayer {
         depth: usize,
     ) -> ActiveEftInstance {
         const MAX_SUBEFFECT_DEPTH: usize = 8;
+        // Native effect preparation samples before building the runtime objects.
+        let camera_allowed =
+            sample_camera_permission(effect.camera_start, &mut loader.crt_random().state());
         let mut runtimes = Vec::with_capacity(effect.objects.len());
         for (idx, obj) in effect.objects.iter().enumerate() {
             if matches!(obj.kind, EftObjectKind::Particle(_)) {
@@ -1246,6 +1250,7 @@ impl EftCombatPlayer {
             anchor_pos,
             target_pos,
             camera_target: None,
+            camera_allowed,
             yaw_rad,
             parent_scale,
             age: 0.0,
@@ -1792,6 +1797,7 @@ fn update_instance(
                     if let Some(ref mut sub) = obj_rt.sub_instance {
                         stop_instance_cameras(sub, out.active_camera);
                         restart_instance(sub);
+                        sub.camera_allowed = inst.camera_allowed;
                     }
                 }
             }
@@ -1833,6 +1839,7 @@ fn update_instance(
             }
             EftTaskKind::StartCamera => {
                 if just_started
+                    && inst.camera_allowed
                     && !obj_rt.camera_active
                     && matches!(
                         inst.effect.objects[task.object_index].kind,
@@ -3670,6 +3677,14 @@ fn particle_rgba(p: &LiveParticle, alpha_auto_gradual: bool) -> [f32; 4] {
     }
 }
 
+fn sample_camera_permission(probability: f32, seed: &mut u32) -> bool {
+    if probability == 1.0 {
+        return true;
+    }
+    let draw = next_effect_rand(seed) as f64 * (1.0_f32 / 32767.0) as f64;
+    probability > 0.0 && draw <= probability as f64
+}
+
 fn next_rand_signed(seed: &mut u32) -> f32 {
     ((next_rand(seed) >> 8) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0
 }
@@ -4104,6 +4119,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            camera_allowed: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4199,6 +4215,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            camera_allowed: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4292,6 +4309,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(10.0, 0.0, 20.0),
             camera_target: None,
+            camera_allowed: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4410,6 +4428,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            camera_allowed: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4481,6 +4500,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 10.0),
             camera_target: None,
+            camera_allowed: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -4644,6 +4664,53 @@ mod tests {
         instance.duration = 10.0;
         instance.task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
         player
+    }
+
+    #[test]
+    fn camera_permission_uses_the_native_crt_draw_boundary() {
+        let mut seed = 1;
+        assert!(sample_camera_permission(1.0, &mut seed));
+        assert_eq!(seed, 1);
+        assert!(!sample_camera_permission(0.0, &mut seed));
+        assert_eq!(seed, 0x0029e2c0);
+        for (mut seed, allowed) in [(0xb01bf641, true), (0xe170f641, false)] {
+            assert_eq!(sample_camera_permission(0.5, &mut seed), allowed);
+        }
+        let draw_one = 1.0_f32 / 32767.0;
+        let just_below = f32::from_bits(draw_one.to_bits() - 1);
+        for (probability, allowed) in [(draw_one, true), (just_below, false)] {
+            let mut seed = 0xd2c5f641;
+            assert_eq!(sample_camera_permission(probability, &mut seed), allowed);
+        }
+    }
+
+    #[test]
+    fn embedded_camera_respects_parent_permission_over_its_own_sample() {
+        for parent_allowed in [false, true] {
+            let mut player = nested_sub_effect_player();
+            let mut child = camera_adapter_player(
+                EftCamera {
+                    position: [10.0, 0.0, 0.0],
+                    look_at: [20.0, 20.0, 20.0],
+                    pitch: 0.0,
+                    yaw: 0.0,
+                    roll: 0.0,
+                    lock_look_at: true,
+                    inherit_current: false,
+                    target_mode: 0,
+                    target_name: String::new(),
+                },
+                vec![],
+            )
+            .active
+            .pop()
+            .unwrap();
+            child.camera_allowed = !parent_allowed;
+            player.active[0].objects[0].sub_instance = Some(Box::new(child));
+            player.active[0].camera_allowed = parent_allowed;
+            player.update(0.0);
+            assert_eq!(player.active_camera.is_some(), parent_allowed);
+        }
     }
 
     #[test]
@@ -4996,6 +5063,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            camera_allowed: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5107,6 +5175,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            camera_allowed: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5311,6 +5380,7 @@ mod tests {
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            camera_allowed: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5364,6 +5434,7 @@ mod tests {
             anchor_pos: Vec3::new(10.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
             camera_target: None,
+            camera_allowed: true,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,

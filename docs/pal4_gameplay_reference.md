@@ -8234,6 +8234,24 @@ tick. It stops at 4.25 s and restores the first shot it saved, not the
 pre-effect view. The shipped CA45 playback test covers the cut and
 restoration.
 
+`CameraStart` is a permission probability for the effect, not a task
+start time. The reader (`0x00628d57..0x00628dd9`) defaults it to 1 and
+floors negative values at zero. Preparation (`0x00629810`) consumes one
+shared CRT draw for every value except exactly 1, even if permission is
+zero. The comparison uses `draw * f32(1/32767)` without rounding the
+product to a float: a positive probability accepts a sample less than
+or equal to that probability. `CameraObject::Start` checks the resulting
+flag before saving the scene view or registering for publication.
+
+An embedded effect is prepared during loading (`0x0060f883`), but
+its Play adapter (`0x0060fcf2..0x0060fd05`) overwrites the child's camera
+permission with the parent effect's result. The child does not get
+an independent vote. Native probes verified allow/deny and the CRT
+advance; the original `H_TH01.1` asset verifies both outcomes in Yaobow
+using fixed seeds. The shipped corpus contains 21 effects with a
+root probability of 0.5. Exact CRT ordering on native child unload
+and re-preparation remains part of the effect lifecycle investigation.
+
 On the first active Rotate write to a locked camera, `0x006079c0` saves
 the angles, clears the lock, and extracts Euler from the current frame
 with `0x006677d0` before applying the write. Rotate Stop (`0x00620ea0`)

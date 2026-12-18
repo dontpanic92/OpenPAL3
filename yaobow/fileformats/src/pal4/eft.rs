@@ -772,7 +772,12 @@ impl EftFile {
 }
 
 fn decode_effect_node(root: &Pal4Node) -> EftEffect {
-    let camera_start = prop_f32(root, "CameraStart", 0.0);
+    let camera_start = prop_f32(root, "CameraStart", 1.0);
+    let camera_start = if camera_start < 0.0 {
+        0.0
+    } else {
+        camera_start
+    };
     let distance_clip = prop_f32(root, "DistanceClip", 0.0);
 
     let oxn_objects: Vec<EftObject> = root
@@ -1015,6 +1020,21 @@ mod tests {
             name: name.into(),
             value,
         })
+    }
+
+    #[test]
+    fn camera_probability_defaults_to_certain_and_floors_negative_values() {
+        let missing = node("Effect", vec![], vec![]);
+        let negative = node(
+            "Effect",
+            vec![Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                name: "CameraStart".into(),
+                value: -1.0,
+            })],
+            vec![],
+        );
+        assert_eq!(decode_effect_node(&missing).camera_start, 1.0);
+        assert_eq!(decode_effect_node(&negative).camera_start, 0.0);
     }
 
     fn encode(nodes: &[Pal4Node]) -> Vec<u8> {
