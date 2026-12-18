@@ -5,7 +5,7 @@ use mini_fs::MiniFs;
 
 pub const SCENE_REVEAL_SEC: f32 = 14.1;
 pub const MENU_READY_SEC: f32 = SCENE_REVEAL_SEC + 45.0 * FRAME_INTERVAL_SEC;
-const FRAME_INTERVAL_SEC: f32 = 0.030;
+pub const FRAME_INTERVAL_SEC: f32 = 0.030;
 const STARTUP_EFFECT: u32 = 37;
 // Includes the black hold after the final card fades at frame 616.
 const STARTUP_HANDOFF_SEC: f32 = 20.6;
@@ -44,6 +44,7 @@ pub struct FlashTrack {
     pub sprite_id: u32,
     pub mask_id: Option<u32>,
     pub additive: bool,
+    pub cutout: bool,
     pub frames: Vec<FlashFrame>,
 }
 
@@ -199,7 +200,7 @@ pub fn masked_alpha(source: u8, mask: u8, level: usize) -> u8 {
     ((3.0 * (source as f32 / 255.0 - threshold)).clamp(0.0, 1.0) * mask as f32).round() as u8
 }
 
-fn flash_file_for_id(ini: &str, requested: u32) -> Option<&str> {
+pub fn flash_file_for_id(ini: &str, requested: u32) -> Option<&str> {
     let section = format!("[{requested}]");
     let mut lines = ini.lines();
     while let Some(line) = lines.next() {
@@ -219,7 +220,7 @@ fn flash_file_for_id(ini: &str, requested: u32) -> Option<&str> {
     None
 }
 
-fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
+pub fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
     let mut tracks: Vec<FlashTrack> = Vec::new();
     let lines: Vec<_> = text.lines().collect();
     let mut index = 0;
@@ -229,7 +230,7 @@ fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
             index += 1;
             continue;
         }
-        let Some((sprite_id, mask_id, additive, frame)) =
+        let Some((sprite_id, mask_id, additive, cutout, frame)) =
             parse_header(header, lines[index + 1..index + 5].try_into()?)
         else {
             index += 1;
@@ -243,6 +244,7 @@ fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
                 sprite_id,
                 mask_id,
                 additive,
+                cutout,
                 frames: vec![frame],
             });
         }
@@ -254,14 +256,17 @@ fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
     Ok(tracks)
 }
 
-fn parse_header(header: &str, bounds: [&str; 4]) -> Option<(u32, Option<u32>, bool, FlashFrame)> {
+fn parse_header(
+    header: &str,
+    bounds: [&str; 4],
+) -> Option<(u32, Option<u32>, bool, bool, FlashFrame)> {
     let (prefix, values) = header.rsplit_once('$')?;
     let semicolon: Vec<_> = values.split(';').collect();
     if semicolon.len() < 10 {
         return None;
     }
     let (sprite_id, mask_id, additive) = match semicolon[0] {
-        "0" | "1" => (
+        "0" | "1" | "3" => (
             prefix.rsplit('$').next()?.parse().ok()?,
             None,
             semicolon[0] == "1",
@@ -289,6 +294,7 @@ fn parse_header(header: &str, bounds: [&str; 4]) -> Option<(u32, Option<u32>, bo
         sprite_id,
         mask_id,
         additive,
+        semicolon[0] == "3",
         FlashFrame {
             frame,
             alpha: (opacity / 100.0).clamp(0.0, 1.0),
@@ -301,7 +307,7 @@ fn parse_header(header: &str, bounds: [&str; 4]) -> Option<(u32, Option<u32>, bo
     ))
 }
 
-fn sample_track(track: &FlashTrack, frame: f32) -> Option<FlashFrame> {
+pub fn sample_track(track: &FlashTrack, frame: f32) -> Option<FlashFrame> {
     let first = track.frames.first()?;
     if frame <= first.frame {
         return Some(*first);
@@ -390,6 +396,20 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
     }
 
     #[test]
+    fn parses_unmasked_scene_name_sprite_mode() {
+        let text =
+            "name$35$3;64;32;-1;1;80;0;100;100;(redOffset=30, greenOffset=0)\n28\n-4\n31\n-33\n";
+        let tracks = parse_tracks(text, 100).unwrap();
+        let track = &tracks[0];
+        assert_eq!(
+            (track.sprite_id, track.mask_id, track.additive),
+            (35, None, false)
+        );
+        assert!(track.cutout);
+        assert_eq!(sample_track(track, 1.0).unwrap().alpha, 0.8);
+    }
+
+    #[test]
     fn title_events_use_native_clock_and_clear_intro_layers_at_reveal() {
         let frames = vec![
             FlashFrame {
@@ -414,6 +434,7 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
         let timeline = FlashTimeline {
             tracks: [20, 21, 27, 31]
                 .map(|id| FlashTrack {
+                    cutout: false,
                     effect_id: id,
                     sprite_id: id,
                     mask_id: None,

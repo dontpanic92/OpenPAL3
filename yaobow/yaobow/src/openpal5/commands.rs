@@ -556,6 +556,7 @@ pub fn create_lua_vm(
     cmd!(vm, "ui", "SetDialogFontSize", ui_set_dialog_font_size, a: number);
 
     // ---- map ----
+    cmd!(vm, "map", "CreateNameSE", map_create_name_se, a: number);
     cmd!(vm, "map", "ChangeNoScript", map_change_no_script, a: number, b: number);
     cmd!(vm, "map", "Change", map_change, a: number, b: number => num);
     cmd!(vm, "map", "GetCurrentMapID", map_get_current_map_id => num);
@@ -625,7 +626,6 @@ const STUBS: &[(&str, &str)] = &[
     ("camera", "Shake"),
     // map / effect / ui extras.
     ("map", "ChangeFog"),
-    ("map", "CreateNameSE"),
     ("map", "EnablePreLight"),
     ("map", "SceneEffect"),
     ("map", "SetAmbColor"),

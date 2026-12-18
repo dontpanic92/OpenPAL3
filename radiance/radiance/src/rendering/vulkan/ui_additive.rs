@@ -2,7 +2,7 @@ use std::{io::Cursor, rc::Rc};
 
 use ash::vk;
 
-use crate::imgui::additive::AdditiveImage;
+use crate::imgui::additive::{OverlayBlend, OverlayImage};
 use crate::rendering::vulkan::{
     buffer::{Buffer, BufferType},
     device::Device,
@@ -22,7 +22,7 @@ pub(super) struct AdditiveUi {
     allocator: Rc<vk_mem::Allocator>,
     layout: vk::PipelineLayout,
     descriptor_layout: vk::DescriptorSetLayout,
-    pipeline: vk::Pipeline,
+    pipelines: [vk::Pipeline; 2],
     buffers: Vec<Option<Buffer>>,
     frame: usize,
 }
@@ -44,15 +44,22 @@ impl AdditiveUi {
             )
             .unwrap();
         let layouts = [descriptor_layout];
+        let constants = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+            .size(4)];
         let layout = device
-            .create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts))
+            .create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&layouts)
+                    .push_constant_ranges(&constants),
+            )
             .unwrap();
         let mut result = Self {
             device,
             allocator,
             layout,
             descriptor_layout,
-            pipeline: vk::Pipeline::null(),
+            pipelines: [vk::Pipeline::null(); 2],
             buffers: (0..vulkan_engine::MAX_FRAMES_IN_FLIGHT)
                 .map(|_| None)
                 .collect(),
@@ -142,9 +149,18 @@ impl AdditiveUi {
             .dynamic_state(&dynamic)
             .layout(self.layout)
             .render_pass(render_pass);
-        let pipeline = self.device.create_graphics_pipelines(&[info]).unwrap()[0];
-        self.device.destroy_pipeline(self.pipeline);
-        self.pipeline = pipeline;
+        let alpha_attachments =
+            [attachments[0].dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)];
+        let alpha_blend =
+            vk::PipelineColorBlendStateCreateInfo::default().attachments(&alpha_attachments);
+        let pipelines = self
+            .device
+            .create_graphics_pipelines(&[info, info.color_blend_state(&alpha_blend)])
+            .unwrap();
+        for (old, new) in self.pipelines.iter_mut().zip(pipelines) {
+            self.device.destroy_pipeline(*old);
+            *old = new;
+        }
         for module in modules {
             self.device.destroy_shader_module(module);
         }
@@ -154,7 +170,7 @@ impl AdditiveUi {
         &mut self,
         command: vk::CommandBuffer,
         data: &imgui::DrawData,
-        images: &[AdditiveImage],
+        images: &[OverlayImage],
         descriptors: &[Option<vk::DescriptorSet>],
     ) {
         self.frame = (self.frame + 1) % self.buffers.len();
@@ -165,6 +181,9 @@ impl AdditiveUi {
         for image in images {
             let [x0, y0, x1, y1] = image.rect;
             let [u0, v0, u1, v1] = image.uv;
+            let (sin, cos) = image.rotation.sin_cos();
+            let cx = (x0 + x1) * 0.5;
+            let cy = (y0 + y1) * 0.5;
             for (x, y, u, v) in [
                 (x0, y0, u0, v0),
                 (x1, y0, u1, v0),
@@ -173,6 +192,12 @@ impl AdditiveUi {
                 (x1, y1, u1, v1),
                 (x0, y1, u0, v1),
             ] {
+                let (x, y) = if image.rotation == 0.0 {
+                    (x, y)
+                } else {
+                    let (dx, dy) = (x - cx, y - cy);
+                    (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
+                };
                 vertices.push(Vertex {
                     position: [
                         (x - data.display_pos[0]) * 2. / data.display_size[0] - 1.,
@@ -205,7 +230,6 @@ impl AdditiveUi {
         ];
         let vk = self.device.vk_device();
         unsafe {
-            vk.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
             vk.cmd_set_viewport(
                 command,
                 0,
@@ -223,8 +247,25 @@ impl AdditiveUi {
                 })],
             );
             vk.cmd_bind_vertex_buffers(command, 0, &[buffer.as_ref().unwrap().vk_buffer()], &[0]);
+            let mut bound_pipeline = vk::Pipeline::null();
             for (i, descriptor) in descriptors.iter().enumerate() {
                 if let Some(descriptor) = descriptor {
+                    let (pipeline, cutoff) = match images[i].blend {
+                        OverlayBlend::Additive => (self.pipelines[0], -1.0),
+                        OverlayBlend::Alpha => (self.pipelines[1], -1.0),
+                        OverlayBlend::Cutout(cutoff) => (self.pipelines[1], cutoff),
+                    };
+                    if pipeline != bound_pipeline {
+                        vk.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                        bound_pipeline = pipeline;
+                    }
+                    vk.cmd_push_constants(
+                        command,
+                        self.layout,
+                        vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        &cutoff.to_ne_bytes(),
+                    );
                     vk.cmd_bind_descriptor_sets(
                         command,
                         vk::PipelineBindPoint::GRAPHICS,
@@ -242,7 +283,9 @@ impl AdditiveUi {
 
 impl Drop for AdditiveUi {
     fn drop(&mut self) {
-        self.device.destroy_pipeline(self.pipeline);
+        for pipeline in self.pipelines {
+            self.device.destroy_pipeline(pipeline);
+        }
         self.device.destroy_pipeline_layout(self.layout);
         self.device
             .destroy_descriptor_set_layout(self.descriptor_layout);

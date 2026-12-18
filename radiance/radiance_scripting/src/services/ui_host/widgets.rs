@@ -974,7 +974,9 @@ impl IUiHostImpl for ImguiUiHost {
                 });
             let Some(texture) = texture else { return };
             let s = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
-            radiance::imgui::additive::add_image(radiance::imgui::additive::AdditiveImage {
+            radiance::imgui::additive::add_image(radiance::imgui::additive::OverlayImage {
+                rotation: 0.0,
+                blend: radiance::imgui::additive::OverlayBlend::Additive,
                 texture,
                 rect: [x0 * s, y0 * s, x1 * s, y1 * s],
                 uv: [u0, v0, u1, v1],

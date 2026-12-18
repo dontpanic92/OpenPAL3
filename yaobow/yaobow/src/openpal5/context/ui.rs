@@ -1,10 +1,14 @@
-use std::os::raw::c_char;
+use std::{collections::HashMap, os::raw::c_char};
 
+use common::store_ext::StoreExt2;
 use encoding::{DecoderTrap, Encoding};
+use fileformats::pal5::uvlist::UvListFile;
+use mini_fs::MiniFs;
+use radiance::audio::Codec;
 use radiance::input::Key;
-use radiance::rendering::Sprite;
+use radiance::rendering::{ComponentFactory, Sprite};
 
-use super::{ActiveBattle, ActiveChoice, Dialog, DialogSide, Pal5SaveData, Pal5ScriptContext};
+use super::{ActiveBattle, ActiveChoice, Dialog, Pal5SaveData, Pal5ScriptContext};
 
 impl Pal5ScriptContext {
     pub fn is_battle_active(&self) -> bool {
@@ -415,102 +419,71 @@ impl Pal5ScriptContext {
 
     pub(super) fn update_dialog(&mut self) {
         if self.anykey_latch {
-            self.dialog = None;
+            self.dismiss_dialog();
         }
         let ui = self.ui.ui();
         if let Some(dialog) = &self.dialog {
-            let [w, h] = ui.io().display_size;
-            let (scale, ox, oy) = dialog_canvas([w, h], 1440.0, 900.0);
-            let panel_pos = [0.0, canvas_x(oy, scale, 751.0)];
-            let panel_size = [w, 149.0 * scale];
-            let name = dialog
-                .speaker
-                .and_then(|handle| self.npcs.get(&handle))
-                .and_then(|npc| self.asset_loader.npc_name(npc.source_id))
-                .unwrap_or("");
-            let portrait = dialog
-                .speaker
-                .and_then(|handle| self.npcs.get(&handle))
-                .and_then(|npc| portrait_sheet_name(npc.model_id));
-
-            if let Some(panel_art) = self.dialog_panel.as_ref() {
-                draw_dialog_panel(ui, panel_art, panel_pos, panel_size, scale);
-            } else {
-                let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
-                ui.window("pal5_dialog_panel_fallback")
-                    .position(panel_pos, imgui::Condition::Always)
-                    .size(panel_size, imgui::Condition::Always)
-                    .movable(false)
-                    .resizable(false)
-                    .collapsible(false)
-                    .title_bar(false)
-                    .no_decoration()
-                    .bg_alpha(0.88)
-                    .build(|| {});
-                border.pop();
-            }
-
-            if let Some(sheet_name) = portrait {
-                if !self.dialog_portraits.contains_key(sheet_name) {
-                    if let Ok(image) = self.asset_loader.load_ui_image(sheet_name) {
-                        self.dialog_portraits.insert(
-                            sheet_name.to_string(),
-                            Sprite::load_from_image(image, self.component_factory.as_ref()),
-                        );
-                    }
-                }
-                if let Some(sprite) = self.dialog_portraits.get(sheet_name) {
-                    let (mut uv0, mut uv1) = portrait_uv(dialog.expression);
-                    if dialog.side == DialogSide::Right {
-                        std::mem::swap(&mut uv0[0], &mut uv1[0]);
-                    }
-                    let x = if dialog.side == DialogSide::Left {
-                        0.0
-                    } else {
-                        1042.0
-                    };
-                    draw_image_window(
-                        ui,
-                        "pal5_dialog_portrait",
-                        sprite,
-                        [canvas_x(ox, scale, x), canvas_x(oy, scale, 402.0)],
-                        [398.0 * scale, 498.0 * scale],
-                        uv0,
-                        uv1,
-                    );
-                }
-            }
-
+            let display = ui.io().display_size;
+            let layout = &self.dialog_layouts[dialog_layout_index(display)];
+            let (scale, ox, oy) = dialog_canvas(display, layout.canvas[0], layout.canvas[1]);
+            let oy = oy - letterbox_height(display[1], self.wide_screen);
+            let position = |rect: [f32; 4]| [ox + scale * rect[0], oy + scale * rect[1]];
+            let size = |rect: [f32; 4]| [rect[2] * scale, rect[3] * scale];
+            // The original label renderer places its glyphs below the XML control origin.
+            let label_position = |rect| {
+                let [x, y] = position(rect);
+                [x, y + 3.5 * scale]
+            };
+            let vfs = self.asset_loader.vfs();
+            let factory = self.component_factory.as_ref();
             let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
             let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
-            ui.window("pal5_dialog_text")
-                .position(
-                    [canvas_x(ox, scale, 445.0), canvas_x(oy, scale, 760.0)],
-                    imgui::Condition::Always,
-                )
-                .size([550.0 * scale, 134.0 * scale], imgui::Condition::Always)
-                .movable(false)
-                .resizable(false)
-                .collapsible(false)
-                .title_bar(false)
+            ui.window("pal5_dialog")
+                .position([0.0, 0.0], imgui::Condition::Always)
+                .size(display, imgui::Condition::Always)
                 .draw_background(false)
-                .scroll_bar(false)
                 .no_decoration()
+                .no_inputs()
                 .build(|| {
-                    let _font =
-                        radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
-                    let body_y = if name.is_empty() {
-                        6.0 * scale
-                    } else {
-                        ui.set_window_font_scale(scale * 28.0 / 25.0);
-                        // DialogBox1440.xml LabelName NormalCapFontFColor="-16649773" (0xFF01F1D3).
-                        ui.text_colored([1.0 / 255.0, 241.0 / 255.0, 211.0 / 255.0, 1.0], name);
-                        (36.0 * scale).max(ui.text_line_height() + 6.0 * scale)
-                    };
-                    ui.set_window_font_scale(scale * dialog.font_size / 25.0);
-                    ui.set_cursor_pos([0.0, body_y]);
+                    let [x, y] = position(layout.panel);
+                    let [w, h] = size(layout.panel);
+                    let draw = ui.get_window_draw_list();
+                    if !self.ui_atlas.draw(
+                        vfs,
+                        factory,
+                        &draw,
+                        layout.panel_pic,
+                        ([x, y], [w, h]),
+                        false,
+                    ) {
+                        draw.add_rect([x, y], [x + w, y + h], [0.03, 0.04, 0.05, 0.88])
+                            .filled(true)
+                            .build();
+                    }
+                    if let Some((pic, side)) = dialog.portrait {
+                        let rect = layout.portraits[side];
+                        self.ui_atlas.draw(
+                            vfs,
+                            factory,
+                            &draw,
+                            pic,
+                            (position(rect), size(rect)),
+                            side == 1,
+                        );
+                    }
+                    drop(draw);
+                    let native = radiance::imgui::native_game_font();
+                    let _font = native.map(|(font, _)| ui.push_font(font));
+                    let base = native.map_or_else(|| ui.current_font_size(), |(_, size)| size);
+                    if !dialog.name.is_empty() {
+                        ui.set_window_font_scale(scale * layout.name_size / base);
+                        ui.set_cursor_pos(label_position(layout.name));
+                        ui.text_colored(layout.name_color, &dialog.name);
+                    }
+                    ui.set_window_font_scale(scale * dialog.font_size / base);
+                    ui.set_cursor_pos(label_position(layout.body));
                     let token = ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 6.0 * scale]));
-                    render_pal5_dialog_text(ui, dialog.text.as_str(), 550.0 * scale);
+                    render_pal5_dialog_text(ui, dialog.text.as_str(), layout.body[2] * scale);
                     token.pop();
                 });
             border.pop();
@@ -524,8 +497,9 @@ impl Pal5ScriptContext {
         }
         let ui = self.ui.ui();
         let [w, h] = ui.io().display_size;
-        let bar = (h * 0.12).min(90.0);
+        let bar = letterbox_height(h, true);
         let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
+        let color = ui.push_style_color(imgui::StyleColor::WindowBg, [0.0, 0.0, 0.0, 1.0]);
         for (name, y) in [
             ("pal5_letterbox_top", 0.0),
             ("pal5_letterbox_bottom", h - bar),
@@ -538,22 +512,25 @@ impl Pal5ScriptContext {
                 .collapsible(false)
                 .title_bar(false)
                 .no_decoration()
+                .no_inputs()
                 .draw_background(true)
                 .bg_alpha(1.0)
                 .build(|| {});
         }
+        color.pop();
         border.pop();
     }
 
     pub fn ui_dialog(
         &mut self,
         string_id: f64,
-        _sound_id: f64,
-        _side: f64,
+        portrait: f64,
+        placement: f64,
         speaker: f64,
-        expression: f64,
+        name_id: f64,
         _arg6: f64,
     ) {
+        self.dismiss_dialog();
         let string_id = string_id as i32;
         let text = self
             .asset_loader
@@ -561,21 +538,32 @@ impl Pal5ScriptContext {
             .map(str::to_string)
             .unwrap_or_else(|| string_id.to_string());
         let visible_text = clean_dialog_markup(&text);
+        let name = if speaker > 0.0 {
+            self.npcs
+                .get(&(speaker as i32))
+                .and_then(|npc| self.asset_loader.npc_name(npc.source_id))
+        } else {
+            self.asset_loader.npc_name(name_id as i32)
+        };
         self.dialog = Some(Dialog {
-            speaker: Some(speaker as i32),
+            speaker: (speaker > 0.0).then_some(speaker as i32),
+            name: name.unwrap_or("").to_string(),
             text,
             visible_text,
             font_size: self.dialog_font_size,
-            side: if _side != 0.0 {
-                DialogSide::Right
-            } else {
-                DialogSide::Left
-            },
-            expression: expression.max(0.0) as u32,
+            portrait: dialog_portrait(portrait as u32, placement as i32),
         });
+        if let Ok(data) = self.asset_loader.load_sound(string_id) {
+            let mut voice = self.audio_engine.create_source();
+            voice.set_data(data, Codec::Wav);
+            voice.set_relative(true);
+            voice.play(false);
+            self.dialog_voice = Some(voice);
+        }
     }
 
     pub fn ui_message(&mut self, text: *const c_char) {
+        self.dismiss_dialog();
         let raw = decode_gbk(text);
         let text = raw
             .trim()
@@ -587,12 +575,19 @@ impl Pal5ScriptContext {
         let visible_text = clean_dialog_markup(&text);
         self.dialog = Some(Dialog {
             speaker: None,
+            name: String::new(),
             text,
             visible_text,
             font_size: self.dialog_font_size,
-            side: DialogSide::Left,
-            expression: 0,
+            portrait: None,
         });
+    }
+
+    pub(super) fn dismiss_dialog(&mut self) {
+        self.dialog = None;
+        if let Some(mut voice) = self.dialog_voice.take() {
+            voice.stop();
+        }
     }
 
     pub fn ui_dialog_t(
@@ -625,186 +620,209 @@ pub(super) fn dialog_canvas(display: [f32; 2], width: f32, height: f32) -> (f32,
     )
 }
 
-fn canvas_x(origin: f32, scale: f32, value: f32) -> f32 {
-    origin + value * scale
+pub(super) fn dialog_layout_index([w, h]: [f32; 2]) -> usize {
+    usize::from(w >= h * 1.5)
 }
 
-fn draw_image_window(
-    ui: &imgui::Ui,
-    name: &str,
-    sprite: &Sprite,
-    position: [f32; 2],
-    size: [f32; 2],
-    uv0: [f32; 2],
-    uv1: [f32; 2],
-) {
-    let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
-    let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
-    ui.window(name)
-        .position(position, imgui::Condition::Always)
-        .size(size, imgui::Condition::Always)
-        .movable(false)
-        .resizable(false)
-        .collapsible(false)
-        .title_bar(false)
-        .draw_background(false)
-        .scroll_bar(false)
-        .no_decoration()
-        .build(|| {
-            imgui::Image::new(sprite.imgui_texture_id(), size)
-                .uv0(uv0)
-                .uv1(uv1)
-                .build(ui);
-        });
-    border.pop();
-    padding.pop();
-}
-
-fn draw_nine_slice(
-    ui: &imgui::Ui,
-    tex_id: imgui::TextureId,
-    origin: [f32; 2],
-    size: [f32; 2],
-    uv_min: [f32; 2],
-    uv_max: [f32; 2],
-    uv_border: [f32; 2],
-    px_border: f32,
-) {
-    let bx = px_border.min(size[0] * 0.45);
-    let by = px_border.min(size[1] * 0.45);
-    let xs = [
-        (
-            origin[0],
-            origin[0] + bx,
-            uv_min[0],
-            uv_min[0] + uv_border[0],
-        ),
-        (
-            origin[0] + bx,
-            origin[0] + size[0] - bx,
-            uv_min[0] + uv_border[0],
-            uv_max[0] - uv_border[0],
-        ),
-        (
-            origin[0] + size[0] - bx,
-            origin[0] + size[0],
-            uv_max[0] - uv_border[0],
-            uv_max[0],
-        ),
-    ];
-    let ys = [
-        (
-            origin[1],
-            origin[1] + by,
-            uv_min[1],
-            uv_min[1] + uv_border[1],
-        ),
-        (
-            origin[1] + by,
-            origin[1] + size[1] - by,
-            uv_min[1] + uv_border[1],
-            uv_max[1] - uv_border[1],
-        ),
-        (
-            origin[1] + size[1] - by,
-            origin[1] + size[1],
-            uv_max[1] - uv_border[1],
-            uv_max[1],
-        ),
-    ];
-    for (y0, y1, v0, v1) in ys {
-        if y1 <= y0 {
-            continue;
-        }
-        for (x0, x1, u0, u1) in xs {
-            if x1 <= x0 {
-                continue;
-            }
-            ui.set_cursor_pos([x0, y0]);
-            imgui::Image::new(tex_id, [x1 - x0, y1 - y0])
-                .uv0([u0, v0])
-                .uv1([u1, v1])
-                .build(ui);
-        }
+fn letterbox_height(height: f32, wide_screen: bool) -> f32 {
+    if wide_screen {
+        (height * 0.05).round()
+    } else {
+        0.0
     }
 }
 
-fn draw_dialog_panel(
-    ui: &imgui::Ui,
-    sprite: &Sprite,
-    position: [f32; 2],
-    size: [f32; 2],
-    scale: f32,
-) {
-    let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
-    let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
-    ui.window("pal5_dialog_panel")
-        .position(position, imgui::Condition::Always)
-        .size(size, imgui::Condition::Always)
-        .movable(false)
-        .resizable(false)
-        .collapsible(false)
-        .title_bar(false)
-        .draw_background(false)
-        .scroll_bar(false)
-        .no_decoration()
-        .build(|| {
-            let tex_id = sprite.imgui_texture_id();
-            // dhk@.dds (256x256) packs the dark translucent rounded panel in [0..200, 0..100]
-            // and the thin cyan lattice border in [112..201, 120..209].
-            draw_nine_slice(
-                ui,
-                tex_id,
-                [0.0, 0.0],
-                size,
-                [0.0, 0.0],
-                [200.0 / 256.0, 100.0 / 256.0],
-                [20.0 / 256.0, 20.0 / 256.0],
-                (18.0 * scale).clamp(8.0, 20.0),
-            );
-            let inset = (4.0 * scale).clamp(2.0, 6.0);
-            draw_nine_slice(
-                ui,
-                tex_id,
-                [inset, inset],
-                [
-                    (size[0] - 2.0 * inset).max(1.0),
-                    (size[1] - 2.0 * inset).max(1.0),
-                ],
-                [112.0 / 256.0, 120.0 / 256.0],
-                [201.0 / 256.0, 209.0 / 256.0],
-                [16.0 / 256.0, 16.0 / 256.0],
-                (16.0 * scale).clamp(8.0, 18.0),
-            );
-        });
-    border.pop();
-    padding.pop();
+fn dialog_portrait(pic: u32, placement: i32) -> Option<(u32, usize)> {
+    (pic > 0 && placement < 4).then_some((pic, usize::from(!matches!(placement, 0 | 1))))
 }
 
-pub(super) fn portrait_sheet_name(model_id: i32) -> Option<&'static str> {
-    Some(match model_id {
-        1 => "bq-l@",
-        2 => "bq-t@",
-        4 => "bq-l@",
-        8 => "bq-m@",
-        104 => "bq-2NPC2@",
-        106 => "bq-2NPC8@",
-        _ => return None,
+pub(super) struct DialogLayout {
+    pub canvas: [f32; 2],
+    panel: [f32; 4],
+    panel_pic: u32,
+    name: [f32; 4],
+    name_size: f32,
+    name_color: [f32; 4],
+    body: [f32; 4],
+    portraits: [[f32; 4]; 2],
+}
+
+pub(super) fn load_dialog_layouts(vfs: &MiniFs) -> [DialogLayout; 2] {
+    let standard = DialogLayout {
+        canvas: [1280.0, 1024.0],
+        panel: [0.0, 874.0, 1280.0, 150.0],
+        panel_pic: 1088,
+        name: [365.0, 884.0, 280.0, 35.0],
+        name_size: 28.0,
+        name_color: [1.0 / 255.0, 241.0 / 255.0, 211.0 / 255.0, 1.0],
+        body: [365.0, 920.0, 550.0, 104.0],
+        portraits: [[0.0, 526.0, 398.0, 498.0], [882.0, 526.0, 398.0, 498.0]],
+    };
+    let wide = DialogLayout {
+        canvas: [1440.0, 900.0],
+        panel: [0.0, 751.0, 1440.0, 149.0],
+        panel_pic: 1203,
+        name: [445.0, 760.0, 280.0, 35.0],
+        body: [445.0, 796.0, 550.0, 104.0],
+        portraits: [[0.0, 402.0, 398.0, 498.0], [1042.0, 402.0, 398.0, 498.0]],
+        ..standard
+    };
+    [standard, wide].map(|fallback| {
+        let path = format!("/UI/DialogBox{}.xml", fallback.canvas[0]);
+        vfs.read_to_end(path)
+            .ok()
+            .and_then(|bytes| DialogLayout::parse(&bytes))
+            .unwrap_or(fallback)
     })
 }
 
-pub(super) fn portrait_uv(expression: u32) -> ([f32; 2], [f32; 2]) {
-    // Portrait atlases (bq-*.dds) are 2048x2048 with 5x4 cells on a 400x500px grid
-    // and 398x498px active regions (matching uvlist.tb).
-    let columns = 5u32;
-    let index = expression.min(19);
-    let column = index % columns;
-    let row = index / columns;
-    let u0 = (column * 400) as f32 / 2048.0;
-    let u1 = (column * 400 + 398) as f32 / 2048.0;
-    let v0 = (row * 500 + 2) as f32 / 2048.0;
-    let v1 = (row * 500 + 500) as f32 / 2048.0;
-    ([u0, v0], [u1, v1])
+impl DialogLayout {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let text = encoding::all::GBK
+            .decode(bytes, DecoderTrap::Replace)
+            .ok()?;
+        let doc = roxmltree::Document::parse(&text).ok()?;
+        let root = doc
+            .root_element()
+            .children()
+            .find(|node| node.has_tag_name("Plane"))?;
+        let tag = |name| root.children().find(|node| node.has_tag_name(name));
+        let panel = tag("Plane1")?;
+        let name = tag("LabelName")?;
+        let color = name.attribute("NormalCapFontFColor")?.parse::<i32>().ok()? as u32;
+        let channel = |shift| ((color >> shift) & 255u32) as f32 / 255.0;
+        let rect = |node: roxmltree::Node<'_, '_>| {
+            let value = |attr| node.attribute(attr)?.parse::<f32>().ok();
+            Some([
+                value("Left")?,
+                value("Top")?,
+                value("Width")?,
+                value("Height")?,
+            ])
+        };
+        let [_, _, width, height] = rect(root)?;
+        Some(Self {
+            canvas: [width, height],
+            panel: rect(panel)?,
+            panel_pic: panel.attribute("NormalPic")?.parse().ok()?,
+            name: rect(name)?,
+            name_size: name.attribute("CapFontSize")?.parse().ok()?,
+            name_color: [channel(16), channel(8), channel(0), channel(24)],
+            body: rect(tag("Label")?)?,
+            portraits: [rect(tag("Title")?)?, rect(tag("Title1")?)?],
+        })
+    }
+}
+
+pub(super) struct UiAtlas {
+    pub uvlist: UvListFile,
+    textures: HashMap<String, Option<Sprite>>,
+}
+
+impl UiAtlas {
+    pub fn load(vfs: &MiniFs) -> Self {
+        Self {
+            uvlist: vfs
+                .read_to_end("/Config/uvlist.tb")
+                .ok()
+                .and_then(|bytes| UvListFile::read(&bytes).ok())
+                .unwrap_or_default(),
+            textures: HashMap::new(),
+        }
+    }
+
+    fn draw(
+        &mut self,
+        vfs: &MiniFs,
+        factory: &dyn ComponentFactory,
+        draw: &imgui::DrawListMut<'_>,
+        pic: u32,
+        ([x, y], [w, h]): ([f32; 2], [f32; 2]),
+        mirror: bool,
+    ) -> bool {
+        let Some(frame) = pic
+            .checked_sub(1)
+            .and_then(|id| self.uvlist.entries.get(&id))
+            .and_then(|entry| entry.frames.first())
+        else {
+            return false;
+        };
+        let sprite = self.textures.entry(frame.atlas.clone()).or_insert_with(|| {
+            let path = format!(
+                "/Texture/{}.dds",
+                frame.atlas.replace('\\', "/").trim_start_matches('/')
+            );
+            let bytes = vfs.read_to_end(path).ok()?;
+            let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Dds)
+                .ok()?
+                .to_rgba8();
+            Some(Sprite::load_from_image(image, factory))
+        });
+        if let Some(sprite) = sprite {
+            let (left, right) = if mirror {
+                (frame.u1, frame.u0)
+            } else {
+                (frame.u0, frame.u1)
+            };
+            draw.add_image(sprite.imgui_texture_id(), [x, y], [x + w, y + h])
+                .uv_min([left, frame.v0])
+                .uv_max([right, frame.v1])
+                .build();
+        }
+        sprite.is_some()
+    }
+}
+
+#[cfg(test)]
+mod dialog_tests {
+    use super::*;
+
+    #[test]
+    fn dialog_placement_keeps_the_authored_picture_and_selects_the_correct_control() {
+        assert_eq!(dialog_portrait(4054, 0), Some((4054, 0)));
+        assert_eq!(dialog_portrait(117, 1), Some((117, 0)));
+        assert_eq!(dialog_portrait(101, 2), Some((101, 1)));
+        assert_eq!(dialog_portrait(4034, 3), Some((4034, 1)));
+        assert_eq!(dialog_portrait(4034, 4), None);
+        assert_eq!(dialog_portrait(0, 0), None);
+    }
+
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH with the original PAL5 installation"]
+    fn opening_dialog_layouts_match_panel_and_portrait_atlas_records() {
+        use super::super::super::start_menu::sprite_pixels;
+        let path = std::env::var("PAL5_ASSET_PATH").unwrap();
+        let vfs = packfs::init_virtual_fs(path, shared::GameType::PAL5.pkg_key());
+        let atlas = UiAtlas::load(&vfs);
+        let mut decoded = HashMap::new();
+        for (width, panel_height, body_y) in [(1280, 150, 920.0), (1440, 149, 796.0)] {
+            let xml = vfs
+                .read_to_end(format!("/UI/DialogBox{width}.xml"))
+                .unwrap();
+            let layout = DialogLayout::parse(&xml).unwrap();
+            let panel =
+                sprite_pixels(&vfs, &atlas.uvlist, layout.panel_pic - 1, &mut decoded).unwrap();
+            assert_eq!(panel.dimensions(), (width, panel_height));
+            assert_eq!(layout.body[1], body_y);
+            assert_eq!(
+                layout.portraits[1][0] + layout.portraits[1][2],
+                layout.canvas[0]
+            );
+        }
+        for (pic, sheet) in [(4054, "bq-2NPC2@"), (101, "bq-j@"), (4034, "bq-2NPC8@")] {
+            assert!(
+                atlas.uvlist.entries[&(pic - 1)].frames[0]
+                    .atlas
+                    .ends_with(sheet)
+            );
+            assert_eq!(
+                sprite_pixels(&vfs, &atlas.uvlist, pic - 1, &mut decoded)
+                    .unwrap()
+                    .dimensions(),
+                (398, 498),
+            );
+        }
+    }
 }
 
 fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
@@ -855,6 +873,12 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
                 } else if x > 0.0 {
                     ui.same_line_with_spacing(0.0, 0.0);
                 }
+                let [gx, gy] = ui.cursor_screen_pos();
+                let draw = ui.get_window_draw_list();
+                for [dx, dy] in [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]] {
+                    draw.add_text([gx + dx, gy + dy], [0.0, 0.0, 0.0, 1.0], &*glyph);
+                }
+                drop(draw);
                 ui.text_colored(color, &*glyph);
                 x += glyph_width;
             }

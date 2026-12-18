@@ -27,7 +27,7 @@ use super::transition::{Pal5TransitionDirector, TransitionAction};
 use shared::GameType;
 
 mod audio;
-mod flash;
+pub(super) mod flash;
 mod layout;
 mod panels;
 mod scene;
@@ -777,7 +777,7 @@ fn load_frame(
     Some(sequence)
 }
 
-fn sprite_pixels(
+pub(super) fn sprite_pixels(
     vfs: &MiniFs,
     uvlist: &UvListFile,
     id: u32,

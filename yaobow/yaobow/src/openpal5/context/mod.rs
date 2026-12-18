@@ -14,6 +14,7 @@ mod actors;
 mod attachments;
 mod camera;
 mod point_light;
+mod scene_title;
 mod ui;
 
 pub use ui::decode_gbk;
@@ -30,7 +31,7 @@ use radiance::comdef::{IEntity, IEntityExt, ISceneManager};
 use radiance::input::{InputEngine, Key};
 use radiance::math::Vec3;
 use radiance::radiance::UiManager;
-use radiance::rendering::{ComponentFactory, Sprite, VideoPlayer};
+use radiance::rendering::{ComponentFactory, VideoPlayer};
 use radiance::utils::act_drop::ActDrop;
 use radiance::utils::interp_value::InterpValue;
 use radiance::video::VideoStreamState;
@@ -52,17 +53,11 @@ struct CameraLerp {
 
 struct Dialog {
     speaker: Option<i32>,
+    name: String,
     text: String,
     visible_text: String,
     font_size: f32,
-    side: DialogSide,
-    expression: u32,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum DialogSide {
-    Left,
-    Right,
+    portrait: Option<(u32, usize)>,
 }
 
 struct Npc {
@@ -196,8 +191,11 @@ pub struct Pal5ScriptContext {
     actdrop: ActDrop,
     dialog: Option<Dialog>,
     dialog_font_size: f32,
-    dialog_panel: Option<Sprite>,
-    dialog_portraits: HashMap<String, Sprite>,
+    dialog_layouts: [ui::DialogLayout; 2],
+    ui_atlas: ui::UiAtlas,
+    dialog_voice: Option<Box<dyn AudioMemorySource>>,
+    scene_title: Option<scene_title::SceneTitle>,
+    scene_title_sprites: scene_title::SceneTitleSprites,
     anykey_latch: bool,
 
     bgm: Box<dyn AudioMemorySource>,
@@ -228,10 +226,8 @@ impl Pal5ScriptContext {
     ) -> Self {
         let bgm = audio_engine.create_source();
         let video_player = component_factory.create_video_player();
-        let dialog_panel = asset_loader
-            .load_ui_image("dhk@")
-            .ok()
-            .map(|image| Sprite::load_from_image(image, component_factory.as_ref()));
+        let dialog_layouts = ui::load_dialog_layouts(asset_loader.vfs());
+        let ui_atlas = ui::UiAtlas::load(asset_loader.vfs());
         Self {
             asset_loader,
             script_index,
@@ -277,8 +273,11 @@ impl Pal5ScriptContext {
             actdrop: ActDrop::new(),
             dialog: None,
             dialog_font_size: 25.0,
-            dialog_panel,
-            dialog_portraits: HashMap::new(),
+            dialog_layouts,
+            ui_atlas,
+            dialog_voice: None,
+            scene_title: None,
+            scene_title_sprites: HashMap::new(),
             anykey_latch: false,
             bgm,
             music_fade_remaining: None,
@@ -408,7 +407,8 @@ impl Pal5ScriptContext {
     }
 
     pub fn apply_save_data(&mut self, data: Pal5SaveData) {
-        self.dialog = None;
+        self.dismiss_dialog();
+        self.scene_title = None;
         self.active_battle = None;
         self.active_choice = None;
         self.pause_menu_open = false;
@@ -499,7 +499,8 @@ impl Pal5ScriptContext {
     /// `giWait` / dialog waits.
     pub fn fast_forward_skip(&mut self) {
         self.sleep_sec = 0.0;
-        self.dialog = None;
+        self.dismiss_dialog();
+        self.scene_title = None;
         if self.video_player.get_state() != VideoStreamState::Stopped {
             self.video_player.stop();
         }
@@ -524,7 +525,8 @@ impl Pal5ScriptContext {
     }
 
     pub fn update(&mut self, delta_sec: f32) {
-        self.anykey_latch = self.anykey_pressed();
+        self.anykey_latch = self.anykey_pressed()
+            || (self.dialog.is_some() && self.ui.ui().is_mouse_clicked(imgui::MouseButton::Left));
         if self.is_sleeping() {
             self.sleep_sec -= delta_sec;
             // A keypress fast-forwards the current Wait (skip dialog).
@@ -584,6 +586,7 @@ impl Pal5ScriptContext {
         self.update_audio(delta_sec);
         self.update_video();
         self.update_wide_screen();
+        self.update_scene_title(delta_sec);
         self.update_dialog();
         self.update_battle();
         self.update_choice();
@@ -713,6 +716,7 @@ impl Pal5ScriptContext {
                     self.scene_manager.pop_scene();
                 }
                 self.scene = None;
+                self.scene_title = None;
                 self.npcs.clear();
                 self.map_events.clear();
                 self.interactables.clear();
@@ -928,7 +932,7 @@ fn music_fade_gain(remaining: f32, duration: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::actors::actor_look_target;
-    use super::ui::{clean_dialog_markup, dialog_canvas, portrait_sheet_name, portrait_uv};
+    use super::ui::{clean_dialog_markup, dialog_canvas};
     use super::*;
 
     #[test]
@@ -947,26 +951,11 @@ mod tests {
     }
 
     #[test]
-    fn pal5_primary_portrait_mapping_matches_authored_assets() {
-        assert_eq!(portrait_sheet_name(1), Some("bq-l@"));
-        assert_eq!(portrait_sheet_name(104), Some("bq-2NPC2@"));
-    }
-
-    #[test]
     fn pal5_dialog_canvas_anchors_bottom_flush_with_viewport() {
         let (scale, ox, oy) = dialog_canvas([800.0, 600.0], 1440.0, 900.0);
         assert!((scale - 800.0 / 1440.0).abs() < 1e-5);
         assert!(ox.abs() < 1e-4);
         assert!(((oy + 900.0 * scale) - 600.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn pal5_portrait_uv_uses_400x500_atlas_cells() {
-        let (uv0, uv1) = portrait_uv(4);
-        assert!((uv0[0] - 1600.0 / 2048.0).abs() < 1e-5);
-        assert!((uv1[0] - 1998.0 / 2048.0).abs() < 1e-5);
-        assert!((uv0[1] - 2.0 / 2048.0).abs() < 1e-5);
-        assert!((uv1[1] - 500.0 / 2048.0).abs() < 1e-5);
     }
 
     #[test]
