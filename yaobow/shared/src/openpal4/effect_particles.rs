@@ -147,6 +147,7 @@ pub(crate) struct ParticleEmissionControl {
     stopped: bool,
     decrease: Option<(i32, i32)>,
     next_gap: Option<f32>,
+    allocated_slots: usize,
 }
 
 impl ParticleEmissionControl {
@@ -160,10 +161,37 @@ impl ParticleEmissionControl {
 
     pub(crate) fn reset(&mut self) {
         let next_gap = self.next_gap;
+        let allocated_slots = self.allocated_slots;
         *self = Self {
             next_gap,
+            allocated_slots,
             ..Self::default()
         };
+    }
+
+    pub(crate) fn allocate_slots(
+        &mut self,
+        requested: i32,
+        active: impl Iterator<Item = usize>,
+    ) -> Vec<usize> {
+        let mut active = active.peekable();
+        let mut births = Vec::new();
+        for slot in 0..self.allocated_slots {
+            if active.peek() == Some(&slot) {
+                active.next();
+                continue;
+            }
+            births.push(slot);
+            // Native initializes a reusable slot before testing the count.
+            if births.len() as i64 >= requested as i64 {
+                return births;
+            }
+        }
+        while (births.len() as i64) < requested as i64 {
+            births.push(self.allocated_slots);
+            self.allocated_slots += 1;
+        }
+        births
     }
 
     pub(crate) fn apply_task(&mut self, decress: bool, incress: bool, time: f32, max_prt: usize) {
@@ -201,6 +229,20 @@ impl ParticleEmissionControl {
         }
         current
     }
+}
+
+pub(crate) fn sample_particle_burst(base: i32, bias: i32, seed: &mut u32) -> i32 {
+    let low = bias.min(bias.wrapping_neg());
+    let high = bias.max(bias.wrapping_neg());
+    let offset = if low == high {
+        low
+    } else {
+        let span = high.wrapping_sub(low).wrapping_add(1);
+        (next_effect_rand(seed) as i32)
+            .wrapping_rem(span)
+            .wrapping_add(low)
+    };
+    base.wrapping_add(offset)
 }
 
 fn native_particle_integer(value: f64) -> i32 {
@@ -654,6 +696,7 @@ impl ParticleDefinition {
 
 #[derive(Clone, Debug)]
 pub struct Particle {
+    slot: usize,
     pub pos: Vec3,
     pub vel: Vec3,
     pub age: f32,
@@ -723,8 +766,8 @@ impl ParticleRuntime {
 
     pub fn reset(&mut self) {
         self.particles.clear();
-        self.emission = ParticleEmissionControl::default();
-        self.emit_next = self.definition.emit_gap;
+        self.emission.reset();
+        self.emit_next = self.emission.next_gap();
         self.emit_accum = self.emit_next;
     }
 
@@ -746,25 +789,37 @@ impl ParticleRuntime {
             self.emit_accum = elapsed as f32;
             if elapsed >= self.emit_next as f64 {
                 self.emit_accum = 0.;
-                self.emit_next = self.definition.emit_gap;
+                self.emission
+                    .sample_next_gap(self.definition.emit_gap, 0., &mut self.rng_state);
+                self.emit_next = self.emission.next_gap();
                 let limit = self.emission.emission_limit(self.definition.max_prt, dt);
-                let burst = self.next_emit_count();
-                let spawn_count = burst.min(limit.saturating_sub(self.particles.len()));
-                for _ in 0..spawn_count {
-                    let particle = self.init_particle(&ltm);
-                    self.particles.push(particle);
+                if self.particles.len() < limit {
+                    let burst = sample_particle_burst(
+                        self.definition.prt_emit,
+                        self.definition.prt_emit_bias,
+                        &mut self.rng_state,
+                    );
+                    let slots = self.emission.allocate_slots(
+                        burst.min((limit - self.particles.len()) as i32),
+                        self.particles.iter().map(|p| p.slot),
+                    );
+                    for slot in slots {
+                        let particle = self.init_particle(&ltm, slot);
+                        let index = self
+                            .particles
+                            .binary_search_by_key(&slot, |p| p.slot)
+                            .unwrap_err();
+                        self.particles.insert(index, particle);
+                    }
                 }
             }
         }
 
-        let mut index = 0;
-        while index < self.particles.len() {
-            let particle = &mut self.particles[index];
+        self.particles.retain_mut(|particle| {
             let age = particle.age as f64 + dt as f64;
             particle.age = age as f32;
             if age >= particle.life as f64 {
-                self.particles.swap_remove(index);
-                continue;
+                return false;
             }
             let step = transform_vector(
                 &ltm,
@@ -800,8 +855,8 @@ impl ParticleRuntime {
                 particle.size[axis] =
                     particle.start_size[axis] + particle.size_rate[axis] * particle.age;
             }
-            index += 1;
-        }
+            true
+        });
     }
 
     pub fn write_billboard_vertices(
@@ -934,7 +989,7 @@ impl ParticleRuntime {
         (vertices, indices)
     }
 
-    fn init_particle(&mut self, ltm: &Mat44) -> Particle {
+    fn init_particle(&mut self, ltm: &Mat44, slot: usize) -> Particle {
         let local_pos = sample_particle_position(
             self.definition.emitter_shape,
             self.definition.box_size,
@@ -979,6 +1034,7 @@ impl ParticleRuntime {
         };
 
         Particle {
+            slot,
             pos,
             vel,
             age: 0.,
@@ -992,16 +1048,6 @@ impl ParticleRuntime {
             rot2d,
             rot2d_rate,
         }
-    }
-
-    fn next_emit_count(&mut self) -> usize {
-        let bias = self.definition.prt_emit_bias;
-        let offset = if bias > 0 {
-            (self.next_rand() % (2 * bias as u32 + 1)) as i32 - bias
-        } else {
-            0
-        };
-        (self.definition.prt_emit + offset).max(0) as usize
     }
 
     fn next_rand(&mut self) -> u32 {
@@ -1191,6 +1237,34 @@ mod tests {
             P::Float(p) => p.value = value,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn sparse_particle_slots_reuse_holes_and_survive_reset() {
+        let mut control = ParticleEmissionControl::default();
+        assert!(control.allocate_slots(0, [].into_iter()).is_empty());
+        assert_eq!(control.allocate_slots(4, [].into_iter()), [0, 1, 2, 3]);
+        assert_eq!(control.allocate_slots(3, [0, 2].into_iter()), [1, 3, 4]);
+        assert_eq!(control.allocate_slots(0, [0, 2, 3, 4].into_iter()), [1]);
+        assert!(control.allocate_slots(-1, (0..5).into_iter()).is_empty());
+        control.reset();
+        assert_eq!(control.allocate_slots(-3, [].into_iter()), [0]);
+        assert_eq!(control.allocate_slots(2, [0].into_iter()), [1, 2]);
+    }
+
+    #[test]
+    fn native_particle_bursts_sample_signed_inclusive_bias_only_when_nonzero() {
+        for bias in [3, -3] {
+            let mut seed = 1;
+            assert_eq!(sample_particle_burst(5, bias, &mut seed), 8);
+            assert_eq!(sample_particle_burst(5, bias, &mut seed), 3);
+            assert_eq!(seed, 0xc823f683);
+        }
+        let mut seed = 1;
+        assert_eq!(sample_particle_burst(-3, 0, &mut seed), -3);
+        assert_eq!(seed, 1);
+        assert_eq!(sample_particle_burst(0, i32::MIN, &mut seed), i32::MIN);
+        assert_eq!(seed, 1);
     }
 
     #[test]

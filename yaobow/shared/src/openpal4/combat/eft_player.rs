@@ -26,8 +26,8 @@ use crate::openpal4::{
     asset_loader::AssetLoader,
     effect_particles::{
         ParticleEmissionControl, next_effect_rand, normalize_particle_direction,
-        sample_particle_position, sample_particle_ramp, sample_particle_rotation,
-        sample_particle_scalar,
+        sample_particle_burst, sample_particle_position, sample_particle_ramp,
+        sample_particle_rotation, sample_particle_scalar,
     },
     object_blend::Model as ClumpColorModel,
 };
@@ -52,6 +52,7 @@ pub struct EftCameraPose {
 }
 
 struct LiveParticle {
+    slot: usize,
     pos: Vec3,
     vel: Vec3,
     age: f32,
@@ -1008,7 +1009,7 @@ impl EftCombatPlayer {
             let mut seq_grid = (1u32, 1u32);
             let (quad_entity, quad_capacity) = match &obj.kind {
                 EftObjectKind::Particle(p) => {
-                    let cap = (p.max_prt as usize).clamp(1, 48);
+                    let cap = p.max_prt.max(0) as usize;
                     let ent = build_eft_quad_entity(loader, scene, &p.texture, p.additive, cap);
                     (ent, cap)
                 }
@@ -1838,7 +1839,7 @@ fn update_instance(
                             *decress,
                             *incress,
                             *time,
-                            spec.max_prt as usize,
+                            spec.max_prt.max(0) as usize,
                         );
                     }
                 }
@@ -1910,6 +1911,7 @@ fn update_instance(
                         let world_pos =
                             transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cur_pos);
                         obj_rt.particles.push(LiveParticle {
+                            slot: obj_rt.particles.len(),
                             cur_rgba: None,
                             pos: world_pos,
                             vel: Vec3::new(0.0, 0.0, 0.0),
@@ -3037,13 +3039,19 @@ fn update_emitter(
                 .sample_next_gap(spec.emit_gap, spec.emit_gap_bias, random_seed);
             let max_prt = rt
                 .particle_emission
-                .emission_limit(spec.max_prt as usize, dt)
-                .min(spec.max_prt as usize)
-                .min(48);
-            for _ in 0..spec.prt_emit.clamp(1, 6) {
-                if rt.particles.len() >= max_prt {
-                    break;
-                }
+                .emission_limit(spec.max_prt.max(0) as usize, dt)
+                .min(spec.max_prt.max(0) as usize);
+            let slots = if rt.particles.len() < max_prt {
+                let requested =
+                    sample_particle_burst(spec.prt_emit, spec.prt_emit_bias, random_seed);
+                rt.particle_emission.allocate_slots(
+                    requested.min((max_prt - rt.particles.len()) as i32),
+                    rt.particles.iter().map(|p| p.slot),
+                )
+            } else {
+                Vec::new()
+            };
+            for slot in slots {
                 let life = sample_particle_scalar(
                     spec.prt_life,
                     spec.prt_life_bias,
@@ -3107,25 +3115,33 @@ fn update_emitter(
                 } else {
                     (spec.rot2d, 0.)
                 };
-                rt.particles.push(LiveParticle {
-                    cur_rgba: Some(start_rgba),
-                    pos: Vec3::new(
-                        world_pos.x + offset.x,
-                        world_pos.y + offset.y,
-                        world_pos.z + offset.z,
-                    ),
-                    vel,
-                    age: 0.0,
-                    life,
-                    start_size,
-                    size_rate,
-                    start_rgba,
-                    end_rgba: rgba_u8_to_f32(spec.end_color),
-                    color_rate,
-                    rot2d,
-                    rot2d_rate,
-                    additive: spec.alpha_blend,
-                });
+                let index = rt
+                    .particles
+                    .binary_search_by_key(&slot, |p| p.slot)
+                    .unwrap_err();
+                rt.particles.insert(
+                    index,
+                    LiveParticle {
+                        slot,
+                        cur_rgba: Some(start_rgba),
+                        pos: Vec3::new(
+                            world_pos.x + offset.x,
+                            world_pos.y + offset.y,
+                            world_pos.z + offset.z,
+                        ),
+                        vel,
+                        age: 0.0,
+                        life,
+                        start_size,
+                        size_rate,
+                        start_rgba,
+                        end_rgba: rgba_u8_to_f32(spec.end_color),
+                        color_rate,
+                        rot2d,
+                        rot2d_rate,
+                        additive: spec.alpha_blend,
+                    },
+                );
             }
         }
     }
@@ -5544,6 +5560,55 @@ mod tests {
         player.active[0].objects[0].visible = true;
         player.update(0.);
         assert_eq!(player.active[0].objects[0].particles.len(), 1);
+    }
+
+    #[test]
+    fn eft_particle_density_and_sparse_reuse_preserve_authored_capacity() {
+        let mut player = particle_color_task_player(false);
+        let instance = &mut player.active[0];
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.tasks.clear();
+        let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+            unreachable!()
+        };
+        spec.max_prt = 600;
+        spec.prt_emit = 600;
+        spec.emit_gap = 0.;
+        let spec = spec.clone();
+        let object = &mut instance.objects[0];
+        let mut seed = 1;
+        let origin = Vec3::new(0., 0., 0.);
+        update_emitter(object, &spec, origin, 0., 0., false, &mut seed);
+        assert_eq!(object.particles.len(), 600);
+        for slot in [2, 17] {
+            object.particles[slot].life = 0.;
+        }
+        let before = seed;
+        update_emitter(object, &spec, origin, 0., 0., false, &mut seed);
+        let mut expected = before;
+        next_effect_rand(&mut expected);
+        assert_eq!(seed, expected, "full emitters only sample the next gap");
+        assert_eq!(object.particles.len(), 598);
+        update_emitter(object, &spec, origin, 0., 0., false, &mut seed);
+        assert_eq!(
+            object.particles.iter().map(|p| p.slot).collect::<Vec<_>>(),
+            (0..600).collect::<Vec<_>>(),
+        );
+        object.particles.clear();
+        object.particle_emission.reset();
+        let mut spec = spec;
+        for burst in [0, -3] {
+            spec.prt_emit = burst;
+            update_emitter(object, &spec, origin, 0., 0., false, &mut seed);
+        }
+        assert_eq!(
+            object.particles.iter().map(|p| p.slot).collect::<Vec<_>>(),
+            [0, 1],
+        );
+        object.particles.clear();
+        spec.max_prt = -1;
+        update_emitter(object, &spec, origin, 0., 0., false, &mut seed);
+        assert!(object.particles.is_empty());
     }
 
     #[test]

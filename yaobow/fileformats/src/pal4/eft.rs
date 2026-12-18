@@ -104,6 +104,7 @@ pub struct EftParticle {
     pub emit_gap: f32,
     pub emit_gap_bias: f32,
     pub prt_emit: i32,
+    pub prt_emit_bias: i32,
     pub max_prt: i32,
     pub prt_life: f32,
     pub prt_life_bias: f32,
@@ -478,8 +479,9 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             force: prop_vec3(node, "Attr_Prt_Force", [0.0; 3]),
             emit_gap: prop_f32(node, "Attr_Prt_EmitGap", 0.0),
             emit_gap_bias: prop_f32(node, "Attr_Prt_EmitGap_Bias", 0.0),
-            prt_emit: prop_i32(node, "Attr_Prt_PrtEmit", 1).max(1),
-            max_prt: prop_i32(node, "Attr_Prt_MaxPrt", 16).clamp(1, 128),
+            prt_emit: prop_i32(node, "Attr_Prt_PrtEmit", 0),
+            prt_emit_bias: prop_i32(node, "Attr_Prt_PrtEmit_Bias", 0),
+            max_prt: prop_i32(node, "Attr_Prt_MaxPrt", 100),
             prt_life: prop_f32(node, "Attr_Prt_PrtLife", 0.0),
             prt_life_bias: prop_f32(node, "Attr_Prt_PrtLife_Bias", 0.0),
             is_billboard: prop_i32(node, "Attr_Prt_Is_Billboard", 1) != 0,
@@ -1134,6 +1136,35 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn decode_particle_density_keeps_native_defaults_and_signed_authored_counts() {
+        for (properties, expected) in [
+            (vec![], (100, 0, 0)),
+            (
+                vec![
+                    integer("Attr_Prt_MaxPrt", 600),
+                    integer("Attr_Prt_PrtEmit", 80),
+                    integer("Attr_Prt_PrtEmit_Bias", -10),
+                ],
+                (600, 80, -10),
+            ),
+            (
+                vec![
+                    integer("Attr_Prt_MaxPrt", -1),
+                    integer("Attr_Prt_PrtEmit", -3),
+                ],
+                (-1, -3, 0),
+            ),
+        ] {
+            let EftObjectKind::Particle(p) =
+                decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+            else {
+                panic!("expected particle");
+            };
+            assert_eq!((p.max_prt, p.prt_emit, p.prt_emit_bias), expected);
+        }
     }
 
     #[test]

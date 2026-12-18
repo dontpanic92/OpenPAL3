@@ -9044,3 +9044,41 @@ Render-object-backed tests inspect quarter-turned rectangle vertices.
 Validation passes 191 shared tests, 21 decoder/corpus tests covering
 499 EFT files, five combat E2E tests, all-targets checking, game build
 and scoped formatting/whitespace checks. No parity todo is closed.
+
+### Sparse particle slots and authored emission density
+
+The native maximum-count reader defaults to 100 at
+`0x611cce..0x611d0c`; burst and burst bias default to zero at
+`0x611d12..0x611d5e`. Combat decoding now preserves signed authored
+counts/biases instead of forcing a positive burst or clamping maximum
+count to 128. Simulation and mesh allocation no longer replace these
+with synthetic 48-particle/six-per-burst limits.
+
+Both native update paths (`0x645f50..0x645f94` and
+`0x646300..0x646344`) scan allocated slot pointers ascending.
+An inactive slot is initialized **before** checking the emitted count:
+a zero/negative request revives one reusable slot but allocates none
+when no inactive slot exists. Positive remaining requests append slots.
+Runtime particles now retain logical slots while dense render views
+remain in ascending slot order; stable expiration no longer moves a
+world emitter's last particle into an earlier slot.
+
+Reset `0x644830..0x644897` marks particles inactive, clears live count,
+retains the pointer array/allocation count, and copies the retained
+gap into the clock. Both combat and bounded-world reset retain this
+history, allowing native nonpositive-burst reuse after restart.
+Burst sampling `0x645f07..0x645f45` uses a signed inclusive range,
+accepts either bias sign, and skips its random draw when endpoints
+match. Full emitters skip burst/birth draws but still sample next gap;
+bounded-world emission now preserves that gap draw too.
+
+Unicorn execution matches 1,536 sparse-reuse cases across both paths,
+10,000 signed-burst/draw-count cases, and reset's retained allocations/
+clock. Focused regressions cover 600 simultaneous combat particles,
+ascending hole reuse, nonpositive requests before/after reset, signed
+density decoding and full-cap draw gates. Validation passes 194 shared
+tests, 22 decoder/corpus tests, five combat E2E tests, all-targets
+checking and the game build. This closes the identified synthetic
+density caps and compact-slot behavior, not full particle parity:
+frame transforms, process-global seeding/consumption, bounded-world
+attribute draw order and running-original visual acceptance remain.
