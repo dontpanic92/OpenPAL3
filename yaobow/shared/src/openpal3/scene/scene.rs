@@ -90,6 +90,7 @@ impl IComponentImpl for ScnScene {
         #[cfg(not(vita))]
         self.emitters.take();
         self.source_role_entities.borrow_mut().fill(None);
+        self.adventure_camera.borrow_mut().take();
         for queue in self.script_object_queues.borrow_mut().iter_mut() {
             queue.clear();
         }
@@ -2434,6 +2435,35 @@ impl ScnScene {
         }
     }
 
+    pub(crate) fn update_locked_camera(&self, position: Vec3, delta_sec: f32) {
+        if !self.treasure_mouse_active() {
+            self.update_player_camera(position, delta_sec, None, 0.);
+        }
+    }
+
+    pub(crate) fn start_camera_tween(
+        &self,
+        player: Vec3,
+        target: super::CameraTweenTarget,
+        duration: f32,
+        easing: i32,
+    ) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.start_tween(target, duration, easing);
+        }
+    }
+
+    pub(crate) fn step_camera_tween(&self, delta: f32) -> bool {
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut()
+            && camera.step_tween(delta, || u32::from(rand::random::<u16>() & 0x7fff))
+        {
+            camera.apply(&mut self.scene.camera_mut());
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn update_player_camera(
         &self,
         position: Vec3,
@@ -2448,9 +2478,82 @@ impl ScnScene {
             .maps
             .first()
             .map(|map| (map.min_coord, map.max_coord));
-        if let Some(follow) = self.adventure_camera.borrow_mut().as_mut() {
-            follow.advance(position, bounds, delta_sec, turn, stick);
+        if let Some(follow) = self.adventure_camera.borrow_mut().as_mut()
+            && follow.advance(position, bounds, delta_sec, turn, stick, |id| {
+                if let Some(entity) = self.get_root_object(i32::from(id)) {
+                    return Some(entity.transform().borrow().position());
+                }
+                let slot = self.scn_file.nodes.iter().position(|node| node.index == id)?;
+                self.script_object_pose(slot).map(|pose| pose.0)
+            })
+        {
             follow.apply(&mut self.scene.camera_mut());
+        }
+    }
+
+    pub(crate) fn set_camera_following(&self, player: Vec3, following: bool) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.set_following(following);
+        }
+    }
+
+    pub(crate) fn set_camera_preset(&self, player: Vec3, preset: i32) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.set_preset(player, preset);
+            camera.apply(&mut self.scene.camera_mut());
+        }
+    }
+
+    pub(crate) fn set_script_camera_eye(
+        &self,
+        player: Vec3,
+        eye: Vec3,
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+    ) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.set_eye(eye, yaw, pitch, distance);
+            camera.apply(&mut self.scene.camera_mut());
+        }
+    }
+
+    pub(crate) fn camera_pose(&self, player: Vec3) -> super::AdventureCameraPose {
+        self.initialize_player_camera(player);
+        self.adventure_camera.borrow().as_ref().unwrap().pose()
+    }
+
+    pub(crate) fn restore_camera_pose(&self, player: Vec3, pose: super::AdventureCameraPose) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.restore_pose(pose);
+            camera.apply(&mut self.scene.camera_mut());
+        }
+    }
+
+    pub(crate) fn focus_camera_point(&self, player: Vec3, point: Vec3) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.focus_point(point);
+        }
+    }
+
+    pub(crate) fn focus_camera_role(&self, player: Vec3, role: Option<ComRc<IEntity>>) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut()
+            && camera.focus_role(role)
+        {
+            camera.apply(&mut self.scene.camera_mut());
+        }
+    }
+
+    pub(crate) fn focus_camera_object(&self, player: Vec3, id: u16) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.focus_object(id);
         }
     }
 

@@ -9,7 +9,7 @@ use crate::openpal3::{
     states::persistent_state::PersistentState,
 };
 use radiance::{
-    comdef::{IAnimatedMeshComponent, IComponent, IEntityExt, IStaticMeshComponent},
+    comdef::{IAnimatedMeshComponent, IComponent, IEntityExt, ISceneExt, IStaticMeshComponent},
     components::mesh::{AnimatedMeshComponent, Geometry, MorphTarget, StaticMeshComponent},
     math::Vec3,
     rendering::{
@@ -7792,6 +7792,51 @@ fn scene_with_nav(nodes: Vec<ScnNode>, cpk: &str, nav: NavFile, game: crate::Gam
         },
         nav,
     )
+}
+
+#[test]
+fn locked_camera_follows_a_model_less_object_when_following_is_enabled() {
+    let core = CoreScene::create();
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(mini_fs::MiniFs::new(true)),
+        crate::GameType::PAL3,
+    ));
+    let mut focus = node(60, 0, u16::MAX);
+    focus.active = 0;
+    focus.position = Vec3::new(100., -20., 80.);
+    let scene = ScnScene::new(
+        core.clone(),
+        &assets,
+        "Q05",
+        "Q05",
+        ScnFile {
+            cpk_name: "Q05".into(),
+            scn_name: "Q05".into(),
+            scn_base_name: "Q05".into(),
+            scene_type: 0,
+            is_night: false,
+            skybox_id: 0,
+            roles: vec![],
+            nodes: vec![focus.clone()],
+        },
+        NavFile {
+            version: 1,
+            maps: vec![],
+            unknown2: vec![],
+        },
+    );
+    let eye = || core.camera().transform().position();
+    let player = Vec3::new_zeros();
+    scene.initialize_player_camera(player);
+    let starting_eye = eye();
+    scene.focus_camera_object(player, 60);
+    scene.set_camera_following(player, false);
+    scene.update_locked_camera(player, 1.);
+    assert!(Vec3::sub(&eye(), &starting_eye).norm() < 0.001);
+    scene.set_camera_following(player, true);
+    scene.update_locked_camera(player, 1.);
+    assert!(Vec3::sub(&eye(), &Vec3::add(&starting_eye, &focus.position)).norm() < 0.001);
 }
 
 #[test]

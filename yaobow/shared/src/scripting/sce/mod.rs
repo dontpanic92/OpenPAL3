@@ -107,6 +107,7 @@ pub struct SceState {
     run_mode: i32,
     curtain: f32,
     pal3_fog: Option<Pal3Fog>,
+    pal3_camera_stack: Vec<crate::openpal3::scene::AdventureCameraPose>,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -241,6 +242,7 @@ impl SceState {
             hazard_damage_feedback: vec![],
             emotion_marks: emote::EmotionMarks::default(),
             pal3_fog: None,
+            pal3_camera_stack: Vec::new(),
             pending_hide_and_seek_entry: false,
             pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,

@@ -1,5 +1,6 @@
 use crate::openpal3::asset_manager::AssetManager;
 use crate::openpal3::loaders::sce_loader::SceFile;
+use crate::openpal3::scene::CameraTweenTarget;
 use crate::openpal3::states::global_state::{FopState, GlobalState};
 use crate::scripting::sce::SceCommandDebug;
 
@@ -10,7 +11,7 @@ use imgui::*;
 use log::{debug, error, warn};
 use radiance::comdef::{IDirector, ISceneManager};
 use radiance::radiance::UiManager;
-use radiance::{audio::AudioEngine, input::InputEngine};
+use radiance::{audio::AudioEngine, input::InputEngine, math::Vec3};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub struct SceExecutionOptions {
@@ -419,6 +420,68 @@ mod guide_tests {
     }
 }
 
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+    use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    fn pal3_context(inst: Vec<u8>) -> SceProcContext {
+        let mut context = SceProcContext::new_from_id(
+            Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1602,
+                    offset: 0,
+                    name: "focus".into(),
+                }],
+                procs: HashMap::from([(
+                    1602,
+                    SceProc {
+                        id: 1602,
+                        name: "focus".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            }),
+            1602,
+        );
+        context.native_pal3 = true;
+        context
+    }
+
+    #[test]
+    fn object_focus_consumes_one_operand_before_the_next_shipped_command() {
+        // Q05 procedure 1602: CameraFocusObject(60), then the sound opcode.
+        let mut context = pal3_context(vec![251, 0, 0, 0, 60, 0, 0, 0, 79, 0, 0, 0]);
+        assert_eq!(context.get_next_cmd().unwrap().debug(), "FocusObject(60)");
+        assert_eq!(context.program_counter, 8);
+    }
+
+    #[test]
+    fn shipped_rotate_and_push_decode_as_consecutive_native_tweens() {
+        // Q05 procedure 511: rotate (-33.54, -42.68), then push to 1268.
+        let mut context = pal3_context(vec![
+            0x21, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0x40, 0x52, 0xb8, 0x2a, 0xc2, 0xf6, 0x28, 0x06,
+            0xc2, 0x20, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0xa0, 0x40, 0, 0x80, 0x9e, 0x44,
+        ]);
+        assert_eq!(
+            context.get_next_cmd().unwrap().debug(),
+            format!(
+                "SceCommandCameraTween {{ target: Orbit {{ yaw: {:?}, pitch: {:?} }}, duration: 2.0, easing: 1, issued: false }}",
+                -33.54_f32.to_radians(),
+                -42.68_f32.to_radians(),
+            )
+        );
+        assert_eq!(context.program_counter, 20);
+        assert_eq!(
+            context.get_next_cmd().unwrap().debug(),
+            "SceCommandCameraTween { target: Distance(1268.0), duration: 5.0, easing: 1, issued: false }"
+        );
+        assert!(context.get_next_cmd().is_none());
+    }
+}
+
 impl SceProcContext {
     pub fn new_from_id(sce: Rc<SceFile>, proc_id: u32) -> Self {
         let index = sce
@@ -687,11 +750,43 @@ impl SceProcContext {
             }
             30 => {
                 // CameraFocusRole
-                nop_command!(self, CameraFocusRole, i32)
+                Some(Box::new(SceCommandCameraControl::FocusRole(
+                    data_read::i32(self),
+                )))
             }
             31 => {
                 // CameraFocusPoint
-                nop_command!(self, CameraFocusPoint, f32, f32, f32)
+                let z = data_read::f32(self);
+                let y = data_read::f32(self);
+                let x = data_read::f32(self);
+                Some(Box::new(SceCommandCameraControl::FocusPoint(Vec3::new(
+                    x, y, z,
+                ))))
+            }
+            32..=35 if self.native_pal3 => {
+                let easing = data_read::i32(self);
+                let duration = data_read::f32(self);
+                let target = match cmd {
+                    32 => CameraTweenTarget::Distance(data_read::f32(self)),
+                    33 | 35 => {
+                        let pitch = data_read::f32(self).to_radians();
+                        let yaw = data_read::f32(self).to_radians();
+                        if cmd == 33 {
+                            CameraTweenTarget::Orbit { yaw, pitch }
+                        } else {
+                            CameraTweenTarget::Wag { yaw, pitch }
+                        }
+                    }
+                    _ => {
+                        let z = data_read::f32(self);
+                        let y = data_read::f32(self);
+                        let x = data_read::f32(self);
+                        CameraTweenTarget::Eye(Vec3::new(x, y, z))
+                    }
+                };
+                Some(Box::new(SceCommandCameraTween::new(
+                    target, duration, easing,
+                )))
             }
             32 => {
                 // CameraPush
@@ -724,7 +819,7 @@ impl SceProcContext {
                     SceCommandCameraSet,
                     y_rot: f32,
                     x_rot: f32,
-                    unknown: f32,
+                    distance: f32,
                     x: f32,
                     y: f32,
                     z: f32,
@@ -732,15 +827,15 @@ impl SceProcContext {
             }
             37 => {
                 // CameraDefault
-                command!(self, SceCommandCameraDefault, unknown: i32)
+                command!(self, SceCommandCameraDefault, preset: i32)
             }
             38 => {
                 // CameraPushState
-                nop_command!(self, CameraPushState)
+                Some(Box::new(SceCommandCameraControl::Push))
             }
             39 => {
                 // CameraPopState
-                nop_command!(self, CameraPopState)
+                Some(Box::new(SceCommandCameraControl::Pop))
             }
             42 => {
                 // LK_Ghost
@@ -936,6 +1031,15 @@ impl SceProcContext {
             117 => {
                 // Rotate
                 nop_command!(self, Rotate, i32, i32, i32)
+            }
+            118 if self.native_pal3 => {
+                let amplitude = data_read::f32(self);
+                let duration = data_read::f32(self);
+                Some(Box::new(SceCommandCameraTween::new(
+                    CameraTweenTarget::Quake(amplitude),
+                    duration,
+                    0,
+                )))
             }
             118 => {
                 // Quake
@@ -1167,11 +1271,33 @@ impl SceProcContext {
             }
             250 => {
                 // CameraFree
-                nop_command!(self, CameraFree, i32)
+                command!(self, SceCommandCameraControl, follow: i32)
+            }
+            251 if self.native_pal3 => {
+                // CameraFocusObject
+                Some(Box::new(SceCommandCameraControl::FocusObject(
+                    data_read::i32(self),
+                )))
             }
             251 => {
                 // ObjectMove
                 nop_command!(self, ObjectMove, i32, f32, f32, f32, f32)
+            }
+            360 if self.native_pal3 => {
+                let duration = data_read::f32(self);
+                let z = data_read::f32(self);
+                let y = data_read::f32(self);
+                let x = data_read::f32(self);
+                let distance = data_read::f32(self);
+                let pitch = data_read::f32(self).to_radians();
+                let yaw = data_read::f32(self).to_radians();
+                let target = CameraTweenTarget::Reframe {
+                    eye: Vec3::new(x, y, z),
+                    yaw,
+                    pitch,
+                    distance,
+                };
+                Some(Box::new(SceCommandCameraTween::new(target, duration, 1)))
             }
             default => {
                 error!("Unsupported command: {}", default);

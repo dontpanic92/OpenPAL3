@@ -1,4 +1,8 @@
-use crate::scripting::sce::{SceCommand, SceState};
+use super::camera_control::camera_scene;
+use crate::{
+    openpal3::scene::ScnScene,
+    scripting::sce::{SceCommand, SceState},
+};
 use crosscom::ComRc;
 use imgui::Ui;
 use radiance::{
@@ -7,16 +11,24 @@ use radiance::{
 };
 
 #[derive(Debug, Clone)]
-pub struct SceCommandCameraDefault {}
+pub struct SceCommandCameraDefault {
+    preset: i32,
+}
 
 impl SceCommand for SceCommandCameraDefault {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
         _ui: &Ui,
-        _state: &mut SceState,
+        state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
+        if let Some((scene, position)) = camera_scene(&scene_manager, state) {
+            scene
+                .inner::<ScnScene>()
+                .set_camera_preset(position, self.preset);
+            return true;
+        }
         let target = Vec3::new(0., 0., 0.);
         let scene = scene_manager.scene().unwrap();
         scene
@@ -29,7 +41,7 @@ impl SceCommand for SceCommandCameraDefault {
 }
 
 impl SceCommandCameraDefault {
-    pub fn new(_unknown: i32) -> Self {
-        Self {}
+    pub fn new(preset: i32) -> Self {
+        Self { preset }
     }
 }

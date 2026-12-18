@@ -1,10 +1,12 @@
 mod _let;
 mod between;
 mod call;
+mod camera_control;
 mod camera_default;
 mod camera_move;
 mod camera_rotate;
 mod camera_set;
+mod camera_tween;
 mod cmp;
 mod combat;
 mod dlg;
@@ -70,10 +72,12 @@ mod testgoto;
 pub use _let::SceCommandLet;
 pub use between::SceCommandBetween;
 pub use call::SceCommandCall;
+pub use camera_control::SceCommandCameraControl;
 pub use camera_default::SceCommandCameraDefault;
 pub use camera_move::SceCommandCameraMove;
 pub use camera_rotate::SceCommandCameraRotate;
 pub use camera_set::SceCommandCameraSet;
+pub(crate) use camera_tween::SceCommandCameraTween;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ScalarOperand {
     Literal(i32),

@@ -1854,9 +1854,9 @@ impl AdventureDirectorProps {
                     log::info!("PAL3 chest reward: {reward:?}");
                 }
                 scene.snapshot_mechanisms(&mut persistent);
-                if let Some((entity, _)) = player.filter(|_| game.is_pal3_family()) {
+                if let Some((entity, _)) = player.as_ref().filter(|_| game.is_pal3_family()) {
                     persistent.set_position(entity.transform().borrow().position());
-                    if let Some(controller) = RoleController::get_role_controller(entity) {
+                    if let Some(controller) = RoleController::get_role_controller(entity.clone()) {
                         persistent.set_nav_layer(controller.inner::<RoleController>().nav_layer());
                     }
                 }
@@ -1885,7 +1885,12 @@ impl AdventureDirectorProps {
             for proc_id in procs {
                 self.sce_vm.call_proc(proc_id);
             }
-            if scene.mechanism_input_locked() {
+            if !adv_enabled || scene.mechanism_input_locked() {
+                if game == crate::GameType::PAL3
+                    && let Some((entity, _)) = player
+                {
+                    scene.update_locked_camera(entity.transform().borrow().position(), delta_sec);
+                }
                 return None;
             }
         }
