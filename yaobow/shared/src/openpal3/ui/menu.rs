@@ -41,6 +41,8 @@ pub(super) struct Menu {
     magic_index: i32,
     sword_element: usize,
     book_category: usize,
+    list_cursor: i32,
+    magic_first: i32,
 }
 
 impl Default for Menu {
@@ -76,6 +78,8 @@ impl Default for Menu {
             magic_index: 0,
             sword_element: 0,
             book_category: 0,
+            list_cursor: -1,
+            magic_first: 0,
         }
     }
 }
@@ -119,8 +123,8 @@ impl Menu {
         self.click_cycle = 0;
         self.was_down = false;
         self.second_click = false;
-        self.cancel_item();
         self.feedback.clear();
+        self.enter_panel(game);
         if self.tab == 7 {
             self.browser.begin(game.save_slots(), self.browser.saving);
         }
@@ -136,6 +140,182 @@ impl Menu {
         self.using_item = 0;
         self.native_targeting = false;
         self.target_mask = 0;
+    }
+
+    fn reset_panel(&mut self) {
+        self.page = 0;
+        self.item = 0;
+        self.from_bag = false;
+        self.description_first = 0;
+        self.list_cursor = -1;
+        self.magic_index = 0;
+        self.magic_first = 0;
+        self.cancel_item();
+    }
+
+    fn enter_panel(&mut self, game: &ComRc<IPal3MenuState>) {
+        self.reset_panel();
+        if matches!(self.tab, 1..=3) {
+            self.role = game.member_role(0);
+            self.party_page = 0;
+        }
+        match self.tab {
+            1 => self.category = 0,
+            2 => {
+                self.equipment_category = 0;
+                self.equipment_slot = 5;
+            }
+            3 => self.magic_category = 0,
+            _ => {}
+        }
+    }
+
+    fn cycle_role(&mut self, game: &ComRc<IPal3MenuState>, previous: bool) {
+        let count = game.member_count();
+        if count == 0 {
+            return;
+        }
+        let current = (0..count)
+            .find(|&i| game.member_role(i) == self.role)
+            .unwrap_or(0);
+        let role = game.member_role((current + if previous { count - 1 } else { 1 }) % count);
+        if self.native_targeting {
+            self.role = role;
+            self.target_mask = game.item_target_mask(self.using_item, role, false);
+        } else {
+            self.reset_panel();
+            self.role = role;
+        }
+        self.party_page = if game.member_count() > 4 && role == game.member_role(4) {
+            4
+        } else {
+            0
+        };
+        self.held = -1;
+        self.feedback.clear();
+    }
+
+    fn panel_keys(&mut self, game: &ComRc<IPal3MenuState>, keys: BrowserKeys) -> bool {
+        if !matches!(self.tab, 1..=3) {
+            return false;
+        }
+        if keys.page_up || keys.page_down {
+            if self.tab != 1 || self.native_targeting {
+                self.cycle_role(game, keys.page_up);
+                return true;
+            }
+        }
+        if self.tab == 1 && self.native_targeting {
+            if keys.space {
+                self.use_on(game, self.role);
+                self.held = -1;
+                return true;
+            }
+            return false;
+        }
+        if keys.left || keys.right {
+            let step = if keys.left { -1 } else { 1 };
+            match self.tab {
+                1 => {
+                    self.category = (self.category as i32 + step).clamp(0, 5) as usize;
+                }
+                2 => {
+                    let slots = [5, 0, 1, 2, 3, 4];
+                    let current = slots
+                        .iter()
+                        .position(|&s| s == self.equipment_slot)
+                        .unwrap_or(0);
+                    self.equipment_slot = slots[(current as i32 + step).clamp(0, 5) as usize];
+                    self.equipment_category = match self.equipment_slot {
+                        5 => 0,
+                        0 => 1,
+                        1 => 2,
+                        2 => 3,
+                        _ => 4,
+                    };
+                }
+                3 => {
+                    let categories = [0, 4, 3, 1, 2, 5, 6, 7];
+                    let current = categories
+                        .iter()
+                        .position(|&c| c == self.magic_category)
+                        .unwrap_or(0);
+                    self.magic_category = categories[(current as i32 + step).clamp(0, 7) as usize];
+                }
+                _ => unreachable!(),
+            }
+            self.reset_panel();
+            self.feedback.clear();
+            self.held = -1;
+            return true;
+        }
+        if self.tab == 3 {
+            let count = game.magic_count(self.role, self.magic_category);
+            if keys.up || keys.down {
+                if count > 0 {
+                    self.list_cursor =
+                        (self.list_cursor + if keys.up { -1 } else { 1 }).clamp(0, count - 1);
+                    self.magic_index = self.list_cursor;
+                    self.magic_first = self
+                        .magic_first
+                        .min(self.magic_index)
+                        .max(self.magic_index - 9);
+                    self.description_first = 0;
+                }
+                self.held = -1;
+                return true;
+            }
+            return false;
+        }
+        let indices = self.inventory_indices(game);
+        if keys.up || keys.down {
+            if !indices.is_empty() {
+                let current = if self.list_cursor < 0 {
+                    -1
+                } else {
+                    indices
+                        .iter()
+                        .position(|&i| game.inventory_item(i) == self.item)
+                        .map_or(-1, |i| i as i32)
+                };
+                let next =
+                    (current + if keys.up { -1 } else { 1 }).clamp(0, indices.len() as i32 - 1);
+                self.select_item(game.inventory_item(indices[next as usize]));
+                self.list_cursor = next;
+                self.from_bag = self.tab == 2;
+                self.page = self.page.min(next).max(next - 11);
+            }
+            self.held = -1;
+            if !keys.confirm {
+                return true;
+            }
+        }
+        if keys.confirm {
+            if self.list_cursor >= 0 && indices.iter().any(|&i| game.inventory_item(i) == self.item)
+            {
+                if self.tab == 1 {
+                    self.arm_item(game);
+                } else {
+                    self.activate_action(game);
+                }
+            }
+            self.held = -1;
+            return true;
+        }
+        false
+    }
+
+    fn arm_item(&mut self, game: &ComRc<IPal3MenuState>) {
+        if has_item_target(game, self.item) {
+            self.using_item = self.item;
+            self.native_targeting = true;
+            self.feedback.clear();
+            self.target_mask = game.item_target_mask(self.item, -1, true);
+            game.play_item_menu_sound(true);
+        } else {
+            self.feedback = "此物品当前无法使用".into();
+            game.play_item_menu_sound(false);
+        }
     }
 
     fn use_on(&mut self, game: &ComRc<IPal3MenuState>, role: i32) {
@@ -177,7 +357,7 @@ impl Menu {
             self.feedback.clear();
         }
         let exiting = self.exit_confirmation;
-        let keys = std::mem::take(&mut self.keys);
+        let mut keys = std::mem::take(&mut self.keys);
         let modal = self.browser.is_modal() || exiting || (self.tab == 7 && keys.confirm);
         if keys.cancel && !modal {
             if self.using_item != 0 {
@@ -186,6 +366,7 @@ impl Menu {
                 self.second_click = false;
                 p.press = false;
                 p.release = false;
+                keys = BrowserKeys::default();
             } else {
                 self.audio.finish(game);
                 self.held = -1;
@@ -253,6 +434,11 @@ impl Menu {
                     self.held = -1;
                 }
             }
+            if !modal && self.panel_keys(game, keys) {
+                p.press = false;
+                p.release = false;
+                self.second_click = false;
+            }
             for i in 0..if self.tab <= 3 { 4 } else { 0 } {
                 let role = game.member_role(self.party_page + i);
                 if role >= 0 {
@@ -279,12 +465,7 @@ impl Menu {
                             }
                         } else {
                             self.role = role;
-                            self.from_bag = false;
-                            self.page = 0;
-                            if self.tab == 3 {
-                                self.magic_index = 0;
-                                self.description_first = 0;
-                            }
+                            self.reset_panel();
                             self.feedback.clear();
                         }
                     }
@@ -354,11 +535,7 @@ impl Menu {
             c.blit(&art, x, 546., 110., 50.);
             if enabled && !modal && self.button(i as i32, over, p) {
                 self.tab = i as i32;
-                self.page = 0;
-                self.item = 0;
-                self.from_bag = false;
-                self.description_first = 0;
-                self.cancel_item();
+                self.enter_panel(game);
                 self.feedback.clear();
                 if i == 7 {
                     self.browser.begin(game.save_slots(), true);
@@ -525,8 +702,7 @@ impl Menu {
             );
             if self.button(60 + i as i32, over, p) {
                 self.category = i;
-                self.page = 0;
-                self.select_item(0);
+                self.reset_panel();
                 self.feedback.clear();
             }
         }
@@ -569,8 +745,7 @@ impl Menu {
             if self.button(70 + i as i32, over, p) {
                 self.equipment_category = i;
                 self.equipment_slot = [5, 0, 1, 2, 3][i];
-                self.page = 0;
-                self.from_bag = false;
+                self.reset_panel();
                 self.feedback.clear();
             }
         }
@@ -586,8 +761,7 @@ impl Menu {
         if self.button(205, over, p) {
             self.equipment_slot = 5;
             self.equipment_category = 0;
-            self.page = 0;
-            self.from_bag = false;
+            self.reset_panel();
             self.feedback.clear();
         }
         for (row, (slot, icon)) in [
@@ -641,8 +815,7 @@ impl Menu {
                     2 => 3,
                     _ => 4,
                 };
-                self.page = 0;
-                self.from_bag = false;
+                self.reset_panel();
                 self.feedback.clear();
             }
         }
@@ -662,18 +835,22 @@ impl Menu {
         self.paint_action(c, game, p);
     }
 
-    fn paint_list(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+    fn inventory_indices(&self, game: &ComRc<IPal3MenuState>) -> Vec<i32> {
         let category = if self.tab == 2 {
             [11, 7, 8, 9, 10][self.equipment_category]
         } else {
             [1, 3, 2, 5, 4, 6][self.category]
         };
-        let indices: Vec<_> = (0..game.inventory_count())
+        (0..game.inventory_count())
             .filter(|index| {
                 let kind = game.item_category(game.inventory_item(*index));
                 kind == category || (self.tab == 1 && self.category == 3 && kind == 12)
             })
-            .collect();
+            .collect()
+    }
+
+    fn paint_list(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        let indices = self.inventory_indices(game);
         let count = indices.len() as i32;
         let maximum = (count - 12).max(0);
         self.page = clamp(self.page, maximum);
@@ -751,6 +928,7 @@ impl Menu {
         );
         let present = indices.iter().any(|i| game.inventory_item(*i) == self.item);
         if (self.tab == 1 || self.from_bag) && !present {
+            self.list_cursor = -1;
             self.select_item(if count == 0 {
                 0
             } else {
@@ -792,19 +970,12 @@ impl Menu {
             });
             if interactive && self.tab == 1 && over && p.press && self.second_click {
                 self.select_item(id);
+                self.list_cursor = self.page + row;
                 self.held = -1;
-                if has_item_target(game, id) {
-                    self.using_item = id;
-                    self.native_targeting = true;
-                    self.feedback.clear();
-                    self.target_mask = game.item_target_mask(id, -1, true);
-                    game.play_item_menu_sound(true);
-                } else {
-                    self.feedback = "此物品当前无法使用".into();
-                    game.play_item_menu_sound(false);
-                }
+                self.arm_item(game);
             } else if interactive && self.button(100 + row, over, p) {
                 self.select_item(id);
+                self.list_cursor = self.page + row;
                 self.from_bag = self.tab == 2;
                 self.feedback.clear();
             }
@@ -908,31 +1079,41 @@ impl Menu {
             c.menu_text(269., 524., &self.feedback, true);
         }
         if enabled && self.button(300, over, p) {
-            if self.tab == 2 {
-                let equipped = game.equip_item(self.role, self.equipment_slot, candidate);
-                if equipped {
-                    self.from_bag = false;
-                }
-                self.feedback = if equipped {
-                    "装备已更新"
-                } else {
-                    "更换失败"
-                }
-                .into();
-            } else if self.using_item != 0 {
-                self.cancel_item();
-                self.feedback.clear();
-            } else if scope == 1 {
-                self.using_item = self.item;
-                self.feedback.clear();
-            } else {
-                self.feedback = if game.use_item(-1, self.item) {
-                    "使用成功"
-                } else {
-                    "使用失败"
-                }
-                .into();
+            self.activate_action(game);
+        }
+    }
+
+    fn activate_action(&mut self, game: &ComRc<IPal3MenuState>) {
+        let scope = game.item_use_scope(self.item);
+        let candidate = if self.from_bag { self.item } else { 0 };
+        if self.tab == 2 {
+            if !game.can_equip_item(self.role, self.equipment_slot, candidate) {
+                return;
             }
+            let equipped = game.equip_item(self.role, self.equipment_slot, candidate);
+            if equipped {
+                self.from_bag = false;
+                self.list_cursor = -1;
+            }
+            self.feedback = if equipped {
+                "装备已更新"
+            } else {
+                "更换失败"
+            }
+            .into();
+        } else if self.using_item != 0 {
+            self.cancel_item();
+            self.feedback.clear();
+        } else if scope == 1 {
+            self.using_item = self.item;
+            self.feedback.clear();
+        } else {
+            self.feedback = if game.use_item(-1, self.item) {
+                "使用成功"
+            } else {
+                "使用失败"
+            }
+            .into();
         }
     }
 
@@ -945,8 +1126,15 @@ impl Menu {
         ] {
             c.blit(&format!("{ROOT}Magic/{name}.tga"), x, y, w, h);
         }
-        for (i, name) in [
-            "Skill", "Shui", "Huo", "Lei", "Feng", "Tu", "Suang", "Combo",
+        for (i, (category, name)) in [
+            (0, "Skill"),
+            (4, "Feng"),
+            (3, "Lei"),
+            (1, "Shui"),
+            (2, "Huo"),
+            (5, "Tu"),
+            (6, "Suang"),
+            (7, "Combo"),
         ]
         .iter()
         .enumerate()
@@ -956,7 +1144,7 @@ impl Menu {
             c.blit(
                 &format!(
                     "{ROOT}Magic/{name}{}.tga",
-                    if self.magic_category == i as i32 {
+                    if self.magic_category == *category {
                         "2"
                     } else if over {
                         "1"
@@ -970,15 +1158,16 @@ impl Menu {
                 50.,
             );
             if self.button(400 + i as i32, over, p) {
-                self.magic_category = i as i32;
-                self.magic_index = 0;
-                self.description_first = 0;
+                self.magic_category = *category;
+                self.reset_panel();
             }
         }
         let count = game.magic_count(self.role, self.magic_category);
         self.magic_index = clamp(self.magic_index, count - 1);
-        for i in 0..10 {
-            let y = 207. + f64::from(i) * 29.;
+        self.magic_first = clamp(self.magic_first, (count - 10).max(0));
+        for row in 0..10 {
+            let i = self.magic_first + row;
+            let y = 207. + f64::from(row) * 29.;
             c.blit(&format!("{ROOT}Magic/Skill_Grid.tga"), 232., y, 333., 29.);
             if i < count {
                 let id = game.magic_item(self.role, self.magic_category, i);
@@ -999,6 +1188,7 @@ impl Menu {
                 c.menu_text(475., y + 5., &status, level > 0);
                 if self.button(450 + i, p.over(232., y, 333., 29.), p) {
                     self.magic_index = i;
+                    self.list_cursor = i;
                     self.description_first = 0;
                 }
             }

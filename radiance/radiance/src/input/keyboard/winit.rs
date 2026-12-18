@@ -113,6 +113,8 @@ fn map_keycode(code: KeyCode) -> Key {
         KeyCode::F1 => Key::F1,
         KeyCode::F2 => Key::F2,
         KeyCode::F3 => Key::F3,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
         _ => Key::Unknown,
     }
 }
@@ -142,6 +144,8 @@ mod tests {
             (KeyCode::Enter, Key::Enter, "Enter"),
             (KeyCode::NumpadEnter, Key::Enter, "Return"),
             (KeyCode::Tab, Key::Tab, "TaB"),
+            (KeyCode::PageUp, Key::PageUp, "PageUp"),
+            (KeyCode::PageDown, Key::PageDown, "PageDown"),
         ] {
             let mut states = vec![KeyState::default(); Key::Unknown as usize + 1];
             apply_key(&mut states, ElementState::Pressed, code);

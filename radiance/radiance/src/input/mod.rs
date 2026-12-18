@@ -111,6 +111,8 @@ pub enum Key {
     F1,
     F2,
     F3,
+    PageUp,
+    PageDown,
     Unknown,
 }
 
@@ -178,6 +180,8 @@ impl Key {
             "gamepaddpadright" => Self::GamePadDPadRight,
             "enter" | "return" => Self::Enter,
             "tab" => Self::Tab,
+            "pageup" => Self::PageUp,
+            "pagedown" => Self::PageDown,
             "f1" => Self::F1,
             "f2" => Self::F2,
             "f3" => Self::F3,

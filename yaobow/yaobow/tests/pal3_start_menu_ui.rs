@@ -567,6 +567,8 @@ impl CoverHarness {
             ((f64::from(w) - 800. * scale) * 0.5 + x * scale) as f32,
             ((f64::from(h) - 600. * scale) * 0.5 + y * scale) as f32,
         );
+        self.recorder.mouse_clicked_buttons.borrow_mut()[0] =
+            down && !*self.recorder.mouse_is_down.borrow();
         self.recorder.set_mouse_down(down);
         self.recorder.calls.borrow_mut().clear();
         self.layer.render(self.ui.clone(), dt);
@@ -584,6 +586,116 @@ fn cover_key(native: &CoverHarness, key: radiance::input::Key) {
     native.key.set(key as i32);
     native.frame(0., 0., false, 0.016);
     native.key.set(-1);
+}
+
+#[test]
+fn native_cover_reentry_captures_held_input_and_discards_deferred_actions() {
+    use radiance::input::Key;
+    for kind in [CoverKind::Pal3, CoverKind::Pal3a] {
+        let native = CoverHarness::new(Some(kind), false);
+        native.recorder.set_display_size(800, 600);
+        native.frame(0., 0., false, 0.016);
+        for key in [
+            Key::Left,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+            Key::Enter,
+            Key::Space,
+        ] {
+            cover_key(&native, key);
+        }
+        assert!(!cover_update(&native));
+        assert_eq!(native.calls.new_games.get(), 0);
+        assert_eq!(native.calls.exits.get(), 0);
+
+        cover_click(&native, 450., 40.);
+        native.key.set(Key::Escape as i32);
+        native.frame(200., 40., true, 0.016);
+        native.key.set(-1);
+        native.frame(200., 40., true, 0.016);
+        native.frame(200., 40., false, 0.016);
+        assert!(
+            !cover_update(&native),
+            "browser cancellation cannot arm New Game"
+        );
+
+        native.frame(200., 40., true, 0.016);
+        native.director.deactivate();
+        native.director.activate();
+        native.frame(200., 40., true, 0.016);
+        native.frame(200., 40., false, 0.016);
+        assert!(
+            !cover_update(&native),
+            "a held cover button cannot survive reactivation"
+        );
+
+        cover_click(&native, 200., 40.);
+        native.director.deactivate();
+        native.director.activate();
+        assert!(
+            !cover_update(&native),
+            "a retired root cannot replay its deferred intent"
+        );
+        native.frame(0., 0., false, 0.016);
+        cover_click(&native, 200., 40.);
+        assert!(cover_update(&native));
+        assert_eq!(native.calls.new_games.get(), 1);
+    }
+
+    for kind in [CoverKind::Pal3, CoverKind::Pal3a] {
+        let native = CoverHarness::new(Some(kind), true);
+        native.recorder.set_display_size(800, 600);
+        native.escape.set(true);
+        native.frame(200., 40., true, 0.016);
+        native.escape.set(false);
+        native.frame(200., 40., true, 0.016);
+        native.frame(200., 40., false, 0.016);
+        assert!(
+            !cover_update(&native),
+            "skipping the intro cannot arm New Game"
+        );
+        cover_click(&native, 200., 40.);
+        assert!(cover_update(&native));
+        native.director.deactivate();
+    }
+
+    let native = CoverHarness::new(Some(CoverKind::Pal3), false);
+    native.recorder.set_display_size(800, 600);
+    cover_click(&native, 100., 300.);
+    cover_click(&native, 50., 70.);
+    native.director.deactivate();
+    native.director.activate();
+    assert!(
+        !cover_update(&native),
+        "a deferred gallery movie cannot survive reactivation"
+    );
+    for key in [Key::Right, Key::Enter, Key::Space] {
+        cover_key(&native, key);
+    }
+    assert!(
+        !cover_update(&native),
+        "gallery entries have no fabricated confirmation shortcut"
+    );
+    assert!(native.calls.requests.borrow().is_empty());
+    cover_click(&native, 50., 70.);
+    cover_update(&native);
+    assert_eq!(*native.calls.requests.borrow(), [0]);
+    native.director.deactivate();
+    assert_eq!(native.calls.state.get(), 0);
+    native.director.activate();
+    native.frame(0., 0., false, 0.016);
+    cover_click(&native, 50., 70.);
+    cover_update(&native);
+    assert_eq!(*native.calls.requests.borrow(), [0, 0]);
+    cover_key(&native, Key::Escape);
+    cover_key(&native, Key::Escape);
+    cover_click(&native, 200., 40.);
+    assert!(
+        cover_update(&native),
+        "a released gallery Back does not discard the next fresh cover click"
+    );
+    native.director.deactivate();
 }
 
 #[test]

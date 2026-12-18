@@ -160,6 +160,8 @@ fn key_from_i32(keycode: i32) -> Key {
         53 => Key::F1,
         54 => Key::F2,
         55 => Key::F3,
+        56 => Key::PageUp,
+        57 => Key::PageDown,
         _ => Key::Unknown,
     }
 }
@@ -195,5 +197,28 @@ mod tests {
         assert!(service.key_down(41) && !service.key_pressed_or_repeated(41));
         bridge.borrow().release(Key::Right);
         assert!(!service.key_down(41) && !service.key_pressed_or_repeated(41));
+    }
+
+    #[test]
+    fn page_keys_forward_distinct_press_hold_and_release_edges() {
+        let bridge = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+            RefCell::new(IdleInput),
+        ))));
+        let service = InputService::create(bridge.clone());
+        for key in [Key::PageUp, Key::PageDown] {
+            let id = key as i32;
+            bridge.borrow().press_down(key);
+            assert!(service.key_pressed(id) && service.key_down(id));
+            assert!(!service.key_pressed(if key == Key::PageUp {
+                Key::PageDown
+            } else {
+                Key::PageUp
+            } as i32));
+            bridge.borrow().end_frame();
+            assert!(service.key_down(id) && !service.key_pressed(id));
+            bridge.borrow().release(key);
+            assert!(!service.key_down(id));
+            bridge.borrow().end_frame();
+        }
     }
 }

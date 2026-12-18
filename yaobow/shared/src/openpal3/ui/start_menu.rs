@@ -43,7 +43,8 @@ struct State {
     closing: bool,
     taiji: TaijiMotion,
     credits: CreditsRoll,
-    credits_dismissing: bool,
+    cover_input_blocked: bool,
+    activation_pending: bool,
     clouds: [f64; 18],
     intro: Option<ComRc<IVideoHandle>>,
     browser: Browser,
@@ -93,7 +94,7 @@ impl Pal3StartMenuDirector {
     }
 
     fn dispatch(&self, s: &mut State, wid: i32) {
-        if s.closing || s.credits.active || s.credits_dismissing || s.mode != Mode::Main {
+        if s.closing || s.credits.active || s.cover_input_blocked || s.mode != Mode::Main {
             return;
         }
         match wid {
@@ -155,12 +156,41 @@ impl IDirectorImpl for Pal3StartMenuDirector {
         s.closing = false;
         s.taiji = TaijiMotion::default();
         s.credits.active = false;
-        s.credits_dismissing = false;
+        s.cover_input_blocked = false;
+        s.activation_pending = true;
+        s.intent = Intent::None;
+        s.load_prev_down = true;
+        match s.mode {
+            Mode::Load => s.browser.begin(self.service.save_slots(), false),
+            Mode::Dream => {
+                if let Some(snapshot) = self.service.movie_gallery(&self.asset_path) {
+                    s.movies.begin(Snapshot::Movies(snapshot));
+                    if let Some(bgm) = &self.bgm {
+                        bgm.pause();
+                    }
+                } else {
+                    s.mode = Mode::Main;
+                }
+            }
+            Mode::Bbty => {
+                if let Some(snapshot) = self.service.minigame_gallery(&self.asset_path) {
+                    s.minigames.begin(Snapshot::Minigames(snapshot));
+                } else {
+                    s.mode = Mode::Main;
+                }
+            }
+            Mode::Main => {}
+        }
         s.credits.alpha = 1.;
     }
 
     fn deactivate(&self) {
-        if let Some(movie) = self.state.borrow_mut().movies.movie.take() {
+        let mut s = self.state.borrow_mut();
+        s.intent = Intent::None;
+        if let Some(movie) = s.intro.take() {
+            movie.stop();
+        }
+        if let Some(movie) = s.movies.movie.take() {
             movie.stop();
         }
         if let Some(bgm) = &self.bgm {
@@ -256,6 +286,11 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
         let dt = f64::from(dt);
         let anim_dt = if dt > 0.1 { 0.1 } else { dt };
         let mut s = self.state.borrow_mut();
+        if s.activation_pending {
+            s.activation_pending = false;
+            ui.set_press_latch(-1);
+            s.cover_input_blocked = ui.mouse_down(0) && !ui.mouse_clicked(0);
+        }
         let closing = s.closing;
         if s.intro.is_none() {
             s.taiji.advance(closing);
@@ -281,6 +316,7 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
             if intro.state() == 0 || self.input.key_pressed(Key::Escape as i32) {
                 intro.stop();
                 s.intro = None;
+                s.cover_input_blocked = true;
                 if let Some(bgm) = &self.bgm {
                     bgm.play(true);
                 }
@@ -298,7 +334,7 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                 };
                 if action == -1 {
                     s.mode = Mode::Main;
-                    s.credits_dismissing = true;
+                    s.cover_input_blocked = ui.mouse_down(0) || ui.mouse_down(1);
                     if movie {
                         if let Some(bgm) = &self.bgm {
                             bgm.resume();
@@ -337,6 +373,7 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                 }
                 if slot == -1 {
                     s.mode = Mode::Main;
+                    s.cover_input_blocked = ui.mouse_down(0) || ui.mouse_down(1);
                 }
                 if slot > 0 {
                     s.intent = Intent::Load(slot);
@@ -351,7 +388,7 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                 .advance(anim_dt, ui.mouse_clicked(0) || ui.mouse_clicked(1));
         }
         if was_active && !s.credits.active {
-            s.credits_dismissing = true;
+            s.cover_input_blocked = true;
         }
         ui.begin_window_fullscreen("##pal3_start_menu", 128);
         if ui.display_size_x() > 0 && ui.display_size_y() > 0 {
@@ -416,10 +453,10 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
             }
         }
         ui.end_window_fullscreen();
-        if was_active || s.credits_dismissing {
+        if was_active || s.cover_input_blocked {
             ui.set_press_latch(-1);
             if !ui.mouse_down(0) && !ui.mouse_down(1) {
-                s.credits_dismissing = false;
+                s.cover_input_blocked = false;
             }
         }
     }

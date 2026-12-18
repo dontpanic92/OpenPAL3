@@ -77,6 +77,235 @@ impl StatusHarness {
 }
 
 #[test]
+fn panel_keyboard_lists_targeting_and_reentry_preserve_action_boundaries() {
+    let rows: Vec<_> = (0..15).map(|i| (1000 + i, "Medicine", 1)).collect();
+    let native = StatusHarness::new(
+        Some(Rc::new(menu_data_with_items(&rows))),
+        &(1000..1015).collect::<Vec<_>>(),
+    );
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu {
+        tab: 1,
+        ..Menu::default()
+    };
+    let idle = Pointer {
+        x: 0.,
+        y: 0.,
+        down: false,
+        press: false,
+        release: false,
+    };
+    menu.on_open(&native.game);
+    menu.paint(&c, &native.game, idle);
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert!(
+        !menu.native_targeting,
+        "the preview is not a keyboard selection"
+    );
+    for selected in 0..15 {
+        menu.keys.down = true;
+        menu.paint(&c, &native.game, idle);
+        assert_eq!(menu.list_cursor, selected);
+        assert_eq!(menu.item, 1000 + selected);
+    }
+    assert_eq!(menu.page, 3, "the keyboard scrolls the twelve-row viewport");
+    menu.keys.down = true;
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(menu.item, 1014);
+    assert!(menu.native_targeting);
+    assert_eq!(native.state.borrow().inventory().quantity(1014), 3);
+    menu.keys.page_up = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(
+        menu.role, 4,
+        "role cycling wraps across all five party members"
+    );
+    assert_eq!(menu.party_page, 4);
+    menu.keys.page_down = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(menu.role, 0);
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(
+        native.state.borrow().inventory().quantity(1014),
+        3,
+        "Enter is not target confirmation"
+    );
+    menu.keys.space = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(
+        native
+            .state
+            .borrow()
+            .stats()
+            .character(0)
+            .unwrap()
+            .current()
+            .hp,
+        32
+    );
+    assert_eq!(native.state.borrow().inventory().quantity(1014), 2);
+    menu.keys.cancel = true;
+    menu.keys.space = true;
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert!(!menu.native_targeting);
+    assert_eq!(native.state.borrow().inventory().quantity(1014), 2);
+
+    menu.category = 4;
+    menu.role = 4;
+    menu.description_first = 5;
+    menu.on_close(&native.game);
+    menu.on_open(&native.game);
+    assert_eq!((menu.category, menu.role, menu.party_page), (0, 0, 0));
+    assert_eq!(
+        (menu.page, menu.list_cursor, menu.description_first),
+        (0, -1, 0)
+    );
+    menu.keys.up = true;
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(
+        menu.item, 1000,
+        "Up from an unselected list chooses its first item"
+    );
+    assert!(
+        menu.native_targeting,
+        "same-frame selection precedes Enter activation"
+    );
+    menu.cancel_item();
+    menu.keys.right = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(menu.category, 1);
+    assert_eq!(menu.list_cursor, -1);
+    menu.keys.down = true;
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert!(
+        !menu.native_targeting,
+        "an empty category cannot activate a stale selection"
+    );
+}
+
+#[test]
+fn panel_keyboard_equipment_magic_and_disabled_data_keep_native_policies() {
+    let native = StatusHarness::new(Some(Rc::new(menu_data())), &[9001]);
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu {
+        tab: 2,
+        ..Menu::default()
+    };
+    let idle = Pointer {
+        x: 0.,
+        y: 0.,
+        down: false,
+        press: false,
+        release: false,
+    };
+    for expected in [0, 1, 2, 3, 4, 4] {
+        menu.keys.right = true;
+        menu.paint(&c, &native.game, idle);
+        assert_eq!(menu.equipment_slot, expected);
+    }
+    for expected in [3, 2, 1, 0, 5, 5] {
+        menu.keys.left = true;
+        menu.paint(&c, &native.game, idle);
+        assert_eq!(menu.equipment_slot, expected);
+    }
+    native.state.borrow_mut().party_mut().set_in_team(1, false);
+    native.state.borrow_mut().party_mut().set_in_team(3, false);
+    menu.keys.page_down = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(menu.role, 2, "role shortcuts skip absent members");
+
+    let data = Rc::new(menu_data_with_items(&[(9001, "New weapon", 11)]));
+    let native = StatusHarness::new(Some(data), &[9001]);
+    menu.role = 0;
+    menu.keys.down = true;
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(
+        native
+            .state
+            .borrow()
+            .stats()
+            .character(0)
+            .unwrap()
+            .equipment()[5],
+        None,
+        "keyboard activation preserves per-role equipment restrictions"
+    );
+    menu.role = 1;
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(
+        native
+            .state
+            .borrow()
+            .stats()
+            .character(1)
+            .unwrap()
+            .equipment()[5],
+        Some(9001)
+    );
+    assert!(!menu.from_bag);
+    assert_eq!(menu.list_cursor, -1);
+
+    let native = StatusHarness::new(Some(menu_data_with_magic()), &[]);
+    menu.tab = 3;
+    menu.enter_panel(&native.game);
+    let before = serde_json::to_string(&*native.state.borrow()).unwrap();
+    for category in [4, 3, 1, 2, 5, 6, 7, 7] {
+        menu.keys.right = true;
+        menu.paint(&c, &native.game, idle);
+        assert_eq!(menu.magic_category, category);
+        assert_eq!(menu.list_cursor, -1);
+    }
+    menu.keys.confirm = true;
+    menu.keys.space = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(
+        serde_json::to_string(&*native.state.borrow()).unwrap(),
+        before
+    );
+
+    menu.on_close(&native.game);
+    menu.on_open(&native.game);
+    assert_eq!(
+        (menu.magic_category, menu.role, menu.magic_first),
+        (0, 0, 0)
+    );
+    menu.keys.right = true;
+    menu.paint(&c, &native.game, idle);
+    for selected in [0, 1, 1] {
+        menu.keys.down = true;
+        menu.paint(&c, &native.game, idle);
+        assert_eq!((menu.magic_index, menu.magic_first), (selected, 0));
+    }
+    assert_eq!(
+        serde_json::to_string(&*native.state.borrow()).unwrap(),
+        before
+    );
+
+    let native = StatusHarness::new(None, &[]);
+    let unchanged = menu.magic_category;
+    menu.keys.left = true;
+    menu.keys.page_up = true;
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(
+        menu.magic_category, unchanged,
+        "the unavailable PAL3A service does not acquire PAL3 actions"
+    );
+}
+
+#[test]
 fn system_keyboard_modals_consume_escape_and_block_simultaneous_toolbar_and_audio_input() {
     let native = StatusHarness::new(Some(menu_data_with_magic()), &[]);
     native.recorder.set_display_size(800, 600);
@@ -312,6 +541,7 @@ fn native_status_defers_menu_chrome_and_uses_items_and_equipment_without_a_vm() 
     assert_eq!(native.state.borrow().inventory().quantity(42), 2);
     click(740., 210.);
     click(268., 570.);
+    click(740., 210.);
     click(300., 205.);
     click(300., 505.);
     assert_eq!(
@@ -1107,6 +1337,7 @@ fn explicit_menu_actions_target_items_and_transfer_equipment_only_on_release() {
     click(740.0, 210.0);
     click(268.0, 570.0);
     frame(0.0, 0.0, false, false, false);
+    click(740.0, 210.0);
     click(300.0, 205.0);
     assert_eq!(
         state.borrow().stats().character(1).unwrap().equipment()[5],
@@ -1587,7 +1818,7 @@ fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() 
             if *texture_com_id == sprite_id("ui/GameMainUI/System/MusicBar.tga"))));
     let unchanged = serde_json::to_value(&*state.borrow()).unwrap();
     for (tab, art, x, y, selected_art) in [
-        (3, "Magic/ListFrame.tga", 692., 144., "Magic/Shui2.tga"),
+        (3, "Magic/ListFrame.tga", 692., 144., "Magic/Feng2.tga"),
         (4, "Lineup/RoleFrame.tga", 546., 40., "Lineup/Head11.tga"),
         (
             5,
@@ -1609,7 +1840,7 @@ fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() 
         frame(toolbar_x, 570., false, true, false);
         frame(0., 0., false, false, false);
         if tab == 3 {
-            assert_header(1);
+            assert_header(0);
         }
         assert!(
             recorder.calls.borrow().iter().any(|call| matches!(call,
@@ -1894,7 +2125,7 @@ fn magic_catalog_shows_saved_automatic_learning_without_casting_or_consuming_boo
         };
         click(350.0, 570.0);
         assert!(has("Level skill") && has("已习得") && has("Skill description"));
-        click(420.0, 147.0);
+        click(280.0, 147.0);
         assert!(has("Wind") && has("Heal") && has("等级1") && has("未习得"));
         assert!(has("Wind description"));
         frame(300.0, 250.0, true, false, true);
@@ -1912,7 +2143,7 @@ fn magic_catalog_shows_saved_automatic_learning_without_casting_or_consuming_boo
         assert!(has("last") && !has("Healing detail"));
         click(640.0, 220.0);
         assert!(has("Heal") && !has("Wind") && has("Healing detail"));
-        click(280.0, 147.0);
+        click(385.0, 147.0);
         assert!(has("Water") && has("Water description") && !has("Healing detail"));
         click(545.0, 147.0);
         assert!(has("合击数据尚未接入") && !has("Water description"));
