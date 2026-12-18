@@ -998,9 +998,7 @@ impl BattleUi {
             self.selecting_ai = false;
             self.ai_ok_pressed = false;
         } else if self.selecting_lineup {
-            self.selecting_lineup = false;
-            self.lineup_drag_role = None;
-            self.lineup_selected_role = None;
+            self.close_lineup();
         } else if self.selecting_protect {
             self.selecting_protect = false;
             self.protect_ok_pressed = false;
@@ -2103,6 +2101,10 @@ impl BattleUi {
     }
 
     pub fn close_lineup(&mut self) {
+        // PAL3 0x4de6bd/0x4de8aa releases the hold and removes the
+        // selector task without spending its ready meter.
+        self.source = None;
+        self.command_source = None;
         self.selecting_lineup = false;
         self.lineup_drag_role = None;
         self.lineup_selected_role = None;

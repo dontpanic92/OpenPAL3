@@ -427,6 +427,7 @@ mod tests {
                     }
                     FeedbackKind::Money { amount } => (8, "0x4fdfc0", amount, [2, slot, amount]),
                     FeedbackKind::Witch { amount } => (8, "0x4fdfc0", amount, [1, slot, amount]),
+                    FeedbackKind::Miss => unreachable!("not a resource mutation notice"),
                 };
                 allocations.push(group);
                 if !input["allocate"].as_bool().unwrap() {

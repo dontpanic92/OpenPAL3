@@ -1547,6 +1547,7 @@ impl BattleState {
         source: usize,
         target: usize,
         count: usize,
+        target_at_rest: bool,
         mut allocate_notice: impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(usize, ResourceNotice) -> bool,
@@ -1570,6 +1571,7 @@ impl BattleState {
                 self.resolve_physical_effect_with_notices(
                     source,
                     target,
+                    target_at_rest,
                     &mut allocate_notice,
                     visible,
                     &mut publish,
@@ -1595,6 +1597,7 @@ impl BattleState {
         self.resolve_physical_effect_with_notices(
             source,
             target,
+            true,
             allocate_notice,
             [false; ACTOR_SLOTS],
             &mut |_, _| false,
@@ -1922,6 +1925,7 @@ impl BattleState {
         &mut self,
         source: usize,
         target: usize,
+        target_at_rest: bool,
         allocate_notice: &mut impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
@@ -1958,6 +1962,19 @@ impl BattleState {
             stolen_player_item: None,
         };
         if !defender.vitals.enabled || defender.physical_barrier {
+            return Ok(report);
+        }
+        // PAL3 0x4f0b0c / PAL3A 0x4e21ae check rest at the hit marker,
+        // after the critical roll but before evasion, damage or on-hit procs.
+        if !target_at_rest {
+            report.outcome = AttackOutcome::Miss;
+            publish(
+                target,
+                ResourceNotice {
+                    kind: super::resource_feedback::FeedbackKind::Miss,
+                    duration: 1.,
+                },
+            );
             return Ok(report);
         }
         // Native enemies do not make the party's speed-based evasion roll.

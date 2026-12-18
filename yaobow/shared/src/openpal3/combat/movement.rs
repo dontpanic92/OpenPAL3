@@ -151,6 +151,25 @@ impl StandardTravel {
         Self::with_speed(slot, position, destination, 380.)
     }
 
+    pub(super) fn for_lineup(
+        slot: usize,
+        position: Vec3,
+        destination: Vec3,
+        game: crate::GameType,
+    ) -> Result<Self> {
+        // PAL3 0x50cde0 traverses Xue Jian and Zi Xuan's segment in half a second.
+        if game == crate::GameType::PAL3 && matches!(slot, 1 | 3) {
+            Self::with_speed(
+                slot,
+                position,
+                destination,
+                (2. * length(Vec3::sub(&destination, &position))) as f32,
+            )
+        } else {
+            Self::new(slot, position, destination)
+        }
+    }
+
     /// Native `0x50c320` (`0x56ffd0 = 570.0f`): fast approach/return travel for bosses `738`/`739`.
     pub fn new_fast(slot: usize, position: Vec3, destination: Vec3) -> Result<Self> {
         Self::with_speed(slot, position, destination, 570.)

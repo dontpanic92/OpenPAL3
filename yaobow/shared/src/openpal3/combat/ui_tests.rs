@@ -170,10 +170,11 @@ fn lineup_window_swaps_formations_respects_dead_slot_lock_and_cancels() {
     assert_eq!(commands.battle().actor(0).unwrap().formation, 6);
     assert_eq!(commands.battle().actor(1).unwrap().formation, 1);
 
-    // Closing Lineup returns to the command wheel for actor 0.
+    // Closing Lineup releases the selector without using its turn.
     ui.close_lineup();
     assert!(!ui.selecting_lineup());
-    assert_eq!(ui.selected_source(), Some(0));
+    assert_eq!(ui.selected_source(), None);
+    assert!(commands.ready_actors().any(|slot| slot == 0));
 }
 
 #[test]

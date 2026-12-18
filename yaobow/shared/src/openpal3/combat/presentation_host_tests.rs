@@ -103,7 +103,6 @@ fn shipped_overlapping_melees_keep_a_surviving_enemy_visible_and_return_it_to_re
             }
         }
         let mut overlapped = false;
-        let mut hit_enemy = false;
         let mut completed = [false; ACTOR_SLOTS];
         for _ in 0..600 {
             let report = host.advance(1. / 60.).unwrap();
@@ -115,7 +114,6 @@ fn shipped_overlapping_melees_keep_a_surviving_enemy_visible_and_return_it_to_re
             overlapped |= host.melees[0].is_some() && host.melees[5].is_some();
             for (slot, step) in report.melees {
                 completed[slot] |= step.finished;
-                hit_enemy |= step.hits.iter().any(|hit| hit.recipient == Some(5));
             }
             assert!(host.arena.actor(5).unwrap().visible(), "{order:?}/{delay}");
             if completed[0] && completed[5] {
@@ -124,11 +122,95 @@ fn shipped_overlapping_melees_keep_a_surviving_enemy_visible_and_return_it_to_re
             host.arena.scene.update(1. / 60.);
         }
         assert!(
-            overlapped && hit_enemy && completed[0] && completed[5],
+            overlapped && completed[0] && completed[5],
             "{order:?}/{delay}"
         );
         assert!(host.arena.actor_at_rest(5).unwrap(), "{order:?}/{delay}");
         host.arena.scene.unload();
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH for shipped melee animations"]
+fn shipped_melee_checks_both_sides_rest_distance_at_the_hit_marker() {
+    use super::super::battle::AttackOutcome;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for (source, target) in [(0, 5), (5, 0)] {
+        for offset in [13., 13.25] {
+            let mut host = Box::new(live_admission_host(assets.clone(), source, 0));
+            let hp = host
+                .commands
+                .battle()
+                .actor(target)
+                .unwrap()
+                .vitals
+                .current
+                .hp;
+            let rest = host.arena.rest_positions[target].unwrap();
+            let entity = host.arena.actor(target).unwrap();
+            // Start on the opposite side of the cutoff so queue-time checks fail.
+            let before = if offset == 13. { 25. } else { 0. };
+            entity.transform().borrow_mut().set_position(&Vec3::new(
+                rest.x,
+                rest.y + before,
+                rest.z,
+            ));
+            host.queue_attack_command(source, target).unwrap();
+            host.turns_allowed = false;
+            let mut resolved = false;
+            for frame in 0..600 {
+                if frame == 5 {
+                    entity.transform().borrow_mut().set_position(&Vec3::new(
+                        rest.x,
+                        rest.y + offset,
+                        rest.z,
+                    ));
+                }
+                let report = host.advance(1. / 60.).unwrap();
+                if let Some(hit) = report.melees.iter().flat_map(|(_, step)| &step.hits).next() {
+                    assert!(frame >= 5);
+                    let current_hp = host
+                        .commands
+                        .battle()
+                        .actor(target)
+                        .unwrap()
+                        .vitals
+                        .current
+                        .hp;
+                    if offset == 13. {
+                        assert_eq!(hit.outcome, AttackOutcome::Hit);
+                        assert_eq!(hit.recipient, Some(target));
+                        assert!(current_hp < hp);
+                    } else {
+                        assert_eq!(hit.outcome, AttackOutcome::Miss);
+                        assert_eq!(hit.recipient, None);
+                        assert!(!hit.evaded);
+                        assert_eq!(current_hp, hp);
+                        assert!(host.actor_tasks[target].is_idle());
+                        if !host.feedback_draws.iter().any(|draw| draw.text == "MISS") {
+                            host.advance(1. / 60.).unwrap();
+                        }
+                        assert!(
+                            host.feedback_draws
+                                .iter()
+                                .any(|draw| draw.slot == target && draw.text == "MISS")
+                        );
+                    }
+                    resolved = true;
+                    break;
+                }
+                host.arena.scene.update(1. / 60.);
+            }
+            assert!(resolved, "missing hit callback for {source} -> {target}");
+            host.arena.scene.unload();
+        }
     }
 }
 
@@ -7796,6 +7878,16 @@ fn shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena() 
             .battle_mut_for_test()
             .swap_party_formation(0, 1)
     );
+    assert!(
+        host.commands
+            .battle_mut_for_test()
+            .swap_party_formation(4, 4)
+    );
+    host.arena.sync_party_formations(host.commands.battle());
+    host.commands
+        .battle_mut_for_test()
+        .timeline_mut()
+        .set_progress(4, 0, 0, false);
     let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
     let skin = Rc::new(
         super::super::ui_skin::BattleUiSkin::load(
@@ -7823,6 +7915,8 @@ fn shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena() 
 
     let initial_formation = host.commands.battle().actor(0).unwrap().formation;
     let initial_pos = host.arena.rest_positions[0].unwrap();
+    let other_actor = host.arena.actor(4).unwrap();
+    let unrelated_pos = other_actor.transform().borrow().position();
     let target_formation = if initial_formation == 6 { 1 } else { 6 };
 
     // Select ready actor 0 on the native wheel.
@@ -7877,7 +7971,7 @@ fn shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena() 
         draw_frame(&mut ctx, &mut host, dst_pt, false, false);
     }
 
-    // Advance host: SetLineup updates actor.formation and repositions the arena entity.
+    // The logical slot changes immediately; the actor runs to its new rest position.
     host.advance(1. / 60.).unwrap();
     assert_eq!(
         host.commands.battle().actor(0).unwrap().formation,
@@ -7893,12 +7987,71 @@ fn shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena() 
         host.ui.selecting_lineup(),
         "CBLineupWindow must stay open after swap until right-click cancel"
     );
+    let hero = host.arena.actor(0).unwrap();
+    let controller = RoleController::get_role_controller(hero.clone()).unwrap();
+    let role = controller.inner::<RoleController>();
+    let position = |actor: &crosscom::ComRc<radiance::comdef::IEntity>| {
+        let pos = actor.transform().borrow().position();
+        [pos.x, pos.y, pos.z]
+    };
+    assert_ne!(
+        position(&hero),
+        [initial_pos.x, initial_pos.y, initial_pos.z]
+    );
+    assert_ne!(
+        position(&hero),
+        [updated_pos.x, updated_pos.y, updated_pos.z]
+    );
+    assert_eq!(
+        position(&other_actor),
+        [unrelated_pos.x, unrelated_pos.y, unrelated_pos.z]
+    );
+    assert_eq!(role.active_animation_name(), "z03");
+    assert!(!host.actor_idle()[0]);
+    assert_eq!(host.queue_attack_command(0, 5), Err(CommandError::NotReady));
+    host.advance(1. / 60.).unwrap();
+    assert!(host.ui.selecting_lineup());
 
-    // 3) Right-click cancels CBLineupWindow back to actor 0's command wheel.
+    // A second drag can change the destination without snapping a moving actor.
+    let ready = host.commands.battle().timeline().meter(0).unwrap().ready;
+    assert!(host.ui.request_lineup_swap(&host.commands, 0, 4));
+    host.advance(1. / 60.).unwrap();
+    assert_eq!(
+        host.commands.battle().actor(4).unwrap().formation,
+        target_formation
+    );
+    assert!(host.lineup_in_motion(0) && host.lineup_in_motion(4));
+    assert_ne!(
+        position(&other_actor),
+        [unrelated_pos.x, unrelated_pos.y, unrelated_pos.z]
+    );
+    assert_ne!(
+        position(&hero),
+        [unrelated_pos.x, unrelated_pos.y, unrelated_pos.z]
+    );
+
+    // Closing unlocks the selector but does not stop the running actors.
     for frame in 0..=5 {
         draw_frame(&mut ctx, &mut host, dst_pt, false, (1..=2).contains(&frame));
     }
     assert!(!host.ui.selecting_lineup());
+    assert_eq!(host.ui.selected_source(), None);
+    assert!(!host.select_source(0));
+    for _ in 0..120 {
+        host.advance(1. / 60.).unwrap();
+        host.arena.scene.update(1. / 60.);
+        if !host.lineup_in_motion(0) && !host.lineup_in_motion(4) {
+            break;
+        }
+    }
+    assert!(host.arena.actor_at_rest(0).unwrap());
+    assert!(host.arena.actor_at_rest(4).unwrap());
+    assert_eq!(role.active_animation_name(), "z04");
+    assert_eq!(
+        host.commands.battle().timeline().meter(0).unwrap().ready,
+        ready
+    );
+    host.advance(1. / 60.).unwrap();
     assert_eq!(host.ui.selected_source(), Some(0));
     assert!(host.blocked().is_none());
     host.arena.scene.unload();

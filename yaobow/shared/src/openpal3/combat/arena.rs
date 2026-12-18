@@ -688,10 +688,22 @@ impl BattleArena {
         &self.visual_anchors
     }
 
-    /// Updates party rest positions, visual anchors, and installed actor transforms after a
-    /// `CBLineupWindow` formation swap (`1..=6`, where `6` is `[FiveLineup]` center).
+    /// Immediately applies formation changes made by combat effects.
     pub fn sync_party_formations(&mut self, battle: &super::battle::BattleState) {
-        for slot in 0..5 {
+        let positions = self.update_party_formation_rest(battle);
+        for (slot, pos) in positions.into_iter().enumerate() {
+            if let (Some(pos), Some(entity)) = (pos, &self.actors[slot]) {
+                entity.transform().borrow_mut().set_position(&pos);
+            }
+        }
+    }
+
+    pub(super) fn update_party_formation_rest(
+        &mut self,
+        battle: &super::battle::BattleState,
+    ) -> [Option<Vec3>; 5] {
+        let mut positions = [None; 5];
+        for (slot, destination) in positions.iter_mut().enumerate() {
             let Some(actor) = battle.actor(slot) else {
                 continue;
             };
@@ -701,10 +713,9 @@ impl BattleArena {
             let pos = self.party_positions[(actor.formation - 1) as usize];
             self.rest_positions[slot] = Some(pos);
             self.visual_anchors.actor_rest[slot] = Some([-pos.x, pos.y, -pos.z]);
-            if let Some(entity) = &self.actors[slot] {
-                entity.transform().borrow_mut().set_position(&pos);
-            }
+            *destination = Some(pos);
         }
+        positions
     }
 
     /// Native `0x4ff3d0` (Combined Action stage setup):

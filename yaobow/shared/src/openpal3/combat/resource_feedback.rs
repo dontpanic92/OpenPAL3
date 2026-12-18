@@ -2,6 +2,7 @@ use super::{CombatRng, native_integer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedbackKind {
+    Miss,
     Number {
         amount: i32,
         color: u32,
@@ -19,6 +20,7 @@ pub enum FeedbackKind {
 impl FeedbackKind {
     pub fn text(self, money_suffix: &str, witch_label: &str) -> String {
         match self {
+            Self::Miss => "MISS".into(),
             Self::Number { amount, .. } => amount.to_string(),
             Self::Money { amount } => format!("{amount}{money_suffix}"),
             Self::Witch { amount } => format!("{witch_label} -{amount}"),
@@ -29,7 +31,7 @@ impl FeedbackKind {
         match self {
             Self::Number { color: 0, .. } => 0x3232ff,
             Self::Number { color, .. } => color & 0xffffff,
-            Self::Money { .. } | Self::Witch { .. } => 0x32ffff,
+            Self::Miss | Self::Money { .. } | Self::Witch { .. } => 0x32ffff,
         }
     }
 }
@@ -95,25 +97,35 @@ impl ResourceFeedback {
             return None;
         }
         let origin = self.origin.get_or_insert_with(|| {
-            *stack += 10.;
+            // PAL3 0x4fdd90 / PAL3A 0x4ef636 project from rest + 80,
+            // without occupying the stack used by damage numbers.
+            let (height, offset) = if self.kind == FeedbackKind::Miss {
+                (anchor[1] + 80., 0)
+            } else {
+                *stack += 10.;
+                (50., native_integer(*stack))
+            };
             Origin {
-                world: [anchor[0], 50., anchor[2]],
-                offset: native_integer(*stack),
+                world: [anchor[0], height, anchor[2]],
+                offset,
                 jitter: (rng.next_u15() & 31) as i32,
             }
         });
         let projected = project(origin.world);
         let elapsed = f64::from(now) - f64::from(self.start);
-        let alpha =
-            native_integer(((1. - (elapsed / f64::from(self.duration)).min(1.)) * 255.) as f32)
-                as u8;
-        let rise = native_integer((elapsed * 30.) as f32);
+        let progress = (elapsed / f64::from(self.duration)).min(1.);
+        let alpha = native_integer(((1. - progress) * 255.) as f32) as u8;
+        let rise = native_integer(if self.kind == FeedbackKind::Miss {
+            (progress * 32.) as f32
+        } else {
+            (elapsed * 30.) as f32
+        });
         let [width, height] = viewport.map(f64::from);
         // Native uses -0.5 followed by integer subtraction, truncating before the offset.
         let x = ((f64::from(projected[0]) + 1.) * width * -0.5) as i64 as i32;
         let y = ((1. - f64::from(projected[1])) * height * -0.5) as i64 as i32;
         let left = match self.kind {
-            FeedbackKind::Number { .. } => 16,
+            FeedbackKind::Number { .. } | FeedbackKind::Miss => 16,
             FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => 32,
         };
         let x = origin.jitter.wrapping_sub(x).wrapping_sub(left);
@@ -278,6 +290,7 @@ mod tests {
                     let key = match feedback.kind {
                         FeedbackKind::Number { .. } => "number",
                         FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => "money",
+                        FeedbackKind::Miss => "miss",
                     };
                     let anchor = floats(&frame["anchors"][*source][key]);
                     let draw = feedback
@@ -333,6 +346,7 @@ mod tests {
                                 "kind": match feedback.kind {
                                     FeedbackKind::Number { .. } => 6,
                                     FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => 8,
+                                    FeedbackKind::Miss => 7,
                                 },
                                 "state": 3,
                                 "callback": if feedback.finished() { 4 } else { 3 },

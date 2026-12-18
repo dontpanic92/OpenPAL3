@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail};
 use radiance::{
     comdef::{IEntityExt, ISceneExt},
     components::mesh::AnimatedMeshComponent,
+    math::Vec3,
 };
 
 use super::{
@@ -12,6 +13,7 @@ use super::{
     ai::EnemyAiProfile,
     arena::{BattleArena, rest_yaw},
     audio_playback::{AudioCue, victory_cleanup_cues},
+    blink_travel::ActorBlinkTravel,
     camera::EntryCamera,
     casting::{CastingAnimation, SpellTiming, enemy_cast_animation},
     casting_presentation::{CastingPresentation, CastingStep},
@@ -30,7 +32,7 @@ use super::{
     guard_presentation::{GuardPresentation, GuardStep},
     lifecycle::{BattleTerminal, TerminalPhase, TerminalSignals},
     melee_presentation::{MeleePresentation, MeleeStep, Phase},
-    movement::{StandardTravel, apply_heading, reflected},
+    movement::{StandardTravel, TravelStep, apply_heading, normalize, reflected},
     reaction_presentation::{
         HitReaction, ReactionStep, idle_clip_with, restore_death_opacity, restore_status_opacity,
     },
@@ -51,6 +53,7 @@ pub struct PresentationHostStep {
     pub guards: Vec<(usize, GuardStep)>,
     pub casts: Vec<(usize, CastingStep)>,
     pub reactions: Vec<(usize, ReactionStep)>,
+    lineup_travel: Vec<TravelStep>,
     pub disabled: [bool; ACTOR_SLOTS],
     pub ending: Option<EndingHostStep>,
     pub turns: Option<TurnReport>,
@@ -84,6 +87,9 @@ impl PresentationHostStep {
         }
         for (_, reaction) in &self.reactions {
             reaction.play_audio(state)?;
+        }
+        for travel in &self.lineup_travel {
+            travel.play_audio(state)?;
         }
         Ok(())
     }
@@ -385,6 +391,17 @@ enum LiveGroup {
     Feedback { slot: usize, kind: FeedbackKind },
 }
 
+enum LineupTravel {
+    Run(StandardTravel),
+    Blink(Box<ActorBlinkTravel>),
+}
+
+struct LineupMove {
+    waypoint: Option<Vec3>,
+    yaw: f32,
+    travel: Option<LineupTravel>,
+}
+
 fn project_world_to_ndc(camera: &radiance::scene::Camera, point: [f32; 3]) -> [f32; 2] {
     let anchor = radiance::math::Vec3::new(point[0], point[1], point[2]);
     let world = camera.transform().matrix();
@@ -412,6 +429,7 @@ fn publish_feedback_group(
     now: f32,
 ) -> bool {
     let kind = match notice.kind {
+        FeedbackKind::Miss => 7,
         FeedbackKind::Number { .. } => 6,
         FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => 8,
     };
@@ -564,6 +582,7 @@ pub struct BattlePresentationHost {
     reaction_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     idle_reactions: [Option<HitReaction>; ACTOR_SLOTS],
     enemy_escapes: [Option<StandardTravel>; ACTOR_SLOTS],
+    lineup_moves: [Option<LineupMove>; 5],
     guard_idle_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     preparation_idle_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     ending: Option<BattleEndingHost>,
@@ -648,6 +667,7 @@ impl BattlePresentationHost {
             reaction_playback: [None; ACTOR_SLOTS],
             idle_reactions: std::array::from_fn(|_| None),
             enemy_escapes: std::array::from_fn(|_| None),
+            lineup_moves: std::array::from_fn(|_| None),
             guard_idle_playback: [None; ACTOR_SLOTS],
             preparation_idle_playback: [None; ACTOR_SLOTS],
             ending: None,
@@ -1475,7 +1495,7 @@ impl BattlePresentationHost {
 
     fn actor_idle(&self) -> [bool; ACTOR_SLOTS] {
         std::array::from_fn(|slot| {
-            if self.actor_playback(slot).is_err() {
+            if self.lineup_in_motion(slot) || self.actor_playback(slot).is_err() {
                 return false;
             }
             if let Some(cast) = &self.casts[slot] {
@@ -1501,7 +1521,9 @@ impl BattlePresentationHost {
         let mut idle = self.actor_idle();
         // Retain an existing selector through owned damage tasks, not new-source acquisition.
         if let Some(source) = self.ui.selected_source() {
-            if self.has_valid_unowned_reaction(source) {
+            if self.has_valid_unowned_reaction(source)
+                || (self.ui.is_selecting_lineup() && self.lineup_in_motion(source))
+            {
                 idle[source] = true;
             }
         }
@@ -1516,6 +1538,10 @@ impl BattlePresentationHost {
                 .iter()
                 .all(|task| matches!(task.payload, Phase::Reaction(_)))
             && self.validate_reaction_playback(source).is_ok()
+    }
+
+    fn lineup_in_motion(&self, slot: usize) -> bool {
+        self.lineup_moves.get(slot).is_some_and(Option::is_some)
     }
 
     pub fn entry_finished(&self) -> bool {
@@ -1690,6 +1716,7 @@ impl BattlePresentationHost {
             || self.actor_tasks.iter().any(|tasks| !tasks.is_idle())
             || self.idle_reactions.iter().any(Option::is_some)
             || self.enemy_escapes.iter().any(Option::is_some)
+            || self.lineup_moves.iter().any(Option::is_some)
     }
 
     /// Native 0x4f7910 does not wait for enemy group14. The basic trial
@@ -1744,6 +1771,7 @@ impl BattlePresentationHost {
             || self.round_limit_reached
             || !self.arena.scene.is_active()
             || source >= ACTOR_SLOTS
+            || self.lineup_in_motion(source)
             || self.queued[source].is_some()
             || self.melees[source].is_some()
             || self.guards[source].is_some()
@@ -1761,6 +1789,7 @@ impl BattlePresentationHost {
 
     fn queue_defend_command(&mut self, source: usize) -> Result<ActionId, CommandError> {
         if source >= 5
+            || self.lineup_in_motion(source)
             || !self.entry_finished
             || self.blocked.is_some()
             || self.ending.is_some()
@@ -1784,6 +1813,7 @@ impl BattlePresentationHost {
 
     fn queue_flee_command(&mut self, source: usize) -> Result<ActionId, CommandError> {
         if source >= 5
+            || self.lineup_in_motion(source)
             || !self.flee_supported
             || !self.entry_finished
             || self.blocked.is_some()
@@ -1810,6 +1840,7 @@ impl BattlePresentationHost {
         targets: super::magic::SpellTargets,
     ) -> Result<ActionId, CommandError> {
         if source >= 5
+            || self.lineup_in_motion(source)
             || !self.entry_finished
             || self.blocked.is_some()
             || self.ending.is_some()
@@ -1841,6 +1872,7 @@ impl BattlePresentationHost {
         targets: super::magic::SpellTargets,
     ) -> Result<ActionId, CommandError> {
         if source >= 5
+            || self.lineup_in_motion(source)
             || !self.entry_finished
             || self.blocked.is_some()
             || self.ending.is_some()
@@ -1867,6 +1899,7 @@ impl BattlePresentationHost {
 
     fn queue_magic_sword_command(&mut self, source: usize) -> Result<ActionId, CommandError> {
         if source != 0
+            || self.lineup_in_motion(source)
             || !self.entry_finished
             || self.blocked.is_some()
             || self.ending.is_some()
@@ -1895,6 +1928,7 @@ impl BattlePresentationHost {
         targets: super::magic::SpellTargets,
     ) -> Result<ActionId, CommandError> {
         if source >= 5
+            || self.lineup_in_motion(source)
             || !self.entry_finished
             || self.blocked.is_some()
             || self.ending.is_some()
@@ -2187,7 +2221,7 @@ impl BattlePresentationHost {
                 .cancel_unavailable_source(&self.commands, self.selector_actor_idle());
             self.sync_selection_hold();
         }
-        self.dispatch_pending_ui_command(&mut report);
+        self.dispatch_pending_ui_command(&mut report)?;
         self.dispatch_ready_ai_turns();
         self.sync_selection_hold();
         self.commands.set_paused(
@@ -2388,21 +2422,19 @@ impl BattlePresentationHost {
         Ok(report)
     }
 
-    fn dispatch_pending_ui_command(&mut self, report: &mut PresentationHostStep) {
+    fn dispatch_pending_ui_command(&mut self, report: &mut PresentationHostStep) -> Result<()> {
         if self.ui.take_cancel_all_ai_request() {
             self.commands.cancel_all_party_ai();
         }
         let Some(command) = self.ui.take_pending() else {
-            return;
+            return Ok(());
         };
         match command {
             BattleUiCommand::SetAi { source, strategy } => {
                 self.commands.set_actor_ai(source, strategy);
             }
             BattleUiCommand::SetLineup { role, formation } => {
-                if self.commands.swap_party_formation(role, formation) {
-                    self.arena.sync_party_formations(self.commands.battle());
-                }
+                self.start_lineup_move(role, formation, report)?;
             }
             BattleUiCommand::SetProtect { target, .. } => {
                 self.commands.set_protect_target(target);
@@ -2465,6 +2497,210 @@ impl BattlePresentationHost {
                 report.ui_command = Some(result);
             }
         }
+        Ok(())
+    }
+
+    fn start_lineup_move(
+        &mut self,
+        role: usize,
+        formation: i32,
+        report: &mut PresentationHostStep,
+    ) -> Result<()> {
+        let partner = (0..5).find(|&slot| {
+            slot != role
+                && self
+                    .commands
+                    .battle()
+                    .actor(slot)
+                    .is_some_and(|actor| actor.formation == formation)
+        });
+        if !self.commands.swap_party_formation(role, formation) {
+            return Ok(());
+        }
+        let previous = self.arena.rest_positions;
+        let destinations = self
+            .arena
+            .update_party_formation_rest(self.commands.battle());
+        let detour = self.commands.battle().game() == crate::GameType::PAL3
+            && matches!((role, partner), (0, Some(4)) | (4, Some(0)));
+        for slot in [Some(role), partner].into_iter().flatten() {
+            if let Some(mut old) = self.lineup_moves[slot].take() {
+                self.interrupt_lineup_travel(slot, &mut old, report)?;
+            }
+            let waypoint = if detour {
+                let from = previous[slot].context("Missing lineup origin")?;
+                let to = destinations[slot].context("Missing lineup destination")?;
+                // Native 0x5018e4 crosses UP with the vector back toward this actor.
+                let direction = normalize(Vec3::new(from.x - to.x, 0., from.z - to.z));
+                Some(Vec3::new(
+                    (from.x + to.x) * 0.5 + direction.z * 30.,
+                    (from.y + to.y) * 0.5,
+                    (from.z + to.z) * 0.5 - direction.x * 30.,
+                ))
+            } else {
+                None
+            };
+            self.lineup_moves[slot] = Some(LineupMove {
+                waypoint,
+                yaw: rest_yaw(role),
+                travel: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn interrupt_lineup_travel(
+        &self,
+        slot: usize,
+        movement: &mut LineupMove,
+        report: &mut PresentationHostStep,
+    ) -> Result<()> {
+        match movement.travel.take() {
+            Some(LineupTravel::Run(mut run)) => {
+                report.lineup_travel.push(run.advance(0., false)?);
+            }
+            Some(LineupTravel::Blink(_)) => {
+                let invulnerable =
+                    self.commands.battle().actor(slot).is_some_and(|actor| {
+                        actor.vitals.current.hp > 0 && actor.vitals.invulnerable
+                    });
+                if let Some(entity) = self.arena.actor(slot) {
+                    restore_status_opacity(&entity, invulnerable)?;
+                }
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    // Effects and combined actions can explicitly replace the party's layout.
+    fn finish_lineup_moves_for_snap(&mut self, report: &mut PresentationHostStep) -> Result<()> {
+        for slot in 0..5 {
+            if let Some(mut movement) = self.lineup_moves[slot].take() {
+                self.interrupt_lineup_travel(slot, &mut movement, report)?;
+                if self.actor_tasks[slot].is_idle() && self.idle_reactions[slot].is_none() {
+                    self.restore_lineup_pose(slot, movement.yaw)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_lineup_pose(&self, slot: usize, yaw: f32) -> Result<()> {
+        let battle = self.commands.battle();
+        let Some(actor) = battle
+            .actor(slot)
+            .filter(|actor| actor.vitals.current.hp > 0)
+        else {
+            return Ok(());
+        };
+        let entity = self
+            .arena
+            .actor(slot)
+            .context("Missing moving lineup actor")?;
+        let controller = RoleController::get_role_controller(entity.clone())
+            .context("Missing lineup role controller")?;
+        let role = controller.inner::<RoleController>();
+        let idle = idle_clip_with(battle.action_clips(), slot, actor);
+        if role.active_animation_name() != idle
+            && !role.try_play_anim(idle, RoleAnimationRepeatMode::Loop)
+        {
+            bail!("Cannot restore lineup idle animation at slot {slot}");
+        }
+        apply_heading(&mut entity.transform().borrow_mut(), yaw);
+        Ok(())
+    }
+
+    fn advance_lineup_moves(
+        &mut self,
+        delta_sec: f64,
+        report: &mut PresentationHostStep,
+    ) -> Result<()> {
+        let battle = self.commands.battle();
+        let clips = battle.action_clips();
+        for slot in 0..5 {
+            let Some(mut movement) = self.lineup_moves[slot].take() else {
+                continue;
+            };
+            let Some(actor) = battle.actor(slot).filter(|actor| {
+                actor.vitals.enabled && actor.vitals.current.hp > 0 && !actor.vitals.removed
+            }) else {
+                self.interrupt_lineup_travel(slot, &mut movement, report)?;
+                continue;
+            };
+            if !self.actor_tasks[slot].is_idle() || self.idle_reactions[slot].is_some() {
+                self.interrupt_lineup_travel(slot, &mut movement, report)?;
+                self.lineup_moves[slot] = Some(movement);
+                continue;
+            }
+            let entity = self
+                .arena
+                .actor(slot)
+                .context("Missing moving lineup actor")?;
+            let destination = movement
+                .waypoint
+                .or(self.arena.rest_positions[slot])
+                .context("Missing lineup destination")?;
+            if movement.travel.is_none() {
+                movement.travel = Some(if slot == 2 {
+                    LineupTravel::Blink(Box::new(ActorBlinkTravel::new_with_clips(
+                        entity.clone(),
+                        slot,
+                        destination,
+                        movement.yaw,
+                        clips,
+                    )?))
+                } else {
+                    LineupTravel::Run(StandardTravel::for_lineup(
+                        slot,
+                        entity.transform().borrow().position(),
+                        destination,
+                        battle.game(),
+                    )?)
+                });
+                self.guard_idle_playback[slot] = None;
+                self.preparation_idle_playback[slot] = None;
+            }
+            let controller = RoleController::get_role_controller(entity.clone())
+                .context("Missing lineup role controller")?;
+            let role = controller.inner::<RoleController>();
+            let step = match movement.travel.as_mut().unwrap() {
+                LineupTravel::Run(run) => {
+                    let step = run.advance(delta_sec, true)?;
+                    if step.start_animation
+                        && !role.try_play_anim(clips.attack_move, RoleAnimationRepeatMode::Loop)
+                    {
+                        bail!("Cannot play lineup run animation at slot {slot}");
+                    }
+                    let transform = entity.transform();
+                    let mut transform = transform.borrow_mut();
+                    if let Some(yaw) = step.yaw_degrees {
+                        apply_heading(&mut transform, yaw);
+                    }
+                    transform.set_position(&step.position);
+                    step
+                }
+                LineupTravel::Blink(blink) => {
+                    let step = blink.advance(delta_sec, true, actor.vitals.invulnerable)?;
+                    if let Some((effect_id, pos)) = step.particle
+                        && let Some(effects) = &mut self.effects
+                    {
+                        effects.spawn_effect_at(effect_id as i32, [-pos.x, pos.y, -pos.z])?;
+                    }
+                    step.travel
+                }
+            };
+            report.lineup_travel.push(step);
+            if step.finished && movement.waypoint.take().is_none() {
+                self.restore_lineup_pose(slot, movement.yaw)?;
+            } else {
+                if step.finished {
+                    movement.travel = None;
+                }
+                self.lineup_moves[slot] = Some(movement);
+            }
+        }
+        Ok(())
     }
 
     fn try_show_combat_dialog(&mut self, speaker: usize) {
@@ -2926,6 +3162,7 @@ impl BattlePresentationHost {
             report.consumed_items.push(item_report.item_id);
         }
         if item_report.formations_shuffled {
+            self.finish_lineup_moves_for_snap(report)?;
             self.arena.sync_party_formations(self.commands.battle());
         }
         let item_def = data.item(item_report.item_id);
@@ -3124,6 +3361,7 @@ impl BattlePresentationHost {
         let clips = self.commands.battle().action_clips();
         let primary_target =
             (combined_report.targets.len() == 1).then(|| combined_report.targets[0].target);
+        self.finish_lineup_moves_for_snap(report)?;
         let hid_slot10 = self.arena.apply_combined_action_layout(
             self.commands.battle(),
             combined_report.target_mode,
@@ -3519,6 +3757,7 @@ impl BattlePresentationHost {
                 self.advance_unowned(slot, report)?;
             }
         }
+        self.advance_lineup_moves(delta_sec, report)?;
         self.advance_action_poses()?;
         // Native 4fca80 scans groups in ascending group-slot order (0..256),
         // not actor-slot order. Clearing the text queue precedes 4fca80, and
@@ -3698,6 +3937,7 @@ impl BattlePresentationHost {
             .and_then(|callback| callback.effect.as_ref())
         {
             if effect.formations_shuffled {
+                self.finish_lineup_moves_for_snap(report)?;
                 self.arena.sync_party_formations(self.commands.battle());
             }
             if effect.flee_requested {
@@ -3792,6 +4032,7 @@ impl BattlePresentationHost {
             &mut self.commands,
             delta_sec,
             true,
+            |target| self.arena.actor_at_rest(target),
             || false,
             visible,
             |root, target, notice| {
@@ -3852,7 +4093,7 @@ impl BattlePresentationHost {
                 .actor(slot)
                 .map(|entity| entity.transform().borrow().position())
                 .or(self.arena.rest_positions[slot]),
-            FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => {
+            FeedbackKind::Miss | FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => {
                 self.arena.rest_positions[slot].or_else(|| {
                     self.arena
                         .actor(slot)

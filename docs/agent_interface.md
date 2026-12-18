@@ -2172,14 +2172,26 @@ maximum-overlap slot selection, dead-member icon disablement + slot locking,
 and stay-open-until-right-click-cancel semantics. Implemented end-to-end across
 `battle.rs`, `commands.rs`, `arena.rs`, `ui_skin.rs`, `ui.rs`, and
 `presentation_host.rs` for both PAL3 (`jingtian..changqing` + `_d`) and PAL3A
-(`zngh01/02..zlyg01/02`) artwork, syncing arena rest positions and installed
-actor transforms on swap while preserving ordinary initial-entry `1..=5`
+(`zngh01/02..zlyg01/02`) artwork, while preserving ordinary initial-entry `1..=5`
 validation. Verified with portable unit test
 `lineup_window_swaps_formations_respects_dead_slot_lock_and_cancels`, shipped
 PAL3 wheel/drag/arena test
 `shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena`,
 shipped PAL3A skin load test, and full PAL3/PAL3A portable combat suites
 (280 passed each).
+
+The drop updates the formation and rest coordinates, then moves only the
+affected actors (PAL3 group `0x1b`, callback `0x5015c0`; PAL3A group `0x1c`,
+callback `0x4f4912`). Slot 2 blinks in both games. PAL3 slots 1 and 3 use a
+straight half-second run, and a slot 0/4 swap sends the runners around
+opposite sides of the midpoint. The panel retains its selector until exit;
+exit releases the selector without resetting ATB. A moving actor cannot
+take a command until arrival.
+
+**Overlapping melee.** PAL3 `0x4f0b0c` and PAL3A `0x4e21ae` check the target
+at the attack marker: an XYZ distance greater than 13 from its current
+formation rest point bypasses damage and hit reactions. Ordinary displaced
+targets show the one-second `MISS` notice (group 7), not a speed-based evade.
 
 **Native Protect Window (`button[7]`, `0x10c`, `CBProtectWindow`).** Clean-room
 disassembly of local `PAL3unpacked.exe` (`0x517d23` `CBUI::Create`, `0x51bc70`

@@ -2137,6 +2137,7 @@ impl BattleCommands {
         self.hit_frame_with_notices(
             id,
             frame,
+            true,
             allocate_notice,
             [false; ACTOR_SLOTS],
             |_, _, _| false,
@@ -2148,6 +2149,7 @@ impl BattleCommands {
         &mut self,
         id: ActionId,
         frame: i32,
+        target_at_rest: bool,
         allocate_notice: impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
@@ -2200,6 +2202,7 @@ impl BattleCommands {
                 command.source,
                 command.target,
                 count,
+                target_at_rest,
                 allocate_notice,
                 visible,
                 |target, notice| publish(queue, target, notice),
