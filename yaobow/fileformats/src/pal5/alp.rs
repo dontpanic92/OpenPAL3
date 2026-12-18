@@ -4,8 +4,8 @@
 //! `<map>_<r>_<c>.mp` heightfield. The file holds, per terrain patch, a
 //! 64×64 per-texel **blend-weight raster** used to splat up to four
 //! terrain-texture layers over the patch. The concrete texture ids for the
-//! four layer *slots* live in the `.mp` block footer
-//! ([`fileformats::pal5::mp::MpFile::texture_ids`]); the weights here say
+//! four layer *slots* live in each corresponding `.mp` patch's palette
+//! ([`super::mp::MpPatch::tex_table`]); the weights here say
 //! how strongly each slot shows through at each texel.
 //!
 //! ## File layout

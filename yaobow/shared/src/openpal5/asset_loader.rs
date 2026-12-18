@@ -68,7 +68,7 @@ impl FoliageResolver for Pal5FoliageResolver {
     }
 }
 
-/// One decoded terrain block: its grid coordinate, heightfield + footer
+/// One decoded terrain block: its grid coordinate, heightfield + patch
 /// texture ids (`mp`), and optional per-texel splat weights (`alp`).
 pub struct MapBlock {
     pub row: u32,
@@ -201,45 +201,6 @@ impl AssetLoader {
         merged.ok_or_else(|| anyhow::anyhow!("no .nod blocks found for map '{}'", map_name))
     }
 
-    /// Decode the grass (`<map>_<r>_<c>.ctr`) for one terrain block. Each
-    /// `.ctr` describes that block's grass as texture layers over the block's
-    /// `16×16` grass grid (see [`fileformats::pal5::ctr`]); the renderer drapes
-    /// it on the block's terrain heightfield. Returns an empty `Vec` when the
-    /// block ships no grass.
-    pub fn load_block_ctr(
-        &self,
-        map_name: &str,
-        r: u32,
-        c: u32,
-    ) -> Vec<fileformats::pal5::ctr::GrassLeaf> {
-        use fileformats::pal5::ctr::CtrFile;
-
-        let path = format!("/Map/{}/{}_{}_{}.ctr", map_name, map_name, r, c);
-        let raw = match self.vfs.read_to_end(&path) {
-            Ok(raw) => raw,
-            Err(_) => return Vec::new(), // block simply has no grass file
-        };
-        match CtrFile::read(&raw) {
-            Ok(ctr) => {
-                let layers = ctr.leaves.iter().filter(|l| !l.density.is_empty()).count();
-                log::info!(
-                    "Pal5 grass block {} ({},{}): depth {}, {} leaves ({} grid layers)",
-                    map_name,
-                    r,
-                    c,
-                    ctr.depth,
-                    ctr.leaves.len(),
-                    layers,
-                );
-                ctr.leaves
-            }
-            Err(err) => {
-                log::warn!("Pal5 grass block {} decode failed: {}", path, err);
-                Vec::new()
-            }
-        }
-    }
-
     /// Enumerate the `(row, col)` block coordinates present for `map_name`
     /// with the given extension (e.g. `"mp"`, `"nod"`). Blocks form a
     /// contiguous grid from the origin, so we stop probing a row at its
@@ -311,7 +272,7 @@ impl AssetLoader {
     }
 
     /// Load every map block paired with its alphamap, keeping per-block
-    /// boundaries (each block carries its own footer texture ids + weight
+    /// boundaries (each block carries its own patch palettes + weight
     /// rasters). Blocks with an unreadable/undecodable `.mp` are skipped;
     /// a missing `.alp` yields `alp = None` (that block renders base-only).
     pub fn load_map_blocks(&self, map_name: &str) -> Vec<MapBlock> {

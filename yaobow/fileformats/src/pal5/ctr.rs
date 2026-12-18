@@ -1,20 +1,8 @@
-//! PAL5 `.ctr` grass decoder.
+//! PAL5 `.ctr` quadtree decoder.
 //!
 //! Each map block ships `Map/<map>/<map>_<r>_<c>.ctr` alongside its terrain
-//! (`.mp`) and objects (`.nod`). The `.ctr` describes the block's **grass** as
-//! a quadtree of grass **texture layers** over the block's coarse grass grid.
-//!
-//! ## What the grass actually is (clean-room RE of `Pal5.exe`)
-//! Grass is a **flat, grass-textured overlay on the terrain heightfield** — not
-//! billboards and not a separate 3D mesh. The block carries a coarse grass grid
-//! of `16×16` cells (one cell per `320`-unit terrain patch). Each quadtree leaf
-//! is one **layer**: a grass texture pair (`tex0`/`tex1`, indices into the
-//! `cao###` terrain-grass texture table) covering a rectangular cell range
-//! `[g0,g1,g2,g3]`, with a **per-cell density** byte. The engine emits two
-//! triangles per cell (over a shared `17×17` grid of grass vertices sampled
-//! from the terrain) coloured by the density; multiple layers stack over the
-//! same cells. Only the minority of leaves with non-grid slope detail store
-//! their own vertices/triangles in-file.
+//! (`.mp`) and objects (`.nod`). The historical `GrassLeaf` name is not
+//! evidence of rendering usage: retail grass placements are in [`super::mp`].
 //!
 //! ## Container
 //! ```text

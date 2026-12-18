@@ -15,8 +15,7 @@
 //! ## Data flow
 //! * Heights + per-vertex normals come from the `.mp` patches (absolute
 //!   world origins, so blocks tile seamlessly).
-//! * The four layer texture ids come from the `.mp` block footer
-//!   ([`fileformats::pal5::mp::MpFile::texture_ids`]); `-1` = unused.
+//! * The four layer texture IDs come from each `.mp` patch; `-1` = unused.
 //! * Per-texel layer weights come from the `.alp` patches
 //!   ([`fileformats::pal5::alp`]). The packed bytes are reordered for the
 //!   original A8R8G8B8 sampling convention (`R/G/B/A = b2/b1/b0/b3`), then
@@ -31,8 +30,8 @@
 use std::sync::Arc;
 
 use crosscom::ComRc;
-use fileformats::pal5::alp::{terrain_texture_name, WEIGHT_EDGE};
-use fileformats::pal5::mp::{MpFile, CELL_WORLD_SIZE, PATCH_WORLD_SIZE};
+use fileformats::pal5::alp::{WEIGHT_EDGE, terrain_texture_name};
+use fileformats::pal5::mp::{CELL_WORLD_SIZE, PATCH_EDGE, PATCH_WORLD_SIZE};
 use image::{Rgba, RgbaImage};
 use radiance::comdef::IEntity;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
@@ -42,16 +41,13 @@ use radiance::scene::CoreEntity;
 
 use super::asset_loader::{AssetLoader, MapBlock};
 
-const PATCH_EDGE: usize = 17; // vertices per patch edge
 const PATCHES_PER_BLOCK: usize = 16; // patches per block edge
-const CELLS_PER_BLOCK: usize = PATCHES_PER_BLOCK * 16; // 256 cells per block edge
-const VERTS_PER_BLOCK: usize = CELLS_PER_BLOCK + 1; // 257 vertices per block edge
 /// World size of one terrain block edge (`16 patches × 320`).
-pub(crate) const BLOCK_WORLD_SIZE: f32 = PATCH_WORLD_SIZE * PATCHES_PER_BLOCK as f32;
+const BLOCK_WORLD_SIZE: f32 = PATCH_WORLD_SIZE * PATCHES_PER_BLOCK as f32;
 /// Weight-atlas edge in texels (`16 patches × 64`).
 const ATLAS_EDGE: usize = PATCHES_PER_BLOCK * WEIGHT_EDGE; // 1024
 
-/// Fallback base texture when a block has no valid footer texture id.
+/// Fallback base texture when a block has no valid terrain texture ID.
 const FALLBACK_TEXTURE: &str = "dibiao424.dds";
 
 /// World units per full repeat of each ground texture. Verified from live
@@ -124,14 +120,14 @@ fn compact_layer_ids(ids: [i32; 4]) -> [i32; 4] {
 
 /// The four terrain-texture layer ids for a patch (slot 0 first; `-1` = unused):
 /// the patch's own overlay palette ([`fileformats::pal5::mp::MpPatch::tex_table`])
-/// if it carries one, else the block footer default
+/// if it carries one, else the block palette fallback
 /// ([`fileformats::pal5::mp::MpFile::texture_ids`]), compacted to match `.alp`
 /// leading-channel packing.
-fn patch_layer_ids(patch: &fileformats::pal5::mp::MpPatch, footer: [i32; 4]) -> [i32; 4] {
+fn patch_layer_ids(patch: &fileformats::pal5::mp::MpPatch, fallback: [i32; 4]) -> [i32; 4] {
     if patch.tex_table.iter().any(|&id| id >= 0) {
         compact_layer_ids(patch.tex_table)
     } else {
-        compact_layer_ids(footer)
+        compact_layer_ids(fallback)
     }
 }
 
@@ -148,13 +144,10 @@ fn build_block_geometries(
         return vec![];
     }
     let (block_min_x, block_min_z) = block_origin(block);
-    let footer = mp.texture_ids;
-
-    // Group patches by their 4 layer-texture ids (own palette or footer) so each
-    // distinct material is one draw.
+    // Group patches by palette so each distinct material is one draw.
     let mut groups: Vec<([i32; 4], Vec<usize>)> = Vec::new();
     for (pi, patch) in mp.patches.iter().enumerate() {
-        let key = patch_layer_ids(patch, footer);
+        let key = patch_layer_ids(patch, mp.texture_ids);
         match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, idxs)) => idxs.push(pi),
             None => groups.push((key, vec![pi])),
@@ -185,7 +178,7 @@ fn build_block_geometries(
                     Some(ap) if ap.planes.len() >= 4 => {
                         write_overlay_weights(&mut atlas, ap, *layer_ids, lx, lz);
                     }
-                    _ => write_vertex_layer_weights(&mut atlas, patch, *layer_ids, lx, lz),
+                    _ => write_base_weights(&mut atlas, lx, lz),
                 }
             }
         }
@@ -354,36 +347,17 @@ fn write_overlay_weights(
     }
 }
 
-/// Fallback tile (no decoded `.alp`): one-hot weights from the patch's own
-/// per-vertex overlay-layer assignment; unpainted vertices fall to slot 0.
-fn write_vertex_layer_weights(
-    atlas: &mut RgbaImage,
-    patch: &fileformats::pal5::mp::MpPatch,
-    layer_ids: [i32; 4],
-    lx: usize,
-    lz: usize,
-) {
+/// Without `.alp` weights, draw the first terrain layer across the patch.
+fn write_base_weights(atlas: &mut RgbaImage, lx: usize, lz: usize) {
     let base_x = lx * WEIGHT_EDGE;
     let base_z = lz * WEIGHT_EDGE;
     for r in 0..WEIGHT_EDGE {
         for c in 0..WEIGHT_EDGE {
-            let vr = (r * (PATCH_EDGE - 1) + WEIGHT_EDGE / 2) / WEIGHT_EDGE;
-            let vc = (c * (PATCH_EDGE - 1) + WEIGHT_EDGE / 2) / WEIGHT_EDGE;
-            let v = vr.min(PATCH_EDGE - 1) * PATCH_EDGE + vc.min(PATCH_EDGE - 1);
-            let layer = patch.vert_layer[v];
-            let slot = if (0..=3).contains(&layer) {
-                let tex_id = patch.tex_table[layer as usize];
-                if tex_id >= 0 {
-                    layer_ids.iter().position(|&id| id == tex_id).unwrap_or(0)
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
-            let mut w = [0u8; 4];
-            w[slot] = 255;
-            atlas.put_pixel((base_x + c) as u32, (base_z + r) as u32, Rgba(w));
+            atlas.put_pixel(
+                (base_x + c) as u32,
+                (base_z + r) as u32,
+                Rgba([255, 0, 0, 0]),
+            );
         }
     }
 }
@@ -438,8 +412,8 @@ fn group_material(
 }
 
 /// Compute a block's world origin (minimum patch origin snapped to the block
-/// grid). Shared by the terrain and grass builders so they align exactly.
-pub(crate) fn block_origin(block: &MapBlock) -> (f32, f32) {
+/// grid).
+fn block_origin(block: &MapBlock) -> (f32, f32) {
     let mp = &block.mp;
     let min_x = mp
         .patches
@@ -457,163 +431,6 @@ pub(crate) fn block_origin(block: &MapBlock) -> (f32, f32) {
         (min_x / BLOCK_WORLD_SIZE).floor() * BLOCK_WORLD_SIZE,
         (min_z / BLOCK_WORLD_SIZE).floor() * BLOCK_WORLD_SIZE,
     )
-}
-
-/// A block's 257×257 terrain height grid plus its world origin, used to drape
-/// the `.ctr` grass overlay onto the ground.
-pub(crate) struct BlockHeightField {
-    origin_x: f32,
-    origin_z: f32,
-    height: Vec<f32>,
-    n: usize,
-}
-
-impl BlockHeightField {
-    /// The block's `(origin_x, origin_z)` world corner.
-    pub(crate) fn origin(&self) -> (f32, f32) {
-        (self.origin_x, self.origin_z)
-    }
-
-    /// Bilinearly sample the ground height at world `(wx, wz)`, clamped to the
-    /// block's extent.
-    pub(crate) fn sample(&self, wx: f32, wz: f32) -> f32 {
-        let max = (self.n - 1) as f32;
-        let fx = ((wx - self.origin_x) / CELL_WORLD_SIZE).clamp(0.0, max);
-        let fz = ((wz - self.origin_z) / CELL_WORLD_SIZE).clamp(0.0, max);
-        let x0 = fx.floor() as usize;
-        let z0 = fz.floor() as usize;
-        let x1 = (x0 + 1).min(self.n - 1);
-        let z1 = (z0 + 1).min(self.n - 1);
-        let tx = fx - x0 as f32;
-        let tz = fz - z0 as f32;
-        let h = |gx: usize, gz: usize| self.height[gx * self.n + gz];
-        let a = h(x0, z0) + (h(x1, z0) - h(x0, z0)) * tx;
-        let b = h(x0, z1) + (h(x1, z1) - h(x0, z1)) * tx;
-        a + (b - a) * tz
-    }
-}
-
-/// Build a block's terrain height field (origin + dilate-filled 257×257 grid)
-/// for grass draping.
-pub(crate) fn block_height_field(block: &MapBlock) -> BlockHeightField {
-    let (origin_x, origin_z) = block_origin(block);
-    let (height, _normal, _real) = build_block_height_field(&block.mp, origin_x, origin_z);
-    BlockHeightField {
-        origin_x,
-        origin_z,
-        height,
-        n: VERTS_PER_BLOCK,
-    }
-}
-
-#[cfg(test)]
-impl BlockHeightField {
-    /// A constant-height field for tests (grass overlay unit tests).
-    pub(crate) fn flat_for_test(origin_x: f32, origin_z: f32, height: f32) -> BlockHeightField {
-        BlockHeightField {
-            origin_x,
-            origin_z,
-            height: vec![height; VERTS_PER_BLOCK * VERTS_PER_BLOCK],
-            n: VERTS_PER_BLOCK,
-        }
-    }
-}
-
-/// Sample the block's terrain heightfield at the grass grid corners so the
-/// grass overlay sits exactly on the ground. Returns `None` for empty blocks.
-/// Rasterize a block's `.mp` patches into a 257×257 height + normal grid,
-/// dilate-filling any cell no patch covered.
-fn build_block_height_field(
-    mp: &MpFile,
-    block_min_x: f32,
-    block_min_z: f32,
-) -> (Vec<f32>, Vec<Vec3>, Vec<bool>) {
-    let n = VERTS_PER_BLOCK;
-    let mut height = vec![0.0f32; n * n];
-    let mut normal = vec![Vec3::new(0.0, 1.0, 0.0); n * n];
-    let mut known = vec![false; n * n];
-
-    for patch in &mp.patches {
-        for row in 0..PATCH_EDGE {
-            for col in 0..PATCH_EDGE {
-                let gx = ((patch.min_x - block_min_x + col as f32 * CELL_WORLD_SIZE)
-                    / CELL_WORLD_SIZE)
-                    .round() as i64;
-                let gz = ((patch.min_z - block_min_z + row as f32 * CELL_WORLD_SIZE)
-                    / CELL_WORLD_SIZE)
-                    .round() as i64;
-                if gx < 0 || gz < 0 || gx as usize >= n || gz as usize >= n {
-                    continue;
-                }
-                let i = gx as usize * n + gz as usize;
-                let v = row * PATCH_EDGE + col;
-                height[i] = patch.heights[v];
-                let nm = &patch.normals[v];
-                normal[i] = Vec3::new(nm.x, nm.y, nm.z);
-                known[i] = true;
-            }
-        }
-    }
-
-    // Capture the real-patch mask BEFORE dilation: `fill_unknown_heights`
-    // marks every extrapolated void cell `known = true`, so the post-fill mask
-    // is useless for telling real ground from filled void. Grass placement
-    // needs the real mask to avoid floating tufts over the omitted region.
-    let real = known.clone();
-    fill_unknown_heights(&mut height, &mut normal, &mut known, n);
-    (height, normal, real)
-}
-
-/// Fill grid cells with no decoded height/normal by repeatedly averaging
-/// their known 4-neighbours (morphological dilation).
-fn fill_unknown_heights(height: &mut [f32], normal: &mut [Vec3], known: &mut [bool], n: usize) {
-    let at = |gx: usize, gz: usize| gx * n + gz;
-    loop {
-        let mut changed = false;
-        let mut any_unknown = false;
-        let prev_known = known.to_vec();
-        for gx in 0..n {
-            for gz in 0..n {
-                let i = at(gx, gz);
-                if prev_known[i] {
-                    continue;
-                }
-                any_unknown = true;
-                let mut hsum = 0.0f32;
-                let mut nsum = Vec3::new(0.0, 0.0, 0.0);
-                let mut count = 0u32;
-                let mut neighbour = |ngx: usize, ngz: usize| {
-                    let ni = at(ngx, ngz);
-                    if prev_known[ni] {
-                        hsum += height[ni];
-                        nsum = Vec3::add(&nsum, &normal[ni]);
-                        count += 1;
-                    }
-                };
-                if gx > 0 {
-                    neighbour(gx - 1, gz);
-                }
-                if gx + 1 < n {
-                    neighbour(gx + 1, gz);
-                }
-                if gz > 0 {
-                    neighbour(gx, gz - 1);
-                }
-                if gz + 1 < n {
-                    neighbour(gx, gz + 1);
-                }
-                if count > 0 {
-                    height[i] = hsum / count as f32;
-                    normal[i] = Vec3::normalized(&nsum);
-                    known[i] = true;
-                    changed = true;
-                }
-            }
-        }
-        if !any_unknown || !changed {
-            break;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -635,9 +452,10 @@ mod tests {
                 };
                 PATCH_EDGE * PATCH_EDGE
             ],
+            colors: vec![u32::MAX; PATCH_EDGE * PATCH_EDGE],
             tex_table,
-            vert_layer: vec![-1; PATCH_EDGE * PATCH_EDGE],
-            base_id: -1,
+            grass_texture_id: None,
+            grass: Vec::new(),
         }
     }
 
@@ -671,7 +489,7 @@ mod tests {
         write_overlay_weights(&mut atlas, &ap, [46, 1, 215, -1], 0, 0);
         assert_eq!(atlas.get_pixel(0, 0).0, [0, 0, 255, 0]);
 
-        // Fallback case where footer only has 1 layer while .alp has weight on slot 2:
+        // Fallback case where the palette only has 1 layer while .alp has weight on slot 2:
         // must never leave a pitch-black (0,0,0,0) texel.
         write_overlay_weights(&mut atlas, &ap, [46, -1, -1, -1], 1, 0);
         assert_eq!(atlas.get_pixel(WEIGHT_EDGE as u32, 0).0, [255, 0, 0, 0]);

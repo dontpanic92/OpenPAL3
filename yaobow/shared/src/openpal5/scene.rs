@@ -263,28 +263,20 @@ impl Pal5Scene {
             nod.nodes.len(),
         );
 
-        // Grass (`<map>_<r>_<c>.ctr`): a terrain-conformal grass overlay built
-        // from each block's `.ctr` density grid (`cao###`-textured, density-
-        // driven coverage). See `grass::build_block_grass`. Non-fatal — a map
-        // with no grass still renders terrain + objects.
-        let mut grass_layers = 0usize;
-        for block in &blocks {
-            let leaves = asset_loader.load_block_ctr(scene_name, block.row, block.col);
-            if leaves.is_empty() {
-                continue;
+        if blocks
+            .iter()
+            .any(|block| block.mp.patches.iter().any(|patch| !patch.grass.is_empty()))
+        {
+            match super::grass::GrassRenderer::load(asset_loader) {
+                Ok(mut grass) => {
+                    for block in &blocks {
+                        for chunk in grass.build_block(asset_loader, scene_name, block) {
+                            scene.add_entity(chunk);
+                        }
+                    }
+                }
+                Err(err) => log::warn!("Pal5Scene '{scene_name}': grass config: {err:#}"),
             }
-            let chunks = super::grass::build_block_grass(asset_loader, scene_name, block, &leaves);
-            grass_layers += chunks.len();
-            for chunk in chunks {
-                scene.add_entity(chunk);
-            }
-        }
-        if grass_layers > 0 {
-            log::info!(
-                "Pal5Scene '{}': grass overlay built ({} layer chunks)",
-                scene_name,
-                grass_layers,
-            );
         }
 
         let terrain_patches = blocks
