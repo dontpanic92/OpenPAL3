@@ -4,6 +4,7 @@ use crosscom::ComRc;
 use fileformats::pal3::ghost_hunt::{GhostHuntCatalog, GhostHuntGhost};
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt, ISceneManager},
+    components::mesh::AnimatedMeshComponent,
     math::Vec3,
 };
 use rand::{Rng, seq::SliceRandom};
@@ -29,8 +30,34 @@ const ROUND_SPAWNS: [(i32, i32); 6] = [
     (107, 271),
 ];
 const FIRST_ROUND_GHOST_COUNT: usize = 6; // PAL3A 0x515e05, read at 0x516761.
+const FIRST_ROUND_SECONDS: u32 = 300; // PAL3A 0x515e0c, read at 0x51aa61.
+const PLAYER_HEALTH: i32 = 100; // PAL3A 0x51a9ed.
+const CONTACT_HIT_CLIP: &str = "z05"; // ACT_BeAttack (action 33).
 const NAV_CELL_SIZE: f32 = 12.;
 pub(crate) const SHADOW_TOOL: u32 = 6705;
+
+struct GhostHuntRound {
+    tools: GhostHuntToolSession,
+    ghosts: Vec<(ComRc<IEntity>, i32)>,
+    seconds_left: u32,
+    health: i32,
+    hit_recovery: f32,
+    contact_radius: f32,
+}
+
+impl GhostHuntRound {
+    fn active(&self) -> bool {
+        self.seconds_left > 0 && self.health > 0
+    }
+
+    fn stop(&mut self) {
+        RoleController::get_role_controller(self.tools.role.clone())
+            .unwrap()
+            .inner::<RoleController>()
+            .idle();
+        self.tools.clear_shadow();
+    }
+}
 
 pub(crate) struct GhostHuntArena {
     scene: ComRc<IScene>,
@@ -38,7 +65,8 @@ pub(crate) struct GhostHuntArena {
     adventure: ComRc<IScene>,
     adventure_active: bool,
     data: GhostHuntData,
-    tools: Option<GhostHuntToolSession>,
+    round: Option<GhostHuntRound>,
+    countdown_elapsed: f32,
 }
 
 impl GhostHuntArena {
@@ -55,39 +83,83 @@ impl GhostHuntArena {
         scenes.push_scene(scene.clone());
 
         let component = scenes.scn_scene().unwrap();
-        let scn = component.inner::<ScnScene>();
-        let region = &data.regions[0];
-        let target = scn.nav_coord_to_scene_coord(
-            0,
-            (region.min.0 as f32 + region.max.0 as f32) * 0.5,
-            (region.min.1 as f32 + region.max.1 as f32) * 0.5,
-        );
-        scene
-            .camera_mut()
-            .transform_mut()
-            .set_position(&Vec3::add(&target, &Vec3::new(400., 400., 400.)))
-            .look_at(&target);
-
-        Ok(Self {
+        let arena = Self {
             scene,
             component,
             adventure,
             adventure_active,
             data,
-            tools: None,
-        })
+            round: None,
+            countdown_elapsed: 0.,
+        };
+        arena.preview_camera();
+        Ok(arena)
+    }
+
+    fn preview_camera(&self) {
+        let scn = self.component.inner::<ScnScene>();
+        let region = &self.data.regions[0];
+        let target = scn.nav_coord_to_scene_coord(
+            0,
+            (region.min.0 as f32 + region.max.0 as f32) * 0.5,
+            (region.min.1 as f32 + region.max.1 as f32) * 0.5,
+        );
+        let mut camera = self.scene.camera_mut();
+        camera.set_fov43(30_f32.to_radians());
+        camera
+            .transform_mut()
+            .set_position(&Vec3::add(&target, &Vec3::new(400., 400., 400.)))
+            .look_at(&target);
     }
 
     pub(crate) fn scene(&self) -> ComRc<IScene> {
         self.scene.clone()
     }
 
-    pub(crate) fn started(&self) -> bool {
-        self.tools.is_some()
+    pub(crate) fn round_counters(&self) -> Option<(u32, i32)> {
+        self.round
+            .as_ref()
+            .map(|round| (round.seconds_left, round.health))
+    }
+
+    /// Returns true only on the frame the countdown reaches zero.
+    pub(crate) fn tick_countdown(&mut self, delta_sec: f32) -> bool {
+        let Some(round) = self.round.as_mut().filter(|round| round.active()) else {
+            return false;
+        };
+        // PAL3A 0x51c7b7 debits at most one second per tick and preserves the remainder.
+        self.countdown_elapsed += delta_sec;
+        if self.countdown_elapsed < 1. {
+            return false;
+        }
+        self.countdown_elapsed -= 1.;
+        round.seconds_left -= 1;
+        if round.seconds_left != 0 {
+            return false;
+        }
+        round.stop();
+        true
+    }
+
+    pub(crate) fn retry(&mut self) {
+        if !self.round.as_ref().is_some_and(|round| !round.active()) {
+            return;
+        }
+        let round = self.round.take().unwrap();
+        RoleController::get_role_controller(round.tools.role.clone())
+            .unwrap()
+            .inner::<RoleController>()
+            .set_active(false);
+        for (ghost, _) in round.ghosts {
+            self.scene
+                .inner::<radiance::scene::CoreScene>()
+                .remove_entities_by_name(&ghost.name());
+        }
+        self.preview_camera();
     }
 
     pub(crate) fn start(&mut self, assets: Rc<AssetManager>) -> anyhow::Result<()> {
-        if self.started() {
+        if self.round.is_some() {
             return Ok(());
         }
         let scn = self.component.inner::<ScnScene>();
@@ -141,10 +213,20 @@ impl GhostHuntArena {
         controller.sync_external_position(*position);
         controller.set_active(true);
         controller.idle();
-        for ghost in ghosts {
-            self.scene.add_entity(ghost);
+        for (ghost, _) in &ghosts {
+            self.scene.add_entity(ghost.clone());
         }
-        self.tools = Some(tools);
+        let contact_radius = controller
+            .collision_bounds()
+            .map_or(0., |(min, max)| 0.8 * (max.x - min.x).hypot(max.z - min.z));
+        self.round = Some(GhostHuntRound {
+            tools,
+            ghosts,
+            seconds_left: FIRST_ROUND_SECONDS,
+            health: PLAYER_HEALTH,
+            hit_recovery: 0.,
+            contact_radius,
+        });
         self.follow_player(*position);
         Ok(())
     }
@@ -155,9 +237,11 @@ impl GhostHuntArena {
         kind: i32,
         name: String,
         position: Vec3,
-    ) -> anyhow::Result<ComRc<IEntity>> {
+    ) -> anyhow::Result<(ComRc<IEntity>, i32)> {
         let GhostHuntGhost {
-            name: model, id, ..
+            name: model,
+            attack,
+            ..
         } = self
             .data
             .catalog
@@ -165,9 +249,8 @@ impl GhostHuntArena {
             .get(kind as usize)
             .filter(|ghost| ghost.kind == kind)
             .ok_or_else(|| anyhow::anyhow!("Missing Ghost Hunt ghost archetype {kind}"))?;
-        // PAL3A 0x4151f1 selects the idle clip from the archetype ID
-        // passed through 0x516af7, not its attack rating.
-        let action = if *id > 0 { "Z1" } else { "C01" };
+        // PAL3A 0x4151f1 uses C01 for scene ghost slot zero, the boss.
+        let action = if kind == 0 { "C01" } else { "Z1" };
         let entity = assets
             .load_role(model, action, name, false)
             .ok_or_else(|| anyhow::anyhow!("Cannot load Ghost Hunt role {model}/{action}"))?;
@@ -177,7 +260,7 @@ impl GhostHuntArena {
         controller.sync_external_position(position);
         controller.set_active(true);
         controller.idle();
-        Ok(entity)
+        Ok((entity, *attack))
     }
 
     fn follow_player(&self, position: Vec3) {
@@ -199,14 +282,18 @@ impl GhostHuntArena {
     }
 
     pub(crate) fn update_player(&mut self, direction: Vec3, delta_sec: f32) {
-        let Some(tools) = &mut self.tools else {
+        let Some(round) = self.round.as_mut().filter(|round| round.active()) else {
             return;
         };
+        let tools = &mut round.tools;
         tools.update(delta_sec);
         let player = tools.role.clone();
         let controller = RoleController::get_role_controller(player.clone()).unwrap();
         let controller = controller.inner::<RoleController>();
         let mut position = player.transform().borrow().position();
+        if round.hit_recovery > 0. && controller.script_task_active() {
+            return;
+        }
         let start = position;
         if delta_sec > 0. && direction.norm() > 0.5 {
             let scn = self.component.inner::<ScnScene>();
@@ -241,10 +328,50 @@ impl GhostHuntArena {
         self.follow_player(position);
     }
 
-    pub(crate) fn use_shadow_tool(&mut self, inventory: &mut InventoryState) -> bool {
-        let Some(tools) = &mut self.tools else {
+    /// Applies a ghost contact after movement. Health is local to the arena.
+    pub(crate) fn update_contact(&mut self, delta_sec: f32) -> bool {
+        let Some(round) = self.round.as_mut().filter(|round| round.active()) else {
             return false;
         };
+        round.hit_recovery = (round.hit_recovery - delta_sec).max(0.);
+        if round.hit_recovery > 0. || round.contact_radius <= 0. {
+            return false;
+        }
+        let player = &round.tools.role;
+        let position = player.transform().borrow().position();
+        // PAL3A 0x41598f–0x415a18: strict vertical gate and full 3D radius.
+        let Some((_, attack)) = round.ghosts.iter().find(|(ghost, attack)| {
+            let offset = Vec3::sub(&ghost.transform().borrow().position(), &position);
+            ghost.visible()
+                && *attack < 0
+                && offset.y.abs() < NAV_CELL_SIZE * 2.
+                && offset.norm() <= round.contact_radius
+        }) else {
+            return false;
+        };
+        round.health = (round.health + attack).max(0);
+        if round.health == 0 {
+            round.stop();
+            return true;
+        }
+        let controller = RoleController::get_role_controller(player.clone()).unwrap();
+        let controller = controller.inner::<RoleController>();
+        controller.play_script_action(CONTACT_HIT_CLIP, 1);
+        let clip = controller.active_animation();
+        round.hit_recovery = 1.5
+            * clip
+                .inner::<AnimatedMeshComponent>()
+                .morph_animation_length()
+                .unwrap_or_default()
+                .min(10.);
+        false
+    }
+
+    pub(crate) fn use_shadow_tool(&mut self, inventory: &mut InventoryState) -> bool {
+        let Some(round) = self.round.as_mut().filter(|round| round.active()) else {
+            return false;
+        };
+        let tools = &mut round.tools;
         tools.select_slot(4);
         tools.use_counted_tool(inventory) == Some(SHADOW_TOOL)
     }
@@ -256,7 +383,7 @@ impl GhostHuntArena {
     }
 
     pub(crate) fn leave(mut self, scenes: &ComRc<ISceneManager>) {
-        drop(self.tools.take());
+        drop(self.round.take());
         if self.owns_current_scene(scenes) {
             scenes.pop_scene();
         }
@@ -319,11 +446,15 @@ impl GhostHuntToolSession {
         if std::ptr::eq(&*self.role, &*role) {
             return;
         }
+        self.clear_shadow();
+        self.role = role;
+    }
+
+    fn clear_shadow(&mut self) {
         #[cfg(vulkan)]
         {
             self.shadow = None;
         }
-        self.role = role;
     }
 
     /// Advance only while the Ghost Hunt simulation is running.
@@ -455,10 +586,21 @@ mod tests {
         assert!(assets.stats_data().item(SHADOW_TOOL).is_some());
         let mut bag = InventoryState::default();
         bag.add_stack(SHADOW_TOOL, 1);
+        assert!(!arena.tick_countdown(1.));
+        assert_eq!(arena.round_counters(), None);
         assert!(!arena.use_shadow_tool(&mut bag));
         assert_eq!(bag.quantity(SHADOW_TOOL), 1);
         arena.start(assets.clone()).unwrap();
-        let player = arena.tools.as_ref().unwrap().role.clone();
+        let player = arena.round.as_ref().unwrap().tools.role.clone();
+        assert_eq!(arena.round_counters(), Some((300, 100)));
+        assert!(!arena.tick_countdown(0.75));
+        assert_eq!(arena.round_counters(), Some((300, 100)));
+        assert!(!arena.tick_countdown(0.25));
+        assert_eq!(arena.round_counters(), Some((299, 100)));
+        assert!(!arena.tick_countdown(2.25));
+        assert_eq!(arena.round_counters(), Some((298, 100)));
+        assert!(!arena.tick_countdown(0.));
+        assert_eq!(arena.round_counters(), Some((297, 100)));
         let scn = arena.component.inner::<ScnScene>();
         let spawn = player.transform().borrow().position();
         assert!(player.visible());
@@ -552,6 +694,61 @@ mod tests {
                 &shadow.get_rendering_component().unwrap()
             ));
         }
+        for _ in 1..297 {
+            assert!(!arena.tick_countdown(1.));
+        }
+        assert!(arena.tick_countdown(1.));
+        assert_eq!(arena.round_counters(), Some((0, 100)));
+        assert!(!arena.tick_countdown(1.));
+        bag.add_stack(SHADOW_TOOL, 1);
+        let held = bag.quantity(SHADOW_TOOL);
+        assert!(!arena.use_shadow_tool(&mut bag));
+        assert_eq!(bag.quantity(SHADOW_TOOL), held);
+        let result_position = player.transform().borrow().position();
+        arena.update_player(Vec3::new(1., 0., 0.), 0.1);
+        assert_eq!(
+            Vec3::sub(&player.transform().borrow().position(), &result_position).norm(),
+            0.
+        );
+        arena.retry();
+        assert_eq!(arena.round_counters(), None);
+        assert!(!player.visible());
+        assert!(arena.owns_current_scene(&scenes));
+        assert!(!field.is_active());
+        assert!(
+            !arena
+                .scene
+                .entities()
+                .iter()
+                .any(|e| e.name().starts_with("GHOST_HUNT_"))
+        );
+        arena.start(assets.clone()).unwrap();
+        assert_eq!(arena.round_counters(), Some((300, 100)));
+        assert!(!arena.tick_countdown(0.75));
+        assert_eq!(arena.round_counters(), Some((299, 100)));
+        let round = arena.round.as_ref().unwrap();
+        let position = round.tools.role.transform().borrow().position();
+        let ghost = round.ghosts[0].0.clone();
+        for (entity, _) in &round.ghosts {
+            entity.transform().borrow_mut().set_position(&Vec3::new(
+                position.x,
+                position.y + 100.,
+                position.z,
+            ));
+        }
+        assert!(!arena.update_contact(0.));
+        assert_eq!(arena.round_counters(), Some((299, 100)));
+        ghost.transform().borrow_mut().set_position(&position);
+        assert!(!arena.update_contact(0.));
+        assert_eq!(arena.round_counters(), Some((299, 88)));
+        assert!(!arena.update_contact(0.));
+        assert_eq!(arena.round_counters(), Some((299, 88)));
+        for _ in 0..7 {
+            assert!(!arena.update_contact(15.));
+        }
+        assert!(arena.update_contact(15.));
+        assert_eq!(arena.round_counters(), Some((299, 0)));
+        assert!(!arena.tick_countdown(1.));
         arena.leave(&scenes);
         assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*field));
         assert!(field.is_active());

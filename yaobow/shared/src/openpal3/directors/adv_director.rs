@@ -653,7 +653,7 @@ impl AdventureDirectorProps {
         }
         let scene = arena.scene();
         scene.set_active(advance);
-        let started = arena.started();
+        let counters = arena.round_counters();
         let held = self
             .sce_vm
             .global_state()
@@ -663,21 +663,36 @@ impl AdventureDirectorProps {
             .max(0);
         let ui = self.ui.ui();
         let mut start = false;
+        let mut retry = false;
         let mut use_tool = false;
         let exit = ui
             .window("捉鬼小游戏（操作预览）")
             .always_auto_resize(true)
             .build(|| {
-                if started {
-                    let stats = self.sce_vm.state().asset_mgr().stats_data();
-                    let name = stats
-                        .item(SHADOW_TOOL)
-                        .map_or("6705", |item| item.name.as_str());
-                    ui.disabled(held == 0 || !cfg!(vulkan), || {
-                        use_tool = ui.button(format!("使用{name}（{held}）"));
-                    });
-                } else {
-                    start = ui.button("开始");
+                match counters {
+                    None => start = ui.button("开始"),
+                    Some((0, _)) | Some((_, 0)) => {
+                        ui.text(if counters.is_some_and(|(seconds, _)| seconds == 0) {
+                            "时间到"
+                        } else {
+                            "体力耗尽"
+                        });
+                        retry = ui.button("重试");
+                    }
+                    Some((seconds, health)) => {
+                        ui.text(format!(
+                            "剩余时间 {:02}:{:02}  体力 {health}",
+                            seconds / 60,
+                            seconds % 60
+                        ));
+                        let stats = self.sce_vm.state().asset_mgr().stats_data();
+                        let name = stats
+                            .item(SHADOW_TOOL)
+                            .map_or("6705", |item| item.name.as_str());
+                        ui.disabled(held == 0 || !cfg!(vulkan), || {
+                            use_tool = ui.button(format!("使用{name}（{held}）"));
+                        });
+                    }
                 }
                 ui.same_line();
                 ui.button("返回")
@@ -696,20 +711,26 @@ impl AdventureDirectorProps {
             self.leave_ghost_hunt();
             return;
         }
-        if start {
+        if retry {
+            arena.retry();
+        } else if start {
             if let Err(error) = arena.start(self.sce_vm.state().asset_mgr().clone()) {
                 log::warn!("Cannot start PAL3A Ghost Hunt: {error:#}");
                 self.leave_ghost_hunt();
             }
-        } else if started {
+        } else if counters.is_some_and(|(seconds, health)| seconds > 0 && health > 0) {
             let direction = get_moving_direction(self.input_engine.clone(), scene);
             arena.update_player(direction, delta_sec);
-            if use_tool {
-                let state = self.sce_vm.global_state_mut();
+            let state = self.sce_vm.global_state_mut();
+            let defeated = arena.update_contact(delta_sec);
+            if use_tool && !defeated {
                 let spent = arena.use_shadow_tool(state.persistent_state_mut().inventory_mut());
                 if spent {
                     let _ = state.play_sound_with_count("wd048", 1);
                 }
+            }
+            if defeated || arena.tick_countdown(delta_sec) {
+                let _ = state.play_sound_with_count("wa037", 1);
             }
         }
     }
