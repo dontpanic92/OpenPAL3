@@ -171,7 +171,7 @@ wget -qO- https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo gpg --de
 sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-jammy.list https://packages.lunarg.com/vulkan/lunarg-vulkan-jammy.list
 
 sudo apt update
-sudo apt install nasm vulkan-sdk libudev-dev
+sudo apt install nasm vulkan-sdk libudev-dev libasound2-dev
 ```
 
 ### 2. 安装 ffmpeg

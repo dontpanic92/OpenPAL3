@@ -830,15 +830,8 @@ impl AssetLoader {
             object_name.to_string(),
             true,
             &DffLoaderConfig {
-                texture_resolver: &self.texture_resolver,
-                keep_right_to_render_only: false,
                 force_unique_materials,
-                ignore_root_frame_translation: false,
-                bsp_lightmap_tint: None,
-                dynamic_lighting: false,
-                normal_maps: false,
-                fog_exempt: false,
-                foliage_resolver: None,
+                ..DffLoaderConfig::new(&self.texture_resolver)
             },
         ) {
             Ok(e) => e,
