@@ -170,9 +170,15 @@ impl BillboardComponent {
         };
         let t = self.wind_time.get() + delta_sec.max(0.0);
         self.wind_time.set(t);
-        if let Some(m) =
-            billboard_local_matrix_with_wind(&world, &local, cam, self.scale, Some(base_local), t)
-        {
+        if let Some(m) = billboard_local_matrix_with_wind(
+            &world,
+            &local,
+            cam,
+            self.scale,
+            Some(base_local),
+            t,
+            self.crown.map(|(origin, _)| origin),
+        ) {
             self.entity.transform().borrow_mut().set_matrix(m);
         }
     }
@@ -224,7 +230,7 @@ impl IComponentImpl for BillboardComponent {
 /// camera direction.
 #[cfg_attr(not(test), allow(dead_code))]
 fn billboard_local_matrix(world: &Mat44, local: &Mat44, cam: Vec3, scale: f32) -> Option<Mat44> {
-    billboard_local_matrix_with_wind(world, local, cam, scale, None, 0.0)
+    billboard_local_matrix_with_wind(world, local, cam, scale, None, 0.0, None)
 }
 
 /// Like [`billboard_local_matrix`], plus optional PAL5 `tree.vsh` dual-harmonic
@@ -237,6 +243,7 @@ fn billboard_local_matrix_with_wind(
     scale: f32,
     base_local_pos: Option<Vec3>,
     wind_time: f32,
+    tree_origin_in_parent: Option<Vec3>,
 ) -> Option<Mat44> {
     // parentWorld = world * inverse(local). Both the parent (tree node
     // scale) and `local` (which, after the first billboard frame,
@@ -291,16 +298,31 @@ fn billboard_local_matrix_with_wind(
     //   extent = (0.5 * |leaf.x - tree.x| + |leaf.y - tree.y|) * 0.01
     //   amps from `kuangfengzhai` capture `c15 = (phase1, 0.688, phase2, 0.45)`.
     let p = if let Some(bl) = base_local_pos {
-        let tree_x = pf[0][3];
-        let tree_y = pf[1][3];
-        let tree_z = pf[2][3];
-        let extent = (0.5 * (p_base.x - tree_x).abs() + (p_base.y - tree_y).abs()) * 0.01;
-        let tree_phase = (tree_x + tree_z) * 0.017;
-        let leaf_phase = bl.x * 0.13 + bl.y * 0.19 + bl.z * 0.23;
+        let tree = tree_origin_in_parent
+            .map(|origin| Vec3::crossed_mat(&origin, &parent_world))
+            .unwrap_or_else(|| Vec3::new(pf[0][3], pf[1][3], pf[2][3]));
+        let offset = Vec3::sub(&p_base, &tree);
+        let extent = (0.5 * offset.x.abs() + offset.y.abs()) * 0.01;
+        let extent = if tree_origin_in_parent.is_some() {
+            extent
+        } else {
+            extent * parent_scale
+        };
+        let tree_phase = (tree.x + tree.z) * 0.017;
+        let leaf_phase = if tree_origin_in_parent.is_some() {
+            offset.x * 0.13 + offset.y * 0.19 + offset.z * 0.23
+        } else {
+            bl.x * 0.13 + bl.y * 0.19 + bl.z * 0.23
+        };
         let p1 = wind_time * 1.4 + tree_phase;
         let p2 = wind_time * 2.7 + leaf_phase;
-        let sway_x = (p1.cos() * 0.688 + p2.cos() * 0.45) * extent * parent_scale;
-        let sway_y = ((p1 + 0.5).sin() * 0.688 + (p2 + 0.5).sin() * 0.45) * extent * parent_scale;
+        let sway_x = (p1.cos() * 0.688 + p2.cos() * 0.45) * extent;
+        let shifted_wave = if tree_origin_in_parent.is_some() {
+            f32::cos
+        } else {
+            f32::sin
+        };
+        let sway_y = (shifted_wave(p1 + 0.5) * 0.688 + shifted_wave(p2 + 0.5) * 0.45) * extent;
         Vec3::new(
             p_base.x + right.x * sway_x + up.x * sway_y,
             p_base.y + right.y * sway_x + up.y * sway_y,
@@ -380,6 +402,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pal5_leaf_sway_is_invariant_to_an_intermediate_frame() {
+        let render = |parent_y, parent_scale, anchor_y, root_y| {
+            let mut parent = Mat44::new_identity();
+            parent[1][3] = parent_y;
+            for axis in 0..3 {
+                parent[axis][axis] = parent_scale;
+            }
+            let mut local = Mat44::new_identity();
+            local[1][3] = anchor_y;
+            let world = Mat44::multiplied(&parent, &local);
+            let local = billboard_local_matrix_with_wind(
+                &world,
+                &local,
+                Vec3::new(0.0, 0.0, 100.0),
+                1.0,
+                Some(Vec3::new(0.0, anchor_y, 0.0)),
+                1.25,
+                Some(Vec3::new(0.0, root_y, 0.0)),
+            )
+            .unwrap();
+            Mat44::multiplied(&parent, &local)
+        };
+        let direct = render(0.0, 1.0, 100.0, 0.0);
+        let nested = render(100.0, 2.0, 0.0, -50.0);
+        assert!((direct[0][3].abs() + (direct[1][3] - 100.0).abs()) > 0.05);
+        assert!((direct[0][3] - nested[0][3]).abs() < 1e-4);
+        assert!((direct[1][3] - nested[1][3]).abs() < 1e-4);
+    }
+
+    #[test]
     fn crown_direction_uses_tree_origin_and_ignores_camera_facing_and_sway() {
         let parent = mat([
             [0., 0., 2., 100.],
@@ -401,9 +453,16 @@ mod tests {
             (Vec3::new(590., 50., 70.), 1.5),
             (Vec3::new(-500., 300., 200.), 3.),
         ] {
-            let facing =
-                billboard_local_matrix_with_wind(&world, &local, camera, 1.0, Some(leaf), time)
-                    .unwrap();
+            let facing = billboard_local_matrix_with_wind(
+                &world,
+                &local,
+                camera,
+                1.0,
+                Some(leaf),
+                time,
+                Some(root),
+            )
+            .unwrap();
             let world_facing = Mat44::multiplied(&parent, &facing);
             let actual = crown_direction(&world_facing, &facing, leaf, root, 20.).unwrap();
             assert!(Vec3::sub(&actual, &expected).norm() < 1e-4);
@@ -524,8 +583,16 @@ mod tests {
         for step in 0..200 {
             let t = step as f32 * 0.1;
             let world = Mat44::multiplied(&parent, &local);
-            local = billboard_local_matrix_with_wind(&world, &local, cam, 1.0, Some(base_local), t)
-                .unwrap();
+            local = billboard_local_matrix_with_wind(
+                &world,
+                &local,
+                cam,
+                1.0,
+                Some(base_local),
+                t,
+                None,
+            )
+            .unwrap();
             let fw = Mat44::multiplied(&parent, &local);
             let f = fw.floats();
             let pos = Vec3::new(f[0][3], f[1][3], f[2][3]);

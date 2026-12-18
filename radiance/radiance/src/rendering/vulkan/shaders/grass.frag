@@ -3,12 +3,7 @@
 
 // PAL5 grass-wind — fragment stage.
 //
-// Identical sampling/fog behaviour to `simple_triangle.frag`: a single texture
-// with an alpha-test cutout, plus linear distance fog. The grass billboard
-// texture is baked CPU-side as the real `cao###` ground-grass color masked by
-// a blade-shaped alpha (see `openpal5::grass`), so the silhouette reads as a
-// tuft while the color is authentic. The wind sway lives entirely in
-// `grass.vert`; this stage is colour-only.
+// Authored atlas cutout, map grass color, directional lighting, and fog.
 layout(constant_id = 0) const bool ALPHA_TEST = true;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -24,6 +19,10 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 shadowParams;
     vec4 fogColor;           // rgb = linear fog color
     vec4 fogParams;          // x = enabled, y = start depth, z = end depth
+    vec4 timeParams;
+    vec4 pal3FogParams;
+    vec4 pal3FogColor;
+    vec4 grassColor;
 } perFrameUbo;
 
 layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
@@ -134,7 +133,7 @@ void main() {
         ? 1.0
         : clamp(mat.tint.a * fragCoverage * min(alphaBoost, 1.0), 0.0, 1.0);
     float outAlpha = ALPHA_TEST ? 1.0 : sampled.a * cov;
-    outColor = vec4(baseRgb * mat.tint.rgb * lit * cov, outAlpha);
+    outColor = vec4(baseRgb * mat.tint.rgb * perFrameUbo.grassColor.rgb * lit * cov, outAlpha);
 
     if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
         float fStart = perFrameUbo.fogParams.y;

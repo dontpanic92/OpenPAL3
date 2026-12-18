@@ -173,12 +173,13 @@ pub struct PerFrameUniformBuffer {
     fog_params: [f32; 4],
     /// Animation clock: `x` = elapsed time in seconds since engine start
     /// (monotonic, wrapped to a large period to keep precision), `y` = PAL3
-    /// emissive factor, `zw` reserved. Appended last so the std140 offsets of every
+    /// emissive factor, `zw` reserved. Appended so the std140 offsets of every
     /// pre-existing field — which the lit/terrain/simple shaders declare up
     /// to `fogParams` — are unchanged.
     time_params: [f32; 4],
     pal3_fog_params: [f32; 4],
     pal3_fog_color: [f32; 4],
+    grass_color: [f32; 4],
 }
 
 /// Maximum point lights exposed through the generic per-frame array. PAL3's
@@ -203,6 +204,7 @@ impl PerFrameUniformBuffer {
             time_params: [0.0; 4],
             pal3_fog_params: [0.0; 4],
             pal3_fog_color: [0.0; 4],
+            grass_color: [1.0; 4],
         }
     }
 
@@ -319,6 +321,11 @@ impl PerFrameUniformBuffer {
         };
         self.pal3_fog_params = params;
         self.pal3_fog_color = [color[0], color[1], color[2], 0.];
+    }
+
+    pub fn set_grass_color(&mut self, rgb: Option<[f32; 3]>) {
+        let [r, g, b] = rgb.unwrap_or([1.0; 3]);
+        self.grass_color = [r, g, b, 1.0];
     }
 }
 

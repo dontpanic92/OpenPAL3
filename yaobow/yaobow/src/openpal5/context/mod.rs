@@ -585,6 +585,12 @@ impl Pal5ScriptContext {
         }
     }
 
+    pub fn map_set_grass_color(&mut self, r: f64, g: f64, b: f64) {
+        if let Some(scene) = self.scene.as_ref() {
+            scene.set_grass_color([r as i32, g as i32, b as i32]);
+        }
+    }
+
     pub fn is_movie_playing(&self) -> bool {
         self.video_player.get_state() == VideoStreamState::Playing
     }

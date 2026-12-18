@@ -551,6 +551,7 @@ pub fn create_lua_vm(
     cmd!(vm, "map", "AddEvent", map_add_event,
         a: number, b: number, c: number, d: number, e: number);
     cmd!(vm, "map", "Weather", map_weather, a: number, b: number, c: number);
+    cmd!(vm, "map", "SetGrassColor", map_set_grass_color, r: number, g: number, b: number);
 
     // ---- battle ----
     vm.register_namespaced("battle", "Begin", Some(pal5_battle_begin));
@@ -623,7 +624,6 @@ const STUBS: &[(&str, &str)] = &[
     ("map", "SceneEffect"),
     ("map", "SetAmbColor"),
     ("map", "SetDirColor"),
-    ("map", "SetGrassColor"),
     ("effect", "BlackWhite"),
     ("effect", "Clear"),
     ("effect", "Heat"),

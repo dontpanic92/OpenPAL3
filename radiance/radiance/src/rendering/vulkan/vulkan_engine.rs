@@ -68,6 +68,7 @@ type SceneLightsSnapshot = (
     Vec<SceneLightShading>,
     f32,
     Option<crate::scene::Pal3Fog>,
+    Option<[f32; 3]>,
 );
 
 pub struct VulkanRenderingEngine {
@@ -295,8 +296,18 @@ impl RenderingEngine for VulkanRenderingEngine {
         // Editor render-target preview doesn't run a shadow pass.
         self.scratch
             .bucketize_visible(&entities, &scene.camera(), false);
-        let (ambient, gpu_lights, sun, fog, _, _, pal3_lights, pal3_emissive_factor, pal3_fog) =
-            Self::collect_scene_lights(&scene);
+        let (
+            ambient,
+            gpu_lights,
+            sun,
+            fog,
+            _,
+            _,
+            pal3_lights,
+            pal3_emissive_factor,
+            pal3_fog,
+            grass_color,
+        ) = Self::collect_scene_lights(&scene);
         let elapsed = engine_elapsed();
         target
             .draw_frame_mut()
@@ -316,6 +327,7 @@ impl RenderingEngine for VulkanRenderingEngine {
         ubo.set_pal3_fog(pal3_fog);
         ubo.set_pal3_emissive_factor(pal3_emissive_factor);
         ubo.set_time(shader_time_seconds(elapsed));
+        ubo.set_grass_color(grass_color);
         target.uniform_buffer_mut().copy_memory_from(&[ubo]);
 
         // Record + submit the offscreen pass.
@@ -762,6 +774,7 @@ impl VulkanRenderingEngine {
                 .collect(),
             lighting.pal3_emissive_factor,
             lighting.pal3_fog,
+            lighting.grass_color,
         )
     }
 
@@ -894,6 +907,7 @@ impl VulkanRenderingEngine {
                 ubo.set_pal3_fog(lighting.8);
                 ubo.set_pal3_emissive_factor(lighting.7);
                 ubo.set_time(time_s);
+                ubo.set_grass_color(lighting.9);
                 if let Some(s) = shadow_tuple {
                     ubo.set_shadow(Some(s));
                 }
@@ -907,6 +921,7 @@ impl VulkanRenderingEngine {
                     r.set_pal3_fog(lighting.8);
                     r.set_pal3_emissive_factor(lighting.7);
                     r.set_time(time_s);
+                    r.set_grass_color(lighting.9);
                     if let Some(s) = shadow_tuple {
                         r.set_shadow(Some(s));
                     }

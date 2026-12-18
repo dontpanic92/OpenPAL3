@@ -13,6 +13,12 @@ pub struct Pal5Scene {
 }
 
 impl Pal5Scene {
+    pub fn set_grass_color(&self, rgb: [i32; 3]) {
+        let mut lighting = self.scene.lighting().clone();
+        lighting.grass_color = Some(rgb.map(|channel| channel as f32 / 255.0));
+        self.scene.set_lighting(lighting);
+    }
+
     pub fn new_empty() -> Self {
         Self {
             scene: CoreScene::create(),
@@ -94,6 +100,7 @@ impl Pal5Scene {
                     radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
                         .with_sun_shadows(!shadows_disabled);
                 lighting.fog = fog;
+                lighting.grass_color = Some(env.grass_color);
                 let bloom_disabled = std::env::var("PAL5_NO_BLOOM")
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                     .unwrap_or(false);

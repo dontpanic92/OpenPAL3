@@ -169,6 +169,8 @@ pub struct EnvFile {
     pub lens_flares: Vec<EnvLensFlare>,
     /// Per-map `waterX2` water planes.
     pub waters: Vec<EnvWater>,
+    /// Map-authored grass RGB, before any `map.SetGrassColor` replacement.
+    pub grass_color: [f32; 3],
 }
 
 impl EnvFile {
@@ -189,6 +191,7 @@ impl EnvFile {
             u32::from_le_bytes([body[off], body[off + 1], body[off + 2], body[off + 3]])
         };
         let byte = |off: usize| -> u8 { body[off] };
+        let version = u32::from_le_bytes(data[4..8].try_into().unwrap());
 
         // D3DCOLOR (`0xAARRGGBB`) stored little-endian: `[B, G, R, A]`.
         let fog_color = [
@@ -238,9 +241,15 @@ impl EnvFile {
         let mut sun = None;
         let mut lens_flares = Vec::new();
         let mut waters = Vec::new();
+        let mut grass_color = [1.0; 3];
         let parse_tail = |body: &[u8],
                           mut off: usize|
-         -> Option<(Option<EnvSun>, Vec<EnvLensFlare>, Vec<EnvWater>)> {
+         -> Option<(
+            Option<EnvSun>,
+            Vec<EnvLensFlare>,
+            Vec<EnvWater>,
+            Option<usize>,
+        )> {
             let b0 = *body.get(off)?;
             off += 1;
             let parsed_sun = if b0 == 1 {
@@ -296,13 +305,13 @@ impl EnvFile {
             }
 
             if off + 4 > body.len() {
-                return Some((parsed_sun, parsed_flares, Vec::new()));
+                return Some((parsed_sun, parsed_flares, Vec::new(), None));
             }
             let water_count = u32::from_le_bytes(body[off..off + 4].try_into().ok()?) as usize;
             off += 4;
             let bytes_needed = water_count.checked_mul(116)?;
             if off.checked_add(bytes_needed)? > body.len() {
-                return Some((parsed_sun, parsed_flares, Vec::new()));
+                return Some((parsed_sun, parsed_flares, Vec::new(), None));
             }
             let mut out = Vec::with_capacity(water_count);
             for i in 0..water_count {
@@ -334,12 +343,23 @@ impl EnvFile {
                     fresnel_bias: wf(26),
                 });
             }
-            Some((parsed_sun, parsed_flares, out))
+            Some((parsed_sun, parsed_flares, out, Some(off + bytes_needed)))
         };
-        if let Some((parsed_sun, parsed_flares, parsed_waters)) = parse_tail(body, off) {
+        if let Some((parsed_sun, parsed_flares, parsed_waters, water_end)) = parse_tail(body, off) {
             sun = parsed_sun;
             lens_flares = parsed_flares;
             waters = parsed_waters;
+            // After the water and two preceding words, v14 adds grass RGBA
+            // (alpha is often uninitialized), v15 two floats, and v16 a word.
+            if let Some(c) = water_end.map(|end| end + 8).filter(|&c| {
+                let footer = 16 + 8 * usize::from(version >= 15) + 4 * usize::from(version >= 16);
+                (14..=20).contains(&version) && body.len() == c + footer
+            }) {
+                let rgb = [f(c), f(c + 4), f(c + 8)];
+                if rgb.iter().all(|value| (0.0..=1.0).contains(value)) {
+                    grass_color = rgb;
+                }
+            }
         }
 
         Ok(Self {
@@ -355,6 +375,7 @@ impl EnvFile {
             sun,
             lens_flares,
             waters,
+            grass_color,
         })
     }
 
@@ -389,7 +410,7 @@ mod tests {
         v.extend_from_slice(&GAMEBOX_MAGIC.to_le_bytes()); // magic
         v.extend_from_slice(&20u32.to_le_bytes()); // version
         v.extend_from_slice(&0u32.to_le_bytes()); // uncompressed size
-                                                  // body starts here (offset 12)
+        // body starts here (offset 12)
         for c in ambient.iter().chain(sun.iter()) {
             v.extend_from_slice(&c.to_le_bytes()); // 0x00..0x18
         }
@@ -429,6 +450,23 @@ mod tests {
         assert!((env.fog_param_b - 0.45).abs() < 1e-6);
         assert_eq!(env.skybox_id, 2020);
         assert_eq!(env.skybox_asset_id(), Some(2020));
+    }
+
+    #[test]
+    fn reads_grass_rgb_after_the_versioned_environment_fields() {
+        let mut raw = make_env([0.2; 3], [1.0; 3], 0., 0., [0; 4], 0., 0., 2003);
+        raw.extend([0; 7 + 8]); // no bloom, sun, flares, or water; two following words
+        let rgb = [0.25f32, 0.5, 0.75];
+        raw.extend(rgb.into_iter().flat_map(f32::to_le_bytes));
+        raw.extend([0xcd; 4]);
+        let v14_len = raw.len();
+        raw.extend([0; 12]);
+        assert_eq!(EnvFile::read(&raw).unwrap().grass_color, rgb);
+        assert_eq!(EnvFile::read(&raw[..v14_len]).unwrap().grass_color, [1.; 3]);
+        raw[4..8].copy_from_slice(&14u32.to_le_bytes());
+        assert_eq!(EnvFile::read(&raw[..v14_len]).unwrap().grass_color, rgb);
+        raw[v14_len - 16..v14_len - 12].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(EnvFile::read(&raw[..v14_len]).unwrap().grass_color, [1.; 3]);
     }
 
     #[test]
@@ -577,7 +615,7 @@ mod tests {
             raw.extend_from_slice(&v.to_le_bytes());
         }
         raw.extend_from_slice(&0u32.to_le_bytes()); // flags
-                                                    // Record 1 (malformed id = float bits 0x3f800000)
+        // Record 1 (malformed id = float bits 0x3f800000)
         raw.extend_from_slice(&0x3f80_0000u32.to_le_bytes());
         raw.extend_from_slice(&[0u8; 112]);
         // 36-byte trailer

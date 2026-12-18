@@ -151,6 +151,12 @@ fn pal5_static_gloss_gpu_interpolates_lighting_and_composes_shadowed_gloss() {
 }
 
 #[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn pal5_grass_gpu_tints_atlas_and_bends_tips_without_moving_roots() {
+    check_quad_gpu(None, Some(ShaderProgram::GrassWind));
+}
+
+#[test]
 #[ignore = "requires PAL3_QUAD_AUTHORED_FRAMES and a working Vulkan loader/ICD"]
 fn original_authored_quad_frames_match_reference_pixels_with_shipped_textures() {
     let frames = serde_json::from_slice(
@@ -310,6 +316,17 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
             );
         } else if opacity == Some(ShaderProgram::Pal4Effect) {
             check_pal4_effect(
+                &device,
+                &allocator,
+                &runner,
+                &descriptors,
+                &manager,
+                &shaders,
+                &mut textures,
+                &mut target,
+            );
+        } else if opacity == Some(ShaderProgram::GrassWind) {
+            check_grass(
                 &device,
                 &allocator,
                 &runner,
@@ -1914,6 +1931,136 @@ fn check_dual_uv(
             );
         }
         descriptors.free_per_frame_descriptor_sets(&frame_sets);
+    }
+}
+
+fn check_grass(
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+    target: &mut QuadReadback<'_>,
+) {
+    use crate::{comdef::IEntityExt, math::Mat44, rendering::GrassMaterialDef, scene::CoreEntity};
+    let definition = GrassMaterialDef::create_with_image(
+        "test::grass::atlas",
+        Some(image::RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([160, 120, 80, 255]),
+        )),
+        BlendMode::AlphaTest,
+        [1.0; 4],
+        0.75,
+        2.0,
+    );
+    let material = Rc::new(VulkanMaterial::new(
+        &definition,
+        device,
+        allocator,
+        runner,
+        textures,
+        shaders,
+        descriptors,
+    ));
+    let bytes = [
+        (-0.5f32, -1.0f32),
+        (0.0, -1.0),
+        (-0.5, 1.0),
+        (-0.5, 1.0),
+        (0.0, -1.0),
+        (0.0, 1.0),
+    ]
+    .into_iter()
+    .flat_map(|(x, y)| {
+        let tip = y > 0.0;
+        // Pin one bottom corner with zero weight, the other with atlas V.
+        let past_cutoff = !tip && x == 0.0;
+        [
+            x,
+            y,
+            0.0,
+            0.5,
+            if past_cutoff { 0.3 } else { 0.1 },
+            if tip || past_cutoff { 1.0 } else { 0.0 },
+            1.0,
+        ]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+    })
+    .collect();
+    let object = Rc::new(
+        VulkanRenderObject::new(
+            VertexBuffer::new_with_data_blob(
+                VertexComponents::POSITION
+                    | VertexComponents::TEXCOORD
+                    | VertexComponents::TEXCOORD2,
+                bytes,
+            ),
+            (0..6).collect(),
+            material.clone(),
+            false,
+            allocator,
+            runner,
+            manager,
+            descriptors,
+        )
+        .unwrap(),
+    );
+    let entity = CoreEntity::create("grass GPU".into(), true);
+    let mut component = RenderingComponent::new();
+    component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
+    entity.set_rendering_component(Some(Rc::new(component)));
+    let mut frame = DrawFrame::new(allocator, descriptors, manager);
+    frame.prepare(&[entity]);
+
+    for (time, tint, tip_x, expected) in [
+        (std::f32::consts::FRAC_PI_4, None, 1, [160, 120, 80, 255]),
+        (0.0, Some([0.25, 0.5, 0.75]), 2, [40, 60, 60, 255]),
+    ] {
+        let identity = Mat44::new_identity();
+        let mut ubo = PerFrameUniformBuffer::new(&identity, &identity);
+        ubo.set_lighting([1.0; 3], &[]);
+        ubo.set_time(time);
+        ubo.set_grass_color(tint);
+        let ubos = [
+            Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[ubo]).unwrap(),
+        ];
+        let sets = descriptors
+            .allocate_per_frame_descriptor_sets(&ubos)
+            .unwrap();
+        let pixels = target.render_with(1., |device, cb, pipelines| {
+            let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+            device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
+            device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
+            device.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.pipeline_layout().vk_pipeline_layout(),
+                0,
+                &[
+                    sets[0],
+                    frame.descriptor_set(),
+                    object.vk_descriptor_set(),
+                    frame.material_descriptor_set(&material),
+                ],
+                &[frame.get_offset(object.dub_index()) as u32],
+            );
+            unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
+        });
+        let pixel = |x: usize, y: usize| &pixels[(y * 4 + x) * 4..][..4];
+        assert_eq!(pixel(tip_x, 0), expected, "tip at {time}");
+        assert_ne!(pixel(3 - tip_x, 0), expected, "old tip at {time}");
+        assert_eq!(pixel(1, 3), expected, "root at {time}");
+        assert_ne!(
+            pixel(2, 3),
+            expected,
+            "root at {time} crossed the atlas V cutoff"
+        );
+        descriptors.free_per_frame_descriptor_sets(&sets);
     }
 }
 

@@ -53,6 +53,8 @@ pub struct MpPatch {
 #[derive(Debug, Clone, Serialize)]
 pub struct MpFile {
     pub patches: Vec<MpPatch>,
+    /// `(radians/sec, horizontal displacement)` from the standard v20 header.
+    pub grass_wind: Option<[f32; 2]>,
     /// Compatibility fallback for patches without a palette. There is no
     /// separate footer in the retail stream; use the last patch's palette.
     pub texture_ids: [i32; 4],
@@ -93,7 +95,15 @@ impl MpFile {
         let body = miniz_oxide::inflate::decompress_to_vec_zlib(&raw[zpos..])
             .map_err(|e| MpError::Inflate(format!("{e:?}")))?;
         if version == 20 {
-            Self::read_patches(&body)
+            let mut mp = Self::read_patches(&body)?;
+            if zpos == ZLIB_OFFSET {
+                let f = |off| f32::from_le_bytes(raw[off..off + 4].try_into().unwrap());
+                let wind = [f(0x30), f(0x34)];
+                if wind.iter().all(|v| v.is_finite() && *v >= 0.0) {
+                    mp.grass_wind = Some(wind);
+                }
+            }
+            Ok(mp)
         } else {
             // Older containers may pad the patch stream. Retain signature
             // recovery for their terrain without assuming v20 grass semantics.
@@ -134,6 +144,7 @@ impl MpFile {
         let texture_ids = patches.last().ok_or(MpError::BadPatch(0))?.tex_table;
         Ok(Self {
             patches,
+            grass_wind: None,
             texture_ids,
         })
     }
@@ -229,7 +240,11 @@ mod tests {
     fn walks_variable_grass_tails_without_skipping_first_or_last_patch() {
         let mut body = patch(0.0, &[(7, 6), (7, 2), (289, 0)], 52);
         body.extend(patch(320.0, &[], 0));
-        let mp = MpFile::read(&wrap(&body, 20)).unwrap();
+        let mut raw = wrap(&body, 20);
+        raw[0x30..0x34].copy_from_slice(&0.7f32.to_le_bytes());
+        raw[0x34..0x38].copy_from_slice(&2.0f32.to_le_bytes());
+        let mp = MpFile::read(&raw).unwrap();
+        assert_eq!(mp.grass_wind, Some([0.7, 2.0]));
         assert_eq!(mp.patches.len(), 2);
         let first = &mp.patches[0];
         assert_eq!(first.min_x, 0.0);
@@ -262,6 +277,7 @@ mod tests {
         body.extend(patch(320.0, &[(7, 6)], 52));
         body.extend([0; 16]);
         let mp = MpFile::read(&wrap(&body, 19)).unwrap();
+        assert_eq!(mp.grass_wind, None);
         assert_eq!(mp.patches.len(), 1);
         assert_eq!(mp.patches[0].min_x, 320.0);
         assert_eq!(mp.patches[0].heights[7], 45.0);

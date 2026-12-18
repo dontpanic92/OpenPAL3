@@ -183,6 +183,8 @@ pub struct SceneLighting {
     pub pal3_fog: Option<Pal3Fog>,
     /// Optional post-process bloom applied to the 3D scene before UI/ImGui.
     pub bloom: Option<Bloom>,
+    /// Scene-wide grass tint; absent means the atlas colors are unmodified.
+    pub grass_color: Option<[f32; 3]>,
 }
 
 impl SceneLighting {
@@ -196,6 +198,7 @@ impl SceneLighting {
             fog: None,
             pal3_fog: None,
             bloom: None,
+            grass_color: None,
         }
     }
 
@@ -211,6 +214,7 @@ impl SceneLighting {
             fog: None,
             pal3_fog: None,
             bloom: None,
+            grass_color: None,
         }
     }
 

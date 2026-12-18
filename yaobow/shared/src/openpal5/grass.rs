@@ -32,7 +32,7 @@ struct Atlas {
 
 pub(super) struct GrassRenderer {
     atlases: HashMap<i32, Atlas>,
-    materials: HashMap<i32, Option<MaterialDef>>,
+    materials: HashMap<(i32, [u32; 2]), Option<MaterialDef>>,
 }
 
 impl GrassRenderer {
@@ -50,13 +50,15 @@ impl GrassRenderer {
         map_name: &str,
         block: &MapBlock,
     ) -> Vec<ComRc<IEntity>> {
+        let wind = block.mp.grass_wind.unwrap_or([1.4, 3.0]);
+        let wind_key = wind.map(f32::to_bits);
         let mut batches = BTreeMap::<i32, Mesh>::new();
         for patch in &block.mp.patches {
             let Some(id) = patch.grass_texture_id else {
                 continue;
             };
             let Some(atlas) = self.atlases.get(&id) else {
-                self.materials.entry(id).or_insert_with(|| {
+                self.materials.entry((id, wind_key)).or_insert_with(|| {
                     log::warn!("PAL5 grass: no atlas configured for TextureID {id}");
                     None
                 });
@@ -72,8 +74,8 @@ impl GrassRenderer {
                     return None;
                 }
                 let atlas = &self.atlases[&id];
-                let material = self.materials.entry(id).or_insert_with(|| {
-                    match load_material(loader, atlas) {
+                let material = self.materials.entry((id, wind_key)).or_insert_with(|| {
+                    match load_material(loader, atlas, wind) {
                         Ok(material) => Some(material),
                         Err(err) => {
                             log::warn!("PAL5 grass: atlas {} ({id}): {err:#}", atlas.name);
@@ -146,7 +148,11 @@ fn parse_slice(props: &Properties, index: usize) -> Option<Slice> {
     })
 }
 
-fn load_material(loader: &AssetLoader, atlas: &Atlas) -> anyhow::Result<MaterialDef> {
+fn load_material(
+    loader: &AssetLoader,
+    atlas: &Atlas,
+    [speed, strength]: [f32; 2],
+) -> anyhow::Result<MaterialDef> {
     let path = format!("/Texture/Grass/{}.dds", atlas.name);
     let bytes = loader.read_file(&path)?;
     let image = decode_atlas(&bytes)?;
@@ -155,8 +161,8 @@ fn load_material(loader: &AssetLoader, atlas: &Atlas) -> anyhow::Result<Material
         Some(image),
         BlendMode::AlphaTest,
         [1.0; 4],
-        3.0,
-        1.4,
+        strength,
+        speed,
     );
     let mut params = *material.params();
     params.uv_offset = [DRAW_DISTANCE * 0.7, DRAW_DISTANCE];
@@ -239,6 +245,17 @@ mod tests {
             let raw = vfs.read_to_end(format!("/Map/{map}/{map}_0_0.mp")).unwrap();
             let mp = MpFile::read(&raw).unwrap();
             assert_eq!(mp.patches.len(), 256, "{map}");
+            match map {
+                "kuangfengzhai" => assert_eq!(mp.grass_wind, Some([0.7, 2.0])),
+                "kuangfengshanlu" => {
+                    use fileformats::pal5::env::EnvFile;
+                    assert_eq!(mp.grass_wind, Some([0.9, 2.0]));
+                    let raw = vfs.read_to_end(format!("/Map/{map}/envinfo.env")).unwrap();
+                    let env = EnvFile::read(&raw).unwrap();
+                    assert_eq!(env.grass_color, [244.0, 222.0, 227.0].map(|c| c / 255.0));
+                }
+                _ => {}
+            }
             let mut meshes = BTreeMap::<i32, Mesh>::new();
             for patch in &mp.patches {
                 if let Some(id) = patch.grass_texture_id {
