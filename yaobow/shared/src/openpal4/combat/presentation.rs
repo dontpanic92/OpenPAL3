@@ -26,7 +26,7 @@ use radiance::{
 use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
-    eft_player::{EftCameraPose, EftCombatPlayer},
+    eft_player::{EftActionId, EftCameraPose, EftCombatPlayer},
     state::{CombatEvent, CombatSide, Combatant, CombatantId, StatusKind},
 };
 use crate::{
@@ -386,9 +386,8 @@ struct ActorLunge {
 struct PendingHitCue {
     /// Fallback countdown (seconds) before firing.
     delay_sec: f32,
-    /// When true, also fires immediately when an active `.eft` emits `MessageTask` `"ATK"`
-    /// (`cbMagicActionTask` `0x5592d6` / `cbStuntActionTask` `0x55bd66`).
-    wait_for_eft_atk: bool,
+    /// An ATK message from this cast can fire the cue before its fallback timeout.
+    eft_action: Option<EftActionId>,
     target_id: CombatantId,
     react_clip: Option<&'static str>,
     popup: Option<(String, PopupKind)>,
@@ -452,6 +451,7 @@ struct PendingAmfEft {
     effect_name: String,
     bind: String,
     caster: CombatantId,
+    action: Option<EftActionId>,
 }
 
 /// Native PAL4 bind-point resolution mode (`cbActor::playEffectAtBind`,
@@ -564,6 +564,7 @@ pub struct CombatPresentation {
     /// Active command-input party member driving `CA15..CA18` (`re_start_ui_control` `0x53cdf0`).
     ui_control_actor: Option<CombatantId>,
     pub eft_player: EftCombatPlayer,
+    next_eft_action_id: u64,
     actor_playback_rate: Rc<Cell<f32>>,
     overview_cam_pos: Vec3,
     overview_cam_target: Vec3,
@@ -633,6 +634,7 @@ impl CombatPresentation {
             highlighted_eft_target: None,
             ui_control_actor: None,
             eft_player: EftCombatPlayer::new(),
+            next_eft_action_id: 0,
             actor_playback_rate: Rc::new(Cell::new(1.0)),
             overview_cam_pos: overview_pos,
             overview_cam_target: overview_target,
@@ -945,7 +947,7 @@ impl CombatPresentation {
         let mut last_spell_caster: Option<CombatantId> = None;
         let mut last_spell_target_ef: Option<(String, String)> = None;
         let mut last_action_hit_delay: f32 = 0.0;
-        let mut last_action_wait_eft_atk: bool = false;
+        let mut last_eft_action = None;
         let mut last_offensive_item_caster: Option<CombatantId> = None;
         let mut last_offensive_item_target_ef: Option<(&'static str, &'static str)> = None;
         let mut last_offensive_item_hit_targets: Vec<CombatantId> = Vec::new();
@@ -1051,7 +1053,7 @@ impl CombatPresentation {
                         // Native `MissTask` (`0x5686bf`: `Z06`) & `ae_attack_missed` (`0x53f649`: `zi0/luokong`).
                         self.pending_hit_cues.push(PendingHitCue {
                             delay_sec: hit_delay,
-                            wait_for_eft_atk: false,
+                            eft_action: None,
                             target_id: effective_target,
                             react_clip: Some(native_reaction_clip(false, false)),
                             popup: Some(("落空".to_string(), PopupKind::Miss)),
@@ -1094,7 +1096,7 @@ impl CombatPresentation {
                         };
                         self.pending_hit_cues.push(PendingHitCue {
                             delay_sec: hit_delay,
-                            wait_for_eft_atk: false,
+                            eft_action: None,
                             target_id: effective_target,
                             react_clip: Some(native_reaction_clip(true, *blocked)),
                             popup,
@@ -1145,7 +1147,7 @@ impl CombatPresentation {
                     }
                     self.pending_hit_cues.push(PendingHitCue {
                         delay_sec: hit_delay,
-                        wait_for_eft_atk: false,
+                        eft_action: None,
                         target_id: *target,
                         react_clip: Some(native_reaction_clip(true, false)),
                         popup: None,
@@ -1178,7 +1180,7 @@ impl CombatPresentation {
                     }
                     self.pending_hit_cues.push(PendingHitCue {
                         delay_sec: hit_delay,
-                        wait_for_eft_atk: false,
+                        eft_action: None,
                         target_id: *target,
                         react_clip: Some(native_reaction_clip(true, false)),
                         popup: None,
@@ -1192,6 +1194,7 @@ impl CombatPresentation {
                 CombatEvent::MagicCast {
                     caster, magic_id, ..
                 } => {
+                    let action = Some(self.allocate_eft_action_id());
                     // Native `cbRole::getSkillAnim` (`pal4_dump.exe` `0x539160` -> `0x564f3c`) defaults to `Z07`.
                     let clip = catalog
                         .magic_meta
@@ -1219,10 +1222,12 @@ impl CombatPresentation {
                     };
                     self.push_vfx(*caster, VfxKind::ElementalRing, flash_rgba, 0.65, sim);
                     let mut played_eft = false;
+                    let mut has_secondary_eft = false;
                     last_spell_target_ef = None;
                     if let Some(meta) = catalog.magic_meta.get(magic_id) {
                         if !meta.effect.is_empty() {
-                            played_eft = self.play_authored_eft(&meta.effect, *caster, None);
+                            played_eft =
+                                self.play_bound_eft(&meta.effect, "", *caster, None, action);
                         }
                         if !meta.target_ef.is_empty() {
                             last_spell_target_ef =
@@ -1238,12 +1243,13 @@ impl CombatPresentation {
                     {
                         if let Some(vfx) = catalog.skill_vfx.get(&skill_id) {
                             if !played_eft && !vfx.ef.is_empty() {
-                                played_eft = self
-                                    .play_authored_eft_at_bind(&vfx.ef, &vfx.bind, *caster, None);
+                                played_eft =
+                                    self.play_bound_eft(&vfx.ef, &vfx.bind, *caster, None, action);
                             }
                             if !vfx.ef1.is_empty() {
                                 // Secondary attached cast effect (`cbProcMsgTask` `0x55625e` / `cbAttachCast`).
-                                self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *caster);
+                                self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *caster, action);
+                                has_secondary_eft = true;
                             }
                         }
                     }
@@ -1256,7 +1262,7 @@ impl CombatPresentation {
                     last_action_hit_delay = self
                         .amf_atk_tick(*caster, clip)
                         .unwrap_or(if played_eft { 0.55 } else { 0.28 });
-                    last_action_wait_eft_atk = played_eft;
+                    last_eft_action = action.filter(|_| played_eft || has_secondary_eft);
                     if let Some(m) = sim.gameplay.magics.get(magic_id) {
                         // Native `ae_cast_magic` (`pal4_dump.exe` `0x53f900..0x53f959`):
                         // hides `CombathintWindow` and shows `Combathint2Window` for `2.0s`.
@@ -1267,6 +1273,7 @@ impl CombatPresentation {
                 CombatEvent::StuntUsed {
                     caster, stunt_id, ..
                 } => {
+                    let action = Some(self.allocate_eft_action_id());
                     let clip = catalog
                         .stunt_meta
                         .get(stunt_id)
@@ -1330,12 +1337,14 @@ impl CombatPresentation {
                         sim,
                     );
                     let mut played_eft = false;
+                    let mut has_secondary_eft = false;
                     last_spell_target_ef = None;
                     let mut stunt_skill_id = 0;
                     if let Some(meta) = catalog.stunt_meta.get(stunt_id) {
                         stunt_skill_id = meta.attached_skill;
                         if !meta.effect.is_empty() {
-                            played_eft = self.play_authored_eft(&meta.effect, *caster, None);
+                            played_eft =
+                                self.play_bound_eft(&meta.effect, "", *caster, None, action);
                         }
                         if !meta.target_ef.is_empty() {
                             last_spell_target_ef =
@@ -1345,12 +1354,13 @@ impl CombatPresentation {
                     if stunt_skill_id > 0 {
                         if let Some(vfx) = catalog.skill_vfx.get(&stunt_skill_id) {
                             if !played_eft && !vfx.ef.is_empty() {
-                                played_eft = self
-                                    .play_authored_eft_at_bind(&vfx.ef, &vfx.bind, *caster, None);
+                                played_eft =
+                                    self.play_bound_eft(&vfx.ef, &vfx.bind, *caster, None, action);
                             }
                             if !vfx.ef1.is_empty() {
                                 // Secondary attached cast effect (`cbProcMsgTask` `0x55625e` / `cbAttachCast`).
-                                self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *caster);
+                                self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *caster, action);
+                                has_secondary_eft = true;
                             }
                         }
                     }
@@ -1365,7 +1375,7 @@ impl CombatPresentation {
                         } else {
                             0.30
                         });
-                    last_action_wait_eft_atk = played_eft;
+                    last_eft_action = action.filter(|_| played_eft || has_secondary_eft);
                     if let Some(s) = sim.gameplay.stunts.get(stunt_id) {
                         // Native `ae_stunt` (`pal4_dump.exe` `0x53f9e0..0x53fa39`):
                         // hides `CombathintWindow` and shows `Combathint2Window` for `2.0s`.
@@ -1374,6 +1384,8 @@ impl CombatPresentation {
                     self.screen_flash = Some(([1.0, 0.55, 0.2, 0.24], 0.26));
                 }
                 CombatEvent::ItemUsed { actor, item_id } => {
+                    last_eft_action = None;
+                    last_action_hit_delay = 0.0;
                     // Native `cbUsePropertyCommand::buildTasks` (`pal4_dump.exe` `0x569b20..0x569d78`):
                     // branches on `Property.TARGET` (`2` single enemy / `4` all enemies vs ally/support),
                     // NOT `Property.TYPE` (`category`), and then on `Property.PA_ATK_TYPE` (`+0x9c`).
@@ -1415,7 +1427,7 @@ impl CombatPresentation {
                                     last_spell_target_ef = Some((vfx.ef.clone(), vfx.bind.clone()));
                                 }
                                 if !vfx.ef1.is_empty() {
-                                    self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *actor);
+                                    self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *actor, None);
                                 }
                             }
                         }
@@ -1506,10 +1518,10 @@ impl CombatPresentation {
                         if let Some(w) = self.resolve_wounded_sfx(*target, sim, catalog) {
                             sfx.push(w);
                         }
-                        if last_action_hit_delay > 0.0 || last_action_wait_eft_atk {
+                        if last_action_hit_delay > 0.0 || last_eft_action.is_some() {
                             self.pending_hit_cues.push(PendingHitCue {
                                 delay_sec: last_action_hit_delay,
-                                wait_for_eft_atk: last_action_wait_eft_atk,
+                                eft_action: last_eft_action,
                                 target_id: *target,
                                 react_clip: Some(self.hurt_clip_for(*target)),
                                 popup: Some((format!("{}", delta), PopupKind::Damage)),
@@ -2149,14 +2161,14 @@ impl CombatPresentation {
         self.pending_amf_efts.retain_mut(|p| {
             p.delay_sec -= dt;
             if p.delay_sec <= 0.0 {
-                ready_amf_efts.push((p.effect_name.clone(), p.bind.clone(), p.caster));
+                ready_amf_efts.push((p.effect_name.clone(), p.bind.clone(), p.caster, p.action));
                 false
             } else {
                 true
             }
         });
-        for (effect_name, bind, caster) in ready_amf_efts {
-            let _ = self.play_authored_eft_at_bind(&effect_name, &bind, caster, None);
+        for (effect_name, bind, caster, action) in ready_amf_efts {
+            let _ = self.play_bound_eft(&effect_name, &bind, caster, None, action);
         }
 
         let current_view = {
@@ -2182,19 +2194,23 @@ impl CombatPresentation {
                 self.play_sfx_first(&[stem]);
             }
         }
-        let eft_atk_fired = self
+        let eft_atk_actions: Vec<_> = self
             .eft_player
             .pending_messages
             .drain(..)
-            .any(|(what, _)| what.eq_ignore_ascii_case("ATK"));
-        // Advance pending hit cues and fire any whose countdown elapsed or whose `.eft` `"ATK"` fired.
+            .filter_map(|(what, action)| action.filter(|_| what.eq_ignore_ascii_case("ATK")))
+            .collect();
         let mut ready_hit_cues = Vec::new();
         self.pending_hit_cues.retain_mut(|cue| {
             cue.delay_sec -= dt;
-            if cue.delay_sec <= 0.0 || (eft_atk_fired && cue.wait_for_eft_atk) {
+            if cue.delay_sec <= 0.0
+                || cue
+                    .eft_action
+                    .is_some_and(|id| eft_atk_actions.contains(&id))
+            {
                 ready_hit_cues.push(PendingHitCue {
                     delay_sec: 0.0,
-                    wait_for_eft_atk: false,
+                    eft_action: None,
                     target_id: cue.target_id,
                     react_clip: cue.react_clip,
                     popup: cue.popup.take(),
@@ -2314,7 +2330,13 @@ impl CombatPresentation {
     /// Schedules a secondary `EF1` effect at the caster's active animation `.amf`
     /// `ef1` event timestamp (`cbProcMsgTask` `0x55625e`), or plays it immediately
     /// when the clip's `.amf` has no positive `ef1` tick.
-    fn schedule_amf_ef1(&mut self, effect_name: &str, bind: &str, caster: CombatantId) {
+    fn schedule_amf_ef1(
+        &mut self,
+        effect_name: &str,
+        bind: &str,
+        caster: CombatantId,
+        action: Option<EftActionId>,
+    ) {
         let delay = self
             .actors
             .get(&caster)
@@ -2333,9 +2355,10 @@ impl CombatPresentation {
                 effect_name: effect_name.to_string(),
                 bind: bind.to_string(),
                 caster,
+                action,
             });
         } else {
-            let _ = self.play_authored_eft_at_bind(effect_name, bind, caster, None);
+            let _ = self.play_bound_eft(effect_name, bind, caster, None, action);
         }
     }
 
@@ -2374,6 +2397,23 @@ impl CombatPresentation {
         caster: CombatantId,
         target: Option<CombatantId>,
     ) -> bool {
+        self.play_bound_eft(effect_name, bind, caster, target, None)
+    }
+
+    fn allocate_eft_action_id(&mut self) -> EftActionId {
+        let id = EftActionId(self.next_eft_action_id);
+        self.next_eft_action_id += 1;
+        id
+    }
+
+    fn play_bound_eft(
+        &mut self,
+        effect_name: &str,
+        bind: &str,
+        caster: CombatantId,
+        target: Option<CombatantId>,
+        action: Option<EftActionId>,
+    ) -> bool {
         let (anchor_pos, target_pos) = if let Some(t) = target {
             if !bind.trim().is_empty() {
                 let Some(bind_pos) = self.resolve_bind_pos(t, bind) else {
@@ -2398,13 +2438,24 @@ impl CombatPresentation {
                 .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
             (c_pos, facing)
         };
-        self.eft_player.play(
-            effect_name,
-            anchor_pos,
-            target_pos,
-            &self.scene,
-            &self.loader,
-        )
+        if let Some(action) = action {
+            self.eft_player.play_for_action(
+                action,
+                effect_name,
+                anchor_pos,
+                target_pos,
+                &self.scene,
+                &self.loader,
+            )
+        } else {
+            self.eft_player.play(
+                effect_name,
+                anchor_pos,
+                target_pos,
+                &self.scene,
+                &self.loader,
+            )
+        }
     }
 
     fn camera_axes(&self) -> (Vec3, Vec3, Vec3) {
@@ -4972,8 +5023,11 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn authored_atk_fires_the_hit_cue_without_moving_the_camera() {
-        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+    fn authored_atk_releases_only_its_cast_without_moving_the_camera() {
+        use super::super::{
+            catalog::{CombatMagicMeta, MonsterDefinition},
+            state::BattleConfig,
+        };
         use crate::openpal4::gameplay::GameplayCatalog;
 
         let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
@@ -4982,9 +5036,17 @@ mod tests {
             model: "101".into(),
             ..Default::default()
         };
+        let mut catalog = CombatCatalog::default();
+        catalog.magic_meta.insert(
+            1,
+            CombatMagicMeta {
+                effect: "H_401_X01_1".into(),
+                ..Default::default()
+            },
+        );
         let sim = BattleSimulation::from_combatants(
             Rc::new(GameplayCatalog::default()),
-            Rc::new(CombatCatalog::default()),
+            Rc::new(catalog),
             vec![Combatant::from_monster(0, 0, &def, 0.0)],
             BattleConfig {
                 camera: Some("missing_test_intro".into()),
@@ -4993,30 +5055,67 @@ mod tests {
             },
         );
         let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
-        assert!(pres.play_authored_eft("H_401_X01_1", 0, None));
-        pres.pending_hit_cues.push(PendingHitCue {
-            delay_sec: 5.0,
-            wait_for_eft_atk: true,
-            target_id: 0,
-            react_clip: None,
-            popup: Some(("-28".into(), PopupKind::Damage)),
-            vfx: None,
-            effect_3d: None,
-            authored_eft: None,
-            screen_flash: None,
-            sfx_candidates: Vec::new(),
+        pres.on_events(
+            &[
+                CombatEvent::MagicCast {
+                    caster: 0,
+                    magic_id: 1,
+                    mp_cost: 0,
+                },
+                CombatEvent::HpChanged {
+                    target: 0,
+                    delta: -28,
+                    new_hp: 1,
+                    attack_impact: false,
+                },
+            ],
+            &sim,
+            &sim.catalog,
+        );
+        pres.pending_hit_cues[0].delay_sec = 5.0;
+        let second = pres.allocate_eft_action_id();
+        let fallback = pres.allocate_eft_action_id();
+        pres.pending_amf_efts.push(PendingAmfEft {
+            delay_sec: 0.25,
+            effect_name: "H_401_X01_1".into(),
+            bind: String::new(),
+            caster: 0,
+            action: Some(second),
         });
+        for (action, delay_sec, damage) in [(second, 5.0, "-38"), (fallback, 0.45, "-48")] {
+            pres.pending_hit_cues.push(PendingHitCue {
+                delay_sec,
+                eft_action: Some(action),
+                target_id: 0,
+                react_clip: None,
+                popup: Some((damage.into(), PopupKind::Damage)),
+                vfx: None,
+                effect_3d: None,
+                authored_eft: None,
+                screen_flash: None,
+                sfx_candidates: Vec::new(),
+            });
+        }
 
+        pres.eft_player.pending_messages.push(("atk".into(), None));
         pres.update(0.1, false, &sim);
         assert!(pres.popups.is_empty());
         let before = *pres.scene.camera().transform().matrix();
         pres.update(0.1, false, &sim);
-        assert!(pres.pending_hit_cues.is_empty());
+        assert_eq!(pres.pending_hit_cues.len(), 2);
         assert_eq!(pres.popups[0].text, "-28");
         assert_eq!(
             pres.scene.camera().transform().matrix().floats(),
             before.floats()
         );
+        pres.update(0.1, false, &sim);
+        assert_eq!(pres.pending_hit_cues.len(), 2);
+        pres.update(0.1, false, &sim);
+        assert_eq!(pres.pending_hit_cues.len(), 1);
+        assert_eq!(pres.popups[1].text, "-38");
+        pres.update(0.1, false, &sim);
+        assert!(pres.pending_hit_cues.is_empty());
+        assert_eq!(pres.popups[2].text, "-48");
     }
 
     #[test]

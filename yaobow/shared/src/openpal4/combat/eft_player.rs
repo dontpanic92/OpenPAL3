@@ -127,8 +127,12 @@ struct EftObjectRuntime {
     sub_looping: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct EftActionId(pub u64);
+
 struct ActiveEftInstance {
     tag: Option<String>,
+    action: Option<EftActionId>,
     cached_root: Option<(
         Rc<RefCell<super::super::effect_cache::ReleasedEffectRoots>>,
         String,
@@ -624,7 +628,8 @@ struct EftUpdateOutputs<'a> {
     wobble_ticks: fn() -> u32,
     time_scale: &'a mut f32,
     pending_sounds: &'a mut Vec<String>,
-    pending_messages: &'a mut Vec<(String, Vec3)>,
+    pending_messages: &'a mut Vec<(String, Option<EftActionId>)>,
+    action: Option<EftActionId>,
     task_random_seed: &'a mut u32,
     bias_random: Option<&'a crate::openpal4::random::EftBiasRandom>,
 }
@@ -741,8 +746,8 @@ pub struct EftCombatPlayer {
     pub(super) time_scale: f32,
     pub pending_sounds: Vec<String>,
     /// Authored `MessageTask` cues (`"ATK"`, `"ENDACT"`) emitted on their scheduled timestamp,
-    /// paired with the effect's target world position.
-    pub pending_messages: Vec<(String, Vec3)>,
+    /// paired with the cast owning the root effect, if any.
+    pub(super) pending_messages: Vec<(String, Option<EftActionId>)>,
 }
 
 impl Default for EftCombatPlayer {
@@ -792,6 +797,22 @@ impl EftCombatPlayer {
             scene,
             loader,
         )
+    }
+
+    pub(super) fn play_for_action(
+        &mut self,
+        action: EftActionId,
+        effect_name: &str,
+        anchor_pos: Vec3,
+        target_pos: Vec3,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        if !self.play(effect_name, anchor_pos, target_pos, scene, loader) {
+            return false;
+        }
+        self.active.last_mut().unwrap().action = Some(action);
+        true
     }
 
     /// Plays a one-shot `.eft` script that never stalls ATB (`non_blocking = true`),
@@ -1451,6 +1472,7 @@ impl EftCombatPlayer {
         sample_position_targets(&effect, &mut task_clocks, &loader.eft_bias_random);
         ActiveEftInstance {
             tag,
+            action: None,
             cached_root: None,
             non_blocking,
             looping,
@@ -1508,6 +1530,7 @@ impl EftCombatPlayer {
             time_scale: &mut self.time_scale,
             pending_sounds: &mut self.pending_sounds,
             pending_messages: &mut self.pending_messages,
+            action: None,
             task_random_seed: match shared_state.as_mut() {
                 Some(seed) => &mut **seed,
                 None => &mut self.task_random_seed,
@@ -1516,6 +1539,7 @@ impl EftCombatPlayer {
         };
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
+            out.action = inst.action;
             if let Some(drain) = inst.drain.as_mut() {
                 // Native manager polls the stored countdown before the object pass.
                 if drain.duration <= 0.0 {
@@ -2683,7 +2707,7 @@ fn update_instance(
                     if what.eq_ignore_ascii_case("ENDACT") {
                         inst.end_act_fired = true;
                     }
-                    out.pending_messages.push((what.clone(), inst.target_pos));
+                    out.pending_messages.push((what.clone(), out.action));
                 }
             }
             EftTaskKind::Track {
@@ -4884,6 +4908,7 @@ mod tests {
 
         player.active.push(ActiveEftInstance {
             tag: None,
+            action: None,
             cached_root: None,
             non_blocking: false,
             looping: false,
@@ -5112,6 +5137,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
+            action: None,
             cached_root: None,
             non_blocking: false,
             looping: false,
@@ -5209,6 +5235,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
+            action: None,
             cached_root: None,
             non_blocking: false,
             looping: false,
@@ -5331,6 +5358,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
+            action: None,
             cached_root: None,
             non_blocking: false,
             looping: false,
@@ -5406,6 +5434,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: Some("target_pick".to_string()),
+            action: None,
             cached_root: None,
             non_blocking: true,
             looping: true,
@@ -6140,6 +6169,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: Some("ui_control".into()),
+            action: None,
             cached_root: None,
             non_blocking: true,
             looping: true,
@@ -6257,6 +6287,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: None,
+            action: None,
             cached_root: None,
             non_blocking: true,
             looping: false,
@@ -6449,6 +6480,7 @@ mod tests {
 
         let sub_instance = ActiveEftInstance {
             tag: None,
+            action: None,
             cached_root: None,
             non_blocking: true,
             looping: false,
@@ -6506,6 +6538,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
             tag: Some("target_pick".into()),
+            action: None,
             cached_root: None,
             non_blocking: true,
             looping: false,
@@ -6561,6 +6594,26 @@ mod tests {
         });
 
         player
+    }
+
+    #[test]
+    fn embedded_atk_keeps_its_root_action() {
+        let mut player = nested_sub_effect_player();
+        let action = EftActionId(42);
+        let root = &mut player.active[0];
+        root.action = Some(action);
+        let child = root.objects[0].sub_instance.as_deref_mut().unwrap();
+        Rc::make_mut(&mut child.effect).tasks.push(EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 0.0,
+            expect_time: 0.0,
+            kind: EftTaskKind::Message { what: "ATK".into() },
+        });
+        child.task_clocks.push(EftTaskClock::default());
+
+        player.update(0.1);
+        assert_eq!(player.pending_messages, [("ATK".into(), Some(action))]);
     }
 
     #[test]

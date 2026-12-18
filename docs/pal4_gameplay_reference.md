@@ -8319,9 +8319,14 @@ An attach match enters the attach-cast callback (`0x00558b80` /
 area-cast dispatch, and no dispatch on owner mismatch. The callbacks
 route to authored effects and actor impact; there is no generic camera
 shake on the `ATK` beat. Combat no longer layers an XY shake over the
-authored camera when it delivers that cue. The `H_401_X01_1` regression
-verifies the hit cue at 0.2s with an unchanged view. Exact owner matching
-for overlapping Yaobow hit cues is a separate follow-up.
+authored camera when it delivers that cue. Yaobow gives each cast a
+distinct cue ID and carries it through its primary, delayed `EF1`, and
+embedded effects. Only matching `ATK` messages can release the cast's
+pending hits early; cues without a matching message retain their timer
+fallback. The `H_401_X01_1` regression checks the 0.2s impact, unchanged
+view, and separation between two casts from the same actor using the
+same effect. This is cast-level isolation, not yet a reproduction of
+the native per-target callback or end-of-action lifecycle.
 
 `SlowMotionTask` reads an unclamped float (default 0) and dispatches
 only from Start (`0x00623180`, reader `0x006231f0`). The CameraObject
