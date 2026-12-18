@@ -8593,7 +8593,15 @@ The QuickAttack start path creates the physical strike
 (`0x005645b0`), and the joint event's subscribers are a no-op and
 the settlement counter (`0x0057a850`, `0x00573a70`). Yaobow retains
 its joint hint and hit cues without adding a camera cut or shake.
-Spell and stunt cameras remain separate investigations.
+The spell and stunt event subscriptions reference banner handlers
+(`0x0053f900`, `0x0053f9e0`) and settlement counters
+(`0x00573910`, `0x005738c0`), not the camera manager. With UI calls
+stubbed, both banner handlers hid the old hint and showed the action
+name at `(0.5, 0.15)` for two seconds. Magic and stunt action tasks
+(`0x00558980`, `0x0055b520`) share the animation/effect message
+path (`0x00556690`, `0x00555df0`); the `ef1` handler loads the named
+EFT (`0x005562f9`). Yaobow preserves authored camera and wobble tasks
+without adding a cut or shake simply because a cast started.
 
 The `summon` subscriber (`0x0057a360`) requests a monster insertion
 for each requested reinforcement; it does not operate the camera.

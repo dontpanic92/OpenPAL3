@@ -130,12 +130,6 @@ pub struct CombatVfxBurst {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CinematicShot {
-    SpellCast,
-    StuntDramatic,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupKind {
     Damage,
     Crit,
@@ -571,9 +565,6 @@ pub struct CombatPresentation {
     overview_cam_target: Vec3,
     cam_pos: Vec3,
     cam_target: Vec3,
-    cam_goal_pos: Vec3,
-    cam_goal_target: Vec3,
-    cam_focus_timer: f32,
     cam_shake_timer: f32,
     cam_shake_intensity: f32,
     pub(crate) elapsed: f32,
@@ -644,9 +635,6 @@ impl CombatPresentation {
             overview_cam_target: overview_target,
             cam_pos: overview_pos,
             cam_target: overview_target,
-            cam_goal_pos: overview_pos,
-            cam_goal_target: overview_target,
-            cam_focus_timer: 0.0,
             cam_shake_timer: 0.0,
             cam_shake_intensity: 0.0,
             elapsed: 0.0,
@@ -983,7 +971,6 @@ impl CombatPresentation {
                         format!("连战 {}/{}", wave_index, total_waves),
                         COMBAT_HINT_DURATION,
                     );
-                    self.cam_focus_timer = 0.0;
                 }
                 CombatEvent::ReserveEnemyEntered { spawned_id, .. } => {
                     self.spawn_actors(
@@ -1205,7 +1192,6 @@ impl CombatPresentation {
                         .filter(|s| !s.is_empty())
                         .unwrap_or("Z07");
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
-                    self.focus_cinematic_shot(CinematicShot::SpellCast, *caster, 1.1);
                     let elem = sim.gameplay.magics.get(magic_id).map(|m| m.element);
                     let elem_sfx: &[&str] = match elem {
                         Some(0) => &["WE001", "WB005", "WA05"],
@@ -1269,8 +1255,6 @@ impl CombatPresentation {
                         self.show_action_banner(m.name.clone(), COMBAT_HINT_DURATION);
                     }
                     self.screen_flash = Some((flash_rgba, 0.25));
-                    self.cam_shake_timer = 0.22;
-                    self.cam_shake_intensity = 6.0;
                 }
                 CombatEvent::StuntUsed {
                     caster, stunt_id, ..
@@ -1330,7 +1314,6 @@ impl CombatPresentation {
                     if !clip_played_by_lunge {
                         self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
                     }
-                    self.focus_cinematic_shot(CinematicShot::StuntDramatic, *caster, 1.35);
                     self.push_vfx(
                         *caster,
                         VfxKind::ElementalRing,
@@ -1381,8 +1364,6 @@ impl CombatPresentation {
                         self.show_action_banner(s.name.clone(), COMBAT_HINT_DURATION);
                     }
                     self.screen_flash = Some(([1.0, 0.55, 0.2, 0.24], 0.26));
-                    self.cam_shake_timer = 0.32;
-                    self.cam_shake_intensity = 10.0;
                 }
                 CombatEvent::ItemUsed { actor, item_id } => {
                     // Native `cbUsePropertyCommand::buildTasks` (`pal4_dump.exe` `0x569b20..0x569d78`):
@@ -2237,38 +2218,33 @@ impl CombatPresentation {
         // command input orbit, `CA46` protect, `CA47` victory orbit, skill cinematics) drive
         // the camera directly without artificial smoothing lag.
         if let Some(pose) = self.eft_player.active_camera {
-            self.cam_goal_pos = pose.eye;
-            self.cam_goal_target = pose.look_at;
             self.cam_pos = pose.eye;
             self.cam_target = pose.look_at;
         } else {
-            if ending {
+            let (goal_pos, goal_target) = if ending {
                 // Fallback orbit in front of the party (-Z side looking toward +Z) when `CA47.eft`
                 // is unavailable.
                 let angle = self.elapsed * 0.35;
-                self.cam_goal_pos =
-                    Vec3::new(angle.sin() * 210.0, 115.0, 135.0 - angle.cos() * 210.0);
-                self.cam_goal_target = Vec3::new(0.0, 48.0, 135.0);
-            } else if self.cam_focus_timer > 0.0 {
-                self.cam_focus_timer -= dt;
-                if self.cam_focus_timer <= 0.0 {
-                    self.cam_goal_pos = self.overview_cam_pos;
-                    self.cam_goal_target = self.overview_cam_target;
-                }
+                (
+                    Vec3::new(angle.sin() * 210.0, 115.0, 135.0 - angle.cos() * 210.0),
+                    Vec3::new(0.0, 48.0, 135.0),
+                )
             } else {
                 // Subtle idle sway on the overview camera.
                 let sway = (self.elapsed * 0.4).sin() * 14.0;
-                self.cam_goal_pos = Vec3::new(
-                    self.overview_cam_pos.x + sway,
-                    self.overview_cam_pos.y,
-                    self.overview_cam_pos.z,
-                );
-                self.cam_goal_target = self.overview_cam_target;
-            }
+                (
+                    Vec3::new(
+                        self.overview_cam_pos.x + sway,
+                        self.overview_cam_pos.y,
+                        self.overview_cam_pos.z,
+                    ),
+                    self.overview_cam_target,
+                )
+            };
 
             let lerp_t = (dt * 4.5).clamp(0.0, 1.0);
-            self.cam_pos = lerp_vec3(self.cam_pos, self.cam_goal_pos, lerp_t);
-            self.cam_target = lerp_vec3(self.cam_target, self.cam_goal_target, lerp_t);
+            self.cam_pos = lerp_vec3(self.cam_pos, goal_pos, lerp_t);
+            self.cam_target = lerp_vec3(self.cam_target, goal_target, lerp_t);
         }
 
         let mut effective_cam_pos = if self.cam_shake_timer > 0.0 {
@@ -3111,27 +3087,6 @@ impl CombatPresentation {
                 actor.action_recover_timer = 0.75;
             }
         }
-    }
-
-    fn focus_cinematic_shot(&mut self, shot: CinematicShot, actor: CombatantId, duration: f32) {
-        let Some(a_pos) = self.actors.get(&actor).map(|a| a.home_pos) else {
-            return;
-        };
-        let (cam_pos, cam_target) = match shot {
-            CinematicShot::SpellCast => (
-                // Low dramatic close-up orbiting the caster looking slightly upward.
-                Vec3::new(a_pos.x - 75.0, 68.0, a_pos.z + 135.0),
-                Vec3::new(a_pos.x, 52.0, a_pos.z),
-            ),
-            CinematicShot::StuntDramatic => (
-                // Wide heroic sweeping angle for stunts and boss phase shifts.
-                Vec3::new(a_pos.x + 145.0, 92.0, a_pos.z + 150.0),
-                Vec3::new(a_pos.x, 48.0, a_pos.z),
-            ),
-        };
-        self.cam_goal_pos = cam_pos;
-        self.cam_goal_target = cam_target;
-        self.cam_focus_timer = duration;
     }
 
     fn screen_anchor_for(target: CombatantId, sim: &BattleSimulation) -> (f32, f32) {
@@ -4666,11 +4621,14 @@ mod tests {
                 &catalog,
             );
             assert!(pres.actors[&0].lunge.is_some());
-            assert_eq!(pres.cam_focus_timer, 0.0);
             assert_eq!(
                 pres.eft_player.active_count(),
                 before + usize::from(protector.is_some())
             );
+            if protector.is_none() {
+                pres.update(0.1, false, &sim);
+                assert!(Vec3::sub(&pres.cam_target, &pres.overview_cam_target).norm() < 1e-4);
+            }
         }
     }
 
@@ -4697,7 +4655,10 @@ mod tests {
             (0..3)
                 .map(|slot| Combatant::from_monster(slot as CombatantId, slot, &def, 0.0))
                 .collect(),
-            BattleConfig::default(),
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ..Default::default()
+            },
         );
         for follow_up in [
             CombatEvent::CounterAttack {
@@ -4759,8 +4720,80 @@ mod tests {
             assert_eq!(immediate, ["-17"]);
             if joint {
                 assert!(presentation.joint_attack_hint_timer > 0.0);
-                assert_eq!(presentation.cam_focus_timer, 0.0);
                 assert_eq!(presentation.cam_shake_timer, 0.0);
+                presentation.update(0.1, false, &sim);
+                assert!(
+                    Vec3::sub(&presentation.cam_target, &presentation.overview_cam_target).norm()
+                        < 1e-4
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn spell_and_stunt_casts_only_use_authored_camera_effects() {
+        use super::super::catalog::{CombatMagicMeta, CombatStuntMeta, MonsterDefinition};
+        use super::super::state::{BattleConfig, Combatant};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        for effect in ["", "CA45"] {
+            let mut catalog = CombatCatalog::default();
+            catalog.magic_meta.insert(
+                1,
+                CombatMagicMeta {
+                    effect: effect.into(),
+                    ..Default::default()
+                },
+            );
+            catalog.stunt_meta.insert(
+                2,
+                CombatStuntMeta {
+                    effect: effect.into(),
+                    ..Default::default()
+                },
+            );
+            let catalog = Rc::new(catalog);
+            let sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                catalog.clone(),
+                vec![Combatant::from_monster(0, 0, &def, 0.0)],
+                BattleConfig {
+                    camera: Some("missing_test_intro".into()),
+                    ..Default::default()
+                },
+            );
+            for event in [
+                CombatEvent::MagicCast {
+                    caster: 0,
+                    magic_id: 1,
+                    mp_cost: 0,
+                },
+                CombatEvent::StuntUsed {
+                    caster: 0,
+                    stunt_id: 2,
+                    rage_cost: 0,
+                },
+            ] {
+                let mut pres =
+                    CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+                pres.on_events(&[event], &sim, &catalog);
+                assert_eq!(pres.cam_shake_timer, 0.0);
+                if effect.is_empty() {
+                    pres.update(0.1, false, &sim);
+                    assert!(Vec3::sub(&pres.cam_target, &pres.overview_cam_target).norm() < 1e-4);
+                }
+                let camera_started = (0..20).any(|_| {
+                    pres.eft_player.update(0.1);
+                    pres.eft_player.active_camera.is_some()
+                });
+                assert_eq!(camera_started, !effect.is_empty());
             }
         }
     }
@@ -4803,13 +4836,14 @@ mod tests {
         });
         pres.on_events(&events, &sim, &catalog);
         assert!(spawned_ids.iter().all(|id| pres.actors.contains_key(id)));
-        assert_eq!(pres.cam_focus_timer, 0.0);
         assert_eq!(pres.eft_player.active_count(), spawned_ids.len());
         for _ in 0..10 {
             pres.eft_player.update(0.1);
             assert!(pres.eft_player.active_camera.is_none());
         }
         assert_eq!(pres.eft_player.pending_sounds, vec!["WE223.wav"; 2]);
+        pres.update(0.1, false, &sim);
+        assert!(Vec3::sub(&pres.cam_target, &pres.overview_cam_target).norm() < 1e-4);
     }
 
     #[test]
@@ -4849,7 +4883,6 @@ mod tests {
             assert!(sim.apply_damage(1, 1, Some(0), &mut events));
             assert!(sim.alive_ids(CombatSide::Enemy).is_empty());
             pres.on_events(&events, &sim, &catalog);
-            assert_eq!(pres.cam_focus_timer, 0.0);
             assert_eq!(pres.cam_shake_timer, 0.0);
             assert!(pres.screen_flash.is_none());
             assert_eq!(
@@ -4859,6 +4892,9 @@ mod tests {
             let before = pres.elapsed;
             pres.update(0.1, false, &sim);
             assert!((pres.elapsed - before - 0.1).abs() < 1e-6);
+            if effect.is_empty() {
+                assert!(Vec3::sub(&pres.cam_target, &pres.overview_cam_target).norm() < 1e-4);
+            }
             let camera_started = (0..20).any(|_| {
                 pres.eft_player.update(0.1);
                 pres.eft_player.active_camera.is_some()
