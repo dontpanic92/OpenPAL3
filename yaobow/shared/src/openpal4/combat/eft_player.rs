@@ -26,6 +26,7 @@ use crate::openpal4::{
     asset_loader::AssetLoader,
     effect_particles::{
         ParticleEmissionControl, normalize_particle_direction, sample_particle_position,
+        sample_particle_scalar, sample_particle_sizes,
     },
     object_blend::Model as ClumpColorModel,
 };
@@ -3015,26 +3016,43 @@ fn update_emitter(
                 if rt.particles.len() >= max_prt {
                     break;
                 }
-                let speed =
-                    spec.init_vel + next_rand_signed(&mut rt.emit_seed) * spec.init_vel_bias;
-                let rx = next_rand_signed(&mut rt.emit_seed);
-                let ry = next_rand_signed(&mut rt.emit_seed);
-                let rz = next_rand_signed(&mut rt.emit_seed);
-                let dir = rotate_y(
-                    normalize_particle_direction(Vec3::new(
-                        spec.init_dir[0] + rx * spec.init_dir_bias[0],
-                        spec.init_dir[1] + ry * spec.init_dir_bias[1],
-                        spec.init_dir[2] + rz * spec.init_dir_bias[2],
-                    )),
-                    yaw_rad,
+                let life = sample_particle_scalar(
+                    spec.prt_life,
+                    spec.prt_life_bias,
+                    next_particle_rand(&mut rt.emit_seed),
                 );
+                let speed = sample_particle_scalar(
+                    spec.init_vel,
+                    spec.init_vel_bias,
+                    next_particle_rand(&mut rt.emit_seed),
+                );
+                let direction: [f32; 3] = std::array::from_fn(|i| {
+                    sample_particle_scalar(
+                        spec.init_dir[i],
+                        spec.init_dir_bias[i],
+                        next_particle_rand(&mut rt.emit_seed),
+                    )
+                });
+                let dir = rotate_y(normalize_particle_direction(vec3_from(direction)), yaw_rad);
                 let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
                 let offset = rotate_y(
                     sample_particle_position(spec.emitter_shape, spec.emitter_size, || {
-                        (next_rand(&mut rt.emit_seed) >> 16) & 0x7fff
+                        next_particle_rand(&mut rt.emit_seed)
                     }),
                     yaw_rad,
                 );
+                let (start_size, size_rate) = if spec.size_gradual {
+                    sample_particle_sizes(
+                        spec.start_size,
+                        spec.end_size,
+                        spec.start_size_bias,
+                        spec.end_size_bias,
+                        life,
+                        || next_particle_rand(&mut rt.emit_seed),
+                    )
+                } else {
+                    (spec.size, [0.; 2])
+                };
                 rt.particles.push(LiveParticle {
                     cur_rgba: Some(
                         if rt.particle_color.total
@@ -3053,20 +3071,9 @@ fn update_emitter(
                     ),
                     vel,
                     age: 0.0,
-                    life: spec.prt_life,
-                    start_size: if spec.size_gradual {
-                        spec.start_size
-                    } else {
-                        spec.size
-                    },
-                    size_rate: if spec.size_gradual {
-                        std::array::from_fn(|i| {
-                            ((spec.end_size[i] as f64 - spec.start_size[i] as f64)
-                                * (1.0 / spec.prt_life as f64)) as f32
-                        })
-                    } else {
-                        [0.0; 2]
-                    },
+                    life,
+                    start_size,
+                    size_rate,
                     start_rgba: rgba_u8_to_f32(spec.start_color),
                     end_rgba: rgba_u8_to_f32(spec.end_color),
                     additive: spec.alpha_blend,
@@ -3125,6 +3132,10 @@ fn next_rand_signed(seed: &mut u32) -> f32 {
 fn next_rand(seed: &mut u32) -> u32 {
     *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
     *seed
+}
+
+fn next_particle_rand(seed: &mut u32) -> u32 {
+    (next_rand(seed) >> 16) & 0x7fff
 }
 
 fn vec3_from(v: [f32; 3]) -> Vec3 {
@@ -5445,6 +5456,63 @@ mod tests {
             player.active[0].objects[0].particles[0].vel.y,
             0.1 * (1.0 - dt),
         );
+    }
+
+    #[test]
+    fn eft_particle_birth_samples_lifetime_and_size_biases() {
+        let mut saw_expired = false;
+        let mut saw_short_life = false;
+        let mut saw_start_bias = false;
+        let mut saw_end_bias = false;
+        for seed in 1u32..=128 {
+            let mut player = particle_color_task_player(false);
+            let rt = &mut player.active[0].objects[0];
+            rt.emit_seed = seed.wrapping_mul(0x9e3779b9);
+            let spec = EftParticle {
+                emit_gap: 0.,
+                prt_life: 1.,
+                prt_life_bias: 2.,
+                prt_emit: 1,
+                max_prt: 16,
+                size_gradual: true,
+                start_size: [10., 20.],
+                end_size: [0., -5.],
+                start_size_bias: [2., 4.],
+                end_size_bias: [1., 2.],
+                ..Default::default()
+            };
+            update_emitter(rt, &spec, Vec3::new(0., 0., 0.), 0., 0., false);
+            let Some(p) = rt.particles.first() else {
+                saw_expired = true;
+                continue;
+            };
+            assert!(p.life > 0. && p.life <= 3.);
+            saw_short_life |= p.life < 0.15;
+            assert!((8.0..=12.0).contains(&p.start_size[0]));
+            assert!((16.0..=24.0).contains(&p.start_size[1]));
+            let end: [f32; 2] = std::array::from_fn(|i| p.start_size[i] + p.size_rate[i] * p.life);
+            assert!((-1.0001..=1.0001).contains(&end[0]));
+            assert!((-7.0001..=-2.9999).contains(&end[1]));
+            saw_start_bias |= (p.start_size[0] - 10.).abs() > 0.1;
+            saw_end_bias |= end[0].abs() > 0.1;
+        }
+        assert!(saw_expired && saw_short_life && saw_start_bias && saw_end_bias);
+
+        let mut player = particle_color_task_player(false);
+        let rt = &mut player.active[0].objects[0];
+        let spec = EftParticle {
+            emit_gap: 0.,
+            prt_life: 1.,
+            prt_emit: 1,
+            max_prt: 16,
+            size: [2., 100.],
+            start_size_bias: [100.; 2],
+            end_size_bias: [100.; 2],
+            ..Default::default()
+        };
+        update_emitter(rt, &spec, Vec3::new(0., 0., 0.), 0., 0., false);
+        assert_eq!(rt.particles[0].start_size, [2., 100.]);
+        assert_eq!(rt.particles[0].size_rate, [0.; 2]);
     }
 
     #[test]

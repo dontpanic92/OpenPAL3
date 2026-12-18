@@ -21,6 +21,38 @@ const GRAVITATE_EPS: f32 = 1e-4;
 
 pub use fileformats::pal4::eft::EftEmitterShape as EmitterShape;
 
+pub(crate) fn sample_particle_scalar(base: f32, bias: f32, draw: u32) -> f32 {
+    (draw as f64 * (bias as f64 - -(bias as f64)) * (1.0f32 / 32767.) as f64 + base as f64
+        - bias as f64) as f32
+}
+
+pub(crate) fn sample_particle_sizes(
+    start: [f32; 2],
+    end: [f32; 2],
+    start_bias: [f32; 2],
+    end_bias: [f32; 2],
+    life: f32,
+    mut next_rand: impl FnMut() -> u32,
+) -> ([f32; 2], [f32; 2]) {
+    let mut sample = |base: f32, bias: f32| {
+        next_rand() as f64 * (bias as f64 - -(bias as f64)) * (1.0f32 / 32767.) as f64 - bias as f64
+            + base as f64
+    };
+    let start = [
+        sample(start[0], start_bias[0]) as f32,
+        sample(start[1], start_bias[1]) as f32,
+    ];
+    let end_x = sample(end[0], end_bias[0]) as f32;
+    // Native stores the first three samples but retains end-Y until its rate write.
+    let end_y = sample(end[1], end_bias[1]);
+    let inverse_life = 1. / life as f64;
+    let rate = [
+        ((end_x as f64 - start[0] as f64) * inverse_life) as f32,
+        ((end_y - start[1] as f64) * inverse_life) as f32,
+    ];
+    (start, rate)
+}
+
 pub(crate) fn sample_particle_position(
     shape: EmitterShape,
     size: [f32; 3],
@@ -880,7 +912,11 @@ impl ParticleRuntime {
         let speed = self.definition.init_vel + self.rand_signed() * self.definition.init_vel_bias;
         let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
 
-        let life = self.definition.prt_life + self.rand_signed() * self.definition.prt_life_bias;
+        let life = sample_particle_scalar(
+            self.definition.prt_life,
+            self.definition.prt_life_bias,
+            self.next_rand(),
+        );
 
         let start_color = self.definition.start_color.map(|c| c as f32 / 255.);
         let end_color = self.definition.end_color.map(|c| c as f32 / 255.);
@@ -1291,6 +1327,67 @@ mod tests {
         control.emission_limit(4, 0.5);
         control.apply_task(true, true, 1., 4);
         assert_eq!(control.emission_limit(4, 0.5), 4);
+    }
+
+    #[test]
+    fn particle_lifetime_bias_samples_match_emulated_original() {
+        for (base, bias, draw, expected) in [
+            (0., 0., 0, 0),
+            (0., 1., 0, 0xbf800000),
+            (0., 1., 32767, 0x3f800000),
+            (0.1, 0.3, 12345, 0x3cd56810),
+            (4., -2., 23456, 0x4048be92),
+        ] {
+            assert_eq!(sample_particle_scalar(base, bias, draw).to_bits(), expected);
+        }
+    }
+
+    #[test]
+    fn particle_size_biases_and_rates_match_emulated_original() {
+        for (start, end, start_bias, end_bias, life, draws, expected) in [
+            (
+                [4., 8.],
+                [0.1, 10.],
+                [0.3, 0.7],
+                [0.5, 0.9],
+                1.2345,
+                [12345, 23456, 3456, 5678],
+                [0x407b446a, 0x4104d5ba, 0xc05ace8c, 0x3f66206e],
+            ),
+            (
+                [20., 60.],
+                [0., -10.],
+                [2., -4.],
+                [3., 1.],
+                0.5,
+                [0, 32767, 16384, 8192],
+                [0x41900000, 0x42600000, 0xc20fffd0, 0xc304fffe],
+            ),
+        ] {
+            let mut draws = draws.into_iter();
+            let mut consumed = 0;
+            let (start, rate) =
+                sample_particle_sizes(start, end, start_bias, end_bias, life, || {
+                    consumed += 1;
+                    draws.next().unwrap()
+                });
+            assert_eq!(consumed, 4);
+            assert_eq!(
+                [
+                    start[0].to_bits(),
+                    start[1].to_bits(),
+                    rate[0].to_bits(),
+                    rate[1].to_bits(),
+                ],
+                expected
+            );
+        }
+        let mut consumed = 0;
+        sample_particle_sizes([4.; 2], [0.; 2], [0.; 2], [0.; 2], 1., || {
+            consumed += 1;
+            0
+        });
+        assert_eq!(consumed, 4);
     }
 
     #[test]

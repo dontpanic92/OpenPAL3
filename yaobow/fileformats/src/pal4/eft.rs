@@ -80,6 +80,8 @@ pub struct EftParticle {
     pub size_gradual: bool,
     pub start_size: [f32; 2],
     pub end_size: [f32; 2],
+    pub start_size_bias: [f32; 2],
+    pub end_size_bias: [f32; 2],
     pub start_color: [u8; 4],
     pub end_color: [u8; 4],
     pub color_rgba: [u8; 4],
@@ -438,6 +440,14 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             end_size: [
                 prop_f32(node, "Attr_Prt_EndSize_x", 0.0),
                 prop_f32(node, "Attr_Prt_EndSize_y", 0.0),
+            ],
+            start_size_bias: [
+                prop_f32(node, "Attr_Prt_StartSizeBias_x", 0.0),
+                prop_f32(node, "Attr_Prt_StartSizeBias_y", 0.0),
+            ],
+            end_size_bias: [
+                prop_f32(node, "Attr_Prt_EndSizeBias_x", 0.0),
+                prop_f32(node, "Attr_Prt_EndSizeBias_y", 0.0),
             ],
             start_color: prop_rgba_bytes(node, "Attr_Prt_StartCol", [0; 4]),
             end_color: prop_rgba_bytes(node, "Attr_Prt_EndCol", [0; 4]),
@@ -1106,6 +1116,38 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn decode_particle_size_biases_preserves_independent_signed_channels() {
+        let properties = [
+            ("Attr_Prt_StartSizeBias_x", 0.3),
+            ("Attr_Prt_StartSizeBias_y", -0.7),
+            ("Attr_Prt_EndSizeBias_x", 0.5),
+            ("Attr_Prt_EndSizeBias_y", -0.9),
+        ]
+        .into_iter()
+        .map(|(name, value)| {
+            Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                name: name.into(),
+                value,
+            })
+        })
+        .collect();
+        let EftObjectKind::Particle(particle) =
+            decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+        else {
+            panic!("expected particle");
+        };
+        assert_eq!(particle.start_size_bias, [0.3, -0.7]);
+        assert_eq!(particle.end_size_bias, [0.5, -0.9]);
+        let EftObjectKind::Particle(defaults) =
+            decode_oxn_object(&node("RtkPrtStdAtomicObject", vec![], vec![])).kind
+        else {
+            panic!("expected particle");
+        };
+        assert_eq!(defaults.start_size_bias, [0.; 2]);
+        assert_eq!(defaults.end_size_bias, [0.; 2]);
     }
 
     #[test]

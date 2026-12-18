@@ -8710,8 +8710,8 @@ across two half-lifetime updates. The world case uses a positive unbiased
 lifetime below its removed floor.
 
 This removes an approximation, not the remaining lifetime/RNG gap.
-Combat still does not sample authored lifetime bias; bounded world
-particles still use local RNG ownership, different draw order and
+At this milestone, combat did not sample authored lifetime bias; bounded
+world particles used local RNG ownership, different draw order and
 approximate sampling arithmetic. Full emitter transforms, sparse slots,
 reset/ownership retirement and original-game visual acceptance also
 remain open under `p115`, `p116`, `p120` and `p123`.
@@ -8825,9 +8825,9 @@ growing rectangles, shrink-to-zero endpoints, and signed/degenerate
 dimensions. Decoder cases cover missing/default and negative/zero/
 positive flag values without cross-filling independent size channels.
 
-Size-bias samples and their shared random-stream ownership are still
-unimplemented in combat. Atomic/frame scaling, billboard axis/rotation
-adapters, initial particle distributions and original-game visual
+At this sizing milestone, size-bias samples and their shared random-stream
+ownership remained unimplemented in combat. Atomic/frame scaling,
+billboard axis/rotation adapters, initial particle distributions and original-game visual
 comparison remain open. The projected fallback still has its existing
 pixel-size clamps and approximate glow rather than original textured
 rendering. Wider arithmetic here does not claim x87 bit identity.
@@ -8940,3 +8940,54 @@ CRT state, and world spawn attributes are still drawn in a different
 overall order from native. Complete emitter/parent frame transforms,
 star-vertex sampling, sparse slots, authored density, and original-game
 visual comparisons remain open. No parity todo is closed.
+
+### Particle birth lifetime and independent size-bias sampling
+
+The original lifetime initializer `0x6467ac..0x6467ea` always draws once,
+even for zero bias, then stores
+`draw * (bias - -bias) * f32(1/32767) + base - bias` as f32.
+Speed and XYZ direction initialization use the same arithmetic and follow
+that draw. Combat now samples lifetime before those velocity attributes
+instead of fixing every particle to the base lifetime. Nonpositive
+samples still expire during their birth update without a positive floor;
+size rates and subsequent age calculations use the stored sampled life.
+The bounded world lifetime path also uses this scalar arithmetic.
+
+The size reader `0x61292f..0x612ae4` independently defaults all four
+`Attr_Prt_StartSizeBias_x/y` and `Attr_Prt_EndSizeBias_x/y` channels to
+zero and preserves their signs. With gradual sizing enabled, spawn code
+`0x647008..0x64716f` consumes four draws in start-X, start-Y, end-X,
+end-Y order, even when every bias is zero. Size sampling adds negative
+bias before base, unlike the lifetime initializer's final additions.
+Constant-size mode skips these four draws and ignores ramp biases.
+
+There is an asymmetric storage boundary: start-X, start-Y and end-X
+are stored as f32 samples, but end-Y stays in x87 until its gradient
+write. Both gradients use the reciprocal of the stored sampled lifetime.
+The shared size sampler preserves these boundaries with wider
+arithmetic before f32 writes; it does not round end-Y prematurely.
+Combat carries sampled starts and stored per-axis rates into its
+existing rectangular-quad writer.
+
+A session-local Unicorn probe executes the original lifetime and size
+blocks with predetermined CRT return values. All 10,000 scalar cases
+and 10,000 independent size/rate cases matched native output bits;
+the probe also verifies unconditional lifetime draws, four gradual-size
+draws, and no constant-mode size draws. This remains sampled evidence,
+not an all-input x87 precision guarantee.
+
+Validation passes 186 shared combat/object-blend/world-particle/dust
+tests, 20 decoder/corpus tests covering all 499 owned EFT files, five
+combat end-to-end tests, `shared --all-targets` checking, the game build,
+and scoped format/whitespace checks. New regressions cover native bit
+patterns, signed/missing bias channels, sampled nonpositive-life
+retirement, positive lifetimes below 0.15 seconds, varied start/end
+dimensions with sampled-life gradients, and constant-mode bias bypass.
+
+Combat projects its existing local LCG outputs to 15-bit particle draws;
+it has not adopted native process-global CRT ownership. Native color
+and 2D-rotation draw blocks, random emission gaps/bursts and cross-object
+interleaving remain incomplete. Bounded world particles still admit
+only zero size bias and omit those size draws. Full frames, slots,
+density and original-game visual acceptance also remain open. No
+parity todo is closed.
