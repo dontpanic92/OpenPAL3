@@ -9002,9 +9002,15 @@ completion snaps to `0x42293333`. World-eye camera rollback uses the
 shared Position leg clock: a native CameraObject probe starting at
 Y=0 with velocity 2, one-second legs and holds of 0.25 and 0.5 seconds
 produced Y `0, 1, 2, 2, 1, 0, 0, 0.5` and drew CRT samples at Start
-and on return completion. The inherited camera uses an overwrite
-adapter instead of adding displacement to the current eye; its
-rollback and frame publication remain separate open work.
+and on return completion. The inherited camera instead captures zero,
+overwrites the pending displacement, and publishes it once before
+restoring the default `[0, 1, 1]` (`0x00607020`). Running the original
+task, adapter, and publisher with the matrix call intercepted yielded
+Y/Z offsets `[1,1], [1,0], [1,0], [1,1], [-1,0], [0,0], [1,1],
+[0.5,0]` on those same ticks, with identical CRT draws. On the return
+boundary the origin write replaces the last incremental write in the
+same tick. This verifies the values passed to the publisher, not the
+live original camera matrix.
 
 Billboards and particle emitters also store Position persistently, even
 when no Position task is running. The billboard interface at object
