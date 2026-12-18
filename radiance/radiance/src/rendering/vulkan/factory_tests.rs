@@ -214,3 +214,24 @@ fn material_cache_separates_native_colors_emission_strength_and_selected_lights(
         assert!(baseline != MaterialParamsBits::from(&params));
     }
 }
+
+#[test]
+fn material_cache_does_not_share_leaf_shadow_policy() {
+    let base = MaterialParams {
+        casts_shadow: true,
+        shadow_alpha_ref: 0.8,
+        ..Default::default()
+    };
+    for modified in [
+        MaterialParams {
+            casts_shadow: false,
+            ..base
+        },
+        MaterialParams {
+            shadow_alpha_ref: 0.0,
+            ..base
+        },
+    ] {
+        assert!(MaterialParamsBits::from(&base) != MaterialParamsBits::from(&modified));
+    }
+}

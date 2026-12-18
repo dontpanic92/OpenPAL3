@@ -87,6 +87,7 @@ pub struct DffLoaderConfig<'a> {
     pub normal_maps: bool,
     /// Original PAL5 title's unshadowed gloss/normal lighting, not gameplay CSM shading.
     pub pal5_title_lighting: bool,
+    pub billboard_lighting: Option<BillboardLighting>,
 
     /// When `true`, every `MaterialDef` built from this DFF is stamped with
     /// [`MaterialParams::fog_exempt`], so the world-geometry shaders skip the
@@ -105,6 +106,12 @@ pub struct DffLoaderConfig<'a> {
     pub foliage_resolver: Option<&'a dyn FoliageResolver>,
 }
 
+#[derive(Clone, Copy)]
+pub struct BillboardLighting {
+    pub crown_lift: f32,
+    pub shadow_alpha_ref: f32,
+}
+
 impl<'a> DffLoaderConfig<'a> {
     /// Constructor with default (`force_unique_materials = false`).
     pub fn new(texture_resolver: &'a dyn TextureResolver) -> Self {
@@ -118,6 +125,7 @@ impl<'a> DffLoaderConfig<'a> {
             dynamic_lighting: false,
             normal_maps: false,
             pal5_title_lighting: false,
+            billboard_lighting: None,
             fog_exempt: false,
             foliage_resolver: None,
         }
@@ -480,6 +488,23 @@ fn load_clump(
         // `prt` metadata rather than from the game identity.
         let two_sided = is_foliage_frame(frame);
         let billboard = is_billboard_frame(frame);
+        let foliage_shadow = config
+            .billboard_lighting
+            .filter(|_| billboard)
+            .map(|lighting| lighting.shadow_alpha_ref);
+        let attach_billboard = || {
+            let crown = config.billboard_lighting.and_then(|lighting| {
+                let parent_to_tree =
+                    billboard_parent_to_tree(&chunk.frames, &entities, atomic.frame as usize)?;
+                Some((parent_to_tree, lighting.crown_lift))
+            });
+            let component =
+                BillboardComponent::create(entity.clone(), billboard_scale_pct(frame), crown);
+            entity.add_component(
+                IBillboardComponent::uuid(),
+                component.query_interface::<IComponent>().unwrap(),
+            );
+        };
         // Texture-less PAL5 wind-billboard leaves. Some trees (e.g.
         // `zw_shulin`, `zw_dongzhu`) ship `[w]/[W]` leaf quads whose
         // material carries no texture (RW `textured=0`) and no UV set —
@@ -509,13 +534,9 @@ fn load_clump(
                         config.dynamic_lighting,
                         config.normal_maps,
                         config.fog_exempt,
+                        foliage_shadow.unwrap_or(0.0),
                     );
-                    let component =
-                        BillboardComponent::create(entity.clone(), billboard_scale_pct(frame));
-                    entity.add_component(
-                        IBillboardComponent::uuid(),
-                        component.query_interface::<IComponent>().unwrap(),
-                    );
+                    attach_billboard();
                 }
                 None => {}
             }
@@ -537,17 +558,34 @@ fn load_clump(
             config.dynamic_lighting,
             config.normal_maps,
             config.fog_exempt,
+            foliage_shadow,
             config.pal5_title_lighting,
         );
 
         if billboard {
-            let component = BillboardComponent::create(entity.clone(), billboard_scale_pct(frame));
-            entity.add_component(
-                IBillboardComponent::uuid(),
-                component.query_interface::<IComponent>().unwrap(),
-            );
+            attach_billboard();
         }
     }
+}
+
+fn billboard_parent_to_tree(
+    frames: &[Frame],
+    entities: &[(ComRc<IEntity>, Option<ComRc<IEntity>>)],
+    mut index: usize,
+) -> Option<Mat44> {
+    let mut parent_to_tree = Mat44::new_identity();
+    for _ in frames {
+        match frame_attachment(frames.get(index)?.parent, index) {
+            FrameAttachment::ClumpRoot => return Some(parent_to_tree),
+            FrameAttachment::SelfParented => return None,
+            FrameAttachment::Child(parent) => {
+                let local = entities.get(parent)?.0.transform();
+                parent_to_tree = Mat44::multiplied(local.borrow().matrix(), &parent_to_tree);
+                index = parent;
+            }
+        }
+    }
+    None
 }
 
 /// Whether any of a geometry's materials reference a (named) texture.
@@ -733,6 +771,7 @@ fn create_foliage_geometry(
     dynamic_lighting: bool,
     normal_maps: bool,
     fog_exempt: bool,
+    shadow_alpha_ref: f32,
 ) {
     let Some(vertices) = geometry
         .morph_targets
@@ -845,7 +884,7 @@ fn create_foliage_geometry(
         dynamic_lighting,
         normal_maps,
         fog_exempt,
-        true, // force_alpha_test: leaf cards cast cutout shadows
+        Some(shadow_alpha_ref),
         false,
     );
 }
@@ -865,6 +904,7 @@ fn create_geometry(
     dynamic_lighting: bool,
     normal_maps: bool,
     fog_exempt: bool,
+    foliage_shadow: Option<f32>,
     title_lighting: bool,
 ) {
     if geometry.morph_targets.len() == 0 {
@@ -1031,7 +1071,7 @@ fn create_geometry(
         dynamic_lighting,
         normal_maps,
         fog_exempt,
-        false,
+        foliage_shadow,
         title_lighting,
     );
     if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
@@ -1077,7 +1117,7 @@ pub(crate) fn create_geometry_internal(
     dynamic_lighting: bool,
     normal_maps: bool,
     fog_exempt: bool,
-    force_alpha_test: bool,
+    foliage_shadow: Option<f32>,
     title_lighting: bool,
 ) {
     let mut r_vertices = vec![];
@@ -1306,14 +1346,16 @@ pub(crate) fn create_geometry_internal(
                         _ => {}
                     }
                 }
-                // PAL5 tree leaves/leaf billboards are graded-alpha (→ AlphaBlend)
-                // but must cast leaf-shaped shadows; flag them so the engine routes
-                // them through the alpha-clip cutout depth pass. Foliage cards
-                // (force_alpha_test) and dynamically-lit blended meshes (PAL5 trees)
-                // opt in; opaque/cutout already cast unconditionally.
-                if (force_alpha_test || dynamic_lighting) && blend == BlendMode::AlphaBlend {
+                let blended_caster = blend == BlendMode::AlphaBlend
+                    && (foliage_shadow.is_some() || dynamic_lighting);
+                let shadow_alpha_ref = foliage_shadow
+                    .filter(|_| matches!(blend, BlendMode::AlphaTest | BlendMode::AlphaBlend));
+                if blended_caster || shadow_alpha_ref.is_some() {
                     let mut p = *md.params();
-                    p.casts_shadow = true;
+                    p.casts_shadow = blended_caster;
+                    if let Some(alpha_ref) = shadow_alpha_ref {
+                        p.shadow_alpha_ref = alpha_ref;
+                    }
                     md = md.with_params(p);
                 }
                 // PAL5 foliage cards are single quads; render them
@@ -2338,6 +2380,82 @@ mod lightmap_cache_key_tests {
         }
     }
 
+    #[test]
+    fn foliage_shadow_cutoff_does_not_change_visible_blending() {
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let resolver = ConstResolver(one_by_one_png());
+        let vfs = MiniFs::new(false);
+        let vertices = [
+            Vec3f {
+                x: 0.,
+                y: 0.,
+                z: 0.,
+            },
+            Vec3f {
+                x: 1.,
+                y: 0.,
+                z: 0.,
+            },
+            Vec3f {
+                x: 0.,
+                y: 0.,
+                z: 1.,
+            },
+        ];
+        let material = RwMaterial {
+            color: 0x80ff_ffff,
+            texture: Some(RwTexture {
+                name: "foliage-shadow-policy-test".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let make_material = |foliage_shadow| {
+            let entity = CoreEntity::create("leaf".into(), true);
+            create_geometry_internal(
+                entity.clone(),
+                &factory,
+                &vertices,
+                None,
+                None,
+                &[Triangle {
+                    index: [0, 1, 2],
+                    material: 0,
+                }],
+                &[vec![TexCoord { u: 0.0, v: 0.0 }; 3]],
+                std::slice::from_ref(&material),
+                None,
+                &vfs,
+                Path::new("leaf.dff"),
+                &resolver,
+                false,
+                None,
+                true,
+                false,
+                false,
+                false,
+                foliage_shadow,
+                false,
+            );
+            let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
+            component.inner::<StaticMeshComponent>().get_geometries()[0]
+                .material
+                .clone()
+        };
+        let default = make_material(None);
+        let retail = make_material(Some(0.8));
+        assert_eq!(retail.blend(), BlendMode::AlphaBlend);
+        assert_eq!(retail.blend(), default.blend());
+        assert_eq!(
+            retail.params().alpha_ref.to_bits(),
+            default.params().alpha_ref.to_bits()
+        );
+        assert_eq!(retail.params().tint, default.params().tint);
+        assert!(!default.params().casts_shadow);
+        assert!(retail.params().casts_shadow);
+        assert_eq!(retail.params().shadow_alpha_ref, 0.8);
+    }
+
     struct UnrenderedFactory;
     impl ComponentFactory for UnrenderedFactory {
         fn create_texture(
@@ -2525,6 +2643,7 @@ mod lightmap_cache_key_tests {
                 true,
                 normal_maps,
                 false,
+                None,
                 title_lighting,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
@@ -2739,7 +2858,7 @@ mod lightmap_cache_key_tests {
                 true,
                 false,
                 false,
-                false,
+                None,
                 false,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
@@ -2896,6 +3015,37 @@ mod hierarchy_tests {
             matrix_flags,
             extensions: vec![],
         }
+    }
+
+    #[test]
+    fn billboard_crown_reaches_through_nested_frames_to_the_model_origin() {
+        let mut frames = [
+            make_test_frame(-1, 0),
+            make_test_frame(0, 0),
+            make_test_frame(1, 0),
+        ];
+        frames[0].pos.x = 50.0;
+        frames[0].right.x = 2.0;
+        frames[1].pos.x = 4.0;
+        frames[1].pos.y = 12.0;
+        frames[2].pos.x = 100.0;
+        let entities: Vec<_> = frames
+            .iter()
+            .map(|frame| {
+                let entity = CoreEntity::create("canopy frame".into(), true);
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .set_matrix(frame_transform(frame));
+                (entity, None)
+            })
+            .collect();
+        let parent_to_tree = billboard_parent_to_tree(&frames, &entities, 2).unwrap();
+        let parent_origin = Vec3::crossed_mat(&Vec3::new(0.0, 0.0, 0.0), &parent_to_tree);
+        assert_eq!((parent_origin.x, parent_origin.y), (58.0, 12.0));
+
+        frames[0].parent = 1;
+        assert!(billboard_parent_to_tree(&frames, &entities, 2).is_none());
     }
 
     #[test]

@@ -127,6 +127,8 @@ pub struct BillboardComponent {
     base_local_pos: Cell<Option<Vec3>>,
     /// Elapsed wind clock (seconds) driving PAL5 `tree.vsh` dual-harmonic sway.
     wind_time: Cell<f32>,
+    /// Tree origin in the leaf parent's bind space, plus a world-space lift.
+    crown: Option<(Vec3, f32)>,
 }
 
 impl BillboardComponent {
@@ -134,13 +136,23 @@ impl BillboardComponent {
     pub fn create(
         entity: ComRc<IEntity>,
         scale_pct: f32,
+        crown: Option<(Mat44, f32)>,
     ) -> ComRc<crate::comdef::IBillboardComponent> {
         ComRc::from_object(Self {
             entity,
             scale: scale_pct / 100.0 * billboard_size_gain(),
             base_local_pos: Cell::new(None),
             wind_time: Cell::new(0.0),
+            crown: crown.and_then(|(parent_to_tree, lift)| {
+                let inv = affine_inverse(&parent_to_tree)?;
+                Some((Vec3::crossed_mat(&Vec3::new(0.0, 0.0, 0.0), &inv), lift))
+            }),
         })
+    }
+
+    pub(crate) fn crown_direction(&self, world: &Mat44, local: &Mat44) -> Option<Vec3> {
+        let (origin, lift) = self.crown?;
+        crown_direction(world, local, self.base_local_pos.get()?, origin, lift)
     }
 
     fn apply(&self, delta_sec: f32) {
@@ -164,6 +176,21 @@ impl BillboardComponent {
             self.entity.transform().borrow_mut().set_matrix(m);
         }
     }
+}
+
+fn crown_direction(
+    world: &Mat44,
+    local: &Mat44,
+    leaf_anchor: Vec3,
+    tree_origin: Vec3,
+    lift: f32,
+) -> Option<Vec3> {
+    let parent = Mat44::multiplied(world, &affine_inverse(local)?);
+    let leaf = Vec3::crossed_mat(&leaf_anchor, &parent);
+    let root = Vec3::crossed_mat(&tree_origin, &parent);
+    let direction = Vec3::new(leaf.x - root.x, leaf.y - root.y + lift, leaf.z - root.z);
+    let len = direction.norm();
+    (len.is_finite() && len > 1e-4).then(|| Vec3::normalized(&direction))
 }
 
 impl IBillboardComponentImpl for BillboardComponent {}
@@ -351,6 +378,37 @@ fn affine_inverse(m: &Mat44) -> Option<Mat44> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crown_direction_uses_tree_origin_and_ignores_camera_facing_and_sway() {
+        let parent = mat([
+            [0., 0., 2., 100.],
+            [0., 3., 0., 200.],
+            [-1., 0., 0., 300.],
+            [0., 0., 0., 1.],
+        ]);
+        let root = Vec3::new(-4., 0., 3.);
+        let leaf = Vec3::new(6., 10., 3.);
+        let local = mat([
+            [1., 0., 0., leaf.x],
+            [0., 1., 0., leaf.y],
+            [0., 0., 1., leaf.z],
+            [0., 0., 0., 1.],
+        ]);
+        let world = Mat44::multiplied(&parent, &local);
+        let expected = Vec3::normalized(&Vec3::new(0., 50., -10.));
+        for (camera, time) in [
+            (Vec3::new(590., 50., 70.), 1.5),
+            (Vec3::new(-500., 300., 200.), 3.),
+        ] {
+            let facing =
+                billboard_local_matrix_with_wind(&world, &local, camera, 1.0, Some(leaf), time)
+                    .unwrap();
+            let world_facing = Mat44::multiplied(&parent, &facing);
+            let actual = crown_direction(&world_facing, &facing, leaf, root, 20.).unwrap();
+            assert!(Vec3::sub(&actual, &expected).norm() < 1e-4);
+        }
+    }
 
     fn mat(rows: [[f32; 4]; 4]) -> Mat44 {
         let mut m = Mat44::new_identity();

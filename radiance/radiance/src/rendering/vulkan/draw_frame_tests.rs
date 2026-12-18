@@ -137,7 +137,16 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         let mut transform = Transform::new();
         transform.set_matrix(matrix);
         entity.update_world_transform(&transform);
-        frames[1].prepare(&[entity.clone()]);
+        let crown = crate::math::Vec3::new(0.6, 0.8, 0.0);
+        frames[1].prepare_visible_with_quads(
+            &[(
+                object.clone(),
+                PerInstanceUniformBuffer::with_crown(&matrix, crown),
+            )],
+            &[(object.clone(), matrix)],
+            &[],
+            &[],
+        );
         assert_eq!(
             frames[0]
                 .objects
@@ -177,9 +186,11 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 .read_into_vec(12),
             old_vertices
         );
-        assert_ne!(
-            model_snapshot(&mut frames[1], object.dub_index()),
-            old_models
+        let model = model_snapshot(&mut frames[1], object.dub_index());
+        assert_ne!(model, old_models);
+        assert_eq!(
+            &model[model.len() - 16..],
+            &[0.6f32, 0.8, 0.0, 0.0].map(f32::to_ne_bytes).concat(),
         );
         assert_ne!(
             model_snapshot(&mut frames[1], object.shadow_dub_index()),

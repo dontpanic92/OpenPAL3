@@ -137,6 +137,8 @@ pub struct MaterialParams {
     /// leaf-shaped shadow instead of being silently dropped. Defaults to
     /// `false`; opaque/alpha-test casters are unaffected (they always cast).
     pub casts_shadow: bool,
+    /// Shadow-only alpha cutoff; zero keeps the default cutout policy.
+    pub shadow_alpha_ref: f32,
 }
 
 impl Default for MaterialParams {
@@ -173,6 +175,7 @@ impl Default for MaterialParams {
             fog_exempt: false,
             render_last: false,
             casts_shadow: false,
+            shadow_alpha_ref: 0.0,
         }
     }
 }

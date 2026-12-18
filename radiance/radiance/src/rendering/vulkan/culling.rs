@@ -8,9 +8,11 @@ use super::{
         CASCADE_COUNT, CASCADE_SPLIT_LAMBDA, CascadeVolume, SHADOW_FAR_CAP, cascade_view_proj,
         cascade_volume,
     },
+    uniform_buffers::PerInstanceUniformBuffer,
 };
 use crate::{
-    comdef::{IEntity, IEntityExt},
+    comdef::{IBillboardComponent, IEntity, IEntityExt},
+    components::billboard::{BillboardComponent, billboard_shadow_matrix},
     math::{Mat44, Vec3},
     rendering::{BlendMode, RenderObject, ShaderProgram},
     scene::Camera,
@@ -39,7 +41,7 @@ pub(super) struct FrameScratch {
     pub(super) cutout: Vec<Rc<VulkanRenderObject>>,
     transparent: Vec<(f32, usize, usize, Rc<VulkanRenderObject>)>,
     pub(super) transparent_ordered: Vec<Rc<VulkanRenderObject>>,
-    pub(super) visible_for_prepare: Vec<(Rc<VulkanRenderObject>, Mat44)>,
+    pub(super) visible_for_prepare: Vec<(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)>,
     caster_candidates_opaque: Vec<CasterCandidate>,
     caster_candidates_cutout: Vec<CasterCandidate>,
     pub(super) shadow_casters: Vec<Vec<Rc<VulkanRenderObject>>>,
@@ -118,21 +120,23 @@ impl FrameScratch {
                 continue;
             };
             let world = *entity.world_transform().matrix();
-            let shadow_mat = if shadows_enabled {
-                if entity
-                    .get_component(crate::comdef::IBillboardComponent::uuid())
-                    .is_some()
-                {
-                    crate::components::billboard::billboard_shadow_matrix(
-                        &world,
-                        entity.transform().borrow().matrix(),
-                    )
+            let (crown, shadow_mat) =
+                if let Some(billboard) = entity.get_component(IBillboardComponent::uuid()) {
+                    let transform = entity.transform();
+                    let local = transform.borrow();
+                    let crown = billboard
+                        .inner::<BillboardComponent>()
+                        .crown_direction(&world, local.matrix())
+                        .unwrap_or(Vec3::UP);
+                    let shadow = if shadows_enabled {
+                        billboard_shadow_matrix(&world, local.matrix())
+                    } else {
+                        world
+                    };
+                    (crown, shadow)
                 } else {
-                    world
-                }
-            } else {
-                world
-            };
+                    (Vec3::UP, world)
+                };
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
                 let world = if vro.material().key().program == ShaderProgram::Pal3SceneSprite {
                     // The native quad transforms only its anchor, then expands in view XY.
@@ -159,6 +163,7 @@ impl FrameScratch {
                 if !visible {
                     culled_count += 1;
                 }
+                let instance = PerInstanceUniformBuffer::with_crown(&world, crown);
                 match vro.material().key().blend {
                     BlendMode::Opaque => {
                         let casts = shadows_enabled && !vro.material().params().fog_exempt;
@@ -180,7 +185,7 @@ impl FrameScratch {
                                     &mut band_far,
                                 );
                             }
-                            self.visible_for_prepare.push((vro.clone(), world));
+                            self.visible_for_prepare.push((vro.clone(), instance));
                             self.opaque.push(vro.clone());
                         }
                     }
@@ -203,7 +208,7 @@ impl FrameScratch {
                                     &mut band_far,
                                 );
                             }
-                            self.visible_for_prepare.push((vro.clone(), world));
+                            self.visible_for_prepare.push((vro.clone(), instance));
                             self.cutout.push(vro.clone());
                         }
                     }
@@ -249,7 +254,7 @@ impl FrameScratch {
                             nearest_water_dist_sq = dist_sq;
                             self.primary_water_y = Some(wy);
                         }
-                        self.visible_for_prepare.push((vro.clone(), world));
+                        self.visible_for_prepare.push((vro.clone(), instance));
                         self.transparent
                             .push((dist_sq, entity_idx, ro_idx, vro.clone()));
                     }

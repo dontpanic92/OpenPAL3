@@ -38,6 +38,7 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in vec3 fragWorldPos;
 layout(location = 2) in vec3 fragNormal;
+layout(location = 3) flat in vec3 fragCrownDirection;
 
 layout(location = 0) out vec4 outColor;
 
@@ -108,15 +109,15 @@ void main() {
     vec3 specTerm = vec3(0.0);
 
     // `mat.misc.z > 0.5` selects PAL5 tree/foliage shading (`tree.vsh` +
-    // `tree.psh`): no specular, averages upward crown sun exposure with
-    // surface N·L (`0.5 * (max(Ls.y, 0) + max(N·Ls, 0))`), and sums
+    // `tree.psh`): no specular, averages crown sun exposure with
+    // surface N·L, and sums
     // individually-saturated `oD0 = ambient` and `oD1 = 0.6 * sunColor * ndl`.
     if (mat.misc.z > 0.5) {
         vec3 oD0 = clamp(perFrameUbo.ambient.rgb * mat.tint.rgb, vec3(0.0), vec3(1.0));
         vec3 oD1 = vec3(0.0);
         if (perFrameUbo.sunDir.w > 0.5) {
             vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
-            float ndlS = 0.5 * (max(Ls.y, 0.0) + max(dot(N, Ls), 0.0));
+            float ndlS = 0.5 * (max(dot(fragCrownDirection, Ls), 0.0) + max(dot(N, Ls), 0.0));
             float visS = sunVisibility(fragWorldPos);
             oD1 = clamp(perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS, vec3(0.0), vec3(1.0));
         }

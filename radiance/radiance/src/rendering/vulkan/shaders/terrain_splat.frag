@@ -50,8 +50,9 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 
 layout(location = 0) in vec2 fragAtlasUV;
 layout(location = 1) in vec3 fragWorldPos;
-layout(location = 2) in vec3 fragNormal;
-layout(location = 3) in vec3 fragColor;
+layout(location = 2) in vec4 fragPrelightNdl;
+layout(location = 3) in vec4 fragDiffuseSpec;
+layout(location = 4) in vec3 fragPointLight;
 
 layout(location = 0) out vec4 outColor;
 
@@ -130,68 +131,22 @@ void main() {
     vec4 t2 = texture(texSampler[2], tileUV);
     vec4 t3 = texture(texSampler[3], tileUV);
     vec4 blended = t0 * w.r + t1 * w.g + t2 * w.b + t3 * w.a;
-    vec3 col = blended.rgb;
-    float gloss = blended.a;
-
-    vec3 N = normalize(fragNormal);
-    vec3 lit = perFrameUbo.ambient.rgb;
-
-    // Directional sun (parallel, no attenuation) + PAL5 terrain Phong specular.
-    // From `terra.vsh` / `terra4.psh` / `terra4_sm4p.psh` and live `kuangfengzhai`
-    // constants:
-    //   - Non-shadowed: `lit = (ambient + 0.6 * sunColor * ndl) * v4_color`
-    //   - Shadowed (`terra4_sm4p.psh`): splits ambient into shadowed base `c2`
-    //     and sunlit lift `c7 * min(ndl * c1.z, 1.0)` so shadows drop cleanly
-    //     below `env.ambient` while sunlit regions match the non-shadowed look.
-    //   - Specular: `(N·L > 0 && R·V > 0) ? pow(R·V, 32.0) : 0.0`, modulating
-    //     albedo before multiplying by `lit`.
-    if (perFrameUbo.sunDir.w > 0.5) {
-        vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
-        float ndlS = max(dot(N, Ls), 0.0);
-        float visS = sunVisibility(fragWorldPos);
-        if (perFrameUbo.shadowParams.x > 0.5) {
-            vec3 shadowAmbient = perFrameUbo.ambient.rgb * 0.62;
-            vec3 litLift = perFrameUbo.ambient.rgb * 0.38 * clamp(ndlS * 4.0, 0.0, 1.0);
-            lit = shadowAmbient + visS * (litLift + perFrameUbo.sunColor.rgb * 0.6 * ndlS);
-        } else {
-            lit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
-        }
-
-        if (ndlS > 0.0 && gloss > 0.0) {
-            vec3 viewPos = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
-            vec3 viewDir = normalize(-viewPos);
-            vec3 viewLightDir = normalize((vec4(Ls, 0.0) * perFrameUbo.view).xyz);
-            vec3 viewNormal = normalize((vec4(N, 0.0) * perFrameUbo.view).xyz);
-            vec3 reflected = reflect(-viewLightDir, viewNormal);
-            float rdv = max(dot(reflected, viewDir), 0.0);
-            float spec = pow(rdv, 32.0);
-            vec3 specCol = perFrameUbo.sunColor.rgb * 0.5 * spec * visS;
-            col += col * specCol * gloss;
-        }
-    }
-    // Multiply by per-vertex baked color (`v4` in `terra*.vsh` / `v0` in
-    // `terra4_sm4p.psh`), then saturate ambient + directional sun to [0, 1]
-    // before adding local point lights.
-    lit = clamp(lit * fragColor, vec3(0.0), vec3(1.0));
-
-    int count = int(perFrameUbo.ambient.w);
-    for (int i = 0; i < count; i++) {
-        vec3 d = perFrameUbo.lightPos[i].xyz - fragWorldPos;
-        float dist = length(d);
-        vec3 L = dist > 0.0 ? d / dist : vec3(0.0, 1.0, 0.0);
-        float ndl = max(dot(N, L), 0.2);
-
-        float outer = perFrameUbo.lightPos[i].w;
-        float inner = perFrameUbo.lightColor[i].w;
-        float atten = 1.0;
-        if (outer < 1.0e18) {
-            float edge0 = max(inner, outer * 0.85);
-            atten = 1.0 - smoothstep(edge0, outer, dist);
-        }
-        lit += perFrameUbo.lightColor[i].rgb * ndl * atten;
+    vec3 lit = fragDiffuseSpec.rgb;
+    vec3 specular = perFrameUbo.sunColor.rgb * (0.5 * fragDiffuseSpec.w);
+    if (perFrameUbo.sunDir.w > 0.5 && perFrameUbo.shadowParams.x > 0.5) {
+        float ndl = max(fragPrelightNdl.w, 0.0);
+        vec3 ambient = perFrameUbo.ambient.rgb;
+        vec3 lift = ambient * 0.38 * min(ndl * 4.0, 1.0);
+        vec3 sun = perFrameUbo.sunColor.rgb * (0.6 * ndl);
+        lit = clamp((ambient * 0.62 + sunVisibility(fragWorldPos) * (lift + sun))
+            * fragPrelightNdl.rgb, vec3(0.0), vec3(1.0));
+        // The retail shadow variant uses a scalar gloss highlight. The
+        // shadow-map visibility affects diffuse light, not this multiplier.
+        specular = vec3(0.5 * fragDiffuseSpec.w);
     }
 
-    outColor = vec4(min(col * lit * mat.tint.rgb, vec3(1.0)), 1.0);
+    vec3 col = blended.rgb * (vec3(1.0) + blended.a * specular);
+    outColor = vec4(min(col * (lit + fragPointLight) * mat.tint.rgb, vec3(1.0)), 1.0);
 
     // Linear distance fog (gated). Terrain is opaque (alpha 1), so this is a
     // plain blend toward the fog color by view-space depth. Mirrors

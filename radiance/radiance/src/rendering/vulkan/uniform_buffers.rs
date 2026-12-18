@@ -1,5 +1,5 @@
 use super::shadow_map::CASCADE_COUNT;
-use crate::math::Mat44;
+use crate::math::{Mat44, Vec3};
 use crate::scene::SceneLightShading;
 use std::sync::Mutex;
 
@@ -11,17 +11,27 @@ pub struct PerInstanceUniformBuffer {
     pal3_light_diffuse: [[f32; 4]; 2],
     pal3_light_ambient: [[f32; 4]; 2],
     pal3_light_attenuation: [[f32; 4]; 2],
+    crown_direction: [f32; 4],
 }
 
 impl PerInstanceUniformBuffer {
     pub fn _new(model: &Mat44) -> Self {
+        Self::with_crown(model, Vec3::UP)
+    }
+
+    pub fn with_crown(model: &Mat44, direction: Vec3) -> Self {
         Self {
             model: *model,
             pal3_light_pos: [[0.; 4]; 2],
             pal3_light_diffuse: [[0.; 4]; 2],
             pal3_light_ambient: [[0.; 4]; 2],
             pal3_light_attenuation: [[0.; 4]; 2],
+            crown_direction: [direction.x, direction.y, direction.z, 0.0],
         }
+    }
+
+    pub fn model(&self) -> &Mat44 {
+        &self.model
     }
 
     pub fn with_pal3_lights(mut self, lights: [Option<SceneLightShading>; 2]) -> Self {
@@ -323,6 +333,7 @@ impl PerFrameUniformBuffer {
 /// - `misc.z`   — `ambient_floor` (lightmap additive term)
 /// - `misc.w`   — `fog_exempt` flag (`1.0` = skip scene fog for this material)
 /// - `uv_xform` — primary-UV affine: xy = scale, zw = offset
+/// - `shadow.x` — shadow-only alpha cutoff (zero = default)
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct MaterialParamsGpu {
@@ -337,6 +348,7 @@ pub struct MaterialParamsGpu {
     pub light_attenuation: [[f32; 4]; 2],
     pub pal3_actor_diffuse: [f32; 4],
     pub pal3_geom_flags: [f32; 4],
+    pub shadow: [f32; 4],
 }
 
 impl MaterialParamsGpu {
@@ -363,6 +375,7 @@ impl MaterialParamsGpu {
                 0.,
                 0.,
             ],
+            shadow: [p.shadow_alpha_ref, 0.0, 0.0, 0.0],
         }
     }
 }

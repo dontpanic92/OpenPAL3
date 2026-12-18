@@ -139,6 +139,12 @@ fn pal5_title_gpu_matches_vertex_gloss_skin_ambient_and_light_aligned_normals() 
 }
 
 #[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn pal5_terrain_gpu_interpolates_vertex_lighting_and_blends_gloss_weights() {
+    check_quad_gpu(None, Some(ShaderProgram::TerrainSplat));
+}
+
+#[test]
 #[ignore = "requires PAL3_QUAD_AUTHORED_FRAMES and a working Vulkan loader/ICD"]
 fn original_authored_quad_frames_match_reference_pixels_with_shipped_textures() {
     let frames = serde_json::from_slice(
@@ -317,6 +323,25 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &shaders,
                 &mut textures,
                 &mut target,
+            );
+        } else if opacity == Some(ShaderProgram::TerrainSplat) {
+            let shadow_map = super::super::shadow_map::ShadowMap::new(
+                device.clone(),
+                &instance,
+                physical,
+                &allocator,
+            )
+            .unwrap();
+            check_terrain_lighting(
+                &device,
+                &allocator,
+                &runner,
+                &descriptors,
+                &manager,
+                &shaders,
+                &mut textures,
+                &mut target,
+                &shadow_map,
             );
         } else if let Some(program) = opacity {
             if program == ShaderProgram::Pal3Actor {
@@ -1388,7 +1413,7 @@ fn check_pal3_geometry(
         frame.set_elapsed_ms(elapsed_ms);
         let visible: Vec<_> = objects
             .iter()
-            .map(|object| (object.clone(), world))
+            .map(|object| (object.clone(), PerInstanceUniformBuffer::_new(&world)))
             .collect();
         frame.prepare_visible_with_quads(&visible, &[], &[], lights);
         target.render_with(1., |device, cb, pipelines| {
@@ -1882,6 +1907,188 @@ fn check_dual_uv(
     }
 }
 
+fn check_terrain_lighting(
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+    target: &mut QuadReadback<'_>,
+    shadow_map: &super::super::shadow_map::ShadowMap,
+) {
+    use crate::{comdef::IEntityExt, math::Mat44, scene::CoreEntity};
+
+    let solid_texture = |name, rgba| {
+        TextureStore::get_or_update_raw(name, || {
+            Some(image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba)))
+        })
+    };
+    let first = solid_texture("test::terrain::base", [100, 60, 30, 255]);
+    let second = solid_texture("test::terrain::overlay", [20, 40, 80, 0]);
+    let weights = solid_texture("test::terrain::weights", [128, 127, 0, 0]);
+    let definition = MaterialDef::builder(ShaderProgram::TerrainSplat)
+        .textures(vec![first.clone(), second.clone(), first, second, weights])
+        .cull(CullMode::None)
+        .build();
+    let material = Rc::new(VulkanMaterial::new(
+        &definition,
+        device,
+        allocator,
+        runner,
+        textures,
+        shaders,
+        descriptors,
+    ));
+
+    let mut bytes = vec![];
+    for (x, y) in [
+        (-0.01f32, -0.01f32),
+        (0.01, -0.01),
+        (-0.01, 0.01),
+        (-0.01, 0.01),
+        (0.01, -0.01),
+        (0.01, 0.01),
+    ] {
+        let (prelight, nz) = if x < 0.0 {
+            (0xff4080ffu32, -1.0f32)
+        } else {
+            (u32::MAX, 1.0)
+        };
+        bytes.extend([x, y, 0.5].into_iter().flat_map(f32::to_le_bytes));
+        bytes.extend(prelight.to_le_bytes());
+        bytes.extend(
+            [0.0, 0.0, nz, 0.5, 0.5]
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+        );
+    }
+    let object = Rc::new(
+        VulkanRenderObject::new(
+            VertexBuffer::new_with_data_blob(
+                VertexComponents::POSITION
+                    | VertexComponents::NORMAL
+                    | VertexComponents::TEXCOORD
+                    | VertexComponents::DIFFUSE_ARGB,
+                bytes,
+            ),
+            (0..6).collect(),
+            material.clone(),
+            false,
+            allocator,
+            runner,
+            manager,
+            descriptors,
+        )
+        .unwrap(),
+    );
+    let entity = CoreEntity::create("terrain lighting GPU".into(), true);
+    let mut component = RenderingComponent::new();
+    component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
+    entity.set_rendering_component(Some(Rc::new(component)));
+    let mut frame = DrawFrame::new(allocator, descriptors, manager);
+    frame.prepare(&[entity]);
+
+    let mut projection = Mat44::new_identity();
+    projection[0][0] = 100.0;
+    projection[1][1] = 100.0;
+    let sun = [1.0, 0.5, 0.25];
+    runner
+        .run_commands_one_shot(|dev, cb| unsafe {
+            let clear = [vk::ClearValue {
+                depth_stencil: vk::ClearDepthStencilValue {
+                    depth: 0.0,
+                    stencil: 0,
+                },
+            }];
+            for cascade in 0..super::super::shadow_map::CASCADE_COUNT {
+                let begin = vk::RenderPassBeginInfo::default()
+                    .render_pass(shadow_map.render_pass())
+                    .framebuffer(shadow_map.framebuffer(cascade))
+                    .render_area(vk::Rect2D {
+                        offset: vk::Offset2D::default(),
+                        extent: shadow_map.extent(),
+                    })
+                    .clear_values(&clear);
+                dev.vk_device()
+                    .cmd_begin_render_pass(*cb, &begin, vk::SubpassContents::INLINE);
+                dev.vk_device().cmd_end_render_pass(*cb);
+            }
+        })
+        .unwrap();
+    for (shadow_path, occluded) in [(false, false), (true, false), (true, true)] {
+        let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &projection);
+        per_frame.set_lighting([0.2; 3], &[]);
+        per_frame.set_sun(Some(([0., 0., -1.], sun)));
+        if shadow_path {
+            let mut light = Mat44::new_identity();
+            if !occluded {
+                light[2][3] = 2.0; // Outside the shadow volumes.
+            }
+            let texel = 1.0 / shadow_map.extent().width as f32;
+            per_frame.set_shadow(Some(([light; 3], [10., 20., 30.], [1., 0., texel, 1.])));
+        }
+        let ubos =
+            [
+                Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame])
+                    .unwrap(),
+            ];
+        let sets = descriptors
+            .allocate_per_frame_descriptor_sets(&ubos)
+            .unwrap();
+        descriptors.write_shadow_map_binding(&sets, shadow_map.image_view(), shadow_map.sampler());
+        let pixels = target.render_with(1., |device, cb, pipelines| {
+            let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+            device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
+            device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
+            device.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.pipeline_layout().vk_pipeline_layout(),
+                0,
+                &[
+                    sets[0],
+                    frame.descriptor_set(),
+                    object.vk_descriptor_set(),
+                    frame.material_descriptor_set(&material),
+                ],
+                &[frame.get_offset(object.dub_index()) as u32],
+            );
+            unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
+        });
+        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+            let t = ((i % target.extent.width as usize) as f32 + 0.5) / target.extent.width as f32;
+            let spec = (0.5f32 / 0.2502f32.sqrt()).powi(32) * (1.0 - t) * 0.5;
+            for c in 0..3 {
+                let baked = [64., 128., 255.][c] / 255.0;
+                let albedo = ([100., 60., 30.][c] * 128. + [20., 40., 80.][c] * 127.) / 255.;
+                let (lit, gloss) = if shadow_path {
+                    let ndl = (1.0 - 2.0 * t).max(0.0);
+                    let direct = if occluded {
+                        0.0
+                    } else {
+                        0.076 * (ndl * 4.0).min(1.0) + sun[c] * 0.6 * ndl
+                    };
+                    let lit = (0.124 + direct) * (baked * (1.0 - t) + t);
+                    (lit, spec)
+                } else {
+                    let lit = (0.2 + 0.6 * sun[c]) * baked * (1.0 - t) + 0.2 * t;
+                    (lit, spec * sun[c])
+                };
+                let expected = (albedo * (1.0 + gloss * 128.0 / 255.0) * lit).round() as u8;
+                assert!(
+                    pixel[c].abs_diff(expected) <= 1,
+                    "shadow={shadow_path} occluded={occluded} pixel={i} channel={c}: got {}, expected {expected}",
+                    pixel[c]
+                );
+            }
+            assert_eq!(pixel[3], 255);
+        }
+        descriptors.free_per_frame_descriptor_sets(&sets);
+    }
+}
+
 fn check_title_lighting(
     device: &Rc<Device>,
     allocator: &Rc<vk_mem::Allocator>,
@@ -2241,7 +2448,10 @@ fn check_actor_sampling(
                 _ => &sample_lights[..],
             };
             frame.prepare_visible_with_quads(
-                &[(object.clone(), Mat44::new_identity())],
+                &[(
+                    object.clone(),
+                    PerInstanceUniformBuffer::_new(&Mat44::new_identity()),
+                )],
                 &[],
                 &[],
                 lights,

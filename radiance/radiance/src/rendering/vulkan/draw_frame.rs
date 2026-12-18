@@ -144,7 +144,7 @@ impl DrawFrame {
     /// UBO writes and material/object bookkeeping for off-screen geometry.
     pub fn prepare_visible_with_quads(
         &mut self,
-        visible: &[(Rc<VulkanRenderObject>, Mat44)],
+        visible: &[(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)],
         shadow_casters: &[(Rc<VulkanRenderObject>, Mat44)],
         quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
         pal3_lights: &[SceneLightShading],
@@ -153,9 +153,9 @@ impl DrawFrame {
         self.used_materials.clear();
         self.instances.clear();
         let mut count = 0u64;
-        for (object, world) in visible {
+        for (object, instance) in visible {
             self.prepare_object(object);
-            let mut instance = PerInstanceUniformBuffer::_new(world);
+            let mut instance = *instance;
             let key = object.material().key();
             let params = object.material().params();
             let baked = key.program == ShaderProgram::Pal3Lightmap
@@ -171,6 +171,7 @@ impl DrawFrame {
                         ShaderProgram::Pal3Actor | ShaderProgram::Pal3Geom
                     ))
             {
+                let world = instance.model();
                 let center = params
                     .pal3_light_sample
                     .unwrap_or_else(|| object.local_centroid());

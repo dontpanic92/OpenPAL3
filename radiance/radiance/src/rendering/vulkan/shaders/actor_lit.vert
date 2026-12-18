@@ -16,6 +16,8 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
 
 layout(set = 1, binding = 0) uniform PerInstanceUbo {
     mat4 model;
+    vec4 pal3LightData[8];
+    vec4 crownDirection;
 } perInstanceUbo;
 
 layout(set = 3, binding = 0) uniform MaterialParams {
@@ -31,6 +33,7 @@ layout(location = 2) in vec2 inTexCoord;
 layout(location = 0) out vec2 fragTexCoord;
 layout(location = 1) out vec3 fragWorldPos;
 layout(location = 2) out vec3 fragNormal;
+layout(location = 3) flat out vec3 fragCrownDirection;
 
 mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
                  vec4(0.0, -1.0, 0.0, 0.0),
@@ -46,5 +49,6 @@ void main() {
 
     fragWorldPos = world.xyz;
     fragNormal = normalize(normal * mat3(perInstanceUbo.model));
+    fragCrownDirection = perInstanceUbo.crownDirection.xyz;
     fragTexCoord = inTexCoord * mat.uv_xform.xy + mat.uv_xform.zw;
 }

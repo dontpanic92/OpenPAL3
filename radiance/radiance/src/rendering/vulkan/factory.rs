@@ -40,6 +40,8 @@ struct MaterialParamsBits {
     uv_offset: [u32; 2],
     fog_exempt: bool,
     render_last: bool,
+    casts_shadow: bool,
+    shadow_alpha_ref: u32,
 }
 
 impl From<&MaterialParams> for MaterialParamsBits {
@@ -66,6 +68,8 @@ impl From<&MaterialParams> for MaterialParamsBits {
             uv_offset: [p.uv_offset[0].to_bits(), p.uv_offset[1].to_bits()],
             fog_exempt: p.fog_exempt,
             render_last: p.render_last,
+            casts_shadow: p.casts_shadow,
+            shadow_alpha_ref: p.shadow_alpha_ref.to_bits(),
         }
     }
 }

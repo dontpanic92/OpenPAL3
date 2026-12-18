@@ -282,6 +282,7 @@ static PAL4_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         dynamic_lighting: false,
         normal_maps: false,
         pal5_title_lighting: false,
+        billboard_lighting: None,
         fog_exempt: false,
         foliage_resolver: None,
     };
@@ -299,6 +300,7 @@ static PAL5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         dynamic_lighting: true,
         normal_maps: true,
         pal5_title_lighting: false,
+        billboard_lighting: None,
         fog_exempt: false,
         foliage_resolver: None,
     };
@@ -316,6 +318,7 @@ static SWD5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         dynamic_lighting: false,
         normal_maps: false,
         pal5_title_lighting: false,
+        billboard_lighting: None,
         fog_exempt: false,
         foliage_resolver: None,
     };

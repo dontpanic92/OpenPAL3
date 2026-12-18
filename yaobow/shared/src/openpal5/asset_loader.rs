@@ -19,7 +19,7 @@ use radiance::{
 
 use crate::loaders::{
     FoliageCard, FoliageResolver, Pal5TextureResolver,
-    dff::{DffLoaderConfig, create_entity_from_dff_chunks_ref},
+    dff::{BillboardLighting, DffLoaderConfig, create_entity_from_dff_chunks_ref},
 };
 
 /// PAL5 leaf/sprite-card resolver backed by `Config/uvlist.tb`. Maps a model's
@@ -103,7 +103,7 @@ pub struct AssetLoader {
     animation_paths: AnimationPaths,
     texture_resolver: Pal5TextureResolver,
     title_lighting: bool,
-    hide_tagged_part_meshes: bool,
+    retail_pal5_scene: bool,
     foliage_resolver: Option<Pal5FoliageResolver>,
     /// Parsed `.dff` clump cache keyed by normalised VFS path. PAL5 `.nod`
     /// scenes instantiate the same trees/rocks/props dozens to hundreds of
@@ -132,7 +132,7 @@ impl AssetLoader {
         component_factory: Rc<dyn ComponentFactory>,
         vfs: Rc<MiniFs>,
         title_lighting: bool,
-        hide_tagged_part_meshes: bool,
+        retail_pal5_scene: bool,
     ) -> Rc<Self> {
         let (index, animation_paths) = load_role_tables(&vfs);
         let foliage_resolver = load_foliage_resolver(&vfs);
@@ -158,7 +158,7 @@ impl AssetLoader {
             animation_paths,
             texture_resolver: Pal5TextureResolver {},
             title_lighting,
-            hide_tagged_part_meshes,
+            retail_pal5_scene,
             foliage_resolver,
             dff_cache: RefCell::new(HashMap::new()),
             uva_cache: RefCell::new(HashMap::new()),
@@ -492,7 +492,7 @@ impl AssetLoader {
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
                 keep_right_to_render_only: false,
-                hide_tagged_part_meshes: self.hide_tagged_part_meshes,
+                hide_tagged_part_meshes: self.retail_pal5_scene,
                 force_unique_materials: uva.is_some(),
                 ignore_root_frame_translation: false,
 
@@ -500,6 +500,12 @@ impl AssetLoader {
                 dynamic_lighting: !fog_exempt,
                 normal_maps: !fog_exempt,
                 pal5_title_lighting: self.title_lighting && !fog_exempt,
+                billboard_lighting: (self.retail_pal5_scene && !fog_exempt).then_some(
+                    BillboardLighting {
+                        crown_lift: 20.0,
+                        shadow_alpha_ref: 0.8,
+                    },
+                ),
                 fog_exempt,
                 foliage_resolver: self
                     .foliage_resolver
