@@ -514,6 +514,38 @@ on the PAL3 character model and are not enabled for PAL3A. Experimental battle
 presentation retains its PAL3-specific assets/rules; ordinary encounters and
 unsupported graphics remain gated for both titles.
 
+### PAL3 / PAL3A adventure jump reference
+
+Adventure jumping is not yet exposed by Yaobow. The originals use a separate
+actor action, not a ladder or an ordinary movement step:
+
+- **Admission:** The pointer dispatchers (`PAL3 0x41e2d7`, `PAL3A 0x41bec7`)
+  require an initial press in the secondary mouse input slot and a world pick
+  on the controlled actor's current navigation layer. In normal mode 2, the
+  live occupancy slot under the actor must be kind 44 in either game; PAL3
+  also accepts kind 38 (`0x41ee60` versus PAL3A `0x41cae9`). A separate runtime
+  override bypasses the zone gate and the landing ray, but not the pointer or
+  layer checks. PAL3 M01/1 and PAL3A M16/3 both contain authored kind-44 zones.
+- **Landing:** Setup (`PAL3 0x414a30`, `PAL3A 0x412832`) caps the requested
+  displacement and samples the landing surface. The landing ray (`0x4218b0`
+  / `0x421820`) is not an ordinary movement visibility test. Its ordered
+  Bresenham scan includes the source, excludes the intended endpoint, and
+  stops at the first cell that fails the jump-fence predicate. A kind-44
+  occupant satisfies that predicate even when terrain alone would fail it.
+  Each scanned cell that also passes the ordinary walkability predicate
+  replaces the fallback. The two endpoints are checked separately; failure
+  uses the fallback cell center and its floor height. Local replay exercised
+  605 native rays per game with stubbed cell predicates, covering all octants,
+  same-cell targets, blocked endpoints, and intermediate fences.
+- **Actor work:** The original plays the takeoff clip at 4x and waits for its
+  `holds` marker or a timeout before integrating the arc. Airborne work can
+  pause the clip at `hold` without pausing motion. Both games use gravity 490
+  and a 50-unit launch-height constant. The integrator advances position
+  before subtracting gravity, and after the apex it snaps to the landing
+  point only once Y falls strictly below the target floor. It then plays out
+  the landing animation at 2x before returning control (`PAL3 0x415a55`,
+  `PAL3A 0x4135f4`). This is separate from opcode 74 scripted climbing.
+
 ### Experimental PAL3 story combat
 
 `YAOBOW_PAL3_COMBAT_TRIAL=0` opts out of PAL3/PAL3A combat (`CombatBoss`
