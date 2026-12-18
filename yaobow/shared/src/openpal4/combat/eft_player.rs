@@ -16,8 +16,8 @@ use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
     math::{Mat44, Transform, Vec2, Vec3},
     rendering::{
-        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram, TextureStore,
-        VertexBuffer, VertexComponents,
+        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, RenderingComponent,
+        ShaderProgram, TextureStore, VertexBuffer, VertexComponents,
     },
     scene::CoreEntity,
 };
@@ -1253,7 +1253,7 @@ impl EftCombatPlayer {
             }
 
             const CYLINDER_SEGMENTS: usize = 12;
-            const DYNAMIC_STRIP_SEGMENTS: usize = 24;
+            const DYNAMIC_STRIP_INITIAL_SEGMENTS: usize = 24;
             const THUNDER_SEGMENTS: usize = 12;
             let mut sequence = EftSequencePlayback::default();
             let mut trail = EftDynamicStripTrail::default();
@@ -1284,15 +1284,29 @@ impl EftCombatPlayer {
                     (ent, cap)
                 }
                 EftObjectKind::DynamicStrip(ds) => {
-                    let (ent, dims) = build_eft_quad_entity_with_dims(
-                        loader,
-                        scene,
-                        &ds.texture,
-                        ds.alpha_blend,
-                        DYNAMIC_STRIP_SEGMENTS,
-                    );
-                    trail = EftDynamicStripTrail::new(dims);
-                    (ent, DYNAMIC_STRIP_SEGMENTS)
+                    let cap = if ds.sample_ends_only {
+                        1
+                    } else {
+                        DYNAMIC_STRIP_INITIAL_SEGMENTS
+                    };
+                    #[cfg(not(vita))]
+                    let ent = {
+                        let (texture, dims) = load_eft_texture_with_dims(loader, &ds.texture);
+                        let material = eft_quad_material(texture, ds.alpha_blend);
+                        let factory = loader.component_factory();
+                        let allocate =
+                            move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
+                        let entity = add_eft_quad_entity(scene, &ds.texture, allocate(cap));
+                        trail = EftDynamicStripTrail::new(dims);
+                        trail.allocate_mesh = Some(Box::new(allocate));
+                        Some(entity)
+                    };
+                    #[cfg(vita)]
+                    let ent = {
+                        trail = EftDynamicStripTrail::new((32, 32));
+                        None
+                    };
+                    (ent, cap)
                 }
                 EftObjectKind::SequenceAnim(sa) => {
                     let (ent, dims) = build_eft_quad_entity_with_dims(
@@ -2806,12 +2820,13 @@ fn update_instance(
             }
         } else if let EftObjectKind::DynamicStrip(ds) = &def.kind {
             if obj_rt.visible {
-                obj_rt
-                    .trail
-                    .update(!draining, &object_frame, ds, obj_rt.quad_capacity + 1, dt);
+                obj_rt.trail.update(!draining, &object_frame, ds, dt);
             }
             if let Some(ref qe) = obj_rt.quad_entity {
                 if obj_rt.visible {
+                    obj_rt
+                        .trail
+                        .grow_mesh(qe, &mut obj_rt.quad_capacity, ds.sample_ends_only);
                     update_dynamic_strip_quad_mesh(
                         qe,
                         &obj_rt.trail,
@@ -3134,65 +3149,97 @@ fn build_eft_quad_entity_with_dims(
     #[cfg(not(vita))]
     {
         let (tex, dims) = load_eft_texture_with_dims(loader, texture_rel);
-        let blend = if additive {
-            BlendMode::Additive
-        } else {
-            BlendMode::AlphaBlend
-        };
-        let material = MaterialDef::builder(ShaderProgram::Pal4Effect)
-            .debug_name("PAL4 Combat EFT Quad")
-            .textures(vec![tex])
-            .params(MaterialParams {
-                alpha_ref: -1.,
-                fog_exempt: true,
-                render_last: true,
-                ..Default::default()
-            })
-            .blend(blend)
-            .depth(DepthMode::TestOnly)
-            .cull(CullMode::None)
-            .build();
-
-        let cap = quad_capacity.max(1);
-        let mut vertices = VertexBuffer::new(
-            VertexComponents::POSITION
-                | VertexComponents::DIFFUSE_ARGB
-                | VertexComponents::TEXCOORD,
-            cap * 4,
-        );
-        let mut indices = Vec::with_capacity(cap * 6);
-        for i in 0..cap {
-            let base = (i * 4) as u32;
-            for corner in 0..4 {
-                let idx = i * 4 + corner;
-                vertices.set_component(idx, VertexComponents::POSITION, |p: &mut Vec3| {
-                    *p = Vec3::new(0.0, 0.0, 0.0);
-                });
-                vertices.set_component(idx, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
-                    *c = 0;
-                });
-                let uv = match corner {
-                    0 => Vec2::new(0.0, 0.0),
-                    1 => Vec2::new(1.0, 0.0),
-                    2 => Vec2::new(0.0, 1.0),
-                    _ => Vec2::new(1.0, 1.0),
-                };
-                vertices.set_component(idx, VertexComponents::TEXCOORD, |t: &mut Vec2| {
-                    *t = uv;
-                });
-            }
-            indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
-        }
-
+        let material = eft_quad_material(tex, additive);
         let factory = loader.component_factory();
-        let object = factory.create_render_object(vertices, indices, &material, true);
-        let rendering = factory.create_rendering_component(vec![object]);
-        let entity = CoreEntity::create(format!("eft-quads-{texture_rel}"), false);
-        entity.set_rendering_component(Some(Rc::new(rendering)));
-        entity.set_visible(false);
-        scene.add_entity(entity.clone());
-        (Some(entity), dims)
+        let rendering = eft_quad_rendering(factory.as_ref(), &material, quad_capacity);
+        (
+            Some(add_eft_quad_entity(scene, texture_rel, rendering)),
+            dims,
+        )
     }
+}
+
+#[cfg(not(vita))]
+fn eft_quad_material(
+    texture: std::sync::Arc<radiance::rendering::TextureDef>,
+    additive: bool,
+) -> MaterialDef {
+    let blend = if additive {
+        BlendMode::Additive
+    } else {
+        BlendMode::AlphaBlend
+    };
+    MaterialDef::builder(ShaderProgram::Pal4Effect)
+        .debug_name("PAL4 Combat EFT Quad")
+        .textures(vec![texture])
+        .params(MaterialParams {
+            alpha_ref: -1.,
+            fog_exempt: true,
+            render_last: true,
+            ..Default::default()
+        })
+        .blend(blend)
+        .depth(DepthMode::TestOnly)
+        .cull(CullMode::None)
+        .build()
+}
+
+#[cfg(any(not(vita), test))]
+fn eft_quad_geometry(quad_capacity: usize) -> (VertexBuffer, Vec<u32>) {
+    let cap = quad_capacity.max(1);
+    let mut vertices = VertexBuffer::new(
+        VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD,
+        cap * 4,
+    );
+    let mut indices = Vec::with_capacity(cap * 6);
+    for i in 0..cap {
+        let base = (i * 4) as u32;
+        for corner in 0..4 {
+            let idx = i * 4 + corner;
+            vertices.set_component(idx, VertexComponents::POSITION, |p: &mut Vec3| {
+                *p = Vec3::new(0.0, 0.0, 0.0);
+            });
+            vertices.set_component(idx, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                *c = 0;
+            });
+            let uv = match corner {
+                0 => Vec2::new(0.0, 0.0),
+                1 => Vec2::new(1.0, 0.0),
+                2 => Vec2::new(0.0, 1.0),
+                _ => Vec2::new(1.0, 1.0),
+            };
+            vertices.set_component(idx, VertexComponents::TEXCOORD, |t: &mut Vec2| {
+                *t = uv;
+            });
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+    }
+
+    (vertices, indices)
+}
+
+#[cfg(not(vita))]
+fn eft_quad_rendering(
+    factory: &dyn radiance::rendering::ComponentFactory,
+    material: &MaterialDef,
+    capacity: usize,
+) -> RenderingComponent {
+    let (vertices, indices) = eft_quad_geometry(capacity);
+    let object = factory.create_render_object(vertices, indices, material, true);
+    factory.create_rendering_component(vec![object])
+}
+
+#[cfg(not(vita))]
+fn add_eft_quad_entity(
+    scene: &ComRc<IScene>,
+    texture_rel: &str,
+    rendering: RenderingComponent,
+) -> ComRc<IEntity> {
+    let entity = CoreEntity::create(format!("eft-quads-{texture_rel}"), false);
+    entity.set_rendering_component(Some(Rc::new(rendering)));
+    entity.set_visible(false);
+    scene.add_entity(entity.clone());
+    entity
 }
 
 fn load_eft_texture_with_dims(
@@ -3606,6 +3653,7 @@ struct EftDynamicStripTrail {
     last_endpoints: Option<[Vec3; 2]>,
     uv_inset: [f32; 2],
     cadence_elapsed: f32,
+    allocate_mesh: Option<Box<dyn Fn(usize) -> RenderingComponent>>,
 }
 
 impl EftDynamicStripTrail {
@@ -3616,14 +3664,7 @@ impl EftDynamicStripTrail {
         }
     }
 
-    fn update(
-        &mut self,
-        emit: bool,
-        frame: &Mat44,
-        spec: &EftDynamicStrip,
-        max_samples: usize,
-        dt: f32,
-    ) {
+    fn update(&mut self, emit: bool, frame: &Mat44, spec: &EftDynamicStrip, dt: f32) {
         if spec.life <= 0.0 {
             return;
         }
@@ -3668,8 +3709,16 @@ impl EftDynamicStripTrail {
         }
         self.last_endpoints = Some(endpoints);
         self.samples.push((endpoints, spec.life));
-        if self.samples.len() > max_samples {
-            self.samples.remove(0);
+    }
+
+    fn grow_mesh(&self, entity: &ComRc<IEntity>, capacity: &mut usize, endpoints_only: bool) {
+        let needed = self.samples.len().saturating_sub(1);
+        if !endpoints_only
+            && needed > *capacity
+            && let Some(allocate) = &self.allocate_mesh
+        {
+            *capacity = needed.next_power_of_two();
+            entity.set_rendering_component(Some(Rc::new(allocate(*capacity))));
         }
     }
 }
@@ -7023,7 +7072,7 @@ mod tests {
                 Vec3::new(0.0, 0.0, 0.0),
                 Vec3::new(1.0, 1.0, 1.0),
             );
-            trail.update(true, &frame, &spec, 8, dt);
+            trail.update(true, &frame, &spec, dt);
             let samples: Vec<_> = trail.samples.iter().map(|(p, t)| (p[0].z, *t)).collect();
             assert_eq!(samples, expected, "dt={dt}, z={z}");
         }
@@ -8221,7 +8270,7 @@ mod tests {
                 Vec3::new(0.0, 0.0, roll),
                 Vec3::new(1.0, 1.0, 1.0),
             );
-            trail.update(true, &frame, &spec, 8, dt);
+            trail.update(true, &frame, &spec, dt);
             assert_eq!(trail.samples.len(), samples, "y={y}, roll={roll}, dt={dt}");
         }
     }
@@ -8301,7 +8350,7 @@ mod tests {
                 Vec3::new(0.0, 0.0, roll),
                 Vec3::new(scale_x, 1.0, 1.0),
             );
-            trail.update(true, &frame, &spec, 2, 0.0);
+            trail.update(true, &frame, &spec, 0.0);
         }
         let entity = CoreEntity::create("dynamic-strip-edges".into(), false);
         let draw = capture_quad_mesh(&entity, 1);
@@ -8319,6 +8368,59 @@ mod tests {
             for (actual, expected) in [pos.x, pos.y, pos.z].into_iter().zip(expected) {
                 assert!((actual - expected).abs() < 1e-5, "{actual} vs {expected}");
             }
+        }
+    }
+
+    #[test]
+    fn eft_dynamic_strip_draws_all_live_samples_beyond_the_initial_mesh_capacity() {
+        use radiance::rendering::RenderObjectHandle;
+
+        for sample_ends_only in [false, true] {
+            let spec = EftDynamicStrip {
+                width: 2.0,
+                life: 2.0,
+                sample_ends_only,
+                ..Default::default()
+            };
+            let entity = CoreEntity::create("dynamic-strip-growth".into(), false);
+            let mut capacity = if sample_ends_only { 1 } else { 24 };
+            let draw = capture_quad_mesh(&entity, capacity);
+            let current_draw = Rc::new(RefCell::new(draw));
+            let mut trail = EftDynamicStripTrail::new((256, 128));
+            let capture = current_draw.clone();
+            trail.allocate_mesh = Some(Box::new(move |capacity| {
+                let (vertices, indices) = eft_quad_geometry(capacity);
+                assert_eq!(indices.len(), 6 * capacity);
+                let draw = Rc::new(QuadMeshCapture(RefCell::new(vertices)));
+                *capture.borrow_mut() = draw.clone();
+                let mut rendering = RenderingComponent::new();
+                rendering.push_render_object(RenderObjectHandle::from_dyn(draw));
+                rendering
+            }));
+
+            for z in 0..64 {
+                let frame = particle_emitter_matrix(
+                    Vec3::new(0.0, 0.0, z as f32),
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(1.0, 1.0, 1.0),
+                );
+                trail.update(true, &frame, &spec, 1.0 / 64.0);
+                trail.grow_mesh(&entity, &mut capacity, sample_ends_only);
+            }
+            update_dynamic_strip_quad_mesh(&entity, &trail, capacity, &spec, [1.0; 4]);
+
+            assert_eq!(trail.samples.len(), 64);
+            assert_eq!(trail.samples[0].1, 1.0);
+            let draw = current_draw.borrow();
+            let vb = draw.0.borrow();
+            let segments = if sample_ends_only { 1 } else { 63 };
+            if sample_ends_only {
+                assert_eq!(vb.count(), 4);
+            }
+            assert!(entity.visible());
+            assert_eq!(vb.position(0).unwrap().z, 63.0);
+            assert_eq!(vb.position((segments - 1) * 4 + 1).unwrap().z, 0.0);
+            assert_eq!(vb.tex_coord((segments - 1) * 4 + 1).unwrap().x, 1.0);
         }
     }
 

@@ -9115,7 +9115,9 @@ emission-disable check. Yaobow preserves these distinctions.
 The separate attachment initializer at `0x00648860` is called by the
 weapon HEF wrapper, not the standard combat EFT constructor. A
 64-tick update probe retained all 64 samples with a two-second
-lifetime; Yaobow's 25-sample cap remains a separate gap.
+lifetime. Yaobow likewise keeps live samples until expiration and
+grows the ribbon mesh as needed. Endpoint-only mode keeps the same
+live history but allocates a single quad for the newest and oldest pair.
 
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
