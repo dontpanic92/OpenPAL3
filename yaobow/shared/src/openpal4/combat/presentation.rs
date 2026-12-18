@@ -461,7 +461,7 @@ fn desired_boss_auras(
     out
 }
 
-/// Computes the set of active looping status `.eft` attachments (`Skill.EF`, `Skill.BIND`)
+/// Computes the set of active status `.eft` attachments (`Skill.EF`, `Skill.BIND`)
 /// for all alive, non-fled combatants (`cbActor::addStateEffect` `0x52e450`).
 fn desired_status_efts<'a>(
     sim: &BattleSimulation,
@@ -489,7 +489,7 @@ pub struct CombatPresentation {
     loader: Rc<AssetLoader>,
     audio_engine: Rc<dyn AudioEngine>,
     actors: HashMap<CombatantId, ActorVisual>,
-    /// Active per-actor looping status `.eft` map (`cbActor` `[esi+0x344]`,
+    /// Active per-actor status `.eft` map (`cbActor` `[esi+0x344]`,
     /// `pal4_dump.exe` `0x52e450` / `0x52e5f0`): `(actor_id, skill_id) -> bind_hook`.
     active_status_efts: HashMap<(CombatantId, i32), String>,
     /// Active per-boss innate looping aura `.eft` map (`cbCombatMonster` `[ebp+0x36c]`/`[ebp+0x374]`,
@@ -2666,7 +2666,7 @@ impl CombatPresentation {
         }
     }
 
-    /// Synchronizes per-actor looping status `.eft` attachments against live
+    /// Synchronizes per-actor one-shot status `.eft` attachments against live
     /// `Combatant::statuses` (`cbActor::onAddState`/`addStateEffect` `0x52c2d0 -> 0x52e450`
     /// and `onRemoveState`/`removeStateEffect` `0x52c320 -> 0x52e5f0`).
     fn sync_status_effects(&mut self, sim: &BattleSimulation, catalog: &CombatCatalog) {
@@ -2692,7 +2692,7 @@ impl CombatPresentation {
                 continue;
             };
             let tag = status_eft_tag(actor_id, skill_id);
-            let _ = self.eft_player.play_looping_tagged(
+            let _ = self.eft_player.play_owner_managed_tagged(
                 &tag,
                 ef,
                 anchor,
@@ -4334,6 +4334,72 @@ mod tests {
         assert!(!desired.contains_key(&(2, 17001)));
         assert!(!desired.contains_key(&(3, 17001)));
         assert_eq!(status_eft_tag(1, 17001), "status_1_17001");
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_status_entry_sound_plays_once_per_attachment() {
+        use super::super::state::{ActiveStatus, BattleConfig, Combatant};
+        use crate::openpal4::{gameplay::GameplayCatalog, object_blend::tests::eft_fixture_loader};
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let vfs = packfs::init_virtual_fs(&data, None);
+        let catalog = Rc::new(CombatCatalog::load(&vfs).unwrap());
+        let gameplay = Rc::new(GameplayCatalog::load(&vfs).unwrap());
+        let gamedata = data.join("gamedata");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount(
+                    "/gamedata/PALActor",
+                    packfs::cpk::CpkFs::new(&gamedata.join("PALActor.cpk")).unwrap(),
+                )
+                .mount(
+                    "/gamedata/effect/Effect",
+                    mini_fs::LocalFs::new(gamedata.join("effect/Effect")),
+                ),
+        );
+        let mut actor = Combatant::from_monster(1, 0, &Default::default(), 0.);
+        actor.model = "101".into();
+        actor.hp = 100;
+        actor.stats.max_hp = 100;
+        let status = ActiveStatus {
+            skill_id: 7445,
+            remaining_turns: 3,
+            ..ActiveStatus::default()
+        };
+        actor.statuses.push(status.clone());
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay,
+            catalog.clone(),
+            vec![actor],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ..BattleConfig::default()
+            },
+        );
+        let mut presentation =
+            CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let tag = status_eft_tag(1, status.skill_id);
+        presentation.sync_status_effects(&sim, &catalog);
+        for _ in 0..160 {
+            presentation.eft_player.update(0.1);
+        }
+        assert!(presentation.eft_player.has_tag(&tag));
+        assert!(!presentation.eft_player.has_blocking_effect());
+        assert_eq!(presentation.eft_player.pending_sounds, ["WE160.wav"]);
+
+        sim.combatants[0].statuses.clear();
+        presentation.sync_status_effects(&sim, &catalog);
+        assert!(!presentation.eft_player.has_tag(&tag));
+        sim.combatants[0].statuses.push(status);
+        presentation.sync_status_effects(&sim, &catalog);
+        for _ in 0..10 {
+            presentation.eft_player.update(0.1);
+        }
+        assert_eq!(
+            presentation.eft_player.pending_sounds,
+            ["WE160.wav", "WE160.wav"]
+        );
     }
 
     #[test]

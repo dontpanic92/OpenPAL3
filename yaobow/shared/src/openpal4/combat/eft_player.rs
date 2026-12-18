@@ -754,8 +754,7 @@ impl EftCombatPlayer {
     }
 
     /// Plays a non-blocking, looping tagged `.eft` script (replacing any existing
-    /// instance with the same `tag`). Used for persistent UI/selection markers
-    /// such as per-actor status/weapon auras.
+    /// instance with the same `tag`). Used for persistent effects such as weapon auras.
     pub fn play_looping_tagged(
         &mut self,
         tag: &str,

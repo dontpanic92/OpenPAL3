@@ -315,7 +315,7 @@ impl Pal4VmContext {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use radiance::{
         comdef::{IComponent, IComponentImpl},
@@ -729,6 +729,16 @@ mod tests {
         std::path::PathBuf,
         Rc<crate::openpal4::asset_loader::AssetLoader>,
     ) {
+        let root = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let vfs = mini_fs::MiniFs::new(false)
+            .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root));
+        (root, eft_fixture_loader(vfs))
+    }
+
+    pub(in crate::openpal4) fn eft_fixture_loader(
+        vfs: mini_fs::MiniFs,
+    ) -> Rc<crate::openpal4::asset_loader::AssetLoader> {
         use crate::openpal4::asset_loader::AssetLoader;
         use radiance::{
             audio::{AudioCustomDecoderSource, AudioEngine, AudioMemorySource},
@@ -753,16 +763,12 @@ mod tests {
             }
         }
 
-        let root = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap())
-            .join("gamedata/effect/Effect");
-        let loader = AssetLoader::new(
+        AssetLoader::new(
             Rc::new(Factory::default()),
             Rc::new(UnusedServices),
             Rc::new(RefCell::new(UnusedServices)),
-            mini_fs::MiniFs::new(false)
-                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
-        );
-        (root, loader)
+            vfs,
+        )
     }
 
     #[test]

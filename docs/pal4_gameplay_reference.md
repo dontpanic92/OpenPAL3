@@ -8362,6 +8362,25 @@ countdown before updating objects (`0x006312a0`), allowing the final object
 tick before releasing on the next poll. Yaobow now lets the detached
 marker tail coexist with a replacement rather than stopping it abruptly.
 
+Actor status attachments (`Skill.EF` / `BIND`) likewise use a single
+manager repeat. `cbActor::addStateEffect` (`0x0052e450`) removes the old
+attachment keyed by status ID, then calls actor slot `+0x180`; removal
+hard-stops the stored handle with argument 0 (`0x0052e64b`). A native
+call-site probe with context and map lookup stubbed confirmed replacement
+before registration, repeat 1 and flag 0, and a hard stop on removal.
+In the owned database, the three resolved status EFTs (`H_B19_X03.1`,
+`H_TM03.2`, and `H_TM05.3`) all have an indefinite root task. `H_TM05.3`
+also plays the entry cue `WE160.wav`. Yaobow now leaves these roots with
+the status owner rather than restarting their tasks on an estimated
+timer and replaying entry cues. Same-skill refresh notification and
+the unresolved `H_TY05_3` reference are separate from this root fix.
+
+The original weapon owner also passes repeat 1 for `Equip.EA_EF3`
+(`0x00529d55`), and hard-stops its previous handle when rebuilding or
+disabling (`0x00529cbd`, `0x0052a029`). The owned database has the
+`EA_EF3` column but no populated entries among 188 equipment rows, so
+this does not provide a shipped weapon attachment for validation.
+
 The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
 (`0x0058e0e4`) and dispatches `TimeScript` (`0x0058e0f5`) before its
 conditional scene update (`0x0058e13f`). `TimeScript` accumulates time
