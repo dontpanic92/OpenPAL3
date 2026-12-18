@@ -19,6 +19,7 @@ pub mod cvd;
 pub mod effect;
 pub mod effect_link;
 pub mod gdb;
+pub mod ghost_hunt;
 pub mod lgt;
 pub mod msh;
 pub mod particle;

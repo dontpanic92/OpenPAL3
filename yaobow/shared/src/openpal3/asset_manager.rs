@@ -192,6 +192,29 @@ impl AssetManager {
         self.vfs.open(self.scn_path(cpk_name, scn_name)).is_ok()
     }
 
+    pub fn load_ghost_hunt_data(&self) -> std::io::Result<super::ghost_hunt::GhostHuntData> {
+        use super::ghost_hunt::{ARENA, GhostHuntData};
+        use fileformats::pal3::ghost_hunt::GhostHuntCatalog;
+
+        if self.game != GameType::PAL3A {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "Ghost Hunt assets require PAL3A",
+            ));
+        }
+        let bytes = self
+            .vfs
+            .read_to_end(self.basedata_path.join("datascript/cg_obj.txt"))?;
+        let text = encoding::all::GBK
+            .decode(&bytes, DecoderTrap::Ignore)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let catalog = GhostHuntCatalog::parse(&text)?;
+        let path = self.scn_path(ARENA.0, ARENA.1);
+        self.vfs.open(&path)?;
+        let arena = scn_load_from_file(&self.vfs, path, self.game);
+        Ok(GhostHuntData::from_scene(catalog, &arena))
+    }
+
     pub fn load_scn(self: &Rc<Self>, cpk_name: &str, scn_name: &str) -> ComRc<IScene> {
         let scene_path = self.scn_path(cpk_name, scn_name);
 

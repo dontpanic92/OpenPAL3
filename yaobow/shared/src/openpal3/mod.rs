@@ -9,6 +9,7 @@ pub mod comdef {
 pub mod combat;
 pub mod dialog;
 pub mod directors;
+pub mod ghost_hunt;
 pub mod loaders;
 mod menu_effects;
 pub(crate) mod menu_preview;
