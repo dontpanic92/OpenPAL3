@@ -56,7 +56,7 @@ struct Dialog {
     name: String,
     text: String,
     visible_text: String,
-    font_size: f32,
+    font_size_px: Option<f32>,
     portrait: Option<(u32, usize)>,
 }
 
@@ -191,7 +191,6 @@ pub struct Pal5ScriptContext {
 
     actdrop: ActDrop,
     dialog: Option<Dialog>,
-    dialog_font_size: f32,
     dialog_layouts: [ui::DialogLayout; 2],
     ui_atlas: ui::UiAtlas,
     dialog_voice: Option<Box<dyn AudioMemorySource>>,
@@ -275,7 +274,6 @@ impl Pal5ScriptContext {
             lerp: None,
             actdrop: ActDrop::new(),
             dialog: None,
-            dialog_font_size: 25.0,
             dialog_layouts,
             ui_atlas,
             dialog_voice: None,

@@ -477,17 +477,19 @@ impl Pal5ScriptContext {
                     drop(draw);
                     let _font =
                         radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
-                    let base = dialog_font_base(ui);
-                    if !dialog.name.is_empty() {
-                        ui.set_window_font_scale(scale * layout.name_size / base);
-                        ui.set_cursor_pos(label_position(layout.name));
-                        ui.text_colored(layout.name_color, &dialog.name);
-                    }
-                    ui.set_window_font_scale(scale * dialog.font_size / base);
-                    ui.set_cursor_pos(label_position(layout.body));
-                    let token = ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 6.0 * scale]));
-                    render_pal5_dialog_text(ui, dialog.text.as_str(), layout.body[2] * scale);
-                    token.pop();
+                    with_dialog_font(ui, |base| {
+                        if !dialog.name.is_empty() {
+                            ui.set_window_font_scale(scale * layout.name_size / base);
+                            ui.set_cursor_pos(label_position(layout.name));
+                            ui.text_colored(layout.name_color, &dialog.name);
+                        }
+                        let body_size = dialog.body_font_pixels(layout.body_size, scale);
+                        ui.set_window_font_scale(body_size / base);
+                        ui.set_cursor_pos(label_position(layout.body));
+                        let _spacing =
+                            ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 6.0 * scale]));
+                        render_pal5_dialog_text(ui, dialog.text.as_str(), layout.body[2] * scale);
+                    });
                 });
             border.pop();
             padding.pop();
@@ -543,7 +545,6 @@ impl Pal5ScriptContext {
             .string(string_id)
             .map(str::to_string)
             .unwrap_or_else(|| string_id.to_string());
-        let visible_text = clean_dialog_markup(&text);
         let name = if speaker > 0.0 {
             self.npcs
                 .get(&(speaker as i32))
@@ -551,14 +552,12 @@ impl Pal5ScriptContext {
         } else {
             self.asset_loader.npc_name(name_id as i32)
         };
-        self.dialog = Some(Dialog {
-            speaker: (speaker > 0.0).then_some(speaker as i32),
-            name: name.unwrap_or("").to_string(),
+        self.dialog = Some(Dialog::new(
+            (speaker > 0.0).then_some(speaker as i32),
+            name.unwrap_or("").to_string(),
             text,
-            visible_text,
-            font_size: self.dialog_font_size,
-            portrait: dialog_portrait(portrait as u32, placement as i32),
-        });
+            dialog_portrait(portrait as u32, placement as i32),
+        ));
         if let Ok(data) = self.asset_loader.load_sound(string_id) {
             let mut voice = self.audio_engine.create_source();
             voice.set_data(data, Codec::Wav);
@@ -578,15 +577,7 @@ impl Pal5ScriptContext {
             .and_then(|id| self.asset_loader.string(id))
             .map(str::to_string)
             .unwrap_or(raw);
-        let visible_text = clean_dialog_markup(&text);
-        self.dialog = Some(Dialog {
-            speaker: None,
-            name: String::new(),
-            text,
-            visible_text,
-            font_size: self.dialog_font_size,
-            portrait: None,
-        });
+        self.dialog = Some(Dialog::new(None, String::new(), text, None));
     }
 
     pub(super) fn dismiss_dialog(&mut self) {
@@ -609,7 +600,9 @@ impl Pal5ScriptContext {
     }
 
     pub fn ui_set_dialog_font_size(&mut self, size: f64) {
-        self.dialog_font_size = if size > 0.0 { size as f32 } else { 25.0 };
+        if let Some(dialog) = &mut self.dialog {
+            dialog.set_font_size(size);
+        }
     }
 
     pub fn ui_close_start_menu(&mut self) {}
@@ -617,10 +610,42 @@ impl Pal5ScriptContext {
     // ---- command handlers: map -----------------------------------
 }
 
-fn dialog_font_base(ui: &imgui::Ui) -> f32 {
-    // ImGui retains a window's font scale between frames.
+impl Dialog {
+    fn new(
+        speaker: Option<i32>,
+        name: String,
+        text: String,
+        portrait: Option<(u32, usize)>,
+    ) -> Self {
+        let visible_text = clean_dialog_markup(&text);
+        Self {
+            speaker,
+            name,
+            text,
+            visible_text,
+            font_size_px: None,
+            portrait,
+        }
+    }
+
+    fn set_font_size(&mut self, size: f64) {
+        let pixels = size as i32;
+        if pixels > 0 {
+            // Retail changes the current label, but laying out a new caption
+            // restores the XML size instead of inheriting this value.
+            self.font_size_px = Some(pixels as f32);
+        }
+    }
+
+    fn body_font_pixels(&self, design_size: f32, scale: f32) -> f32 {
+        self.font_size_px.unwrap_or(design_size * scale)
+    }
+}
+
+fn with_dialog_font(ui: &imgui::Ui, draw: impl FnOnce(f32)) {
     ui.set_window_font_scale(1.0);
-    ui.current_font_size()
+    draw(ui.current_font_size());
+    ui.set_window_font_scale(1.0);
 }
 
 pub(super) fn dialog_canvas(display: [f32; 2], width: f32, height: f32) -> (f32, f32, f32) {
@@ -657,6 +682,7 @@ pub(super) struct DialogLayout {
     name_size: f32,
     name_color: [f32; 4],
     body: [f32; 4],
+    body_size: f32,
     portraits: [[f32; 4]; 2],
 }
 
@@ -669,6 +695,7 @@ pub(super) fn load_dialog_layouts(vfs: &MiniFs) -> [DialogLayout; 2] {
         name_size: 28.0,
         name_color: [1.0 / 255.0, 241.0 / 255.0, 211.0 / 255.0, 1.0],
         body: [365.0, 920.0, 550.0, 104.0],
+        body_size: 25.0,
         portraits: [[0.0, 526.0, 398.0, 498.0], [882.0, 526.0, 398.0, 498.0]],
     };
     let wide = DialogLayout {
@@ -702,6 +729,7 @@ impl DialogLayout {
         let tag = |name| root.children().find(|node| node.has_tag_name(name));
         let panel = tag("Plane1")?;
         let name = tag("LabelName")?;
+        let body = tag("Label")?;
         let color = name.attribute("NormalCapFontFColor")?.parse::<i32>().ok()? as u32;
         let channel = |shift| ((color >> shift) & 255u32) as f32 / 255.0;
         let rect = |node: roxmltree::Node<'_, '_>| {
@@ -721,7 +749,8 @@ impl DialogLayout {
             name: rect(name)?,
             name_size: name.attribute("CapFontSize")?.parse().ok()?,
             name_color: [channel(16), channel(8), channel(0), channel(24)],
-            body: rect(tag("Label")?)?,
+            body: rect(body)?,
+            body_size: body.attribute("CapFontSize")?.parse().ok()?,
             portraits: [rect(tag("Title")?)?, rect(tag("Title1")?)?],
         })
     }
@@ -806,22 +835,77 @@ mod dialog_tests {
 
     #[test]
     fn fallback_dialog_font_keeps_its_size_across_frames_and_script_overrides() {
+        check_dialog_glyph_sizes(None);
+    }
+
+    fn check_dialog_glyph_sizes(native: Option<&[u8]>) {
         let mut context = imgui::Context::create();
         context.set_ini_filename(None);
         context.io_mut().display_size = [1280.0, 800.0];
+        let font = native.map(|data| {
+            context.fonts().add_font(&[imgui::FontSource::TtfData {
+                data,
+                size_pixels: 25.0,
+                config: Some(imgui::FontConfig {
+                    glyph_ranges: imgui::FontGlyphRanges::chinese_simplified_common(),
+                    ..Default::default()
+                }),
+            }])
+        });
         context.fonts().build_rgba32_texture();
 
-        for size in [25.0, 25.0, 22.0, 18.0, 18.0] {
+        let text = if native.is_some() { "永" } else { "A" };
+        let mut height_per_px = None;
+        let mut dialog = Dialog::new(None, String::new(), text.into(), None);
+        let scale = 8.0 / 9.0;
+        for (next_line, request, expected_px) in [
+            (false, None, 25.0 * scale),
+            (false, None, 25.0 * scale),
+            (false, Some(22.0), 22.0),
+            (false, Some(18.0), 18.0),
+            (true, None, 25.0 * scale),
+            (true, None, 25.0 * scale),
+        ] {
+            if next_line {
+                dialog = Dialog::new(None, String::new(), text.into(), None);
+            }
+            if let Some(request) = request {
+                dialog.set_font_size(request);
+            }
             let ui = context.frame();
-            ui.window("dialog_font_regression").build(|| {
-                let base = dialog_font_base(ui);
-                let scale = 8.0 / 9.0;
-                ui.set_window_font_scale(scale * 28.0 / base);
-                assert!((ui.current_font_size() - scale * 28.0).abs() < 0.001);
-                ui.set_window_font_scale(scale * size / base);
-                assert!((ui.current_font_size() - scale * size).abs() < 0.001);
-            });
-            context.render();
+            ui.window("dialog_font_regression")
+                .size([200.0, 200.0], imgui::Condition::Always)
+                .no_decoration()
+                .draw_background(false)
+                .build(|| {
+                    let _font = font.map(|font| ui.push_font(font));
+                    with_dialog_font(ui, |base| {
+                        ui.set_window_font_scale(scale * 28.0 / base);
+                        ui.text_colored([0.0, 1.0, 0.0, 1.0], "A");
+                        ui.set_window_font_scale(dialog.body_font_pixels(25.0, scale) / base);
+                        render_pal5_dialog_text(ui, &dialog.text, 100.0);
+                    });
+                });
+            let data = context.render();
+            let vertices: Vec<_> = data
+                .draw_lists()
+                .flat_map(|list| list.vtx_buffer())
+                .collect();
+            let glyph_heights = |color| {
+                let points: Vec<_> = vertices.iter().filter(|v| v.col == color).collect();
+                points
+                    .chunks_exact(4)
+                    .map(|quad| quad[2].pos[1] - quad[0].pos[1])
+                    .collect::<Vec<_>>()
+            };
+            let face = glyph_heights([255; 4]);
+            assert_eq!(face.len(), 1);
+            let ratio = *height_per_px.get_or_insert(face[0] / expected_px);
+            assert!(ratio > 0.0);
+            assert!((face[0] - ratio * expected_px).abs() < 0.001);
+            let outline = glyph_heights([0, 0, 0, 255]);
+            assert_eq!(outline.len(), 4);
+            assert!(outline.iter().all(|h| (h - face[0]).abs() < 0.001));
         }
     }
 
@@ -841,6 +925,8 @@ mod dialog_tests {
         use super::super::super::start_menu::sprite_pixels;
         let path = std::env::var("PAL5_ASSET_PATH").unwrap();
         let vfs = packfs::init_virtual_fs(path, shared::GameType::PAL5.pkg_key());
+        let font = vfs.read_to_end("/Config/Data/DFPGBTL5.TTF").unwrap();
+        check_dialog_glyph_sizes(Some(&font));
         let atlas = UiAtlas::load(&vfs);
         let mut decoded = HashMap::new();
         for (width, panel_height, body_y) in [(1280, 150, 920.0), (1440, 149, 796.0)] {
@@ -852,6 +938,7 @@ mod dialog_tests {
                 sprite_pixels(&vfs, &atlas.uvlist, layout.panel_pic - 1, &mut decoded).unwrap();
             assert_eq!(panel.dimensions(), (width, panel_height));
             assert_eq!(layout.body[1], body_y);
+            assert_eq!(layout.body_size, 25.0);
             assert_eq!(
                 layout.portraits[1][0] + layout.portraits[1][2],
                 layout.canvas[0]
