@@ -13,18 +13,28 @@ mod openpal3 {
     pub use shared::openpal3::comdef;
 }
 
-struct TestSlots;
+struct TestSlots(std::rc::Rc<MovieCalls>);
 shared::ComObject_Pal3SaveSlots!(crate::TestSlots);
 impl IPal3SaveSlotsImpl for TestSlots {
+    fn selected_slot(&self) -> i32 {
+        1
+    }
     fn thumbnail(&self, slot: i32) -> Option<ComRc<radiance_scripting::comdef::services::ISprite>> {
-        matches!(slot, 1 | 36).then(|| ComRc::from_object(Thumbnail))
+        (self.status(slot) == 1).then(|| ComRc::from_object(Thumbnail))
     }
     fn slot_count(&self) -> i32 {
-        36
+        if self.0.atlas.get() == Some(CoverKind::Pal3a) {
+            99
+        } else {
+            36
+        }
     }
     fn status(&self, slot: i32) -> i32 {
+        if self.0.deletes.borrow().contains(&slot) {
+            return 0;
+        }
         match slot {
-            1 | 36 => 1,
+            1 | 36 | 98 | 99 => 1,
             2 => 2,
             _ => 0,
         }
@@ -50,11 +60,14 @@ mod comdef {
     pub use radiance_scripting::comdef::*;
 }
 
-struct TestInput(std::rc::Rc<std::cell::Cell<bool>>);
+struct TestInput(
+    std::rc::Rc<std::cell::Cell<bool>>,
+    std::rc::Rc<std::cell::Cell<i32>>,
+);
 radiance_scripting::ComObject_InputService!(crate::TestInput);
 impl radiance_scripting::comdef::services::IInputServiceImpl for TestInput {
     fn key_pressed(&self, key: i32) -> bool {
-        key == 38 && self.0.get()
+        (key == 38 && self.0.get()) || key == self.1.get()
     }
     fn key_pressed_or_repeated(&self, key: i32) -> bool {
         self.key_pressed(key)
@@ -235,6 +248,7 @@ struct MovieCalls {
     bgm: std::cell::Cell<bool>,
     new_games: std::cell::Cell<usize>,
     loads: std::cell::RefCell<Vec<i32>>,
+    deletes: std::cell::RefCell<Vec<i32>>,
     exits: std::cell::Cell<usize>,
     load_success: std::cell::Cell<bool>,
     minigame_success: std::cell::Cell<bool>,
@@ -359,7 +373,11 @@ impl shared::openpal3::comdef::IPal3ServiceImpl for TestPal3Service {
         36
     }
     fn save_slots(&self) -> ComRc<IPal3SaveSlots> {
-        ComRc::from_object(TestSlots)
+        ComRc::from_object(TestSlots(self.0.clone()))
+    }
+    fn delete_save_slot(&self, slot: i32) -> bool {
+        self.0.deletes.borrow_mut().push(slot);
+        true
     }
     fn load_menu_bgm(
         &self,
@@ -509,6 +527,7 @@ struct CoverHarness {
     ui: ComRc<IUiHost>,
     calls: std::rc::Rc<MovieCalls>,
     escape: std::rc::Rc<std::cell::Cell<bool>>,
+    key: std::rc::Rc<std::cell::Cell<i32>>,
 }
 impl CoverHarness {
     fn new(kind: Option<CoverKind>, intro: bool) -> Self {
@@ -517,12 +536,13 @@ impl CoverHarness {
         calls.intro.set(intro);
         calls.bgm.set(true);
         let escape = std::rc::Rc::new(std::cell::Cell::new(false));
+        let key = std::rc::Rc::new(std::cell::Cell::new(-1));
         let service = ComRc::<shared::openpal3::comdef::IPal3Service>::from_object(
             TestPal3Service(calls.clone()),
         );
         let director = shared::openpal3::ui::Pal3StartMenuDirector::create(
             service,
-            ComRc::from_object(TestInput(escape.clone())),
+            ComRc::from_object(TestInput(escape.clone(), key.clone())),
             "test-assets",
         );
         let layer = director
@@ -537,6 +557,7 @@ impl CoverHarness {
             ui,
             calls,
             escape,
+            key,
         }
     }
     fn frame(&self, x: f64, y: f64, down: bool, dt: f32) {
@@ -557,6 +578,12 @@ fn cover_click(native: &CoverHarness, x: f64, y: f64) {
 }
 fn cover_update(native: &CoverHarness) -> bool {
     native.director.update(0.016).is_some()
+}
+
+fn cover_key(native: &CoverHarness, key: radiance::input::Key) {
+    native.key.set(key as i32);
+    native.frame(0., 0., false, 0.016);
+    native.key.set(-1);
 }
 
 #[test]
@@ -707,34 +734,114 @@ fn native_cover_intro_credits_dismissal_and_closing() {
 
 #[test]
 fn native_cover_load_browser_and_deferred_load_failures() {
+    use radiance::input::Key;
     for kind in [CoverKind::Pal3, CoverKind::Pal3a] {
         let native = CoverHarness::new(Some(kind), false);
-
         native.recorder.set_display_size(333, 777);
-
         cover_click(&native, 450., 40.);
         native.frame(0., 0., false, 0.016);
-        cover_click(&native, 100., 170.);
-        cover_click(&native, 100., 260.);
-        cover_update(&native);
+        if kind == CoverKind::Pal3 {
+            cover_key(&native, Key::Down);
+            cover_key(&native, Key::Enter);
+        } else {
+            cover_click(&native, 100., 170.);
+            cover_click(&native, 150., 540.);
+        }
+        cover_key(&native, Key::Escape);
+        assert!(
+            native.recorder.calls.borrow().iter().any(|call| matches!(
+                call, UiCall::TextAt { s, .. } if s.contains("损坏")
+            )),
+            "Escape must not dismiss an invalid-slot notice"
+        );
+        cover_key(&native, Key::Enter);
+        if kind == CoverKind::Pal3 {
+            cover_key(&native, Key::Up);
+            cover_key(&native, Key::Enter);
+        } else {
+            cover_key(&native, Key::Left);
+            cover_click(&native, 150., 540.);
+        }
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::TextAt { s, .. } if s.contains("读取存档")
+        )));
+        cover_key(&native, Key::Escape);
+        assert!(!cover_update(&native));
+        assert!(native.calls.loads.borrow().is_empty());
+        if kind == CoverKind::Pal3 {
+            cover_key(&native, Key::Enter);
+        } else {
+            cover_click(&native, 150., 540.);
+        }
+        cover_key(&native, Key::Enter);
         assert!(
             native.calls.loads.borrow().is_empty(),
-            "bad and empty loads are disabled"
+            "load is deferred outside render"
         );
-        cover_click(&native, 100., 90.);
-        assert!(native.calls.loads.borrow().is_empty());
         assert!(!cover_update(&native));
         assert_eq!(*native.calls.loads.borrow(), [1]);
         native.frame(0., 0., false, 0.016);
-        for _ in 0..7 {
-            cover_click(&native, 710., 540.);
+        if kind == CoverKind::Pal3 {
+            for _ in 0..35 {
+                cover_key(&native, Key::Down);
+            }
+            cover_key(&native, Key::Enter);
+        } else {
+            for _ in 0..9 {
+                cover_key(&native, Key::Right);
+            }
+            for _ in 0..7 {
+                cover_key(&native, Key::Down);
+            }
+            cover_click(&native, 150., 540.);
         }
         native.calls.load_success.set(true);
-
-        cover_click(&native, 100., 450.);
+        cover_key(&native, Key::Enter);
         assert!(cover_update(&native));
-        assert_eq!(*native.calls.loads.borrow(), [1, 36]);
+        assert_eq!(
+            *native.calls.loads.borrow(),
+            [1, if kind == CoverKind::Pal3 { 36 } else { 98 }]
+        );
     }
+}
+
+#[test]
+fn native_pal3a_delete_is_confirmed_deferred_and_refreshes_the_browser_without_loading() {
+    use radiance::input::Key;
+    let native = CoverHarness::new(Some(CoverKind::Pal3a), false);
+    native.recorder.set_display_size(1600, 900);
+    cover_click(&native, 450., 40.);
+    cover_click(&native, 600., 540.);
+    cover_key(&native, Key::Escape);
+    cover_update(&native);
+    assert!(native.calls.deletes.borrow().is_empty());
+    cover_click(&native, 600., 540.);
+    cover_click(&native, 320., 290.);
+    assert!(
+        native.calls.deletes.borrow().is_empty(),
+        "no filesystem mutation during render"
+    );
+    cover_update(&native);
+    assert_eq!(*native.calls.deletes.borrow(), [1]);
+    assert!(native.calls.loads.borrow().is_empty());
+    native.frame(0., 0., false, 0.016);
+    assert!(
+        native.recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == cover_sprite_id("ui/GameMainUI/System/load3.tga")
+        )),
+        "refreshing the snapshot disables the deleted slot"
+    );
+    cover_click(&native, 150., 540.);
+    cover_key(&native, Key::Escape);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+        call, UiCall::TextAt { s, .. } if s.contains("空存档")
+    )));
+    cover_key(&native, Key::Enter);
+    cover_key(&native, Key::Escape);
+    cover_click(&native, 200., 40.);
+    assert!(cover_update(&native));
+    assert_eq!(native.calls.new_games.get(), 1);
 }
 
 #[test]

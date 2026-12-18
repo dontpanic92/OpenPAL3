@@ -11,7 +11,7 @@ use super::{
     canvas::{Canvas, Pointer},
     cover::{Batch, CLOUD_X, CoverArt, CreditsRoll, PAL3_BUTTON, TaijiMotion},
     gallery::{Gallery, Snapshot},
-    save_load::Browser,
+    save_load::{Browser, BrowserKeys},
 };
 use crate::openpal3::comdef::{IPal3Service, IPal3UiAtlas};
 
@@ -30,6 +30,7 @@ enum Intent {
     NewGame,
     Exit,
     Load(i32),
+    Delete(i32),
     ReplayMovie,
     PlayMinigame,
 }
@@ -74,6 +75,7 @@ impl Pal3StartMenuDirector {
         let bgm = service.load_menu_bgm(asset_path);
         let art = atlas.as_ref().map(CoverArt::load);
         let intro = service.play_intro_movie(asset_path);
+        let browser = Browser::new(atlas.as_ref().is_some_and(|a| a.has_sprite(PAL3_BUTTON)));
         ComRc::from_object(Self {
             service,
             input,
@@ -82,6 +84,7 @@ impl Pal3StartMenuDirector {
             art,
             bgm,
             state: RefCell::new(State {
+                browser,
                 clouds: CLOUD_X,
                 intro,
                 ..State::default()
@@ -202,6 +205,18 @@ impl IDirectorImpl for Pal3StartMenuDirector {
                 }
                 return director;
             }
+            Intent::Delete(slot) => {
+                let deleted = self.service.delete_save_slot(slot);
+                let slots = self.service.save_slots();
+                let mut s = self.state.borrow_mut();
+                s.browser.slots = Some(slots);
+                s.browser.feedback = if deleted {
+                    "删除成功"
+                } else {
+                    "删除失败，存档可能已经改变"
+                }
+                .into();
+            }
             Intent::Exit => {
                 let mut s = self.state.borrow_mut();
                 s.closing = true;
@@ -302,6 +317,7 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
             if s.mode == Mode::Load {
                 let down = ui.mouse_down(0);
                 let previous = s.load_prev_down;
+                s.browser.keys = BrowserKeys::read(&self.input);
                 let slot = if let Some(c) = Canvas::fitted(&ui, Some(atlas)) {
                     let p = Pointer {
                         x: (f64::from(ui.mouse_pos_x()) - c.x) / c.scale,
@@ -315,7 +331,11 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                     0
                 };
                 s.load_prev_down = down;
-                if self.input.key_pressed(Key::Escape as i32) || slot == -1 {
+                let delete = std::mem::take(&mut s.browser.delete_requested);
+                if delete > 0 {
+                    s.intent = Intent::Delete(delete);
+                }
+                if slot == -1 {
                     s.mode = Mode::Main;
                 }
                 if slot > 0 {

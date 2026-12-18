@@ -2,7 +2,7 @@ use crosscom::ComRc;
 
 use super::{
     canvas::{Canvas, Pointer, two, variant},
-    save_load::{self, AudioControls, Browser},
+    save_load::{self, AudioControls, Browser, BrowserKeys},
 };
 use crate::openpal3::comdef::IPal3MenuState;
 
@@ -11,6 +11,7 @@ const COMMON: &str = "ui/GameMainUI/Communal/";
 const TOOLBAR: &str = "ui/GameMainUI/Communal/StpCtl/";
 
 pub(super) struct Menu {
+    pub keys: BrowserKeys,
     tab: i32,
     role: i32,
     page: i32,
@@ -45,6 +46,7 @@ pub(super) struct Menu {
 impl Default for Menu {
     fn default() -> Self {
         Self {
+            keys: BrowserKeys::default(),
             tab: 0,
             role: 0,
             page: 0,
@@ -166,7 +168,7 @@ impl Menu {
         p.button(&mut self.held, id, over)
     }
 
-    pub fn paint(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) -> bool {
+    pub fn paint(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, mut p: Pointer) -> bool {
         if c.ui.mouse_clicked(1)
             || (self.using_item != 0 && !has_item_target(game, self.using_item))
         {
@@ -175,7 +177,21 @@ impl Menu {
             self.feedback.clear();
         }
         let exiting = self.exit_confirmation;
-        let modal = self.browser.confirmation > 0 || exiting;
+        let keys = std::mem::take(&mut self.keys);
+        let modal = self.browser.is_modal() || exiting || (self.tab == 7 && keys.confirm);
+        if keys.cancel && !modal {
+            if self.using_item != 0 {
+                self.cancel_item();
+                self.held = -1;
+                self.second_click = false;
+                p.press = false;
+                p.release = false;
+            } else {
+                self.audio.finish(game);
+                self.held = -1;
+                return false;
+            }
+        }
         c.ui.fill_rect(
             0.,
             0.,
@@ -360,13 +376,19 @@ impl Menu {
             37.,
             48.,
         );
-        let close = !modal && self.button(20, over, p);
+        let mut close = !modal && self.button(20, over, p);
         if self.tab == 7 {
             if game.take_load_failed() {
                 self.browser.slots = Some(game.save_slots());
                 self.browser.feedback = "读取失败，存档可能已经改变".into();
             }
+            self.browser.keys = if exiting {
+                BrowserKeys::default()
+            } else {
+                keys
+            };
             let slot = self.browser.paint(c, false, p, exiting);
+            close |= slot == -1;
             let quit = !modal && p.over(696., 456., 73., 75.);
             c.blit(
                 &format!(
@@ -378,14 +400,14 @@ impl Menu {
                 73.,
                 75.,
             );
-            if !modal && self.browser.confirmation == 0 && self.button(21, quit, p) {
+            if !modal && !self.browser.is_modal() && self.button(21, quit, p) {
                 self.exit_confirmation = true;
             }
             self.audio.paint(
                 c,
                 game,
                 p,
-                modal || self.browser.confirmation > 0 || self.exit_confirmation,
+                modal || self.browser.is_modal() || self.exit_confirmation,
             );
             if slot > 0 {
                 if self.browser.saving {
@@ -406,14 +428,20 @@ impl Menu {
         }
         if self.exit_confirmation {
             save_load::paint_confirmation(c, p, "退出游戏并返回主菜单？\n未保存的进度将丢失。");
-            if exiting && self.button(22, save_load::confirmation_yes(p), p) {
+            if exiting
+                && (keys.confirm
+                    || (!keys.cancel && self.button(22, save_load::confirmation_yes(p), p)))
+            {
                 self.audio.finish(game);
                 if !game.request_return_to_menu() {
                     self.exit_confirmation = false;
                     self.browser.feedback = "无法返回主菜单".into();
                 }
             }
-            if exiting && self.button(23, save_load::confirmation_no(p), p) {
+            if exiting
+                && (keys.cancel
+                    || (!keys.confirm && self.button(23, save_load::confirmation_no(p), p)))
+            {
                 self.exit_confirmation = false;
             }
         }

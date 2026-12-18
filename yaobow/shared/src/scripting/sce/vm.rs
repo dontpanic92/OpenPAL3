@@ -377,6 +377,7 @@ pub struct SceProcContext {
     program_counter: usize,
     local_vars: HashMap<i16, i32>,
     dlgsel: i32,
+    timesel: i32,
     native_pal3: bool,
     fop_state: FopState,
     run_mode: u8,
@@ -449,6 +450,7 @@ impl SceProcContext {
             program_counter: 0,
             local_vars: HashMap::new(),
             dlgsel: 0,
+            timesel: 0,
             native_pal3: false,
             fop_state: FopState::new(),
             run_mode: 1,
@@ -495,6 +497,14 @@ impl SceProcContext {
 
     pub fn get_dlgsel(&self) -> i32 {
         self.dlgsel
+    }
+
+    pub fn set_timesel(&mut self, value: i32) {
+        self.timesel = value;
+    }
+
+    pub fn get_timesel(&self) -> i32 {
+        self.timesel
     }
 
     /// Numeric id of this procedure in the loaded `SceFile`. Used by
@@ -817,7 +827,7 @@ impl SceProcContext {
                 command!(self, SceCommandDlgTime, text: string)
             }
             77 => {
-                // GetTimeSel - temporarily use GetDlgSel
+                // GetTimeSel
                 command!(self, SceCommandGetTimeSel, var: i16)
             }
             78 => {

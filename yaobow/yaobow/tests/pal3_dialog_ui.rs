@@ -54,7 +54,9 @@ impl ISpriteServiceImpl for TestSprites {
             || (self.missing_chrome
                 && (path.contains("/dlg")
                     || path.contains("/page")
-                    || path.ends_with("timeclose.tga")))
+                    || path.contains("/note")
+                    || path.ends_with("SelPic.tga")
+                    || path.contains("/time")))
         {
             return None;
         }
@@ -62,6 +64,8 @@ impl ISpriteServiceImpl for TestSprites {
             (77, if path.contains("EMPTY") { 0 } else { 256 }, 512)
         } else if path.contains("/page") {
             (if path.ends_with("page0.tga") { 89 } else { 88 }, 32, 32)
+        } else if path.contains("/flex/dlg") {
+            (sprite_id(path), 32, 32)
         } else {
             (path.bytes().map(i32::from).sum(), 16, 16)
         };
@@ -70,6 +74,515 @@ impl ISpriteServiceImpl for TestSprites {
     fn load_atlas_page(&self, _: &str) -> Option<ComRc<IAtlasPage>> {
         None
     }
+}
+
+#[test]
+fn choices_use_native_art_gbk_sizing_and_fitted_coordinates_without_numbering() {
+    for game in [shared::GameType::PAL3, shared::GameType::PAL3A] {
+        for (width, height, scale, ox, oy) in [
+            (800, 600, 1., 0., 0.),
+            (1600, 600, 1., 400., 0.),
+            (400, 300, 0.5, 0., 0.),
+        ] {
+            let renderer = Pal3DialogRenderer::create_for_game(
+                ComRc::from_object(TestSprites::default()),
+                game,
+            );
+            let (recorder, ui) = RecordingUiHost::create();
+            recorder.set_display_size(width, height);
+            renderer.begin_selection();
+            renderer.add_selection("A");
+            renderer.add_selection("中文");
+            assert_eq!(renderer.render_selection(ui.clone(), true, true, true), -1);
+            let y = if game == shared::GameType::PAL3A {
+                280.
+            } else {
+                278.
+            };
+            let labels: Vec<_> = recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { x, y, s, .. } => Some((*x, *y, s.clone())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                labels,
+                [
+                    (ox + 368. * scale, oy + y * scale, "A".into()),
+                    (ox + 368. * scale, oy + (y + 20.) * scale, "中文".into())
+                ]
+            );
+            assert!(recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::ImageRect { texture_com_id, x0, y0, .. }
+                if *texture_com_id == sprite_id("/basedata/basedata/ui/flex/note0.tga")
+                    && *x0 == ox + 350. * scale && *y0 == oy + 260. * scale)));
+            *recorder.mouse_pos.borrow_mut() = (ox + 380. * scale, oy + (y + 21.) * scale);
+            recorder.calls.borrow_mut().clear();
+            assert_eq!(
+                renderer.render_selection(ui.clone(), false, false, false),
+                -1
+            );
+            assert!(recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::TintedImageRect { texture_com_id, rect, .. }
+                if *texture_com_id == sprite_id("/basedata/basedata/ui/scene/SelPic.tga")
+                    && *rect == [ox + 364. * scale, oy + (y + 20.) * scale,
+                        ox + 422. * scale, oy + (y + 38.) * scale])));
+            assert_eq!(
+                renderer.render_selection(ui.clone(), true, false, false),
+                -1
+            );
+            assert_eq!(renderer.render_selection(ui.clone(), false, false, true), 0);
+        }
+    }
+}
+
+#[test]
+fn choice_input_captures_opening_holds_and_distinguishes_native_arrow_defaults() {
+    for game in [shared::GameType::PAL3, shared::GameType::PAL3A] {
+        let renderer =
+            Pal3DialogRenderer::create_for_game(ComRc::from_object(TestSprites::default()), game);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        renderer.begin_selection();
+        renderer.add_selection("first");
+        renderer.add_selection("second");
+        *recorder.mouse_pos.borrow_mut() = (380., 305.);
+        recorder.set_mouse_down(true);
+        assert_eq!(
+            renderer.render_selection(ui.clone(), false, false, true),
+            -1
+        );
+        assert_eq!(
+            renderer.render_selection(ui.clone(), false, false, false),
+            -1
+        );
+        recorder.set_mouse_down(false);
+        assert_eq!(
+            renderer.render_selection(ui.clone(), false, false, false),
+            -1
+        );
+        recorder.set_mouse_down(true);
+        assert_eq!(
+            renderer.render_selection(ui.clone(), false, false, false),
+            1
+        );
+
+        renderer.begin_selection();
+        renderer.add_selection("first");
+        renderer.add_selection("second");
+        recorder.set_mouse_down(false);
+        *recorder.mouse_pos.borrow_mut() = (0., 0.);
+        assert_eq!(
+            renderer.render_selection(ui.clone(), false, false, false),
+            -1
+        );
+        assert_eq!(
+            renderer.render_selection(ui.clone(), true, false, false),
+            -1
+        );
+        assert_eq!(
+            renderer.render_selection(ui.clone(), false, false, true),
+            if game == shared::GameType::PAL3A {
+                1
+            } else {
+                -1
+            }
+        );
+
+        renderer.begin_selection();
+        renderer.add_selection("first");
+        renderer.add_selection("second");
+        *recorder.mouse_pos.borrow_mut() = (380., 305.);
+        assert_eq!(
+            renderer.render_selection(ui.clone(), false, false, false),
+            -1
+        );
+        assert_eq!(
+            renderer.render_selection(ui.clone(), false, false, false),
+            -1
+        );
+        assert_eq!(
+            renderer.render_selection(ui.clone(), true, false, false),
+            -1
+        );
+        recorder.set_mouse_down(true);
+        assert_eq!(
+            renderer.render_selection(ui.clone(), false, false, false),
+            1
+        );
+    }
+}
+
+#[test]
+fn choices_reject_outside_and_second_cycle_clicks_and_tolerate_missing_art() {
+    let renderer = Pal3DialogRenderer::create(ComRc::from_object(TestSprites {
+        missing_chrome: true,
+    }));
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(0, 600);
+    renderer.begin_selection();
+    renderer.add_selection("first");
+    renderer.add_selection("second");
+    assert_eq!(
+        renderer.render_selection(ui.clone(), false, false, true),
+        -1
+    );
+    assert!(recorder.calls.borrow().is_empty());
+    recorder.set_display_size(800, 600);
+    assert_eq!(
+        renderer.render_selection(ui.clone(), false, false, true),
+        -1
+    );
+    recorder.set_mouse_down(true);
+    assert_eq!(
+        renderer.render_selection(ui.clone(), false, false, false),
+        -1
+    );
+    recorder.set_mouse_down(false);
+    assert_eq!(
+        renderer.render_selection(ui.clone(), false, false, false),
+        -1
+    );
+    *recorder.mouse_pos.borrow_mut() = (380., 305.);
+    recorder.set_mouse_down(true);
+    assert_eq!(
+        renderer.render_selection(ui.clone(), false, false, false),
+        -1
+    );
+    assert!(
+        recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| matches!(call, UiCall::FillRect { .. }))
+    );
+    assert!(!recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::ImageRect { .. } | UiCall::TintedImageRect { .. }
+    )));
+    recorder.set_mouse_down(false);
+    assert_eq!(
+        renderer.render_selection(ui.clone(), false, false, false),
+        -1
+    );
+    recorder.time_milliseconds.set(101);
+    assert_eq!(
+        renderer.render_selection(ui.clone(), false, false, false),
+        -1
+    );
+    recorder.set_mouse_down(true);
+    assert_eq!(
+        renderer.render_selection(ui.clone(), false, false, false),
+        1
+    );
+    renderer.begin_selection();
+    assert_eq!(renderer.render_selection(ui.clone(), true, true, true), -1);
+    assert_eq!(renderer.render_selection(ui.clone(), true, true, true), -1);
+}
+
+#[test]
+fn timed_prompts_acknowledge_or_expire_strictly_after_four_seconds_with_timeout_priority() {
+    for game in [shared::GameType::PAL3, shared::GameType::PAL3A] {
+        let renderer =
+            Pal3DialogRenderer::create_for_game(ComRc::from_object(TestSprites::default()), game);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        renderer.begin_timed_dialog();
+        assert_eq!(
+            renderer.render_timed_dialog(ui.clone(), "wait", 0.5, false),
+            -1
+        );
+        assert_eq!(
+            renderer.render_timed_dialog(ui.clone(), "wait", 3.5, false),
+            -1
+        );
+        assert_eq!(
+            renderer.render_timed_dialog(ui.clone(), "wait", 0.125, true),
+            0
+        );
+        assert_eq!(
+            renderer.render_timed_dialog(ui.clone(), "wait", 0., true),
+            0
+        );
+        renderer.clear_avatar();
+        renderer.begin_timed_dialog();
+        assert_eq!(
+            renderer.render_timed_dialog(ui.clone(), "answer", 0.5, true),
+            1
+        );
+        renderer.clear_avatar();
+        renderer.begin_timed_dialog();
+        assert_eq!(
+            renderer.render_timed_dialog(ui.clone(), "deadline", 0.5, false),
+            -1
+        );
+        assert_eq!(
+            renderer.render_timed_dialog(ui.clone(), "deadline", 3.5, true),
+            1
+        );
+    }
+}
+
+#[test]
+fn timed_prompt_presentation_uses_pal3_countdown_but_pal3a_sliding_background() {
+    for game in [shared::GameType::PAL3, shared::GameType::PAL3A] {
+        let renderer =
+            Pal3DialogRenderer::create_for_game(ComRc::from_object(TestSprites::default()), game);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        renderer.begin_timed_dialog();
+        assert_eq!(
+            renderer.render_timed_dialog(ui.clone(), "wait", 0.25, true),
+            if game == shared::GameType::PAL3A {
+                -1
+            } else {
+                1
+            }
+        );
+        if game == shared::GameType::PAL3A {
+            assert!(
+                !recorder
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|call| matches!(call, UiCall::TextAt { .. }))
+            );
+            assert!(recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::ImageRect { texture_com_id, y0, .. }
+                if *texture_com_id == sprite_id("/basedata/basedata/ui/flex/dlg.tga") && *y0 > 472. && *y0 < 600.)));
+            recorder.calls.borrow_mut().clear();
+            assert_eq!(
+                renderer.render_timed_dialog(ui.clone(), "wait", 0.5, false),
+                -1
+            );
+            assert!(!recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::ImageRect { texture_com_id, .. }
+                if *texture_com_id == sprite_id("/basedata/basedata/ui/scene/timebk.tga")
+                    || *texture_com_id == sprite_id("/basedata/basedata/ui/scene/timep.tga"))));
+        } else {
+            renderer.clear_avatar();
+            renderer.begin_timed_dialog();
+            recorder.calls.borrow_mut().clear();
+            assert_eq!(
+                renderer.render_timed_dialog(ui.clone(), "wait", 2., false),
+                -1
+            );
+            assert!(recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, u1, .. }
+                if *texture_com_id == sprite_id("/basedata/basedata/ui/scene/timep.tga")
+                    && (*x0, *y0, *x1, *y1, *u1) == (337., 577., 400., 591., 0.4375))));
+            assert!(!recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::ImageRect { texture_com_id, .. }
+                if *texture_com_id == sprite_id("/basedata/basedata/ui/scene/timeclose.tga"))));
+        }
+    }
+}
+
+fn sprite_id(path: &str) -> i32 {
+    path.bytes().map(i32::from).sum()
+}
+
+#[test]
+fn dialog_opening_matches_original_rectangles_and_paints_complete_pages_only_when_ready() {
+    for game in [shared::GameType::PAL3, shared::GameType::PAL3A] {
+        let frames = if game == shared::GameType::PAL3 {
+            [
+                (0., [384., 510., 416., 542.]),
+                (0.0625, [327., 502., 472., 549.]),
+                (0.0625, [192., 484., 608., 568.]),
+                (0.125, [0., 458., 800., 594.]),
+            ]
+        } else {
+            [
+                (0., [0., 600., 800., 728.]),
+                (0.125, [0., 546., 800., 674.]),
+                (0.125, [0., 493., 800., 621.]),
+                (0.125, [0., 472., 800., 600.]),
+            ]
+        };
+        for (width, height, scale, ox) in [(1600, 600, 1., 400.), (400, 300, 0.5, 0.)] {
+            let renderer = Pal3DialogRenderer::create_for_game(
+                ComRc::from_object(TestSprites::default()),
+                game,
+            );
+            let (recorder, ui) = RecordingUiHost::create();
+            recorder.set_display_size(width, height);
+            renderer.set_avatar("JT", "JT00", 0);
+            renderer.begin_dialog();
+            for (index, (dt, bounds)) in frames.into_iter().enumerate() {
+                recorder.calls.borrow_mut().clear();
+                renderer.render_dialog(ui.clone(), "AB一CD二", dt);
+                let ready = index == 3;
+                let text = recorded_text(&recorder);
+                assert_eq!(text, if ready { "AB一CD二" } else { "" });
+                let calls = recorder.calls.borrow();
+                assert_eq!(
+                    calls.iter().any(|call| matches!(
+                        call,
+                        UiCall::ImageRect {
+                            texture_com_id: 77,
+                            ..
+                        }
+                    )),
+                    ready
+                );
+                let panel: Vec<_> = calls
+                    .iter()
+                    .filter_map(|call| match call {
+                        UiCall::ImageRect {
+                            texture_com_id,
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            ..
+                        } if (0..9).any(|tile| {
+                            *texture_com_id
+                                == sprite_id(&format!("/basedata/basedata/ui/flex/dlg{tile}.tga"))
+                        }) || *texture_com_id
+                            == sprite_id("/basedata/basedata/ui/flex/dlg.tga") =>
+                        {
+                            Some([*x0, *y0, *x1, *y1])
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert!(!panel.is_empty());
+                let actual = [
+                    panel.iter().map(|r| r[0]).fold(f32::INFINITY, f32::min),
+                    panel.iter().map(|r| r[1]).fold(f32::INFINITY, f32::min),
+                    panel.iter().map(|r| r[2]).fold(f32::NEG_INFINITY, f32::max),
+                    panel.iter().map(|r| r[3]).fold(f32::NEG_INFINITY, f32::max),
+                ];
+                assert_eq!(
+                    actual,
+                    [
+                        ox + bounds[0] * scale,
+                        bounds[1] * scale,
+                        ox + bounds[2] * scale,
+                        bounds[3] * scale
+                    ]
+                );
+                drop(calls);
+                assert!(
+                    renderer.advance_page(),
+                    "opening input must not skip the first page"
+                );
+            }
+            recorder.calls.borrow_mut().clear();
+            renderer.render_dialog(ui.clone(), "AB一CD二", 0.);
+            assert_eq!(recorded_text(&recorder), "AB一CD二");
+            assert!(!renderer.advance_page());
+        }
+    }
+}
+
+#[test]
+fn explicit_dialog_pages_preserve_color_wrapping_and_reset_without_reopening() {
+    for game in [shared::GameType::PAL3, shared::GameType::PAL3A] {
+        let renderer =
+            Pal3DialogRenderer::create_for_game(ComRc::from_object(TestSprites::default()), game);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        renderer.begin_dialog();
+        renderer.render_dialog(ui.clone(), r"\i甲\p乙\r丙\p", 1.);
+        renderer.render_dialog(ui.clone(), r"\i甲\p乙\r丙\p", 0.);
+        assert!(renderer.advance_page());
+        recorder.calls.borrow_mut().clear();
+        renderer.render_dialog(ui.clone(), r"\i甲\p乙\r丙\p", 0.);
+        assert_eq!(recorded_text(&recorder), "乙丙");
+        let colors: Vec<_> = recorder
+            .calls
+            .borrow()
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::TextAt { b, .. } => Some(*b),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(colors, [0., 1.]);
+        assert!(renderer.advance_page());
+        recorder.calls.borrow_mut().clear();
+        renderer.render_dialog(ui.clone(), r"\i甲\p乙\r丙\p", 0.);
+        assert_eq!(recorded_text(&recorder), "");
+        assert!(!renderer.advance_page());
+
+        renderer.begin_dialog();
+        let capacity = if game == shared::GameType::PAL3 {
+            180
+        } else {
+            136
+        };
+        let text = format!("{}\\p尾", "一".repeat(capacity + 1));
+        renderer.render_dialog(ui.clone(), &text, 1.);
+        recorder.calls.borrow_mut().clear();
+        renderer.render_dialog(ui.clone(), &text, 0.);
+        assert_eq!(recorded_text(&recorder), "一".repeat(capacity));
+        assert!(renderer.advance_page());
+        recorder.calls.borrow_mut().clear();
+        renderer.render_dialog(ui.clone(), &text, 0.);
+        assert_eq!(recorded_text(&recorder), "一");
+        assert!(renderer.advance_page());
+        recorder.calls.borrow_mut().clear();
+        renderer.render_dialog(ui.clone(), &text, 0.);
+        assert_eq!(recorded_text(&recorder), "尾");
+        assert!(!renderer.advance_page());
+    }
+}
+
+#[test]
+fn opening_survives_missing_art_and_bad_deltas_and_keeps_each_games_timed_input_gate() {
+    for game in [shared::GameType::PAL3, shared::GameType::PAL3A] {
+        let renderer = Pal3DialogRenderer::create_for_game(
+            ComRc::from_object(TestSprites {
+                missing_chrome: true,
+            }),
+            game,
+        );
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        renderer.begin_dialog();
+        for dt in [0., -1., f32::NAN, f32::INFINITY] {
+            recorder.calls.borrow_mut().clear();
+            renderer.render_dialog(ui.clone(), "visible fallback", dt);
+            assert_eq!(recorded_text(&recorder), "");
+            assert!(renderer.advance_page());
+        }
+        renderer.render_dialog(ui.clone(), "visible fallback", 1.);
+        assert_eq!(recorded_text(&recorder), "visible fallback");
+        renderer.begin_timed_dialog();
+        assert_eq!(
+            renderer.render_timed_dialog(ui.clone(), "timed", 0.0625, false),
+            -1
+        );
+        assert_eq!(
+            renderer.render_timed_dialog(ui.clone(), "timed", 0.0625, true),
+            if game == shared::GameType::PAL3 {
+                1
+            } else {
+                -1
+            }
+        );
+        renderer.clear_avatar();
+        recorder.calls.borrow_mut().clear();
+        renderer.render_dialog(ui.clone(), "reset", 0.);
+        assert_eq!(recorded_text(&recorder), "reset");
+    }
+}
+
+fn recorded_text(recorder: &RecordingUiHost) -> String {
+    recorder
+        .calls
+        .borrow()
+        .iter()
+        .filter_map(|call| match call {
+            UiCall::TextAt { s, .. } => Some(s.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]

@@ -11,6 +11,68 @@ use super::{
 
 pub const SAVE_SLOT_COUNT: i32 = 36;
 
+pub fn slot_count_for(app_name: &str) -> i32 {
+    if app_name == crate::GameType::PAL3A.app_name() {
+        99
+    } else {
+        SAVE_SLOT_COUNT
+    }
+}
+
+fn selected_slot_in(directory: &Path, count: i32) -> i32 {
+    std::fs::read_to_string(directory.join("last-loaded-slot"))
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(1)
+        .clamp(1, count)
+}
+
+pub fn record_loaded_slot(app_name: &str, slot: i32) -> std::io::Result<()> {
+    record_loaded_slot_in(
+        &crate::ydirs::save_dir().join(app_name).join("Save"),
+        slot,
+        slot_count_for(app_name),
+    )
+}
+
+fn record_loaded_slot_in(directory: &Path, slot: i32, count: i32) -> std::io::Result<()> {
+    if !(1..=count).contains(&slot) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid save slot",
+        ));
+    }
+    std::fs::create_dir_all(directory)?;
+    let path = directory.join("last-loaded-slot");
+    let temporary = directory.join(format!("last-loaded-slot.{}.tmp", std::process::id()));
+    let result = std::fs::write(&temporary, slot.to_string())
+        .and_then(|_| std::fs::rename(&temporary, &path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result
+}
+
+pub fn delete_slot(app_name: &str, slot: i32) -> std::io::Result<()> {
+    if app_name != crate::GameType::PAL3A.app_name() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "deletion is only available for PAL3A",
+        ));
+    }
+    delete_slot_in(&crate::ydirs::save_dir().join(app_name).join("Save"), slot)
+}
+
+fn delete_slot_in(directory: &Path, slot: i32) -> std::io::Result<()> {
+    if !(1..99).contains(&slot) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid or reserved save slot",
+        ));
+    }
+    std::fs::remove_file(directory.join(format!("{slot}.json")))
+}
+
 #[derive(Default)]
 struct Slot {
     status: i32,
@@ -24,6 +86,7 @@ struct Slot {
 
 pub struct Pal3SaveSlots {
     slots: Vec<Slot>,
+    selected: i32,
 }
 
 ComObject_Pal3SaveSlots!(super::Pal3SaveSlots);
@@ -57,7 +120,9 @@ impl Pal3SaveSlots {
         uploader: Option<&SpriteUploader>,
         scene_names: Option<&SceneNames>,
     ) -> ComRc<IPal3SaveSlots> {
-        let slots = (1..=SAVE_SLOT_COUNT)
+        let count = slot_count_for(app_name);
+        let selected = selected_slot_in(directory, count);
+        let slots = (1..=count)
             .map(|index| {
                 let path = directory.join(format!("{index}.json"));
                 match PersistentState::load_from_path(app_name, &path) {
@@ -92,7 +157,7 @@ impl Pal3SaveSlots {
                 }
             })
             .collect();
-        ComRc::from_object(Self { slots })
+        ComRc::from_object(Self { slots, selected })
     }
 
     fn slot(&self, slot: i32) -> Option<&Slot> {
@@ -105,7 +170,10 @@ impl IPal3SaveSlotsImpl for Pal3SaveSlots {
         self.slot(slot).and_then(|s| s.thumbnail.clone())
     }
     fn slot_count(&self) -> i32 {
-        SAVE_SLOT_COUNT
+        self.slots.len() as i32
+    }
+    fn selected_slot(&self) -> i32 {
+        self.selected
     }
     fn status(&self, slot: i32) -> i32 {
         self.slot(slot).map_or(0, |s| s.status)
@@ -183,6 +251,63 @@ fn decode_thumbnail(png: &[u8]) -> Option<image::RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_specific_slots_remember_loaded_selection_and_delete_only_normal_pal3a_slots() {
+        let directory = std::env::temp_dir().join(format!(
+            "pal3-browser-selection-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let pal3 = crate::GameType::PAL3.app_name();
+        let pal3a = crate::GameType::PAL3A.app_name();
+        assert_eq!(selected_slot_in(&directory, 36), 1);
+        record_loaded_slot_in(&directory, 98, 99).unwrap();
+        let snapshot = Pal3SaveSlots::snapshot_in(pal3a, &directory);
+        assert_eq!((snapshot.slot_count(), snapshot.selected_slot()), (99, 98));
+        let snapshot = Pal3SaveSlots::snapshot_in(pal3, &directory);
+        assert_eq!((snapshot.slot_count(), snapshot.selected_slot()), (36, 36));
+        record_loaded_slot_in(&directory, 35, 36).unwrap();
+        assert_eq!(
+            selected_slot_in(&directory, 36),
+            35,
+            "repeated loads replace existing metadata"
+        );
+        assert!(record_loaded_slot_in(&directory, 37, 36).is_err());
+        assert_eq!(selected_slot_in(&directory, 36), 35);
+        for text in ["broken", "-1", "0"] {
+            std::fs::write(directory.join("last-loaded-slot"), text).unwrap();
+            assert_eq!(selected_slot_in(&directory, 36), 1);
+        }
+        for slot in [98, 99] {
+            std::fs::write(directory.join(format!("{slot}.json")), "{}").unwrap();
+        }
+        for slot in [-1, 0, 99, 100] {
+            assert!(delete_slot_in(&directory, slot).is_err());
+        }
+        delete_slot_in(&directory, 98).unwrap();
+        assert!(!directory.join("98.json").exists());
+        assert!(
+            directory.join("99.json").exists(),
+            "the reserved save is never removed"
+        );
+        assert!(
+            delete_slot_in(&directory, 98).is_err(),
+            "missing files are reported as failures"
+        );
+        std::fs::remove_file(directory.join("last-loaded-slot")).unwrap();
+        std::fs::create_dir(directory.join("last-loaded-slot")).unwrap();
+        assert!(record_loaded_slot_in(&directory, 1, 36).is_err());
+        assert!(
+            !directory
+                .join(format!("last-loaded-slot.{}.tmp", std::process::id()))
+                .exists()
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[test]
     fn thumbnails_crop_letterboxing_and_reject_invalid_or_oversized_images() {

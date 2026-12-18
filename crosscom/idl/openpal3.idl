@@ -67,9 +67,11 @@ interface IPal3Service: IUnknown {
     // overlay renders the slot as selectable.
     bool save_slot_exists(int slot);
 
-    // Original PAL3 save browser has 36 slots.
+    // Original browsers: PAL3 has 36 slots; PAL3A has 99.
     int save_slot_count();
     IPal3SaveSlots save_slots();
+    // PAL3A's explicit browser action. Never deletes the reserved final slot.
+    bool delete_save_slot(int slot);
 
     // Load the start-menu BGM from this asset path's game vfs and return
     // it as a generic `IAudioSource` the menu holds and drives
@@ -181,11 +183,20 @@ class Pal3StartMenuDirector: IDirector, IUiLayer {}
 // black, < 0 to white); 0 = no fade.
 [uuid(43092151-4d36-4f85-8268-51aaa24386fc)]
 interface IPal3DialogRenderer: IUnknown {
+    // Reset pagination and start the game's native opening animation.
+    void begin_dialog();
     // Compose the dialog panel (chrome + avatar + click indicator +
     // text) for the current frame. `text` is the markup-bearing dialog
-    // string (`\i`/`\r` colour runs, `\n` line breaks); `dt` advances
-    // the indicator blink.
+    // string (`\i`/`\r` colour runs, `\n` line breaks, `\p` pages);
+    // `dt` advances the opening animation and indicator blink.
     void render_dialog(IUiHost ui, &str text, float dt);
+    void begin_selection();
+    void add_selection(&str text);
+    // Returns a zero-based choice, or -1 while pending.
+    int render_selection(IUiHost ui, bool up, bool down, bool confirm);
+    void begin_timed_dialog();
+    // Returns 1 for acknowledgment, 0 for timeout, or -1 while pending.
+    int render_timed_dialog(IUiHost ui, &str text, float dt, bool acknowledge);
 
     // Paint the scene-transition curtain/fade for the current frame.
     void render_curtain(IUiHost ui);
@@ -194,7 +205,8 @@ interface IPal3DialogRenderer: IUnknown {
     void set_avatar(&str role, &str face, int side);
     // End of a `dlg` beat: drop the current portrait.
     void clear_avatar();
-    // Advance a wrapped text page; false when the current beat is complete.
+    // Advance a text page; opening input is consumed without advancing.
+    // False when the current beat is complete.
     bool advance_page();
     // Set the curtain/fade level (see interface doc).
     void set_curtain(float value);
@@ -214,6 +226,8 @@ class Pal3UiPaint: IAction {}
 [uuid(5545120b-9ef6-439f-a8dd-d6bdcbece1cb)]
 interface IPal3SaveSlots: IUnknown {
     int slot_count();
+    // Last successfully loaded slot, 1-based and clamped to this game's range.
+    int selected_slot();
     // 0 empty, 1 loadable, 2 unreadable/incomplete.
     int status(int slot);
     &str scene(int slot);

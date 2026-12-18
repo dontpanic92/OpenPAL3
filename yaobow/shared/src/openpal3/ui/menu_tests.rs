@@ -77,6 +77,108 @@ impl StatusHarness {
 }
 
 #[test]
+fn system_keyboard_modals_consume_escape_and_block_simultaneous_toolbar_and_audio_input() {
+    let native = StatusHarness::new(Some(menu_data_with_magic()), &[]);
+    native.recorder.set_display_size(800, 600);
+    let c = Canvas::fitted(&native.ui, None).unwrap();
+    let mut menu = Menu {
+        tab: 7,
+        ..Menu::default()
+    };
+    menu.on_open(&native.game);
+    let pointer = |x, y, down, press, release| Pointer {
+        x,
+        y,
+        down,
+        press,
+        release,
+    };
+    menu.keys.confirm = true;
+    assert!(menu.paint(&c, &native.game, pointer(93., 570., true, true, false)));
+    assert_eq!(
+        menu.tab, 7,
+        "opening a notice must not also select a toolbar tab"
+    );
+    assert!(menu.browser.is_modal(), "the initial slot is empty");
+    for (down, press, release) in [(true, true, false), (false, false, true)] {
+        menu.keys.cancel = true;
+        assert!(menu.paint(&c, &native.game, pointer(709., 61., down, press, release)));
+    }
+    assert!(menu.browser.is_modal());
+    assert_eq!(
+        native.game.music_volume(),
+        0.25,
+        "notice captures audio input"
+    );
+    menu.keys.confirm = true;
+    assert!(menu.paint(&c, &native.game, pointer(0., 0., false, false, false)));
+    assert!(!menu.browser.is_modal());
+    menu.browser.saving = true;
+    menu.keys.confirm = true;
+    assert!(menu.paint(&c, &native.game, pointer(0., 0., false, false, false)));
+    assert!(menu.browser.is_modal());
+    menu.keys.cancel = true;
+    assert!(menu.paint(&c, &native.game, pointer(0., 0., false, false, false)));
+    assert!(
+        !menu.browser.is_modal(),
+        "the first Escape cancels confirmation only"
+    );
+    menu.keys.cancel = true;
+    assert!(!menu.paint(&c, &native.game, pointer(0., 0., false, false, false)));
+}
+
+#[test]
+fn menu_escape_cancels_item_target_before_closing_and_does_not_click_through() {
+    let data = Rc::new(menu_data_with_scopes(&[(42, "Medicine", 1)], &[]));
+    let native = StatusHarness::new(Some(data), &[42]);
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu {
+        tab: 1,
+        using_item: 42,
+        native_targeting: true,
+        second_click: true,
+        ..Menu::default()
+    };
+    let before = serde_json::to_value(&*native.state.borrow()).unwrap();
+    menu.keys.cancel = true;
+    assert!(menu.paint(
+        &c,
+        &native.game,
+        Pointer {
+            x: 93.,
+            y: 570.,
+            press: true,
+            release: true,
+            down: false
+        }
+    ));
+    assert_eq!((menu.using_item, menu.tab), (0, 1));
+    assert!(!menu.second_click);
+    assert_eq!(
+        serde_json::to_value(&*native.state.borrow()).unwrap(),
+        before
+    );
+    assert!(
+        !native.recorder.calls.borrow().is_empty(),
+        "cancellation must still paint the menu"
+    );
+    menu.keys.cancel = true;
+    assert!(!menu.paint(
+        &c,
+        &native.game,
+        Pointer {
+            x: 0.,
+            y: 0.,
+            press: false,
+            release: false,
+            down: false
+        }
+    ));
+}
+
+#[test]
 fn pal3a_unavailable_gameplay_keeps_native_menu_read_only() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
@@ -739,9 +841,10 @@ fn system_menu_keeps_slider_capture_and_requires_confirmation_to_return_to_menu(
             if *texture_com_id == sprite_id("ui/GameMainUI/MUIDialog/Normal/Yes1.tga"))));
     assert!(
         !recorder.calls.borrow().iter().any(|call| matches!(call,
-        UiCall::ImageRect { texture_com_id, .. }
+        UiCall::ImageRect { texture_com_id, y0, .. }
             if *texture_com_id == sprite_id("ui/GameMainUI/System/Note1.tga")
-                || *texture_com_id == sprite_id("ui/GameMainUI/System/Note2.tga"))),
+                || (*texture_com_id == sprite_id("ui/GameMainUI/System/Note2.tga")
+                    && *y0 != 40.))),
         "a modal must not hover or press the save row underneath"
     );
     recorder.set_mouse_wheel(-1.0);

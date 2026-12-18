@@ -38,7 +38,7 @@ use shared::openpal3::comdef::{
 use shared::openpal3::dialog::Pal3DialogRenderer;
 use shared::openpal3::directors::AdventureDirector;
 use shared::openpal3::movie_gallery::{MOVIES, MovieUnlocks, Pal3MovieGallery, record_movie};
-use shared::openpal3::save_slots::{Pal3SaveSlots, SAVE_SLOT_COUNT};
+use shared::openpal3::save_slots::{Pal3SaveSlots, record_loaded_slot, slot_count_for};
 use shared::openpal3::states::persistent_state::PersistentState;
 use shared::openpal3::ui::{Pal3StartMenuDirector, Pal3StatusRenderer};
 use shared::openpal3::ui_atlas::{AtlasManifest, Pal3UiAtlas};
@@ -150,7 +150,7 @@ impl Pal3Service {
              YaobowApplicationLoader must call Pal3Service::set_texture_cache at boot.",
         );
         let sprites = SpriteService::create(asset_mgr.vfs_rc(), texture_cache);
-        Pal3DialogRenderer::create(sprites)
+        Pal3DialogRenderer::create_for_game(sprites, asset_mgr.game())
     }
 
     fn build_status_renderer(&self, asset_mgr: Rc<AssetManager>) -> ComRc<IPal3StatusRenderer> {
@@ -162,7 +162,13 @@ impl Pal3Service {
         let atlas = self
             .build_ui_atlas(asset_mgr)
             .expect("Pal3Service::build_status_renderer: failed to build UI atlas");
-        Pal3StatusRenderer::create(sprites, atlas)
+        Pal3StatusRenderer::create_with_input(
+            sprites,
+            atlas,
+            Some(radiance_scripting::services::InputService::create(
+                self.input_engine_for_director(),
+            )),
+        )
     }
 
     /// Build the PAL3 `UI_opt.tli` atlas adapter for a given adventure
@@ -551,7 +557,7 @@ impl IPal3ServiceImpl for Pal3Service {
     }
 
     fn load_adventure_director(&self, asset_path: &str, slot: i32) -> Option<ComRc<IDirector>> {
-        if !(1..=SAVE_SLOT_COUNT).contains(&slot) {
+        if !(1..=self.save_slot_count()).contains(&slot) {
             return None;
         }
         let asset_mgr = self.asset_manager_for(asset_path);
@@ -593,18 +599,21 @@ impl IPal3ServiceImpl for Pal3Service {
         if let Some(cache) = self.texture_cache.borrow().as_ref() {
             adv.sce_vm().state().install_menu_preview(cache.clone());
         }
+        if let Err(error) = record_loaded_slot(self.last_game.get().app_name(), slot) {
+            log::warn!("Failed to remember loaded save slot: {error}");
+        }
         Some(ComRc::<IDirector>::from_object(adv))
     }
 
     fn save_slot_exists(&self, slot: i32) -> bool {
-        if slot < 1 || slot > SAVE_SLOT_COUNT {
+        if slot < 1 || slot > self.save_slot_count() {
             return false;
         }
         PersistentState::try_load(self.last_game.get().app_name(), slot).is_ok()
     }
 
     fn save_slot_count(&self) -> i32 {
-        SAVE_SLOT_COUNT
+        slot_count_for(self.last_game.get().app_name())
     }
 
     fn save_slots(&self) -> ComRc<shared::openpal3::comdef::IPal3SaveSlots> {
@@ -618,6 +627,16 @@ impl IPal3ServiceImpl for Pal3Service {
             self.thumbnail_uploader.borrow().as_ref(),
             scene_names.as_deref(),
         )
+    }
+
+    fn delete_save_slot(&self, slot: i32) -> bool {
+        match shared::openpal3::save_slots::delete_slot(self.last_game.get().app_name(), slot) {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("Failed to delete save slot {slot}: {error}");
+                false
+            }
+        }
     }
 
     fn load_menu_bgm(&self, asset_path: &str) -> Option<ComRc<IAudioSource>> {

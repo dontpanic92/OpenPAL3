@@ -581,7 +581,8 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn save_slot(&self, slot: i32) -> bool {
-        if !self.available() || !(1..=super::save_slots::SAVE_SLOT_COUNT).contains(&slot) {
+        let count = super::save_slots::slot_count_for(self.state.borrow().app_name());
+        if !self.available() || !(1..=count).contains(&slot) {
             return false;
         }
         let state = self.state.borrow();
@@ -598,7 +599,8 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn request_load(&self, slot: i32) -> bool {
-        if !self.available() || !(1..=super::save_slots::SAVE_SLOT_COUNT).contains(&slot) {
+        let count = super::save_slots::slot_count_for(self.state.borrow().app_name());
+        if !self.available() || !(1..=count).contains(&slot) {
             return false;
         }
         if PersistentState::try_load(self.state.borrow().app_name(), slot).is_err() {

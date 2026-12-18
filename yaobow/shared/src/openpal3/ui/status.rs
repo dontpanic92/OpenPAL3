@@ -2,12 +2,13 @@ use std::cell::{Cell, RefCell};
 
 use crosscom::ComRc;
 use radiance::comdef::IUiHost;
-use radiance_scripting::comdef::services::{ISprite, ISpriteService};
+use radiance_scripting::comdef::services::{IInputService, ISprite, ISpriteService};
 
 use super::{
     canvas::{Canvas, Pointer},
     loading::LoadingScreen,
     menu::{Menu, description_lines, resource_fraction},
+    save_load::BrowserKeys,
 };
 use crate::openpal3::comdef::{
     IPal3MenuState, IPal3StatusRenderer, IPal3StatusRendererImpl, IPal3UiAtlas,
@@ -26,6 +27,7 @@ pub struct Pal3StatusRenderer {
     menu_open: Cell<bool>,
     prev_down: Cell<bool>,
     menu_needs_refresh: Cell<bool>,
+    input: Option<ComRc<IInputService>>,
 }
 
 ComObject_Pal3StatusRenderer!(super::Pal3StatusRenderer);
@@ -34,6 +36,14 @@ impl Pal3StatusRenderer {
     pub fn create(
         sprites: ComRc<ISpriteService>,
         atlas: ComRc<IPal3UiAtlas>,
+    ) -> ComRc<IPal3StatusRenderer> {
+        Self::create_with_input(sprites, atlas, None)
+    }
+
+    pub fn create_with_input(
+        sprites: ComRc<ISpriteService>,
+        atlas: ComRc<IPal3UiAtlas>,
+        input: Option<ComRc<IInputService>>,
     ) -> ComRc<IPal3StatusRenderer> {
         let face = "/basedata/basedata/ui/scene/face/";
         ComRc::from_object(Self {
@@ -55,6 +65,7 @@ impl Pal3StatusRenderer {
             menu_open: Cell::new(false),
             prev_down: Cell::new(false),
             menu_needs_refresh: Cell::new(false),
+            input,
         })
     }
 }
@@ -138,6 +149,11 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 self.menu_needs_refresh.set(false);
             } else if let Some(c) = Canvas::fitted(&ui, Some(&self.atlas)) {
                 let mut menu = self.menu.borrow_mut();
+                menu.keys = self
+                    .input
+                    .as_ref()
+                    .map(BrowserKeys::read)
+                    .unwrap_or_default();
                 menu.tick(ui.time_milliseconds(), down);
                 let stay = menu.paint(
                     &c,

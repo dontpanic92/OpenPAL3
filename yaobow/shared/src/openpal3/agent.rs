@@ -263,11 +263,17 @@ fn handle_save_slot(ctx: &Pal3DispatchCtx, params: SlotParams) -> AgentResponse 
             "no active adventure director — cannot save without an in-progress playthrough",
         ));
     };
-    if !(1..=super::save_slots::SAVE_SLOT_COUNT).contains(&params.slot) {
+    let count = super::save_slots::slot_count_for(
+        director
+            .sce_vm()
+            .global_state()
+            .persistent_state()
+            .app_name(),
+    );
+    if !(1..=count).contains(&params.slot) {
         return AgentResponse::err(AgentError::bad_request(format!(
             "PAL3 save slot must be in 1..={}, got {}",
-            super::save_slots::SAVE_SLOT_COUNT,
-            params.slot
+            count, params.slot
         )));
     }
     if director.sce_vm().is_busy() {

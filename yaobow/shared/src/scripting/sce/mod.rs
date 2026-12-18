@@ -10,7 +10,7 @@ use imgui::Ui;
 use radiance::{
     audio::AudioEngine,
     comdef::{IEntityExt, ISceneExt, ISceneManager},
-    input::InputEngine,
+    input::{InputEngine, Key},
     math::{Mat44, Vec3},
     radiance::UiManager,
 };
@@ -408,6 +408,10 @@ impl SceState {
             .try_call_proc_by_name(proc_name, &mut self.global_state);
     }
 
+    pub fn begin_dialog(&self) {
+        self.dialog_renderer.begin_dialog();
+    }
+
     /// Compose the dialog panel for this frame: drive the renderer's
     /// `render_dialog` with the markup-bearing `text` inside a mid-frame
     /// imgui scope. Mirrors the legacy `DialogBox::draw`.
@@ -420,6 +424,48 @@ impl SceState {
 
     pub fn advance_dialog_page(&self) -> bool {
         self.dialog_renderer.advance_page()
+    }
+
+    pub fn begin_dialog_selection(&self, lines: &[String]) {
+        self.dialog_renderer.begin_selection();
+        for line in lines {
+            self.dialog_renderer.add_selection(line);
+        }
+    }
+
+    pub fn render_dialog_selection(&self) -> i32 {
+        let renderer = self.dialog_renderer.clone();
+        let up = self.input().get_key_state(Key::Up).pressed();
+        let down = self.input().get_key_state(Key::Down).pressed();
+        let confirm_key = if self.asset_mgr.game() == crate::GameType::PAL3A {
+            Key::Space
+        } else {
+            Key::Enter
+        };
+        let confirm = self.input().get_key_state(confirm_key).pressed();
+        self.ui
+            .with_ui_host(|ui| renderer.render_selection(ui.clone(), up, down, confirm))
+            .unwrap_or(-1)
+    }
+
+    pub fn begin_timed_dialog(&self) {
+        self.dialog_renderer.begin_timed_dialog();
+    }
+
+    pub fn render_timed_dialog(&self, text: &str, dt: f32, accept_input: bool) -> i32 {
+        let acknowledge = self.input().get_key_state(Key::Space).pressed()
+            || self.input().get_key_state(Key::GamePadEast).pressed()
+            || self.input().get_key_state(Key::GamePadSouth).pressed();
+        self.ui
+            .with_ui_host(|ui| {
+                self.dialog_renderer.render_timed_dialog(
+                    ui.clone(),
+                    text,
+                    dt,
+                    accept_input && (acknowledge || ui.mouse_clicked(0)),
+                )
+            })
+            .unwrap_or(-1)
     }
 
     /// Paint the scene-transition curtain/fade for this frame from the
