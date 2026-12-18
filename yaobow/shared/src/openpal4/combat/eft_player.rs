@@ -755,8 +755,7 @@ impl EftCombatPlayer {
 
     /// Plays a non-blocking, looping tagged `.eft` script (replacing any existing
     /// instance with the same `tag`). Used for persistent UI/selection markers
-    /// such as `pick.eft` and `OM03.eft` (`pal4_dump.exe` `0x52b354` / `0x52b3fb`)
-    /// and per-actor status/weapon auras (`0x52e450`, `0x529d44`).
+    /// such as `pick.eft` and per-actor status/weapon auras.
     pub fn play_looping_tagged(
         &mut self,
         tag: &str,
@@ -777,6 +776,33 @@ impl EftCombatPlayer {
             scene,
             loader,
         )
+    }
+
+    /// Play once without a fallback timeout for indefinite tasks owned by the caller.
+    pub(crate) fn play_owner_managed_tagged(
+        &mut self,
+        tag: &str,
+        effect_name: &str,
+        anchor_pos: Vec3,
+        target_pos: Vec3,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.stop_tag(tag);
+        if !self.play_internal(
+            Some(tag),
+            effect_name,
+            anchor_pos,
+            target_pos,
+            true,
+            false,
+            scene,
+            loader,
+        ) {
+            return false;
+        }
+        self.active.last_mut().unwrap().duration = f32::INFINITY;
+        true
     }
 
     /// Updates the anchor position of all active instances matching `tag`.

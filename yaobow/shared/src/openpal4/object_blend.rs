@@ -976,6 +976,41 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_om03_cursor_remains_visible_until_its_owner_stops_it() {
+        use crate::openpal4::combat::eft_player::EftCombatPlayer;
+        use radiance::{
+            math::Vec3,
+            scene::{CoreScene, ISceneExt},
+        };
+
+        let (_, loader) = original_eft_test_loader();
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let position = Vec3::new(0., 20., 0.);
+        assert!(
+            player
+                .play_owner_managed_tagged("cursor", "OM03", position, position, &scene, &loader,)
+        );
+        scene.load();
+        player.update(0.);
+        let cursor = scene
+            .root_entities()
+            .into_iter()
+            .find(|entity| entity.name() == "eft_OM03")
+            .unwrap();
+        assert!(cursor.visible());
+        assert!(!player.has_blocking_effect());
+
+        player.update(60.);
+        assert!(cursor.visible() && player.has_tag("cursor"));
+
+        player.stop_tag("cursor");
+        assert!(!cursor.visible() && !player.has_tag("cursor"));
+        scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_m17_callback_models_support_native_color_without_changing_shared_materials() {
         use crate::loaders::{
             Pal4TextureResolver,

@@ -8331,6 +8331,16 @@ the child lifecycle steps. This does not establish top-level scene,
 script VM, and effect manager frame order or native pool allocation
 order.
 
+The target cursor `OM03` is a verified owner-managed case. Highlight
+setup (`0x0052b3fb` → `0x0062fcf0`) passes repeat count 1, but the
+shipped effect's sole Show task has expectation -1. It stays visible
+without restarting until deselection stops its handle at actor `+0x35c`
+(`0x0052b45b`). An original call-site probe also found that deselection
+drains the separate `pick` handle at `+0x354` first; that separate drain
+is not implied by the cursor fix. Yaobow now starts `OM03` once as a
+nonblocking effect and bypasses the estimated timeout while its owner
+holds it.
+
 The original adventure callback (`0x0058e0d0`) ticks `palScriptExe`
 (`0x0058e0e4`) and dispatches `TimeScript` (`0x0058e0f5`) before its
 conditional scene update (`0x0058e13f`). `TimeScript` accumulates time

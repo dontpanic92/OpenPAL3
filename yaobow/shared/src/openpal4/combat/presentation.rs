@@ -501,7 +501,7 @@ pub struct CombatPresentation {
     pending_hit_cues: Vec<PendingHitCue>,
     target_ring: Option<ComRc<IEntity>>,
     highlighted_target: Option<CombatantId>,
-    /// Combatant currently owning the looping native `pick.eft` + `OM03.eft` target markers.
+    /// Combatant currently owning the `pick.eft` + `OM03.eft` target markers.
     highlighted_eft_target: Option<CombatantId>,
     /// Active command-input party member driving `CA15..CA18` (`re_start_ui_control` `0x53cdf0`).
     ui_control_actor: Option<CombatantId>,
@@ -2589,8 +2589,6 @@ impl CombatPresentation {
         let cursor_pos = native_target_cursor_pos(pos, DEFAULT_ACTOR_HEAD_HEIGHT);
         if self.highlighted_eft_target != Some(target_id) {
             self.highlighted_eft_target = Some(target_id);
-            // Original PAL4 `cbActor::setHighlighted` (`pal4_dump.exe` `0x52b354` & `0x52b3fb`):
-            // plays looping `pick.eft` at target root and `OM03.eft` at `y + height + 20.0`.
             let _ = self.eft_player.play_looping_tagged(
                 TARGET_PICK_TAG,
                 "pick",
@@ -2599,7 +2597,8 @@ impl CombatPresentation {
                 &self.scene,
                 &self.loader,
             );
-            let _ = self.eft_player.play_looping_tagged(
+            // The native cursor uses one repeat and an indefinite Show; deselection stops it.
+            let _ = self.eft_player.play_owner_managed_tagged(
                 TARGET_CURSOR_TAG,
                 "OM03",
                 cursor_pos,
