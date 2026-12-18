@@ -2480,6 +2480,22 @@ fn update_instance(
                     }
                     continue;
                 }
+                let finite_group = !sub.task_clocks.is_empty()
+                    && !sub.effect.tasks.iter().any(task_runs_until_stopped);
+                // Native groups count only tasks already complete at the start of the poll.
+                if finite_group
+                    && sub.drain.is_none()
+                    && sub
+                        .task_clocks
+                        .iter()
+                        .all(|clock| clock.finished_at.is_some())
+                    && !has_draining_children(sub)
+                {
+                    stop_instance_cameras(sub, out.active_camera);
+                    hide_instance(sub);
+                    sub.prepared = false;
+                    continue;
+                }
                 let camera_start = out.camera_writes.len();
                 update_instance(
                     sub,
@@ -2489,7 +2505,8 @@ fn update_instance(
                     out,
                     Some((&object_local, &object_frame)),
                 );
-                if sub.drain.is_none()
+                if !finite_group
+                    && sub.drain.is_none()
                     && (!sub.looping || sub.duration > 0.0)
                     && sub.age >= sub.duration
                     && tasks_allow_retirement(sub)
@@ -5352,7 +5369,7 @@ mod tests {
                 object_index: 0,
                 wait_mode: 2,
                 wait_time: 0.0,
-                expect_time: 0.0,
+                expect_time: 2.0,
                 kind: EftTaskKind::ShowObj,
             }],
             targets: vec![],
@@ -5586,8 +5603,10 @@ mod tests {
         let parent = &mut player.active[0];
         parent.camera_allowed = false;
         let child = parent.objects[0].sub_instance.as_deref_mut().unwrap();
-        Rc::make_mut(&mut child.effect).camera_start = 0.5;
-        child.duration = 0.5;
+        let definition = Rc::make_mut(&mut child.effect);
+        definition.camera_start = 0.5;
+        definition.tasks[0].expect_time = 0.0;
+        child.duration = 10.0; // A finite group must not wait for this estimate.
         child.camera_allowed =
             sample_camera_permission(child.effect.camera_start, &mut random.state());
         assert_eq!(*random.state(), 0x0029e2c0); // load
@@ -5601,17 +5620,20 @@ mod tests {
                 .camera_allowed
         );
         assert_eq!(random.script_integer(0, 100), 67);
-        player.update(0.25); // duplicate Play, then child finishes
+        player.update(0.25); // duplicate Play, then the last task finishes
         assert_eq!(*random.state(), 0xc823f683);
-        assert!(player.collect_sprites().is_empty());
+        assert_eq!(player.collect_sprites().len(), 1);
 
         random.tick_seeded_range(1.0, 1.0);
+        player.update(0.125); // completion poll tears down the group without drawing
+        assert_eq!(*random.state(), 0x18be873a);
+        assert!(player.collect_sprites().is_empty());
         player.update(0.125); // loop prepares, but does not publish child output yet
         assert_eq!(*random.state(), 0xe7847115);
         assert!(player.collect_sprites().is_empty());
         player.update(0.125);
         assert_eq!(player.collect_sprites().len(), 1);
-        player.update(0.25); // Stop unloads without drawing
+        player.update(0.125); // Stop unloads without drawing
         assert_eq!(*random.state(), 0xe7847115);
         assert!(player.collect_sprites().is_empty());
 

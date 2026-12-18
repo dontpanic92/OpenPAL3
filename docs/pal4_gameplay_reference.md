@@ -8304,7 +8304,13 @@ active both skip the draw. Stop (`0x0060fdb2`) and natural completion
 (`0x00629c7e`) tear down the group without drawing. Explicit Play after
 Stop prepares synchronously (`0x0060fcc1`), whereas a looping child
 prepares on its **next object update** (`0x0060faf9`) and does not advance
-the new group on that update. An enclosing effect reset can also
+the new group on that update. The group counts only tasks already
+finished at the start of its poll (`0x005ec0f2`): a finite embedded
+child keeps its objects for the tick that finishes the last task,
+tears down on the next tick, and prepares on the following tick if
+looping. Yaobow now uses this poll for finite embedded groups instead
+of a duration estimate; top-level combat and indefinite ownership
+remain separate. An enclosing effect reset can also
 re-prepare the child through its reset virtual (`0x0060f9d4`). Each
 preparation applies the child's authored `CameraStart` draw even though
 Play subsequently copies the parent's permission. Native callback
