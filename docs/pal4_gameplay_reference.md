@@ -8261,6 +8261,16 @@ rotation. The camera rig therefore keeps its authored orientation rather
 than facing the actor's current heading. All three shipped tracks use
 the target reference `[8, 0, 156]`.
 
+Running the native pipeline (`0x0056a7a0`) with task factories and
+queue insertion stubbed produced `Dead`, `DeadEffect`, and `FadeOff`
+without an assigned effect. A nonempty assignment inserted `FinalHit`
+between `Dead` and `DeadEffect`; this branch tests monster metadata,
+not whether the monster was the last enemy. `cbFinalHitTask` starts
+the effect and waits for that effect's completion (`0x0055ac83`,
+`0x0055acd0`); it does not set a separate time scale. CA43–CA45 contain
+camera tasks, while `EFF6` does not. Yaobow no longer overlays a
+generic last-knockout close-up, shake, flash, or slow-motion timer.
+
 The manager updates root task groups (`0x0062f451` → `0x00630e50`)
 before the camera-object pass (`0x0062f484` → `0x00631350`). Camera
 Start removes the old registration and appends the camera to the class
@@ -8583,7 +8593,7 @@ The QuickAttack start path creates the physical strike
 (`0x005645b0`), and the joint event's subscribers are a no-op and
 the settlement counter (`0x0057a850`, `0x00573a70`). Yaobow retains
 its joint hint and hit cues without adding a camera cut or shake.
-Spell, stunt and finishing-hit cameras remain separate investigations.
+Spell and stunt cameras remain separate investigations.
 
 Deselection detaches `pick` at its last world frame (`0x00639b60`).
 The root destroys its tasks, recursively drains `pick_1`, and immediately

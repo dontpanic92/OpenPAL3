@@ -131,7 +131,6 @@ pub struct CombatVfxBurst {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CinematicShot {
-    Melee,
     SpellCast,
     StuntDramatic,
     Summon,
@@ -578,9 +577,6 @@ pub struct CombatPresentation {
     cam_focus_timer: f32,
     cam_shake_timer: f32,
     cam_shake_intensity: f32,
-    /// Dramatic slow-motion timer (`cbFinalHitTask`, `pal4_dump.exe` `0x55ab40`)
-    /// triggered when the final surviving enemy takes the killing blow.
-    final_hit_timer: f32,
     pub(crate) elapsed: f32,
     sfx_ring: Vec<Box<dyn AudioMemorySource>>,
     pub popups: Vec<CombatPopup>,
@@ -654,7 +650,6 @@ impl CombatPresentation {
             cam_focus_timer: 0.0,
             cam_shake_timer: 0.0,
             cam_shake_intensity: 0.0,
-            final_hit_timer: 0.0,
             elapsed: 0.0,
             sfx_ring: Vec::new(),
             popups: Vec::new(),
@@ -1821,22 +1816,13 @@ impl CombatPresentation {
                         }
                         self.play_authored_eft("EFF6", *id, Some(*id));
                         self.play_sfx_first(&["WD01", "WD02", "WA14"]);
-                        if sim.alive_ids(CombatSide::Enemy).is_empty() {
-                            // Final surviving enemy fell: trigger `cbFinalHitTask` slow-motion
-                            // emphasis + close-up impact camera before Victory settlement.
-                            self.final_hit_timer = 0.65;
-                            self.focus_cinematic_shot(CinematicShot::Melee, *id, Some(*id), 0.75);
-                            self.screen_flash = Some(([1.0, 0.96, 0.88, 0.28], 0.25));
-                            self.cam_shake_timer = 0.30;
-                            self.cam_shake_intensity = 9.0;
-                        }
                     }
                 }
                 CombatEvent::BattleEnded { outcome } => {
                     self.sync_ui_control_camera(None);
                     // Victory/Defeat presentation (`CA47.eft`, `Z14`/`Z15`, ending banner) is
                     // deferred to `on_battle_ending()` once the killing-blow animation and
-                    // `cbFinalHitTask` slow-motion finish (`!is_action_busy()`). Fled skips
+                    // authored effects finish (`!is_action_busy()`). Fled skips
                     // `BattleDirectorPhase::Ending`, so show its banner immediately.
                     if *outcome == super::state::BattleOutcome::Fled {
                         self.show_action_banner("成功撤退", 3.0);
@@ -1949,7 +1935,6 @@ impl CombatPresentation {
     /// an active `.eft`/3D skill VFX is still playing.
     pub fn is_action_busy(&self) -> bool {
         if self.entry_fade > 0.05
-            || self.final_hit_timer > 0.0
             || !self.pending_hit_cues.is_empty()
             || self.eft_player.has_blocking_effect()
         {
@@ -1965,20 +1950,9 @@ impl CombatPresentation {
 
     pub fn update(&mut self, delta_sec: f32, ending: bool, sim: &BattleSimulation) {
         let raw_dt = delta_sec.clamp(0.0, 0.1);
-        let in_final_hit = self.final_hit_timer > 0.0;
-        if in_final_hit {
-            self.final_hit_timer = (self.final_hit_timer - raw_dt).max(0.0);
-        }
         // Slow down presentation motion during an active `.eft` `SlowMotionTask`
-        // (`Attr_Task_SlowMotion_ScaleTime`), falling back to `0.35` during
-        // `cbFinalHitTask` killing-blow emphasis when no authored scale is active.
-        let dt = if let Some(eft_scale) = self.eft_player.active_time_scale {
-            raw_dt * eft_scale
-        } else if in_final_hit {
-            raw_dt * 0.35
-        } else {
-            raw_dt
-        };
+        // (`Attr_Task_SlowMotion_ScaleTime`).
+        let dt = raw_dt * self.eft_player.active_time_scale.unwrap_or(1.0);
         self.elapsed += dt;
         if self.entry_fade > 0.0 {
             self.entry_fade = (self.entry_fade - raw_dt * 2.2).max(0.0);
@@ -3168,7 +3142,6 @@ impl CombatPresentation {
             Vec3::new(a_pos.x, 42.0, a_pos.z)
         };
         let (cam_pos, cam_target) = match shot {
-            CinematicShot::Melee => (Vec3::new(mid.x + 120.0, 118.0, mid.z + 205.0), mid),
             CinematicShot::SpellCast => (
                 // Low dramatic close-up orbiting the caster looking slightly upward.
                 Vec3::new(a_pos.x - 75.0, 68.0, a_pos.z + 135.0),
@@ -4818,6 +4791,61 @@ mod tests {
                 assert_eq!(presentation.cam_focus_timer, 0.0);
                 assert_eq!(presentation.cam_shake_timer, 0.0);
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn last_enemy_knockout_only_uses_the_authored_final_hit_camera() {
+        use super::super::catalog::MonsterDefinition;
+        use super::super::state::{BattleConfig, Combatant};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        for effect in ["", "CA45"] {
+            let def = MonsterDefinition {
+                id: 2,
+                model: "101".into(),
+                eff_final_hit: effect.into(),
+                ..Default::default()
+            };
+            let mut player = Combatant::from_monster(0, 0, &def, 0.0);
+            player.side = CombatSide::Player;
+            let mut enemy = Combatant::from_monster(1, 0, &def, 0.0);
+            enemy.hp = 1;
+            let mut catalog = CombatCatalog::default();
+            catalog.monsters.insert(def.id, def);
+            let catalog = Rc::new(catalog);
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                catalog.clone(),
+                vec![player, enemy],
+                BattleConfig {
+                    camera: Some("missing_test_intro".into()),
+                    ..Default::default()
+                },
+            );
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            let mut events = Vec::new();
+            assert!(sim.apply_damage(1, 1, Some(0), &mut events));
+            assert!(sim.alive_ids(CombatSide::Enemy).is_empty());
+            pres.on_events(&events, &sim, &catalog);
+            assert_eq!(pres.cam_focus_timer, 0.0);
+            assert_eq!(pres.cam_shake_timer, 0.0);
+            assert!(pres.screen_flash.is_none());
+            assert_eq!(
+                pres.eft_player.active_count(),
+                1 + usize::from(!effect.is_empty())
+            );
+            let before = pres.elapsed;
+            pres.update(0.1, false, &sim);
+            assert!((pres.elapsed - before - 0.1).abs() < 1e-6);
+            let camera_started = (0..20).any(|_| {
+                pres.eft_player.update(0.1);
+                pres.eft_player.active_camera.is_some()
+            });
+            assert_eq!(camera_started, !effect.is_empty());
         }
     }
 
