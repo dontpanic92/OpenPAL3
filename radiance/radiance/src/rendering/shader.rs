@@ -57,6 +57,10 @@ pub enum ShaderProgram {
     /// Requires `POSITION | NORMAL | TEXCOORD`. Lives under `shaders/openpal3/`.
     Pal3Geom,
 
+    /// PAL3 baked POL geometry with native texture-stage modulation and coverage.
+    #[cfg(vulkan)]
+    Pal3Lightmap,
+
     /// PAL3 static prop shader (CVD items) — ambient-only (`gfxscript/geom.gbf`
     /// no-light pass): texture × scene ambient, no per-vertex directional term.
     /// Keeps CVD props evenly dim instead of split bright/dark. Requires

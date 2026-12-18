@@ -6,6 +6,8 @@ use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{IEntity, IStaticMeshComponent};
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::{Mat44, Vec3};
+#[cfg(vulkan)]
+use radiance::rendering::{AlphaKind, ShaderProgram};
 use radiance::rendering::{
     BlendMode, ComponentFactory, LightMapMaterialDef, MaterialDef, Pal3ActorMaterialDef,
     Pal3GeomMaterialDef, SimpleMaterialDef,
@@ -20,6 +22,46 @@ use std::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_baked_pol_materials_route_to_native_coverage_and_blend() {
+        use radiance::rendering::{AddressMode, DepthMode};
+
+        for root in ["PAL3_ASSET_PATH", "PAL3A_ASSET_PATH"] {
+            let vfs = packfs::init_virtual_fs(std::env::var(root).unwrap(), None);
+            let (geometry, _, _) = load_pol_model(&vfs, "/scene/m01/2/2.pol").unwrap();
+            let mut passes = [0; 3];
+            for g in &geometry {
+                let material = &g.material;
+                if material.program() != ShaderProgram::Pal3Lightmap {
+                    continue;
+                }
+                assert_eq!(material.samplers()[0].address_u, AddressMode::Clamp);
+                assert_eq!(material.samplers()[1].address_u, AddressMode::Repeat);
+                match material.blend() {
+                    BlendMode::Opaque => passes[0] += 1,
+                    BlendMode::AlphaTest => {
+                        assert_eq!(material.params().alpha_ref, 245. / 255.);
+                        assert_eq!(material.depth(), DepthMode::TestWrite);
+                        passes[1] += 1;
+                    }
+                    BlendMode::AlphaBlend => {
+                        assert_eq!(material.params().alpha_ref, 0.);
+                        assert_eq!(material.depth(), DepthMode::TestOnly);
+                        passes[2] += 1;
+                    }
+                    _ => panic!("unexpected baked pass for {root}"),
+                }
+            }
+            assert!(
+                passes.into_iter().all(|count| count > 0),
+                "{root}: {passes:?}"
+            );
+            assert!(passes[2] <= passes[1], "{root}: {passes:?}");
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3_POL_CACHE_ORACLE from local original POL loading"]
@@ -190,25 +232,37 @@ fn load_pol_model<P: AsRef<Path>>(
     let mut geometries = vec![];
     for mesh in &pol.meshes {
         for material in &mesh.material_info {
-            // Single-texture POL surfaces carry no baked lightmap, so — like
-            // the original engine — they are shaded by the scene's dynamic
-            // `.lgt` lights (see `load_material`). Those need per-vertex
-            // normals; multi-texture (lightmapped) surfaces keep the baked
-            // path and omit normals so the lightmap pipeline's vertex layout
-            // is unchanged.
+            // Only the current unbaked pipeline consumes vertex normals.
             let lit = material.texture_count == 1;
-            let geometry = create_geometry(
-                &mesh.vertices,
-                &material.triangles,
-                load_material(&material, vfs, path.as_ref()),
-                lit,
-            );
+            let material_def = load_material(material, vfs, path.as_ref());
+            let geometry = create_geometry(&mesh.vertices, &material.triangles, material_def, lit);
 
+            #[cfg(vulkan)]
+            let blended = baked_alpha_blend_pass(&geometry);
             geometries.push(geometry);
+            #[cfg(vulkan)]
+            geometries.extend(blended);
         }
     }
 
     Ok((geometries, bounds, script_box))
+}
+
+#[cfg(vulkan)]
+fn baked_alpha_blend_pass(coverage: &Geometry) -> Option<Geometry> {
+    if coverage.material.program() != ShaderProgram::Pal3Lightmap
+        || coverage.material.blend() != BlendMode::AlphaTest
+        || coverage
+            .material
+            .textures()
+            .iter()
+            .all(|t| t.alpha_kind() == AlphaKind::Opaque)
+    {
+        return None;
+    }
+    let mut blended = coverage.clone();
+    blended.material = blended.material.with_blend(BlendMode::AlphaBlend);
+    Some(blended)
 }
 
 pub(crate) fn load_battle_weapon(
@@ -268,9 +322,24 @@ fn load_material<P: AsRef<Path>>(material: &PolMaterialInfo, vfs: &MiniFs, path:
         })
         .collect();
 
-    // PAL3 `.pol` materials carry `use_alpha`: 0 means the surface is
-    // fully opaque (no cutout, no blending), non-zero means the legacy
-    // alpha-test path (cutout against `MaterialParams::alpha_ref`).
+    #[cfg(vulkan)]
+    if let [atlas, diffuse] = texture_paths.as_slice()
+        && material.use_alpha <= 1
+    {
+        let baked = LightMapMaterialDef::create_pal3(
+            [atlas.to_str().unwrap(), diffuse.to_str().unwrap()],
+            |name| vfs.open(name).ok(),
+        );
+        if material.use_alpha == 1 {
+            // geom_t_1M: depth-writing coverage first, then strict LESS
+            // blends the remaining texels without writing depth.
+            let mut params = *baked.params();
+            params.alpha_ref = 245. / 255.;
+            return baked.with_blend(BlendMode::AlphaTest).with_params(params);
+        }
+        return baked;
+    }
+
     let blend = if material.use_alpha == 0 {
         BlendMode::Opaque
     } else {

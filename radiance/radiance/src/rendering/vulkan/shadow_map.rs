@@ -433,7 +433,7 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
         ShaderProgram::TexturedNoLight | ShaderProgram::Pal5Water => {
             VertexComponents::POSITION | VertexComponents::TEXCOORD
         }
-        ShaderProgram::TexturedLightmap => {
+        ShaderProgram::TexturedLightmap | ShaderProgram::Pal3Lightmap => {
             VertexComponents::POSITION | VertexComponents::TEXCOORD | VertexComponents::TEXCOORD2
         }
         ShaderProgram::TexturedDualUv => {

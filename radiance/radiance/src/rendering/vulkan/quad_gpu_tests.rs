@@ -128,6 +128,12 @@ fn dual_uv_gpu_preserves_mask_lighting_and_read_only_scene_depth() {
 
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
+fn pal3_baked_pol_gpu_clamps_atlas_and_separates_coverage_from_blending() {
+    check_quad_gpu(None, Some(ShaderProgram::Pal3Lightmap));
+}
+
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
 fn pal5_title_gpu_matches_vertex_gloss_skin_ambient_and_light_aligned_normals() {
     check_quad_gpu(None, Some(ShaderProgram::Pal5TitleLit));
 }
@@ -270,6 +276,17 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
         }
         if opacity == Some(ShaderProgram::TexturedDualUv) {
             check_dual_uv(
+                &device,
+                &allocator,
+                &runner,
+                &descriptors,
+                &manager,
+                &shaders,
+                &mut textures,
+                &mut target,
+            );
+        } else if opacity == Some(ShaderProgram::Pal3Lightmap) {
+            check_pal3_baked_pol(
                 &device,
                 &allocator,
                 &runner,
@@ -1133,6 +1150,151 @@ impl QuadReadback<'_> {
         self.readback
             .read_into_vec((self.extent.width * self.extent.height * 4) as usize)
     }
+}
+
+fn check_pal3_baked_pol(
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+    target: &mut QuadReadback<'_>,
+) {
+    use crate::{
+        comdef::IEntityExt, math::Mat44, rendering::LightMapMaterialDef, scene::CoreEntity,
+    };
+    use image::{DynamicImage, ImageFormat, RgbaImage};
+    use std::io::Cursor;
+
+    let base = LightMapMaterialDef::create_pal3(
+        ["test::pal3-atlas", "test::pal3-baked-diffuse"],
+        |name| {
+            let pixels = if name == "test::pal3-atlas" {
+                vec![64, 128, 255, 255, 255, 0, 0, 255]
+            } else {
+                vec![200, 80, 40, 250, 200, 80, 40, 128]
+            };
+            let mut png = Cursor::new(Vec::new());
+            DynamicImage::ImageRgba8(RgbaImage::from_raw(2, 1, pixels).unwrap())
+                .write_to(&mut png, ImageFormat::Png)
+                .unwrap();
+            png.set_position(0);
+            Some(png)
+        },
+    )
+    .with_cull(CullMode::None);
+    let identity = Mat44::new_identity();
+    let ubo = Buffer::new_dynamic_buffer_with_data(
+        allocator,
+        BufferType::Uniform,
+        &[PerFrameUniformBuffer::new(&identity, &identity)],
+    )
+    .unwrap();
+    let frame_sets = descriptors
+        .allocate_per_frame_descriptor_sets(std::slice::from_ref(&ubo))
+        .unwrap();
+    for (u, alpha, expected) in [
+        (1.25_f32, true, [100_u8, 80, 80, 250]),
+        (1.75, true, [60, 60, 70, 168]),
+        (1.75, false, [100, 80, 80, 255]),
+    ] {
+        let mut bytes = vec![];
+        for (x, y) in [
+            (-1., -1.),
+            (1., -1.),
+            (-1., 1.),
+            (-1., 1.),
+            (1., -1.),
+            (1., 1.),
+        ] {
+            for value in [x, y, 0., u, 0.5, -0.25, 0.5] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let mut coverage = *base.params();
+        coverage.alpha_ref = 245. / 255.;
+        let passes = if alpha {
+            vec![
+                base.clone()
+                    .with_blend(BlendMode::AlphaTest)
+                    .with_params(coverage),
+                base.clone().with_blend(BlendMode::AlphaBlend),
+            ]
+        } else {
+            vec![base.clone()]
+        };
+        let entity = CoreEntity::create("PAL3 baked POL GPU".into(), true);
+        let mut component = RenderingComponent::new();
+        let mut objects = vec![];
+        for definition in passes {
+            let material = Rc::new(VulkanMaterial::new(
+                &definition,
+                device,
+                allocator,
+                runner,
+                textures,
+                shaders,
+                descriptors,
+            ));
+            let object = Rc::new(
+                VulkanRenderObject::new(
+                    VertexBuffer::new_with_data_blob(
+                        VertexComponents::POSITION
+                            | VertexComponents::TEXCOORD
+                            | VertexComponents::TEXCOORD2,
+                        bytes.clone(),
+                    ),
+                    (0..6).collect(),
+                    material.clone(),
+                    false,
+                    allocator,
+                    runner,
+                    manager,
+                    descriptors,
+                )
+                .unwrap(),
+            );
+            component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
+            objects.push((material, object));
+        }
+        entity.set_rendering_component(Some(Rc::new(component)));
+        let mut frame = DrawFrame::new(allocator, descriptors, manager);
+        frame.prepare(&[entity]);
+        let pixels = target.render_with(1., |device, cb, pipelines| {
+            for (material, object) in &objects {
+                let pipeline = pipelines.create_pipeline_if_not_exist(material);
+                device.cmd_bind_pipeline(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.vk_pipeline(),
+                );
+                device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(object)], &[0]);
+                device.cmd_bind_descriptor_sets(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.pipeline_layout().vk_pipeline_layout(),
+                    0,
+                    &[
+                        frame_sets[0],
+                        frame.descriptor_set(),
+                        object.vk_descriptor_set(),
+                        frame.material_descriptor_set(material),
+                    ],
+                    &[frame.get_offset(object.dub_index()) as u32],
+                );
+                unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
+            }
+        });
+        for pixel in pixels.chunks_exact(4) {
+            assert!(
+                pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "u={u} alpha={alpha} actual={pixel:?} expected={expected:?}"
+            );
+        }
+    }
+    descriptors.free_per_frame_descriptor_sets(&frame_sets);
 }
 
 fn check_dual_uv(

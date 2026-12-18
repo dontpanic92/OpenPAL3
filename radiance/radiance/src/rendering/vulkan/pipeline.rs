@@ -220,9 +220,12 @@ impl Pipeline {
             }
             _ => (src_color, src_alpha),
         };
-        // PAL3 CVD's opaque coverage pass is a real, non-blended alpha test.
+        // PAL3's opaque coverage pass is a real, non-blended alpha test.
         let blend_enable = blend_enable
-            && !(key.program == ShaderProgram::Pal3Prop && key.blend == BlendMode::AlphaTest);
+            && !(matches!(
+                key.program,
+                ShaderProgram::Pal3Prop | ShaderProgram::Pal3Lightmap
+            ) && key.blend == BlendMode::AlphaTest);
 
         let pipeline_color_blend_attachment_state =
             vk::PipelineColorBlendAttachmentState::default()

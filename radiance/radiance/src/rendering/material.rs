@@ -978,6 +978,27 @@ impl Pal3PropMaterialDef {
 
 pub struct LightMapMaterialDef;
 impl LightMapMaterialDef {
+    #[cfg(vulkan)]
+    pub fn create_pal3<R: Read>(
+        textures: [&str; 2],
+        get_reader: impl Fn(&str) -> Option<R>,
+    ) -> MaterialDef {
+        let textures = textures.map(|name| {
+            TextureStore::get_or_update_straight(name, || {
+                if let Some(reader) = get_reader(name) {
+                    decode_texture_reader(Some(reader))
+                } else {
+                    decode_texture_bytes(radiance_assets::TEXTURE_WHITE_TEXTURE_FILE)
+                }
+            })
+        });
+        MaterialDef::builder(ShaderProgram::Pal3Lightmap)
+            .debug_name("pal3_lightmap_material")
+            .textures_with_samplers(textures.into(), vec![SamplerDef::UI, SamplerDef::DEFAULT])
+            .blend(BlendMode::Opaque)
+            .build()
+    }
+
     pub fn create<R: Read>(
         textures: Vec<&str>,
         get_reader: impl Fn(&str) -> Option<R>,
