@@ -916,7 +916,7 @@ impl EftCombatPlayer {
                     ),
                     EftObjectKind::Billboard(b) => (
                         vec3_from(b.position),
-                        vec3_from(b.rotate),
+                        Vec3::new(b.rotate[0], 0.0, 0.0),
                         Vec3::new(b.scale_width.max(0.1), b.scale_height.max(0.1), 1.0),
                         None,
                         None,
@@ -1759,7 +1759,8 @@ fn update_instance(
             }
             EftTaskKind::Scale { .. } | EftTaskKind::Rotate { .. } => {
                 let params = EftVectorTaskParams::from_task(st.task);
-                let current = if matches!(st.task.kind, EftTaskKind::Scale { .. }) {
+                let is_scale = matches!(st.task.kind, EftTaskKind::Scale { .. });
+                let current = if is_scale {
                     &mut obj_rt.cur_scale
                 } else {
                     &mut obj_rt.cur_rot
@@ -1781,6 +1782,15 @@ fn update_instance(
                             params.stop_target[2],
                         );
                     }
+                }
+                if !is_scale
+                    && matches!(
+                        inst.effect.objects[task.object_index].kind,
+                        EftObjectKind::Billboard(_)
+                    )
+                {
+                    current.y = 0.0;
+                    current.z = 0.0;
                 }
             }
             EftTaskKind::Revolute { angle, .. } => {
@@ -2025,8 +2035,9 @@ fn update_instance(
                     qe,
                     obj_rt.visible,
                     world_pos,
-                    (b.width * eff_scale.x).clamp(4.0, 140.0),
-                    (b.height * eff_scale.y).clamp(4.0, 140.0),
+                    [b.width, b.height],
+                    eff_scale,
+                    obj_rt.cur_rot.x,
                     obj_rt.cur_color,
                     cam_right,
                     cam_up,
@@ -2413,8 +2424,9 @@ fn update_billboard_quad_mesh(
     entity: &ComRc<IEntity>,
     visible: bool,
     world_pos: Vec3,
-    width: f32,
-    height: f32,
+    size: [f32; 2],
+    scale: Vec3,
+    roll_deg: f32,
     color_rgba: [f32; 4],
     cam_right: Vec3,
     cam_up: Vec3,
@@ -2430,6 +2442,10 @@ fn update_billboard_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
+    let [width, height] = size.map(|size| size.max(f32::EPSILON));
+    let scale_x = (width * scale.x).clamp(4.0, 140.0) / width;
+    let scale_y = (height * scale.y).clamp(4.0, 140.0) / height;
+    let (right, up) = billboard_basis(cam_right, cam_up, roll_deg, scale_x, scale_y);
     let argb = pack_argb_f32(color_rgba);
     ro.as_dyn().update_vertices(&|mut vb| {
         write_quad_vertices(
@@ -2439,10 +2455,32 @@ fn update_billboard_quad_mesh(
             width * 0.5,
             height * 0.5,
             argb,
-            cam_right,
-            cam_up,
+            right,
+            up,
         );
     });
+}
+
+fn billboard_basis(
+    right: Vec3,
+    up: Vec3,
+    roll_deg: f32,
+    scale_x: f32,
+    scale_y: f32,
+) -> (Vec3, Vec3) {
+    let (sin, cos) = roll_deg.to_radians().sin_cos();
+    // The original applies local Z roll, then XY scale, then the camera-facing frame.
+    let in_plane = |horizontal: f32, vertical: f32| {
+        Vec3::new(
+            right.x * horizontal + up.x * vertical,
+            right.y * horizontal + up.y * vertical,
+            right.z * horizontal + up.z * vertical,
+        )
+    };
+    (
+        in_plane(cos * scale_x, sin * scale_y),
+        in_plane(-sin * scale_x, cos * scale_y),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5155,6 +5193,51 @@ mod tests {
         player.active[0].objects[0].base_rot = Vec3::new(0.0, 10.0, 0.0);
         player.active[0].objects[0].cur_rot = Vec3::new(0.0, 10.0, 0.0);
         player
+    }
+
+    #[test]
+    fn eft_billboard_rotate_uses_only_x_and_rolls_before_camera_plane_scale() {
+        let mut player = rotation_task_player(EftTaskKind::Rotate {
+            angle: [150.0, 360.0, 720.0],
+            add_velocity: false,
+            end_velocity: [-30.0, 40.0, 50.0],
+            rollback: false,
+            time_bias: 0.0,
+            interval: 0.0,
+            interval2: 0.0,
+            locked_look_at: false,
+            is_absolute_target: true,
+        });
+        Rc::make_mut(&mut player.active[0].effect).objects[0].kind =
+            EftObjectKind::Billboard(Default::default());
+        let pose = Vec3::new(30.0, 0.0, 0.0);
+        player.active[0].objects[0].base_rot = pose;
+        player.active[0].objects[0].cur_rot = pose;
+        player.update(0.0);
+        player.update(0.5);
+        let components = |v: Vec3| [v.x, v.y, v.z];
+        let roll = player.active[0].objects[0].cur_rot;
+        assert_eq!(components(roll), [90.0, 0.0, 0.0]);
+
+        let (right, up) = billboard_basis(Vec3::new(0.0, 0.0, -1.0), Vec3::UP, roll.x, 2.0, 3.0);
+        for (actual, expected) in components(right)
+            .into_iter()
+            .chain(components(up))
+            .zip([0.0, 3.0, 0.0, 0.0, 0.0, 2.0])
+        {
+            assert!((actual - expected).abs() < 1e-5);
+        }
+
+        player.update(0.5);
+        assert_eq!(
+            components(player.active[0].objects[0].cur_rot),
+            [-30.0, 0.0, 0.0]
+        );
+        restart_instance(&mut player.active[0]);
+        assert_eq!(
+            components(player.active[0].objects[0].cur_rot),
+            [30.0, 0.0, 0.0]
+        );
     }
 
     #[test]

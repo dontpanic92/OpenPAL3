@@ -8152,12 +8152,21 @@ owned EFT trees finds **846 Rotate tasks**, **24** with `Attr_Add_Vel`,
 are nonzero on 48 tasks each; no authored rotation time bias, inheritance
 flag, or `LockedLookAt` flag is nonzero.
 
-The remaining adapter gap is concrete, not just missing visual acceptance:
-the billboard rotation getter `0x00605270` exposes its stored X angle
-and zero Y/Z, and its additive setter `0x00605340` changes only that X
-channel. Generic Euler accumulation is not a substitute for these
-per-object interfaces. Clump matrix/Euler conventions, nested full-axis
-rotations and camera orientation need their own tracing. Rotate Stop also
+The billboard rotation getter `0x00605270` exposes its stored X angle
+and zero Y/Z, and its additive and absolute setter `0x00605340` changes
+only that X channel. The default draw path (`0x006422b8..0x006422e2`)
+uses the channel in degrees as a local Z roll, then applies XY scale
+and the camera-facing frame. Combat billboard quads now apply this
+order instead of staying upright; nonuniform scale is applied after
+roll, not baked into corners before roll. Native execution verified
+both setters and nine angle cases with an oblique camera basis and
+nonuniform scale. Across 499 original EFTs, 91 Rotate tasks bind to a
+billboard and all have a nonzero primary X channel (e.g. CA43's `ggb3`).
+Alternate billboard alignment modes and a running-original visual
+comparison remain open.
+
+Clump matrix/Euler conventions, nested full-axis rotations and camera
+orientation still need their own tracing. Rotate Stop also
 queries `StartCameraTask` and restores the authored `LockedLookAt` flag
 through camera-interface `+0x14` (`0x00620ec4..0x00620eee`); the combat
 player does not yet implement that restoration.
