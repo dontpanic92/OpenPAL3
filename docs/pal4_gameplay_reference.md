@@ -9327,4 +9327,25 @@ two-item tier the original always selects the first item, and even a
 one-item tier still consumes a draw. Executing 10,000 picks across the
 14 native sites matched the index calculation, including singleton
 tiers. The runtime skips missing tiers rather than indexing an empty
-pool; monster money and drop sampling were not changed.
+pool.
+
+### Enemy action weights and per-monster rewards
+
+The action selector (`0x55ed89..0x55f5e2`) stores its MT sample to
+f32, then compares it inclusively against wide cumulative weights:
+cure, special attack, other, normal attack, flee, summon, revive,
+and assigned skill. It adds authored weights as-is. Native execution
+matched 10,000 branch selections; 2,022 differed from the previous
+f32 accumulation and negative-weight clamp in the same probe.
+Yaobow's fallback when the selected action cannot execute is unchanged.
+
+The settlement loop (`0x570741..0x57083c`) takes one MT draw for money
+even when both endpoints are equal. It sorts the f32 endpoints,
+interpolates without rounding, then adds the result to the running
+integer total before truncating. Each of the four authored drop slots
+with a nonzero item ID draws afterward, in slot order, and awards the
+item when the wide sample is less than or equal to the f32 rate.
+A zero-rate slot can pass on a zero sample; an empty slot draws
+nothing. Tests executed 10,000 original per-monster loops with
+double and extended x87 precision, matching money, item IDs, and
+MT state. Monster admission and grade multipliers were not changed.

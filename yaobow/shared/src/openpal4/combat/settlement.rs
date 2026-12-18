@@ -245,7 +245,7 @@ impl BattleSettlement {
 
         // Roll money, drops, and base EXP from defeated monsters.
         let mut total_base_exp = 0;
-        let mut drop_money = 0;
+        let mut drop_money = 0i32;
         let mut items_gained = sim.stolen_items.clone();
         let mut defeated_monster_ids = Vec::new();
 
@@ -266,11 +266,13 @@ impl BattleSettlement {
                 if def.count_for_stats {
                     defeated_monster_ids.push(monster_id);
                 }
-                let lo = def.min_drop_money.min(def.max_drop_money).max(0);
-                let hi = def.min_drop_money.max(def.max_drop_money).max(0);
-                drop_money += sim.rng.range_i32(lo, hi);
+                let lo = def.min_drop_money.min(def.max_drop_money) as f32 as f64;
+                let hi = def.min_drop_money.max(def.max_drop_money) as f32 as f64;
+                // Native adds the unrounded sample to the running total before truncating.
+                let money = lo + (hi - lo) * sim.rng.next_probability_wide();
+                drop_money = (drop_money as f64 + money) as i32;
                 for drop in &def.drops {
-                    if drop.item_id > 0 && drop.rate > 0.0 && sim.rng.chance(drop.rate) {
+                    if drop.item_id != 0 && sim.rng.next_probability_wide() <= drop.rate as f64 {
                         items_gained.push((drop.item_id, 1));
                     }
                 }
@@ -530,7 +532,10 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::openpal4::combat::catalog::{CombatCatalog, CombatPrizeConfig, MonsterDefinition};
+    use crate::openpal4::combat::CombatRng;
+    use crate::openpal4::combat::catalog::{
+        CombatCatalog, CombatPrizeConfig, MonsterDefinition, MonsterDrop,
+    };
     use crate::openpal4::combat::state::{BattleConfig, CombatCommand, Combatant, CombatantStats};
 
     #[test]
@@ -579,8 +584,25 @@ mod tests {
                 stealable_item_id: 0,
                 stealable_item_count: 0,
                 stealable_money: 0,
-                drops: Default::default(),
-                min_drop_money: 50,
+                drops: [
+                    MonsterDrop {
+                        item_id: 0,
+                        rate: 1.0,
+                    },
+                    MonsterDrop {
+                        item_id: 3101,
+                        rate: 0.0,
+                    },
+                    MonsterDrop {
+                        item_id: 3102,
+                        rate: f32::from_bits(0x3f1b645b),
+                    },
+                    MonsterDrop {
+                        item_id: 3103,
+                        rate: 1.0,
+                    },
+                ],
+                min_drop_money: 60,
                 max_drop_money: 50,
                 atk_added_rage: 10,
                 initial_rage: 0,
@@ -693,16 +715,25 @@ mod tests {
             .unwrap();
         assert_eq!(sim.outcome(), BattleOutcome::Victory);
 
+        sim.rng = CombatRng::new(1);
         let mut settlement = BattleSettlement::compute(&mut sim);
         assert_eq!(settlement.grade, CombatGrade::Special);
-        // Special grade applies 1.9x to drop money (50 * 1.9 = 95) and base EXP (100 * 1.9 = 190).
-        assert_eq!(settlement.money_gained, 95);
+        assert_eq!(settlement.money_gained, 112); // 59 after interpolation, then 1.9x.
+        assert_eq!(settlement.items_gained, vec![(3102, 1), (3103, 1)]);
         assert_eq!(settlement.grade_bonus_item, Some(3000));
         assert_eq!(settlement.exp_per_role.get(&0), Some(&191)); // floor(190 * 1.01) last-hit
+        assert_eq!(sim.rng.next_u32(), 4_051_247_694);
+
+        sim.rng = CombatRng::new(0);
+        let zero_roll = BattleSettlement::compute(&mut sim);
+        assert_eq!(
+            zero_roll.items_gained,
+            vec![(3101, 1), (3102, 1), (3103, 1)]
+        );
 
         let mut ps = Pal4PersistentState::new("OpenPAL4".to_string());
         settlement.apply_to_persistent_state(&sim, &mut ps, &gameplay);
-        assert_eq!(ps.money(), 95);
+        assert_eq!(ps.money(), 112);
         assert_eq!(ps.player(0).unwrap().experience, 191);
         assert_eq!(ps.battle_wins(), 1);
         assert_eq!(ps.battle_grade_count(0), 1);
@@ -764,7 +795,9 @@ mod tests {
         for tier in 1..=6 {
             catalog.prize_properties.insert(tier, vec![9000 + tier]);
         }
-        catalog.prize_properties.insert(4, vec![9004, 9104, 9204]);
+        catalog
+            .prize_properties
+            .insert(4, vec![9004, 9104, 9204, 9304, 9404]);
         catalog.monsters.insert(
             2500,
             MonsterDefinition {
@@ -874,14 +907,14 @@ mod tests {
 
         // Normal combat -> Special grade: 6 prize tiers [4,3,2,1,5,6], 1.9x money/EXP, level-up learns stunt 7001.
         let mut sim_normal = make_sim(false);
-        sim_normal.rng = crate::openpal4::combat::CombatRng::new(1);
+        sim_normal.rng = CombatRng::new(1);
         let mut sett = BattleSettlement::compute(&mut sim_normal);
         assert_eq!(sett.grade, CombatGrade::Special);
         assert_eq!(sett.money_gained, 190);
         assert_eq!(
             sett.grade_bonus_items,
             vec![
-                (9104, 1),
+                (9304, 1),
                 (9003, 1),
                 (9002, 1),
                 (9001, 1),
@@ -889,7 +922,7 @@ mod tests {
                 (9006, 1)
             ]
         );
-        assert_eq!(sim_normal.rng.next_u32(), 3_989_107_140);
+        assert_eq!(sim_normal.rng.next_u32(), 2_094_500_863);
         let mut ps = Pal4PersistentState::new("OpenPAL4".to_string());
         sett.apply_to_persistent_state(&sim_normal, &mut ps, &gameplay);
         assert_eq!(ps.player(0).unwrap().level, 2);

@@ -79,46 +79,25 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
     };
 
     // Original PAL4 `cbActorAi::takeAction` (`0x55ed89..0x55f5e2`):
-    // `roll = (rand() % 1000) * 0.001`, tested cumulatively (`<=`) in exact order:
-    // cure -> special_atk -> other -> normal_atk -> flee -> summon -> revive -> skill.
-    let roll = ((sim.rng.next_u32() % 1000) as f32) * 0.001;
-    let mut acc = prop.cure_rate.max(0.0);
-    let chosen = if roll <= acc {
-        "cure"
-    } else {
-        acc += prop.special_atk_rate.max(0.0);
-        if roll <= acc {
-            "special"
-        } else {
-            acc += prop.other_rate.max(0.0);
-            if roll <= acc {
-                "other"
-            } else {
-                acc += prop.normal_atk_rate.max(0.0);
-                if roll <= acc {
-                    "normal"
-                } else {
-                    acc += prop.flee_rate.max(0.0);
-                    if roll <= acc {
-                        "flee"
-                    } else {
-                        acc += prop.summon_rate.max(0.0);
-                        if roll <= acc {
-                            "summon"
-                        } else {
-                            acc += prop.revive_rate.max(0.0);
-                            if roll <= acc {
-                                "revive"
-                            } else {
-                                acc += prop.skill_rate.max(0.0);
-                                if roll <= acc { "assign" } else { "normal" }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    };
+    // The sample is stored to f32, but the inclusive cumulative cutoffs stay wide.
+    let roll = sim.rng.next_f32() as f64;
+    let mut cutoff = 0.0;
+    let chosen = [
+        ("cure", prop.cure_rate),
+        ("special", prop.special_atk_rate),
+        ("other", prop.other_rate),
+        ("normal", prop.normal_atk_rate),
+        ("flee", prop.flee_rate),
+        ("summon", prop.summon_rate),
+        ("revive", prop.revive_rate),
+        ("assign", prop.skill_rate),
+    ]
+    .into_iter()
+    .find_map(|(action, weight)| {
+        cutoff += weight as f64;
+        (roll <= cutoff).then_some(action)
+    })
+    .unwrap_or("normal");
 
     let attack_candidates = attack_target_candidates(sim, &actor, &alive_opponents);
     let chosen_cmd = match chosen {
@@ -754,6 +733,23 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn action_roll_compares_rounded_sample_against_wide_cumulative_weights() {
+        let prop = AiPropertyDefinition {
+            team_state: EATS_NORMAL,
+            enemy_state: EAES_NORMAL,
+            cure_rate: f32::from_bits(0x3ea7983d),
+            special_atk_rate: f32::from_bits(0x3f27983c),
+            flee_rate: 1.0,
+            for_random: 1.0,
+            ..Default::default()
+        };
+        let mut sim = make_sim_with_ai(AiConfigDefinition::default(), prop);
+        sim.rng = crate::openpal4::combat::CombatRng::new(1);
+        assert_eq!(choose_enemy_command(&mut sim, 2), CombatCommand::Flee);
+        assert_eq!(sim.rng.next_u32(), 4_182_529_786);
     }
 
     #[test]
