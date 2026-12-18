@@ -8465,7 +8465,7 @@ particle preparation resets the existing emitter (`0x00613370` →
 CRT state 99 with the fixed clock value 41, while reset cleared active
 emitter state and left CRT state at 99.
 
-Yaobow records released owner-managed roots by effect name and skips
+Yaobow records released combat roots by effect name and skips
 nested constructor reseeds when reacquiring one. Playback state is
 still rebuilt from the definition. The shipped `H_TM05.3` fixture checks
 that a cold start and an overlapping instance reseed, that a refresh
@@ -8475,10 +8475,14 @@ released-root threshold to 32 (`0x0063593d`, `0x006358e5`). Returning a
 root increments its name's cumulative release count (`0x0062c690`);
 acquiring a cached root does not reset that count. At 32 released roots,
 the cache evicts one from the least-frequently released name, taking the
-last name in tree order on a tie (`0x0062c7c0..0x0062c929`). Yaobow
-applies that policy to its combat owner-managed roots; the original
-manager also handles other effect lifetimes and owners that are not
-included in this pool.
+last name in tree order on a tie (`0x0062c7c0..0x0062c929`). The same
+manager cache receives roots after normal completion (`0x006310b0`),
+hard stop (`0x00639b23`), and expired detach tails (`0x006312e3`).
+Yaobow shares the cache across top-level combat playback types and does
+not make a detached root available before its drain ends. The shipped
+`H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap
+while draining, and expired tail → one-shot reuse. The cache is still
+combat-local, not shared with field or non-combat effect systems.
 
 On ordinary death the actor walks its skill-ID effect tree in ascending
 order, hard-stops each handle, then erases the tree

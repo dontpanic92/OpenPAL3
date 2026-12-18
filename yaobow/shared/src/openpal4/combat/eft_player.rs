@@ -611,13 +611,13 @@ struct ActiveWeaponTrail {
 }
 
 #[derive(Default)]
-struct ReleasedOwnedRoots {
+struct ReleasedEffectRoots {
     // Per-name (released roots, cumulative releases).
     names: HashMap<String, (usize, u32)>,
     len: usize,
 }
 
-impl ReleasedOwnedRoots {
+impl ReleasedEffectRoots {
     fn take(&mut self, key: &str) -> bool {
         let Some((available, _)) = self.names.get_mut(key) else {
             return false;
@@ -654,7 +654,7 @@ impl ReleasedOwnedRoots {
 /// Manages decoded `.eft` caches and active playback instances in a combat scene.
 pub struct EftCombatPlayer {
     cache: HashMap<String, Option<Rc<EftEffect>>>,
-    released_owned_roots: ReleasedOwnedRoots,
+    released_roots: ReleasedEffectRoots,
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     active: Vec<ActiveEftInstance>,
@@ -678,7 +678,7 @@ impl Default for EftCombatPlayer {
     fn default() -> Self {
         Self {
             cache: HashMap::new(),
-            released_owned_roots: ReleasedOwnedRoots::default(),
+            released_roots: ReleasedEffectRoots::default(),
             hef_cache: HashMap::new(),
             clump_pool: HashMap::new(),
             active: Vec::new(),
@@ -1000,7 +1000,9 @@ impl EftCombatPlayer {
                 >= 6
         {
             if let Some(pos) = self.active.iter().position(is_untagged_one_shot) {
-                let oldest = self.active.remove(pos);
+                let mut oldest = self.active.remove(pos);
+                // This host-only cap is not a native effect completion.
+                oldest.cached_root_key = None;
                 self.release_instance(oldest);
             }
         }
@@ -1013,8 +1015,7 @@ impl EftCombatPlayer {
             0.0
         };
 
-        let owned = lifetime == EftLifetime::Owned;
-        let reuse_emitters = owned && self.released_owned_roots.take(&key);
+        let reuse_emitters = self.released_roots.take(&key);
         let mut instance = self.build_instance(
             tag.map(str::to_string),
             effect,
@@ -1029,8 +1030,8 @@ impl EftCombatPlayer {
             0,
             reuse_emitters,
         );
-        if owned {
-            instance.cached_root_key = Some(key);
+        instance.cached_root_key = Some(key);
+        if lifetime == EftLifetime::Owned {
             instance.duration = f32::INFINITY;
         }
         self.active.push(instance);
@@ -1570,7 +1571,7 @@ impl EftCombatPlayer {
         stop_instance_cameras(&mut inst, &mut self.pending_camera_restore);
         // The native name cache retains the whole object tree, including nested emitters.
         if let Some(key) = inst.cached_root_key {
-            self.released_owned_roots.release(key);
+            self.released_roots.release(key);
         }
         for obj in inst.objects {
             if let Some(model) = obj.clump_color {
@@ -4062,8 +4063,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn released_owned_roots_evict_at_threshold_by_release_frequency_then_name() {
-        let mut roots = ReleasedOwnedRoots::default();
+    fn released_effect_roots_evict_at_threshold_by_release_frequency_then_name() {
+        let mut roots = ReleasedEffectRoots::default();
         roots.release("z-frequent".into());
         assert!(roots.take("z-frequent"));
         roots.release("z-frequent".into());

@@ -4463,6 +4463,45 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_effect_root_reuse_crosses_combat_lifetimes_after_release() {
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::default();
+        let random = loader.crt_random();
+        random.set_seed_override(Some(41));
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let effect = "H_TM05.3";
+
+        *random.state() = 99;
+        assert!(player.play_looping_tagged("loop", effect, origin, origin, &scene, &loader));
+        assert_eq!(*random.state(), 41);
+        player.stop_tag("loop");
+        *random.state() = 99;
+        assert!(
+            player.play_owner_managed_tagged("status", effect, origin, origin, &scene, &loader)
+        );
+        assert_eq!(*random.state(), 99, "a status can reuse a stopped loop");
+
+        player.update(0.1);
+        player.drain_tag("status");
+        *random.state() = 99;
+        assert!(
+            player.play_owner_managed_tagged("overlap", effect, origin, origin, &scene, &loader)
+        );
+        assert_eq!(*random.state(), 41, "a draining root is not yet reusable");
+        assert_eq!(player.active_count(), 2);
+        for _ in 0..160 {
+            player.update(0.1);
+        }
+        assert_eq!(player.active_count(), 1);
+        *random.state() = 99;
+        assert!(player.play(effect, origin, origin, &scene, &loader));
+        assert_eq!(*random.state(), 99, "a one-shot can reuse the retired tail");
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_status_entry_sound_plays_once_per_attachment_or_refresh() {
         use super::super::state::{ActiveStatus, BattleConfig, Combatant};
         use crate::openpal4::gameplay::GameplayCatalog;
