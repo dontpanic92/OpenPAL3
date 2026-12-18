@@ -8979,6 +8979,22 @@ origin, and CRT draws at startup and after the return even with zero
 time bias. Other adapters, property inheritance and facing/bias
 behavior beyond these probes remain open.
 
+Billboards and particle emitters also store Position persistently, even
+when no Position task is running. The billboard interface at object
+`+0x18` reads and writes billboard data `+0x1c` (`0x006052a0` /
+`0x00605370`); reset `0x00604fb0` restores the authored position.
+The particle Position interface at object `+0x18` uses emitter `+0x70`
+(`0x00613680` / `0x006136b0`) and rebuilds the emitter frame through
+`0x006466c0`. It does not write existing particles' positions. The
+corpus contains four billboard and 139 particle Position bindings,
+including six particle rollback bindings. Native H_221 task execution
+with graphics frame rebuild disabled moved emitter Y from `-20` to
+`13.333336`, `30.000006`, and `24.791677` on 1, 1, and 1.25 second
+updates, retaining the final sample after Stop. Yaobow regressions
+verify that new particles spawn at these translated origins without
+relocating earlier births, and that an absolute billboard move retains
+its destination until restart. This is not a live-original render check.
+
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
 `[-29.618946, 27.726595, 361]` at 60 seconds and

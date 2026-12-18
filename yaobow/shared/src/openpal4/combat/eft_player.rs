@@ -1836,6 +1836,13 @@ fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleS
     }
 }
 
+fn has_persistent_position(kind: &EftObjectKind) -> bool {
+    matches!(
+        kind,
+        EftObjectKind::SubEffect(_) | EftObjectKind::Billboard(_) | EftObjectKind::Particle(_)
+    )
+}
+
 fn update_instance(
     inst: &mut ActiveEftInstance,
     dt: f32,
@@ -1885,10 +1892,7 @@ fn update_instance(
                     / 255.0;
             }
         } else {
-            if !matches!(
-                inst.effect.objects[obj_idx].kind,
-                EftObjectKind::SubEffect(_)
-            ) {
+            if !has_persistent_position(&inst.effect.objects[obj_idx].kind) {
                 obj.cur_pos = obj.base_pos;
             }
             obj.cam_cur_look_at = obj.cam_base_look_at;
@@ -2087,10 +2091,7 @@ fn update_instance(
                 is_absolute_target,
                 ..
             } => {
-                if matches!(
-                    inst.effect.objects[task.object_index].kind,
-                    EftObjectKind::SubEffect(_)
-                ) {
+                if has_persistent_position(&inst.effect.objects[task.object_index].kind) {
                     let params = EftVectorTaskParams::from_task(task);
                     if just_started {
                         clock.vector = Some(EftVectorTaskState::new(
@@ -7039,6 +7040,108 @@ mod tests {
         player
     }
 
+    fn keep_position_fixture_visible(instance: &mut ActiveEftInstance) {
+        Rc::make_mut(&mut instance.effect).tasks.push(EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 0.0,
+            expect_time: -1.0,
+            kind: EftTaskKind::ShowObj,
+        });
+        instance.task_clocks.push(EftTaskClock::default());
+    }
+
+    #[test]
+    fn eft_particle_position_moves_new_births_without_relocating_existing_particles() {
+        let mut player = particle_color_task_player(false);
+        let instance = &mut player.active[0];
+        instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+        let object = &mut instance.objects[0];
+        object.base_pos = Vec3::new(0.0, -20.0, 0.0);
+        object.cur_pos = object.base_pos;
+        let effect = Rc::make_mut(&mut instance.effect);
+        let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+            unreachable!()
+        };
+        spec.prt_life = 30.0;
+        effect.tasks[0] = EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 0.0,
+            expect_time: 3.0,
+            kind: EftTaskKind::Position {
+                target: [0.0, 50.0, 0.0],
+                end_velocity: Some([0.0; 3]),
+                face_target: false,
+                rollback: false,
+                time_bias: 0.0,
+                interval: 0.0,
+                interval2: 0.0,
+                is_absolute_target: false,
+            },
+        };
+        keep_position_fixture_visible(instance);
+        // H_221's native emitter translations, including the overshooting update.
+        let mut expected = Vec::new();
+        for (dt, y) in [
+            (0.0, -20.0),
+            (1.0, 13.333336),
+            (1.0, 30.000006),
+            (1.25, 24.791677),
+            (0.5, 24.791677),
+        ] {
+            player.update(dt);
+            expected.push(y);
+            let sprites = player.collect_sprites();
+            assert_eq!(sprites.len(), expected.len());
+            for (sprite, y) in sprites.iter().zip(&expected) {
+                assert!((sprite.world_pos.y - y).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn eft_billboard_position_keeps_its_absolute_destination_until_reset() {
+        use fileformats::pal4::eft::EftBillboard;
+
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+        let object = &mut instance.objects[0];
+        object.base_pos = Vec3::new(10.0, 20.0, 30.0);
+        object.cur_pos = object.base_pos;
+        object.sub_instance = None;
+        object.visible = true;
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.objects[0].kind = EftObjectKind::Billboard(EftBillboard::default());
+        effect.tasks[0].kind = EftTaskKind::Position {
+            target: [-1.0, 5.0, 11.0],
+            end_velocity: None,
+            face_target: false,
+            rollback: false,
+            time_bias: 0.0,
+            interval: 0.0,
+            interval2: 0.0,
+            is_absolute_target: true,
+        };
+        keep_position_fixture_visible(instance);
+
+        for (dt, expected) in [
+            (0.0, [10.0, 20.0, 30.0]),
+            (0.5, [4.5, 12.5, 20.5]),
+            (0.75, [-1.0, 5.0, 11.0]),
+            (0.25, [-1.0, 5.0, 11.0]),
+        ] {
+            player.update(dt);
+            let pos = player.collect_sprites()[0].world_pos;
+            assert_eq!([pos.x, pos.y, pos.z], expected);
+        }
+        restart_instance(&mut player.active[0]);
+        player.update(0.0);
+        let pos = player.collect_sprites()[0].world_pos;
+        assert_eq!([pos.x, pos.y, pos.z], [10.0, 20.0, 30.0]);
+    }
+
     #[test]
     fn eft_hidden_particles_freeze_and_disappear_from_both_render_paths_until_shown() {
         let mut player = particle_color_task_player(false);
@@ -7357,6 +7460,7 @@ mod tests {
             ..Default::default()
         });
         child.objects[0].base_pos = Vec3::new(1., 2., 3.);
+        child.objects[0].cur_pos = child.objects[0].base_pos;
         player.update(0.);
         let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
         let particle = &child.objects[0].particles[0];
