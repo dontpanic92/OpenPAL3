@@ -9,7 +9,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    rc::Weak,
+    rc::{Rc, Weak},
 };
 
 use crosscom::ComRc;
@@ -21,7 +21,7 @@ use radiance::scene::ISceneExt;
 use super::comdef::{IPal4GameContext, IPal4GameContextImpl};
 
 pub struct Pal4GameContext {
-    current_leader: Cell<usize>,
+    current_leader: Rc<Cell<usize>>,
     session: RefCell<Weak<RefCell<super::session::Pal4Session>>>,
     /// The scene whose collision world owns the EVF segment triggers.
     /// `check_event_triggers` drives the world's evaluation; the result
@@ -34,7 +34,7 @@ ComObject_Pal4GameContext!(super::Pal4GameContext);
 impl Pal4GameContext {
     pub fn create(scene: ComRc<IScene>) -> ComRc<IPal4GameContext> {
         ComRc::from_object(Self {
-            current_leader: Cell::new(0),
+            current_leader: Rc::new(Cell::new(0)),
             session: RefCell::new(Weak::new()),
             scene,
         })
@@ -45,6 +45,10 @@ impl Pal4GameContext {
     /// `IPal4GameContext::current_leader()`.
     pub fn set_current_leader(&self, leader: usize) {
         self.current_leader.set(leader);
+    }
+
+    pub(crate) fn leader_index(&self) -> Rc<Cell<usize>> {
+        self.current_leader.clone()
     }
 
     pub fn set_session(&self, session: Weak<RefCell<super::session::Pal4Session>>) {

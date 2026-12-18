@@ -95,9 +95,7 @@ impl Default for AudioNodeConfig {
     }
 }
 
-/// Floor for random replay intervals, mirroring PAL4's emitter guard:
-/// defends against malformed `0` / negative / NaN values that would
-/// otherwise burst-fire every frame.
+/// Floor for the engine's generic random replay mode.
 const MIN_REPLAY_INTERVAL_SEC: f32 = 0.1;
 
 /// Sanitise a `[min, max]` replay interval to finite, non-negative
@@ -145,7 +143,10 @@ pub struct AudioSourceComponent {
     /// Seconds until the next random-interval fire. Unused for
     /// `Loop` / `OneShot`.
     next_play_in_sec: Cell<f32>,
+    schedule: Option<RefCell<Box<PlaybackSchedule>>>,
 }
+
+type PlaybackSchedule = dyn FnMut(f32, Vec3, AudioSourceState) -> Option<u32>;
 
 impl AudioSourceComponent {
     /// Build an audio node from raw encoded audio `data` (decoded with
@@ -159,8 +160,44 @@ impl AudioSourceComponent {
         codec: Codec,
         config: AudioNodeConfig,
     ) -> ComRc<crate::comdef::IAudioSourceComponent> {
+        Self::create_inner(entity, audio_engine, Some(data), codec, config, None)
+    }
+
+    /// Run a caller-owned schedule on update instead of the configured playback mode.
+    /// With audio data present, a returned count starts playback; zero means indefinite looping.
+    pub fn create_scheduled(
+        entity: ComRc<IEntity>,
+        audio_engine: Rc<dyn AudioEngine>,
+        data: Option<Vec<u8>>,
+        codec: Codec,
+        config: AudioNodeConfig,
+        mut schedule: impl FnMut(f32, Vec3, AudioSourceState) -> Option<u32> + 'static,
+    ) -> ComRc<crate::comdef::IAudioSourceComponent> {
+        let has_audio = data.is_some();
+        Self::create_inner(
+            entity,
+            audio_engine,
+            data,
+            codec,
+            config,
+            Some(RefCell::new(Box::new(move |delta, position, state| {
+                schedule(delta, position, state).filter(|_| has_audio)
+            }))),
+        )
+    }
+
+    fn create_inner(
+        entity: ComRc<IEntity>,
+        audio_engine: Rc<dyn AudioEngine>,
+        data: Option<Vec<u8>>,
+        codec: Codec,
+        config: AudioNodeConfig,
+        schedule: Option<RefCell<Box<PlaybackSchedule>>>,
+    ) -> ComRc<crate::comdef::IAudioSourceComponent> {
         let mut source = audio_engine.create_source();
-        source.set_data(data, codec);
+        if let Some(data) = data {
+            source.set_data(data, codec);
+        }
         source.set_gain(config.gain);
         if config.spatial {
             source.set_relative(false);
@@ -174,9 +211,9 @@ impl AudioSourceComponent {
             source.set_position([0.0, 0.0, 0.0]);
         }
 
-        let next_play_in_sec = match config.mode {
+        let next_play_in_sec = match (config.mode, schedule.is_none()) {
             // Phase the first intermittent fire over [0, max].
-            PlaybackMode::RandomInterval { max, .. } => uniform(0.0, max),
+            (PlaybackMode::RandomInterval { max, .. }, true) => uniform(0.0, max),
             _ => 0.0,
         };
 
@@ -185,6 +222,7 @@ impl AudioSourceComponent {
             source: RefCell::new(source),
             config,
             next_play_in_sec: Cell::new(next_play_in_sec),
+            schedule,
         })
     }
 
@@ -215,6 +253,9 @@ impl IAudioSourceComponentImpl for AudioSourceComponent {
 impl IComponentImpl for AudioSourceComponent {
     fn on_loading(&self) -> crosscom::Void {
         self.sync_position();
+        if self.schedule.is_some() {
+            return;
+        }
         match self.config.mode {
             PlaybackMode::Loop => self.source.borrow_mut().play(true),
             PlaybackMode::OneShot | PlaybackMode::RandomInterval { .. } => {
@@ -229,6 +270,14 @@ impl IComponentImpl for AudioSourceComponent {
 
     fn on_updating(&self, delta_sec: f32) -> crosscom::Void {
         self.sync_position();
+        if let Some(schedule) = &self.schedule {
+            let position = self.entity.world_transform().position();
+            let mut source = self.source.borrow_mut();
+            if let Some(count) = schedule.borrow_mut()(delta_sec, position, source.state()) {
+                source.restart_with_count(count);
+            }
+            return;
+        }
 
         let (min, max) = match self.config.mode {
             PlaybackMode::RandomInterval { min, max } => (min, max),
@@ -261,6 +310,57 @@ impl IComponentImpl for AudioSourceComponent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_audio_waits_for_updates_and_ticks_without_clip_data() {
+        let mut wav = std::io::Cursor::new(Vec::new());
+        let mut writer = hound::WavWriter::new(
+            &mut wav,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 44100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        writer.write_sample(1000_i16).unwrap();
+        writer.finalize().unwrap();
+
+        for data in [Some(wav.into_inner()), None] {
+            let has_audio = data.is_some();
+            let ticks = Rc::new(Cell::new(0));
+            let component = AudioSourceComponent::create_scheduled(
+                crate::scene::CoreEntity::create("emitter".to_owned(), false),
+                Rc::new(crate::audio::SoftwareAudioEngine::new_headless(44100)),
+                data,
+                Codec::Wav,
+                AudioNodeConfig::default(),
+                {
+                    let ticks = ticks.clone();
+                    move |_, _, state| {
+                        assert_eq!(state, AudioSourceState::Stopped);
+                        ticks.set(ticks.get() + 1);
+                        Some(1)
+                    }
+                },
+            );
+            let source = component.inner::<AudioSourceComponent>();
+            source.on_loading();
+            assert_eq!(source.source.borrow().state(), AudioSourceState::Stopped);
+            assert_eq!(ticks.get(), 0);
+            source.on_updating(0.25);
+            assert_eq!(ticks.get(), 1);
+            assert_eq!(
+                source.source.borrow().state(),
+                if has_audio {
+                    AudioSourceState::Playing
+                } else {
+                    AudioSourceState::Stopped
+                }
+            );
+        }
+    }
 
     #[test]
     fn sanitise_interval_clamps_zero_and_orders() {

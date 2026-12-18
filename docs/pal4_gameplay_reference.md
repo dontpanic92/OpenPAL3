@@ -9381,9 +9381,25 @@ runs at task-group construction for manual and automatic starts; rejected
 starts do not touch the stream. Native emulation matched the duration and
 the following CRT state for 10,000 cases, including f32 tick rounding,
 wraparound and equal endpoints. A regression uses the shipped M11/1
-`auto_weather` timer and checks the next script draw. The other
-tick-seeded range callers (`0x005a4537`, `0x005a4c42`, `0x005a53c1`) and
-the separate `time(NULL)` reseed at `0x005905c3` are not wired by this change.
+`auto_weather` timer and checks the next script draw. Obstacle launch intervals
+at `0x005a4537` and `0x005a4c42` also use this helper (see the obstacle section).
+The separate `time(NULL)` reseed at `0x005905c3` remains unwired.
+
+### Ambient SOUND object replay reseeds
+
+The sound object (`0x0084a258`) starts with interval zero. Its update
+(`0x005a5280`) arms once the voice is inactive and accumulates elapsed time
+only within the trigger radius of the controlled actor, measured in 3D.
+On reaching the interval (inclusive), it clears elapsed time, draws a new
+interval from the shared CRT (`0x005a53c1`), then clears its armed flag and
+tries to play if the voice is inactive. The draw precedes the clip lookup;
+missing WAV data does not suppress it. The authored `mintime` and `maxtime`
+default to 0 and 1 and are passed in authored order. A `0..0` interval
+still draws; it does not select looping. The native voice loop count comes
+from the common research-count property (`0x005995b6`, with negatives passed
+as zero), not the timing bounds. Native execution verified the range and
+elapsed equality gates and the retained armed flag. Mixer output and exact
+cross-object frame ordering have not been compared against the running game.
 
 ### MT probability comparisons do not all round at the same point
 

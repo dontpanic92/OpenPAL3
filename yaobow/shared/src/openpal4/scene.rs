@@ -11,12 +11,12 @@ use fileformats::pal4::{
     gob::{GobCommonProperties, GobFixedProperty, GobObjectType, GobProperty},
 };
 use radiance::{
-    audio::Codec,
+    audio::{AudioSourceState, Codec},
     comdef::{
         IArmatureComponent, IArmatureComponentExt, IAudioSourceComponent, IComponent, IEntity,
         IEntityExt, IScene, ISceneExt, IStaticMeshComponent,
     },
-    components::audio::{AudioNodeConfig, AudioSourceComponent, PlaybackMode, sanitise_interval},
+    components::audio::{AudioNodeConfig, AudioSourceComponent, PlaybackMode},
     components::collision::{CollisionWorldComponent, TriggerVolumeComponent},
     input::InputEngine,
     math::{Mat44, Vec3},
@@ -35,6 +35,7 @@ use super::{
     },
     game_context::Pal4GameContext,
     object_component::Pal4ObjectComponent,
+    random::Pal4CrtRandom,
     uv_anim::attach_uv_anim,
 };
 
@@ -374,11 +375,37 @@ pub(crate) fn continuous_rotation_speed(
     float(Task::EVEN_ROTATE_SPEED_Y).filter(|speed| speed.is_finite())
 }
 
-/// Fallback `trigger_distance` for SOUND emitters whose entry has
-/// an explicit zero (rare in the corpus, but defending against it
-/// at load time avoids a degenerate zero-distance attenuation that
-/// would silence the emitter).
-const DEFAULT_SOUND_TRIGGER_DISTANCE: f32 = 600.0;
+#[derive(Default)]
+struct SoundReplay {
+    armed: bool,
+    elapsed: f32,
+    interval: f32,
+}
+
+impl SoundReplay {
+    fn advance(
+        &mut self,
+        delta: f32,
+        in_range: bool,
+        playing: bool,
+        bounds: (f32, f32),
+        random: &Pal4CrtRandom,
+    ) -> bool {
+        self.armed |= !playing;
+        if !self.armed || !in_range {
+            return false;
+        }
+        let elapsed = f64::from(self.elapsed) + f64::from(delta);
+        self.elapsed = elapsed as f32;
+        if elapsed < f64::from(self.interval) {
+            return false;
+        }
+        self.elapsed = 0.0;
+        self.interval = random.tick_seeded_range(bounds.0, bounds.1);
+        self.armed = false;
+        !playing
+    }
+}
 
 const SHOW_TRIGGER_POINT: bool = false;
 
@@ -1078,62 +1105,79 @@ impl Pal4SceneLoader {
             // Built independently of the visible-entity skip below so
             // the node survives the rendering-path `continue`.
             if object_type == GobObjectType::SOUND {
-                if let (Some(name), Some(min_t), Some(max_t)) = (
-                    entry.sound_name(),
-                    entry.sound_min_time(),
-                    entry.sound_max_time(),
-                ) {
-                    // A `0/0` interval marks a seamless looping ambient
-                    // bed (river/waterfall); positive intervals are
-                    // intermittent random one-shots.
-                    let mode = if min_t == 0.0 && max_t == 0.0 {
-                        PlaybackMode::Loop
-                    } else {
-                        let (min, max) = sanitise_interval(min_t, max_t);
-                        PlaybackMode::RandomInterval { min, max }
-                    };
-                    let trigger_distance = if entry.trigger_distance > 0.0 {
-                        entry.trigger_distance
-                    } else {
-                        DEFAULT_SOUND_TRIGGER_DISTANCE
-                    };
-                    // Map the GOB trigger distance onto the engine's
-                    // clamped-linear attenuation: full volume within a
-                    // quarter of it, fading to silence at the trigger
-                    // distance (replacing the old binary in/out gate).
+                if let Some(name) = entry.sound_name() {
+                    let bounds = (
+                        entry.sound_min_time().unwrap_or(0.0),
+                        entry.sound_max_time().unwrap_or(1.0),
+                    );
+                    let count = entry
+                        .get_common_property(GobCommonProperties::ResearchNum)
+                        .and_then(|property| {
+                            property
+                                .value_i32()
+                                .or_else(|| property.value_f32().map(|value| value as i32))
+                        })
+                        .unwrap_or(1)
+                        .max(0) as u32;
+                    let radius = entry.trigger_distance;
                     let config = AudioNodeConfig {
                         spatial: true,
-                        mode,
+                        mode: PlaybackMode::OneShot,
                         gain: 1.0,
-                        reference_distance: trigger_distance * 0.25,
+                        reference_distance: (radius * 0.25).max(1.0),
                         rolloff_factor: 1.0,
-                        max_distance: trigger_distance,
+                        max_distance: radius.max(1.0),
                     };
 
-                    match self.asset_loader.load_sound(&name, "wav") {
-                        Ok(data) => {
-                            let entity = CoreEntity::create(format!("sound:{}", name), false);
-                            entity
-                                .transform()
-                                .borrow_mut()
-                                .set_position(&Vec3::from(entry.position));
-                            let component = AudioSourceComponent::create(
-                                entity.clone(),
-                                self.asset_loader.audio_engine(),
-                                data,
-                                Codec::Wav,
-                                config,
-                            );
-                            entity.add_component(
-                                IAudioSourceComponent::uuid(),
-                                component.query_interface::<IComponent>().unwrap(),
-                            );
-                            scene.add_entity(entity);
-                        }
+                    let data = match self.asset_loader.load_sound(&name, "wav") {
+                        Ok(data) => Some(data),
                         Err(e) => {
-                            log::warn!("Cannot load ambient sound '{}': {:#}", name, e)
+                            log::warn!("Cannot load ambient sound '{}': {:#}", name, e);
+                            None
                         }
-                    }
+                    };
+                    let entity = CoreEntity::create(format!("sound:{}", name), false);
+                    entity
+                        .transform()
+                        .borrow_mut()
+                        .set_position(&Vec3::from(entry.position));
+                    let players = self.players.as_ref().unwrap().clone();
+                    let leader = self
+                        .game_context
+                        .as_ref()
+                        .unwrap()
+                        .inner::<Pal4GameContext>()
+                        .leader_index();
+                    let random = self.asset_loader.crt_random();
+                    let mut replay = SoundReplay::default();
+                    let component = AudioSourceComponent::create_scheduled(
+                        entity.clone(),
+                        self.asset_loader.audio_engine(),
+                        data,
+                        Codec::Wav,
+                        config,
+                        move |delta, position, state| {
+                            let target = players[leader.get()].world_transform().position();
+                            let x = f64::from(target.x - position.x);
+                            let y = f64::from(target.y - position.y);
+                            let z = f64::from(target.z - position.z);
+                            let distance = ((x * x + y * y + z * z) as f32).sqrt();
+                            replay
+                                .advance(
+                                    delta,
+                                    distance <= radius,
+                                    state != AudioSourceState::Stopped,
+                                    bounds,
+                                    &random,
+                                )
+                                .then_some(count)
+                        },
+                    );
+                    entity.add_component(
+                        IAudioSourceComponent::uuid(),
+                        component.query_interface::<IComponent>().unwrap(),
+                    );
+                    scene.add_entity(entity);
                 }
             }
 
@@ -2513,6 +2557,72 @@ mod tests {
     use super::*;
     use radiance::components::collision::TriggerShape;
     use radiance::math::Transform;
+
+    #[test]
+    fn ambient_replay_reseeds_only_when_armed_and_due_in_range() {
+        let random = Pal4CrtRandom::new();
+        random.set_seed_override(Some(1));
+        let mut replay = SoundReplay::default();
+        let bounds = (2.0, 2.0);
+        *random.state() = 0x1234_5678;
+        assert!(!replay.advance(10.0, false, false, bounds, &random));
+        assert_eq!(*random.state(), 0x1234_5678);
+        assert!(replay.advance(0.25, true, false, bounds, &random));
+        assert_eq!(random.script_integer(0, 100), 67);
+
+        assert!(!replay.advance(10.0, true, true, bounds, &random));
+        assert!(!replay.advance(1.0, true, false, bounds, &random));
+        assert!(!replay.advance(10.0, false, false, bounds, &random));
+        assert_ne!(*random.state(), 0x0029_e2c0);
+        assert!(replay.advance(1.0, true, false, bounds, &random));
+        assert_eq!(*random.state(), 0x0029_e2c0);
+
+        assert!(!replay.advance(1.0, true, false, bounds, &random));
+        *random.state() = 0x1234_5678;
+        assert!(!replay.advance(1.0, true, true, bounds, &random));
+        assert_eq!(*random.state(), 0x0029_e2c0);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_ambient_sound_schedule_advances_the_script_stream() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        for block in ["M01/1", "M11/1", "M17/1", "M17/4"] {
+            let Ok(bytes) = vfs.read_to_end(&format!("/gamedata/scenedata/{block}/GameObjs.gob"))
+            else {
+                continue;
+            };
+            let gob = GobFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+            if let Some((min, max)) = gob
+                .header
+                .object_types
+                .iter()
+                .zip(&gob.entries)
+                .filter(|(kind, entry)| {
+                    **kind == GobObjectType::SOUND && entry.sound_name().is_some()
+                })
+                .filter_map(|(_, entry)| Some((entry.sound_min_time()?, entry.sound_max_time()?)))
+                .find(|&(min, max)| min > 0.0 && max > min)
+            {
+                let random = Pal4CrtRandom::new();
+                random.set_seed_override(Some(1));
+                let mut replay = SoundReplay::default();
+                assert!(replay.advance(0.25, true, false, (min, max), &random));
+                let interval = replay.interval;
+                assert!(interval > min && interval < max);
+                assert_eq!(random.script_integer(0, 100), 67);
+                assert!(!replay.advance(interval / 2.0, true, false, (min, max), &random));
+                assert!(replay.advance(interval / 2.0, true, false, (min, max), &random));
+                assert_eq!(random.script_integer(0, 100), 67);
+                return;
+            }
+        }
+        panic!("no intermittent SOUND fixture found");
+    }
 
     #[test]
     fn field_encounter_advantage_matches_pal4_45deg_geometry() {
