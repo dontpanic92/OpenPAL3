@@ -1916,7 +1916,7 @@ impl EftCombatPlayer {
         }
     }
 
-    pub(super) fn prepare_effect_draws(&mut self, eye: Vec3, camera_right: Vec3) {
+    pub(super) fn prepare_effect_draws(&mut self, eye: Vec3) {
         let mut draws = Vec::new();
         for instance in &mut self.active {
             let frame = root_effect_frame(instance);
@@ -1941,7 +1941,6 @@ impl EftCombatPlayer {
                     draw.source,
                     draw.target,
                     eye,
-                    camera_right,
                     draw.spec,
                     object.quad_capacity,
                 );
@@ -5318,52 +5317,61 @@ fn effect_within_clip(enabled: bool, source: Vec3, eye: Vec3, distance: f32) -> 
             <= f64::from(distance * distance)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn rebuild_thunder_bolt_points(
     points: &mut Vec<[Vec3; 2]>,
     seed: &mut u32,
     start_world: Vec3,
     end_world: Vec3,
     eye: Vec3,
-    camera_right: Vec3,
     spec: &EftThunder,
     segments: usize,
 ) {
     let direction = Vec3::sub(&end_world, &start_world);
-    let length = direction.norm();
     points.clear();
-    if !length.is_finite() || length <= 0.0 {
+    let [x, y, z] = [direction.x, direction.y, direction.z].map(f64::from);
+    let squared = ((x * x + y * y) + z * z) as f32;
+    if !squared.is_finite() || squared <= 0.0 {
         return;
     }
-    let axis = Vec3::scalar_mul(length.recip(), &direction);
-    let middle = Vec3::add(&start_world, &Vec3::scalar_mul(0.5, &direction));
-    let toward_eye = Vec3::sub(&eye, &middle);
-    let toward_eye = (toward_eye.norm2() > 1e-8).then(|| Vec3::normalized(&toward_eye));
-    let mut side = toward_eye.map_or(camera_right, |depth| Vec3::cross(&axis, &depth));
-    if side.norm2() <= 1e-8 {
-        let other = if axis.y.abs() < 0.9 {
-            Vec3::UP
-        } else {
-            Vec3::BACK
-        };
-        side = Vec3::cross(&axis, &other);
-    }
-    let side = Vec3::normalized(&side);
-    let depth = toward_eye.unwrap_or_else(|| Vec3::cross(&side, &axis));
+    // RenderWare rounds the squared length into its sqrt table before restoring the exponent.
+    let rounded = squared.to_bits() + 0x800;
+    let index = (rounded >> 12) & 0xfff;
+    let (sample, offset) = if index >= 0x800 {
+        (0x3f800000 + ((index - 0x800) << 12), 0x1fc00000)
+    } else {
+        (0x40000000 + (index << 12), 0x20000000)
+    };
+    let length = f32::from_bits(
+        f32::from_bits(sample).sqrt().to_bits() - offset + ((rounded >> 1) & 0x3fc00000),
+    );
+    let axis = normalize_eft_direction(direction);
+    let midpoint =
+        |start, axis| (f64::from(start) + f64::from(length) * 0.5 * f64::from(axis)) as f32;
+    let middle = Vec3::new(
+        midpoint(start_world.x, axis.x),
+        midpoint(start_world.y, axis.y),
+        midpoint(start_world.z, axis.z),
+    );
+    // Setup renormalizes the axis for the basis, but keeps the first result for the midpoint.
+    let axis = normalize_eft_direction(axis);
+    let depth = normalize_eft_direction(Vec3::sub(&eye, &start_world));
+    let cross = |a, b, c, d| (f64::from(a) * f64::from(b) - f64::from(c) * f64::from(d)) as f32;
+    let side = normalize_eft_direction(Vec3::new(
+        cross(axis.y, depth.z, axis.z, depth.y),
+        cross(axis.z, depth.x, axis.x, depth.z),
+        cross(axis.x, depth.y, axis.y, depth.x),
+    ));
     build_thunder_rows(points, seed, spec, length, segments + 1);
-    for row in points {
-        for point in row {
-            *point = Vec3::add(
-                &middle,
-                &Vec3::add(
-                    &Vec3::scalar_mul(point.x, &side),
-                    &Vec3::add(
-                        &Vec3::scalar_mul(point.y, &axis),
-                        &Vec3::scalar_mul(point.z, &depth),
-                    ),
-                ),
-            );
-        }
+    for point in points.iter_mut().flatten() {
+        let [x, y, z] = [point.x, point.y, point.z].map(f64::from);
+        // The scalar transform rounds the first product on Y/Z and translates separately.
+        let yz_first = |side, axis| f64::from((x * f64::from(side)) as f32) + y * f64::from(axis);
+        let rotated = Vec3::new(
+            ((x * f64::from(side.x) + y * f64::from(axis.x)) + z * f64::from(depth.x)) as f32,
+            (f64::from(yz_first(side.y, axis.y) as f32) + z * f64::from(depth.y)) as f32,
+            (yz_first(side.z, axis.z) + z * f64::from(depth.z)) as f32,
+        );
+        *point = Vec3::add(&middle, &rotated);
     }
 }
 
@@ -8116,13 +8124,13 @@ mod tests {
         object.quad_capacity = 1;
 
         player.update(0.1);
-        player.prepare_effect_draws(Vec3::new_zeros(), Vec3::EAST);
+        player.prepare_effect_draws(Vec3::new_zeros());
         assert!(!entity.visible());
         let object = &mut player.active[0].objects[0];
         assert_eq!(object.thunder_timer, 0.01);
         object.visible = true;
         player.update(0.0);
-        player.prepare_effect_draws(Vec3::new_zeros(), Vec3::EAST);
+        player.prepare_effect_draws(Vec3::new_zeros());
         assert!(entity.visible());
         assert_eq!(draw.0.borrow().position(0).unwrap().x, 1.0);
     }
@@ -8290,12 +8298,12 @@ mod tests {
         }
         *random.state() = 0x18d70e33;
         let far = Vec3::new(0.0, 150.0, 1500.0);
-        let near = Vec3::new(0.0, 150.0, 100.0);
+        let near = Vec3::new(0.0, 200.0, 100.0);
         player.update(0.025);
-        player.prepare_effect_draws(far, Vec3::EAST);
+        player.prepare_effect_draws(far);
         assert_eq!(*random.state(), 0x18d70e33);
         player.update(0.01);
-        player.prepare_effect_draws(near, Vec3::EAST);
+        player.prepare_effect_draws(near);
         assert_eq!(*random.state(), 0x18d70e33);
 
         player.update_with_camera(
@@ -8310,7 +8318,7 @@ mod tests {
         );
         assert_eq!(*random.state(), 0x18d70e33);
         random.script_integer(0, 100);
-        player.prepare_effect_draws(near, Vec3::EAST);
+        player.prepare_effect_draws(near);
         assert_eq!(*random.state(), 0xf406f662);
         for (instance, row_y) in player.active.iter().zip([180.7889, 184.54665]) {
             let object = &instance.objects[0];
@@ -8400,6 +8408,86 @@ mod tests {
             assert!((end.y - 50.0).abs() < 1e-5);
             assert!((end.z - last[1]).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn thunder_world_points_match_native_camera_basis() {
+        let spec = EftThunder {
+            lock_target: true,
+            size_gradual: true,
+            range_gradual: true,
+            min_range: 0.03,
+            max_range: 0.01,
+            section_min_height: 0.1,
+            section_max_height: 0.2,
+            section_min_width: 0.05,
+            section_max_width: 0.1,
+            ..Default::default()
+        };
+        let start = Vec3::new(8.0, -12.0, 21.0);
+        let mut points = Vec::new();
+        let mut seed = 42;
+        rebuild_thunder_bolt_points(
+            &mut points,
+            &mut seed,
+            start,
+            Vec3::new(41.123, 84.543, 38.77),
+            Vec3::new(94.0, 12.0, 132.0),
+            &spec,
+            12,
+        );
+        assert_eq!((points.len(), seed), (8, 0x0e834150));
+        for (index, expected) in [
+            (
+                0,
+                [
+                    [3.8740406, -11.138531, 24.010426],
+                    [12.125958, -12.861469, 17.989574],
+                ],
+            ),
+            (
+                1,
+                [
+                    [5.247055, -0.9585991, 27.49591],
+                    [12.909551, -2.5584717, 21.90512],
+                ],
+            ),
+            (
+                7,
+                [
+                    [39.06002, 84.97374, 40.275215],
+                    [43.18598, 84.11227, 37.26479],
+                ],
+            ),
+        ] {
+            for (point, expected) in points[index].iter().zip(expected) {
+                for (actual, expected) in [point.x, point.y, point.z].into_iter().zip(expected) {
+                    assert!((actual - expected).abs() <= 1e-5, "{actual} != {expected}");
+                }
+            }
+        }
+
+        seed = 42;
+        let end = Vec3::new(8.0, 88.0, 21.0);
+        rebuild_thunder_bolt_points(
+            &mut points,
+            &mut seed,
+            start,
+            end,
+            Vec3::new(8.0, 200.0, 21.0),
+            &spec,
+            12,
+        );
+        assert_eq!((points.len(), seed), (8, 0x0e834150));
+        for [a, b] in &points {
+            assert_eq!([a.x, a.y, a.z], [b.x, b.y, b.z]);
+            assert_eq!([a.x, a.z], [8.0, 21.0]);
+        }
+        assert_eq!(points[7][0].y, 88.0);
+
+        rebuild_thunder_bolt_points(&mut points, &mut seed, start, start, end, &spec, 12);
+        assert!(points.is_empty());
+        assert_eq!(seed, 0x0e834150);
     }
 
     fn nested_sub_effect_player() -> EftCombatPlayer {
@@ -10763,7 +10851,7 @@ mod tests {
                 player.update(0.0);
                 let xs = [first_x(0), first_x(1)];
                 assert!(xs.into_iter().all(|x| x.abs() > 1000.0));
-                player.prepare_effect_draws(Vec3::new(eye_x, 0.0, 0.0), Vec3::EAST);
+                player.prepare_effect_draws(Vec3::new(eye_x, 0.0, 0.0));
                 assert_eq!(
                     entity.visible(),
                     expected.into_iter().any(|visible| visible)
@@ -12024,10 +12112,10 @@ mod tests {
         clip_fixture.objects[0].cur_pos = Vec3::new_zeros();
         Rc::make_mut(&mut clip_fixture.effect).distance_clip = 1.0;
         player.update(0.125);
-        player.prepare_effect_draws(Vec3::new_zeros(), Vec3::EAST);
+        player.prepare_effect_draws(Vec3::new_zeros());
         assert!(!entity.visible());
         player.update(0.125);
-        player.prepare_effect_draws(Vec3::new(1.0, 0.0, 0.0), Vec3::EAST);
+        player.prepare_effect_draws(Vec3::new(1.0, 0.0, 0.0));
         assert!(entity.visible());
         assert_eq!(player.active[0].objects[0].sequence.uv_rect(), third);
     }
@@ -12358,7 +12446,7 @@ mod tests {
         for (source_x, expected_visible) in [(1201.0, false), (1202.0, false), (1200.0, true)] {
             player.active[0].anchor_pos = Vec3::new(source_x, 0.0, 0.0);
             player.update(0.125);
-            player.prepare_effect_draws(Vec3::new_zeros(), Vec3::EAST);
+            player.prepare_effect_draws(Vec3::new_zeros());
             assert_eq!(entity.visible(), expected_visible);
         }
         let samples = &player.active[0].objects[0].trail.samples;
@@ -12615,13 +12703,13 @@ mod tests {
 
             let eye = Vec3::new_zeros();
             player.update(0.25);
-            player.prepare_effect_draws(eye, Vec3::EAST);
+            player.prepare_effect_draws(eye);
             assert!(quad.visible());
             assert_eq!(player.collect_overlay_sprites(eye)[0].world_pos.x, 1200.0);
 
             player.active[0].anchor_pos.x = 1181.0;
             player.update(0.25);
-            player.prepare_effect_draws(eye, Vec3::EAST);
+            player.prepare_effect_draws(eye);
             assert!(!quad.visible());
             assert!(player.collect_overlay_sprites(eye).is_empty());
             let sprites = player.collect_sprites();
@@ -12630,12 +12718,12 @@ mod tests {
             assert_eq!(player.active[0].objects[0].particles[0].age, 0.5);
 
             let near_eye = Vec3::new(1.0, 0.0, 0.0);
-            player.prepare_effect_draws(near_eye, Vec3::EAST);
+            player.prepare_effect_draws(near_eye);
             assert!(quad.visible());
             assert_eq!(player.collect_overlay_sprites(near_eye).len(), 2);
 
             Rc::make_mut(&mut player.active[0].effect).distance_clip = 0.0;
-            player.prepare_effect_draws(eye, Vec3::EAST);
+            player.prepare_effect_draws(eye);
             assert!(quad.visible());
             assert_eq!(player.collect_overlay_sprites(eye).len(), 2);
         }

@@ -2455,12 +2455,8 @@ impl CombatPresentation {
     }
 
     pub(super) fn prepare_effect_draws(&mut self) {
-        let camera = self.scene.camera();
-        let transform = camera.transform();
-        let frame = transform.matrix();
-        let right = Vec3::new(frame[0][0], frame[1][0], frame[2][0]);
         self.eft_player
-            .prepare_effect_draws(transform.position(), right);
+            .prepare_effect_draws(self.scene.camera().transform().position());
     }
 
     pub(super) fn collect_effect_overlay_sprites(&self) -> Vec<EftParticleSprite> {

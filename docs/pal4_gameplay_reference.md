@@ -10145,6 +10145,22 @@ only affects ribbon generation, not endpoint resolution. A native fixture
 with different modeling and world matrices verified the source and endpoint
 with both lock values, substituting only the RenderWare point-transform
 dispatch. Yaobow uses the live composed object frame for this branch.
+
+Native world-ribbon setup (`0x00649b90`) uses the RenderWare rounded
+square-root length and inverse-square-root normalization. It places the
+midpoint using the first normalized axis, normalizes that axis again for
+the basis, and measures the eye vector from the **source**, not the
+midpoint. The basis columns are normalized axis-cross-eye, normalized
+axis, and normalized eye vector. `0x0064a5d0` uses the scalar vector
+transform (`0x00694130`), rounds the rotated coordinates, then adds the
+midpoint. A collinear eye collapses the ribbon rather than using a
+fallback axis; zero length creates no rows and consumes no random draws.
+Original-binary emulation checked non-axis, collinear, and zero-length
+fixtures through setup, row generation, and world conversion. It used
+preallocated row storage, substituted the RenderWare allocator and frame
+lookups/updates, and skipped the zero-vector diagnostic after normalization.
+The vector math, row builder, and CRT ran natively in emulation.
+
 Nonlocal Thunder can look up live group objects and has a different frame
 conversion; Yaobow currently only resolves static named targets there.
 That unshipped mode, nonzero sampling, process-wide draw order, and
