@@ -114,6 +114,7 @@ struct EftObjectRuntime {
     trail: EftDynamicStripTrail,
     sequence: EftSequencePlayback,
     /// Cached lightning bolt points and refresh timer for `ThunderObject`.
+    // Native Thunder reset preserves both the cached ribbon and its clock.
     thunder_points: Vec<[Vec3; 2]>,
     thunder_timer: f32,
     camera_active: bool,
@@ -1429,7 +1430,7 @@ impl EftCombatPlayer {
                     EftObjectKind::Thunder(th) => (
                         vec3_from(th.position),
                         vec3_from(th.rotate),
-                        vec3_from(th.scale),
+                        nonnegative_scale(vec3_from(th.scale)),
                         None,
                         None,
                         Vec3::new(0.0, 0.0, 0.0),
@@ -2172,7 +2173,6 @@ fn hide_instance(inst: &mut ActiveEftInstance) {
         obj.trail.samples.clear();
         obj.trail.last_endpoints = None;
         obj.trail.cadence_elapsed = 0.0;
-        obj.thunder_points.clear();
         if let Some(ref ent) = obj.entity {
             ent.set_visible(false);
         }
@@ -2216,7 +2216,6 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         if !matches!(&def.kind, EftObjectKind::Strip(s) if s.straight_atlas.is_some()) {
             obj.sequence.elapsed = 0.0;
         }
-        obj.thunder_timer = 0.0;
         if let Some(sub) = obj.sub_instance.as_deref_mut() {
             sub.parent_drain_latched = false;
             restart_instance(sub);
@@ -3061,6 +3060,11 @@ fn update_instance(
                 } else if active_window {
                     let kind = &inst.effect.objects[task.object_index].kind;
                     let is_clump = matches!(kind, EftObjectKind::Clump(_));
+                    let clamp_scale = is_scale
+                        && matches!(
+                            kind,
+                            EftObjectKind::DynamicStrip(_) | EftObjectKind::Thunder(_)
+                        );
                     let mut write = |current: &mut Vec3, value, relative| {
                         let value = if relative {
                             Vec3::add(current, &value)
@@ -3076,7 +3080,7 @@ fn update_instance(
                         } else {
                             *current = if is_clump {
                                 wrap_clump_rotation(value)
-                            } else if is_scale && matches!(kind, EftObjectKind::DynamicStrip(_)) {
+                            } else if clamp_scale {
                                 nonnegative_scale(value)
                             } else {
                                 value
@@ -5328,12 +5332,7 @@ fn prepare_instance_draws<'a>(
             else {
                 continue;
             };
-            let scale = object.cur_scale;
-            let local = particle_emitter_matrix(
-                object.cur_pos,
-                object.cur_rot,
-                Vec3::new(scale.x.max(0.0), scale.y.max(0.0), scale.z.max(0.0)),
-            );
+            let local = particle_emitter_matrix(object.cur_pos, object.cur_rot, object.cur_scale);
             let frame = Mat44::multiplied(parent, &local);
             draws.push(ThunderDraw {
                 object,
@@ -8243,7 +8242,7 @@ mod tests {
     }
 
     #[test]
-    fn thunder_hide_and_show_keep_the_cached_ribbon_until_refresh() {
+    fn thunder_hide_and_restart_keep_the_cached_ribbon_until_refresh() {
         let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
         let instance = &mut player.active[0];
         let effect = Rc::make_mut(&mut instance.effect);
@@ -8281,6 +8280,25 @@ mod tests {
         player.prepare_effect_draws(Vec3::new_zeros());
         assert!(entity.visible());
         assert_eq!(draw.0.borrow().position(0).unwrap().x, 1.0);
+
+        let seed = player.task_random_seed;
+        let instance = &mut player.active[0];
+        complete_task_group(instance, &mut None);
+        assert!(!entity.visible());
+        restart_instance(instance);
+        instance.objects[0].visible = true;
+        player.update(0.005);
+        player.prepare_effect_draws(Vec3::new_zeros());
+        assert!(entity.visible());
+        assert_eq!(draw.0.borrow().position(0).unwrap().x, 1.0);
+        assert!((player.active[0].objects[0].thunder_timer - 0.015).abs() < 1e-8);
+        assert_eq!(player.task_random_seed, seed);
+
+        player.update(0.011);
+        player.prepare_effect_draws(Vec3::new_zeros());
+        // A fresh zero-length bolt has no rows; this drops the old ribbon.
+        assert_eq!(player.active[0].objects[0].thunder_timer, 0.0);
+        assert!(!entity.visible());
     }
 
     #[test]
@@ -13448,11 +13466,20 @@ mod tests {
     }
 
     #[test]
-    fn eft_dynamic_strip_scale_tasks_read_the_preceding_saturated_write() {
+    fn eft_ribbon_scale_tasks_read_the_preceding_saturated_write() {
+        for kind in [
+            EftObjectKind::DynamicStrip(EftDynamicStrip::default()),
+            EftObjectKind::Thunder(EftThunder::default()),
+        ] {
+            check_ribbon_scale_tasks(kind);
+        }
+    }
+
+    fn check_ribbon_scale_tasks(kind: EftObjectKind) {
         let mut player = scale_task_player(false, true, 0.0, 0.0, 0.0, 0.0);
         let instance = &mut player.active[0];
         let effect = Rc::make_mut(&mut instance.effect);
-        effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip::default());
+        effect.objects[0].kind = kind;
         let mut next = effect.tasks[0].clone();
         if let EftTaskKind::Scale { scale, .. } = &mut effect.tasks[0].kind {
             *scale = [-2.0, 0.015625, 14.0];

@@ -10445,8 +10445,13 @@ without changing RGB. A visible zero-alpha bolt still reaches the
 refresh path and submits if it has at least two rows. Emulation of a
 cached ribbon at `0x00649790` reached the vertex append with the
 original color at alpha 0, 1, and 255, but not with a hidden ribbon or
-one row. Yaobow preserves the cached ribbon, byte fade, and draw
-admission.
+one row. The Thunder reset callback (`0x0061b3d0`) also leaves the partial
+refresh clock and cached world-space rows intact. A native probe ran
+this reset with a seeded clock and two cached rows; only object state
+such as transform and color was restored. Combat preserves the cache
+through completion and restart of the same instance and waits for the
+next refresh before replacing it or consuming CRT samples. Fresh
+instances still start with an empty cache and zero elapsed time.
 
 Billboard, Clump, Cylinder, SequenceAnim and Strip use the same
 visible-update byte fade. Native setup/update pairs are
@@ -10467,6 +10472,15 @@ call in `0x0064a690`, with RenderWare frame operations substituted.
 Combat now uses the same persistent PositionTask path as other moving
 emitters. No Thunder object in the 499 shipped EFTs binds a PositionTask;
 the regression covers consecutive tasks and restart in a custom effect.
+
+Thunder's frame rebuild (`0x0064a690`) clamps negative local scale
+axes in storage. The ScaleTask adapter (`0x0061b840`) adds to or
+replaces that vector before rebuilding. Native execution with graphics
+calls substituted confirmed an absolute `(-2, 0.015625, 14)` followed
+by relative `(1, 0, -15)` stores `(0, 0.015625, 14)` then
+`(1, 0.015625, 0)`. Reset restores the clamped authored vector.
+Combat mirrors this state so subsequent tasks see the clamped values;
+parent scale remains signed.
 
 All 47 shipped records set `Attr_Thunder_Local_Model`. In that mode
 `0x00649b90..0x00649c41` reads the source from the RenderWare world matrix
