@@ -690,16 +690,29 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         }),
         "BillBordObject" => EftObjectKind::Billboard(EftBillboard {
             texture: prop_str(node, "Attr_BillBord_Texture"),
-            position: prop_vec3(node, "Attr_BillBord_Position", [0.0; 3]),
-            rotate: prop_vec3(node, "Attr_BillBord_Rotate", [0.0; 3]),
-            width: prop_f32(node, "Attr_BillBord_Width", 16.0),
-            height: prop_f32(node, "Attr_BillBord_Height", 16.0),
-            scale_width: prop_f32(node, "Attr_BillBord_Scale_Width", 1.0),
-            scale_height: prop_f32(node, "Attr_BillBord_Scale_Height", 1.0),
+            position: [
+                prop_native_f32(node, "Attr_BillBord_Position_x", 0.0),
+                prop_native_f32(node, "Attr_BillBord_Position_y", 0.0),
+                prop_native_f32(node, "Attr_BillBord_Position_z", 0.0),
+            ],
+            rotate: [
+                prop_native_f32(node, "Attr_BillBord_Rotate_x", 0.0),
+                0.0,
+                0.0,
+            ],
+            width: prop_native_f32(node, "Attr_BillBord_Width", 16.0),
+            height: prop_native_f32(node, "Attr_BillBord_Height", 16.0),
+            scale_width: prop_native_f32(node, "Attr_BillBord_Scale_Width", 1.0),
+            scale_height: prop_native_f32(node, "Attr_BillBord_Scale_Height", 1.0),
             axis_billboard: prop_positive_flag(node, "Attr_BillBord_AxisBillbord"),
-            color_rgba: prop_rgba(node, "Attr_BillBord_Color", [255, 255, 255, 255]),
-            alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
-            render_last: prop_i32(node, "Attr_Render_Last", 1) > 0,
+            color_rgba: [
+                prop_native_i32(node, "Attr_BillBord_Color_Red", 255) as u8,
+                prop_native_i32(node, "Attr_BillBord_Color_Green", 255) as u8,
+                prop_native_i32(node, "Attr_BillBord_Color_Blue", 255) as u8,
+                prop_native_i32(node, "Attr_BillBord_Color_Alpha", 255) as u8,
+            ],
+            alpha_blend: prop_native_i32(node, "Attr_Auto_AlphaBlend", 1) > 0,
+            render_last: prop_native_i32(node, "Attr_Render_Last", 1) > 0,
         }),
         "CylinderObject" => EftObjectKind::Cylinder(EftCylinder {
             texture: prop_str(node, "Attr_Cylinder_Texture"),
@@ -3042,6 +3055,42 @@ mod tests {
             };
             assert_eq!(spec.axis_billboard, expected);
         }
+    }
+
+    #[test]
+    fn billboard_reads_native_geometry_and_draw_properties() {
+        let EftObjectKind::Billboard(spec) = decode_oxn_object(&node(
+            "BillBordObject",
+            vec![
+                integer("Attr_BillBord_Width", 32),
+                float_prop("Attr_BillBord_Height", 15.5),
+                integer("Attr_BillBord_Scale_Width", 2),
+                float_prop("Attr_BillBord_Scale_Height", -0.75),
+                integer("Attr_BillBord_Position_x", -12),
+                float_prop("Attr_BillBord_Position_y", 3.5),
+                float_prop("Attr_BillBord_Position_Z", 99.0),
+                integer("Attr_BillBord_Rotate_x", -30),
+                float_prop("Attr_BillBord_Rotate_y", 90.0),
+                integer("Attr_BillBord_Color_Red", -1),
+                integer("Attr_BillBord_Color_Green", 257),
+                integer("Attr_BillBord_Color_Blue", 384),
+                float_prop("Attr_BillBord_Color_Alpha", 511.5),
+                integer("Attr_Auto_AlphaBlend", -1),
+                float_prop("Attr_Render_Last", 0.9),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected a BillBordObject");
+        };
+        assert_eq!([spec.width, spec.height], [32.0, 15.5]);
+        assert_eq!([spec.scale_width, spec.scale_height], [2.0, -0.75]);
+        assert_eq!(spec.position, [-12.0, 3.5, 0.0]);
+        assert_eq!(spec.rotate, [-30.0, 0.0, 0.0]);
+        assert_eq!(spec.color_rgba, [255, 1, 128, 255]);
+        assert!(!spec.alpha_blend);
+        assert!(!spec.render_last);
     }
 
     #[test]

@@ -8354,6 +8354,15 @@ Combat now uses these bases before applying local roll and XY scale.
 The 499-file corpus contains 708 zero and 286 positive flag occurrences;
 the positives appear in 143 files, including EFF20 through EFF24.
 
+The Billboard reader (`0x00604b3e..0x00604e04`) accepts integers and
+floats for dimensions, scale, position, and roll. It reads lowercase
+`Position_x/y/z` and only `Rotate_x`. A native probe substituting only the
+property lookup confirmed these keys, mixed numeric types, and defaults
+of 16 for size, 1 for scale, and 0 for position and roll. The same probe
+confirmed that RGBA defaults to white and keeps the low byte of each
+converted integer, and that additive blend and render-last default on and
+require a positive converted integer.
+
 Billboards and SequenceAnim share this frame writer. It uses
 `inverse(object_world) * object_local` in native row-vector order to
 remove the parent frame from the facing directions, then normalizes
