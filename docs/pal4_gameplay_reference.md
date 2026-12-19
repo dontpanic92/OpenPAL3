@@ -9738,8 +9738,16 @@ probe with graphics allocation substituted captured the four
 vertices, two triangles, flipped UVs and cull-state values. Combat
 uses that winding and origin without clamping dimensions. The corpus
 has 100 bottom-anchored definitions, six flipped and 23 back-culled.
-The one authored straight-atlas strip (`H_B06_X02.1`) uses a separate
-native path and remains open, as does live visual comparison.
+The one authored straight-atlas strip (`H_B06_X02.1`) uses the same
+quad with a rotating UV rectangle. Its `renying.1.dds` is 256 by 256
+with 64-by-64 cells at 10 fps. Initialization (`0x0061860c`) starts
+at column zero of the bottom row. While visible, each update
+(`0x00618c80`) advances at most one cell, discarding excess time and
+wrapping from right to left and upward through the rows. Unlike
+SequenceAnim, reset (`0x00618a60`) restores the first cell but retains
+partial elapsed time. An offline native update/reset probe and a
+combat mesh regression using the shipped EFT and DDS confirmed these
+behaviors. Live visual comparison remains open.
 
 ### EFT SequenceAnim atlas playback
 

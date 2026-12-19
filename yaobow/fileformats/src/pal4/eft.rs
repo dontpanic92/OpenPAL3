@@ -177,7 +177,13 @@ pub struct EftStrip {
     pub cylinder_loop_count: i32,
     pub straight_creator: bool,
     pub straight_face_count: i32,
-    pub straight_sequence: bool,
+    pub straight_atlas: Option<EftStripAtlas>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EftStripAtlas {
+    pub cell_size: [f32; 2],
+    pub fps: f32,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -646,7 +652,14 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             cylinder_loop_count: prop_i32(node, "Attr_Strip_Cylinder_Loop_Numb", 1),
             straight_creator: prop_positive_flag(node, "Attr_Strip_Straight_Creator"),
             straight_face_count: prop_i32(node, "Attr_Strip_Straight_Face_Numb", 1),
-            straight_sequence: prop_native_f32(node, "Attr_Strip_Straight_Sequence", 0.0) > 0.0,
+            straight_atlas: (prop_native_f32(node, "Attr_Strip_Straight_Sequence", 0.0) > 0.0)
+                .then(|| EftStripAtlas {
+                    cell_size: [
+                        prop_native_f32(node, "Attr_Strip_Straight_Seq_Width", 16.0),
+                        prop_native_f32(node, "Attr_Strip_Straight_Seq_Height", 16.0),
+                    ],
+                    fps: prop_native_f32(node, "Attr_Strip_Straight_Seq_Fps", 30.0),
+                }),
         }),
         "DynamicStripObject" => EftObjectKind::DynamicStrip(EftDynamicStrip {
             texture: prop_str(node, "Attr_StripSystem_Texture"),
@@ -2485,7 +2498,7 @@ mod tests {
             panic!("expected a StripObject");
         };
         assert!(spec.straight_creator && spec.bottom_anchored);
-        assert!(!spec.flip_uv && !spec.straight_sequence);
+        assert!(!spec.flip_uv && spec.straight_atlas.is_none());
         assert_eq!(spec.cull_mode, 2);
     }
 

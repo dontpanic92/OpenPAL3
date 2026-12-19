@@ -1433,21 +1433,24 @@ impl EftCombatPlayer {
                     let ent = if cap == 0 {
                         None
                     } else {
-                        let static_straight = !s.cylinder_creator && !s.straight_sequence;
-                        build_eft_quad_entity_with_dims(
+                        let straight = !s.cylinder_creator;
+                        let (entity, dims) = build_eft_quad_entity_with_dims(
                             loader,
                             scene,
                             &s.texture,
                             s.alpha_blend,
                             cap,
-                            static_straight,
-                            if static_straight {
+                            straight,
+                            if straight {
                                 strip_cull_mode(s)
                             } else {
                                 CullMode::None
                             },
-                        )
-                        .0
+                        );
+                        if straight && let Some(atlas) = &s.straight_atlas {
+                            sequence = EftSequencePlayback::new(dims, atlas.cell_size);
+                        }
+                        entity
                     };
                     (ent, cap)
                 }
@@ -1486,7 +1489,8 @@ impl EftCombatPlayer {
                         false,
                         CullMode::None,
                     );
-                    sequence = EftSequencePlayback::new(dims, sa);
+                    sequence =
+                        EftSequencePlayback::new(dims, [sa.sub_tex_width, sa.sub_tex_height]);
                     (ent, 1)
                 }
                 EftObjectKind::Thunder(th) => {
@@ -1924,7 +1928,10 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         };
         obj.rump_accum = 0.0;
         obj.sequence.frame = 0;
-        obj.sequence.elapsed = 0.0;
+        // The straight-strip reset rewinds the atlas, not its partial frame time.
+        if !matches!(&def.kind, EftObjectKind::Strip(s) if s.straight_atlas.is_some()) {
+            obj.sequence.elapsed = 0.0;
+        }
         obj.thunder_timer = 0.0;
         if let Some(sub) = obj.sub_instance.as_deref_mut() {
             restart_instance(sub);
@@ -3071,6 +3078,12 @@ fn update_instance(
                 );
             }
         } else if let EftObjectKind::Strip(s) = &def.kind {
+            if obj_rt.visible
+                && !s.cylinder_creator
+                && let Some(atlas) = &s.straight_atlas
+            {
+                obj_rt.sequence.advance(dt, atlas.fps);
+            }
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_strip_quad_mesh(
                     qe,
@@ -3079,6 +3092,7 @@ fn update_instance(
                     s,
                     &object_frame,
                     obj_rt.cur_color,
+                    obj_rt.sequence.uv_rect(),
                 );
             }
         } else if let EftObjectKind::DynamicStrip(ds) = &def.kind {
@@ -3973,8 +3987,6 @@ fn strip_quad_count(spec: &EftStrip) -> usize {
         (borders * loops).min(48)
     } else if !spec.straight_creator {
         0
-    } else if spec.straight_sequence {
-        (spec.straight_face_count as usize).clamp(1, 16)
     } else {
         1
     }
@@ -3995,6 +4007,7 @@ fn update_strip_quad_mesh(
     spec: &EftStrip,
     frame: &Mat44,
     color_rgba: [f32; 4],
+    [u0, v0, u1, v1]: [f32; 4],
 ) {
     if !visible || capacity == 0 || color_rgba[3] <= 0.005 {
         entity.set_visible(false);
@@ -4009,7 +4022,7 @@ fn update_strip_quad_mesh(
     };
     let argb = pack_argb_f32(color_rgba);
     ro.as_dyn().update_vertices(&|mut vb| {
-        if !spec.cylinder_creator && !spec.straight_sequence {
+        if !spec.cylinder_creator {
             let half_w = spec.width * 0.5;
             let bottom = if spec.bottom_anchored {
                 0.0
@@ -4018,10 +4031,10 @@ fn update_strip_quad_mesh(
             };
             let top = bottom + spec.height;
             for (index, (x, y, u, v)) in [
-                (-half_w, top, 0.0, 0.0),
-                (half_w, top, 1.0, 0.0),
-                (-half_w, bottom, 0.0, 1.0),
-                (half_w, bottom, 1.0, 1.0),
+                (-half_w, top, u0, v0),
+                (half_w, top, u1, v0),
+                (-half_w, bottom, u0, v1),
+                (half_w, bottom, u1, v1),
             ]
             .into_iter()
             .enumerate()
@@ -4040,7 +4053,7 @@ fn update_strip_quad_mesh(
                     };
                 });
             }
-        } else if spec.cylinder_creator {
+        } else {
             let borders = (spec.cylinder_border_count as usize).clamp(4, 24);
             let loops = (spec.cylinder_loop_count as usize).clamp(1, 3);
             let total = (borders * loops).min(capacity);
@@ -4078,54 +4091,6 @@ fn update_strip_quad_mesh(
                         Vec2::new(t1, 0.0),
                         Vec2::new(t0, 1.0),
                         Vec2::new(t1, 1.0),
-                    ]
-                };
-                for c in 0..4 {
-                    let vi = i * 4 + c;
-                    vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
-                        *p = transform_particle_point(frame, local_corners[c]);
-                    });
-                    vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
-                        *col = argb;
-                    });
-                    vb.set_component(vi, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
-                        *uv = uvs[c];
-                    });
-                }
-            }
-        } else {
-            let faces = (spec.straight_face_count as usize).clamp(1, capacity);
-            let half_w = (spec.width * 0.5).clamp(1.0, 220.0);
-            let total_h = spec.height.clamp(1.0, 320.0);
-            let seg_h = total_h / faces as f32;
-            for i in 0..capacity {
-                if i >= faces {
-                    clear_quad_vertices(&mut vb, i);
-                    continue;
-                }
-                let y0 = i as f32 * seg_h - total_h * 0.5;
-                let y1 = y0 + seg_h;
-                let v0 = i as f32 / faces as f32;
-                let v1 = (i + 1) as f32 / faces as f32;
-                let local_corners = [
-                    Vec3::new(-half_w, y1, 0.0),
-                    Vec3::new(half_w, y1, 0.0),
-                    Vec3::new(-half_w, y0, 0.0),
-                    Vec3::new(half_w, y0, 0.0),
-                ];
-                let uvs = if spec.flip_uv {
-                    [
-                        Vec2::new(v1, 0.0),
-                        Vec2::new(v1, 1.0),
-                        Vec2::new(v0, 0.0),
-                        Vec2::new(v0, 1.0),
-                    ]
-                } else {
-                    [
-                        Vec2::new(0.0, 1.0 - v1),
-                        Vec2::new(1.0, 1.0 - v1),
-                        Vec2::new(0.0, 1.0 - v0),
-                        Vec2::new(1.0, 1.0 - v0),
                     ]
                 };
                 for c in 0..4 {
@@ -4346,15 +4311,15 @@ impl Default for EftSequencePlayback {
 }
 
 impl EftSequencePlayback {
-    fn new((width, height): (u32, u32), spec: &EftSequenceAnim) -> Self {
+    fn new((width, height): (u32, u32), [cell_width, cell_height]: [f32; 2]) -> Self {
         let width = width.max(1) as f32;
         let height = height.max(1) as f32;
         Self {
             grid: (
-                ((f64::from(width) / f64::from(spec.sub_tex_width)) as u32).max(1),
-                ((f64::from(height) / f64::from(spec.sub_tex_height)) as u32).max(1),
+                ((f64::from(width) / f64::from(cell_width)) as u32).max(1),
+                ((f64::from(height) / f64::from(cell_height)) as u32).max(1),
             ),
-            uv_step: (spec.sub_tex_width / width, spec.sub_tex_height / height),
+            uv_step: (cell_width / width, cell_height / height),
             ..Self::default()
         }
     }
@@ -9411,7 +9376,15 @@ mod tests {
             };
             let capacity = strip_quad_count(&spec);
             assert_eq!(capacity, 1);
-            update_strip_quad_mesh(&entity, true, capacity, &spec, frame.matrix(), [1.0; 4]);
+            update_strip_quad_mesh(
+                &entity,
+                true,
+                capacity,
+                &spec,
+                frame.matrix(),
+                [1.0; 4],
+                [0.0, 0.0, 1.0, 1.0],
+            );
             let vertices = draw.0.borrow();
             let tr = vertices.position(1).unwrap();
             let bl = vertices.position(2).unwrap();
@@ -9528,7 +9501,7 @@ mod tests {
             ..Default::default()
         };
         let object = &mut instance.objects[0];
-        object.sequence = EftSequencePlayback::new((100, 80), &spec);
+        object.sequence = EftSequencePlayback::new((100, 80), [40.0, 30.0]);
         Rc::make_mut(&mut instance.effect).objects[0].kind = EftObjectKind::SequenceAnim(spec);
         let entity = CoreEntity::create("sequence-atlas".into(), false);
         let draw = capture_quad_mesh(&entity, 1);
@@ -9569,6 +9542,82 @@ mod tests {
         let tl = vertices.tex_coord(0).unwrap();
         let br = vertices.tex_coord(3).unwrap();
         assert_eq!([tl.x, tl.y, br.x, br.y], first);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original EFT and DDS assets; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_straight_strip_atlas_animates_and_retains_partial_reset_time() {
+        use fileformats::pal4::eft::EftFile;
+
+        let directory = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let bytes = std::fs::read(directory.join("script/H_B06_X02.1.eft")).unwrap();
+        let effect = EftFile::read(&bytes).unwrap().decode();
+        let strip = effect
+            .objects
+            .into_iter()
+            .find(|object| matches!(&object.kind, EftObjectKind::Strip(s) if s.straight_atlas.is_some()))
+            .expect("shipped strip with atlas");
+        let EftObjectKind::Strip(spec) = &strip.kind else {
+            unreachable!()
+        };
+        let atlas = spec.straight_atlas.as_ref().unwrap();
+        let tex_path =
+            std::path::PathBuf::from(spec.texture.replace('\\', "/")).with_extension("dds");
+        let dds = std::fs::read(directory.join("tex").join(tex_path)).unwrap();
+        assert_eq!(&dds[..4], b"DDS ");
+        let height = u32::from_le_bytes(dds[12..16].try_into().unwrap());
+        let width = u32::from_le_bytes(dds[16..20].try_into().unwrap());
+        assert_eq!((width, height), (256, 256));
+
+        let mut player = nested_sub_effect_player();
+        let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
+        instance.duration = 0.0;
+        instance.task_clocks.clear();
+        let object = &mut instance.objects[0];
+        object.sequence = EftSequencePlayback::new((width, height), atlas.cell_size);
+        object.quad_capacity = strip_quad_count(spec);
+        let entity = CoreEntity::create("strip-atlas".into(), false);
+        let draw = capture_quad_mesh(&entity, object.quad_capacity);
+        object.quad_entity = Some(entity.clone());
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.tasks.clear();
+        effect.objects[0] = strip;
+        player.active[0] = *instance;
+
+        let mut tick = |visible, dt, expected| {
+            player.active[0].objects[0].visible = visible;
+            player.update(dt);
+            assert_eq!(entity.visible(), visible);
+            if let Some(expected) = expected {
+                let vertices = draw.0.borrow();
+                let tl = vertices.tex_coord(0).unwrap();
+                let br = vertices.tex_coord(3).unwrap();
+                assert_eq!([tl.x, tl.y, br.x, br.y], expected);
+            }
+        };
+        let first = [0.0, 0.75, 0.25, 1.0];
+        let second = [0.25, 0.75, 0.5, 1.0];
+        for (visible, dt, expected) in [
+            (true, 0.0625, Some(first)),
+            (false, 0.5, None),
+            (true, 0.5, Some(second)),
+            (true, 0.125, Some([0.5, 0.75, 0.75, 1.0])),
+            (true, 0.125, Some([0.75, 0.75, 1.0, 1.0])),
+            (true, 0.125, Some([0.0, 0.5, 0.25, 0.75])),
+            (true, 0.0625, Some([0.0, 0.5, 0.25, 0.75])),
+        ] {
+            tick(visible, dt, expected);
+        }
+        restart_instance(&mut player.active[0]);
+        player.active[0].objects[0].visible = true;
+        player.update(0.0);
+        assert_eq!(player.active[0].objects[0].sequence.uv_rect(), first);
+        player.update(0.0625);
+        let vertices = draw.0.borrow();
+        let tl = vertices.tex_coord(0).unwrap();
+        let br = vertices.tex_coord(3).unwrap();
+        assert_eq!([tl.x, tl.y, br.x, br.y], second);
     }
 
     #[test]
