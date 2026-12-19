@@ -809,10 +809,10 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             looping: prop_positive_flag(node, "Attr_Task_PlaySound3D_Loop"),
         },
         "PlayEffectTask" => EftTaskKind::PlayEffect {
-            looping: prop_i32(node, "Attr_Task_PlayEffect_Loop", 0) != 0,
+            looping: prop_positive_flag(node, "Attr_Task_PlayEffect_Loop"),
         },
         "StopEffectTask" => EftTaskKind::StopEffect {
-            smooth: prop_i32(node, "Attr_Task_StopEffect_Smooth", 0) != 0,
+            smooth: prop_positive_flag(node, "Attr_Task_StopEffect_Smooth"),
         },
         "PauseEffectTask" => EftTaskKind::PauseEffect,
         "RewindEffectTask" => EftTaskKind::RewindEffect,
@@ -2537,6 +2537,31 @@ mod tests {
             };
             assert_eq!(spec.additive, additive);
             assert_eq!(spec.color_rgba, rgba);
+        }
+    }
+
+    #[test]
+    fn nested_effect_play_and_stop_flags_require_positive_integers() {
+        for (property, task_name) in [
+            ("Attr_Task_PlayEffect_Loop", "PlayEffectTask"),
+            ("Attr_Task_StopEffect_Smooth", "StopEffectTask"),
+        ] {
+            for (properties, expected) in [
+                (vec![], false),
+                (vec![integer(property, -1)], false),
+                (vec![integer(property, 0)], false),
+                (vec![integer(property, 2)], true),
+                (vec![float_prop(property, 0.75)], false),
+                (vec![float_prop(property, 1.75)], true),
+            ] {
+                let task = decode_task(0, &node(task_name, properties, vec![]));
+                let enabled = match task.kind {
+                    EftTaskKind::PlayEffect { looping } => looping,
+                    EftTaskKind::StopEffect { smooth } => smooth,
+                    _ => panic!("expected a nested effect task"),
+                };
+                assert_eq!(enabled, expected, "{task_name}");
+            }
         }
     }
 

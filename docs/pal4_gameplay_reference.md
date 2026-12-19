@@ -8020,6 +8020,14 @@ clears it. Yaobow preserves the latch across explicit stop/replay and
 clears it on parent restart. None of the 499 extracted scripts lists a
 Play after a smooth Stop on the same binding in the same task list.
 
+`Attr_Task_PlayEffect_Loop` and `Attr_Task_StopEffect_Smooth` enable their
+path only when native integer conversion yields a positive value
+(`0x0061ef80` and `0x00623d70`). Both original readers and the actual
+integer converter agreed across missing, negative, zero, positive and
+fractional values in emulation, with only property lookup substituted.
+The decoder now follows that rule. All 1,426 Play flags and 580 Stop flags
+in the extracted scripts are integer zero or one.
+
 Combat EFT looping sounds now belong to their `Sound3DObject`.
 The reader (`0x0061f410`) enables looping only for a positive integer;
 the task (`0x0061f470`) passes a play count of zero for loop or one
