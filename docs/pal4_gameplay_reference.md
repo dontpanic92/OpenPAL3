@@ -9813,6 +9813,35 @@ Strip, billboard, and cylinder clones share their source's transparent
 batch in Yaobow; draw ordering and live visual comparison remain open
 for all clone types.
 
+The original does not sort these copies by camera distance or age.
+The source is registered during effect-group preparation
+(`0x00628e57`, `0x0062969b` / `0x006296dd`); task Start registers the preallocated
+copies in slot order (`0x006218c6..0x00621900`). Registration appends
+to the selected draw list (`0x00632aa0`), and the draw pass walks each
+list from its head (`0x00631760`). Recycling only changes the task's
+fade-rank vector (`0x006219b3` onward), not the manager's draw list.
+The ordinary class passes draw Clump before Billboard, Strip and
+Cylinder, in that order. `Attr_Render_Last` routes an object to a
+shared final list before class dispatch (`0x0062f686`), so classes are
+interleaved there by registration order. The Billboard and Strip
+readers default this flag on and enable it only for a positive value
+(`0x00604dce..0x00604e01`, `0x006184c6..0x006184f6`);
+the root `H_168` trail's `tdt` source explicitly sets it to 1.
+Both ordinary and final lists draw inside the same fog-disabled
+effect pass; the ordinary effect list is not ordinary scene
+transparency.
+
+An emulated append and draw pass substituted the allocator and draw
+callbacks. In both the ordinary Strip list and the shared final list,
+it produced `source → unrelated source → slot 0 → slot 1` for objects
+registered in that sequence, then confirmed the class-pass order
+above. The existing geometry batches preserve source-before-slots
+within an isolated trail, but cannot place another draw between them.
+Independent Clump entities still go through Vulkan's transparent
+distance sort. Matching the original requires separate draw ranges or
+objects and an EFT-specific pass/registration key, not reordering
+samples by age or changing the global transparent sort.
+
 ### EFT SequenceAnim atlas playback
 
 The native `SequnceAnimObject` reader uses the integer property accessor
