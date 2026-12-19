@@ -26,7 +26,9 @@ use radiance::{
 use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
-    eft_player::{EftActionId, EftCameraPose, EftCombatPlayer, WeaponBladeSockets},
+    eft_player::{
+        EftActionId, EftCameraPose, EftCombatPlayer, EftRootPlacement, WeaponBladeSockets,
+    },
     state::{CombatEvent, CombatSide, Combatant, CombatantId, StatusKind},
 };
 use crate::{
@@ -2607,23 +2609,23 @@ impl CombatPresentation {
             self.eft_player.drain_tag(TARGET_PICK_TAG);
             self.eft_player.stop_tag(TARGET_CURSOR_TAG);
             let (pick_pos, pick_target) = eft_ground_frame(&transform);
-            let _ = self.eft_player.play_owner_managed_tagged(
-                TARGET_PICK_TAG,
-                "pick",
-                pick_pos,
-                pick_target,
-                &self.scene,
-                &self.loader,
-            );
+            let mut placement = EftRootPlacement::Facing;
             if actor.side == CombatSide::Enemy {
                 let diameter = self.loader.actor_interaction_diameter(&actor.model_name);
                 if diameter > 0. {
                     // Native `0x52e380` uses the merged clump sphere radius.
-                    let scale = (diameter * 0.5) * 0.025;
-                    self.eft_player
-                        .set_tag_scale(TARGET_PICK_TAG, Vec3::new(scale, scale, scale));
+                    placement = EftRootPlacement::Scaled((diameter * 0.5) * 0.025);
                 }
             }
+            let _ = self.eft_player.play_owner_managed_placed(
+                TARGET_PICK_TAG,
+                "pick",
+                pick_pos,
+                pick_target,
+                placement,
+                &self.scene,
+                &self.loader,
+            );
             let cursor_pos = native_target_cursor_pos(
                 &transform,
                 self.loader.actor_local_bounds(&actor.model_name),
@@ -2812,17 +2814,23 @@ impl CombatPresentation {
             return;
         };
         let tag = boss_aura_tag(actor_id, idx);
-        let _ = self.eft_player.play_owner_managed_tagged(
+        let actor = &self.actors[&actor_id].entity;
+        let placement = find_named_child(actor, bind).map_or(EftRootPlacement::Facing, |socket| {
+            // Aura registration can precede the scene's first transform update.
+            actor
+                .inner::<CoreEntity>()
+                .update_world_transform(&Transform::new());
+            EftRootPlacement::Socket(socket)
+        });
+        let _ = self.eft_player.play_owner_managed_placed(
             &tag,
             effect_name,
             anchor,
             anchor,
+            placement,
             &self.scene,
             &self.loader,
         );
-        if let Some(socket) = find_named_child(&self.actors[&actor_id].entity, bind) {
-            self.eft_player.set_tag_attachment_socket(&tag, socket);
-        }
         self.active_boss_auras.insert((actor_id, idx), bind);
     }
 

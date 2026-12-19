@@ -167,6 +167,13 @@ enum EftLifetime {
     Owned,
 }
 
+pub(super) enum EftRootPlacement {
+    Facing,
+    Yaw(f32),
+    Scaled(f32),
+    Socket(ComRc<IEntity>),
+}
+
 #[derive(Clone, Copy, Default)]
 struct EftTaskClock {
     position_target: Option<[f32; 3]>,
@@ -821,6 +828,7 @@ impl EftCombatPlayer {
             target_pos,
             false,
             EftLifetime::Once,
+            EftRootPlacement::Facing,
             scene,
             loader,
         )
@@ -859,6 +867,7 @@ impl EftCombatPlayer {
             target_pos,
             true,
             EftLifetime::Once,
+            EftRootPlacement::Facing,
             scene,
             loader,
         )
@@ -897,6 +906,7 @@ impl EftCombatPlayer {
             anchor_pos,
             non_blocking,
             EftLifetime::Once,
+            EftRootPlacement::Yaw(yaw),
             scene,
             loader,
         ) {
@@ -904,7 +914,6 @@ impl EftCombatPlayer {
         }
         let instance = self.active.last_mut().unwrap();
         instance.camera_target = actor;
-        instance.yaw_rad = yaw;
         true
     }
 
@@ -941,6 +950,7 @@ impl EftCombatPlayer {
             target_pos,
             true,
             EftLifetime::Loop,
+            EftRootPlacement::Facing,
             scene,
             loader,
         )
@@ -956,6 +966,27 @@ impl EftCombatPlayer {
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
+        self.play_owner_managed_placed(
+            tag,
+            effect_name,
+            anchor_pos,
+            target_pos,
+            EftRootPlacement::Facing,
+            scene,
+            loader,
+        )
+    }
+
+    pub(super) fn play_owner_managed_placed(
+        &mut self,
+        tag: &str,
+        effect_name: &str,
+        anchor_pos: Vec3,
+        target_pos: Vec3,
+        placement: EftRootPlacement,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
         self.stop_tag(tag);
         self.play_internal(
             Some(tag),
@@ -964,6 +995,7 @@ impl EftCombatPlayer {
             target_pos,
             true,
             EftLifetime::Owned,
+            placement,
             scene,
             loader,
         )
@@ -975,26 +1007,6 @@ impl EftCombatPlayer {
             if inst.tag.as_deref() == Some(tag) {
                 inst.anchor_pos = anchor_pos;
             }
-        }
-    }
-
-    pub(super) fn set_tag_attachment_socket(&mut self, tag: &str, socket: ComRc<IEntity>) {
-        if let Some(inst) = self
-            .active
-            .iter_mut()
-            .find(|i| i.tag.as_deref() == Some(tag))
-        {
-            inst.attachment_socket = Some(socket);
-        }
-    }
-
-    pub(super) fn set_tag_scale(&mut self, tag: &str, scale: Vec3) {
-        if let Some(inst) = self
-            .active
-            .iter_mut()
-            .find(|i| i.tag.as_deref() == Some(tag))
-        {
-            inst.parent_scale = scale;
         }
     }
 
@@ -1139,6 +1151,7 @@ impl EftCombatPlayer {
         target_pos: Vec3,
         non_blocking: bool,
         lifetime: EftLifetime,
+        placement: EftRootPlacement,
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
@@ -1165,10 +1178,14 @@ impl EftCombatPlayer {
 
         let dx = target_pos.x - anchor_pos.x;
         let dz = target_pos.z - anchor_pos.z;
-        let yaw_rad = if dx * dx + dz * dz > 1e-4 {
-            dx.atan2(dz)
-        } else {
-            0.0
+        let yaw_rad = match placement {
+            EftRootPlacement::Yaw(yaw) => yaw,
+            _ if dx * dx + dz * dz > 1e-4 => dx.atan2(dz),
+            _ => 0.0,
+        };
+        let scale = match placement {
+            EftRootPlacement::Scaled(scale) => scale,
+            _ => 1.0,
         };
 
         let cache = &loader.released_effect_roots;
@@ -1179,7 +1196,7 @@ impl EftCombatPlayer {
             anchor_pos,
             target_pos,
             yaw_rad,
-            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::new(scale, scale, scale),
             non_blocking,
             lifetime == EftLifetime::Loop,
             scene,
@@ -1191,6 +1208,11 @@ impl EftCombatPlayer {
         if lifetime == EftLifetime::Owned {
             instance.duration = f32::INFINITY;
         }
+        if let EftRootPlacement::Socket(socket) = placement {
+            instance.attachment_socket = Some(socket);
+        }
+        let frame = root_effect_frame(&instance);
+        preroll_particles(&mut instance, &frame, &mut loader.crt_random().state());
         self.active.push(instance);
         true
     }
@@ -9805,6 +9827,70 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn eft_root_start_prerolls_on_the_placed_socket_before_returning() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let random = loader.crt_random();
+        random.set_seed_override(Some(1));
+        let scene = CoreScene::create();
+        let mut player = particle_color_task_player(false);
+        let mut effect = player.active.pop().unwrap().effect;
+        let definition = Rc::make_mut(&mut effect);
+        definition.camera_start = 1.0;
+        definition.tasks[0].kind = EftTaskKind::ShowObj;
+        definition.tasks[0].wait_time = 0.0;
+        definition.objects[0].kind = EftObjectKind::Particle(EftParticle {
+            position: [2.0, 0.0, 0.0],
+            scale: [1.0; 3],
+            pre_render_time: 4.5,
+            emit_gap: 10.0,
+            prt_life: 10.0,
+            prt_emit: 1,
+            max_prt: 1,
+            ..Default::default()
+        });
+        player.cache.insert("FIXTURE".into(), Some(effect));
+        let socket = CoreEntity::create("fixture-socket".into(), true);
+        socket
+            .transform()
+            .borrow_mut()
+            .translate(&Vec3::new(20.0, 0.0, 0.0))
+            .scale_local(&Vec3::new(2.0, 1.0, 1.0));
+        socket
+            .inner::<CoreEntity>()
+            .update_world_transform(&Transform::new());
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        assert!(player.play_owner_managed_placed(
+            "bound",
+            "fixture",
+            origin,
+            origin,
+            EftRootPlacement::Socket(socket.clone()),
+            &scene,
+            &loader,
+        ));
+        let mut expected = 1;
+        for _ in 0..9 {
+            next_effect_rand(&mut expected);
+        }
+        assert_eq!(*random.state(), expected);
+        assert!(player.active[0].task_clocks[0].elapsed.is_none());
+        assert!(player.collect_sprites().is_empty());
+        assert_eq!(player.active[0].objects[0].particles[0].pos.x, 24.0);
+
+        socket.transform().borrow_mut().translate(&Vec3::EAST);
+        socket
+            .inner::<CoreEntity>()
+            .update_world_transform(&Transform::new());
+        player.update(0.0);
+        assert_eq!(*random.state(), expected);
+        assert_eq!(player.collect_sprites()[0].world_pos.x, 24.0);
+    }
+
     #[test]
     fn eft_particle_drain_preserves_visibility_and_only_advances_visible_tails() {
         for visible in [false, true] {

@@ -10680,7 +10680,14 @@ and aging run normally. Zero and negative values do nothing.
 
 Combat applies the steps once at playback setup before task updates,
 using the placed emitter frame and the same CRT stream as regular
-particle simulation. Automatic looping replay warms on the prepare
+particle simulation. The immediate root registration path
+(`0x62fcf0`) warms before assigning the handle (`0x62ff1b`).
+The deferred path (`0x630170`) lets callers set placement, then
+`0x639a10` starts the effect synchronously. The combat monster
+entry cue sets translation before starting (`0x53d409..0x53d43c`);
+the boss attachment similarly binds its frame before `0x52e2db`.
+Yaobow now completes root warm-up before returning from registration,
+after installing the initial pose. Automatic looping replay warms on the prepare
 frame, before the new group's first task tick (native root calls
 `0x630ec5` and `0x631119`, nested update call `0x60fb7a`).
 An explicit nested `PlayEffectTask` (`0x61f010` → `0x60fc90`
@@ -10695,9 +10702,8 @@ substituted only frame lookup and render-data publication for that
 fixture. The extracted 499 EFT files contain 461 positive authored
 values across 154 files, with a range of 1 to 25 seconds. Resolving
 object bindings (including repeated references and embedded effects)
-gives 548 task-bound occurrences. Exact interleaving with other
-effects created before the first update and
-live original-game comparison remain unverified.
+gives 548 task-bound occurrences. Broader battle/field CRT
+interleaving and live original-game comparison remain unverified.
 
 ### Combat MT and CRT are independent native random domains
 
