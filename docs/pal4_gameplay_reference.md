@@ -10525,6 +10525,18 @@ radius, not at the first pair. Combat regressions use original
 `H_082` (centered and flipped) and `H_090` (uncentered and unflipped,
 height 500). The strict H_077 world-effect admission is unchanged.
 
+The constructor passes the result of both texture lookups
+(`0x0060c2ee`, `0x0060c311`) to the mesh builder even when it is null.
+The builder binds a material texture only when present (`0x00643675`);
+an instruction probe through `0x00642e4d` confirmed zero UV offsets
+for null and `(0.0078125, 0.015625)` for a 64×32 raster in both
+orientations. Combat now resolves Cylinder textures in both effect
+directories and uses an untextured material with zero UV offsets on
+a miss, rather than substituting a radial glow. All 30 distinct
+authored Cylinder texture paths resolve in the local corpus. The
+`H_082` and `H_090` regressions cover both the shipped lookup and a
+substituted missing texture.
+
 The unshipped star branch uses the same uncapped quad topology but
 allocates four quads per authored side. The angular step is
 `angle / (2 * sides)`, so the final pair is at twice the authored arc.

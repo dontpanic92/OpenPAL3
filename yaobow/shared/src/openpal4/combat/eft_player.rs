@@ -1427,7 +1427,7 @@ impl EftCombatPlayer {
             const THUNDER_SEGMENTS: usize = 12;
             let mut sequence = EftSequencePlayback::default();
             let mut trail = EftDynamicStripTrail::default();
-            let mut quad_texture_dims = (32, 32);
+            let mut quad_texture_dims = (0, 0);
             let rump_capacity = || {
                 effect
                     .tasks
@@ -1492,7 +1492,8 @@ impl EftCombatPlayer {
                     } else {
                         #[cfg(not(vita))]
                         let entity = {
-                            let (texture, dims) = load_eft_texture_with_dims(loader, &c.texture);
+                            let (texture, dims) = resolve_eft_texture(loader, &c.texture)
+                                .unwrap_or_else(|| (untextured_eft_material_sample(), (0, 0)));
                             quad_texture_dims = dims;
                             let material = eft_quad_material(texture, c.additive);
                             let factory = loader.component_factory();
@@ -3997,15 +3998,16 @@ fn load_billboard_texture(
     loader: &AssetLoader,
     texture_rel: &str,
 ) -> std::sync::Arc<radiance::rendering::TextureDef> {
-    resolve_eft_texture(loader, texture_rel).map_or_else(
-        || {
-            // A white sample preserves vertex color like the native untextured material.
-            TextureStore::get_or_update_straight("pal4-combat:eft_billboard_untextured", || {
-                Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
-            })
-        },
-        |(texture, _)| texture,
-    )
+    resolve_eft_texture(loader, texture_rel)
+        .map_or_else(untextured_eft_material_sample, |(texture, _)| texture)
+}
+
+#[cfg(not(vita))]
+fn untextured_eft_material_sample() -> std::sync::Arc<radiance::rendering::TextureDef> {
+    // A white sample preserves vertex color like the native untextured material.
+    TextureStore::get_or_update_straight("pal4-combat:eft_untextured", || {
+        Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
+    })
 }
 
 fn load_eft_texture_with_dims(
@@ -4369,8 +4371,10 @@ fn update_cylinder_quad_mesh(
     } as f64;
     let step =
         (f64::from(cylinder.angle) * f64::from(std::f32::consts::PI / 180.0) / arc_steps) as f32;
-    let half_u = 0.5 / texture_dims.0 as f32;
-    let half_v = 0.5 / texture_dims.1 as f32;
+    let (half_u, half_v) = match texture_dims {
+        (0, _) | (_, 0) => (0.0, 0.0),
+        (width, height) => (0.5 / width as f32, 0.5 / height as f32),
+    };
     let write_ring = |draw: &radiance::rendering::RenderObjectHandle,
                       geometry: Option<(&Mat44, u32)>| {
         draw.as_dyn().update_vertices(&|mut vb| {
@@ -11289,10 +11293,13 @@ mod tests {
         assert_eq!(cylinder_quad_count(&spec), 0);
     }
 
+    #[cfg(not(vita))]
     #[test]
     #[ignore = "requires extracted original EFT assets; set PAL4_ASSET_ROOT"]
     fn eft_cylinder_mesh_matches_original_centered_and_unflipped_layouts() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use fileformats::pal4::eft::EftFile;
+        use radiance::scene::CoreScene;
 
         fn find_cylinder(effect: &EftEffect, top: f32) -> Option<&EftCylinder> {
             effect.objects.iter().find_map(|o| match &o.kind {
@@ -11304,6 +11311,38 @@ mod tests {
 
         let dir =
             Path::new(&std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&dir)),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let mut build_cylinder = |spec: EftCylinder| {
+            let effect = Rc::new(EftEffect {
+                camera_start: 1.0,
+                distance_clip: 0.0,
+                objects: vec![EftObject {
+                    label: String::new(),
+                    kind: EftObjectKind::Cylinder(spec),
+                }],
+                tasks: vec![],
+                targets: vec![],
+            });
+            player.build_instance(
+                None,
+                effect,
+                Vec3::new_zeros(),
+                Vec3::new_zeros(),
+                0.0,
+                Vec3::new(1.0, 1.0, 1.0),
+                false,
+                false,
+                &scene,
+                &loader,
+                0,
+                false,
+            )
+        };
         for (file, sides, top, bottom, upper_y, lower_y, first_uv, last_uv) in [
             (
                 "H_082.eft",
@@ -11331,18 +11370,15 @@ mod tests {
                 .decode();
             let spec = find_cylinder(&effect, top).unwrap_or_else(|| panic!("{file}: no Cylinder"));
             assert_eq!(spec.sides, sides);
-            let texture = dir
-                .join("tex")
-                .join(spec.texture.replace('\\', "/"))
-                .with_extension("dds");
-            let dims = image::image_dimensions(texture).unwrap();
-            let entity = CoreEntity::create(file.into(), false);
-            let draw = capture_quad_mesh(&entity, sides as usize);
+            let instance = build_cylinder(spec.clone());
+            let runtime = &instance.objects[0];
+            let entity = runtime.quad_entity.as_ref().unwrap();
+            let draw = capture_quad_mesh(entity, sides as usize);
             update_cylinder_quad_mesh(
-                &entity,
+                entity,
                 true,
-                sides as usize,
-                dims,
+                runtime.quad_capacity,
+                runtime.quad_texture_dims,
                 &Mat44::new_identity(),
                 spec,
                 [1.0; 4],
@@ -11378,6 +11414,33 @@ mod tests {
             ] {
                 let uv = vertices.tex_coord(index).unwrap();
                 assert_eq!([uv.x, uv.y], expected, "{file}, vertex {index}");
+            }
+
+            let mut missing = spec.clone();
+            missing.texture = "missing-cylinder.dds".into();
+            let instance = build_cylinder(missing.clone());
+            let runtime = &instance.objects[0];
+            let entity = runtime.quad_entity.as_ref().unwrap();
+            let draw = capture_quad_mesh(entity, sides as usize);
+            update_cylinder_quad_mesh(
+                entity,
+                true,
+                runtime.quad_capacity,
+                runtime.quad_texture_dims,
+                &Mat44::new_identity(),
+                &missing,
+                [1.0; 4],
+                &[],
+            );
+            let vertices = draw.0.borrow();
+            let lower = if missing.flip_uv {
+                [1.0, 0.0]
+            } else {
+                [0.0, 1.0]
+            };
+            for (index, expected) in [(0, [0.0, 0.0]), (1, lower), (last, [1.0, 1.0])] {
+                let uv = vertices.tex_coord(index).unwrap();
+                assert_eq!([uv.x, uv.y], expected, "{file} untextured, vertex {index}");
             }
         }
     }
