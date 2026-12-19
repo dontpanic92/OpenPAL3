@@ -1598,8 +1598,9 @@ impl AdventureDirectorProps {
     fn restore_scene(&mut self) {
         let component = self.scene_manager.scn_scene().unwrap();
         let scn = component.inner::<crate::openpal3::scene::ScnScene>();
+        let excluded = self.sce_vm.state_mut().take_objects_not_to_restore();
         let global_state = self.sce_vm.global_state_mut();
-        scn.restore_mechanisms(&global_state.persistent_state());
+        scn.restore_mechanisms_excluding(&global_state.persistent_state(), &excluded);
         if let Err(error) = scn.restore_role_presence(&global_state.persistent_state()) {
             log::warn!("Cannot restore scene role presence: {error:#}");
         }

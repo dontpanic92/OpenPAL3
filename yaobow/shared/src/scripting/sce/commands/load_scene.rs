@@ -83,9 +83,10 @@ impl SceCommand for SceCommandLoadScene {
             state.apply_pal3_fog(&scene_manager);
         }
         if let Some(scene) = scene_manager.scn_scene() {
+            let excluded = state.take_objects_not_to_restore();
             scene
                 .inner::<crate::openpal3::scene::ScnScene>()
-                .restore_mechanisms(&state.global_state().persistent_state());
+                .restore_mechanisms_excluding(&state.global_state().persistent_state(), &excluded);
         }
         let e = scene_manager.get_resolved_role(state, -1).unwrap();
         let r = RoleController::get_role_controller(e.clone()).unwrap();

@@ -475,6 +475,10 @@ impl ScnScene {
     }
 
     pub fn restore_mechanisms(&self, state: &PersistentState) {
+        self.restore_mechanisms_excluding(state, &[]);
+    }
+
+    pub(crate) fn restore_mechanisms_excluding(&self, state: &PersistentState, excluded: &[i32]) {
         self.carry.take();
         self.underweight_plate.set(None);
         self.pal3a_ground_contact.set(None);
@@ -514,7 +518,10 @@ impl ScnScene {
         let mut restored_global_switches: Vec<u8> = Vec::new();
         let mut restored_poses: Vec<(u16, Vec3, f32, Vec3, f32)> = Vec::new();
         for mechanism in self.mechanisms.borrow_mut().iter_mut() {
-            if let Some(state) = saved.and_then(|s| s.get(&mechanism.id)) {
+            if excluded.contains(&i32::from(mechanism.id)) {
+                self.apply_mechanism_pose(mechanism, mechanism.pose_at_end());
+                continue;
+            } else if let Some(state) = saved.and_then(|s| s.get(&mechanism.id)) {
                 mechanism.restore(state);
                 restored_activity.push((mechanism.id, mechanism.active));
                 if let Some(pass_state) = mechanism.state.switch_pass_state {
@@ -600,6 +607,9 @@ impl ScnScene {
         }
         if let Some(visibility) = state.object_visibility(self.name(), self.sub_name()) {
             for (&id, &visible) in visibility {
+                if excluded.contains(&i32::from(id)) {
+                    continue;
+                }
                 self.set_mechanism_active(id, visible);
                 if let Some(entity) = self.get_root_object(id as i32) {
                     entity.set_visible(visible);
@@ -612,7 +622,9 @@ impl ScnScene {
         {
             // PAL3 42bdf4 / PAL3A 42fada apply the saved position after kind-specific restoration.
             for node in &self.scn_file.nodes {
-                if let Some(&position) = positions.get(&node.index) {
+                if !excluded.contains(&i32::from(node.index))
+                    && let Some(&position) = positions.get(&node.index)
+                {
                     self.publish_script_object_position(node.index, position);
                 }
             }
@@ -623,6 +635,7 @@ impl ScnScene {
         {
             for (slot, node) in self.scn_file.nodes.iter().enumerate() {
                 if node.node_type == ScnNodeTypes::CARRY_PLATFORM
+                    && !excluded.contains(&i32::from(node.index))
                     && let Some(&layer) = layers.get(&node.index)
                     && let Err(error) = self.restore_carry_platform_layer(slot, node, layer)
                 {

@@ -588,6 +588,11 @@ sound variants and node-22 sound retain their native title-specific mapping.
 `Note` (68) now displays scripted text through the same native notice UI used
 by mechanisms. It replaces the current notice, restarts its four-second timer,
 and remains visible while an SCE procedure is running in both titles.
+`ObjNotLoad` (158) now records scene-object IDs to exclude from the next
+scripted scene restore in both titles. The exclusion applies to saved
+mechanism state, visibility, position and carry-platform layer; it is cleared
+after that restore, including when no saved scene exists. IDs can be literals
+or SCE variables.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

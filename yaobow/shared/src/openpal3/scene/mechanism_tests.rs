@@ -9631,6 +9631,37 @@ fn mechanism_links_wait_for_completion_and_survive_scene_restore() {
 }
 
 #[test]
+fn obj_not_load_skips_only_listed_scene_object_restoration_in_both_titles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let nodes = vec![node(9, 23, u16::MAX), node(10, 23, u16::MAX)];
+        let nav = || NavFile {
+            version: 1,
+            maps: vec![],
+            unknown2: vec![],
+        };
+        let original = scene_with_nav(nodes.clone(), "m17", nav(), game);
+        original.trigger_mechanism(9);
+        original.trigger_mechanism(10);
+        original.get_root_object(9).unwrap().set_visible(false);
+        original.get_root_object(10).unwrap().set_visible(false);
+        let mut saved = PersistentState::new(game.app_name().into());
+        original.snapshot_mechanisms(&mut saved);
+
+        let restored = scene_with_nav(nodes.clone(), "m17", nav(), game);
+        restored.restore_mechanisms_excluding(&saved, &[9, -1, 256]);
+        assert_eq!(restored.switch_state(9), 0);
+        assert_eq!(restored.switch_state(10), 1);
+        assert!(restored.get_root_object(9).unwrap().visible());
+        assert!(!restored.get_root_object(10).unwrap().visible());
+
+        let next = scene_with_nav(nodes, "m17", nav(), game);
+        next.restore_mechanisms(&saved);
+        assert_eq!(next.switch_state(9), 1);
+        assert!(!next.get_root_object(9).unwrap().visible());
+    }
+}
+
+#[test]
 fn mechanism_self_links_are_deferred_instead_of_recursing() {
     let scene = scene(vec![node(9, 23, 9)]);
     scene.trigger_mechanism(9);

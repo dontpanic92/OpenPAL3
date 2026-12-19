@@ -139,6 +139,7 @@ pub struct SceState {
     pal3_fog: Option<Pal3Fog>,
     pal3_camera_stack: Vec<crate::openpal3::scene::AdventureCameraPose>,
     pal3_effect_position: Vec3,
+    pal3_objects_not_to_restore: Vec<i32>,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -275,6 +276,7 @@ impl SceState {
             pal3_fog: None,
             pal3_camera_stack: Vec::new(),
             pal3_effect_position: Vec3::new_zeros(),
+            pal3_objects_not_to_restore: Vec::new(),
             pending_hide_and_seek_entry: false,
             pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,
@@ -727,6 +729,14 @@ impl SceState {
 
     pub fn show_mechanism_notice(&mut self, text: String) {
         replace_notice(&mut self.mechanism_notice, text);
+    }
+
+    pub(crate) fn skip_object_restore(&mut self, id: i32) {
+        self.pal3_objects_not_to_restore.push(id);
+    }
+
+    pub(crate) fn take_objects_not_to_restore(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.pal3_objects_not_to_restore)
     }
 
     pub fn show_reward_notices(&mut self, notices: Vec<String>) {
