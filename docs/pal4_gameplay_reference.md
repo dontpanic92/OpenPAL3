@@ -9809,9 +9809,8 @@ apart from the four-slot source pool. The shipped regression verifies
 world-fixed placement, independent tint, smooth-stop visibility,
 and slot reuse after release.
 
-Cylinder clones still share their source's transparent batch in
-Yaobow. Billboard and straight-strip copies have independent draws;
-live visual comparison remains open for all clone types.
+Billboard, straight-strip, and Cylinder copies have independent draws
+in Yaobow. Live visual comparison remains open for all clone types.
 
 The original does not sort these copies by camera distance or age.
 The source is registered during effect-group preparation
@@ -9835,7 +9834,7 @@ An emulated append and draw pass substituted the allocator and draw
 callbacks. In both the ordinary Strip list and the shared final list,
 it produced `source → unrelated source → slot 0 → slot 1` for objects
 registered in that sequence, then confirmed the class-pass order
-above. Yaobow's Billboard, SequenceAnim, and Strip draws use a Vulkan
+above. Yaobow's Billboard, SequenceAnim, Strip, and Cylinder draws use a Vulkan
 pass/registration key. The source receives its key during instance
 construction; the copies receive theirs at task Start and retain them
 as the samples recycle. Regressions verify that other classes can draw
@@ -9844,6 +9843,15 @@ changing the depth sort for ordinary scene transparency.
 Ordering for the remaining classes and registration timing on nested
 group transitions remain open. Independent Clump entities still use
 Vulkan's transparent distance sort.
+
+Cylinder's constructor calls the common initializer, which clears
+the final-list byte at `+0x08` (`0x0060b1ef`, `0x0063cf30`). Its
+vtable at `0x0084b4e8` uses the common getter `0x00605db0`; the
+Cylinder reader does not set that byte. Its ordinary list is at
+manager `+0x8c` (`0x0062f7d8`) and is drawn immediately after Strip
+(`0x00631828..0x00631863`). Yaobow keeps each captured ring in that
+ordinary EFT pass, with a draw key assigned at task Start. The same
+fog-disabled material is used for the source ring and its copies.
 
 ### EFT SequenceAnim atlas playback
 

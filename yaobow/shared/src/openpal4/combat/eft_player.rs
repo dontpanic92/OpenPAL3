@@ -22,8 +22,6 @@ use radiance::{
     scene::CoreEntity,
 };
 
-#[cfg(not(vita))]
-use crate::openpal4::effect_cylinder::cylinder_material;
 use crate::openpal4::{
     asset_loader::AssetLoader,
     effect_particles::{
@@ -1442,7 +1440,9 @@ impl EftCombatPlayer {
                     (ent, cap)
                 }
                 EftObjectKind::Cylinder(c) => {
-                    let cap = cylinder_quad_count(c) * (1 + rump_capacity());
+                    let segments = cylinder_quad_count(c);
+                    let rings = 1 + rump_capacity();
+                    let cap = segments * rings;
                     if cap == 0 {
                         (None, 0)
                     } else {
@@ -1450,11 +1450,20 @@ impl EftCombatPlayer {
                         let entity = {
                             let (texture, dims) = load_eft_texture_with_dims(loader, &c.texture);
                             quad_texture_dims = dims;
-                            cylinder_material(texture, c.additive).map(|material| {
-                                let factory = loader.component_factory();
-                                let mesh = eft_quad_rendering(factory.as_ref(), &material, cap);
-                                add_eft_quad_entity(scene, &c.texture, mesh)
-                            })
+                            let material = eft_quad_material(texture, c.additive);
+                            let factory = loader.component_factory();
+                            let mesh = factory.create_rendering_component(
+                                (0..rings)
+                                    .map(|_| {
+                                        let (vertices, indices) =
+                                            eft_quad_geometry(segments, false);
+                                        factory.create_render_object(
+                                            vertices, indices, &material, true,
+                                        )
+                                    })
+                                    .collect(),
+                            );
+                            Some(add_eft_quad_entity(scene, &c.texture, mesh))
                         };
                         #[cfg(vita)]
                         let entity = None;
@@ -2095,24 +2104,16 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         duration = duration.max(tail);
         // Destroying the trail task removes its copies, independently of the source fade.
         if !obj.rump.samples.is_empty() {
-            let first_clone = match &def.kind {
+            let quads_per_copy = match &def.kind {
                 EftObjectKind::Cylinder(cylinder) => cylinder_quad_count(cylinder),
                 _ => 1,
             };
             if let Some(entity) = &obj.quad_entity
                 && let Some(rc) = entity.get_rendering_component()
             {
-                if matches!(
-                    def.kind,
-                    EftObjectKind::Strip(_) | EftObjectKind::Billboard(_)
-                ) {
-                    for copy in rc.render_objects().iter().skip(1) {
-                        copy.as_dyn()
-                            .update_vertices(&|mut vb| clear_quad_vertices(&mut vb, 0));
-                    }
-                } else if let Some(ro) = rc.render_objects().first() {
-                    ro.as_dyn().update_vertices(&|mut vb| {
-                        for quad in first_clone..obj.quad_capacity {
+                for copy in rc.render_objects().iter().skip(1) {
+                    copy.as_dyn().update_vertices(&|mut vb| {
+                        for quad in 0..quads_per_copy {
                             clear_quad_vertices(&mut vb, quad);
                         }
                     });
@@ -4143,10 +4144,6 @@ fn update_cylinder_quad_mesh(
     let Some(rc) = entity.get_rendering_component() else {
         return;
     };
-    let Some(ro) = rc.render_objects().first() else {
-        return;
-    };
-    let argb = pack_argb_f32(color_rgba);
     let (upper_y, lower_y) = if cylinder.centered {
         (cylinder.height * 0.5, cylinder.height * -0.5)
     } else {
@@ -4162,41 +4159,48 @@ fn update_cylinder_quad_mesh(
         (f64::from(cylinder.angle) * f64::from(std::f32::consts::PI / 180.0) / arc_steps) as f32;
     let half_u = 0.5 / texture_dims.0 as f32;
     let half_v = 0.5 / texture_dims.1 as f32;
-    ro.as_dyn().update_vertices(&|mut vb| {
-        for i in 0..segments {
-            for corner in 0..4 {
-                let pair = i + corner / 2;
-                let upper = corner % 2 == 0;
-                let inset = cylinder.star && pair % 2 != 0;
-                let (sin, cos) = f64::from(pair as f32 * step).sin_cos();
-                let (radius, y) = if upper {
-                    (cylinder.top_radius, upper_y)
-                } else {
-                    (cylinder.bottom_radius, lower_y)
-                };
-                let radius = f64::from(radius)
-                    - if inset {
-                        f64::from(cylinder.shrink_size)
+    let write_ring = |draw: &radiance::rendering::RenderObjectHandle,
+                      geometry: Option<(&Mat44, u32)>| {
+        draw.as_dyn().update_vertices(&|mut vb| {
+            let Some((frame, argb)) = geometry else {
+                for quad in 0..segments {
+                    clear_quad_vertices(&mut vb, quad);
+                }
+                return;
+            };
+            for i in 0..segments {
+                for corner in 0..4 {
+                    let pair = i + corner / 2;
+                    let upper = corner % 2 == 0;
+                    let inset = cylinder.star && pair % 2 != 0;
+                    let (sin, cos) = f64::from(pair as f32 * step).sin_cos();
+                    let (radius, y) = if upper {
+                        (cylinder.top_radius, upper_y)
                     } else {
-                        0.0
+                        (cylinder.bottom_radius, lower_y)
                     };
-                let pos = Vec3::new(
-                    (f64::from(cos as f32) * radius) as f32,
-                    y,
-                    (f64::from(sin as f32) * radius) as f32,
-                );
-                let along = pair as f64 / arc_steps;
-                let across = if upper { 0.0 } else { 1.0 };
-                let uv = if cylinder.star && upper && !inset {
-                    // Unshrunken upper vertices keep this UV in both orientations.
-                    Vec2::new(0.0, along as f32)
-                } else if cylinder.flip_uv {
-                    Vec2::new(half_u + across, (f64::from(half_v) + along) as f32)
-                } else {
-                    Vec2::new((f64::from(half_u) + along) as f32, half_v + across)
-                };
-                let mut write = |start, frame, argb| {
-                    let vi = (start + i) * 4 + corner;
+                    let radius = f64::from(radius)
+                        - if inset {
+                            f64::from(cylinder.shrink_size)
+                        } else {
+                            0.0
+                        };
+                    let pos = Vec3::new(
+                        (f64::from(cos as f32) * radius) as f32,
+                        y,
+                        (f64::from(sin as f32) * radius) as f32,
+                    );
+                    let along = pair as f64 / arc_steps;
+                    let across = if upper { 0.0 } else { 1.0 };
+                    let uv = if cylinder.star && upper && !inset {
+                        // Unshrunken upper vertices keep this UV in both orientations.
+                        Vec2::new(0.0, along as f32)
+                    } else if cylinder.flip_uv {
+                        Vec2::new(half_u + across, (f64::from(half_v) + along) as f32)
+                    } else {
+                        Vec2::new((f64::from(half_u) + along) as f32, half_v + across)
+                    };
+                    let vi = i * 4 + corner;
                     vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
                         *p = transform_particle_point(frame, pos);
                     });
@@ -4204,29 +4208,22 @@ fn update_cylinder_quad_mesh(
                     vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
                         *col = argb;
                     });
-                };
-                if show_source {
-                    write(0, frame, argb);
-                }
-                for sample in clones {
-                    let start = (sample.slot + 1) * segments;
-                    if start + segments <= capacity {
-                        write(start, &sample.frame, sample.argb);
-                    }
                 }
             }
-        }
-        if !show_source {
-            for quad in 0..segments {
-                clear_quad_vertices(&mut vb, quad);
-            }
-        }
-        if clones.is_empty() {
-            for quad in segments..capacity {
-                clear_quad_vertices(&mut vb, quad);
-            }
-        }
-    });
+        });
+    };
+    if let Some(source) = rc.render_objects().first() {
+        write_ring(
+            source,
+            show_source.then(|| (frame, pack_argb_f32(color_rgba))),
+        );
+    }
+    for (slot, draw) in rc.render_objects().iter().skip(1).enumerate() {
+        let sample = clones
+            .iter()
+            .find(|sample| sample.slot == slot && sample.argb >> 24 != 0);
+        write_ring(draw, sample.map(|sample| (&sample.frame, sample.argb)));
+    }
 }
 
 fn strip_quad_count(spec: &EftStrip) -> usize {
@@ -4376,11 +4373,13 @@ fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
     const BILLBOARD_PASS: u8 = 3;
     const SEQUENCE_ANIM_PASS: u8 = 4;
     const STRIP_PASS: u8 = 5;
+    const CYLINDER_PASS: u8 = 6;
     const FINAL_PASS: u8 = u8::MAX;
     let (ordinary, render_last) = match kind {
         EftObjectKind::Billboard(spec) => (BILLBOARD_PASS, spec.render_last),
         EftObjectKind::SequenceAnim(spec) => (SEQUENCE_ANIM_PASS, spec.render_last),
         EftObjectKind::Strip(spec) => (STRIP_PASS, spec.render_last),
+        EftObjectKind::Cylinder(_) => (CYLINDER_PASS, false),
         _ => return None,
     };
     Some(if render_last { FINAL_PASS } else { ordinary })
@@ -9619,7 +9618,6 @@ mod tests {
         };
         let capacity = segments * (max_count + 1);
         // The first copy recycles the last slot.
-        let copy_start = segments * max_count * 4;
         let start_time = task.wait_time;
         task.object_index = 0;
         effect.objects = vec![cylinder];
@@ -9638,45 +9636,48 @@ mod tests {
         object.cur_color[3] = 100.0 / 255.0;
         object.visible = true;
         let entity = CoreEntity::create("cylinder-afterimages".into(), false);
-        let draw = capture_quad_mesh(&entity, capacity);
+        let draws = capture_quad_meshes(&entity, std::iter::repeat_n(segments, max_count + 1));
+        let source = &draws[0];
+        let copy = &draws[max_count];
+        let rendering = entity.get_rendering_component().unwrap();
+        assert_eq!(rendering.transparent_order(max_count), None);
         object.quad_entity = Some(entity.clone());
         object.quad_capacity = capacity;
         player.active[0] = *instance;
 
         player.update(0.0);
+        let first_order = rendering.transparent_order(1).unwrap();
+        let last_order = rendering.transparent_order(max_count).unwrap();
+        assert_eq!(first_order.0, last_order.0);
+        assert_eq!(last_order.1 - first_order.1, (max_count - 1) as u64);
         player.update(0.125);
         assert_eq!(player.active[0].objects[0].rump.samples[0].argb >> 24, 75);
         let xyz = |v: &Vec3| [v.x, v.y, v.z];
         let first_position = {
-            let vertices = draw.0.borrow();
+            let vertices = source.0.borrow();
+            let captured = copy.0.borrow();
             for i in 0..segments * 4 {
-                assert_eq!(
-                    vertices.position(i).map(xyz),
-                    vertices.position(copy_start + i).map(xyz)
-                );
+                assert_eq!(vertices.position(i).map(xyz), captured.position(i).map(xyz));
                 let uv = |v: &Vec2| [v.x, v.y];
-                assert_eq!(
-                    vertices.tex_coord(i).map(uv),
-                    vertices.tex_coord(copy_start + i).map(uv)
-                );
+                assert_eq!(vertices.tex_coord(i).map(uv), captured.tex_coord(i).map(uv));
             }
             xyz(vertices.position(0).unwrap())
         };
         player.active[0].anchor_pos.x = 20.0;
         player.update(0.0);
-        let moved_source = xyz(draw.0.borrow().position(0).unwrap());
+        let moved_source = xyz(source.0.borrow().position(0).unwrap());
         assert!((moved_source[0] - first_position[0] - 10.0).abs() < 0.00001);
-        assert_eq!(
-            xyz(draw.0.borrow().position(copy_start).unwrap()),
-            first_position
-        );
+        assert_eq!(xyz(copy.0.borrow().position(0).unwrap()), first_position);
 
         begin_instance_drain(&mut player.active[0]);
         assert!(entity.visible());
-        let vertices = draw.0.borrow();
+        let vertices = source.0.borrow();
         assert_eq!(xyz(vertices.position(0).unwrap()), moved_source);
-        for i in copy_start..capacity * 4 {
-            assert_eq!(xyz(vertices.position(i).unwrap()), [0.0; 3]);
+        for draw in &draws[1..] {
+            let vertices = draw.0.borrow();
+            for i in 0..segments * 4 {
+                assert_eq!(xyz(vertices.position(i).unwrap()), [0.0; 3]);
+            }
         }
     }
 
@@ -10271,7 +10272,7 @@ mod tests {
 
     #[test]
     #[cfg(not(vita))]
-    fn eft_ordinary_sequence_draws_after_billboard_and_before_strip() {
+    fn eft_ordinary_quads_draw_by_class_not_registration_order() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance::scene::CoreScene;
 
@@ -10283,6 +10284,10 @@ mod tests {
             None,
             Rc::new(EftEffect {
                 objects: [
+                    EftObjectKind::Cylinder(EftCylinder {
+                        sides: 5,
+                        ..Default::default()
+                    }),
                     EftObjectKind::Strip(EftStrip {
                         straight_creator: true,
                         ..Default::default()
@@ -10329,7 +10334,7 @@ mod tests {
                 .into_iter()
                 .map(|(_, registration)| registration)
                 .collect::<Vec<_>>(),
-            [2, 1, 0]
+            [3, 2, 1, 0]
         );
     }
 
