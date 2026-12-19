@@ -1316,6 +1316,13 @@ impl ScnScene {
             .unwrap_or(0)
     }
 
+    pub(crate) fn toggle_flower_switch(&self, id: u16) -> Option<u8> {
+        let mut mechanisms = self.mechanisms.borrow_mut();
+        let mechanism = mechanisms.iter_mut().find(|mechanism| mechanism.id == id)?;
+        mechanism.state.switched = u8::from(mechanism.state.switched == 0);
+        Some(mechanism.state.switched)
+    }
+
     /// Outer Option marks a consumed interaction, even when no script is called.
     pub fn interact_mechanism(&self, layer: usize, position: &Vec3) -> Option<Option<u32>> {
         if self.mechanism_input_locked() {

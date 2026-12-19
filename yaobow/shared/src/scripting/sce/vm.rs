@@ -1439,8 +1439,7 @@ impl SceProcContext {
                 Some(Box::new(SceCommandObjNotLoad::new(id)))
             }
             159 => {
-                // InitFlower
-                nop_command!(self, InitFlower)
+                Some(Box::new(SceCommandInitFlower))
             }
             160 if pal3a => Some(Box::new(SceCommandGhostHuntEntry::default())),
             162 => {
@@ -1623,6 +1622,42 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn init_flower_decodes_without_operands_for_both_titles() {
+        for pal3a in [false, true] {
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "flower".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "flower".into(),
+                        local_vars: vec![],
+                        inst: vec![159, 0, 0, 0, 25, 0, 0, 0],
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            let command = context.decode_next_cmd(pal3a).unwrap();
+            assert_eq!(command.debug(), "SceCommandInitFlower");
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, 4);
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandTeam { open: true, advanced: false, waits: [], camera: None }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn obj_not_load_decodes_ids_and_preserves_the_next_command_for_both_titles() {

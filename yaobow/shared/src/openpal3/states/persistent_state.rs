@@ -1007,6 +1007,15 @@ impl PersistentState {
             .insert(format!("{}/{}", scene, sub_scene).to_lowercase(), states);
     }
 
+    pub(crate) fn toggle_scene_switch(&mut self, scene: &str, sub_scene: &str, id: u16) -> Option<u8> {
+        let state = self
+            .scene_mechanisms
+            .get_mut(&format!("{scene}/{sub_scene}").to_lowercase())?
+            .get_mut(&id)?;
+        state.switched = u8::from(state.switched == 0);
+        Some(state.switched)
+    }
+
     pub fn type37_global_switch(&self) -> Option<bool> {
         self.type37_global_switch
     }

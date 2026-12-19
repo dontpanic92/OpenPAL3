@@ -593,6 +593,9 @@ scripted scene restore in both titles. The exclusion applies to saved
 mechanism state, visibility, position and carry-platform layer; it is cleared
 after that restore, including when no saved scene exists. IDs can be literals
 or SCE variables.
+`InitFlower` (159) now toggles M16/4 object 22 once when the shared flower
+switch is disabled. PAL3 marks it done even when the saved object is absent;
+PAL3A leaves it retryable. The shipped PAL3A M16/4 has no object 22.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

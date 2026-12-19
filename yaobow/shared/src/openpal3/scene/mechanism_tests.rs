@@ -9662,6 +9662,54 @@ fn obj_not_load_skips_only_listed_scene_object_restoration_in_both_titles() {
 }
 
 #[test]
+fn flower_switch_toggles_only_the_raw_state_live_and_in_saved_scene_data() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let scene = scene_with_nav(
+            vec![node(22, 23, u16::MAX)],
+            "m16",
+            NavFile { version: 1, maps: vec![], unknown2: vec![] },
+            game,
+        );
+        assert_eq!(scene.toggle_flower_switch(22), Some(1));
+        assert_eq!(scene.toggle_flower_switch(22), Some(0));
+        assert_eq!(scene.toggle_flower_switch(99), None);
+        assert_eq!(scene.switch_state(22), 0);
+        let mut state = PersistentState::new(game.app_name().into());
+        scene.snapshot_mechanisms(&mut state);
+        assert_eq!(state.mechanism_states("m16", "7").unwrap()[&22].remaining, 255);
+        assert_eq!(state.toggle_scene_switch("m16", "7", 22), Some(1));
+        assert_eq!(state.toggle_scene_switch("m16", "7", 22), Some(0));
+        assert_eq!(state.toggle_scene_switch("m16", "7", 99), None);
+        assert_eq!(state.toggle_scene_switch("m16", "8", 22), None);
+        assert_eq!(state.mechanism_states("m16", "7").unwrap()[&22].remaining, 255);
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_flower_switch_exists_only_in_pal3_m16_4() {
+    use crate::{GameType, openpal3::comdef::IScnSceneComponent};
+
+    for (game, variable, exists) in [
+        (GameType::PAL3, "PAL3_ASSET_PATH", true),
+        (GameType::PAL3A, "PAL3A_ASSET_PATH", false),
+    ] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(std::env::var(variable).unwrap(), None)),
+            game,
+        ));
+        let root = assets.load_scn("m16", "4");
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        let scene = component.inner::<ScnScene>();
+        assert_eq!(scene.toggle_flower_switch(22).is_some(), exists);
+        if exists {
+            assert_eq!(scene.switch_state(22), 1);
+        }
+    }
+}
+
+#[test]
 fn mechanism_self_links_are_deferred_instead_of_recursing() {
     let scene = scene(vec![node(9, 23, 9)]);
     scene.trigger_mechanism(9);
