@@ -1,0 +1,83 @@
+use crate::{
+    openpal3::{directors::SceneManagerExtensions, scene::RoleController},
+    scripting::sce::{SceCommand, SceState},
+};
+use crosscom::ComRc;
+use imgui::Ui;
+use radiance::{
+    comdef::{IEntityExt, ISceneManager},
+    math::Vec3,
+};
+
+#[derive(Debug, Clone)]
+pub enum SceCommandSceneEffect {
+    Position(Vec3),
+    Role(i32),
+    Spawn(i32),
+    Load(i32),
+}
+
+impl SceCommandSceneEffect {
+    pub fn position(x: f32, y: f32, z: f32) -> Self {
+        Self::Position(Vec3::new(x, y, z))
+    }
+
+    pub fn role(role: i32) -> Self {
+        Self::Role(role)
+    }
+
+    pub fn spawn(effect: i32) -> Self {
+        Self::Spawn(effect)
+    }
+
+    pub fn load(effect: i32) -> Self {
+        Self::Load(effect)
+    }
+}
+
+impl SceCommand for SceCommandSceneEffect {
+    fn update(
+        &mut self,
+        scene_manager: ComRc<ISceneManager>,
+        _ui: &Ui,
+        state: &mut SceState,
+        _delta_sec: f32,
+    ) -> bool {
+        if !state.asset_mgr().game().is_pal3_family() {
+            return true;
+        }
+        match *self {
+            Self::Position(position) => state.pal3_effect_position = position,
+            Self::Role(role) => {
+                if let Some(entity) = scene_manager.get_resolved_role(state, i32::from(role as u16))
+                    && RoleController::get_role_controller(entity.clone()).is_some()
+                {
+                    let mut position = entity.transform().borrow().position();
+                    position.y += 2.;
+                    state.pal3_effect_position = position;
+                }
+            }
+            Self::Spawn(effect) => {
+                #[cfg(not(vita))]
+                if let Some(scene) = scene_manager.scn_scene() {
+                    scene
+                        .inner::<crate::openpal3::scene::ScnScene>()
+                        .queue_scene_effect(state.pal3_effect_position, effect);
+                }
+                #[cfg(vita)]
+                let _ = effect;
+            }
+            Self::Load(effect) => {
+                #[cfg(not(vita))]
+                if let Some(scene) = scene_manager.scn_scene() {
+                    scene
+                        .inner::<crate::openpal3::scene::ScnScene>()
+                        .preload_scene_effect(effect);
+                }
+                #[cfg(vita)]
+                let _ = effect;
+            }
+        }
+        true
+    }
+}

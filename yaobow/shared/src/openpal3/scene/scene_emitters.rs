@@ -14,6 +14,7 @@ use crate::openpal3::{
 pub(super) struct SceneEmitters {
     nodes: Vec<Emitter>,
     pending_direct: Vec<(Vec3, i32)>,
+    pending_preload: Vec<i32>,
     pending_round: Vec<(Vec3, i32)>,
     round_groups: Vec<u32>,
     playback: Option<EffectRuntime>,
@@ -50,6 +51,10 @@ impl SceneEmitters {
 
     pub(super) fn register_once(&mut self, position: Vec3, effect: i32) {
         self.pending_direct.push((position, effect));
+    }
+
+    pub(super) fn preload(&mut self, effect: i32) {
+        self.pending_preload.push(effect);
     }
 
     pub(super) fn register_round_effect(&mut self, position: Vec3, effect: i32) {
@@ -93,6 +98,7 @@ impl SceneEmitters {
     ) -> anyhow::Result<Vec<AudioCue>> {
         if self.playback.is_none() {
             if self.pending_direct.is_empty()
+                && self.pending_preload.is_empty()
                 && self.pending_round.is_empty()
                 && !self.nodes.iter().any(|node| node.anchor.visible())
             {
@@ -121,6 +127,11 @@ impl SceneEmitters {
             .world
             .advance_to(self.time)
             .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        for effect in self.pending_preload.drain(..) {
+            if let Err(error) = playback.prepare_effect(effect) {
+                log::warn!("Cannot preload scene effect {effect}: {error:#}");
+            }
+        }
         // The '$' loader calls the effect manager once; it creates no +4 updater.
         for (position, effect) in self.pending_direct.drain(..) {
             Self::spawn(playback, position, effect);
@@ -187,6 +198,52 @@ impl SceneEmitters {
             playback.submit_scene_quads(engine, &scene.camera())
         } else {
             Ok(0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GameType, openpal3::scene::mechanism_tests::UnusedFactory};
+    use radiance::scene::CoreScene;
+    use std::rc::Rc;
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_scene_effect_preload_does_not_spawn_and_direct_effect_uses_the_cached_plan() {
+        for (game, variable, effect) in [
+            (GameType::PAL3, "PAL3_ASSET_PATH", 266),
+            (GameType::PAL3A, "PAL3A_ASSET_PATH", 205),
+        ] {
+            let vfs = Rc::new(packfs::init_virtual_fs(
+                std::env::var(variable).unwrap(),
+                None,
+            ));
+            let assets = AssetManager::new_for_game(Rc::new(UnusedFactory), vfs, game);
+            assert!(assets.combat_effect_catalog().effect(effect).is_some());
+            let scene = CoreScene::create();
+            let mut emitters = SceneEmitters::default();
+            emitters.preload(effect);
+            emitters.update(&assets, &scene, 0.);
+            assert!(emitters.pending_preload.is_empty());
+            let playback = emitters.playback.as_mut().unwrap();
+            assert!(!playback.world.group_active(1).unwrap());
+            let supported = playback.prepare_effect(effect).unwrap().is_some();
+            emitters.register_once(Vec3::new(10., 20., 30.), effect);
+            emitters.update(&assets, &scene, 0.);
+            assert!(emitters.pending_direct.is_empty());
+            assert!(!emitters.faulted);
+            assert_eq!(
+                emitters
+                    .playback
+                    .as_ref()
+                    .unwrap()
+                    .world
+                    .group_active(1)
+                    .unwrap(),
+                supported
+            );
         }
     }
 }

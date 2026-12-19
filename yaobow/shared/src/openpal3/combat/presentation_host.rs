@@ -272,6 +272,20 @@ impl EffectRuntime {
         effect_id: i32,
         position: [f32; 3],
     ) -> Result<Option<u32>> {
+        let Some(plan) = self.prepare_effect(effect_id)? else {
+            return Ok(None);
+        };
+        let group = self
+            .world
+            .start(&mut self.ids, plan, position)
+            .map_err(|error| anyhow::anyhow!("Cannot start spell effect {effect_id}: {error:?}"))?;
+        Ok(Some(group))
+    }
+
+    pub(in crate::openpal3) fn prepare_effect(
+        &mut self,
+        effect_id: i32,
+    ) -> Result<Option<std::rc::Rc<EffectPlan>>> {
         let plan = self
             .plans
             .entry(effect_id)
@@ -360,11 +374,7 @@ impl EffectRuntime {
                 Err(error) => log::warn!("Skipping SParticle layer {name}: {error}"),
             }
         }
-        let group = self
-            .world
-            .start(&mut self.ids, plan, position)
-            .map_err(|error| anyhow::anyhow!("Cannot start spell effect {effect_id}: {error:?}"))?;
-        Ok(Some(group))
+        Ok(Some(plan))
     }
 
     #[cfg(not(vita))]

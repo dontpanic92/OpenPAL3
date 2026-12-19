@@ -1336,15 +1336,18 @@ impl SceProcContext {
             }
             142 => {
                 // CEft_Pos
-                nop_command!(self, CEft_Pos, f32, f32, f32)
+                let x = data_read::f32(self);
+                let y = data_read::f32(self);
+                let z = data_read::f32(self);
+                Some(Box::new(SceCommandSceneEffect::position(x, y, z)))
             }
             143 => {
                 // CEft
-                nop_command!(self, CEft, i32)
+                Some(Box::new(SceCommandSceneEffect::spawn(data_read::i32(self))))
             }
             144 => {
                 // CEft_Role
-                nop_command!(self, CEft, i32)
+                Some(Box::new(SceCommandSceneEffect::role(data_read::i32(self))))
             }
             145 => {
                 // AverageLv
@@ -1361,7 +1364,7 @@ impl SceProcContext {
             }
             148 => {
                 // CEft_Load
-                nop_command!(self, CEft_Load, i32)
+                Some(Box::new(SceCommandSceneEffect::load(data_read::i32(self))))
             }
             149 => {
                 // GiveCloth
@@ -1583,6 +1586,58 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn scene_effect_commands_decode_positions_roles_spawns_and_preloads_for_both_titles() {
+        for pal3a in [false, true] {
+            let mut inst = Vec::new();
+            for (opcode, operands) in [
+                (
+                    142u16,
+                    vec![1_f32.to_bits(), 2_f32.to_bits(), 3_f32.to_bits()],
+                ),
+                (144, vec![2]),
+                (148, vec![205]),
+                (143, vec![205]),
+            ] {
+                inst.extend_from_slice(&opcode.to_le_bytes());
+                inst.extend_from_slice(&0u16.to_le_bytes());
+                for operand in operands {
+                    inst.extend_from_slice(&operand.to_le_bytes());
+                }
+            }
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "effect".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "effect".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            for expected in [
+                "Position(Vec3 { x: 1.0, y: 2.0, z: 3.0 })",
+                "Role(2)",
+                "Load(205)",
+                "Spawn(205)",
+            ] {
+                assert_eq!(context.decode_next_cmd(pal3a).unwrap().debug(), expected);
+            }
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn camera_yaw_decodes_radians_without_conversion_for_both_titles() {

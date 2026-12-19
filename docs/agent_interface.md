@@ -557,6 +557,10 @@ Favorite selection skips role 4 in PAL3 and role 2 in PAL3A, preserves the
 first tied candidate, and includes the extra index 5.
 `CameraYaw` (155) now sets the adventure camera yaw directly in radians in
 both titles, preserving its target, pitch and distance.
+`CEft_Pos` (142), `CEft_Role` (144), `CEft` (143) and `CEft_Load` (148)
+now share the native effect position and preload/spawn through the scene
+effect runtime in both titles. Role anchors add the native two-unit height
+offset; loading does not spawn a group.
 
 ### PAL3 / PAL3A ordinary movement and camera
 
