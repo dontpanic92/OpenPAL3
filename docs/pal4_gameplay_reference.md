@@ -9985,6 +9985,14 @@ precision, then truncates back to a byte (`0x0061b590`). Native alpha
 without changing RGB. A visible zero-alpha bolt still reaches the
 refresh path. Yaobow preserves the cached ribbon and byte fade.
 
+Thunder also exposes a persistent translation channel (`0x0061b810`,
+`0x0061b9c0`). Four consecutive absolute/additive writes in emulation
+retained all three coordinates and passed them to the frame translation
+call in `0x0064a690`, with RenderWare frame operations substituted.
+Combat now uses the same persistent PositionTask path as other moving
+emitters. No Thunder object in the 499 shipped EFTs binds a PositionTask;
+the regression covers consecutive tasks and restart in a custom effect.
+
 All 47 shipped records set `Attr_Thunder_Local_Model`. In that mode
 `0x00649b90..0x00649c41` reads the source from the RenderWare world matrix
 and transforms the authored `Attr_Thunder_Target_{x,y,z}` through that

@@ -2337,6 +2337,7 @@ fn has_persistent_position(kind: &EftObjectKind) -> bool {
             | EftObjectKind::SequenceAnim(_)
             | EftObjectKind::Strip(_)
             | EftObjectKind::DynamicStrip(_)
+            | EftObjectKind::Thunder(_)
     )
 }
 
@@ -7667,6 +7668,60 @@ mod tests {
             let color = player.active[0].objects[0].cur_color;
             assert_eq!(color, rgba_u8_to_f32([24, 48, 96, alpha]));
         }
+    }
+
+    #[test]
+    fn thunder_position_tasks_keep_the_last_destination_until_restart() {
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        let object = &mut instance.objects[0];
+        object.sub_instance = None;
+        object.base_pos = Vec3::new(4.0, 6.0, 8.0);
+        object.cur_pos = object.base_pos;
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.objects[0].kind = EftObjectKind::Thunder(EftThunder {
+            local_model: true,
+            ..Default::default()
+        });
+        effect.tasks = [(0.0, [8.0, 14.0, 20.0]), (0.75, [12.0, 22.0, 32.0])]
+            .into_iter()
+            .map(|(wait_time, target)| EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time,
+                expect_time: 0.5,
+                kind: EftTaskKind::Position {
+                    target,
+                    end_velocity: None,
+                    modifiers: Default::default(),
+                    rollback: false,
+                    time_bias: 0.0,
+                    interval: 0.0,
+                    interval2: 0.0,
+                    is_absolute_target: true,
+                },
+            })
+            .collect();
+        instance.task_clocks = vec![EftTaskClock::default(); 2];
+        keep_position_fixture_visible(instance);
+
+        for (dt, expected) in [
+            (0.0, [4.0, 6.0, 8.0]),
+            (0.25, [6.0, 10.0, 14.0]),
+            (0.25, [8.0, 14.0, 20.0]),
+            (0.25, [8.0, 14.0, 20.0]),
+            (0.25, [10.0, 18.0, 26.0]),
+            (0.25, [12.0, 22.0, 32.0]),
+            (0.25, [12.0, 22.0, 32.0]),
+        ] {
+            player.update(dt);
+            let pos = player.active[0].objects[0].cur_pos;
+            assert_eq!([pos.x, pos.y, pos.z], expected);
+        }
+        restart_instance(&mut player.active[0]);
+        player.update(0.0);
+        let pos = player.active[0].objects[0].cur_pos;
+        assert_eq!([pos.x, pos.y, pos.z], [4.0, 6.0, 8.0]);
     }
 
     #[test]
