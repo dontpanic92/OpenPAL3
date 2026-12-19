@@ -30,6 +30,7 @@ use self::vm::{SceExecutionContext, SceExecutionOptions};
 pub mod commands;
 mod caption;
 mod emote;
+mod weather;
 mod xj_pic;
 pub mod fade;
 pub mod vm;
@@ -144,6 +145,7 @@ pub struct SceState {
     pal3_objects_not_to_restore: Vec<i32>,
     caption: Option<caption::CaptionState>,
     xj_pic: Option<xj_pic::XjPicState>,
+    weather: weather::WeatherOverlay,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -283,6 +285,7 @@ impl SceState {
             pal3_objects_not_to_restore: Vec::new(),
             caption: None,
             xj_pic: None,
+            weather: weather::WeatherOverlay::default(),
             pending_hide_and_seek_entry: false,
             pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,
@@ -309,6 +312,19 @@ impl SceState {
         uploader: radiance_scripting::services::sprite::SpriteUploader,
     ) {
         self.emotion_marks.set_uploader(uploader);
+    }
+
+    pub(crate) fn set_weather_uploader(
+        &mut self,
+        uploader: radiance_scripting::services::sprite::SpriteUploader,
+    ) {
+        self.weather.set_uploader(uploader);
+    }
+
+    fn render_weather(&mut self, delta: f32) {
+        self.weather.advance(delta);
+        let flags = self.global_state.persistent_state().weather();
+        self.weather.render(&self.ui, &self.asset_mgr, flags);
     }
 
     pub(crate) fn advance_emotes(&mut self, scenes: &ComRc<ISceneManager>, dt: f32) {
@@ -591,6 +607,9 @@ impl SceState {
     /// Compose the top-right status indicator for this frame. Called only
     /// when the player has control (no SCE proc running).
     pub fn render_status(&mut self, delta_sec: f32, scene_manager: ComRc<ISceneManager>) {
+        if self.asset_mgr.game().is_pal3_family() {
+            self.render_weather(delta_sec);
+        }
         let renderer = self.status_renderer.clone();
         let menu = self.menu_state.clone();
         let menu = menu.inner::<crate::openpal3::menu_state::Pal3MenuState>();
@@ -741,6 +760,9 @@ impl SceState {
     }
 
     pub(super) fn render_script_overlays(&mut self, delta: f32) {
+        if self.asset_mgr.game().is_pal3_family() {
+            self.render_weather(delta);
+        }
         if let Some(caption) = &mut self.caption
             && !caption.advance(delta, self.fast_forward)
         {

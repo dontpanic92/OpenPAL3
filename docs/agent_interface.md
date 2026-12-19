@@ -606,6 +606,13 @@ extra operand is nonpositive.
 `XJ_Pic` (156) now runs the native four-second 256×256 overlay in both titles,
 with sine alpha peaking at 160/255. PAL3 ships `EffectScn/104s.dds`; PAL3A's
 archive lacks it, so its native wait still completes without drawing a sprite.
+`Snow` (140) and `Rain` (151) now decode literals and SCE variables in both
+titles; a nonzero operand enables only that weather flag, and the two flags
+can coexist. They persist across scene transitions and save/load. Both native
+titles allocate 500 drops for each effect and pass `effect\snow.tga` for snow;
+the renderer uses a fallback snow sprite or simple particles when that texture
+is absent, and draws rain streaks without a texture. The screen-space fallback
+is not a claim of native particle-motion or depth parity.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

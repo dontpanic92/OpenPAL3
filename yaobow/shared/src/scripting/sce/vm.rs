@@ -1363,8 +1363,12 @@ impl SceProcContext {
                 command!(self, SceCommandPal3Fog, plane_offset: f32, red: u32, green: u32, blue: u32)
             }
             140 => {
-                // Snow
-                nop_command!(self, Snow, i32)
+                let operand = if access_local_var & 1 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                Some(Box::new(SceCommandWeather::snow(operand)))
             }
             141 => {
                 // ScrEft
@@ -1411,6 +1415,14 @@ impl SceProcContext {
             }
             150 => {
                 command!(self, SceCommandLoadAct, role: i32, action: string)
+            }
+            151 => {
+                let operand = if access_local_var & 1 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                Some(Box::new(SceCommandWeather::rain(operand)))
             }
             152 => {
                 // WaterMagic
@@ -1622,6 +1634,65 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn weather_decodes_literal_and_variable_operands_and_keeps_alignment_in_both_titles() {
+        for pal3a in [false, true] {
+            let mut inst = vec![];
+            for (cmd, flag, operand) in [
+                (140, 0, -2i32),
+                (151, 1, -1),
+                (140, 1, 7),
+                (151, 0, 0),
+            ] {
+                inst.extend_from_slice(&(cmd as u16).to_le_bytes());
+                inst.extend_from_slice(&(flag as u16).to_le_bytes());
+                if flag == 0 {
+                    inst.extend_from_slice(&operand.to_le_bytes());
+                } else {
+                    inst.extend_from_slice(&(operand as i16).to_le_bytes());
+                }
+            }
+            inst.extend_from_slice(&156u16.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "weather".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "weather".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            for expected in [
+                "SceCommandWeather { snow: true, operand: Literal(-2) }",
+                "SceCommandWeather { snow: false, operand: Variable(-1) }",
+                "SceCommandWeather { snow: true, operand: Variable(7) }",
+                "SceCommandWeather { snow: false, operand: Literal(0) }",
+            ] {
+                let command = context.decode_next_cmd(pal3a).unwrap();
+                assert_eq!(command.debug(), expected);
+                assert!(!command.blocks_script());
+            }
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandXjPic"
+            );
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn xj_pic_decodes_without_operands_for_both_titles() {

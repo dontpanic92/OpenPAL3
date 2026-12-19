@@ -19,6 +19,14 @@ use crate::openpal3::combat::settlement::{BattleFields, SettlementFailure};
 
 pub const PAL3_APP_NAME: &str = "OpenPAL3";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Weather {
+    #[serde(default)]
+    pub snow: bool,
+    #[serde(default)]
+    pub rain: bool,
+}
+
 /// Native PAL3 `0x410580` / `0x40c541..0x40c57c` exploration helper flags
 /// (`6402..=6406`) and their shared 60-second timer (`0xc10cd0`, limit `0x56a6e0`).
 /// PAL3A `0x40f1b9` / `0x40bf9a..0x40bfd9` uses the same flags and timer.
@@ -191,6 +199,8 @@ pub struct PersistentState {
     five_wheel_charges: [i32; 5],
     #[serde(default)]
     encounter_helpers: EncounterHelpers,
+    #[serde(default)]
+    weather: Weather,
     /// Native PAL3 `0xDBA250..=0xDBA252` (`S_GAME_A/B/C`) minigame unlock flags saved at `0x538a8c..0x538aa6`.
     #[serde(default)]
     minigame_unlocks: [bool; 3],
@@ -264,6 +274,7 @@ impl PersistentState {
             favor_extra: 0,
             five_wheel_charges: [0; 5],
             encounter_helpers: EncounterHelpers::default(),
+            weather: Weather::default(),
             minigame_unlocks: [false; 3],
             hide_and_seek_wins: 0,
             appraisal_attempted: false,
@@ -458,6 +469,14 @@ impl PersistentState {
 
     pub fn get_global(&self, var: i16) -> Option<i32> {
         self.global_vars.get(&var).and_then(|v| Some(*v))
+    }
+
+    pub fn weather(&self) -> Weather {
+        self.weather
+    }
+
+    pub fn set_weather(&mut self, weather: Weather) {
+        self.weather = weather;
     }
 
     pub fn position(&mut self) -> Vec3 {
@@ -1110,6 +1129,33 @@ mod gameplay_tests {
         states::stats::{Attributes, Resources},
     };
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    fn weather_flags_persist_independently_and_default_off_for_both_titles() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let mut state = PersistentState::new(game.app_name().into());
+            assert_eq!(state.weather(), Weather::default());
+            let mut old = serde_json::to_value(&state).unwrap();
+            old.as_object_mut().unwrap().remove("weather");
+            assert_eq!(
+                serde_json::from_value::<PersistentState>(old)
+                    .unwrap()
+                    .weather(),
+                Weather::default()
+            );
+            for weather in [
+                Weather { snow: true, rain: false },
+                Weather { snow: true, rain: true },
+                Weather { snow: false, rain: true },
+                Weather::default(),
+            ] {
+                state.set_weather(weather);
+                let restored: PersistentState =
+                    serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+                assert_eq!(restored.weather(), weather);
+            }
+        }
+    }
 
     #[test]
     fn give_cloth_consumes_the_first_authored_stack_and_preserves_priority_in_both_titles() {
