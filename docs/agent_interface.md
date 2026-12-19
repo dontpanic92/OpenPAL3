@@ -510,8 +510,10 @@ inventory/equipment menu actions are implemented separately. PAL3A inventory
 uses `PAL3A_Softstar.gdb`, not the PAL3 database also present in its archive;
 PAL3's special sword grants do not apply; PAL3A has its own linked story items
 (`6119..=6124` → `8152..=8157`, `6123` also grants `6427`, `6646` → `8158`).
-PAL3A currently enables only Status, Inventory and Equipment menu tabs. PAL3-only map
-exceptions (M09 group2, M15/2 and M22/3 footprints) also remain title-specific.
+PAL3A currently enables only Status, Inventory and Equipment menu tabs.
+PAL3-only map exceptions (M09 group2 and M22/3 footprints) remain
+title-specific; M15/2 gate footprints are shared, and PAL3A M09/2 platforms
+have their own sizing.
 PAL3A stat formulas, `AverageLv`, `FullRoleAtt`, `FullTeamAtt` and new-game
 resource filling now use its native role model. Hazard damage uses the shared
 path (the shipped PAL3A SCN archive contains no kind-28 hazards). PAL3A chests
@@ -583,6 +585,12 @@ M05/3 and M17/2 use the full model bounds instead of shrinking the floor
 by 1.5 cells. M17/2 fills the inclusive bounding rectangle instead of
 rasterizing the rotated polygon (`0x42d3a3`, `0x42d5f8`); a shipped fixture
 checks the four corners of the 45-degree floor at node 7.
+PAL3A M09/2 kind-22 platforms shrink both axes by 1.6 cells (`0x42d348`).
+Other PAL3A kind-22 platforms expand X and shrink Z by 1.5 cells, regardless
+of model aspect. PAL3A M15/2 kind-23 gates use the inclusive rectangle
+(`0x42d6d9`), as PAL3 does, although the shipped PAL3A M15/2 contains no
+kind-23 nodes. PAL3A now retains its real scene key for live script navigation
+and saved-record matching outside the moving-floor exceptions.
 On scene restore, PAL3A keeps the saved floor position but republishes
 clearance from the authored initial-pass bit rather than the last runtime
 toggle (`0x52384e` → `0x42f813`). This was replayed with both combinations

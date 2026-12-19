@@ -221,6 +221,25 @@ impl ScriptPathBox {
         cell_size: f32,
         scene: (&str, &str),
     ) -> Result<Option<ScriptPathFootprint>> {
+        self.footprint_for_game(
+            node,
+            model_kind,
+            origin,
+            cell_size,
+            scene,
+            crate::GameType::PAL3,
+        )
+    }
+
+    pub(super) fn footprint_for_game(
+        &self,
+        node: &ScnNode,
+        model_kind: u32,
+        origin: (f32, f32),
+        cell_size: f32,
+        scene: (&str, &str),
+        game: crate::GameType,
+    ) -> Result<Option<ScriptPathFootprint>> {
         if node.name.eq_ignore_ascii_case("g01.cvd") || (model_kind == 4 && node.name == "+4") {
             return Ok(None);
         }
@@ -230,10 +249,11 @@ impl ScriptPathBox {
         );
         self.ensure_finite()?;
         let kind = node.node_type as u8;
+        let pal3a = game == crate::GameType::PAL3A;
         let moving_floor_rectangle =
-            kind == 49 && scene.0.eq_ignore_ascii_case("m17") && scene.1 == "2";
+            pal3a && kind == 49 && scene.0.eq_ignore_ascii_case("m17") && scene.1 == "2";
         let size = if kind == 49 {
-            if pal3a_moving_floor_uses_full_size(scene) {
+            if pal3a && pal3a_moving_floor_uses_full_size(scene) {
                 self.size
             } else {
                 Vec3::new(
@@ -242,6 +262,19 @@ impl ScriptPathBox {
                     self.size.z - 1.5 * cell_size,
                 )
             }
+        } else if pal3a && kind == 22 {
+            // PAL3A 42d348: M09/2 shrinks both axes by 1.6 cells; other maps
+            // expand X and shrink Z by 1.5 cells regardless of model aspect.
+            let (x, z) = if scene.0.eq_ignore_ascii_case("m09") && scene.1 == "2" {
+                (-1.6_f32, -1.6_f32)
+            } else {
+                (1.5, -1.5)
+            };
+            Vec3::new(
+                (self.size.x as f64 + x as f64 * cell_size as f64) as f32,
+                self.size.y,
+                (self.size.z as f64 + z as f64 * cell_size as f64) as f32,
+            )
         } else {
             script_box_size(
                 kind,
@@ -307,7 +340,7 @@ impl ScriptPathBox {
         let rectangle = moving_floor_rectangle
             || kind == 11
             || (kind == 23 && scene.0.eq_ignore_ascii_case("m15") && scene.1 == "2")
-            || (kind == 22 && scene.0.eq_ignore_ascii_case("m22") && scene.1 == "3");
+            || (!pal3a && kind == 22 && scene.0.eq_ignore_ascii_case("m22") && scene.1 == "3");
         let shape = if rectangle {
             ScriptPathFootprintShape::Rectangle
         } else if matches!(kind, 37 | 38 | 42) {
@@ -874,6 +907,55 @@ mod tests {
             .unwrap();
         assert_eq!(world.transform[0][1], 0.);
         assert_eq!(world.transform[2][1], 0.5);
+    }
+
+    #[test]
+    fn pal3a_scene_footprints_keep_native_platform_and_gate_shapes() {
+        use crate::GameType::{PAL3, PAL3A};
+
+        let platform = node(1, 22, u16::MAX);
+        let model = ScriptPathBox {
+            transform: Mat44::new_identity(),
+            size: Vec3::new(24., 12., 48.),
+        };
+        let footprint = |game, scene| {
+            model
+                .at_pose(&platform, Vec3::new(60., 0., 60.), 0., 0.)
+                .unwrap()
+                .footprint_for_game(&platform, 2, (0., 0.), 12., scene, game)
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(footprint(PAL3A, ("m09", "2")).bounds, [4, 3, 5, 6]);
+        assert_eq!(footprint(PAL3A, ("m09", "1")).bounds, [3, 3, 6, 6]);
+        assert_eq!(footprint(PAL3A, ("m17", "2")).bounds, [3, 3, 6, 6]);
+        assert_eq!(footprint(PAL3, ("m09", "2")).bounds, [4, 2, 5, 7]);
+        assert_eq!(
+            footprint(PAL3, ("m22", "3")).shape,
+            ScriptPathFootprintShape::Rectangle
+        );
+        assert!(matches!(
+            footprint(PAL3A, ("m22", "3")).shape,
+            ScriptPathFootprintShape::Polygon(_)
+        ));
+
+        let gate = node(2, 23, u16::MAX);
+        for game in [PAL3, PAL3A] {
+            for (scene, rectangle) in [(("m15", "2"), true), (("m15", "1"), false)] {
+                let footprint = model
+                    .at_pose(&gate, Vec3::new(60., 0., 60.), 45., 0.)
+                    .unwrap()
+                    .footprint_for_game(&gate, 2, (0., 0.), 12., scene, game)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    footprint.shape == ScriptPathFootprintShape::Rectangle,
+                    rectangle,
+                    "{} {scene:?}",
+                    game.app_name()
+                );
+            }
+        }
     }
 
     #[test]

@@ -365,6 +365,7 @@ pub struct ScriptInitialNavigation {
     clearances: Vec<Vec<u8>>,
     origins: Vec<(f32, f32)>,
     scene: (String, String),
+    pal3a: bool,
     objects: Vec<Option<ScriptInitialObject>>,
 }
 
@@ -450,7 +451,7 @@ impl ScriptInitialNavigation {
                     // Native D8BEC4 starts at 12, independently of the legacy NAV block sizes.
                     footprint = local
                         .at_pose(node, node.position, node.rotation, 0.)?
-                        .footprint(node, model.kind, input.origin, 12., scene)?;
+                        .footprint_for_game(node, model.kind, input.origin, 12., scene, game)?;
                     if let Some(footprint) = &mut footprint {
                         footprint.publish(&mut grid, slot as u8)?;
                     }
@@ -479,6 +480,7 @@ impl ScriptInitialNavigation {
             clearances,
             origins,
             scene: (scene.0.to_string(), scene.1.to_string()),
+            pal3a: game == GameType::PAL3A,
             objects,
         })
     }
@@ -505,6 +507,7 @@ impl ScriptInitialNavigation {
             clearances: self.clearances.clone(),
             origins: self.origins.clone(),
             scene: self.scene.clone(),
+            pal3a: self.pal3a,
             objects: self
                 .objects
                 .iter()
@@ -553,10 +556,19 @@ pub struct ScriptMutableNavigation {
     clearances: Vec<Vec<u8>>,
     origins: Vec<(f32, f32)>,
     scene: (String, String),
+    pal3a: bool,
     objects: Vec<Option<ScriptMutableObject>>,
 }
 
 impl ScriptMutableNavigation {
+    fn game(&self) -> GameType {
+        if self.pal3a {
+            GameType::PAL3A
+        } else {
+            GameType::PAL3
+        }
+    }
+
     pub(super) fn set_object_position(&mut self, slot: usize, position: Vec3) {
         if let Some(Some(object)) = self.objects.get_mut(slot) {
             object.position = position;
@@ -764,11 +776,11 @@ impl ScriptMutableNavigation {
             .with_context(|| format!("Missing native PAL3 model cache at slot {slot}"))?;
         let mut erase_fp = local
             .at_pose(restored, plan.erase.position, plan.erase.yaw, 0.)?
-            .footprint(restored, object.model_kind, origin, 12., scene)?
+            .footprint_for_game(restored, object.model_kind, origin, 12., scene, self.game())?
             .with_context(|| format!("Missing erase footprint at slot {slot}"))?;
         let mut publish_fp = local
             .at_pose(restored, plan.publish.position, plan.publish.yaw, 0.)?
-            .footprint(restored, object.model_kind, origin, 12., scene)?
+            .footprint_for_game(restored, object.model_kind, origin, 12., scene, self.game())?
             .with_context(|| format!("Missing publish footprint at slot {slot}"))?;
         erase_fp.publish(&mut self.grids[layer], u8::MAX)?;
         publish_fp.publish(&mut self.grids[layer], slot as u8)?;
@@ -815,22 +827,24 @@ impl ScriptMutableNavigation {
                 .with_context(|| format!("Missing native PAL3 model cache at slot {slot}"))?;
             let erase_fp = local
                 .at_pose(current, transfer.erase.position, transfer.erase.yaw, 0.)?
-                .footprint(
+                .footprint_for_game(
                     current,
                     object.model_kind,
                     self.origins[transfer.source_layer],
                     12.,
                     scene,
+                    self.game(),
                 )?
                 .with_context(|| format!("Missing erase footprint at slot {slot}"))?;
             let publish_fp = local
                 .at_pose(current, transfer.publish.position, transfer.publish.yaw, 0.)?
-                .footprint(
+                .footprint_for_game(
                     current,
                     object.model_kind,
                     self.origins[transfer.destination_layer],
                     12.,
                     scene,
+                    self.game(),
                 )?
                 .with_context(|| format!("Missing publish footprint at slot {slot}"))?;
             Some((
@@ -922,12 +936,13 @@ impl ScriptMutableNavigation {
                 .with_context(|| format!("Missing native PAL3 model cache at slot {slot}"))?;
             let footprint = local
                 .at_pose(node, raster.pose.position, raster.pose.yaw, 0.)?
-                .footprint(
+                .footprint_for_game(
                     node,
                     target.model_kind,
                     self.origins[raster.coordinate_layer],
                     12.,
                     scene,
+                    self.game(),
                 )?
                 .with_context(|| format!("Missing switch raster footprint at slot {slot}"))?;
             let writer = if raster.remove { u8::MAX } else { slot as u8 };
@@ -1011,13 +1026,13 @@ impl ScriptMutableNavigation {
                 .with_context(|| format!("Missing native PAL3 model cache at slot {slot}"))?;
             old_local
                 .at_pose(node, object.position, object.yaw, 0.)?
-                .footprint(node, object.model_kind, origin, 12., scene)?
+                .footprint_for_game(node, object.model_kind, origin, 12., scene, self.game())?
         } else {
             None
         };
         let publish_fp = new_box
             .at_pose(node, object.position, object.yaw, 0.)?
-            .footprint(node, new_model_kind, origin, 12., scene)?;
+            .footprint_for_game(node, new_model_kind, origin, 12., scene, self.game())?;
         if let Some(mut erase_fp) = erase_fp {
             erase_fp.publish(&mut self.grids[layer], u8::MAX)?;
         }
@@ -1136,13 +1151,16 @@ impl ScriptMutableNavigation {
                     .as_ref()
                     .with_context(|| format!("Missing native PAL3 model cache at slot {slot}"))?;
                 let scene = (self.scene.0.as_str(), self.scene.1.as_str());
-                let footprint = local.at_pose(node, position, yaw, roll)?.footprint(
-                    node,
-                    object.model_kind,
-                    self.origins[layer],
-                    12.,
-                    scene,
-                )?;
+                let footprint = local
+                    .at_pose(node, position, yaw, roll)?
+                    .footprint_for_game(
+                        node,
+                        object.model_kind,
+                        self.origins[layer],
+                        12.,
+                        scene,
+                        self.game(),
+                    )?;
                 if let Some(mut footprint) = footprint {
                     footprint.publish(
                         &mut self.grids[layer],

@@ -7343,6 +7343,100 @@ fn initial_navigation_snapshot_is_enabled_for_pal3a() {
     scene.load_objects_for_test();
     assert!(scene.script_initial_navigation().is_ok());
     assert!(scene.script_mutable_navigation().is_ok());
+    let mut exclusions = vec![123];
+    assert!(
+        scene
+            .restore_script_navigation_records(("m17", "8"), &[], &mut exclusions)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(exclusions, [123]);
+    assert!(
+        scene
+            .restore_script_navigation_records(("M17", "7"), &[], &mut exclusions)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(exclusions.is_empty());
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_scene_navigation_keeps_native_platform_and_gate_footprints() {
+    use crate::{
+        GameType::PAL3A,
+        openpal3::{comdef::IScnSceneComponent, loaders::scn_loader::scn_load_from_file},
+    };
+
+    let vfs = Rc::new(packfs::init_virtual_fs(
+        std::env::var("PAL3A_ASSET_PATH").unwrap(),
+        None,
+    ));
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        vfs.clone(),
+        PAL3A,
+    ));
+    for (map, kind) in [("m09", 22), ("m15", 23)] {
+        let scn = scn_load_from_file(
+            &vfs,
+            format!("/scene/scn/Scn/{map}/{map}_2.scn"),
+            PAL3A,
+        );
+        let root = assets.load_scn(map, "2");
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        component.on_loading();
+        let scene = component.inner::<ScnScene>();
+        let nav = scene.script_mutable_navigation().unwrap();
+        let mut checked = 0;
+        for (slot, node) in scn.nodes.iter().enumerate() {
+            if node.node_type != kind {
+                continue;
+            }
+            let Some(object) = nav.object(slot) else {
+                continue;
+            };
+            let Some(footprint) = &object.footprint else {
+                continue;
+            };
+            if kind == 23 {
+                assert_eq!(
+                    footprint.shape,
+                    super::ScriptPathFootprintShape::Rectangle,
+                    "{map}/2 node {}",
+                    node.index
+                );
+            } else {
+                let local = object.model_box.as_ref().unwrap();
+                let pal3 = local
+                    .at_pose(node, node.position, node.rotation, 0.)
+                    .unwrap()
+                    .footprint(
+                        node,
+                        object.model_kind,
+                        nav.origin(object.layer).unwrap(),
+                        12.,
+                        (map, "2"),
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_ne!(footprint.bounds, pal3.bounds, "{map}/2 node {}", node.index);
+            }
+            checked += 1;
+        }
+        assert!(
+            kind != 22 || checked > 0,
+            "{map}/2 has no registered kind-{kind} objects"
+        );
+        drop(nav);
+        if kind == 23 {
+            let mut exclusions = vec![123];
+            scene
+                .restore_script_navigation_records(("M15", "2"), &[], &mut exclusions)
+                .unwrap();
+            assert!(exclusions.is_empty());
+        }
+    }
 }
 
 #[test]

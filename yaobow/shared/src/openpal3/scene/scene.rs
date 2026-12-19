@@ -4920,16 +4920,7 @@ impl ScnScene {
     }
 
     fn script_navigation_scene_key(&self) -> (&str, &str) {
-        let scene = (self.name(), self.sub_name());
-        let game = self.asset_mgr.game();
-        if game == crate::GameType::PAL3
-            || (game == crate::GameType::PAL3A
-                && super::script_footprint::pal3a_moving_floor_uses_full_size(scene))
-        {
-            scene
-        } else {
-            ("", "")
-        }
+        (self.name(), self.sub_name())
     }
 
     fn finish_script_initial_navigation(&self) {
