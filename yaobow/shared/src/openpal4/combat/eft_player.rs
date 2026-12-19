@@ -769,6 +769,7 @@ pub struct EftCombatPlayer {
     cache: HashMap<String, Option<Rc<EftEffect>>>,
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
+    rump_clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     active: Vec<ActiveEftInstance>,
     active_trails: Vec<ActiveWeaponTrail>,
     task_random_seed: u32,
@@ -790,6 +791,7 @@ impl Default for EftCombatPlayer {
             cache: HashMap::new(),
             hef_cache: HashMap::new(),
             clump_pool: HashMap::new(),
+            rump_clump_pool: HashMap::new(),
             active: Vec::new(),
             active_trails: Vec::new(),
             task_random_seed: 1,
@@ -1257,7 +1259,7 @@ impl EftCombatPlayer {
                         let (ent, slot) = if c.dummy {
                             (None, None)
                         } else {
-                            match self.acquire_clump(&c.file_name, scene, loader) {
+                            match self.acquire_clump(&c.file_name, scene, loader, false) {
                                 Some((e, k, i)) => (Some(e), Some((k, i))),
                                 None => (None, None),
                             }
@@ -1538,6 +1540,28 @@ impl EftCombatPlayer {
                 }
                 model
             });
+            let mut rump = EftRumpTrail::default();
+            if let EftObjectKind::Clump(c) = &obj.kind
+                && clump_color.is_some()
+            {
+                for _ in 0..rump_capacity() {
+                    let Some((entity, key, slot)) =
+                        self.acquire_clump(&c.file_name, scene, loader, true)
+                    else {
+                        break;
+                    };
+                    let Some(color) = ClumpColorModel::new_clump(&entity) else {
+                        self.rump_clump_pool.get_mut(&key).unwrap()[slot].1 = false;
+                        break;
+                    };
+                    rump.clumps.push(EftRumpClump {
+                        entity,
+                        color,
+                        key,
+                        slot,
+                    });
+                }
+            }
 
             let sub_instance = if depth < MAX_SUBEFFECT_DEPTH {
                 if let EftObjectKind::SubEffect(sub) = &obj.kind {
@@ -1594,7 +1618,7 @@ impl EftCombatPlayer {
                     _ => 0.0,
                 },
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
-                rump: EftRumpTrail::default(),
+                rump,
                 particles: Vec::new(),
                 trail,
                 sequence,
@@ -1834,19 +1858,25 @@ impl EftCombatPlayer {
         file_name: &str,
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
+        afterimage: bool,
     ) -> Option<(ComRc<IEntity>, String, usize)> {
         let key = file_name.trim().to_ascii_uppercase();
         if key.is_empty() {
             return None;
         }
-        let pool = self.clump_pool.entry(key.clone()).or_default();
+        let pools = if afterimage {
+            &mut self.rump_clump_pool
+        } else {
+            &mut self.clump_pool
+        };
+        let pool = pools.entry(key.clone()).or_default();
         if let Some((idx, (entity, in_use))) =
             pool.iter_mut().enumerate().find(|(_, (_, used))| !*used)
         {
             *in_use = true;
             return Some((entity.clone(), key, idx));
         }
-        if pool.len() >= 4 {
+        if !afterimage && pool.len() >= 4 {
             return None;
         }
         let entity = loader.load_effect_clump_rel(file_name)?;
@@ -1864,6 +1894,17 @@ impl EftCombatPlayer {
             cache.borrow_mut().release(key);
         }
         for obj in inst.objects {
+            for copy in obj.rump.clumps {
+                copy.entity.set_visible(false);
+                copy.color.set_color(None);
+                if let Some(slot) = self
+                    .rump_clump_pool
+                    .get_mut(&copy.key)
+                    .and_then(|p| p.get_mut(copy.slot))
+                {
+                    slot.1 = false;
+                }
+            }
             if let Some(model) = obj.clump_color {
                 model.set_color(None);
             }
@@ -1908,7 +1949,7 @@ fn hide_instance(inst: &mut ActiveEftInstance) {
         obj.camera = EftCameraRuntime::default();
         obj.sub_playing = false;
         obj.particles.clear();
-        obj.rump = EftRumpTrail::default();
+        obj.rump.reset();
         obj.trail.samples.clear();
         obj.trail.last_endpoints = None;
         obj.trail.cadence_elapsed = 0.0;
@@ -2046,7 +2087,7 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
                 });
                 entity.set_visible(obj.visible);
             }
-            obj.rump.samples.clear();
+            obj.rump.reset();
         }
         let alpha = if matches!(def.kind, EftObjectKind::Strip(_)) {
             obj.particles.clear();
@@ -2970,10 +3011,12 @@ fn update_instance(
                     && (matches!(
                         kind,
                         EftObjectKind::Billboard(_) | EftObjectKind::Cylinder(_)
-                    ) || matches!(kind, EftObjectKind::Strip(spec) if strip_supports_rump(spec)))
+                    ) || (matches!(kind, EftObjectKind::Clump(_))
+                        && !obj_rt.rump.clumps.is_empty())
+                        || matches!(kind, EftObjectKind::Strip(spec) if strip_supports_rump(spec)))
                 {
                     if just_started || just_completed {
-                        obj_rt.rump = EftRumpTrail::default();
+                        obj_rt.rump.reset();
                     } else if active_window {
                         let frame = || {
                             let local = match kind {
@@ -2983,11 +3026,13 @@ fn update_instance(
                                     obj_rt.cur_rot,
                                     obj_rt.cur_scale,
                                 ),
-                                EftObjectKind::Cylinder(_) => particle_emitter_matrix(
-                                    obj_rt.cur_pos,
-                                    obj_rt.cur_rot,
-                                    obj_rt.cur_scale,
-                                ),
+                                EftObjectKind::Cylinder(_) | EftObjectKind::Clump(_) => {
+                                    particle_emitter_matrix(
+                                        obj_rt.cur_pos,
+                                        obj_rt.cur_rot,
+                                        obj_rt.cur_scale,
+                                    )
+                                }
                                 // The billboard's control frame contains position, not draw roll or scale.
                                 _ => *Transform::new().translate(&obj_rt.cur_pos).matrix(),
                             };
@@ -3092,6 +3137,10 @@ fn update_instance(
                 };
                 entity.transform().borrow_mut().set_matrix(matrix);
             }
+        }
+
+        if !obj_rt.rump.clumps.is_empty() {
+            obj_rt.rump.publish_clumps();
         }
 
         if let EftObjectKind::Particle(p) = &def.kind {
@@ -4148,6 +4197,14 @@ struct EftRumpTrail {
     elapsed: f32,
     next_slot: usize,
     samples: Vec<EftRumpSample>,
+    clumps: Vec<EftRumpClump>,
+}
+
+struct EftRumpClump {
+    entity: ComRc<IEntity>,
+    color: ClumpColorModel,
+    key: String,
+    slot: usize,
 }
 
 struct EftRumpSample {
@@ -4159,6 +4216,32 @@ struct EftRumpSample {
 }
 
 impl EftRumpTrail {
+    fn reset(&mut self) {
+        self.elapsed = 0.0;
+        self.next_slot = 0;
+        self.samples.clear();
+        for copy in &self.clumps {
+            copy.entity.set_visible(false);
+        }
+    }
+
+    fn publish_clumps(&self) {
+        for sample in &self.samples {
+            let Some(copy) = self.clumps.get(sample.slot) else {
+                continue;
+            };
+            let [a, r, g, b] = sample.argb.to_be_bytes();
+            let visible = a != 0 && copy.color.set_color(Some([r, g, b, a.min(254)]));
+            copy.entity.set_visible(visible);
+            if visible {
+                copy.entity
+                    .transform()
+                    .borrow_mut()
+                    .set_matrix(sample.frame);
+            }
+        }
+    }
+
     fn sample_due(&mut self, dt: f32, fps: f32) -> bool {
         let elapsed = f64::from(self.elapsed) + f64::from(dt);
         if elapsed > f64::from(1.0_f32 / fps) {
@@ -4179,7 +4262,11 @@ impl EftRumpTrail {
         frame: impl FnOnce() -> Mat44,
         rgba: [f32; 4],
     ) {
-        let capacity = max_count.min(MAX_QUAD_RUMP_COPIES);
+        let capacity = max_count.min(if self.clumps.is_empty() {
+            MAX_QUAD_RUMP_COPIES
+        } else {
+            self.clumps.len()
+        });
         if capacity == 0 || life <= 0.0 {
             return;
         }
@@ -9277,6 +9364,124 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires original H_TM06.2.eft and SJ.dff; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_clump_afterimages_use_independent_meshes_and_release_slots() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::{
+            comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent, scene::CoreScene,
+        };
+
+        fn bound_clump(
+            effect: &EftEffect,
+        ) -> Option<(
+            &fileformats::pal4::eft::EftObject,
+            &fileformats::pal4::eft::EftTask,
+        )> {
+            effect
+                .tasks
+                .iter()
+                .find_map(|task| {
+                    let object = effect.objects.get(task.object_index)?;
+                    (object.label == "mx1"
+                        && matches!(object.kind, EftObjectKind::Clump(_))
+                        && matches!(task.kind, EftTaskKind::RumpShadow { .. }))
+                    .then_some((object, task))
+                })
+                .or_else(|| {
+                    effect.objects.iter().find_map(|object| match &object.kind {
+                        EftObjectKind::SubEffect(sub) => {
+                            sub.effect.as_deref().and_then(bound_clump)
+                        }
+                        _ => None,
+                    })
+                })
+        }
+
+        fn mesh_tint(entity: &ComRc<IEntity>) -> Option<[u8; 4]> {
+            entity
+                .get_component(IStaticMeshComponent::uuid())
+                .and_then(|c| c.query_interface::<IStaticMeshComponent>())
+                .and_then(|c| c.inner::<StaticMeshComponent>().color_override())
+                .or_else(|| entity.children().iter().find_map(mesh_tint))
+        }
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let original = loader.load_effect_script("H_TM06.2").unwrap();
+        let (object, task) = bound_clump(&original).unwrap();
+        let mut task = task.clone();
+        task.object_index = 0;
+        let effect = Rc::new(EftEffect {
+            camera_start: 1.0,
+            distance_clip: 0.0,
+            objects: vec![object.clone()],
+            tasks: vec![task.clone()],
+            targets: vec![],
+        });
+        let scene = CoreScene::create();
+        let anchor = Vec3::new(10.0, 0.0, 0.0);
+        let scale = Vec3::new(1.0, 1.0, 1.0);
+        let mut player = EftCombatPlayer::new();
+        let mut instance = player.build_instance(
+            None,
+            effect.clone(),
+            anchor,
+            anchor,
+            0.0,
+            scale,
+            false,
+            false,
+            &scene,
+            &loader,
+            0,
+            false,
+        );
+        instance.age = task.wait_time;
+        instance.duration = 0.0;
+        let object = &mut instance.objects[0];
+        object.cur_pos = Vec3::new(0.0, 0.0, 0.0);
+        object.cur_rot = Vec3::new(30.0, 60.0, 0.0);
+        object.cur_scale = Vec3::new(2.0, 3.0, 4.0);
+        object.cur_color = [53.0 / 255.0, 73.0 / 255.0, 253.0 / 255.0, 100.0 / 255.0];
+        object.visible = true;
+        assert_eq!(object.rump.clumps.len(), 8);
+        let source = object.entity.as_ref().unwrap().clone();
+        let copy = object.rump.clumps[7].entity.clone();
+        player.active.push(instance);
+        player.update(0.0);
+        player.update(0.0625);
+        assert!(copy.visible());
+        assert_eq!(mesh_tint(&copy), Some([53, 73, 253, 87]));
+        assert_eq!(mesh_tint(&source), Some([53, 73, 253, 100]));
+        let copied_frame = *copy.transform().borrow().matrix();
+        let point = Vec3::new(1.0, 2.0, 3.0);
+        let sampled = transform_particle_point(&copied_frame, point);
+        player.active[0].anchor_pos.x = 20.0;
+        player.update(0.0);
+        let x = |entity: &ComRc<IEntity>| {
+            transform_particle_point(entity.transform().borrow().matrix(), point).x
+        };
+        assert_eq!(x(&copy), sampled.x);
+        assert!((x(&source) - sampled.x - 10.0).abs() < 0.00001);
+
+        begin_instance_drain(&mut player.active[0]);
+        assert!(source.visible());
+        assert!(!copy.visible());
+        let retired = player.active.pop().unwrap();
+        player.release_instance(retired);
+        assert_eq!(mesh_tint(&copy), None);
+        let replay = player.build_instance(
+            None, effect, anchor, anchor, 0.0, scale, false, false, &scene, &loader, 0, false,
+        );
+        assert_eq!(player.rump_clump_pool["HY\\SJ\\SJ"].len(), 8);
+        assert!(!replay.objects[0].rump.clumps[7].entity.visible());
     }
 
     #[test]

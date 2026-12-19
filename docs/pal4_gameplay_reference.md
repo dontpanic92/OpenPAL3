@@ -9797,9 +9797,21 @@ in `H_B18_X02` or embedded `H_B18_X01_1`. The shipped regression
 compares the full ring and UVs, then moves the source and verifies
 that smooth stop clears the copy without clearing the source ring.
 
-Clones share the source's transparent batch in Yaobow; ordering
-against other translucent objects and live visual comparison remain
-open, as does the Clump afterimage path.
+Clump afterimages load independent instances of the authored model
+(`0x0060aa80` → `0x0063d950`). The capture getter `0x00608d70` returns
+the model root, and the clone flag at `+0xa8` suppresses the skeletal
+animation step (`0x00609d4d`). A native probe with substituted model
+callbacks verified the captured frame survives update and the color
+setter `0x0060a4a0` caps alpha at 254. The three shipped bindings are
+`mx1`, `mx`, and `mx2` in nested `H_TM06.2`, all using `HY/SJ/SJ`.
+Yaobow pools independent meshes and tint overrides for the copies
+apart from the four-slot source pool. The shipped regression verifies
+world-fixed placement, independent tint, smooth-stop visibility,
+and slot reuse after release.
+
+Strip, billboard, and cylinder clones share their source's transparent
+batch in Yaobow; draw ordering and live visual comparison remain open
+for all clone types.
 
 ### EFT SequenceAnim atlas playback
 
