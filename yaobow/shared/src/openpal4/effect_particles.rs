@@ -214,15 +214,15 @@ impl ParticleEmissionControl {
         self.decrease.map_or(max_prt as i32, |(limit, _)| limit)
     }
 
-    pub(crate) fn emission_limit(&mut self, max_prt: usize, dt: f32) -> usize {
+    pub(crate) fn emission_limit(&mut self, max_prt: usize, dt: f64) -> usize {
         if self.stopped {
             return 0;
         }
         let current = self.current_limit(max_prt).max(0) as usize;
         if let Some((limit, rate)) = &mut self.decrease {
-            // 0x645e50 / 0x646200 emit against the old cap and truncate the
-            // whole difference, not just rate * dt.
-            *limit = native_particle_integer(*limit as f64 - *rate as f64 * dt as f64).max(0);
+            // Both native burst paths use the old cap and subtract rate * dt
+            // using the double-precision frame delta before truncating.
+            *limit = native_particle_integer(*limit as f64 - *rate as f64 * dt).max(0);
         }
         current
     }
@@ -815,7 +815,9 @@ impl ParticleRuntime {
                 self.emission
                     .sample_next_gap(self.definition.emit_gap, 0., &mut self.rng_state);
                 self.emit_next = self.emission.next_gap();
-                let limit = self.emission.emission_limit(self.definition.max_prt, dt);
+                let limit = self
+                    .emission
+                    .emission_limit(self.definition.max_prt, dt.into());
                 if self.particles.len() < limit {
                     let burst = sample_particle_burst(
                         self.definition.prt_emit,

@@ -10709,7 +10709,10 @@ Clean-room inspection of the owned `pal4_dump.exe` establishes that
   `0x645e50` and `0x646200` take the **old** current limit as this burst's
   cap, then store `max(trunc(old_limit - rate * dt), 0)` for later ticks.
   This still advances when the emitter is full. Existing particles are
-  not culled to meet a falling cap.
+  not culled to meet a falling cap. Both paths use a double-precision
+  delta: with cap 4 and rate 2, the native stored cap is 3 at `dt = 0.5`
+  but 2 at `dt = 0.5 + 2^-26`, even though both values round to the same
+  single-precision delta.
 - The same paths emit at most one burst per update and reset the emission
   accumulator to zero instead of catching up missed bursts. Decrease
   advances only on emission ticks and uses that update's delta, not the
@@ -10724,7 +10727,14 @@ Clean-room inspection of the owned `pal4_dump.exe` establishes that
   paths (`0x6447c0`, `0x645330`, `0x645100`, `0x645360` and both emission
   variants). The implementation preserves the demonstrated removal of
   the decrease cap without inventing a gradual alpha/particle ramp.
-  General increase behavior remains unverified.
+  A native probe starting with four authored slots and one live
+  particle stored the live count (1) as the increase baseline and the
+  truncated rate (6) for a duration of 0.5, without re-enabling
+  stopped emission. Standard reset (`0x644830`) clears both control
+  flags and the increase rate, re-enables emission, discards live
+  particles, and copies the retained gap to the accumulator. The star
+  mode bypasses this reset. General increase and star-mode behavior
+  remain unverified.
 
 An inventory reproducing runtime label/index object binding and recursive
 bound `EffectObject` traversal across **499** owned EFT files found
