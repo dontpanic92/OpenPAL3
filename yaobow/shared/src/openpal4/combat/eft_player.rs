@@ -1582,8 +1582,10 @@ impl EftCombatPlayer {
                 EftObjectKind::SequenceAnim(sa) => {
                     let atlas = resolve_eft_texture(loader, &sa.texture);
                     if let Some((texture, dims)) = atlas {
-                        sequence =
-                            EftSequencePlayback::new(dims, [sa.sub_tex_width, sa.sub_tex_height]);
+                        sequence = EftSequencePlayback::new_sequence_anim(
+                            dims,
+                            [sa.sub_tex_width, sa.sub_tex_height],
+                        );
                         #[cfg(not(vita))]
                         let entity = {
                             let material = eft_quad_material(texture, sa.alpha_blend);
@@ -2150,7 +2152,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
             EftObjectKind::Particle(_) => obj.particle_emission.next_gap(),
             _ => 0.0,
         };
-        obj.sequence.frame = 0;
+        obj.sequence.frame = None;
         // The straight-strip reset rewinds the atlas, not its partial frame time.
         if !matches!(&def.kind, EftObjectKind::Strip(s) if s.straight_atlas.is_some()) {
             obj.sequence.elapsed = 0.0;
@@ -5009,7 +5011,8 @@ struct EftSequencePlayback {
     atlas_missing: bool,
     grid: (u32, u32),
     uv_step: (f32, f32),
-    frame: u32,
+    initial_uv: Option<[f32; 4]>,
+    frame: Option<u64>,
     elapsed: f32,
 }
 
@@ -5019,7 +5022,8 @@ impl Default for EftSequencePlayback {
             atlas_missing: false,
             grid: (1, 1),
             uv_step: (1.0, 1.0),
-            frame: 0,
+            initial_uv: None,
+            frame: None,
             elapsed: 0.0,
         }
     }
@@ -5043,11 +5047,32 @@ impl EftSequencePlayback {
         }
     }
 
+    fn new_sequence_anim((width, height): (u32, u32), [cell_width, cell_height]: [f32; 2]) -> Self {
+        let (width, height) = (
+            f64::from(width.max(1) as f32),
+            f64::from(height.max(1) as f32),
+        );
+        let (cw, ch) = (f64::from(cell_width), f64::from(cell_height));
+        let grid = ((width / cw) as u32, (height / ch) as u32);
+        let (du, dv) = (cw / width, ch / height);
+        let v0 = ((f64::from(grid.1) - 1.0) * dv) as f32;
+        // Native initialization rounds V0 before adding the wider V step.
+        let initial_uv = [0.0, v0, du as f32, (f64::from(v0) + dv) as f32];
+        Self {
+            grid,
+            uv_step: (du as f32, dv as f32),
+            initial_uv: Some(initial_uv),
+            ..Self::default()
+        }
+    }
+
     fn advance(&mut self, dt: f32, fps: f32) {
         // Native stores the rounded sum, but compares the unrounded sum.
         let elapsed = f64::from(self.elapsed) + f64::from(dt);
         if elapsed >= f64::from(1.0_f32 / fps) {
-            self.frame = (self.frame + 1) % (self.grid.0 * self.grid.1);
+            // A zero-count axis wraps on every step, but its UV origin still uses the raw count.
+            let cycle = u64::from(self.grid.0.max(1)) * u64::from(self.grid.1.max(1));
+            self.frame = Some((self.frame.unwrap_or(0) + 1) % cycle);
             self.elapsed = 0.0;
         } else {
             self.elapsed = elapsed as f32;
@@ -5055,14 +5080,21 @@ impl EftSequencePlayback {
     }
 
     fn uv_rect(&self) -> [f32; 4] {
-        let col = self.frame % self.grid.0;
-        let row = self.grid.1 - 1 - self.frame / self.grid.0;
+        if self.frame.is_none()
+            && let Some(rect) = self.initial_uv
+        {
+            return rect;
+        }
+        let frame = self.frame.unwrap_or(0);
+        let columns = u64::from(self.grid.0.max(1));
+        let col = (frame % columns) as f64;
+        let row = f64::from(self.grid.1) - 1.0 - (frame / columns) as f64;
         let (du, dv) = (f64::from(self.uv_step.0), f64::from(self.uv_step.1));
         [
-            (f64::from(col) * du) as f32,
-            (f64::from(row) * dv) as f32,
-            (f64::from(col + 1) * du) as f32,
-            (f64::from(row + 1) * dv) as f32,
+            (col * du) as f32,
+            (row * dv) as f32,
+            ((col + 1.0) * du) as f32,
+            ((row + 1.0) * dv) as f32,
         ]
     }
 }
@@ -12522,7 +12554,7 @@ mod tests {
             ..Default::default()
         };
         let object = &mut instance.objects[0];
-        object.sequence = EftSequencePlayback::new((100, 80), [40.0, 30.0]);
+        object.sequence = EftSequencePlayback::new_sequence_anim((100, 80), [40.0, 30.0]);
         Rc::make_mut(&mut instance.effect).objects[0].kind = EftObjectKind::SequenceAnim(spec);
         let entity = CoreEntity::create("sequence-atlas".into(), false);
         let draw = capture_quad_mesh(&entity, 1);
@@ -12576,6 +12608,54 @@ mod tests {
         player.prepare_effect_draws(Vec3::new(1.0, 0.0, 0.0));
         assert!(entity.visible());
         assert_eq!(player.active[0].objects[0].sequence.uv_rect(), third);
+    }
+
+    #[test]
+    fn eft_sequence_atlas_restart_restores_initial_uv_not_wrapped_uv() {
+        let mut player = nested_sub_effect_player();
+        let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
+        instance.objects[0].sequence =
+            EftSequencePlayback::new_sequence_anim((11, 33), [11.0, 5.0]);
+        let playback = &mut instance.objects[0].sequence;
+        let uv_bits = |state: &EftSequencePlayback| state.uv_rect().map(f32::to_bits);
+        let initial = [0, 0x3f41_f07c, 0x3f80_0000, 0x3f68_ba2e];
+        assert_eq!(uv_bits(playback), initial);
+        for _ in 0..6 {
+            playback.advance(0.125, 8.0);
+        }
+        assert_eq!(
+            uv_bits(playback),
+            [0, 0x3f41_f07c, 0x3f80_0000, 0x3f68_ba2f]
+        );
+        restart_instance(&mut instance);
+        assert_eq!(uv_bits(&instance.objects[0].sequence), initial);
+    }
+
+    #[test]
+    fn eft_sequence_atlas_oversized_cells_preserve_native_wrap_per_axis() {
+        for (cell, first_tick, second_tick) in [
+            (
+                [20.0, 5.0],
+                [0, 0x3f1b_26ca, 0x3fe8_ba2f, 0x3f41_f07c],
+                [0, 0x3ee8_ba2f, 0x3fe8_ba2f, 0x3f1b_26ca],
+            ),
+            (
+                [5.0, 40.0],
+                [0x3ee8_ba2f, 0xbf9b_26ca, 0x3f68_ba2f, 0],
+                [0, 0xbf9b_26ca, 0x3ee8_ba2f, 0],
+            ),
+            (
+                [20.0, 40.0],
+                [0, 0xbf9b_26ca, 0x3fe8_ba2f, 0],
+                [0, 0xbf9b_26ca, 0x3fe8_ba2f, 0],
+            ),
+        ] {
+            let mut playback = EftSequencePlayback::new_sequence_anim((11, 33), cell);
+            for expected in [first_tick, second_tick] {
+                playback.advance(0.125, 8.0);
+                assert_eq!(playback.uv_rect().map(f32::to_bits), expected);
+            }
+        }
     }
 
     #[test]

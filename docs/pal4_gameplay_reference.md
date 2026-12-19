@@ -10496,6 +10496,18 @@ An emulated 100x80 atlas with 40x30 cells verified partial ticks, a
 multi-period tick, hidden ticks, row order and reset with graphics calls
 stubbed. The mesh regression checks the corresponding UV rectangles.
 
+The constructor (`0x0061514c..0x006151ce`) rounds the initial V origin
+before adding the wide cell-to-raster ratio. Stepping instead uses the
+stored float ratios. With an 11-by-33 raster and 11-by-5 cells, the
+native initial bottom V bound is `0x3f68ba2e`; wrapping back to that
+cell produces `0x3f68ba2f`. The constructor saves the initial rectangle
+at `0x006152b9..0x006152d8` and reset republishes it. Native probes also
+confirmed that an oversized cell produces zero complete cells on that
+axis: a zero column count skips immediately to the next row, and a
+zero row count keeps row -1 while the columns still advance. Combat
+matches those UVs without changing the animated Strip path or the
+one-pixel minimum on malformed SequenceAnim dimensions.
+
 SequenceAnim uses only authored `Attr_SequenceAnim_Rotate_x` and the
 X component of RotateTask. The adapter (`0x00615760`, getter
 `0x006156d0`) replaces or adds that value and reports zero on Y/Z.
