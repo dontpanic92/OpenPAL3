@@ -108,6 +108,7 @@ pub struct EftParticle {
     pub max_prt: i32,
     pub prt_life: f32,
     pub prt_life_bias: f32,
+    pub inherit_frame: bool,
     pub is_billboard: bool,
     pub alpha_blend: bool,
     /// Native `0x644330`: `Attr_Prt_AlphaBlend_off <= 0` → Additive, `> 0` → AlphaBlend.
@@ -541,6 +542,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             max_prt: prop_i32(node, "Attr_Prt_MaxPrt", 100),
             prt_life: prop_f32(node, "Attr_Prt_PrtLife", 0.0),
             prt_life_bias: prop_f32(node, "Attr_Prt_PrtLife_Bias", 0.0),
+            inherit_frame: prop_i32(node, "Attr_prt_Inherit_Frame", 0) > 0,
             is_billboard: prop_i32(node, "Attr_Prt_Is_Billboard", 1) != 0,
             alpha_blend: prop_i32(node, "Attr_Prt_Use_AlphaBlend", 1) != 0,
             additive: prop_f32(
@@ -1505,6 +1507,26 @@ mod tests {
                 panic!("expected particle");
             };
             assert_eq!(particle.emit_gap, gap.unwrap_or(0.0));
+        }
+    }
+
+    #[test]
+    fn decode_particle_inherit_frame_requires_a_positive_value() {
+        for flag in [None, Some(-1), Some(0), Some(1), Some(2)] {
+            let properties = flag
+                .map(|value| {
+                    vec![Pal4NodeProperty::Int(Pal4NodePropertyValue {
+                        name: "Attr_prt_Inherit_Frame".into(),
+                        value,
+                    })]
+                })
+                .unwrap_or_default();
+            let EftObjectKind::Particle(particle) =
+                decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+            else {
+                panic!("expected particle");
+            };
+            assert_eq!(particle.inherit_frame, flag.is_some_and(|v| v > 0));
         }
     }
 

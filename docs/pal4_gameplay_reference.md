@@ -10499,6 +10499,30 @@ non-particle rotation adapters, full inherited-task contracts, global
 random ownership/seeding and running-original frame comparisons remain
 open. No full-parity todo is closed.
 
+`Attr_prt_Inherit_Frame` selects a different particle coordinate space.
+The original reader defaults it to zero and sets emitter byte `+4` only
+for a positive value (`0x613153..0x613189`). Ordinary emitters with that
+byte set keep the sampled birth position and subsequent displacement
+local (`0x646cdf..0x646d2e`, `0x645171..0x6451fd`). Publication then
+transforms the stored center through the *current* emitter frame
+(`0x64592f..0x64597a`). With the byte clear, birth and displacement
+are transformed as above, and publication uses the stored world
+position without another transform.
+
+The 499 shipped EFTs have 1,665 task-bound particle objects with this
+flag enabled and 1,546 with it disabled, including nested effects.
+`H_137` uses both modes in the same effect.
+
+Native branch probes used the same signed-scale, Z-rotated frame at
+birth and update, but moved its translation from `(10,20,30)` to
+`(100,200,300)`. The probes substituted the frame lookup and point/vector
+helpers. A particle born at local `(1,2,3)` with local velocity `(1,2,3)`
+renders at `(95,201.25,288.75)` after a quarter-second in inherited mode
+and at `(5,21.25,18.75)` otherwise. Combat applies this distinction to
+both quad and overlay centers without changing draw counts or local
+gravity. Point-strip and explicit spawn-list branches, and live visual
+comparison, remain open.
+
 ### Combat MT and CRT are independent native random domains
 
 Tracing actual hit rolls (`0x57cc00`) and initial ATB

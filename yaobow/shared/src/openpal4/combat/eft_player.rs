@@ -106,6 +106,7 @@ struct EftObjectRuntime {
     cur_color: [f32; 4],
     particle_color: EftParticleColorControl,
     particle_emission: ParticleEmissionControl,
+    particle_render_frame: Option<Mat44>,
     emit_accum: f32,
     emit_seed: u32,
     rump_accum: f32,
@@ -1462,6 +1463,7 @@ impl EftCombatPlayer {
                 cur_color: base_color,
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 // Native starts immediately due, even on a zero-delta visible update.
                 emit_accum: match &obj.kind {
                     EftObjectKind::Particle(spec) => spec.emit_gap.max(0.0),
@@ -1980,7 +1982,7 @@ fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleS
             );
         for p in obj_rt.particles.iter().filter(|_| particles_visible) {
             out.push(EftParticleSprite {
-                world_pos: p.pos,
+                world_pos: particle_world_position(p, obj_rt.particle_render_frame.as_ref()),
                 size: particle_size(p),
                 rgba: particle_rgba(
                     p,
@@ -2878,6 +2880,7 @@ fn update_instance(
                     cam_right,
                     cam_up,
                     p.alpha_auto_gradual,
+                    obj_rt.particle_render_frame.as_ref(),
                 );
             }
         } else if let EftObjectKind::Billboard(b) = &def.kind {
@@ -3469,6 +3472,7 @@ fn update_particle_quad_mesh(
     cam_right: Vec3,
     cam_up: Vec3,
     alpha_auto_gradual: bool,
+    render_frame: Option<&Mat44>,
 ) {
     if particles.is_empty() {
         entity.set_visible(false);
@@ -3500,7 +3504,7 @@ fn update_particle_quad_mesh(
             write_quad_vertices(
                 &mut vb,
                 i,
-                p.pos,
+                particle_world_position(p, render_frame),
                 size[0] * 0.5,
                 size[1] * 0.5,
                 pack_argb_f32(rgba),
@@ -4310,6 +4314,7 @@ fn update_emitter(
         return;
     }
 
+    rt.particle_render_frame = spec.inherit_frame.then_some(*frame);
     if !draining && rt.particle_emission.is_emitting() {
         let elapsed = rt.emit_accum as f64 + dt as f64;
         rt.emit_accum = elapsed as f32;
@@ -4352,12 +4357,15 @@ fn update_emitter(
                 });
                 let dir = normalize_particle_direction(vec3_from(direction));
                 let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
-                let position = transform_particle_point(
-                    frame,
+                let position =
                     sample_particle_position(spec.emitter_shape, spec.emitter_size, || {
                         next_effect_rand(random_seed)
-                    }),
-                );
+                    });
+                let position = if spec.inherit_frame {
+                    position
+                } else {
+                    transform_particle_point(frame, position)
+                };
                 let (start_rgba, color_rate) = if spec.color_gradual
                     && !rt.particle_color.total
                     && !rt.particle_color.ramp_disabled
@@ -4444,12 +4452,20 @@ fn update_emitter(
             }));
         }
         p.rot2d = (p.rot2d as f64 + p.rot2d_rate as f64 * dt as f64) as f32;
-        let step =
-            transform_particle_vector(frame, Vec3::new(p.vel.x * dt, p.vel.y * dt, p.vel.z * dt));
+        let step = Vec3::new(p.vel.x * dt, p.vel.y * dt, p.vel.z * dt);
+        let step = if spec.inherit_frame {
+            step
+        } else {
+            transform_particle_vector(frame, step)
+        };
         p.pos = Vec3::add(&p.pos, &step);
         p.vel.y = (p.vel.y as f64 - spec.force[0] as f64 * dt as f64) as f32;
         true
     });
+}
+
+fn particle_world_position(p: &LiveParticle, frame: Option<&Mat44>) -> Vec3 {
+    frame.map_or(p.pos, |frame| transform_particle_point(frame, p.pos))
 }
 
 fn particle_size(p: &LiveParticle) -> [f32; 2] {
@@ -4846,6 +4862,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -4882,6 +4899,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 2,
                 rump_accum: 0.0,
@@ -4918,6 +4936,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 3,
                 rump_accum: 0.0,
@@ -5206,6 +5225,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -5305,6 +5325,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -5429,6 +5450,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -6243,6 +6265,7 @@ mod tests {
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -6362,6 +6385,7 @@ mod tests {
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -6556,6 +6580,7 @@ mod tests {
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -6615,6 +6640,7 @@ mod tests {
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
                 rump_accum: 0.0,
@@ -9561,6 +9587,60 @@ mod tests {
     }
 
     #[test]
+    fn eft_inherited_particle_frame_moves_existing_particles_in_render_space() {
+        for inherit_frame in [false, true] {
+            let mut player = particle_color_task_player(false);
+            let spec = EftParticle {
+                inherit_frame,
+                prt_life: 4.,
+                prt_emit: 1,
+                max_prt: 1,
+                force: [4., 0., 0.],
+                ..Default::default()
+            };
+            let frame_at = |position| {
+                particle_emitter_matrix(position, Vec3::new(0., 0., 90.), Vec3::new(1., 2., -3.))
+            };
+            let object = &mut player.active[0].objects[0];
+            let mut seed = 1;
+            let birth_frame = frame_at(Vec3::new(10., 20., 30.));
+            update_emitter(object, &spec, &birth_frame, 0., false, &mut seed);
+            let particle = &mut object.particles[0];
+            let xyz = |v: Vec3| [v.x, v.y, v.z];
+            assert_eq!(
+                xyz(particle.pos),
+                if inherit_frame {
+                    [0.; 3]
+                } else {
+                    [10., 20., 30.]
+                }
+            );
+            particle.pos = if inherit_frame {
+                Vec3::new(1., 2., 3.)
+            } else {
+                Vec3::new(6., 21., 21.)
+            };
+            particle.vel = Vec3::new(1., 2., 3.);
+            let next_frame = frame_at(Vec3::new(100., 200., 300.));
+            update_emitter(object, &spec, &next_frame, 0.25, true, &mut seed);
+            let particle = &object.particles[0];
+            assert_eq!(xyz(particle.vel), [1., 1., 3.]);
+            let (stored, rendered) = if inherit_frame {
+                ([1.25, 2.5, 3.75], [95., 201.25, 288.75])
+            } else {
+                ([5., 21.25, 18.75], [5., 21.25, 18.75])
+            };
+            for (actual, expected) in xyz(particle.pos).into_iter().zip(stored).chain(
+                xyz(player.collect_sprites()[0].world_pos)
+                    .into_iter()
+                    .zip(rendered),
+            ) {
+                assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+            }
+        }
+    }
+
+    #[test]
     fn eft_nested_particles_inherit_full_parent_euler_and_signed_scale_frames() {
         let mut player = nested_sub_effect_player();
         let parent = &mut player.active[0];
@@ -9935,6 +10015,7 @@ mod tests {
                     Vec3::new(1., 0., 0.),
                     Vec3::new(0., 1., 0.),
                     false,
+                    None,
                 );
                 let vertices = draw.0.borrow();
                 let top_left = vertices.position(0).unwrap();
@@ -9951,6 +10032,7 @@ mod tests {
                     Vec3::new(1., 0., 0.),
                     Vec3::new(0., 1., 0.),
                     false,
+                    None,
                 );
                 let vertices = draw.0.borrow();
                 let left = vertices.position(0).unwrap();
