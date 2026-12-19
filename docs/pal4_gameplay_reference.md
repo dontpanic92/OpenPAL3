@@ -10486,6 +10486,13 @@ unresolved. A resolved atlas with authored zero FPS still draws its
 initial cell and can fade. All 11 distinct authored SequenceAnim texture
 paths in the extracted scripts resolve in the shipped texture tree.
 
+The constructor loads FPS as a signed integer and rounds only the
+reciprocal (`0x0061514c..0x00615156`). At 16,777,217 FPS the native
+period has float bits `0x337fffff`, not `0x33800000` as when FPS is
+first rounded to float. Combat retains the integer through period
+calculation; a regression checks one cell advance at the native
+boundary and no advance one float below it.
+
 The object's update (`0x00615490`) only advances enabled playback. It
 stores the rounded elapsed sum but compares the unrounded sum against
 the stored frame period. At or above the period it advances exactly

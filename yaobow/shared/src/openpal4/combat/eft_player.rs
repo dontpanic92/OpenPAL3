@@ -2480,7 +2480,7 @@ fn update_instance(
             let kind = &inst.effect.objects[obj_idx].kind;
             if uses_byte_fade(kind) {
                 if obj.visible
-                    && !matches!(kind, EftObjectKind::SequenceAnim(spec) if !obj.sequence.enabled(spec.fps))
+                    && !matches!(kind, EftObjectKind::SequenceAnim(spec) if obj.sequence.sequence_anim_period(spec.fps).is_none())
                     && !matches!(kind, EftObjectKind::Thunder(_) if obj.quad_capacity == 0)
                 {
                     let alpha = f64::from((obj.cur_color[3] * 255.0).round());
@@ -3474,7 +3474,7 @@ fn update_instance(
                 && !s.cylinder_creator
                 && let Some(atlas) = &s.straight_atlas
             {
-                obj_rt.sequence.advance(dt, atlas.fps);
+                obj_rt.sequence.advance(dt, 1.0_f32 / atlas.fps);
             }
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_strip_quad_mesh(
@@ -3509,9 +3509,10 @@ fn update_instance(
                 }
             }
         } else if let EftObjectKind::SequenceAnim(sa) = &def.kind {
-            let visible = obj_rt.visible && obj_rt.sequence.enabled(sa.fps);
-            if visible {
-                obj_rt.sequence.advance(dt, sa.fps);
+            let period = obj_rt.sequence.sequence_anim_period(sa.fps);
+            let visible = obj_rt.visible && period.is_some();
+            if let Some(period) = period.filter(|_| obj_rt.visible) {
+                obj_rt.sequence.advance(dt, period);
             }
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_sequence_anim_quad_mesh(
@@ -5030,8 +5031,8 @@ impl Default for EftSequencePlayback {
 }
 
 impl EftSequencePlayback {
-    fn enabled(&self, fps: f32) -> bool {
-        !self.atlas_missing && 1.0_f32 / fps > 0.0
+    fn sequence_anim_period(&self, fps: i32) -> Option<f32> {
+        (!self.atlas_missing && fps >= 0).then(|| (1.0 / f64::from(fps)) as f32)
     }
 
     fn new((width, height): (u32, u32), [cell_width, cell_height]: [f32; 2]) -> Self {
@@ -5066,10 +5067,10 @@ impl EftSequencePlayback {
         }
     }
 
-    fn advance(&mut self, dt: f32, fps: f32) {
+    fn advance(&mut self, dt: f32, period: f32) {
         // Native stores the rounded sum, but compares the unrounded sum.
         let elapsed = f64::from(self.elapsed) + f64::from(dt);
-        if elapsed >= f64::from(1.0_f32 / fps) {
+        if elapsed >= f64::from(period) {
             // A zero-count axis wraps on every step, but its UV origin still uses the raw count.
             let cycle = u64::from(self.grid.0.max(1)) * u64::from(self.grid.1.max(1));
             self.frame = Some((self.frame.unwrap_or(0) + 1) % cycle);
@@ -8188,10 +8189,7 @@ mod tests {
             EftObjectKind::Billboard(EftBillboard::default()),
             EftObjectKind::Clump(EftClump::default()),
             EftObjectKind::Cylinder(EftCylinder::default()),
-            EftObjectKind::SequenceAnim(EftSequenceAnim {
-                fps: 0.0,
-                ..Default::default()
-            }),
+            EftObjectKind::SequenceAnim(EftSequenceAnim::default()),
             EftObjectKind::Strip(EftStrip::default()),
             EftObjectKind::Thunder(EftThunder::default()),
         ] {
@@ -11924,7 +11922,7 @@ mod tests {
         let mut instance = player.build_instance(
             None,
             Rc::new(EftEffect {
-                objects: [("missing.png", 60.0), ("sequence-fixture.png", 0.0)]
+                objects: [("missing.png", 60), ("sequence-fixture.png", 0)]
                     .into_iter()
                     .map(|(texture, fps)| EftObject {
                         label: String::new(),
@@ -12447,7 +12445,7 @@ mod tests {
             EftObjectKind::SequenceAnim(EftSequenceAnim {
                 sub_tex_width: 8.0,
                 sub_tex_height: 6.0,
-                fps: 8.0,
+                fps: 8,
                 ..Default::default()
             }),
             EftObjectKind::Strip(EftStrip {
@@ -12550,7 +12548,7 @@ mod tests {
         let spec = EftSequenceAnim {
             sub_tex_width: 40.0,
             sub_tex_height: 30.0,
-            fps: 8.0,
+            fps: 8,
             ..Default::default()
         };
         let object = &mut instance.objects[0];
@@ -12611,6 +12609,32 @@ mod tests {
     }
 
     #[test]
+    fn eft_sequence_atlas_steps_at_the_native_integer_fps_boundary() {
+        let mut player = nested_sub_effect_player();
+        let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
+        instance.duration = 0.0;
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.tasks.clear();
+        instance.task_clocks.clear();
+        effect.objects[0].kind = EftObjectKind::SequenceAnim(EftSequenceAnim {
+            fps: 16_777_217,
+            ..Default::default()
+        });
+        instance.objects[0].visible = true;
+        instance.objects[0].sequence = EftSequencePlayback::new_sequence_anim((16, 8), [8.0, 8.0]);
+        player.active[0] = *instance;
+        let native_period = f32::from_bits(0x337f_ffff);
+        let just_below = f32::from_bits(native_period.to_bits() - 1);
+
+        player.update(just_below);
+        assert_eq!(player.active[0].objects[0].sequence.uv_rect()[0], 0.0);
+        restart_instance(&mut player.active[0]);
+        player.active[0].objects[0].visible = true;
+        player.update(native_period);
+        assert_eq!(player.active[0].objects[0].sequence.uv_rect()[0], 0.5);
+    }
+
+    #[test]
     fn eft_sequence_atlas_restart_restores_initial_uv_not_wrapped_uv() {
         let mut player = nested_sub_effect_player();
         let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
@@ -12621,7 +12645,7 @@ mod tests {
         let initial = [0, 0x3f41_f07c, 0x3f80_0000, 0x3f68_ba2e];
         assert_eq!(uv_bits(playback), initial);
         for _ in 0..6 {
-            playback.advance(0.125, 8.0);
+            playback.advance(0.125, 0.125);
         }
         assert_eq!(
             uv_bits(playback),
@@ -12652,7 +12676,7 @@ mod tests {
         ] {
             let mut playback = EftSequencePlayback::new_sequence_anim((11, 33), cell);
             for expected in [first_tick, second_tick] {
-                playback.advance(0.125, 8.0);
+                playback.advance(0.125, 0.125);
                 assert_eq!(playback.uv_rect().map(f32::to_bits), expected);
             }
         }

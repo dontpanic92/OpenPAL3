@@ -213,7 +213,7 @@ pub struct EftSequenceAnim {
     pub sub_tex_height: f32,
     pub scale_width: f32,
     pub scale_height: f32,
-    pub fps: f32,
+    pub fps: i32,
     pub axis_billboard: bool,
     pub bottom_anchored: bool,
     pub color_rgba: [u8; 4],
@@ -826,7 +826,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             sub_tex_height: prop_native_f32(node, "Attr_SequenceAnim_SubTexHeight", 16.0).max(1.0),
             scale_width: prop_native_f32(node, "Attr_SequenceAnim_Scale_SubTexWidth", 1.0),
             scale_height: prop_native_f32(node, "Attr_SequenceAnim_Scale_SubTexHeight", 1.0),
-            fps: prop_native_i32(node, "Attr_SequenceAnim_FPS", 60) as f32,
+            fps: prop_native_i32(node, "Attr_SequenceAnim_FPS", 60),
             axis_billboard: prop_positive_flag(node, "Attr_SequenceAnim_AxisBillbord"),
             bottom_anchored: prop_native_i32(node, "Attr_Center", 1) <= 0,
             color_rgba: [
@@ -3348,16 +3348,21 @@ mod tests {
     #[test]
     fn sequence_animation_reads_signed_integer_fps_and_center_flag() {
         for (properties, expected, bottom_anchored) in [
-            (vec![], 60.0, false),
-            (vec![integer("Attr_SequenceAnim_FPS", 0)], 0.0, false),
-            (vec![integer("Attr_SequenceAnim_FPS", -2)], -2.0, false),
-            (vec![float_prop("Attr_SequenceAnim_FPS", 8.75)], 8.0, false),
+            (vec![], 60, false),
+            (vec![integer("Attr_SequenceAnim_FPS", 0)], 0, false),
+            (vec![integer("Attr_SequenceAnim_FPS", -2)], -2, false),
+            (vec![float_prop("Attr_SequenceAnim_FPS", 8.75)], 8, false),
+            (
+                vec![integer("Attr_SequenceAnim_FPS", 16_777_217)],
+                16_777_217,
+                false,
+            ),
             (
                 vec![
                     float_prop("Attr_SequenceAnim_FPS", 4_294_967_808.0),
                     float_prop("Attr_Center", 4_294_967_296.0),
                 ],
-                512.0,
+                512,
                 true,
             ),
         ] {
