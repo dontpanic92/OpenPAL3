@@ -9266,6 +9266,13 @@ rotating X/Z; the separate Position task adds 8.5 for a final eye of
 `[-5, 96.5, -74]`. Native probes also verified an oblique three-axis orbit
 with acceleration and Stop overshoot.
 
+Targeted emulation of the RevoluteTask reader (`0x0061f8a0`) substituted
+property lookup and confirmed that origin, angle, center velocity and
+end velocity accept signed integers and floats, default to zero and use
+exact lowercase axis keys. End velocity is read even when Add_Vel is
+off. The typed decoder now follows these reads; camera orbit math and
+shared predecessor timing are unchanged.
+
 PositionTask reads positive `Attr_Add_Vel` at `0x00625c52` and the
 three end-velocity components at `0x00625c81..0x00625d0c`. Its
 velocity-mode Start (`0x00625ef3..0x00625f3e`) derives acceleration

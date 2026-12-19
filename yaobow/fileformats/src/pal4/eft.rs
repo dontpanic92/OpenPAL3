@@ -964,11 +964,11 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             interval2: prop_f32(node, "Attr_Time_Interval2", 0.0),
         },
         "RevoluteTask" => EftTaskKind::Revolute {
-            angle: prop_vec3(node, "Attr_Task_Revolute_Angle", [0.0; 3]),
+            angle: prop_native_vec3_lowercase(node, "Attr_Task_Revolute_Angle", 0.0),
             camera_target: prop_positive_flag(node, "Attr_Task_Revolute_Camera_Target"),
-            origin: prop_vec3(node, "Attr_Task_Revolute_OriginPos", [0.0; 3]),
-            center_velocity: prop_vec3(node, "Attr_Task_Revolute_Center_Vel", [0.0; 3]),
-            end_center_velocity: prop_vec3(node, "Attr_Add_Vel", [0.0; 3]),
+            origin: prop_native_vec3_lowercase(node, "Attr_Task_Revolute_OriginPos", 0.0),
+            center_velocity: prop_native_vec3_lowercase(node, "Attr_Task_Revolute_Center_Vel", 0.0),
+            end_center_velocity: prop_native_vec3_lowercase(node, "Attr_Add_Vel", 0.0),
             animate_center: prop_positive_flag(node, "Attr_Add_Vel"),
             correct_result: prop_positive_flag(node, "Attr_Task_Revolute_Correct_Result"),
         },
@@ -2183,6 +2183,42 @@ mod tests {
         assert_eq!(angle, [0.0, 500.0, 0.0]);
         assert_eq!(end_velocity, [-5.0, 1000.25, 0.0]);
         assert_eq!((time_bias, interval, interval2), (-2.0, 0.25, 3.0));
+    }
+
+    #[test]
+    fn decode_revolute_reads_signed_mixed_vectors_even_when_add_velocity_is_off() {
+        let parameters = node(
+            "RevoluteTask",
+            vec![
+                integer("Attr_Task_Revolute_OriginPos_x", -3),
+                float_prop("Attr_Task_Revolute_OriginPos_y", 0.5),
+                integer("Attr_Task_Revolute_Angle_y", -4),
+                float_prop("Attr_Task_Revolute_Angle_X", 42.0),
+                integer("Attr_Task_Revolute_Center_Vel_z", 9),
+                float_prop("Attr_Add_Vel", 0.75),
+                integer("Attr_Add_Vel_x", 10),
+                float_prop("Attr_Add_Vel_y", -11.5),
+                float_prop("Attr_Task_Revolute_Camera_Target", 1.75),
+            ],
+            vec![],
+        );
+        let EftTaskKind::Revolute {
+            angle,
+            camera_target,
+            origin,
+            center_velocity,
+            end_center_velocity,
+            animate_center,
+            correct_result,
+        } = decode_task(0, &parameters).kind
+        else {
+            panic!("expected revolute task");
+        };
+        assert_eq!(origin, [-3.0, 0.5, 0.0]);
+        assert_eq!(angle, [0.0, -4.0, 0.0]);
+        assert_eq!(center_velocity, [0.0, 0.0, 9.0]);
+        assert_eq!(end_center_velocity, [10.0, -11.5, 0.0]);
+        assert!(camera_target && !animate_center && !correct_result);
     }
 
     #[test]
