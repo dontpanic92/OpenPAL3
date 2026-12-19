@@ -174,7 +174,7 @@ pub(super) enum EftRootPlacement {
     Socket(ComRc<IEntity>),
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct EftTaskClock {
     position_target: Option<[f32; 3]>,
     position_fixed_rotation: Option<[f32; 3]>,
@@ -186,6 +186,7 @@ struct EftTaskClock {
     camera_motion: Option<(Vec3, Option<Vec3>)>,
     camera_orbit: Option<EftCameraOrbit>,
     linear_track: Option<EftLinearTrack>,
+    modeled_track_points: Option<Box<[[f32; 3]]>>,
 }
 
 impl EftTaskClock {
@@ -2444,6 +2445,9 @@ fn update_instance(
         drain.elapsed += dt;
     }
     let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
+    // An embedded Effect has its own identity modeling frame below the wrapper.
+    let track_modeling =
+        (parent_frame.is_none() && inst.attachment_socket.is_none()).then_some(&world_frame);
 
     // Native setup prerolls initialized emitters before the first task-group tick.
     preroll_particles(inst, &world_frame, out.task_random_seed);
@@ -3176,9 +3180,20 @@ fn update_instance(
                     && points.len() >= 2
                 {
                     if just_started {
+                        clock.modeled_track_points = track_modeling.map(|matrix| {
+                            points
+                                .iter()
+                                .map(|&point| {
+                                    let p = transform_particle_point(matrix, vec3_from(point));
+                                    [p.x, p.y, p.z]
+                                })
+                                .collect()
+                        });
+                        let points = clock.modeled_track_points.as_deref().unwrap_or(points);
                         clock.linear_track = Some(EftLinearTrack::new(points, *track_time));
                         Some(vec3_from(points[0]))
                     } else if active_window {
+                        let points = clock.modeled_track_points.as_deref().unwrap_or(points);
                         clock
                             .linear_track
                             .as_mut()
@@ -6703,6 +6718,75 @@ mod tests {
                 player.update(dt);
                 let position = player.active[0].objects[0].cur_pos;
                 assert_eq!([position.x, position.y, position.z], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn eft_track_captures_root_modeling_but_not_the_embedded_wrapper_transform() {
+        for embedded in [false, true] {
+            let mut player = nested_sub_effect_player();
+            let root = &mut player.active[0];
+            let mut child = *root.objects[0].sub_instance.take().unwrap();
+            let effect = Rc::make_mut(&mut child.effect);
+            effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip {
+                width: 2.0,
+                life: 8.0,
+                ..Default::default()
+            });
+            child.objects[0].base_pos = Vec3::new(0.0, 0.0, 0.0);
+            child.objects[0].cur_pos = child.objects[0].base_pos;
+            effect.tasks.push(EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 2.0,
+                kind: EftTaskKind::Track {
+                    points: vec![[1.0, 2.0, 3.0], [11.0, 2.0, 3.0], [11.0, 22.0, 3.0]],
+                    track_time: 3.0,
+                    looping: false,
+                    result_relative: false,
+                    track_type: 1,
+                    autoface: false,
+                    sampled: false,
+                    sampled_points: None,
+                    min_time: 0.0,
+                },
+            });
+            child.task_clocks.push(EftTaskClock::default());
+            if embedded {
+                let wrapper = &mut root.objects[0];
+                wrapper.cur_pos = Vec3::new(0.0, 0.0, 0.0);
+                wrapper.cur_scale = Vec3::new(1.0, 1.0, 1.0);
+                wrapper.sub_instance = Some(Box::new(child));
+            } else {
+                *root = child;
+            }
+            root.anchor_pos = Vec3::new(7.0, 11.0, 13.0);
+            root.parent_scale = Vec3::new(2.0, 3.0, 1.0);
+            let (start, next, moved) = if embedded {
+                ([9.0, 17.0, 16.0], [16.5, 17.0, 16.0], [17.5, 17.0, 16.0])
+            } else {
+                ([25.0, 62.0, 29.0], [45.0, 62.0, 29.0], [46.0, 62.0, 29.0])
+            };
+            for (dt, expected) in [(0.0, start), (0.375, next), (0.0, moved)] {
+                if expected == moved {
+                    player.active[0].anchor_pos.x += 1.0;
+                }
+                player.update(dt);
+                let obj = &player.active[0].objects[0];
+                let strip = if embedded {
+                    &obj.sub_instance.as_ref().unwrap().objects[0]
+                } else {
+                    obj
+                };
+                let [left, right] = strip.trail.samples.last().unwrap().0;
+                let center = Vec3::lerp(&left, &right, 0.5);
+                assert_eq!(
+                    [center.x, center.y, center.z],
+                    expected,
+                    "embedded={embedded}"
+                );
             }
         }
     }

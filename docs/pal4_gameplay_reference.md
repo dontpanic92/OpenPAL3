@@ -8059,9 +8059,30 @@ translation and rebuilds its modeling frame (`0x00649450`). Combat uses
 the new stepping in effect-local coordinates for unsampled type-1
 DynamicStrip tracks with nonpositive minimum time, no Result and no
 Autoface. The asset regression exercises both nested strip bindings in
-`H_B12_X01_2.1`, including restart. Nonidentity native placement and the
-native normalization lookup and acceleration/relative/autoface behavior
-remain open.
+`H_B12_X01_2.1`, including restart.
+
+The Effect creates its modeling frame at `+0xac` (`0x006294e0`),
+rebuilds it from its own placement (`0x00629cc0`), and parents the
+receiver frame underneath it (`0x00628e78`, `0x006296fe`). An
+EffectObject instead puts its authored placement on a separate wrapper
+frame (`0x00610200`) and parents the child Effect's initially identity
+frame underneath (`0x0060fcea`). Track Start samples only the Effect's
+own modeling matrix, not the wrapper or an attachment parent. On an
+unattached root, a point transformed at Start is still written as the
+receiver's local translation and composed with the live parent again.
+Combat stores the modeled points per playback so changes to root
+placement after Start affect frame composition but not path speed or
+the stored points.
+
+A native Start/Update probe executed the DynamicStrip setter, emitter
+rebuild and frame-link routine with RenderWare matrix operations,
+interface lookup and normalization substituted. A path starting at
+`[1, 2, 3]` under scale `[2, 3, 1]` and translation `[7, 11, 13]`
+gave reconstructed strip centers `[25, 62, 29] -> [45, 62, 29]`
+for a placed root and `[9, 17, 16] -> [16.5, 17, 16]` for a child
+under the same parent after a 0.375-second tick. The combat regression
+checks both paths through actual strip samples. Live socket placement,
+normalization lookup and additional task modes still need validation.
 
 All 30 shipped sampled tracks use type 2, which builds a periodic cubic
 B-spline (`0x007d6c20` → `0x007d61d0`) even when the playback loop flag
