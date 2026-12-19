@@ -38,6 +38,7 @@ use flash::{
     StartupSplash,
 };
 use layout::{MenuAction, MenuLayout, PanelKind, Rect};
+use panels::music;
 use scene::TitleScene;
 
 const TITLE_LOGO_ID: u32 = 10474;
@@ -210,6 +211,7 @@ pub struct Pal5StartMenuDirector {
     screen: Cell<MenuScreen>,
     pending_dlc: Cell<Option<u32>>,
     pending_load_slot: Cell<Option<i32>>,
+    music_gallery: Option<music::MusicGallery>,
     save_slots: RefCell<Vec<SaveSlot>>,
     new_game: Cell<bool>,
 }
@@ -235,17 +237,9 @@ impl Pal5StartMenuDirector {
                 engine.scene_manager().clone(),
             )
         };
-        let title_scene = TitleScene::load(vfs.clone(), component_factory.clone());
-        let standard_layout = load_layout(&vfs, layout::LayoutVariant::Standard.path())
-            .unwrap_or_else(|error| {
-                log::warn!("PAL5 start menu: {error}; using built-in standard fallback");
-                synthetic_layout(false)
-            });
-        let widescreen_layout = load_layout(&vfs, layout::LayoutVariant::Widescreen.path())
-            .unwrap_or_else(|error| {
-                log::warn!("PAL5 start menu: {error}; using built-in widescreen fallback");
-                synthetic_layout(true)
-            });
+        let title_scene = TitleScene::load(vfs.clone(), component_factory.clone(), game);
+        let standard_layout = load_game_layout(&vfs, game, layout::LayoutVariant::Standard);
+        let widescreen_layout = load_game_layout(&vfs, game, layout::LayoutVariant::Widescreen);
         let uvlist = match vfs.read_to_end("/Config/uvlist.tb") {
             Ok(raw) => match UvListFile::read(&raw) {
                 Ok(uvlist) => {
@@ -266,15 +260,20 @@ impl Pal5StartMenuDirector {
             }
         };
 
-        let flash = FlashTimeline::load(&vfs)
+        let flash = FlashTimeline::load(&vfs, game)
             .map_err(|error| log::warn!("PAL5 start menu: title intro unavailable: {error}"))
             .ok();
         let splash = StartupSplash::load(&vfs)
             .map_err(|error| log::debug!("PAL5 start menu: startup splash unavailable: {error}"))
             .ok();
         let cg_available = std::array::from_fn(|id| vfs.open(&format!("/Movie/{id}.bik")).is_ok());
-        let dlc_chapters = panels::load_dlc(&vfs);
-        super::register_ui_font(&ui, &vfs);
+        let dlc_chapters = if game == GameType::PAL5Q {
+            Vec::new()
+        } else {
+            panels::load_dlc(&vfs)
+        };
+        let music_gallery = (game == GameType::PAL5Q).then(|| music::MusicGallery::load(&vfs));
+        super::register_ui_font(&ui, &vfs, game);
         let (logo, sprites, textures, button_masks) =
             match (uvlist.as_ref(), texture_cache.as_ref()) {
                 (Some(uvlist), Some(cache)) => load_assets(
@@ -296,6 +295,15 @@ impl Pal5StartMenuDirector {
                     .is_some_and(|id| sprites.contains_key(&id))
             })
         });
+        let button_count = standard_layout
+            .buttons
+            .len()
+            .max(widescreen_layout.buttons.len());
+        let focused_button = standard_layout
+            .buttons
+            .iter()
+            .position(|button| button.action == MenuAction::NewGame)
+            .unwrap_or(0);
 
         log::info!(
             "PAL5 start menu loaded: {} controls, {} sprite sequences, {} textures",
@@ -321,23 +329,28 @@ impl Pal5StartMenuDirector {
             title_scene: RefCell::new(title_scene),
             scene_pushed: Cell::new(false),
             scene_frame_started: Cell::new(false),
-            logo,
+            logo: if game == GameType::PAL5Q { None } else { logo },
             button_masks,
             flash,
             splash,
             intro_elapsed: Cell::new(None),
             sprites,
             _textures: textures,
-            button_runtime: RefCell::new((0..7).map(|_| ButtonRuntime::default()).collect()),
+            button_runtime: RefCell::new(
+                (0..button_count)
+                    .map(|_| ButtonRuntime::default())
+                    .collect(),
+            ),
             pressed_action: Cell::new(None),
             panel_state: RefCell::default(),
             cg_available,
             dlc_chapters,
-            focused_button: Cell::new(1),
+            focused_button: Cell::new(focused_button),
             keyboard_focus: Cell::new(false),
             screen: Cell::new(MenuScreen::Root),
             pending_dlc: Cell::new(None),
             pending_load_slot: Cell::new(None),
+            music_gallery,
             save_slots: RefCell::new(Vec::new()),
             new_game: Cell::new(false),
         }
@@ -452,11 +465,12 @@ impl Pal5StartMenuDirector {
                 return;
             }
             log::debug!("PAL5 title first UI frame (startup delta: {delta_sec:.3}s)");
-            self.audio.play_music(100);
+            self.audio.play_music(self.theme_music());
         }
         let mut elapsed = previous.map_or(0.0, |time| time + delta_sec.max(0.0));
+        let animated_intro = self.flash.is_some() && self.game != GameType::PAL5Q;
         let skipped = !starting_splash
-            && self.flash.is_some()
+            && animated_intro
             && elapsed < MENU_READY_SEC
             && self.skip_intro_requested(ui);
         if skipped {
@@ -465,15 +479,33 @@ impl Pal5StartMenuDirector {
         self.intro_elapsed.set(Some(elapsed));
         if let MenuScreen::Panel(kind) = self.screen.get() {
             if let Some(panel) = layout.panels.iter().find(|panel| panel.kind == kind) {
-                self.render_panel(ui, panel, scale, offset_x, offset_y);
+                if let Some(gallery) = self
+                    .music_gallery
+                    .as_ref()
+                    .filter(|_| kind == PanelKind::Music)
+                {
+                    gallery.render(
+                        self,
+                        ui,
+                        panel,
+                        |rect| rect.scaled(scale, offset_x, offset_y),
+                        scale,
+                    );
+                } else {
+                    self.render_panel(ui, panel, scale, offset_x, offset_y);
+                }
                 return;
             }
             self.screen.set(MenuScreen::Root);
         }
         if let Some(flash) = &self.flash {
-            self.draw_flash(ui, scale, flash.sample(elapsed));
-            if elapsed < SCENE_REVEAL_SEC || skipped {
-                return;
+            if animated_intro {
+                self.draw_flash(ui, scale, flash.sample(elapsed));
+                if elapsed < SCENE_REVEAL_SEC || skipped {
+                    return;
+                }
+            } else {
+                self.draw_flash(ui, scale, flash.settled_logo());
             }
         } else if let Some(logo) = &self.logo {
             let width = 1024.0 * scale;
@@ -497,7 +529,7 @@ impl Pal5StartMenuDirector {
         }
         let mouse_x = ui.mouse_pos_x();
         let mouse_y = ui.mouse_pos_y();
-        let menu_ready = self.flash.is_none() || elapsed >= MENU_READY_SEC;
+        let menu_ready = !animated_intro || elapsed >= MENU_READY_SEC;
         let clicked = ui.mouse_clicked(0);
         let mouse_down = ui.mouse_down(0);
         let input = self.input.borrow();
@@ -542,9 +574,13 @@ impl Pal5StartMenuDirector {
                 menu_ready && self.keyboard_focus.get() && self.focused_button.get() == index;
             let runtime = &mut runtimes[index];
             runtime.advance(hovered || focused, delta_sec);
-            let (alpha, reveal_scale) = self.flash.as_ref().map_or((1.0, 1.0), |flash| {
-                flash.button_reveal(index, layout.buttons.len() == 7, elapsed)
-            });
+            let (alpha, reveal_scale) = self
+                .flash
+                .as_ref()
+                .filter(|_| animated_intro)
+                .map_or((1.0, 1.0), |flash| {
+                    flash.button_reveal(index, layout.buttons.len() == 7, elapsed)
+                });
             let pressed = (hovered && mouse_down) || (focused && keyboard_confirm);
             if alpha > 0.0
                 && let Some(frame) =
@@ -620,15 +656,29 @@ impl Pal5StartMenuDirector {
             MenuAction::Quit => return self.app.request_exit(),
             MenuAction::Dlc => PanelKind::Dlc,
             MenuAction::LoadGame => {
-                *self.save_slots.borrow_mut() = load_save_slots();
+                *self.save_slots.borrow_mut() = load_save_slots(self.game);
                 PanelKind::Load
             }
             MenuAction::CgReplay => PanelKind::CgReplay,
             MenuAction::History => PanelKind::History,
+            MenuAction::Music => {
+                if let Some(gallery) = &self.music_gallery {
+                    gallery.open();
+                }
+                PanelKind::Music
+            }
             MenuAction::Info => PanelKind::Info,
         };
         *self.panel_state.borrow_mut() = panels::PanelState::default();
         self.screen.set(MenuScreen::Panel(kind));
+    }
+
+    fn theme_music(&self) -> u32 {
+        if self.game == GameType::PAL5Q {
+            299
+        } else {
+            100
+        }
     }
 
     fn draw_sprite_id(&self, ui: &ComRc<IUiHost>, id: u32, rect: Rect) {
@@ -673,10 +723,11 @@ impl Pal5StartMenuDirector {
     }
 }
 
-fn load_save_slots() -> Vec<SaveSlot> {
+fn load_save_slots(game: GameType) -> Vec<SaveSlot> {
     (1..=100)
         .filter_map(|slot| {
-            let raw = std::fs::read_to_string(Pal5ScriptContext::save_slot_path(slot)).ok()?;
+            let raw =
+                std::fs::read_to_string(Pal5ScriptContext::save_slot_path(game, slot)).ok()?;
             let save: Pal5SaveData = serde_json::from_str(&raw).ok()?;
             Some(SaveSlot {
                 slot,
@@ -999,6 +1050,40 @@ fn load_layout(vfs: &MiniFs, path: &str) -> anyhow::Result<MenuLayout> {
         .map_err(|error| anyhow::anyhow!("failed to parse {path}: {error}"))
 }
 
+fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant) -> MenuLayout {
+    let widescreen = variant == layout::LayoutVariant::Widescreen;
+    let mut menu = load_layout(vfs, variant.path()).unwrap_or_else(|error| {
+        log::warn!(
+            "{} start menu: {error}; using built-in {variant:?} fallback",
+            game.app_name()
+        );
+        synthetic_layout(widescreen)
+    });
+    if game == GameType::PAL5Q {
+        // The shipped title DLC control overlaps New Game and references
+        // unrelated UV entries. Its native visibility rules are unverified.
+        menu.buttons
+            .retain(|button| button.action != MenuAction::Dlc);
+        menu.panels.retain(|panel| panel.kind != PanelKind::Dlc);
+        match vfs
+            .read_to_end(variant.music_path())
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| layout::parse_music_panel(&bytes))
+        {
+            Ok(panel) => menu.panels.push(panel),
+            Err(error) => {
+                log::warn!(
+                    "PAL5Q start menu: {} unavailable: {error}",
+                    variant.music_path()
+                );
+                menu.buttons
+                    .retain(|button| button.action != MenuAction::Music);
+            }
+        }
+    }
+    menu
+}
+
 fn synthetic_layout(widescreen: bool) -> MenuLayout {
     let (width, height, y, positions) = if widescreen {
         (
@@ -1147,7 +1232,7 @@ impl IUiLayerImpl for Pal5StartMenuDirector {
             }
         }
         if self.movie_bgm_paused.replace(false) {
-            self.audio.play_music(100);
+            self.audio.play_music(self.theme_music());
         }
         ui.begin_window_fullscreen("##pal5_start_menu", 128);
         self.render_menu(&ui, delta_sec);
@@ -1161,7 +1246,7 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
     let standard = load_layout(vfs, layout::LayoutVariant::Standard.path()).unwrap();
     let widescreen = load_layout(vfs, layout::LayoutVariant::Widescreen.path()).unwrap();
     let uvlist = UvListFile::read(&vfs.read_to_end("/Config/uvlist.tb").unwrap()).unwrap();
-    let flash = FlashTimeline::load(vfs).unwrap();
+    let flash = FlashTimeline::load(vfs, GameType::PAL5).unwrap();
     let splash = StartupSplash::load(vfs).unwrap();
     let cache = Rc::new(RefCell::new(ImguiTextureCache::new(factory)));
     let dlc = panels::load_dlc(vfs);
@@ -1204,15 +1289,89 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH with a local PAL5Q installation"]
+    fn installed_prequel_menu_uses_its_own_layouts_music_and_logo() {
+        let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+        let game = GameType::PAL5Q;
+        let vfs = create_menu_vfs(&root, game);
+        let uvlist = UvListFile::read(&vfs.read_to_end("/Config/uvlist.tb").unwrap()).unwrap();
+        let mut pixels = HashMap::new();
+        for variant in [
+            layout::LayoutVariant::Standard,
+            layout::LayoutVariant::Widescreen,
+        ] {
+            let menu = load_game_layout(&vfs, game, variant);
+            assert_eq!(menu.buttons.len(), 7);
+            assert!(
+                !menu
+                    .buttons
+                    .iter()
+                    .any(|button| button.action == MenuAction::Dlc)
+            );
+            let music = menu
+                .buttons
+                .iter()
+                .find(|button| button.action == MenuAction::Music)
+                .unwrap();
+            for id in [
+                music.pictures.normal,
+                music.pictures.hover,
+                music.pictures.down,
+            ] {
+                assert!(
+                    sprite_pixels(&vfs, &uvlist, id, &mut pixels).is_some(),
+                    "missing music button sprite {id}"
+                );
+            }
+            let panel = menu
+                .panels
+                .iter()
+                .find(|panel| panel.kind == PanelKind::Music)
+                .unwrap();
+            for name in [
+                "Button1",
+                "Button2",
+                "Button3",
+                "Button4",
+                "Button5",
+                "ButtonPlay",
+                "ButtonReturn",
+                "ListBoxlLeft",
+                "ListBoxlRight",
+            ] {
+                assert!(
+                    panel.controls.iter().any(|control| control.name == name),
+                    "missing {name}"
+                );
+            }
+        }
+        let logo = FlashTimeline::load(&vfs, game).unwrap();
+        let (track, frame, _) = logo.settled_logo().next().unwrap();
+        assert_eq!(track.sprite_id, 10785);
+        assert!(frame.alpha > 0.0);
+        assert_eq!(
+            sprite_pixels(&vfs, &uvlist, track.sprite_id - 1, &mut pixels)
+                .unwrap()
+                .dimensions(),
+            (1024, 512)
+        );
+        assert!(
+            super::super::read_ui_font(&vfs, game)
+                .unwrap()
+                .starts_with(b"\0\x01\0\0")
+        );
+    }
+
+    #[test]
     #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
     fn installed_pal5_ui_font_resolves_through_both_game_mounts() {
         let root = std::env::var("PAL5_ASSET_PATH").unwrap();
         let game = GameType::PAL5;
         let menu = create_menu_vfs(&root, game);
         let story = packfs::init_virtual_fs(&root, game.pkg_key());
-        let font = super::super::read_ui_font(&menu).unwrap();
+        let font = super::super::read_ui_font(&menu, game).unwrap();
         assert!(font.starts_with(b"\0\x01\0\0"));
-        assert!(super::super::read_ui_font(&story).unwrap() == font);
+        assert!(super::super::read_ui_font(&story, game).unwrap() == font);
     }
 
     #[test]

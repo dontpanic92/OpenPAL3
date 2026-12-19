@@ -58,12 +58,17 @@ impl MenuAudio {
         source.set_data(data, codec);
         source.play(true);
         *self.bgm.borrow_mut() = Some(source);
+        log::debug!("PAL5 start menu: playing music {id}");
     }
 
     pub fn stop_music(&self) {
         if let Some(source) = self.bgm.borrow_mut().as_mut() {
             source.stop();
         }
+    }
+
+    pub fn has_music(&self, id: u32) -> bool {
+        self.music_paths.contains_key(&id)
     }
 
     pub fn take_music(&self) -> Option<Box<dyn AudioMemorySource>> {

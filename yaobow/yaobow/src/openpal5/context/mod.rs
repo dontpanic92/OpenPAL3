@@ -143,6 +143,7 @@ struct ActiveChoice {
 }
 
 pub struct Pal5ScriptContext {
+    game: shared::GameType,
     asset_loader: Rc<AssetLoader>,
     script_index: Rc<ScriptIndex>,
     scene_manager: ComRc<ISceneManager>,
@@ -217,6 +218,7 @@ pub struct Pal5ScriptContext {
 impl Pal5ScriptContext {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        game: shared::GameType,
         asset_loader: Rc<AssetLoader>,
         script_index: Rc<ScriptIndex>,
         scene_manager: ComRc<ISceneManager>,
@@ -231,6 +233,7 @@ impl Pal5ScriptContext {
         let dialog_layouts = ui::load_dialog_layouts(asset_loader.vfs());
         let ui_atlas = ui::UiAtlas::load(asset_loader.vfs());
         Self {
+            game,
             asset_loader,
             script_index,
             scene_manager,
@@ -381,15 +384,15 @@ impl Pal5ScriptContext {
         }
     }
 
-    pub fn save_slot_path(slot: i32) -> std::path::PathBuf {
+    pub fn save_slot_path(game: shared::GameType, slot: i32) -> std::path::PathBuf {
         shared::ydirs::save_dir()
-            .join(shared::GameType::PAL5.app_name())
+            .join(game.app_name())
             .join("Save")
             .join(format!("{slot}.json"))
     }
 
     pub fn save_to_slot(&self, slot: i32) -> anyhow::Result<std::path::PathBuf> {
-        let path = Self::save_slot_path(slot);
+        let path = Self::save_slot_path(self.game, slot);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -400,7 +403,7 @@ impl Pal5ScriptContext {
     }
 
     pub fn load_from_slot(&mut self, slot: i32) -> anyhow::Result<()> {
-        let path = Self::save_slot_path(slot);
+        let path = Self::save_slot_path(self.game, slot);
         let raw = std::fs::read_to_string(&path)?;
         let data: Pal5SaveData = serde_json::from_str(&raw)?;
         self.apply_save_data(data);

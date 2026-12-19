@@ -3,6 +3,8 @@ use encoding::{DecoderTrap, Encoding};
 use layout::{MenuPanel, PictureStates, Scrollbar};
 use shared::openpal5::script::ScriptIndex;
 
+pub(super) mod music;
+
 const DLC_PAGE_SIZE: usize = 3;
 const SAVE_ROWS: usize = 10;
 const LOCKED_CG_PICTURE: u32 = 2822;
@@ -107,6 +109,9 @@ enum Target {
     ScrollBy(i32),
     ScrollPage(i32),
     ScrollThumb,
+    MusicPage(usize),
+    MusicTrack(u32),
+    MusicPlay,
 }
 
 #[derive(Default)]
@@ -382,7 +387,12 @@ impl Pal5StartMenuDirector {
                         state.dlc_page = page;
                     }
                 }
-                Target::ScrollBy(_) | Target::ScrollPage(_) | Target::ScrollThumb => {}
+                Target::ScrollBy(_)
+                | Target::ScrollPage(_)
+                | Target::ScrollThumb
+                | Target::MusicPage(_)
+                | Target::MusicTrack(_)
+                | Target::MusicPlay => {}
             }
         }
     }

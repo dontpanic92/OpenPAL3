@@ -80,6 +80,7 @@ const SKYBOX_ID_NONE: u32 = 0xffff_ffff;
 /// Inclusive range of valid skybox asset ids shipped in `role_*.bin`
 /// (`\BuildingP5\yingdi\_skybox*.dff`).
 const SKYBOX_ID_RANGE: std::ops::RangeInclusive<u32> = 2001..=2026;
+const PREQUEL_SKYBOX_ID_RANGE: std::ops::RangeInclusive<u32> = 28001..=28010;
 
 /// Per-map bloom ("Glow") parameters decoded from `envinfo.env` body `0x44..0x59`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -397,11 +398,10 @@ impl EnvFile {
     /// `_skybox*.dff` model), or `None` when the map ships no skybox
     /// (`0xffffffff`) or stores a value outside the known skybox id range.
     pub fn skybox_asset_id(&self) -> Option<u32> {
-        if self.skybox_id == SKYBOX_ID_NONE || !SKYBOX_ID_RANGE.contains(&self.skybox_id) {
-            None
-        } else {
-            Some(self.skybox_id)
-        }
+        (self.skybox_id != SKYBOX_ID_NONE
+            && (SKYBOX_ID_RANGE.contains(&self.skybox_id)
+                || PREQUEL_SKYBOX_ID_RANGE.contains(&self.skybox_id)))
+        .then_some(self.skybox_id)
     }
 }
 
@@ -497,6 +497,10 @@ mod tests {
             2003,
         );
         assert_eq!(EnvFile::read(&raw).unwrap().skybox_asset_id(), Some(2003));
+
+        let mut raw = raw;
+        raw[12 + 0x40..12 + 0x44].copy_from_slice(&28001u32.to_le_bytes());
+        assert_eq!(EnvFile::read(&raw).unwrap().skybox_asset_id(), Some(28001));
 
         // Sentinel 0xffffffff -> no skybox.
         let raw = make_env(

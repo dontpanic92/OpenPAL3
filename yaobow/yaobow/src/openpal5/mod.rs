@@ -36,12 +36,17 @@ use shared::openpal5::script::ScriptIndex;
 
 use context::Pal5ScriptContext;
 
-fn read_ui_font(vfs: &MiniFs) -> std::io::Result<Vec<u8>> {
-    vfs.read_to_end("/Config/Data/DFPGBTL5.TTF")
+fn read_ui_font(vfs: &MiniFs, game: GameType) -> std::io::Result<Vec<u8>> {
+    let path = if game == GameType::PAL5Q {
+        "/Config/Data/DFGB_K5_M.ttf"
+    } else {
+        "/Config/Data/DFPGBTL5.TTF"
+    };
+    vfs.read_to_end(path)
 }
 
-fn register_ui_font(ui: &UiManager, vfs: &MiniFs) {
-    match read_ui_font(vfs) {
+fn register_ui_font(ui: &UiManager, vfs: &MiniFs, game: GameType) {
+    match read_ui_font(vfs, game) {
         Ok(font) => ui.add_native_game_font(&font, 25.0),
         Err(error) => log::warn!("PAL5: native UI font unavailable: {error}"),
     }
@@ -148,7 +153,7 @@ fn create_story_director_with_slot(
     let input_engine = app.engine().borrow().input_engine();
 
     let vfs = Rc::new(init_virtual_fs(asset_path, game.pkg_key()));
-    register_ui_font(&ui, &vfs);
+    register_ui_font(&ui, &vfs, game);
     let script_index = match ScriptIndex::load(&vfs) {
         Ok(idx) => Rc::new(idx),
         Err(e) => {
@@ -167,6 +172,7 @@ fn create_story_director_with_slot(
     scene_manager.push_scene(CoreScene::create());
 
     let context = Pal5ScriptContext::new(
+        game,
         asset_loader,
         script_index,
         scene_manager.clone(),

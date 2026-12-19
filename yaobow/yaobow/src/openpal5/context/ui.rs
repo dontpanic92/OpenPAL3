@@ -205,7 +205,7 @@ impl Pal5ScriptContext {
     pub(super) fn refresh_pause_slot_summaries(&mut self) {
         for idx in 0..5 {
             let slot = (idx + 1) as i32;
-            let path = Self::save_slot_path(slot);
+            let path = Self::save_slot_path(self.game, slot);
             self.pause_slot_summaries[idx] = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|raw| serde_json::from_str::<Pal5SaveData>(&raw).ok())

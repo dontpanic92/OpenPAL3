@@ -2,6 +2,7 @@ use std::cell::Cell;
 
 use common::store_ext::StoreExt2;
 use mini_fs::MiniFs;
+use shared::GameType;
 
 pub const SCENE_REVEAL_SEC: f32 = 14.1;
 pub const MENU_READY_SEC: f32 = SCENE_REVEAL_SEC + 45.0 * FRAME_INTERVAL_SEC;
@@ -92,18 +93,30 @@ impl StartupSplash {
 }
 
 impl FlashTimeline {
-    pub fn load(vfs: &MiniFs) -> anyhow::Result<Self> {
+    pub fn load(vfs: &MiniFs, game: GameType) -> anyhow::Result<Self> {
         let ini = vfs.read_to_end("/Config/Data/flash.ini")?;
         let text = String::from_utf8_lossy(&ini);
         let mut tracks = Vec::new();
-        for &id in TITLE_EFFECTS {
+        let effects = if game == GameType::PAL5Q {
+            &[285]
+        } else {
+            TITLE_EFFECTS
+        };
+        for &id in effects {
             let Some(file) = flash_file_for_id(&text, id) else {
                 continue;
             };
             let bytes = vfs.read_to_end(format!("/flash/{file}"))?;
             tracks.extend(parse_tracks(&String::from_utf8_lossy(&bytes), id)?);
         }
+        anyhow::ensure!(!tracks.is_empty(), "title effects have no drawable tracks");
         Ok(Self { tracks })
+    }
+
+    pub fn settled_logo(&self) -> impl Iterator<Item = (&FlashTrack, FlashFrame, usize)> {
+        self.tracks
+            .iter()
+            .filter_map(|track| sample_track(track, 1.0).map(|frame| (track, frame, 0)))
     }
 
     pub fn sample(
@@ -467,7 +480,7 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
     fn parses_installed_title_flash_timeline() {
         let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
         let vfs = MiniFs::new(false).mount("/", mini_fs::LocalFs::new(root));
-        let timeline = FlashTimeline::load(&vfs).unwrap();
+        let timeline = FlashTimeline::load(&vfs, GameType::PAL5).unwrap();
         assert!(timeline.tracks.iter().any(|track| track.effect_id == 20
             && track.sprite_id == 10441
             && track.mask_id == Some(10442)));

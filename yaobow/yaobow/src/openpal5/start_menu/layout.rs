@@ -8,6 +8,7 @@ pub enum MenuAction {
     LoadGame,
     CgReplay,
     History,
+    Music,
     Info,
     Quit,
 }
@@ -67,6 +68,7 @@ pub enum PanelKind {
     CgReplay,
     History,
     Info,
+    Music,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,6 +127,13 @@ impl LayoutVariant {
             Self::Widescreen => "/UI/StartMenuDlg1440.xml",
         }
     }
+
+    pub fn music_path(self) -> &'static str {
+        match self {
+            Self::Standard => "/UI/MusicDlg1280.xml",
+            Self::Widescreen => "/UI/MusicDlg1440.xml",
+        }
+    }
 }
 
 pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
@@ -145,8 +154,8 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
     let width = required_f32(&root, "Width")?;
     let height = required_f32(&root, "Height")?;
 
-    let mut buttons = Vec::with_capacity(7);
-    for node in doc.descendants().filter(|node| node.is_element()) {
+    let mut buttons = Vec::new();
+    for node in root.children().filter(|node| node.is_element()) {
         let Some(action) = action_for_tag(node.tag_name().name()) else {
             continue;
         };
@@ -179,11 +188,22 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
     }
 
     sort_in_original_order(&mut buttons);
-    if !(6..=7).contains(&buttons.len()) {
-        bail!(
-            "StartMenuDlg contains {} root actions, expected 6 (retail) or 7 (DLC)",
-            buttons.len()
-        );
+    for action in [
+        MenuAction::NewGame,
+        MenuAction::LoadGame,
+        MenuAction::CgReplay,
+        MenuAction::History,
+        MenuAction::Info,
+        MenuAction::Quit,
+    ] {
+        if buttons
+            .iter()
+            .filter(|button| button.action == action)
+            .count()
+            != 1
+        {
+            bail!("StartMenuDlg must contain exactly one {action:?} control");
+        }
     }
     let panels = doc
         .descendants()
@@ -197,6 +217,21 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
         buttons,
         panels,
     })
+}
+
+pub fn parse_music_panel(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
+    let text = encoding::all::GBK
+        .decode(bytes, DecoderTrap::Replace)
+        .map_err(|_| anyhow!("MusicDlg is not valid GBK"))?;
+    let doc = roxmltree::Document::parse(&text)?;
+    let node = doc
+        .descendants()
+        .find(|node| node.has_tag_name("Planemusic"))
+        .ok_or_else(|| anyhow!("MusicDlg has no music panel"))?;
+    let root = node
+        .parent_element()
+        .ok_or_else(|| anyhow!("MusicDlg has no canvas root"))?;
+    parse_panel(node, PanelKind::Music, &root)
 }
 
 fn parse_panel(
@@ -343,6 +378,7 @@ fn action_for_tag(tag: &str) -> Option<MenuAction> {
         "ButtonLoadGame" => Some(MenuAction::LoadGame),
         "ButtonCgReplay" => Some(MenuAction::CgReplay),
         "ButtonHistory" => Some(MenuAction::History),
+        "ButtonMusic" => Some(MenuAction::Music),
         "ButtonInfo" => Some(MenuAction::Info),
         "ButtonQuitGame" => Some(MenuAction::Quit),
         _ => None,
@@ -356,8 +392,9 @@ fn sort_in_original_order(buttons: &mut [MenuButton]) {
         MenuAction::LoadGame => 2,
         MenuAction::CgReplay => 3,
         MenuAction::History => 4,
-        MenuAction::Info => 5,
-        MenuAction::Quit => 6,
+        MenuAction::Music => 5,
+        MenuAction::Info => 6,
+        MenuAction::Quit => 7,
     });
 }
 

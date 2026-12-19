@@ -12,9 +12,13 @@ use radiance::components::skybox::SkyboxComponent;
 use radiance::math::{Mat44, Quaternion, Vec3};
 use radiance::rendering::ComponentFactory;
 use radiance::scene::{Bloom, CoreScene, DirectionalLight, Fog, ISceneExt, SceneLighting};
+use shared::GameType;
 use shared::loaders::anm::load_anm;
 use shared::loaders::dff::frame_transform;
 use shared::openpal5::asset_loader::AssetLoader;
+use shared::openpal5::scene::Pal5Scene;
+
+const PREQUEL_CAMERA: &str = "/Model/Effect/Camera/CAMW_BTHM_matou";
 
 pub struct TitleScene {
     pub scene: ComRc<IScene>,
@@ -23,6 +27,12 @@ pub struct TitleScene {
     skybox: Option<ComRc<IEntity>>,
     pending_flights: Vec<(f32, ComRc<IEntity>)>,
     elapsed: f32,
+    prequel: Option<PrequelBackdrop>,
+}
+
+struct PrequelBackdrop {
+    map: Pal5Scene,
+    camera_tracks: Vec<Vec<AnimKeyFrame>>,
 }
 
 struct CameraDff {
@@ -31,7 +41,16 @@ struct CameraDff {
 }
 
 impl TitleScene {
-    pub fn load(vfs: Rc<MiniFs>, component_factory: Rc<dyn ComponentFactory>) -> Option<Self> {
+    pub fn load(
+        vfs: Rc<MiniFs>,
+        component_factory: Rc<dyn ComponentFactory>,
+        game: GameType,
+    ) -> Option<Self> {
+        if game == GameType::PAL5Q {
+            return Self::load_prequel(vfs, component_factory)
+                .map_err(|error| log::warn!("PAL5Q title scene unavailable: {error:#}"))
+                .ok();
+        }
         let loader = AssetLoader::new_for_title(component_factory, vfs.clone());
         let scene = CoreScene::create();
         if let Err(error) = load_title_model(
@@ -219,7 +238,52 @@ impl TitleScene {
             skybox,
             pending_flights,
             elapsed: 0.0,
+            prequel: None,
         })
+    }
+
+    fn load_prequel(
+        vfs: Rc<MiniFs>,
+        component_factory: Rc<dyn ComponentFactory>,
+    ) -> anyhow::Result<Self> {
+        let loader = AssetLoader::new(component_factory, vfs.clone(), GameType::PAL5Q);
+        let map_name = loader
+            .map_name(9999)
+            .ok_or_else(|| anyhow::anyhow!("map 9999 is missing from MapInfo.ini"))?;
+        let (camera_parent, camera_tracks) = load_prequel_camera(&vfs)?;
+        let map = Pal5Scene::load(&loader, map_name)?;
+        let scene = map.scene.clone();
+        let mut lighting = scene.lighting().clone();
+        // The Prequel's MapInfo entry for this title map specifies UseFog=0.
+        lighting.fog = None;
+        scene.set_lighting(lighting);
+        let skybox = scene
+            .entities()
+            .into_iter()
+            .find(|entity| entity.get_component(ISkyboxComponent::uuid()).is_some());
+        if let Some(skybox) = &skybox {
+            // This dome's authored clump offset places the eye at its cap.
+            // Recenter the clump before the skybox component follows the eye.
+            match model_root(skybox) {
+                Ok(root) => {
+                    root.transform()
+                        .borrow_mut()
+                        .set_position(&Vec3::new_zeros());
+                }
+                Err(error) => log::warn!("PAL5Q title scene: cannot center skybox: {error}"),
+            }
+        }
+        let mut title = Self {
+            scene,
+            camera_parent,
+            camera: Vec::new(),
+            skybox,
+            pending_flights: Vec::new(),
+            elapsed: 0.0,
+            prequel: Some(PrequelBackdrop { map, camera_tracks }),
+        };
+        title.update(0.0);
+        Ok(title)
     }
 
     pub fn update(&mut self, delta_sec: f32) {
@@ -239,17 +303,22 @@ impl TitleScene {
                 .borrow_mut()
                 .rotate_axis_angle(&Vec3::UP, radians);
         }
+        if let Some(prequel) = &mut self.prequel {
+            let transform =
+                prequel_camera_matrix(&self.camera_parent, &prequel.camera_tracks, self.elapsed);
+            let eye = Vec3::new(transform[0][3], transform[1][3], transform[2][3]);
+            prequel.map.update_grass(delta_sec, eye);
+            self.scene
+                .camera_mut()
+                .transform_mut()
+                .set_matrix(transform);
+            return;
+        }
         let Some(last) = self.camera.last() else {
             return;
         };
         let duration = last.timestamp.max(0.001);
-        let (left, right, fraction) = sample_track(&self.camera, self.elapsed % duration);
-        let position = Vec3::new(
-            left.position.x + (right.position.x - left.position.x) * fraction,
-            left.position.y + (right.position.y - left.position.y) * fraction,
-            left.position.z + (right.position.z - left.position.z) * fraction,
-        );
-        let rotation = Quaternion::slerp(&left.rotation, &right.rotation, fraction);
+        let (position, rotation) = sample_camera(&self.camera, self.elapsed % duration);
         let mut camera = self.scene.camera_mut();
         let aspect = camera.aspect();
         camera.set_fov43(title_camera_fov43(aspect));
@@ -265,14 +334,60 @@ impl TitleScene {
         local[0][3] = position.x;
         local[1][3] = position.y;
         local[2][3] = position.z;
-        let mut world = Mat44::multiplied(&parent, &local);
-        // RenderWare projects along +at with screen-right = -right.
-        for row in 0..3 {
-            world[row][0] = -world[row][0];
-            world[row][2] = -world[row][2];
-        }
-        world
+        renderware_camera_basis(Mat44::multiplied(&parent, &local))
     }
+}
+
+fn load_prequel_camera(vfs: &MiniFs) -> anyhow::Result<(Mat44, Vec<Vec<AnimKeyFrame>>)> {
+    // Both Prequel title composites (943/944) reference role asset 13528.
+    // Its camera is on frame 3 under the three animated HAnim frames.
+    let dff = vfs.read_to_end(format!("{PREQUEL_CAMERA}.dff"))?;
+    let camera = parse_camera_dff(&dff)?;
+    let tracks = load_anm(vfs, format!("{PREQUEL_CAMERA}.anm"))?;
+    anyhow::ensure!(
+        tracks.len() == 3 && tracks.iter().all(|track| !track.is_empty()),
+        "unexpected Prequel title camera rig"
+    );
+    let mut parent = camera.parent;
+    parent[0][3] += 7316.0;
+    parent[1][3] -= 27.0;
+    parent[2][3] += 4275.0;
+    Ok((parent, tracks))
+}
+
+fn prequel_camera_matrix(parent: &Mat44, tracks: &[Vec<AnimKeyFrame>], elapsed: f32) -> Mat44 {
+    let duration = tracks[1].last().unwrap().timestamp.max(0.001);
+    let time = elapsed % duration;
+    let world = tracks.iter().fold(parent.clone(), |parent, track| {
+        let (position, rotation) = sample_camera(track, time);
+        let mut local = rotation.to_rotate_matrix();
+        local[0][3] = position.x;
+        local[1][3] = position.y;
+        local[2][3] = position.z;
+        Mat44::multiplied(&parent, &local)
+    });
+    renderware_camera_basis(world)
+}
+
+fn renderware_camera_basis(mut world: Mat44) -> Mat44 {
+    // RenderWare projects along +at with screen-right = -right.
+    for row in 0..3 {
+        world[row][0] = -world[row][0];
+        world[row][2] = -world[row][2];
+    }
+    world
+}
+
+fn sample_camera(track: &[AnimKeyFrame], timestamp: f32) -> (Vec3, Quaternion) {
+    let (left, right, fraction) = sample_track(track, timestamp);
+    (
+        Vec3::new(
+            left.position.x + (right.position.x - left.position.x) * fraction,
+            left.position.y + (right.position.y - left.position.y) * fraction,
+            left.position.z + (right.position.z - left.position.z) * fraction,
+        ),
+        Quaternion::slerp(&left.rotation, &right.rotation, fraction),
+    )
 }
 
 fn title_sky_yaw_delta(delta_sec: f32) -> f32 {
@@ -495,6 +610,28 @@ mod tests {
     use fileformats::rwbs::extension::Extension;
     use fileformats::rwbs::{read_dff, uva::UvAnimDict};
 
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH with a local PAL5Q installation"]
+    fn installed_prequel_title_camera_tracks_the_harbor() {
+        let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+        let vfs = super::super::create_menu_vfs(&root, GameType::PAL5Q);
+        let (parent, tracks) = load_prequel_camera(&vfs).unwrap();
+        let initial = prequel_camera_matrix(&parent, &tracks, 0.0);
+        for (row, expected) in [7754.71, 258.50, 2848.58].into_iter().enumerate() {
+            assert!((initial[row][3] - expected).abs() < 0.1);
+        }
+        assert!((tracks[1].last().unwrap().timestamp - 66.667).abs() < 0.001);
+        for (row, expected) in [0.21191, 0.20348, 0.95587].into_iter().enumerate() {
+            assert!((-initial[row][2] - expected).abs() < 0.001);
+        }
+        let env = EnvFile::read(&vfs.read_to_end("/Map/jiemian/envinfo.env").unwrap()).unwrap();
+        assert_eq!(env.skybox_asset_id(), Some(28001));
+        assert!(vfs.exists(&"/Model/BuildingP5W/sky/_skybox_mingzhouhh.dff"));
+        for (x, z) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            assert!(vfs.exists(&format!("/Map/jiemian/jiemian_{x}_{z}.mp")));
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "requires PAL5_ASSET_PATH, Vulkan and OpenAL; renders only to a hidden owned window"]
@@ -505,8 +642,12 @@ mod tests {
         let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
             .expect("hidden title rendering engine");
         super::super::verify_installed_menu_uploads(&vfs, engine.rendering_component_factory());
-        let mut title =
-            TitleScene::load(Rc::new(vfs), engine.rendering_component_factory()).unwrap();
+        let mut title = TitleScene::load(
+            Rc::new(vfs),
+            engine.rendering_component_factory(),
+            GameType::PAL5,
+        )
+        .unwrap();
         let fog = title.scene.lighting().fog.expect("native title fog");
         assert!((fog.start - 150.).abs() < 0.001);
         assert!((fog.end - 3600.).abs() < 0.001);
