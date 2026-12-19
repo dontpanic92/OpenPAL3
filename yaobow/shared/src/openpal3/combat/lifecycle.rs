@@ -505,6 +505,126 @@ mod tests {
     }
 
     #[test]
+    fn finite_must_fail_caps_turns_without_publishing_an_outcome() {
+        use crate::openpal3::combat::{
+            commands::{BattleCommands, TurnGates},
+            timeline::READY_THRESHOLD,
+        };
+
+        let mut actors = std::array::from_fn(|_| None);
+        for slot in [0, 5, 10] {
+            actors[slot] = actor("alive");
+        }
+        let mut commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+        commands.set_running(true);
+        commands.set_max_rounds(1);
+        let mut terminal = BattleTerminal::new(BattleSettings {
+            max_rounds: 1,
+            must_fail: true,
+            ..Default::default()
+        });
+        let gates = TurnGates {
+            actor_idle: [true; ACTOR_SLOTS],
+            ui_open: false,
+            external_mode_allows_turns: true,
+        };
+        let at_round = |commands: &BattleCommands| TerminalSignals {
+            rounds: commands.rounds(),
+            ..signals()
+        };
+        assert_eq!(
+            terminal.select(commands.battle(), at_round(&commands)),
+            None
+        );
+        for slot in [0, 5, 10] {
+            commands.battle_mut_for_test().timeline_mut().set_progress(
+                slot,
+                READY_THRESHOLD - 1,
+                0,
+                false,
+            );
+        }
+        commands.advance_to(1.).unwrap();
+        let report = commands.accept_turns(gates).unwrap();
+        assert_eq!(
+            report
+                .turns
+                .iter()
+                .map(|turn| turn.source)
+                .collect::<Vec<_>>(),
+            [0, 5, 10]
+        );
+        assert!(!report.round_limit_reached);
+        assert_eq!(commands.rounds(), 1);
+        assert_eq!(
+            terminal.select(commands.battle(), at_round(&commands)),
+            None
+        );
+        assert_eq!(terminal.finish(at_round(&commands)), None);
+        assert!(commands.accept_turns(gates).unwrap().round_limit_reached);
+        assert!(commands.battle().timeline().paused());
+        assert!(commands.accept_turns(gates).unwrap().turns.is_empty());
+        assert_eq!(
+            terminal.select(
+                commands.battle(),
+                TerminalSignals {
+                    blocking_hit_group: true,
+                    ..at_round(&commands)
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            terminal.select(commands.battle(), at_round(&commands)),
+            None
+        );
+        assert_eq!(
+            terminal.finish(TerminalSignals {
+                victory_group_active: false,
+                active_presentations: 0,
+                ..at_round(&commands)
+            }),
+            None
+        );
+        assert_eq!(terminal.phase(), TerminalPhase::Fighting);
+
+        let mut defeated = BattleTerminal::new(BattleSettings {
+            max_rounds: 1,
+            must_fail: true,
+            ..Default::default()
+        });
+        let mut party_defeated = battle("zero", "alive");
+        party_defeated.normalize_resources();
+        assert_eq!(
+            defeated.select(
+                &party_defeated,
+                TerminalSignals {
+                    rounds: 1,
+                    ..signals()
+                }
+            ),
+            Some(TerminalPhase::Defeat)
+        );
+        let mut victorious = BattleTerminal::new(BattleSettings {
+            max_rounds: 1,
+            must_fail: true,
+            ..Default::default()
+        });
+        let mut enemies_defeated = battle("alive", "zero");
+        enemies_defeated.normalize_resources();
+        assert_eq!(
+            victorious.select(
+                &enemies_defeated,
+                TerminalSignals {
+                    rounds: 1,
+                    ..signals()
+                }
+            ),
+            Some(TerminalPhase::Victory)
+        );
+    }
+
+    #[test]
     fn story_stays_suspended_until_atomic_settlement_then_restores_prior_input_and_modifiers() {
         let mut lifecycle = StoryBattleLifecycle::default();
         assert_eq!(lifecycle.script_result(), None);

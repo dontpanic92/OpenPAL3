@@ -177,9 +177,6 @@ impl ActiveTrial {
         if request.enemies.iter().all(Option::is_none) {
             bail!("The combat trial requires an authored enemy formation");
         }
-        if request.settings.must_fail && request.settings.max_rounds != i32::MAX {
-            bail!("Must-fail round-limit handoff is not supported by the combat trial");
-        }
         let adventure = scenes.scene().context("Missing adventure scene")?;
         let component = scenes.scn_scene().context("Missing adventure SCN")?;
         let scn = component.inner::<ScnScene>();

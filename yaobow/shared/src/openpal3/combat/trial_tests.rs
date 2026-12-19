@@ -962,6 +962,29 @@ fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
 
+    let mut finite = StoryBattleLifecycle::default();
+    finite
+        .configure(BattleSettings {
+            max_rounds: 1,
+            must_fail: true,
+            ..Default::default()
+        })
+        .unwrap();
+    finite.request([enemy_id, 0, 0, 0, 0, 0], true).unwrap();
+    let trial = ActiveTrial::prepare(
+        &mut state,
+        &scenes,
+        context.frame(),
+        *finite.current().unwrap(),
+    )
+    .expect("PAL3A finite must-fail must enter the trial");
+    context.render();
+    assert!(trial.host.commands().battle().must_fail());
+    assert_eq!(trial.terminal.phase(), TerminalPhase::Fighting);
+    assert_eq!(trial.host.commands().rounds(), 0);
+    trial.host.arena().scene.unload();
+    assert!(adventure.is_active());
+
     struct Textures;
     impl radiance_scripting::TextureResolver for Textures {
         fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
