@@ -9,8 +9,8 @@ use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal4::eft::{
-    EftCylinder, EftDynamicStrip, EftEffect, EftObjectKind, EftParticle, EftSequenceAnim, EftStrip,
-    EftTarget, EftTaskKind, EftThunder, ScheduledEftTask,
+    EftBillboard, EftCylinder, EftDynamicStrip, EftEffect, EftObjectKind, EftParticle,
+    EftSequenceAnim, EftStrip, EftTarget, EftTaskKind, EftThunder, ScheduledEftTask,
 };
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
@@ -1385,6 +1385,23 @@ impl EftCombatPlayer {
             let mut sequence = EftSequencePlayback::default();
             let mut trail = EftDynamicStripTrail::default();
             let mut quad_texture_dims = (32, 32);
+            let rump_capacity = || {
+                effect
+                    .tasks
+                    .iter()
+                    .filter(|task| task.object_index == idx)
+                    .filter_map(|task| match &task.kind {
+                        EftTaskKind::RumpShadow {
+                            max_count,
+                            check_change: false,
+                            ..
+                        } => Some(*max_count),
+                        _ => None,
+                    })
+                    .max()
+                    .unwrap_or(0)
+                    .min(MAX_QUAD_RUMP_COPIES)
+            };
             let (quad_entity, quad_capacity) = match &obj.kind {
                 EftObjectKind::Particle(p) => {
                     let cap = p.max_prt.max(0) as usize;
@@ -1405,8 +1422,9 @@ impl EftCombatPlayer {
                     (ent, cap)
                 }
                 EftObjectKind::Billboard(b) => {
-                    let ent = build_eft_quad_entity(loader, scene, &b.texture, b.alpha_blend, 1);
-                    (ent, 1)
+                    let cap = 1 + rump_capacity();
+                    let ent = build_eft_quad_entity(loader, scene, &b.texture, b.alpha_blend, cap);
+                    (ent, cap)
                 }
                 EftObjectKind::Cylinder(c) => {
                     let cap = cylinder_quad_count(c);
@@ -1431,17 +1449,7 @@ impl EftCombatPlayer {
                 EftObjectKind::Strip(s) => {
                     let cap = strip_quad_count(s)
                         + if strip_supports_rump(s) {
-                            effect
-                                .tasks
-                                .iter()
-                                .filter(|task| task.object_index == idx)
-                                .filter_map(|task| match &task.kind {
-                                    EftTaskKind::RumpShadow { max_count, .. } => Some(*max_count),
-                                    _ => None,
-                                })
-                                .max()
-                                .unwrap_or(0)
-                                .min(MAX_STRIP_RUMP_COPIES)
+                            rump_capacity()
                         } else {
                             0
                         };
@@ -2021,23 +2029,23 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
             _ => EFT_OBJECT_FADE_DURATION,
         };
         duration = duration.max(tail);
-        let alpha = if matches!(def.kind, EftObjectKind::Strip(_)) {
-            // The strip's trail task owns its clones; destroying it leaves only the source strip.
-            obj.particles.clear();
-            if !obj.rump.samples.is_empty() {
-                if let Some(entity) = &obj.quad_entity
-                    && let Some(rc) = entity.get_rendering_component()
-                    && let Some(ro) = rc.render_objects().first()
-                {
-                    ro.as_dyn().update_vertices(&|mut vb| {
-                        for quad in 1..obj.quad_capacity {
-                            clear_quad_vertices(&mut vb, quad);
-                        }
-                    });
-                    entity.set_visible(obj.visible);
-                }
-                obj.rump.samples.clear();
+        // Destroying the trail task removes its copies, independently of the source fade.
+        if !obj.rump.samples.is_empty() {
+            if let Some(entity) = &obj.quad_entity
+                && let Some(rc) = entity.get_rendering_component()
+                && let Some(ro) = rc.render_objects().first()
+            {
+                ro.as_dyn().update_vertices(&|mut vb| {
+                    for quad in 1..obj.quad_capacity {
+                        clear_quad_vertices(&mut vb, quad);
+                    }
+                });
+                entity.set_visible(obj.visible);
             }
+            obj.rump.samples.clear();
+        }
+        let alpha = if matches!(def.kind, EftObjectKind::Strip(_)) {
+            obj.particles.clear();
             (obj.cur_color[3] * 255.0).round()
         } else {
             obj.cur_color[3]
@@ -2953,23 +2961,26 @@ fn update_instance(
                 max_count,
                 check_change,
             } => {
-                if let EftObjectKind::Strip(spec) = &inst.effect.objects[task.object_index].kind
-                    && strip_supports_rump(spec)
-                    && !check_change
+                let kind = &inst.effect.objects[task.object_index].kind;
+                if !check_change
+                    && (matches!(kind, EftObjectKind::Billboard(_))
+                        || matches!(kind, EftObjectKind::Strip(spec) if strip_supports_rump(spec)))
                 {
                     if just_started || just_completed {
                         obj_rt.rump = EftRumpTrail::default();
                     } else if active_window {
                         let frame = || {
-                            Mat44::multiplied(
-                                &world_frame,
-                                &strip_local_frame(
+                            let local = match kind {
+                                EftObjectKind::Strip(spec) => strip_local_frame(
                                     spec,
                                     obj_rt.cur_pos,
                                     obj_rt.cur_rot,
                                     obj_rt.cur_scale,
                                 ),
-                            )
+                                // The billboard's control frame contains position, not draw roll or scale.
+                                _ => *Transform::new().translate(&obj_rt.cur_pos).matrix(),
+                            };
+                            Mat44::multiplied(&world_frame, &local)
                         };
                         obj_rt
                             .rump
@@ -3094,20 +3105,24 @@ fn update_instance(
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_billboard_quad_mesh(
                     qe,
+                    obj_rt.quad_capacity,
                     obj_rt.visible,
                     &world_frame,
                     world_pos,
-                    [b.width, b.height],
+                    b,
                     obj_rt.cur_scale,
                     obj_rt.cur_rot.x,
                     obj_rt.cur_color,
-                    eye_facing_basis(
-                        b.axis_billboard,
-                        world_pos,
-                        out.previous_camera,
-                        cam_right,
-                        cam_up,
-                    ),
+                    &obj_rt.rump.samples,
+                    |pos| {
+                        eye_facing_basis(
+                            b.axis_billboard,
+                            pos,
+                            out.previous_camera,
+                            cam_right,
+                            cam_up,
+                        )
+                    },
                 );
             }
         } else if let EftObjectKind::Cylinder(c) = &def.kind {
@@ -3878,16 +3893,19 @@ fn update_particle_quad_mesh(
 #[allow(clippy::too_many_arguments)]
 fn update_billboard_quad_mesh(
     entity: &ComRc<IEntity>,
+    capacity: usize,
     visible: bool,
     parent: &Mat44,
     world_pos: Vec3,
-    [width, height]: [f32; 2],
+    spec: &EftBillboard,
     scale: Vec3,
     roll_deg: f32,
     color_rgba: [f32; 4],
-    facing: (Vec3, Vec3),
+    clones: &[EftRumpSample],
+    facing: impl Fn(Vec3) -> (Vec3, Vec3),
 ) {
-    if !visible || color_rgba[3] <= 0.005 {
+    let show_source = visible && color_rgba[3] > 0.005;
+    if capacity == 0 || (!show_source && !clones.iter().any(|sample| sample.argb >> 24 != 0)) {
         entity.set_visible(false);
         return;
     }
@@ -3898,19 +3916,50 @@ fn update_billboard_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let (right, up) = parented_billboard_basis(parent, facing, roll_deg, scale);
-    let argb = pack_argb_f32(color_rgba);
     ro.as_dyn().update_vertices(&|mut vb| {
-        write_quad_vertices(
-            &mut vb,
-            0,
-            world_pos,
-            width * 0.5,
-            height * 0.5,
-            argb,
-            right,
-            up,
-        );
+        let mut write = |quad, frame: &Mat44, pos, roll, scale, argb| {
+            let (right, up) = parented_billboard_basis(frame, facing(pos), roll, scale);
+            write_quad_vertices(
+                &mut vb,
+                quad,
+                pos,
+                spec.width * 0.5,
+                spec.height * 0.5,
+                argb,
+                right,
+                up,
+            );
+        };
+        if show_source {
+            write(
+                0,
+                parent,
+                world_pos,
+                roll_deg,
+                scale,
+                pack_argb_f32(color_rgba),
+            );
+        }
+        let clone_scale = Vec3::new(spec.scale_width, spec.scale_height, 1.0);
+        for sample in clones.iter().filter(|sample| sample.slot + 1 < capacity) {
+            let pos = transform_particle_point(&sample.frame, Vec3::new(0.0, 0.0, 0.0));
+            write(
+                sample.slot + 1,
+                &sample.frame,
+                pos,
+                spec.rotate[0],
+                clone_scale,
+                sample.argb,
+            );
+        }
+        if !show_source {
+            clear_quad_vertices(&mut vb, 0);
+        }
+        if clones.is_empty() {
+            for quad in 1..capacity {
+                clear_quad_vertices(&mut vb, quad);
+            }
+        }
     });
 }
 
@@ -4038,7 +4087,7 @@ fn strip_quad_count(spec: &EftStrip) -> usize {
     }
 }
 
-const MAX_STRIP_RUMP_COPIES: usize = 128;
+const MAX_QUAD_RUMP_COPIES: usize = 128;
 
 fn strip_supports_rump(spec: &EftStrip) -> bool {
     spec.straight_creator && !spec.cylinder_creator && spec.straight_atlas.is_none()
@@ -4091,7 +4140,7 @@ impl EftRumpTrail {
         frame: impl FnOnce() -> Mat44,
         rgba: [f32; 4],
     ) {
-        let capacity = max_count.min(MAX_STRIP_RUMP_COPIES);
+        let capacity = max_count.min(MAX_QUAD_RUMP_COPIES);
         if capacity == 0 || life <= 0.0 {
             return;
         }
@@ -5874,14 +5923,21 @@ mod tests {
     }
 
     #[test]
-    fn eft_player_evaluates_track_and_rump_shadow_tasks() {
+    fn eft_billboard_afterimages_keep_their_track_position_and_reface_the_camera() {
         use fileformats::pal4::eft::EftBillboard;
         let effect = Rc::new(EftEffect {
             camera_start: 0.0,
             distance_clip: 0.0,
             objects: vec![EftObject {
                 label: "bb".into(),
-                kind: EftObjectKind::Billboard(EftBillboard::default()),
+                kind: EftObjectKind::Billboard(EftBillboard {
+                    width: 4.0,
+                    height: 2.0,
+                    rotate: [90.0, 0.0, 0.0],
+                    scale_width: 2.0,
+                    scale_height: 3.0,
+                    ..Default::default()
+                }),
             }],
             tasks: vec![
                 EftTask {
@@ -5982,17 +6038,54 @@ mod tests {
             }],
         });
 
+        let entity = CoreEntity::create("billboard-afterimages".into(), false);
+        let draw = capture_quad_mesh(&entity, 7);
+        let object = &mut player.active[0].objects[0];
+        object.quad_entity = Some(entity.clone());
+        object.quad_capacity = 7;
+        let camera = |eye| {
+            Some(EftCameraPose {
+                eye,
+                look_at: Vec3::new(50.0, 10.0, 0.0),
+                up: Some(Vec3::UP),
+            })
+        };
+        let assert_corner = |expected: [f32; 3]| {
+            let vertices = draw.0.borrow();
+            let v = vertices.position(24).unwrap();
+            for (actual, expected) in [v.x, v.y, v.z].into_iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() < 0.00001,
+                    "{actual} vs {expected}"
+                );
+            }
+        };
+
         player.update(0.0);
         player.update(0.125);
-        assert!(player.active[0].objects[0].particles.is_empty());
-        player.update(0.375);
-        // Track halfway between (0,0,0) and (100,20,0) -> (50,10,0), plus RumpShadow ghosts spawned.
-        let pos = player.active[0].objects[0].cur_pos;
-        assert!((pos.x - 50.0).abs() < 1e-3);
-        assert!((pos.y - 10.0).abs() < 1e-3);
-        assert_eq!(player.active[0].objects[0].particles.len(), 1);
-        player.update(0.0625);
-        assert_eq!(player.active[0].objects[0].particles.len(), 1);
+        assert!(player.active[0].objects[0].rump.samples.is_empty());
+        player.update_with_camera(
+            0.375,
+            Vec3::EAST,
+            Vec3::UP,
+            camera(Vec3::new(50.0, 10.0, 100.0)),
+        );
+        assert_corner([48.0, 4.0, 0.0]);
+        assert_eq!(player.active[0].objects[0].rump.samples[0].argb >> 24, 63);
+        player.update_with_camera(
+            0.0625,
+            Vec3::EAST,
+            Vec3::UP,
+            camera(Vec3::new(150.0, 10.0, 0.0)),
+        );
+        assert_corner([50.0, 4.0, 2.0]);
+        let obj = &player.active[0].objects[0];
+        assert_eq!(obj.rump.samples.len(), 1);
+        assert!(obj.cur_pos.x > 50.0);
+
+        begin_instance_drain(&mut player.active[0]);
+        assert!(entity.visible());
+        assert_corner([0.0; 3]);
     }
 
     #[test]
@@ -9395,6 +9488,7 @@ mod tests {
             let entity = CoreEntity::create("eye-facing".into(), false);
             let draw = capture_quad_mesh(&entity, 1);
             object.quad_entity = Some(entity.clone());
+            object.quad_capacity = 1;
 
             player.update_with_camera(
                 0.0,
@@ -9471,6 +9565,7 @@ mod tests {
             let entity = CoreEntity::create("nested-eye-facing".into(), false);
             let draw = capture_quad_mesh(&entity, 1);
             object.quad_entity = Some(entity.clone());
+            object.quad_capacity = 1;
 
             player.update_with_camera(
                 0.0,

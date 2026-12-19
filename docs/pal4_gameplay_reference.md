@@ -9770,9 +9770,26 @@ applying rank and lifetime alpha (`0x00621ea0..0x00621f73`). Smooth
 stop clears the cloned quads immediately, leaving the source to drain;
 native destruction removes the clone objects (`0x00621800`). The
 shipped H_168 regression checks world-fixed corners, byte alpha and
-stop cleanup. Clones share the source's transparent batch in Yaobow;
-ordering against other translucent objects and live visual comparison
-remain open, as do the Billboard, Cylinder and Clump afterimage paths.
+stop cleanup.
+
+Billboard copies are re-created from the source's authored object
+properties (`0x00605740` → `0x0063d950`), not from its mutable draw
+state. The afterimage task copies the parent-composed control frame
+(`0x006049d0`), which holds the position but not the draw roll and XY
+scale (`0x00605340`, `0x006052d0`). The native manager updates
+registered billboard copies along with their source (`0x00631411`);
+their draw frames face the current camera from the captured position
+while using the copies' authored roll and scale. An emulated manager
+pass dispatched both objects with independent scale fields, with the
+draw callback substituted. A second probe executed the ordinary
+facing path up to normalization with a substituted frame lookup and
+confirmed that it subtracts the captured position from the current
+eye. The combat regression moves the source and swings the camera
+without a new sample, checking that the old copy turns in place.
+
+Clones share the source's transparent batch in Yaobow; ordering
+against other translucent objects and live visual comparison remain
+open, as do the Cylinder and Clump afterimage paths.
 
 ### EFT SequenceAnim atlas playback
 
