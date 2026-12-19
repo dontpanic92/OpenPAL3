@@ -10046,17 +10046,21 @@ Root and nested Clump meshes both use that composed matrix directly
 rather than reconstructing the basis from yaw and componentwise scale.
 The native model scale setter (`0x00665c80`) passed `(-2, 0.015625, 14)`
 and `(1, 0, 1)` unchanged to the frame scale callback in emulation;
-root Clumps no longer clamp these axes to `[0.05, 12]`. The setter's
-all-zero early return is separate from mesh publication and is not
-yet reproduced. The Clump ScaleTask adapter (`0x0060a1a0`) clamps
-each negative axis to zero before invoking the model setter, for
+root Clumps no longer clamp these axes to `[0.05, 12]`. The Clump
+ScaleTask adapter (`0x0060a1a0`) clamps each negative axis to zero
+before invoking the model setter, for
 both relative and absolute writes. A native adapter probe followed
 a negative X write with `+0.25` and obtained X `0.25` from the stored
 zero. Combat applies that clamp at writes, including the absolute
 Stop snap, not to authored scale or while a task is holding.
-A root regression checks
-a collapsed axis and scaling order under nonuniform parent scale and
-model roll. A nested scene-entity regression checks all three basis
+The model stores an all-zero task scale but skips rebuilding the frame.
+Emulation verified that repeated zero writes leave the frame untouched,
+while Position (`0x00665800`) and Rotate (`0x00665990`) rebuild it
+using the stored zero scale. Combat retains the last published local
+scale for the source and for afterimage capture until a transform
+write rebuilds it, while still composing it with the current parent.
+A root regression checks a collapsed axis and scaling order under
+nonuniform parent scale and model roll. A nested regression checks all three basis
 vectors and translation under live parent pitch and roll, nonuniform
 scale and child yaw. Expected values
 come from emulating native frame attach and synchronization with a

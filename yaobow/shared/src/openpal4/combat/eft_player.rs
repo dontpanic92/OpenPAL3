@@ -92,6 +92,7 @@ struct EftObjectRuntime {
     entity: Option<ComRc<IEntity>>,
     clump_slot: Option<(String, usize)>,
     clump_color: Option<ClumpColorModel>,
+    clump_retained_scale: Option<Vec3>,
     /// Dynamic 3D billboard quad entity for Particle / Billboard emitters (depth-tested).
     quad_entity: Option<ComRc<IEntity>>,
     quad_capacity: usize,
@@ -158,6 +159,21 @@ struct ActiveEftInstance {
     end_act_fired: bool,
     drain: Option<EftDrain>,
     parent_drain_latched: bool,
+}
+
+fn write_clump_task_scale(current: &mut Vec3, retained: &mut Option<Vec3>, mut value: Vec3) {
+    for axis in [&mut value.x, &mut value.y, &mut value.z] {
+        if *axis < 0.0 {
+            *axis = 0.0;
+        }
+    }
+    if value.x == 0.0 && value.y == 0.0 && value.z == 0.0 {
+        // The model setter stores zero but leaves the last published local frame in place.
+        retained.get_or_insert(*current);
+    } else {
+        *retained = None;
+    }
+    *current = value;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -385,6 +401,23 @@ impl EftVectorTaskState {
         seed: &mut u32,
         replace_displacement: bool,
     ) -> bool {
+        self.update_with_writer(params, current, dt, seed, |current, delta, relative| {
+            *current = if relative && !replace_displacement {
+                Vec3::add(current, &delta)
+            } else {
+                delta
+            };
+        })
+    }
+
+    fn update_with_writer(
+        &mut self,
+        params: &EftVectorTaskParams,
+        current: &mut Vec3,
+        dt: f32,
+        seed: &mut u32,
+        mut write: impl FnMut(&mut Vec3, Vec3, bool),
+    ) -> bool {
         if let Some(elapsed) = self.interval_elapsed.as_mut() {
             let interval = if self.returning {
                 params.intervals[0]
@@ -439,11 +472,7 @@ impl EftVectorTaskState {
             displacement(self.velocity[1]),
             displacement(self.velocity[2]),
         );
-        *current = if replace_displacement {
-            delta
-        } else {
-            Vec3::add(current, &delta)
-        };
+        write(current, delta, true);
         if params.rollback && self.elapsed >= self.duration {
             // Overshoot is discarded; at most one leg ends per running tick.
             self.elapsed = 0.0;
@@ -453,10 +482,10 @@ impl EftVectorTaskState {
                     *v = -*v;
                 }
                 if params.absolute && !params.position {
-                    *current = Vec3::new(params.target[0], params.target[1], params.target[2]);
+                    write(current, vec3_from(params.target), false);
                 }
             } else {
-                *current = Vec3::new(self.start[0], self.start[1], self.start[2]);
+                write(current, vec3_from(self.start), false);
                 self.duration = params.rollback_duration(seed);
                 self.set_velocity(params);
             }
@@ -1701,6 +1730,7 @@ impl EftCombatPlayer {
                 entity,
                 clump_slot,
                 clump_color,
+                clump_retained_scale: None,
                 quad_entity,
                 quad_capacity,
                 quad_texture_dims,
@@ -2141,6 +2171,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         obj.cur_pos = obj.base_pos;
         obj.cur_rot = obj.base_rot;
         obj.cur_scale = obj.base_scale;
+        obj.clump_retained_scale = None;
         obj.cur_color = obj.base_color;
         if let Some(model) = obj.clump_color.as_ref() {
             model.set_color(Some(obj.base_color.map(|c| (c * 255.0).round() as u8)));
@@ -2751,16 +2782,17 @@ fn update_instance(
                         clock.vector = Some(state);
                     } else if active_window {
                         if let Some(state) = clock.vector.as_mut() {
-                            let holding = state.interval_elapsed.is_some_and(|elapsed| {
-                                elapsed < params.intervals[usize::from(!state.returning)]
-                            });
-                            state.update(&params, &mut obj_rt.cur_pos, dt, out.task_random_seed);
-                            if can_face && !params.absolute && !holding {
-                                facing_target = Some(state.velocity.map(|axis| axis * 100.0));
+                            if state.update(&params, &mut obj_rt.cur_pos, dt, out.task_random_seed)
+                            {
+                                obj_rt.clump_retained_scale = None;
+                                if can_face && !params.absolute {
+                                    facing_target = Some(state.velocity.map(|axis| axis * 100.0));
+                                }
                             }
                         }
                         if just_completed && params.absolute {
                             obj_rt.cur_pos = vec3_from(params.stop_target);
+                            obj_rt.clump_retained_scale = None;
                         }
                     }
                     if let Some(facing_target) = facing_target {
@@ -2773,6 +2805,7 @@ fn update_instance(
                             obj_rt.cur_scale,
                             vec3_from(fixed),
                         );
+                        obj_rt.clump_retained_scale = None;
                     }
                     continue;
                 }
@@ -2996,29 +3029,38 @@ fn update_instance(
                         out.task_random_seed,
                     ));
                 } else if active_window {
-                    let wrote = clock.vector.as_mut().is_some_and(|state| {
-                        state.update(&params, current, dt, out.task_random_seed)
-                    });
-                    let snapped = just_completed && params.absolute;
-                    if snapped {
-                        *current = Vec3::new(
-                            params.stop_target[0],
-                            params.stop_target[1],
-                            params.stop_target[2],
+                    let is_clump = matches!(
+                        inst.effect.objects[task.object_index].kind,
+                        EftObjectKind::Clump(_)
+                    );
+                    let mut write = |current: &mut Vec3, value, relative| {
+                        let value = if relative {
+                            Vec3::add(current, &value)
+                        } else {
+                            value
+                        };
+                        if is_clump && is_scale {
+                            write_clump_task_scale(
+                                current,
+                                &mut obj_rt.clump_retained_scale,
+                                value,
+                            );
+                        } else {
+                            *current = value;
+                            obj_rt.clump_retained_scale = None;
+                        }
+                    };
+                    if let Some(state) = clock.vector.as_mut() {
+                        state.update_with_writer(
+                            &params,
+                            current,
+                            dt,
+                            out.task_random_seed,
+                            &mut write,
                         );
                     }
-                    if (wrote || snapped)
-                        && is_scale
-                        && matches!(
-                            inst.effect.objects[task.object_index].kind,
-                            EftObjectKind::Clump(_)
-                        )
-                    {
-                        for axis in [&mut current.x, &mut current.y, &mut current.z] {
-                            if *axis < 0.0 {
-                                *axis = 0.0;
-                            }
-                        }
+                    if just_completed && params.absolute {
+                        write(current, vec3_from(params.stop_target), false);
                     }
                 }
                 if !is_scale
@@ -3259,6 +3301,7 @@ fn update_instance(
                 };
                 if let Some(position) = position {
                     obj_rt.cur_pos = position;
+                    obj_rt.clump_retained_scale = None;
                     obj_rt.cam_cur_pos = position;
                 }
             }
@@ -3306,7 +3349,7 @@ fn update_instance(
                                     spec,
                                     obj_rt.cur_pos,
                                     obj_rt.cur_rot,
-                                    obj_rt.cur_scale,
+                                    obj_rt.clump_retained_scale.unwrap_or(obj_rt.cur_scale),
                                 ),
                                 EftObjectKind::Cylinder(_) | EftObjectKind::Clump(_) => {
                                     particle_emitter_matrix(
@@ -3370,7 +3413,7 @@ fn update_instance(
     // Update 3D Clump entities, particle emitters, nested SubEffects, and camera track.
     for (obj_idx, obj_rt) in inst.objects.iter_mut().enumerate() {
         let def = &inst.effect.objects[obj_idx];
-        let mut scale = obj_rt.cur_scale;
+        let mut scale = obj_rt.clump_retained_scale.unwrap_or(obj_rt.cur_scale);
         if matches!(&def.kind, EftObjectKind::DynamicStrip(_)) {
             // 0x649450 saturates negative local axes before composing the parent frame.
             for axis in [&mut scale.x, &mut scale.y, &mut scale.z] {
@@ -6212,6 +6255,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 quad_texture_dims: (32, 32),
@@ -6249,6 +6293,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 quad_texture_dims: (32, 32),
@@ -6286,6 +6331,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 quad_texture_dims: (32, 32),
@@ -6579,6 +6625,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 quad_texture_dims: (32, 32),
@@ -6681,6 +6728,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 quad_texture_dims: (32, 32),
@@ -7073,6 +7121,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 quad_texture_dims: (32, 32),
@@ -7940,6 +7989,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 quad_texture_dims: (32, 32),
@@ -8062,6 +8112,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 quad_texture_dims: (32, 32),
@@ -8666,6 +8717,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 quad_texture_dims: (32, 32),
@@ -8728,6 +8780,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
                 quad_texture_dims: (32, 32),
@@ -10117,6 +10170,75 @@ mod tests {
         player.update(0.0);
         let scale = player.active[0].objects[0].cur_scale;
         assert_eq!([scale.x, scale.y, scale.z], [0.0, 0.015625, 14.0]);
+    }
+
+    #[test]
+    fn eft_clump_zero_scale_retains_last_write_until_position_rebuilds_the_frame() {
+        use fileformats::pal4::eft::EftClump;
+
+        let mut player = scale_task_player(false, false, 0.25, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        instance.anchor_pos = Vec3::new_zeros();
+        instance.yaw_rad = 0.0;
+        instance.parent_scale = Vec3::new(1.0, 1.0, 1.0);
+        let object = &mut instance.objects[0];
+        object.cur_pos = Vec3::new_zeros();
+        object.cur_rot = Vec3::new_zeros();
+        object.cur_scale = Vec3::new(1.0, 1.0, 1.0);
+        object.visible = true;
+        let entity = CoreEntity::create("zero-scale-clump".into(), false);
+        object.entity = Some(entity.clone());
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.objects[0].kind = EftObjectKind::Clump(EftClump::default());
+        let scale_task = |scale, wait_time, expect_time| EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time,
+            expect_time,
+            kind: EftTaskKind::Scale {
+                scale,
+                rollback: false,
+                time_bias: 0.0,
+                interval: 0.0,
+                interval2: 0.0,
+                is_absolute_target: false,
+            },
+        };
+        effect.tasks = vec![
+            scale_task([4.0, 8.0, 12.0], 0.0, 0.25),
+            scale_task([-8.0, -12.0, -16.0], 0.0, 0.25),
+            scale_task([0.0; 3], 0.25, -1.0),
+            EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.5,
+                expect_time: 0.25,
+                kind: EftTaskKind::Position {
+                    target: [4.0, 0.0, 0.0],
+                    end_velocity: None,
+                    modifiers: Default::default(),
+                    rollback: false,
+                    time_bias: 0.0,
+                    interval: 0.0,
+                    interval2: 0.0,
+                    is_absolute_target: false,
+                },
+            },
+        ];
+        instance.task_clocks.resize_with(4, EftTaskClock::default);
+
+        player.update(0.0);
+        player.update(0.25);
+        assert_eq!(player.active[0].objects[0].cur_scale.x, 0.0);
+        let basis_x = || entity.transform().borrow().matrix()[0][0];
+        assert_eq!(basis_x(), 2.0);
+
+        player.active[0].parent_scale.x = 3.0;
+        player.update(0.25);
+        assert_eq!(basis_x(), 6.0);
+        player.update(0.25);
+        assert_eq!(basis_x(), 0.0);
+        assert_eq!(entity.transform().borrow().position().x, 3.0);
     }
 
     #[test]
