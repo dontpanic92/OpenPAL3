@@ -161,12 +161,13 @@ struct ActiveEftInstance {
     parent_drain_latched: bool,
 }
 
-fn write_clump_task_scale(current: &mut Vec3, retained: &mut Option<Vec3>, mut value: Vec3) {
-    for axis in [&mut value.x, &mut value.y, &mut value.z] {
-        if *axis < 0.0 {
-            *axis = 0.0;
-        }
-    }
+fn nonnegative_scale(value: Vec3) -> Vec3 {
+    let clamp = |axis| if axis < 0.0 { 0.0 } else { axis };
+    Vec3::new(clamp(value.x), clamp(value.y), clamp(value.z))
+}
+
+fn write_clump_task_scale(current: &mut Vec3, retained: &mut Option<Vec3>, value: Vec3) {
+    let value = nonnegative_scale(value);
     if value.x == 0.0 && value.y == 0.0 && value.z == 0.0 {
         // The model setter stores zero but leaves the last published local frame in place.
         retained.get_or_insert(*current);
@@ -1410,7 +1411,7 @@ impl EftCombatPlayer {
                     EftObjectKind::DynamicStrip(ds) => (
                         vec3_from(ds.position),
                         vec3_from(ds.rotate),
-                        vec3_from(ds.scale),
+                        nonnegative_scale(vec3_from(ds.scale)),
                         None,
                         None,
                         Vec3::new(0.0, 0.0, 0.0),
@@ -3058,10 +3059,8 @@ fn update_instance(
                         out.task_random_seed,
                     ));
                 } else if active_window {
-                    let is_clump = matches!(
-                        inst.effect.objects[task.object_index].kind,
-                        EftObjectKind::Clump(_)
-                    );
+                    let kind = &inst.effect.objects[task.object_index].kind;
+                    let is_clump = matches!(kind, EftObjectKind::Clump(_));
                     let mut write = |current: &mut Vec3, value, relative| {
                         let value = if relative {
                             Vec3::add(current, &value)
@@ -3077,6 +3076,8 @@ fn update_instance(
                         } else {
                             *current = if is_clump {
                                 wrap_clump_rotation(value)
+                            } else if is_scale && matches!(kind, EftObjectKind::DynamicStrip(_)) {
+                                nonnegative_scale(value)
                             } else {
                                 value
                             };
@@ -3446,15 +3447,7 @@ fn update_instance(
     // Update 3D Clump entities, particle emitters, nested SubEffects, and camera track.
     for (obj_idx, obj_rt) in inst.objects.iter_mut().enumerate() {
         let def = &inst.effect.objects[obj_idx];
-        let mut scale = obj_rt.clump_retained_scale.unwrap_or(obj_rt.cur_scale);
-        if matches!(&def.kind, EftObjectKind::DynamicStrip(_)) {
-            // 0x649450 saturates negative local axes before composing the parent frame.
-            for axis in [&mut scale.x, &mut scale.y, &mut scale.z] {
-                if *axis < 0.0 {
-                    *axis = 0.0;
-                }
-            }
-        }
+        let scale = obj_rt.clump_retained_scale.unwrap_or(obj_rt.cur_scale);
         let object_local = if let EftObjectKind::Strip(s) = &def.kind {
             strip_local_frame(s, obj_rt.cur_pos, obj_rt.cur_rot, scale)
         } else {
@@ -13402,7 +13395,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(vita))]
     fn eft_dynamic_strip_saturates_local_scale_without_clamping_its_parent() {
+        use radiance::scene::CoreScene;
+
+        let loader = sequence_atlas_fixture_loader();
+        let scene = CoreScene::create();
         for (width, life, local_x, expected) in [
             (2.0, 0.5, -2.0, Some([10.0, 10.0])),
             (2.0, 0.5, 2.0, Some([14.0, 6.0])),
@@ -13410,28 +13408,78 @@ mod tests {
             (-2.0, 0.5, 2.0, None),
             (2.0, 0.0, 2.0, None),
         ] {
-            let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
-            let instance = &mut player.active[0];
-            instance.anchor_pos = Vec3::new(10.0, 0.0, 0.0);
-            instance.parent_scale = Vec3::new(-2.0, 1.0, 1.0);
-            let effect = Rc::make_mut(&mut instance.effect);
-            effect.tasks[0].kind = EftTaskKind::ShowObj;
-            effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip {
-                width,
-                life,
-                ..Default::default()
-            });
-            let rt = &mut instance.objects[0];
-            rt.cur_scale = Vec3::new(local_x, 1.0, 1.0);
-            rt.base_pos = Vec3::new(0.0, 0.0, 0.0);
-            rt.cur_pos = rt.base_pos;
-            rt.sub_instance = None;
-            rt.visible = true;
+            let mut player = EftCombatPlayer::new();
+            let instance = player.build_instance(
+                None,
+                Rc::new(EftEffect {
+                    objects: vec![EftObject {
+                        label: String::new(),
+                        kind: EftObjectKind::DynamicStrip(EftDynamicStrip {
+                            texture: "sequence-fixture.png".into(),
+                            width,
+                            life,
+                            scale: [local_x, 1.0, 1.0],
+                            ..Default::default()
+                        }),
+                    }],
+                    ..Default::default()
+                }),
+                Vec3::new(10.0, 0.0, 0.0),
+                Vec3::new_zeros(),
+                0.0,
+                Vec3::new(-2.0, 1.0, 1.0),
+                false,
+                true,
+                &scene,
+                &loader,
+                0,
+                false,
+            );
+            player.active.push(instance);
+            for _ in 0..2 {
+                player.active[0].objects[0].visible = true;
+                player.update(0.0);
+                let samples = &player.active[0].objects[0].trail.samples;
+                assert_eq!(samples.len(), usize::from(expected.is_some()));
+                assert_eq!(samples.first().map(|(pair, _)| pair.map(|p| p.x)), expected);
+                restart_instance(&mut player.active[0]);
+            }
+        }
+    }
 
-            player.update(0.0);
-            let samples = &player.active[0].objects[0].trail.samples;
-            assert_eq!(samples.len(), usize::from(expected.is_some()));
-            assert_eq!(samples.first().map(|(pair, _)| pair.map(|p| p.x)), expected);
+    #[test]
+    fn eft_dynamic_strip_scale_tasks_read_the_preceding_saturated_write() {
+        let mut player = scale_task_player(false, true, 0.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip::default());
+        let mut next = effect.tasks[0].clone();
+        if let EftTaskKind::Scale { scale, .. } = &mut effect.tasks[0].kind {
+            *scale = [-2.0, 0.015625, 14.0];
+        }
+        next.wait_time = 0.5;
+        next.expect_time = 0.5;
+        if let EftTaskKind::Scale {
+            scale,
+            is_absolute_target,
+            ..
+        } = &mut next.kind
+        {
+            *scale = [2.0, 0.0, -30.0];
+            *is_absolute_target = false;
+        }
+        effect.tasks.push(next);
+        instance.task_clocks.push(EftTaskClock::default());
+
+        player.update(0.0);
+        for (dt, expected) in [
+            (0.0, [0.0, 0.015625, 14.0]),
+            (0.5, [0.0, 0.015625, 14.0]),
+            (0.5, [1.0, 0.015625, 0.0]),
+        ] {
+            player.update(dt);
+            let scale = player.active[0].objects[0].cur_scale;
+            assert_eq!([scale.x, scale.y, scale.z], expected);
         }
     }
 

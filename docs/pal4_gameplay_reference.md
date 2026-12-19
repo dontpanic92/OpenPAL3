@@ -9545,6 +9545,16 @@ axis suffixes. A native fixture substituting only property lookup
 confirmed these keys, zero position and rotation defaults, and unit scale.
 This does not change the separate weapon HEF reader.
 
+DynamicStrip frame rebuild `0x00649450` saturates negative local scale
+axes in the stored scale vector. The constructor, reset and ScaleTask
+adapter (`0x0060e5b0`) all use this path for normal EFT strips. With only
+the graphics calls substituted, an absolute write `(-2, 0.015625, 14)`
+stored `(0, 0.015625, 14)` and a following relative write `(1, 0, -15)`
+stored `(1, 0.015625, 0)`. Combat retains those values between task writes
+and restores the saturated authored scale on restart. Parent scales
+remain signed. Unlike Clump, DynamicStrip rebuilds the frame even when
+all local axes are zero.
+
 The DynamicStrip combat wrapper dispatches update and draw separately
 (`0x0060e3d0` and `0x0060e400`). Hide (`0x0060e4a0`) disables both
 without clearing samples; Show (`0x0060e480`) re-enables both.
