@@ -224,6 +224,8 @@ impl FrameScratch {
                         self.visible_for_prepare.push((vro.clone(), instance));
                         self.transparent.push((
                             TransparentDrawKey {
+                                // Explicit EFT registration takes precedence over material depth.
+                                depth_writing: false,
                                 render_last: true,
                                 order,
                                 distance_sq: 0.0,
@@ -299,7 +301,8 @@ impl FrameScratch {
                         self.visible_for_prepare.push((vro.clone(), instance));
                         self.transparent.push((
                             TransparentDrawKey {
-                                depth_writing: material.key().depth == DepthMode::TestWriteLessEqual,
+                                depth_writing: material.key().depth
+                                    == DepthMode::TestWriteLessEqual,
                                 render_last: material.params().render_last,
                                 order: None,
                                 distance_sq: dist_sq,
@@ -511,7 +514,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transparent_order_keeps_default_depth_sort_and_interleaves_registered_draws() {
+    fn transparent_order_keeps_scene_depth_policies_and_interleaves_registered_draws() {
         let key = |entity, object, distance_sq, render_last, order| TransparentDrawKey {
             depth_writing: false,
             entity,
@@ -528,11 +531,27 @@ mod tests {
             ("ordinary strip", key(2, 0, 1.0, true, Some((4, 4)))),
             ("near scene", key(3, 0, 3.0, false, None)),
             ("far scene", key(4, 0, 12.0, false, None)),
+            (
+                "near depth-writing leaf",
+                TransparentDrawKey {
+                    depth_writing: true,
+                    ..key(5, 0, 2.0, false, None)
+                },
+            ),
+            (
+                "far depth-writing leaf",
+                TransparentDrawKey {
+                    depth_writing: true,
+                    ..key(6, 0, 25.0, false, None)
+                },
+            ),
         ];
         draws.sort_by(|a, b| a.1.compare(&b.1));
         assert_eq!(
             draws.map(|draw| draw.0),
             [
+                "near depth-writing leaf",
+                "far depth-writing leaf",
                 "far scene",
                 "near scene",
                 "ordinary strip",
