@@ -9509,6 +9509,18 @@ Yaobow now follows this timing for visible strips. All 301 authored `Attr_StripS
 properties across the 499 shipped EFTs were zero; weapon HEFs were
 excluded.
 
+DynamicStrip FPS (`0x0060e108..0x0060e133`) defaults to zero and uses
+the same native integer accessor as SequenceAnim FPS
+(`0x00614d6b..0x00614dc8`, default 60) and SequenceAnim `Attr_Center`
+(`0x006150c0..0x006150f6`, default 1, positive enables centering).
+With only property lookup substituted, all three readers retained the
+low 32 bits after float truncation: `2^32 + 512` becomes 512 and
+`2^32` becomes zero. DynamicStrip passes the word to `0x006485e0`,
+which zero-extends it for the reciprocal (a raw `-7` therefore means
+`2^32 - 7` FPS); SequenceAnim instead makes a signed conversion at
+`0x0061514c`. The decoder matches both interpretations without
+changing the task or draw cadence logic.
+
 The DynamicStrip EFT transform reader (`0x0060deb0..0x0060e061`) accepts
 integer and float position, rotation and scale values, using lowercase
 axis suffixes. A native fixture substituting only property lookup
