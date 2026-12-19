@@ -541,7 +541,11 @@ stack had not yet been replaced describe earlier implementation states.
 `TeamOpen` / `TeamClose` (SCE 25/26) now use shared party movement in both
 titles: open activates party members and moves them from behind the leader
 into the native title-specific formation offsets; close moves active members
-back to the leader. Both wait for the issued role movements.
+back to the leader. `TeamOpenA` / `TeamCloseA` (211/212) use the same native
+offsets at `-3×` and `2×`: open starts behind the leader and moves to the
+spread positions; close starts at the spread positions and moves back to the
+leader. The A variants set camera distance to 600 until movement completes.
+All four wait for the issued role movements.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

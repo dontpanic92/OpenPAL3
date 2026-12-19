@@ -2894,6 +2894,23 @@ impl ScnScene {
             .is_none_or(super::adventure_camera::AdventureCamera::is_following)
     }
 
+    pub(crate) fn camera_distance(&self, player: Vec3) -> f32 {
+        self.initialize_player_camera(player);
+        self.adventure_camera.borrow().as_ref().unwrap().distance()
+    }
+
+    pub(crate) fn set_camera_distance(&self, player: Vec3, distance: f32) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.set_distance(distance);
+            camera.apply(&mut self.scene.camera_mut());
+        }
+    }
+
+    pub(crate) fn team_ground_height(&self, layer: usize, position: Vec3) -> f32 {
+        self.nav.role_ground_height(layer, &position)
+    }
+
     pub(crate) fn set_camera_preset(&self, player: Vec3, preset: i32) {
         self.initialize_player_camera(player);
         if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {

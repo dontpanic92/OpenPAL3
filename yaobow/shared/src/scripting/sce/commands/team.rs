@@ -14,14 +14,37 @@ use radiance::{
 #[derive(Debug, Clone)]
 pub struct SceCommandTeam {
     open: bool,
+    advanced: bool,
     waits: Vec<RoleActionWait>,
+    camera: Option<(Vec3, f32)>,
 }
 
 impl SceCommandTeam {
     pub fn new(open: bool) -> Self {
         Self {
             open,
+            advanced: false,
             waits: Vec::new(),
+            camera: None,
+        }
+    }
+
+    pub fn new_advanced(open: bool) -> Self {
+        Self {
+            open,
+            advanced: true,
+            waits: Vec::new(),
+            camera: None,
+        }
+    }
+
+    fn restore_camera(&mut self, scene_manager: &ComRc<ISceneManager>) {
+        if let Some((player, distance)) = self.camera.take()
+            && let Some(scene) = scene_manager.scn_scene()
+        {
+            scene
+                .inner::<crate::openpal3::scene::ScnScene>()
+                .set_camera_distance(player, distance);
         }
     }
 }
@@ -37,6 +60,7 @@ impl SceCommand for SceCommandTeam {
             return;
         }
         self.waits.clear();
+        self.camera = None;
         let leader_id = state.global_state().role_controlled();
         let Some(leader) = scene_manager.get_resolved_role(state, leader_id) else {
             return;
@@ -49,6 +73,7 @@ impl SceCommand for SceCommandTeam {
         let position = leader.transform().borrow().position();
         let forward = leader_role.horizontal_facing();
         let layer = leader_role.nav_layer();
+        let scene = scene_manager.scn_scene();
         let members: Vec<_> = state
             .global_state()
             .persistent_state()
@@ -66,21 +91,39 @@ impl SceCommand for SceCommandTeam {
                 continue;
             };
             let controller = owner.inner::<RoleController>();
-            if !self.open && !controller.is_active() {
+            if !self.open && !self.advanced && !controller.is_active() {
                 continue;
             }
             controller.set_nav_layer(layer);
-            if self.open {
+            if self.open || self.advanced {
                 controller.set_native_presence(1);
-                let start = Vec3::sub(&position, &Vec3::scalar_mul(12., &forward));
+                let start = if self.open {
+                    Vec3::sub(&position, &Vec3::scalar_mul(12., &forward))
+                } else {
+                    team_target(game, role, position, forward, 2.)
+                };
                 entity.transform().borrow_mut().set_position(&start);
                 controller.sync_external_position(start);
             }
-            let target = if self.open {
-                team_target(game, role, position, forward)
+            let mut target = if self.open {
+                team_target(
+                    game,
+                    role,
+                    position,
+                    forward,
+                    if self.advanced { -3. } else { 1. },
+                )
             } else {
                 position
             };
+            if self.advanced
+                && self.open
+                && let Some(scene) = &scene
+            {
+                target.y = scene
+                    .inner::<crate::openpal3::scene::ScnScene>()
+                    .team_ground_height(layer, target);
+            }
             if let Err(error) = controller.start_team_movement(target) {
                 log::warn!("PAL3 TeamOpen/TeamClose role {role}: {error:#}");
                 continue;
@@ -89,11 +132,19 @@ impl SceCommand for SceCommandTeam {
             wait.attach(owner);
             self.waits.push(wait);
         }
+        if self.advanced
+            && !self.waits.is_empty()
+            && let Some(scene) = scene
+        {
+            let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
+            self.camera = Some((position, scene.camera_distance(position)));
+            scene.set_camera_distance(position, 600.);
+        }
     }
 
     fn update(
         &mut self,
-        _scene_manager: ComRc<ISceneManager>,
+        scene_manager: ComRc<ISceneManager>,
         _ui: &Ui,
         state: &mut SceState,
         _delta_sec: f32,
@@ -106,17 +157,21 @@ impl SceCommand for SceCommandTeam {
                         .fast_forward_script_movement();
                 }
             }
+            self.restore_camera(&scene_manager);
             return true;
         }
         let mut complete = true;
         for wait in &mut self.waits {
             complete &= wait.poll();
         }
+        if complete {
+            self.restore_camera(&scene_manager);
+        }
         complete
     }
 }
 
-fn team_target(game: GameType, role: i32, position: Vec3, forward: Vec3) -> Vec3 {
+fn team_target(game: GameType, role: i32, position: Vec3, forward: Vec3, scale: f32) -> Vec3 {
     let offsets = if game == GameType::PAL3A {
         [
             (45.59, -67.31),
@@ -140,7 +195,10 @@ fn team_target(game: GameType, role: i32, position: Vec3, forward: Vec3) -> Vec3
     let right = Vec3::new(-forward.z, 0., forward.x);
     Vec3::add(
         &position,
-        &Vec3::add(&Vec3::scalar_mul(x, &right), &Vec3::scalar_mul(z, &forward)),
+        &Vec3::add(
+            &Vec3::scalar_mul(x * scale, &right),
+            &Vec3::scalar_mul(z * scale, &forward),
+        ),
     )
 }
 
@@ -155,18 +213,24 @@ mod tests {
             (GameType::PAL3, [-42.37, -32.08]),
             (GameType::PAL3A, [-18.37, -62.08]),
         ] {
-            let target = team_target(game, 1, leader, Vec3::FRONT);
+            let target = team_target(game, 1, leader, Vec3::FRONT, 1.);
             assert!((target.x - (leader.x + expected[0])).abs() < 0.001);
             assert_eq!(target.y, leader.y);
             assert!((target.z - (leader.z - expected[1])).abs() < 0.001);
-            let target = team_target(game, 1, leader, Vec3::EAST);
+            let target = team_target(game, 1, leader, Vec3::EAST, 1.);
             assert!((target.x - (leader.x + expected[1])).abs() < 0.001);
             assert!((target.z - (leader.z + expected[0])).abs() < 0.001);
-            let unchanged = team_target(game, -1, leader, Vec3::FRONT);
+            let unchanged = team_target(game, -1, leader, Vec3::FRONT, 1.);
             assert_eq!(
                 (unchanged.x, unchanged.y, unchanged.z),
                 (leader.x, leader.y, leader.z)
             );
+            let open = team_target(game, 1, leader, Vec3::FRONT, -3.);
+            assert!((open.x - (leader.x - 3. * expected[0])).abs() < 0.001);
+            assert!((open.z - (leader.z + 3. * expected[1])).abs() < 0.001);
+            let close = team_target(game, 1, leader, Vec3::FRONT, 2.);
+            assert!((close.x - (leader.x + 2. * expected[0])).abs() < 0.001);
+            assert!((close.z - (leader.z - 2. * expected[1])).abs() < 0.001);
         }
     }
 }

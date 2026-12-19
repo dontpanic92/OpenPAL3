@@ -1464,11 +1464,11 @@ impl SceProcContext {
             }
             211 => {
                 // TeamOpenA
-                nop_command!(self, TeamOpenA)
+                Some(Box::new(SceCommandTeam::new_advanced(true)))
             }
             212 => {
                 // TeamCloseA
-                nop_command!(self, TeamCloseA)
+                Some(Box::new(SceCommandTeam::new_advanced(false)))
             }
             214 => {
                 // RoleMovTo
@@ -1566,12 +1566,57 @@ mod assignment_tests {
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
 
     #[test]
+    fn team_variants_decode_for_both_titles() {
+        for pal3a in [false, true] {
+            for (opcode, open, advanced) in [
+                (25, true, false),
+                (26, false, false),
+                (211, true, true),
+                (212, false, true),
+            ] {
+                let sce = Rc::new(SceFile {
+                    proc_num: 1,
+                    proc_headers: vec![SceProcHeader {
+                        id: 1,
+                        offset: 0,
+                        name: "team".into(),
+                    }],
+                    procs: HashMap::from([(
+                        1,
+                        SceProc {
+                            id: 1,
+                            name: "team".into(),
+                            local_vars: vec![],
+                            inst: [opcode, 0, 0, 0].to_vec(),
+                        },
+                    )]),
+                });
+                let mut context = SceProcContext::new_from_id(sce, 1);
+                if !pal3a {
+                    context.enable_native_pal3();
+                }
+                let command = context.decode_next_cmd(pal3a).unwrap();
+                assert_eq!(
+                    command.debug(),
+                    format!(
+                        "SceCommandTeam {{ open: {open}, advanced: {advanced}, waits: [], camera: None }}"
+                    )
+                );
+                assert!(command.blocks_script());
+                assert!(context.proc_completed());
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
     fn shipped_team_commands_decode_for_both_titles() {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;
         for (variable, pal3a, path, proc, opcode) in [
             ("PAL3_ASSET_PATH", false, "/scene/m22/m22.sce", 1001, 25),
             ("PAL3_ASSET_PATH", false, "/scene/m22/m22.sce", 1001, 26),
+            ("PAL3_ASSET_PATH", false, "/scene/m11/m11.sce", 2030, 211),
+            ("PAL3_ASSET_PATH", false, "/scene/Q08/Q08.sce", 2027, 212),
             ("PAL3A_ASSET_PATH", true, "/scene/sce/Sce/m12.sce", 2001, 25),
             ("PAL3A_ASSET_PATH", true, "/scene/sce/Sce/m10.sce", 2001, 26),
         ] {
@@ -1594,7 +1639,11 @@ mod assignment_tests {
                 if current == opcode {
                     assert_eq!(
                         command.debug(),
-                        format!("SceCommandTeam {{ open: {}, waits: [] }}", opcode == 25)
+                        format!(
+                            "SceCommandTeam {{ open: {}, advanced: {}, waits: [], camera: None }}",
+                            matches!(opcode, 25 | 211),
+                            matches!(opcode, 211 | 212),
+                        )
                     );
                     found = true;
                     break;

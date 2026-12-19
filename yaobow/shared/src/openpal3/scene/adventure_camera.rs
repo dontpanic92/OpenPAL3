@@ -80,6 +80,14 @@ impl AdventureCamera {
         self.following = following;
     }
 
+    pub(super) fn distance(&self) -> f32 {
+        self.pose.distance
+    }
+
+    pub(super) fn set_distance(&mut self, distance: f32) {
+        self.pose.distance = distance;
+    }
+
     pub(super) fn is_following(&self) -> bool {
         self.following
     }
@@ -335,6 +343,21 @@ impl AdventureCameraPose {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_camera_distance_changes_without_replacing_the_pose() {
+        let mut camera = AdventureCamera::new(Vec3::new(10., 20., 30.), false);
+        let initial = camera.pose();
+        camera.set_distance(600.);
+        assert_eq!(camera.distance(), 600.);
+        assert_eq!(camera.pose().target.x, initial.target.x);
+        assert_eq!(camera.pose().target.y, initial.target.y);
+        assert_eq!(camera.pose().target.z, initial.target.z);
+        assert_eq!(camera.pose().yaw, initial.yaw);
+        assert_eq!(camera.pose().pitch, initial.pitch);
+        camera.set_distance(initial.distance);
+        assert_eq!(camera.distance(), initial.distance);
+    }
     use radiance::scene::CoreEntity;
 
     fn focus_entity(position: Vec3) -> ComRc<IEntity> {
