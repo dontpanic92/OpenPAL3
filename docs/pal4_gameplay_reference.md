@@ -8531,8 +8531,10 @@ view, and separation between two casts from the same actor using the
 same effect. This is cast-level isolation, not yet a reproduction of
 the native per-target callback or end-of-action lifecycle.
 
-`SlowMotionTask` reads an unclamped float (default 0) and dispatches
-only from Start (`0x00623180`, reader `0x006231f0`). The CameraObject
+`SlowMotionTask` accepts signed integers and floats, storing an unclamped
+float (default 0). Targeted emulation of the reader (`0x006231f0`)
+confirmed both input types with property lookup substituted. The task
+dispatches only from Start (`0x00623180`). The CameraObject
 adapter (`0x00607f80`) forwards an object-name/ID pair and the scale to
 its owning group even when the camera is inactive. Both battle group
 vtables select `0x0053dc40`, which ignores the pair and writes the

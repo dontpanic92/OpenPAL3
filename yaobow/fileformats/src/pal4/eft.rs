@@ -989,7 +989,7 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             range: prop_native_f32(node, "Attr_Task_Wobble_Range", 0.0),
         },
         "SlowMotionTask" => EftTaskKind::SlowMotion {
-            scale_time: prop_f32(node, "Attr_Task_SlowMotion_ScaleTime", 0.0),
+            scale_time: prop_native_f32(node, "Attr_Task_SlowMotion_ScaleTime", 0.0),
         },
         "TrackTask" => {
             let points: Vec<_> = node
@@ -3000,6 +3000,8 @@ mod tests {
     fn slow_motion_defaults_to_zero_and_preserves_the_authored_scale() {
         for (properties, expected) in [
             (vec![], 0.0),
+            (vec![integer("Attr_Task_SlowMotion_ScaleTime", 2)], 2.0),
+            (vec![integer("Attr_Task_SlowMotion_ScaleTime", -2)], -2.0),
             (
                 vec![float_prop("Attr_Task_SlowMotion_ScaleTime", 0.04)],
                 0.04,
