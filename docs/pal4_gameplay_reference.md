@@ -8409,8 +8409,19 @@ effect texture directories and uses an opaque white sample when neither
 has the texture, preserving vertex color without an artificial glow.
 The local 499-EFT corpus has one unresolved distinct Billboard texture
 property across `H_B14_X02`, `H_XS011` and `H_XS018`. The regression checks
-a missing texture and the shipped `CA43` texture. This
-does not change the texture policy for other object classes.
+a missing texture and the shipped `CA43` texture.
+
+Standard particle objects use the same two texture lookup stages
+(`0x00612fdd`, `0x00613007`). A native dispatch probe with RenderWare
+allocation substituted confirmed that the atomic path (`0x006453c0`)
+still creates its draw object on a miss and only binds the texture
+if present. The two per-particle quad paths (`0x006454c0`) pass the
+nullable texture to the common quad builder. Combat now resolves
+particle textures in both directories and uses the untextured sample
+on a miss rather than radial glow. All 99 distinct authored particle
+texture paths resolve in the local EFT corpus; the regression includes
+the shipped `H_077` texture. Particle simulation and bounded world
+admission are unchanged.
 
 Billboards and SequenceAnim share this frame writer. It uses
 `inverse(object_world) * object_local` in native row-vector order to

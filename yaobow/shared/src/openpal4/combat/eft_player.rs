@@ -1449,7 +1449,7 @@ impl EftCombatPlayer {
                 EftObjectKind::Particle(p) => {
                     let cap = p.max_prt.max(0) as usize;
                     let emitter_plane = PointParticleFacing::uses_emitter_plane(p);
-                    let ent = build_eft_quad_entity_with_fallback(
+                    let ent = build_texturable_eft_quad_entity(
                         loader,
                         scene,
                         &p.texture,
@@ -1467,21 +1467,17 @@ impl EftCombatPlayer {
                 }
                 EftObjectKind::Billboard(b) => {
                     let cap = 1 + rump_capacity();
-                    #[cfg(not(vita))]
-                    let entity = Some(build_eft_quad_entity(
+                    let ent = build_texturable_eft_quad_entity(
                         loader,
                         scene,
                         &b.texture,
-                        load_billboard_texture(loader, &b.texture),
                         b.alpha_blend,
                         cap,
                         false,
                         CullMode::None,
                         true,
-                    ));
-                    #[cfg(vita)]
-                    let entity = None;
-                    (entity, cap)
+                    );
+                    (ent, cap)
                 }
                 EftObjectKind::Cylinder(c) => {
                     let segments = cylinder_quad_count(c);
@@ -3785,7 +3781,7 @@ fn unlocked_camera_pose(eye: Vec3, rotation: Vec3, parent: &Mat44, distance: f32
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_eft_quad_entity_with_fallback(
+fn build_texturable_eft_quad_entity(
     loader: &AssetLoader,
     scene: &ComRc<IScene>,
     texture_rel: &str,
@@ -3811,7 +3807,7 @@ fn build_eft_quad_entity_with_fallback(
     }
     #[cfg(not(vita))]
     {
-        let (texture, _) = load_eft_texture_with_dims(loader, texture_rel);
+        let texture = load_eft_texture_or_untextured(loader, texture_rel);
         Some(build_eft_quad_entity(
             loader,
             scene,
@@ -3994,7 +3990,7 @@ fn resolve_eft_texture(
 }
 
 #[cfg(not(vita))]
-fn load_billboard_texture(
+fn load_eft_texture_or_untextured(
     loader: &AssetLoader,
     texture_rel: &str,
 ) -> std::sync::Arc<radiance::rendering::TextureDef> {
@@ -4008,30 +4004,6 @@ fn untextured_eft_material_sample() -> std::sync::Arc<radiance::rendering::Textu
     TextureStore::get_or_update_straight("pal4-combat:eft_untextured", || {
         Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
     })
-}
-
-fn load_eft_texture_with_dims(
-    loader: &AssetLoader,
-    texture_rel: &str,
-) -> (std::sync::Arc<radiance::rendering::TextureDef>, (u32, u32)) {
-    if let Some(texture) = try_load_eft_texture(loader, "/gamedata/effect/tex", texture_rel) {
-        return texture;
-    }
-    // Soft radial glow fallback texture (32x32) when an .eft references a missing texture.
-    let tex = TextureStore::get_or_update_straight("pal4-combat:eft_radial_glow", || {
-        let mut img = image::RgbaImage::new(32, 32);
-        for y in 0..32u32 {
-            for x in 0..32u32 {
-                let dx = (x as f32 + 0.5) / 16.0 - 1.0;
-                let dy = (y as f32 + 0.5) / 16.0 - 1.0;
-                let r = (dx * dx + dy * dy).sqrt().clamp(0.0, 1.0);
-                let a = ((1.0 - r).powi(2) * 255.0).round() as u8;
-                img.put_pixel(x, y, image::Rgba([255, 255, 255, a]));
-            }
-        }
-        Some(img)
-    });
-    (tex, (32, 32))
 }
 
 fn pack_argb_f32(rgba: [f32; 4]) -> u32 {
@@ -10231,13 +10203,16 @@ mod tests {
 
     #[cfg(not(vita))]
     #[test]
-    #[ignore = "requires extracted original Billboard assets; set PAL4_ASSET_ROOT"]
-    fn eft_billboard_uses_shipped_texture_or_untextured_material() {
+    #[ignore = "requires extracted original Billboard and particle assets; set PAL4_ASSET_ROOT"]
+    fn eft_billboard_and_particle_use_shipped_texture_or_untextured_material() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
 
         fn find_texture<'a>(effect: &'a EftEffect, needle: &str) -> Option<&'a str> {
             effect.objects.iter().find_map(|object| match &object.kind {
                 EftObjectKind::Billboard(spec) if spec.texture.contains(needle) => {
+                    Some(spec.texture.as_str())
+                }
+                EftObjectKind::Particle(spec) if spec.texture.contains(needle) => {
                     Some(spec.texture.as_str())
                 }
                 EftObjectKind::SubEffect(sub) => find_texture(sub.effect.as_ref()?, needle),
@@ -10251,19 +10226,24 @@ mod tests {
             mini_fs::MiniFs::new(false)
                 .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&dir)),
         );
-        let texture = load_billboard_texture(&loader, "missing-billboard.dds");
+        let texture = load_eft_texture_or_untextured(&loader, "missing-effect.dds");
         texture.with_image(|image| {
             let image = image.unwrap();
             assert_eq!(image.dimensions(), (1, 1));
             assert_eq!(image.get_pixel(0, 0).0, [255; 4]);
         });
 
-        let resolved = loader.load_effect_script("CA43").unwrap();
-        let texture = load_billboard_texture(
-            &loader,
-            find_texture(&resolved, "FlareBrightOrange2.1").unwrap(),
-        );
-        assert!(texture.name().ends_with("FlareBrightOrange2.1.dds"));
+        for (effect, name) in [("CA43", "FlareBrightOrange2.1"), ("H_077", "smoke 1")] {
+            let effect = loader.load_effect_script(effect).unwrap();
+            let authored = find_texture(&effect, name).unwrap();
+            let texture = load_eft_texture_or_untextured(&loader, authored);
+            assert!(
+                texture
+                    .name()
+                    .to_ascii_lowercase()
+                    .ends_with(&format!("{}.dds", name.to_ascii_lowercase()))
+            );
+        }
     }
 
     #[test]
