@@ -121,7 +121,11 @@ impl IComponentImpl for ScnScene {
         *self.script_mutable_navigation.borrow_mut() = None;
     }
 
-    fn on_updating(&self, _delta_sec: f32) {}
+    fn on_updating(&self, _delta_sec: f32) {
+        if self.asset_mgr.game().is_pal3_family() {
+            self.step_role_overlap();
+        }
+    }
 }
 
 impl ScnScene {
@@ -4544,6 +4548,56 @@ impl ScnScene {
             .collect()
     }
 
+    fn step_role_overlap(&self) {
+        if !self.nav.native {
+            return;
+        }
+        let entities = self.role_entities();
+        for (index, entity) in entities.iter().enumerate() {
+            let Some(owner) = RoleController::get_role_controller(entity.clone()) else {
+                continue;
+            };
+            let role = owner.inner::<RoleController>();
+            if !role.is_active() || role.script_overlap().is_some_and(|value| value != 0) {
+                continue;
+            }
+            for other in &entities[index + 1..] {
+                let Some(other_owner) = RoleController::get_role_controller(other.clone()) else {
+                    continue;
+                };
+                let other_role = other_owner.inner::<RoleController>();
+                if !other_role.is_active()
+                    || other_role.script_overlap().is_some_and(|value| value != 0)
+                    || (role.script_overlap().is_none() && other_role.script_overlap().is_none())
+                {
+                    continue;
+                }
+                let layer = role.nav_layer();
+                if layer != other_role.nav_layer() {
+                    continue;
+                }
+                let position = entity.transform().borrow().position();
+                let other_position = other.transform().borrow().position();
+                let Some(target) = role_overlap_target(
+                    position,
+                    other_position,
+                    role.encounter_radius(),
+                    other_role.encounter_radius(),
+                ) else {
+                    continue;
+                };
+                if self
+                    .nav
+                    .role_cell(layer, &target)
+                    .and_then(|(x, z)| self.nav.get(layer, x, z))
+                    .is_some_and(|point| point.distance_to_border >= 2)
+                {
+                    role.place_script_position(target);
+                }
+            }
+        }
+    }
+
     /// Advance ambient NPC patrols by `delta_sec`. Only roles that were given a
     /// patrol path at load time (non-scripted townsfolk) move; scripted roles
     /// are untouched. Movement is ground-snapped via the role's nav layer.
@@ -6513,6 +6567,18 @@ impl ScriptFollowPlanner for SceneScriptFollowPlanner {
             .collect();
         Ok(ScriptFollowPath::Route(ScriptRoute::new(&waypoints)?))
     }
+}
+
+fn role_overlap_target(a: Vec3, b: Vec3, radius_a: f32, radius_b: f32) -> Option<Vec3> {
+    let delta = Vec3::sub(&a, &b);
+    let distance = delta.norm();
+    let radius = radius_a + radius_b;
+    if !distance.is_finite() || distance <= f32::EPSILON || !radius.is_finite() || distance > radius
+    {
+        return None;
+    }
+    let factor = (radius * 1.1 - distance) / distance;
+    Some(Vec3::add(&a, &Vec3::scalar_mul(factor, &delta)))
 }
 
 #[cfg(test)]

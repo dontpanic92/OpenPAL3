@@ -1719,6 +1719,41 @@ fn team_movement_requests_owned_straight_work_for_both_titles() {
 }
 
 #[test]
+fn scripted_role_scale_eases_for_two_seconds_and_overlap_is_explicit_for_both_titles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let entity = CoreEntity::create("role-scale".into(), true);
+        let (controller, _) = fixture_for_game(entity.clone(), game);
+        let role = controller.inner::<RoleController>();
+        let scale = || {
+            let m = *entity.transform().borrow().matrix();
+            (m[0][0] * m[0][0] + m[1][0] * m[1][0] + m[2][0] * m[2][0]).sqrt()
+        };
+        assert_eq!(role.script_overlap(), None);
+        role.set_script_overlap(1);
+        assert_eq!(role.script_overlap(), Some(1));
+        role.set_script_overlap(0);
+        assert_eq!(role.script_overlap(), Some(0));
+        assert!(!role.start_script_scale(f32::NAN));
+        assert!(role.start_script_scale(2.));
+        role.on_updating(1.);
+        assert!((scale() - 1.5).abs() < 0.001);
+        role.on_updating(1.);
+        assert!((scale() - 2.).abs() < 0.001);
+        role.set_native_yaw(90.);
+        assert!((scale() - 2.).abs() < 0.001);
+        assert!(role.start_script_scale(1.));
+        role.on_updating(2.);
+        assert!((scale() - 1.).abs() < 0.001);
+        assert!(role.start_script_scale(0.));
+        role.on_updating(2.);
+        assert_eq!(scale(), 0.);
+        assert!(role.start_script_scale(1.));
+        role.on_updating(2.);
+        assert!((scale() - 1.).abs() < 0.001);
+    }
+}
+
+#[test]
 fn unloading_releases_follow_navigation_and_invalidates_retained_role_for_both_titles() {
     use super::super::script_movement::TestFollowPlanner;
     use crate::openpal3::combat::lifecycle::BattleReturn;

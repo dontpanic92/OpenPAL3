@@ -546,6 +546,9 @@ offsets at `-3×` and `2×`: open starts behind the leader and moves to the
 spread positions; close starts at the spread positions and moves back to the
 leader. The A variants set camera distance to 600 until movement completes.
 All four wait for the issued role movements.
+`RoleScale` (206) now eases a role's uniform model scale over two seconds in
+both titles. `RoleOverlap` (205) stores the native collision flag; an explicit
+zero enables separation for that role, while a nonzero value suppresses it.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

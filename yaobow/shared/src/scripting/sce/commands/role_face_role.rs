@@ -1,4 +1,4 @@
-use crate::openpal3::directors::SceneManagerExtensions;
+use crate::openpal3::{directors::SceneManagerExtensions, scene::RoleController};
 use crate::scripting::sce::{SceCommand, SceState};
 
 use crosscom::ComRc;
@@ -37,16 +37,16 @@ impl SceCommand for SceCommandRoleFaceRole {
             return true;
         }
 
-        scene_manager
-            .get_resolved_role(state, self.role_id)
-            .unwrap()
-            .transform()
-            .borrow_mut()
-            .look_at(&Vec3::new(
+        if let Some(entity) = scene_manager.get_resolved_role(state, self.role_id) {
+            entity.transform().borrow_mut().look_at(&Vec3::new(
                 target_position.unwrap().x,
                 position.unwrap().y,
                 target_position.unwrap().z,
             ));
+            if let Some(owner) = RoleController::get_role_controller(entity) {
+                owner.inner::<RoleController>().reapply_script_scale();
+            }
+        }
         true
     }
 }

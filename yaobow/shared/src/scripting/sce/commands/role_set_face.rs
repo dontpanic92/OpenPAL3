@@ -21,11 +21,12 @@ impl SceCommand for SceCommandRoleSetFace {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        scene_manager.resolve_role_mut_do(state, self.role_id, |e, _r| {
+        scene_manager.resolve_role_mut_do(state, self.role_id, |e, role| {
             let position = e.transform().borrow().position();
             let target = Vec3::add(&position, &self.face_to);
 
             e.transform().borrow_mut().look_at(&target);
+            role.reapply_script_scale();
         });
         true
     }

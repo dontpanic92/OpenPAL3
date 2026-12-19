@@ -48,6 +48,13 @@ pub enum RoleState {
     Running,
 }
 
+#[derive(Clone, Copy)]
+struct ScriptScale {
+    from: f32,
+    target: f32,
+    elapsed: f32,
+}
+
 pub fn create_mv3_entity(
     asset_mgr: Rc<AssetManager>,
     role_name: &str,
@@ -142,6 +149,11 @@ pub struct RoleController {
     script_pose: Cell<Option<ScriptMotionPose>>,
     script_kind: Cell<u8>,
     script_walk_speed_override: Cell<u32>,
+    script_scale: Cell<f32>,
+    script_scale_work: Cell<Option<ScriptScale>>,
+    script_scale_applied: Cell<bool>,
+    script_scale_basis: Cell<Option<[[f32; 3]; 3]>>,
+    script_overlap: Cell<Option<i32>>,
     // Native role+4f8 pending deactivation set by SCE 201 (RolePathOut).
     script_pending_removal: Cell<bool>,
     // Native [ecx + 0x4f4] (authored ScnRole::dw58); mode 3 skips non-presence restore.
@@ -253,6 +265,11 @@ impl RoleController {
             script_pose: Cell::new(None),
             script_kind: Cell::new(0),
             script_walk_speed_override: Cell::new(0),
+            script_scale: Cell::new(1.),
+            script_scale_work: Cell::new(None),
+            script_scale_applied: Cell::new(false),
+            script_scale_basis: Cell::new(None),
+            script_overlap: Cell::new(None),
             script_pending_removal: Cell::new(false),
             native_movement_mode: Cell::new(0),
             player_slide_direction: Cell::new(Vec3::new_zeros()),
@@ -559,6 +576,76 @@ impl RoleController {
             .set_position(&pos)
             .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::PI - yaw_deg.to_radians());
         *self.entity.transform().borrow_mut() = transform;
+        self.reapply_script_scale();
+    }
+
+    pub(crate) fn set_script_overlap(&self, value: i32) {
+        self.script_overlap.set(Some(value));
+    }
+
+    pub(crate) fn script_overlap(&self) -> Option<i32> {
+        self.script_overlap.get()
+    }
+
+    pub(crate) fn start_script_scale(&self, target: f32) -> bool {
+        if !target.is_finite() {
+            return false;
+        }
+        self.script_scale_applied.set(true);
+        self.script_scale_work.set(Some(ScriptScale {
+            from: self.script_scale.get(),
+            target,
+            elapsed: 0.,
+        }));
+        true
+    }
+
+    fn advance_script_scale(&self, delta: f32) {
+        let Some(mut work) = self.script_scale_work.get() else {
+            self.reapply_script_scale();
+            return;
+        };
+        work.elapsed = (work.elapsed + delta.max(0.)).min(2.);
+        let t = work.elapsed / 2.;
+        let eased = (1. - (f64::from(t) * std::f64::consts::PI).cos()) * 0.5;
+        let scale = if t >= 1. {
+            work.target
+        } else {
+            (f64::from(work.from) * (1. - eased) + f64::from(work.target) * eased) as f32
+        };
+        self.script_scale.set(scale);
+        self.reapply_script_scale();
+        self.script_scale_work.set((t < 1.).then_some(work));
+    }
+
+    pub(crate) fn reapply_script_scale(&self) {
+        let scale = self.script_scale.get();
+        if !self.script_scale_applied.get() {
+            return;
+        }
+        let transform = self.entity.transform();
+        let mut transform = transform.borrow_mut();
+        let mut matrix = *transform.matrix();
+        let mut basis =
+            self.script_scale_basis
+                .get()
+                .unwrap_or([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+        for column in 0..3 {
+            let length = (matrix[0][column] * matrix[0][column]
+                + matrix[1][column] * matrix[1][column]
+                + matrix[2][column] * matrix[2][column])
+                .sqrt();
+            if length > f32::EPSILON && length.is_finite() {
+                for row in 0..3 {
+                    basis[column][row] = matrix[row][column] / length;
+                }
+            }
+            for row in 0..3 {
+                matrix[row][column] = basis[column][row] * scale;
+            }
+        }
+        self.script_scale_basis.set(Some(basis));
+        transform.set_matrix(matrix);
     }
 
     /// Native `0x41bc30`: captures 28-byte current-scene role state.
@@ -801,6 +888,7 @@ impl RoleController {
                 Vec3::new(target.x, pos.y, target.z)
             };
             self.entity.transform().borrow_mut().look_at(&look_at);
+            self.reapply_script_scale();
             self.script_facing_reversed.set(Some(mode == 3));
         }
         let target_state = if mode == 2 {
@@ -1284,6 +1372,7 @@ impl RoleController {
             .transform()
             .borrow_mut()
             .look_at(&Vec3::add(&position, &facing));
+        self.reapply_script_scale();
     }
 
     fn clear_script_action(&self) {
@@ -1650,6 +1739,9 @@ impl IComponentImpl for RoleController {
     }
 
     fn on_updating(&self, delta_sec: f32) -> crosscom::Void {
+        if self.asset_mgr.game().is_pal3_family() {
+            self.advance_script_scale(delta_sec);
+        }
         if self.is_active() {
             let native = {
                 let mut action = self.script_action.borrow_mut();

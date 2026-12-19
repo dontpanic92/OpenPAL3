@@ -6,6 +6,48 @@ use radiance::{
     scene::{CoreEntity, CoreScene},
 };
 
+#[test]
+fn role_overlap_separates_same_layer_roles_without_reversing_them() {
+    let a = Vec3::new(10., 0., 0.);
+    let b = Vec3::new(0., 0., 0.);
+    let target = role_overlap_target(a, b, 5., 5.).unwrap();
+    assert!((target.x - 11.).abs() < 0.001);
+    assert_eq!((target.y, target.z), (0., 0.));
+    assert!(role_overlap_target(a, b, 4., 4.).is_none());
+    assert!(role_overlap_target(a, a, 5., 5.).is_none());
+}
+
+#[test]
+fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = fixture(game);
+        scene.nav = Rc::new(player_navigation_fixture(
+            (0., 0.),
+            (0, 0, 4, 4),
+            (8, 2, 8, 2),
+            0.,
+            0,
+        ));
+        for (entity, owner) in &actors {
+            let role = owner.inner::<RoleController>();
+            role.set_script_height_navigation(scene.nav.clone());
+            role.set_native_presence(1);
+            entity.transform().borrow_mut().set_position(&Vec3::new(60., 1., 60.));
+        }
+        let (first, owner) = &actors[0];
+        let role = owner.inner::<RoleController>();
+        actors[1].0.transform().borrow_mut().set_position(&Vec3::new(65., 1., 60.));
+        scene.step_role_overlap();
+        assert_eq!(first.transform().borrow().position().x, 60.);
+        role.set_script_overlap(1);
+        scene.step_role_overlap();
+        assert_eq!(first.transform().borrow().position().x, 60.);
+        role.set_script_overlap(0);
+        scene.step_role_overlap();
+        assert!(first.transform().borrow().position().x < 60.);
+    }
+}
+
 #[cfg(not(vita))]
 mod emitter_tests {
     use super::*;

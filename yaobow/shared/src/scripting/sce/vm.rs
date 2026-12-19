@@ -1435,11 +1435,11 @@ impl SceProcContext {
             }
             205 => {
                 // RoleOverlap
-                nop_command!(self, RoleOverlap, i32, i32)
+                command!(self, SceCommandRoleOverlap, role_id: i32, value: i32)
             }
             206 => {
                 // RoleScale
-                nop_command!(self, RoleScale, i32, f32)
+                command!(self, SceCommandRoleScale, role_id: i32, scale: f32)
             }
             207 => {
                 // RoleActAutoStand
@@ -1605,6 +1605,109 @@ mod assignment_tests {
                 assert!(command.blocks_script());
                 assert!(context.proc_completed());
             }
+        }
+    }
+
+    #[test]
+    fn role_scale_and_overlap_decode_for_both_titles() {
+        for pal3a in [false, true] {
+            for (opcode, value, expected) in [
+                (205, 1u32, "SceCommandRoleOverlap { role_id: 2, value: 1 }"),
+                (
+                    206,
+                    0.5_f32.to_bits(),
+                    "SceCommandRoleScale { role_id: 2, scale: 0.5 }",
+                ),
+            ] {
+                let mut inst = vec![opcode, 0, 0, 0];
+                inst.extend(value.to_le_bytes());
+                inst.extend(2u32.to_le_bytes());
+                let sce = Rc::new(SceFile {
+                    proc_num: 1,
+                    proc_headers: vec![SceProcHeader {
+                        id: 1,
+                        offset: 0,
+                        name: "role".into(),
+                    }],
+                    procs: HashMap::from([(
+                        1,
+                        SceProc {
+                            id: 1,
+                            name: "role".into(),
+                            local_vars: vec![],
+                            inst,
+                        },
+                    )]),
+                });
+                let mut context = SceProcContext::new_from_id(sce, 1);
+                if !pal3a {
+                    context.enable_native_pal3();
+                }
+                let command = context.decode_next_cmd(pal3a).unwrap();
+                assert_eq!(command.debug(), expected);
+                assert!(!command.blocks_script());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_role_scale_and_overlap_decode_for_both_titles() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        for (variable, pal3a, path, proc, offset, opcode) in [
+            (
+                "PAL3_ASSET_PATH",
+                false,
+                "/scene/m22/m22.sce",
+                1005,
+                46,
+                205,
+            ),
+            (
+                "PAL3_ASSET_PATH",
+                false,
+                "/scene/Q07/Q07.sce",
+                1302,
+                4640,
+                206,
+            ),
+            (
+                "PAL3A_ASSET_PATH",
+                true,
+                "/scene/sce/Sce/q04.sce",
+                1029,
+                1017,
+                205,
+            ),
+            (
+                "PAL3A_ASSET_PATH",
+                true,
+                "/scene/sce/Sce/q04.sce",
+                1029,
+                4238,
+                206,
+            ),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+            let sce = Rc::new(sce_load_from_file(&vfs, path));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            context.program_counter = offset;
+            let current = i16::from_le_bytes(
+                context.sce.procs[&proc].inst[offset..offset + 2]
+                    .try_into()
+                    .unwrap(),
+            );
+            assert_eq!(current, opcode, "{path} proc {proc} offset {offset}");
+            let command = context.decode_next_cmd(pal3a).unwrap();
+            let name = if opcode == 205 {
+                "SceCommandRoleOverlap"
+            } else {
+                "SceCommandRoleScale"
+            };
+            assert!(command.debug().starts_with(name), "{path} proc {proc}");
         }
     }
 
