@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn pal3a_selector_keeps_footprint_without_blocking_clear_terrain() {
+    use crate::{GameType, openpal3::scene::mechanism_tests::node};
+
+    let mut selector = node(1, 8, u16::MAX);
+    selector.position = Vec3::new(54., 0., 54.);
+    for (game, walkable) in [(GameType::PAL3, false), (GameType::PAL3A, true)] {
+        let mut clearances = vec![2; 64];
+        clearances[4 * 8 + 5] = 1;
+        let nav = ScriptInitialNavigation::new_with_global_switch(
+            std::slice::from_ref(&selector),
+            &[Some(ScriptLoadedModel {
+                kind: 2,
+                bounds: Some(ScriptPathBox {
+                    transform: radiance::math::Mat44::new_identity(),
+                    size: Vec3::new(48., 12., 48.),
+                }),
+            })],
+            vec![ScriptInitialLayer {
+                width: 8,
+                height: 8,
+                origin: (0., 0.),
+                clearances,
+            }],
+            ("m07", "1"),
+            game,
+            None,
+        )
+        .unwrap()
+        .to_mutable();
+        assert_eq!(nav.grid(0).unwrap().object_at((4, 4)), Some(0));
+        assert_eq!(nav.grid(0).unwrap().object_at((5, 4)), Some(0));
+        assert_eq!(
+            nav.cell(0, 4, 4).unwrap().walkable,
+            walkable,
+            "{}",
+            game.app_name()
+        );
+        assert!(!nav.cell(0, 5, 4).unwrap().walkable, "{}", game.app_name());
+    }
+}
+
+#[test]
 fn script_visibility_checks_endpoints_first_and_same_cell_twice() {
     let mut queries = vec![];
     assert!(!script_line_visible((0, 0), (2, 1), |position| {
@@ -219,6 +261,7 @@ fn native_initial_fixture_with_global_switch(
         &models,
         layers,
         scene,
+        crate::GameType::PAL3,
         global_switch_state,
     )
     .unwrap();
@@ -2047,6 +2090,7 @@ fn mutable_navigation_type37_model_switch_type23_fanout_and_direct_restore() {
         ],
         layers,
         ("fixture", "x"),
+        crate::GameType::PAL3,
         Some(false),
     )
     .unwrap();

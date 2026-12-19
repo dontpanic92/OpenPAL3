@@ -7,12 +7,13 @@ const APEX_CLEARANCE: f32 = 50.;
 const MAX_RANGE: f32 = 168.;
 
 pub(super) fn capped_target(start: Vec3, target: Vec3) -> Vec3 {
-    let dx = target.x - start.x;
-    let dz = target.z - start.z;
-    let distance = dx.hypot(dz);
+    let displacement = Vec3::sub(&target, &start);
+    let distance = displacement.norm();
     if distance > MAX_RANGE {
-        let fraction = MAX_RANGE / distance;
-        Vec3::new(start.x + dx * fraction, 0., start.z + dz * fraction)
+        Vec3::add(
+            &start,
+            &Vec3::scalar_mul(MAX_RANGE / distance, &displacement),
+        )
     } else {
         target
     }
@@ -150,6 +151,18 @@ impl JumpFlight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elevation_limits_horizontal_reach_before_the_landing_cell_is_chosen() {
+        let start = Vec3::new(10., 20., 30.);
+        for height in [-140., 180.] {
+            let landing = capped_target(start, Vec3::new(130., height, 30.));
+            assert!((landing.x - 110.8).abs() < 0.001);
+            assert_eq!(landing.z, 30.);
+        }
+        let level = capped_target(start, Vec3::new(130., 20., 30.));
+        assert_eq!(level.x, 130.);
+    }
 
     #[test]
     fn landing_ray_skips_non_walkable_cells_but_respects_fences() {

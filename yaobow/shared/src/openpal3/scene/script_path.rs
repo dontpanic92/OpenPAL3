@@ -3,7 +3,7 @@ use radiance::math::Vec3;
 use std::collections::HashMap;
 
 use super::{ScriptObjectEvent, ScriptPathBox, ScriptPathFootprint, ScriptSwitchNavigation};
-use crate::openpal3::loaders::scn_loader::ScnNode;
+use crate::{GameType, openpal3::loaders::scn_loader::ScnNode};
 
 type Coord = (i32, i32);
 
@@ -376,7 +376,7 @@ impl ScriptInitialNavigation {
         layers: Vec<ScriptInitialLayer>,
         scene: (&str, &str),
     ) -> Result<Self> {
-        Self::new_with_global_switch(nodes, models, layers, scene, None)
+        Self::new_with_global_switch(nodes, models, layers, scene, GameType::PAL3, None)
     }
 
     pub(super) fn new_with_global_switch(
@@ -384,6 +384,7 @@ impl ScriptInitialNavigation {
         models: &[Option<ScriptLoadedModel>],
         layers: Vec<ScriptInitialLayer>,
         scene: (&str, &str),
+        game: GameType,
         global_switch_state: Option<bool>,
     ) -> Result<Self> {
         ensure!(
@@ -415,11 +416,20 @@ impl ScriptInitialNavigation {
                 let model = models[slot]
                     .as_ref()
                     .context("PAL3 object model loading is incomplete")?;
-                let plan = ScriptPathRegistration::initial_for_node_with_global_switch(
+                let mut plan = ScriptPathRegistration::initial_for_node_with_global_switch(
                     node,
                     global_switch_state,
                 )
                 .with_context(|| format!("PAL3 initial object slot {slot}"))?;
+                if game == GameType::PAL3A && plan.object.kind == 8 && plan.model_footprint {
+                    // PAL3A initial kind-8 registration sets +0x451 after publishing the footprint.
+                    plan.object.pass_state = true;
+                }
+                if game == GameType::PAL3A && plan.object.kind == 49 {
+                    plan.model_footprint = true;
+                    plan.trigger_rectangle = None;
+                    plan.object.pass_state = node.pal3a_moving_floor_initial_pass();
+                }
                 ensure!(
                     !(plan.object.kind == 24 && node.ladder_nav_coord1.1 == 1),
                     "PAL3 inventory-owned type24 activity is unbound at slot {slot}"
@@ -503,6 +513,8 @@ impl ScriptInitialNavigation {
                         predicate: obj.predicate,
                         layer: obj.layer,
                         position: obj.position,
+                        moving_floor_phase: (obj.predicate.kind == 49 && obj.footprint.is_some())
+                            .then_some(0),
                         yaw: obj.yaw,
                         model_kind: obj.model_kind,
                         model_box: obj.model_box.clone(),
@@ -520,6 +532,7 @@ pub struct ScriptMutableObject {
     pub predicate: ScriptPathObject,
     pub layer: usize,
     pub position: Vec3,
+    moving_floor_phase: Option<u32>,
     pub yaw: f32,
     pub model_kind: u32,
     pub model_box: Option<ScriptPathBox>,
@@ -547,6 +560,44 @@ impl ScriptMutableNavigation {
     pub(super) fn set_object_position(&mut self, slot: usize, position: Vec3) {
         if let Some(Some(object)) = self.objects.get_mut(slot) {
             object.position = position;
+        }
+    }
+
+    pub(super) fn update_moving_floor(
+        &mut self,
+        slot: usize,
+        phase: u32,
+        height: f32,
+        passable: bool,
+    ) {
+        if let Some(Some(object)) = self.objects.get_mut(slot)
+            && object.moving_floor_phase.is_some()
+        {
+            object.moving_floor_phase = Some(phase);
+            object.position.y = height;
+            object.predicate.pass_state = passable;
+        }
+    }
+
+    pub(super) fn moving_floor_height(
+        &self,
+        layer: usize,
+        cell: Coord,
+        raw_height: f32,
+    ) -> Option<f32> {
+        let slot = self.grid(layer)?.object_at(cell)?;
+        let object = self.object(usize::from(slot))?;
+        let phase = object.moving_floor_phase?;
+        if !object.predicate.pass_state {
+            Some(0.)
+        } else if phase % 2 == 1 {
+            Some(object.position.y)
+        } else {
+            Some(if self.cell(layer, cell.0, cell.1)?.clearance >= 2 {
+                raw_height
+            } else {
+                0.
+            })
         }
     }
 

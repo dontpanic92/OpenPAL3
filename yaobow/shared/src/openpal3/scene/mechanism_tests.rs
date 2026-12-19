@@ -5727,8 +5727,310 @@ fn shipped_sluice_object_moves_relocate_its_footprint_but_restore_only_its_pose(
 
 #[test]
 #[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_floor_switch_cuts_away_and_releases_control() {
+    use crate::{
+        GameType::PAL3A,
+        openpal3::{comdef::IScnSceneComponent, scene::RoleController},
+    };
+
+    let path = std::env::var("PAL3A_ASSET_PATH").unwrap();
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+        PAL3A,
+    ));
+    let root = assets.load_scn("m21", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let switch = scene.get_root_object(3).unwrap();
+    let floor = scene.get_root_object(17).unwrap();
+    let center = switch.transform().borrow().position();
+    let start = floor.transform().borrow().position();
+    let player = scene.get_role_entity(0).unwrap();
+    let controller = RoleController::get_role_controller(player.clone()).unwrap();
+    controller.inner::<RoleController>().set_active(true);
+    player.load();
+    let position = Vec3::new(center.x + 12., center.y, center.z);
+    controller
+        .inner::<RoleController>()
+        .place_script_position(position);
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+    scene.update_locked_camera(position, 1. / 60.);
+    let eye = || root.camera().transform().position();
+    let initial_eye = eye();
+    assert!(!scene.mechanism_input_locked());
+    assert_eq!(scene.interact_world(0, &position, 0), Some(None));
+    assert!(scene.mechanism_input_locked());
+
+    let mut dispatched = None;
+    let mut released = None;
+    let mut cutaway = false;
+    for frame in 1..=600 {
+        scene.update_mechanisms(1. / 60.);
+        player.update(1. / 60.);
+        let role_position = player.transform().borrow().position();
+        scene.update_locked_camera(role_position, 1. / 60.);
+        cutaway |= eye().x - initial_eye.x > 800.;
+        let y = floor.transform().borrow().position().y;
+        if y > start.y {
+            dispatched.get_or_insert(frame);
+        }
+        if !scene.mechanism_input_locked() {
+            released.get_or_insert(frame);
+        }
+    }
+    assert!(cutaway);
+    let delay = released.unwrap() - dispatched.unwrap();
+    assert!((88..=92).contains(&delay), "release delay: {delay} frames");
+    assert!((eye().x - initial_eye.x).abs() < 100.);
+    assert!((floor.transform().borrow().position().y - start.y - 60.).abs() < 0.001);
+    assert_ne!(scene.switch_state(3), 0);
+    assert_eq!(scene.interact_world(0, &position, 0), None);
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_collapse_trigger_dispatches_its_floor_chain_once() {
+    use crate::{GameType::PAL3A, openpal3::comdef::IScnSceneComponent};
+
+    let path = std::env::var("PAL3A_ASSET_PATH").unwrap();
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+        PAL3A,
+    ));
+    let root = assets.load_scn("m06", "2");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let contact = (150, 335);
+    {
+        let nav = scene.script_mutable_navigation().unwrap();
+        assert_eq!(nav.grid(0).unwrap().object_at(contact), Some(10));
+    }
+    let mut position = scene.nav().role_grid_position(0, contact).unwrap();
+    position.y += 1.;
+    bind_player_for_game(scene, position, 0, false, PAL3A);
+    let height = |id| {
+        scene
+            .get_root_object(id)
+            .unwrap()
+            .transform()
+            .borrow()
+            .position()
+            .y
+    };
+    let first = height(1);
+    let second = height(2);
+    assert_eq!(scene.update_mechanisms(0.1), vec![1309]);
+    assert!(height(1) < first);
+    assert_eq!(height(2), second);
+    assert_eq!(scene.test_nav_trigger(0, &position), None);
+    for _ in 0..14 {
+        assert!(scene.update_mechanisms(0.1).is_empty());
+    }
+    assert!(height(2) < second);
+    let mut saved = PersistentState::new("OpenPAL3A".into());
+    scene.snapshot_mechanisms(&mut saved);
+    assert_eq!(saved.mechanism_states("m06", "2").unwrap()[&11].remaining, 0);
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_moving_floor_updates_live_height_and_restores() {
+    use crate::{GameType::PAL3A, openpal3::comdef::IScnSceneComponent};
+
+    let path = std::env::var("PAL3A_ASSET_PATH").unwrap();
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+        PAL3A,
+    ));
+    let load = |name, sub_name| {
+        let root = assets.load_scn(name, sub_name);
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        component.on_loading();
+        let scene = component.query_interface::<IScnSceneComponent>().unwrap();
+        (root, scene)
+    };
+    let (_root, component) = load("m21", "1");
+    let scene = component.inner::<ScnScene>();
+    let model = scene.get_root_object(17).unwrap();
+    let start = model.transform().borrow().position();
+    let (x, z) = {
+        let nav = scene.script_mutable_navigation().unwrap();
+        let grid = nav.grid(0).unwrap();
+        let [x0, z0, x1, z1] = nav.object(16).unwrap().footprint.as_ref().unwrap().bounds;
+        (z0..=z1)
+            .flat_map(|z| (x0..=x1).map(move |x| (x, z)))
+            .find(|&(x, z)| {
+                grid.object_at((x, z)) == Some(16)
+                    && nav.cell(0, x, z).is_some_and(|cell| cell.walkable)
+            })
+            .expect("authored floor covers walkable terrain")
+    };
+    let ground = scene.nav().role_grid_position(0, (x, z)).unwrap();
+    let step = |scene: &ScnScene, y| {
+        scene.player_movement_target(
+            0,
+            Vec3::new(ground.x, y, ground.z),
+            Vec3::new(1., 0., 0.),
+            0.01,
+            Some(100.),
+            false,
+            None,
+        )
+    };
+    scene.trigger_mechanism(17);
+    for _ in 0..8 {
+        scene.update_mechanisms(0.125);
+    }
+    let mid = start.y + 20.;
+    assert!((model.transform().borrow().position().y - mid).abs() < 0.001);
+    assert!((scene.nav().role_ground_height(0, &ground) - mid).abs() < 0.001);
+    let mut active_save = PersistentState::new("OpenPAL3A".into());
+    scene.snapshot_mechanisms(&mut active_save);
+    let active_save = serde_json::from_slice(&serde_json::to_vec(&active_save).unwrap()).unwrap();
+    let (_active_root, active_component) = load("m21", "1");
+    let restored_active = active_component.inner::<ScnScene>();
+    restored_active.restore_mechanisms(&active_save);
+    restored_active.update_mechanisms(4.);
+    assert!((restored_active.nav().role_ground_height(0, &ground) - mid).abs() < 0.001);
+    restored_active.trigger_mechanism(17);
+    restored_active.update_mechanisms(4.);
+    assert!((restored_active.nav().role_ground_height(0, &ground) - mid).abs() < 0.001);
+    let mut resaved = PersistentState::new("OpenPAL3A".into());
+    restored_active.snapshot_mechanisms(&mut resaved);
+    let floor = &resaved.mechanism_states("m21", "1").unwrap()[&17];
+    assert_eq!(floor.remaining, 1);
+    assert_eq!(floor.moving_floor.as_ref().unwrap().phase, 1);
+    for _ in 0..16 {
+        scene.update_mechanisms(0.125);
+    }
+    let top = model.transform().borrow().position().y;
+    assert!((top - (start.y + 60.)).abs() < 0.001);
+    assert!((step(scene, top + 25.).unwrap().y - (top + 1.)).abs() < 0.001);
+    assert!(step(scene, top + 25.125).is_none());
+    scene.trigger_mechanism(17);
+    scene.update_mechanisms(1.);
+    assert_eq!(model.transform().borrow().position().y, top);
+
+    let mut saved = PersistentState::new("OpenPAL3A".into());
+    scene.snapshot_mechanisms(&mut saved);
+    let saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (_root, component) = load("m21", "1");
+    let restored = component.inner::<ScnScene>();
+    restored.restore_mechanisms(&saved);
+    assert!((step(restored, top).unwrap().y - (top + 1.)).abs() < 0.001);
+    assert!(step(restored, top + 25.125).is_none());
+    restored.set_mechanism_active(17, false);
+    assert!((restored.nav().role_ground_height(0, &ground) - ground.y).abs() < 0.001);
+    restored.set_mechanism_active(17, true);
+    assert!((restored.nav().role_ground_height(0, &ground) - top).abs() < 0.001);
+
+    let (_root, component) = load("m17", "4");
+    let scene = component.inner::<ScnScene>();
+    let height = |id| {
+        scene
+            .get_root_object(id)
+            .unwrap()
+            .transform()
+            .borrow()
+            .position()
+            .y
+    };
+    let start = [height(6), height(7), height(8)];
+    let passable = || {
+        scene
+            .script_mutable_navigation()
+            .unwrap()
+            .object(7)
+            .unwrap()
+            .predicate
+            .pass_state
+    };
+    assert!(!passable());
+    scene.trigger_mechanism(6);
+    for _ in 0..4 {
+        scene.update_mechanisms(0.25);
+    }
+    assert!(start[0] - 30. < height(6) && height(6) < start[0]);
+    assert!(height(7) < start[1] && height(8) < start[2]);
+    assert!(!passable());
+    for _ in 0..12 {
+        scene.update_mechanisms(0.25);
+    }
+    for (id, y) in (6..=8).zip(start) {
+        assert!((height(id) - (y - 30.)).abs() < 0.001);
+    }
+    assert!(passable());
+
+    let mut saved = PersistentState::new("OpenPAL3A".into());
+    scene.snapshot_mechanisms(&mut saved);
+    let (_root, component) = load("m17", "4");
+    let restored = component.inner::<ScnScene>();
+    restored.restore_mechanisms(&saved);
+    let restored_floor = restored.get_root_object(8).unwrap();
+    assert!((restored_floor.transform().borrow().position().y - (start[2] - 30.)).abs() < 0.001);
+    assert!(
+        !restored
+            .script_mutable_navigation()
+            .unwrap()
+            .object(7)
+            .unwrap()
+            .predicate
+            .pass_state
+    );
+
+    let (_root, component) = load("m17", "2");
+    let scene = component.inner::<ScnScene>();
+    let nav = scene.script_mutable_navigation().unwrap();
+    let slot = 24;
+    let platform = nav.object(slot).unwrap();
+    let footprint = platform.footprint.as_ref().unwrap();
+    let [x0, z0, x1, z1] = footprint.bounds;
+    let grid = nav.grid(0).unwrap();
+    assert_eq!(footprint.bounds, [122, 207, 148, 233]);
+    for cell in [(x0, z0), (x1, z0), (x0, z1), (x1, z1)] {
+        assert_eq!(grid.object_at(cell), Some(slot as u8), "{cell:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_m14_role_can_load_its_held_cutscene_action() {
+    use crate::{
+        GameType::PAL3A,
+        openpal3::{comdef::IScnSceneComponent, scene::RoleController},
+    };
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        PAL3A,
+    ));
+    let root = assets.load_scn("m14", "2");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let scene = component.query_interface::<IScnSceneComponent>().unwrap();
+    let entity = scene.inner::<ScnScene>().get_role_entity(1).unwrap();
+    let controller = RoleController::get_role_controller(entity).unwrap();
+    let role = controller.inner::<RoleController>();
+    role.play_script_action("j26", -2);
+    assert_eq!(role.active_animation_name(), "j26");
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
 fn shipped_pal3a_water_platform_moves_and_toggles_its_idle_phase() {
     use crate::openpal3::comdef::IScnSceneComponent;
+    use crate::openpal3::loaders::scn_loader::scn_load_from_file;
     use radiance::comdef::IEntity;
     let path = std::env::var("PAL3A_ASSET_PATH").expect("PAL3A_ASSET_PATH");
     let assets = Rc::new(AssetManager::new_for_game(
@@ -5736,6 +6038,15 @@ fn shipped_pal3a_water_platform_moves_and_toggles_its_idle_phase() {
         Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
         crate::GameType::PAL3A,
     ));
+    let scn = scn_load_from_file(
+        assets.vfs(),
+        "/scene/scn/Scn/m07/m07_1.scn",
+        crate::GameType::PAL3A,
+    );
+    for (plate, selector) in [(4, 3), (11, 8), (13, 12), (17, 16)] {
+        let plate = scn.nodes.iter().find(|node| node.index == plate).unwrap();
+        assert_eq!((plate.node_type, plate.linked_object_id), (33, selector));
+    }
     let load = || {
         let root = assets.load_scn("m07", "1");
         let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
@@ -5814,6 +6125,163 @@ fn shipped_pal3a_water_platform_moves_and_toggles_its_idle_phase() {
     );
     scene.update_mechanisms(2.);
     assert_position(&entity, initial);
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_water_plate_reaches_its_bound_procedure_from_contact() {
+    use crate::GameType::PAL3A;
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let path = std::env::var("PAL3A_ASSET_PATH").expect("PAL3A_ASSET_PATH");
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+        PAL3A,
+    ));
+    let load = || {
+        let root = assets.load_scn("m07", "1");
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        component.on_loading();
+        (
+            root,
+            component.query_interface::<IScnSceneComponent>().unwrap(),
+        )
+    };
+    let (_root, component) = load();
+    let scene = component.inner::<ScnScene>();
+    let mut settled = vec![];
+    let tick = |dt| scene.update_mechanisms(dt);
+    for (plate, selector, proc_id) in [(4, 3, 1301), (11, 8, 1302), (13, 12, 1303), (17, 16, 1304)]
+    {
+        let plate_entity = scene.get_root_object(plate).unwrap();
+        let selector_entity = scene.get_root_object(selector).unwrap();
+        let plate_start = plate_entity.transform().borrow().position();
+        let selector_start = selector_entity.transform().borrow().position();
+        let selector_slot = match selector {
+            3 => 2,
+            8 => 6,
+            12 => 10,
+            16 => 14,
+            _ => unreachable!(),
+        };
+        let footprint_cell = {
+            let nav = scene.script_mutable_navigation().unwrap();
+            let [x1, z1, x2, z2] = nav
+                .object(selector_slot)
+                .unwrap()
+                .footprint
+                .as_ref()
+                .unwrap()
+                .bounds;
+            ((x1 + x2) / 2, (z1 + z2) / 2)
+        };
+        let owner = || {
+            scene
+                .script_mutable_navigation()
+                .unwrap()
+                .grid(0)
+                .unwrap()
+                .object_at(footprint_cell)
+        };
+        assert_eq!(owner(), Some(selector_slot as u8));
+        if plate == 4 {
+            let start = scene.nav().role_grid_position(0, (35, 146)).unwrap();
+            let mut position = Vec3::new(start.x, start.y + 1., start.z);
+            let nav = scene.script_mutable_navigation().unwrap();
+            assert_eq!(nav.grid(0).unwrap().object_at((35, 146)), Some(2));
+            assert!(
+                nav.cell(0, 35, 146).unwrap().walkable,
+                "the selector must not block the authored approach"
+            );
+            drop(nav);
+            bind_player_for_game(scene, position, 0, false, PAL3A);
+            let leader = scene.get_role_entity(0).unwrap();
+            for _ in 0..5 {
+                position = scene
+                    .player_movement_target(
+                        0,
+                        position,
+                        Vec3::new(-1., 0., 0.),
+                        0.05,
+                        Some(100.),
+                        false,
+                        None,
+                    )
+                    .expect("the leader can walk from the selector onto the plate");
+                leader.transform().borrow_mut().set_position(&position);
+            }
+        } else {
+            scene
+                .get_role_entity(0)
+                .unwrap()
+                .transform()
+                .borrow_mut()
+                .set_position(&plate_start);
+        }
+
+        assert!(tick(0.1).is_empty());
+        assert!(scene.mechanism_input_locked());
+        assert!(tick(1.).is_empty());
+        assert!(
+            (plate_entity.transform().borrow().position().y - (plate_start.y - 2.5)).abs() < 0.001
+        );
+        assert!(
+            tick(1.).is_empty(),
+            "settling the plate starts only the selector"
+        );
+        assert_ne!(owner(), Some(selector_slot as u8));
+        assert!(tick(0.2).is_empty());
+        assert!(
+            (selector_entity.transform().borrow().position().z - (selector_start.z + 3.)).abs()
+                < 0.001
+        );
+        assert!(tick(0.3).is_empty());
+        assert!(scene.mechanism_input_locked());
+        assert_eq!(tick(0.1), [proc_id]);
+        assert_eq!(owner(), Some(selector_slot as u8));
+        assert!(!scene.mechanism_input_locked());
+        let plate_end = plate_entity.transform().borrow().position();
+        let selector_end = selector_entity.transform().borrow().position();
+        assert!((plate_end.y - (plate_start.y - 5.)).abs() < 0.001);
+        assert!((selector_end.z - (selector_start.z + 7.)).abs() < 0.001);
+        let rider = scene
+            .get_role_entity(0)
+            .unwrap()
+            .transform()
+            .borrow()
+            .position();
+        assert!((rider.y - (plate_end.y + 24.)).abs() < 0.001);
+        settled.extend([(plate, plate_end), (selector, selector_end)]);
+    }
+
+    let mut saved = PersistentState::new("OpenPAL3A".into());
+    scene.snapshot_mechanisms(&mut saved);
+    let saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (_root, component) = load();
+    let restored = component.inner::<ScnScene>();
+    restored.restore_mechanisms(&saved);
+    for (id, position) in settled {
+        let pose = restored
+            .get_root_object(id)
+            .unwrap()
+            .transform()
+            .borrow()
+            .position();
+        assert!(Vec3::sub(&pose, &position).norm() < 0.001);
+    }
+    let plate = restored
+        .get_root_object(4)
+        .unwrap()
+        .transform()
+        .borrow()
+        .position();
+    bind_player_for_game(restored, plate, 0, false, PAL3A);
+    assert!(restored.update_mechanisms(1.).is_empty());
+    assert!(
+        !restored.mechanism_input_locked(),
+        "spent plates stay spent after reload"
+    );
 }
 
 #[test]
@@ -6255,6 +6723,137 @@ fn shipped_m01_plate_activates_on_contact_and_deploys_its_linked_bridge() {
     let reloaded = reloaded.inner::<ScnScene>();
     reloaded.restore_mechanisms(&saved);
     assert!(bridge_walkable(reloaded));
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_m15_switches_open_their_linked_gates_and_restore_navigation() {
+    use super::RoleController;
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let load = || {
+        let root = assets.load_scn("m15", "2");
+        let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+        component.on_loading();
+        (root, component)
+    };
+    let (_root, component) = load();
+    let scene = component.inner::<ScnScene>();
+    let player = scene.get_role_entity(0).unwrap();
+    let owner = RoleController::get_role_controller(player.clone()).unwrap();
+    let controller = owner.inner::<RoleController>();
+    controller.set_active(true);
+    player.load();
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+
+    let mut gates = Vec::new();
+    for (switch, gate, slot) in [(7, 6, 3), (11, 10, 7)] {
+        let nav = scene.script_mutable_navigation().unwrap();
+        let [x1, z1, x2, z2] = nav.object(slot).unwrap().footprint.as_ref().unwrap().bounds;
+        let cell = (x1..=x2)
+            .flat_map(|x| (z1..=z2).map(move |z| (x, z)))
+            .find(|&(x, z)| {
+                nav.grid(0).unwrap().object_at((x, z)) == Some(slot as u8)
+                    && nav
+                        .cell(0, x, z)
+                        .is_some_and(|c| c.clearance >= 2 && !c.walkable)
+                    && nav.cell(0, x, z - 1).is_some_and(|c| c.walkable)
+            })
+            .expect("gate footprint must block a walkable approach");
+        let (origin_x, origin_z) = nav.origin(0).unwrap();
+        drop(nav);
+        let (x, z) = cell;
+        gates.push(cell);
+        let start = Vec3::new(
+            origin_x + (x as f32 + 0.5) * 12.,
+            scene.get_height(0, (x as f32, (z - 1) as f32)) + 1.,
+            origin_z + (z as f32 - 0.5) * 12.,
+        );
+        let step = |scene: &ScnScene| {
+            scene.player_movement_target(
+                0,
+                start,
+                Vec3::new(0., 0., 1.),
+                0.12,
+                Some(100.),
+                false,
+                None,
+            )
+        };
+        assert!(step(scene).is_none());
+        let position = scene
+            .get_root_object(switch)
+            .unwrap()
+            .transform()
+            .borrow()
+            .position();
+        player.transform().borrow_mut().set_position(&position);
+        controller.sync_external_position(position);
+        assert_eq!(scene.interact_world(0, &position, 0), Some(None));
+        assert!(scene.mechanism_input_locked());
+        assert!(step(scene).is_none());
+        for _ in 0..600 {
+            scene.update_mechanisms(1. / 60.);
+            player.update(1. / 60.);
+            if scene.switch_state(gate) != 0 {
+                break;
+            }
+        }
+        assert!(!scene.mechanism_input_locked());
+        assert_eq!(scene.switch_state(gate), 1);
+        let end = step(scene).expect("linked gate must admit movement");
+        assert!(end.z > start.z + 11.);
+    }
+
+    let mut saved = PersistentState::new("OpenPAL3".into());
+    scene.snapshot_mechanisms(&mut saved);
+    let saved = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    let (_fresh_root, fresh_component) = load();
+    let fresh = fresh_component.inner::<ScnScene>();
+    fresh.restore_mechanisms(&saved);
+    for (x, z) in gates {
+        assert!(fresh.script_live_cell(0, x, z).unwrap().unwrap().walkable);
+    }
+}
+
+#[test]
+fn switch_pass_state_distinguishes_manual_animation_from_linked_activation() {
+    use super::mechanism::{Activation, SwitchInteraction, SwitchPhase};
+    use crate::GameType::{PAL3, PAL3A};
+
+    for (game, flag) in [(PAL3, 1), (PAL3A, 1.0_f32.to_bits() as i32)] {
+        let mut switch = node(9, 23, u16::MAX);
+        switch.remaining_triggers = u8::MAX;
+        switch.ladder_nav_coord1 = (flag, 0);
+        let mut manual = Mechanism::from_node(&switch, game).unwrap();
+        manual.state.interaction = Some(SwitchInteraction {
+            player: "leader".into(),
+            target: Vec3::new(0., 0., 0.),
+            phase: SwitchPhase::Approach,
+        });
+        manual.begin_switch_action();
+        manual.start_switch_animation();
+        assert_eq!(manual.state.switched, 1);
+        assert!(!manual.update(0.25, 1.));
+        assert_eq!(manual.state.switch_pass_state, None);
+        assert!(manual.update(0.25, 1.));
+        assert_eq!(manual.state.switch_pass_state, Some(true));
+
+        switch.ladder_nav_coord1.1 = flag;
+        let mut linked = Mechanism::from_node(&switch, game).unwrap();
+        assert_eq!(linked.activate(true), Activation::Started);
+        assert_eq!(linked.state.switch_pass_state, Some(true));
+        assert!(linked.update(0.5, 1.));
+        assert_eq!(linked.activate(true), Activation::Started);
+        assert_eq!(linked.state.switch_pass_state, Some(false));
+    }
 }
 
 #[test]
@@ -8048,7 +8647,7 @@ pub(super) fn node(id: u16, kind: u16, target: u16) -> ScnNode {
         d84: 0,
         b88: vec![],
         path_waypoints: vec![],
-        w148: target,
+        linked_object_id: target,
         b14a: vec![0; 34],
         aabb_trigger_coord1: Vec3::new(0., 0., 0.),
         aabb_trigger_coord2: Vec3::new(0., 0., 0.),
@@ -8354,6 +8953,65 @@ fn shipped_adventure_jump_crosses_an_authored_gap_and_releases_control() {
             "{map}/{block}: {end:?}, wanted {target:?}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_m15_carry_ride_tracks_a_changed_controlled_role() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let root = assets.load_scn("m15", "c1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let platform = scene.get_root_object(37).unwrap();
+    let deck = || platform.transform().borrow().position();
+    let initial = deck();
+    let player = scene.get_role_entity(0).unwrap();
+    let next = scene.get_role_entity(1).unwrap();
+    for role in [&player, &next] {
+        let controller = super::RoleController::get_role_controller(role.clone()).unwrap();
+        let controller = controller.inner::<super::RoleController>();
+        controller.set_active(true);
+        controller.set_nav_layer(0);
+        role.load();
+    }
+
+    player.transform().borrow_mut().set_position(&initial);
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+    for _ in 0..60 {
+        scene.update_mechanisms(1. / 60.);
+        if deck().y > initial.y + 1. {
+            break;
+        }
+    }
+    let before = deck();
+    assert!(before.y > initial.y + 1.);
+    assert!(Vec3::sub(&player.transform().borrow().position(), &before).norm() < 0.001);
+    scene.set_mechanism_player(Some((next.clone(), 0)));
+    scene.update_mechanisms(1.);
+    let after = deck();
+    assert!(after.y > before.y + 1.);
+    assert!(Vec3::sub(&next.transform().borrow().position(), &after).norm() < 0.001);
+    scene.update_mechanisms(8.);
+    for _ in 0..180 {
+        scene.update_mechanisms(1. / 60.);
+        if !scene.traversal_in_progress() {
+            break;
+        }
+    }
+    let controller = super::RoleController::get_role_controller(next.clone()).unwrap();
+    assert_eq!(controller.inner::<super::RoleController>().nav_layer(), 1);
+    assert!(!scene.mechanism_input_locked());
+    assert!(Vec3::sub(&player.transform().borrow().position(), &before).norm() < 0.001);
 }
 
 #[test]
@@ -10808,7 +11466,7 @@ fn world_interaction_targets_match_original_selection_and_chest_approach() {
     for case in native["approaches"].as_array().unwrap() {
         let mut chest = node(26, 26, u16::MAX);
         chest.rotation = case["yaw"].as_f64().unwrap() as f32;
-        let mechanism = Mechanism::from_node(&chest).unwrap();
+        let mechanism = Mechanism::from_node(&chest, crate::GameType::PAL3).unwrap();
         let target = mechanism.chest_approach_target(
             Vec3::new(327.25488, 123.650734, -15.972046),
             case["width"].as_f64().unwrap() as f32,
@@ -10823,7 +11481,7 @@ fn world_interaction_targets_match_original_selection_and_chest_approach() {
 }
 
 fn restore_chest_phase(scene: &ScnScene, node: &ScnNode, attempts: u8, phase: ChestPhase) {
-    let mut mechanism = Mechanism::from_node(node).unwrap();
+    let mut mechanism = Mechanism::from_node(node, crate::GameType::PAL3).unwrap();
     mechanism.state.chest = Some(ChestState { attempts, phase });
     let mut saved = PersistentState::new("OpenPAL3".into());
     saved.set_mechanism_states(
@@ -10900,7 +11558,7 @@ fn colored_chest_packed_color_does_not_change_navigation_layer() {
     let mut chest = node(26, 26, u16::MAX);
     chest.name = "wz02_3.cvd".into();
     chest.nav_layer = 0x401;
-    let mechanism = Mechanism::from_node(&chest).unwrap();
+    let mechanism = Mechanism::from_node(&chest, crate::GameType::PAL3).unwrap();
     assert_eq!(mechanism.layer, 1);
     let scene = scene(vec![chest]);
     cache_player(&scene, Vec3::new(0., 10., 0.));

@@ -57,6 +57,7 @@ pub struct ScnScene {
     jump: RefCell<Option<AdventureJump>>,
     carry: RefCell<Option<CarryPlatform>>,
     underweight_plate: Cell<Option<u16>>,
+    pal3a_ground_contact: Cell<Option<u16>>,
     mechanisms: RefCell<Vec<Mechanism>>,
     mechanism_procs: RefCell<Vec<u32>>,
     pickup_rewards: RefCell<Vec<(i32, i32)>>,
@@ -88,6 +89,11 @@ enum PickupWalk {
     Blocked,
 }
 
+enum FloorSwitchEvent {
+    Dispatch,
+    Release,
+}
+
 ComObject_ScnSceneComponent!(super::ScnScene);
 
 impl IComponentImpl for ScnScene {
@@ -108,6 +114,7 @@ impl IComponentImpl for ScnScene {
         self.jump.borrow_mut().take();
         self.carry.borrow_mut().take();
         self.underweight_plate.set(None);
+        self.pal3a_ground_contact.set(None);
         for queue in self.script_object_queues.borrow_mut().iter_mut() {
             queue.clear();
         }
@@ -126,11 +133,22 @@ impl ScnScene {
         scn_file: ScnFile,
         nav_file: NavFile,
     ) -> Self {
+        // PAL3A 42905a and 42922f reserve this kind-49 cutaway for these blocks.
+        let floor_cutaway = asset_mgr.game() == crate::GameType::PAL3A
+            && ((cpk_name.eq_ignore_ascii_case("m21") && scn_name == "1")
+                || (cpk_name.eq_ignore_ascii_case("m05") && scn_name == "3"));
         let mechanisms = if asset_mgr.game().is_pal3_family() {
             scn_file
                 .nodes
                 .iter()
-                .filter_map(Mechanism::from_node)
+                .filter(|node| {
+                    !matches!(node.node_type, 0 | 27)
+                        || ((node.node_type == 0 || floor_cutaway)
+                            && scn_file.nodes.iter().any(|target| {
+                                target.index == node.linked_object_id && target.node_type == 49
+                            }))
+                })
+                .filter_map(|node| Mechanism::from_node(node, asset_mgr.game()))
                 .collect()
         } else {
             vec![]
@@ -147,13 +165,14 @@ impl ScnScene {
         };
         let script_mutable_navigation = Rc::new(RefCell::new(None));
         let mut nav = Nav::new(nav_file, asset_mgr.game().is_pal3_family());
-        if asset_mgr.game() == crate::GameType::PAL3
-            && scn_file
-                .nodes
-                .iter()
-                .any(|n| n.node_type == ScnNodeTypes::CARRY_PLATFORM)
-        {
-            nav.carry_navigation = Some(script_mutable_navigation.clone());
+        if scn_file.nodes.iter().any(|node| {
+            matches!(
+                (asset_mgr.game(), node.node_type),
+                (crate::GameType::PAL3, ScnNodeTypes::CARRY_PLATFORM)
+                    | (crate::GameType::PAL3A, 49)
+            )
+        }) {
+            nav.live_floor_navigation = Some(script_mutable_navigation.clone());
         }
         let scene = Self {
             scene,
@@ -172,6 +191,7 @@ impl ScnScene {
             jump: RefCell::new(None),
             carry: RefCell::new(None),
             underweight_plate: Cell::new(None),
+            pal3a_ground_contact: Cell::new(None),
             mechanisms: RefCell::new(mechanisms),
             mechanism_procs: RefCell::new(vec![]),
             pickup_rewards: RefCell::new(vec![]),
@@ -417,7 +437,8 @@ impl ScnScene {
                     .collect(),
             );
         }
-        if self.nav.carry_navigation.is_some()
+        if self.asset_mgr.game() == crate::GameType::PAL3
+            && self.nav.live_floor_navigation.is_some()
             && self.carry.borrow().is_none()
             && let Ok(nav) = self.script_mutable_navigation()
         {
@@ -442,6 +463,7 @@ impl ScnScene {
     pub fn restore_mechanisms(&self, state: &PersistentState) {
         self.carry.take();
         self.underweight_plate.set(None);
+        self.pal3a_ground_contact.set(None);
         self.mechanism_procs.borrow_mut().clear();
         self.pickup_rewards.borrow_mut().clear();
         self.chest_rewards.borrow_mut().clear();
@@ -481,11 +503,14 @@ impl ScnScene {
             if let Some(state) = saved.and_then(|s| s.get(&mechanism.id)) {
                 mechanism.restore(state);
                 restored_activity.push((mechanism.id, mechanism.active));
+                if let Some(pass_state) = mechanism.state.switch_pass_state {
+                    restored_pass_states.push((mechanism.id, pass_state));
+                }
                 if mechanism.kind == 22 {
                     restored_pass_states.push((mechanism.id, mechanism.state.raised));
                 } else if mechanism.kind == 19 {
                     restored_pass_states.push((mechanism.id, mechanism.pose_at_end()));
-                } else if matches!(mechanism.kind, 5 | 7 | 34) {
+                } else if matches!(mechanism.kind, 5 | 7 | 8 | 33 | 34) {
                     if let (Some(node), Some((new_pos, new_yaw))) = (
                         self.scn_file.nodes.iter().find(|n| n.index == mechanism.id),
                         self.mechanism_script_pose(mechanism),
@@ -578,7 +603,8 @@ impl ScnScene {
                 }
             }
         }
-        if self.nav.carry_navigation.is_some()
+        if self.asset_mgr.game() == crate::GameType::PAL3
+            && self.nav.live_floor_navigation.is_some()
             && let Some(layers) = state.carry_platform_layers(self.name(), self.sub_name())
         {
             for (slot, node) in self.scn_file.nodes.iter().enumerate() {
@@ -698,7 +724,7 @@ impl ScnScene {
                     }
                 });
                 cvd_entity::set_animation_time(&entity, time);
-                if matches!(mechanism.kind, 29 | 34)
+                if matches!(mechanism.kind, 29 | 33 | 34)
                     || (mechanism.kind == 19 && action.animation_complete)
                 {
                     let rotation = self
@@ -709,7 +735,7 @@ impl ScnScene {
                         .map(|n| n.rotation)
                         .unwrap_or(0.);
                     self.update_mechanism_floor(mechanism, &entity, rotation);
-                    if mechanism.kind == 29
+                    if matches!(mechanism.kind, 29 | 33)
                         && matches!(action.phase, ActionPhase::Moving | ActionPhase::Complete)
                     {
                         if let Some((player, layer)) = self.mechanism_player.borrow().as_ref() {
@@ -725,6 +751,45 @@ impl ScnScene {
                                         .sync_carried_position(position);
                                 }
                             }
+                        }
+                    }
+                }
+            } else if let Some(floor) = &mechanism.state.moving_floor {
+                let mut position = mechanism.position;
+                position.y = mechanism.state.height;
+                entity.transform().borrow_mut().set_position(&position);
+                if let Some((slot, node)) = self
+                    .scn_file
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, node)| node.index == mechanism.id)
+                {
+                    let mut navigation = self.script_mutable_navigation.borrow_mut();
+                    if let Some(nav) = navigation.as_mut() {
+                        let republish = nav
+                            .object(slot)
+                            .is_some_and(|object| object.predicate.pass_state != floor.passable);
+                        if republish {
+                            let _ = nav.apply_object_event_at_pose(
+                                slot,
+                                node,
+                                position,
+                                node.rotation,
+                                0.,
+                                ScriptObjectEvent::Footprint(1),
+                            );
+                        }
+                        nav.update_moving_floor(slot, floor.phase, position.y, floor.passable);
+                        if republish {
+                            let _ = nav.apply_object_event_at_pose(
+                                slot,
+                                node,
+                                position,
+                                node.rotation,
+                                0.,
+                                ScriptObjectEvent::Footprint(0),
+                            );
                         }
                     }
                 }
@@ -921,7 +986,7 @@ impl ScnScene {
                 Some((position, node.rotation))
             }
             7 => Some((mechanism.position, mechanism.state.native.as_ref()?.rotation)),
-            34 => Some((mechanism.state.action.as_ref()?.position, node.rotation)),
+            8 | 33 | 34 => Some((mechanism.state.action.as_ref()?.position, node.rotation)),
             _ => None,
         }
     }
@@ -934,24 +999,21 @@ impl ScnScene {
         new_pos: Vec3,
         new_yaw: f32,
     ) {
+        self.set_script_navigation_footprint(id, old_pos, old_yaw, false);
+        self.set_script_navigation_footprint(id, new_pos, new_yaw, true);
+    }
+
+    fn set_script_navigation_footprint(&self, id: u16, pos: Vec3, yaw: f32, present: bool) {
         if let Some(nav) = self.script_mutable_navigation.borrow_mut().as_mut() {
             for (slot, node) in self.scn_file.nodes.iter().enumerate() {
                 if node.index == id {
                     let _ = nav.apply_object_event_at_pose(
                         slot,
                         node,
-                        old_pos,
-                        old_yaw,
+                        pos,
+                        yaw,
                         0.,
-                        ScriptObjectEvent::Footprint(1),
-                    );
-                    let _ = nav.apply_object_event_at_pose(
-                        slot,
-                        node,
-                        new_pos,
-                        new_yaw,
-                        0.,
-                        ScriptObjectEvent::Footprint(0),
+                        ScriptObjectEvent::Footprint(u32::from(!present)),
                     );
                 }
             }
@@ -1072,7 +1134,18 @@ impl ScnScene {
             let mut mechanisms = self.mechanisms.borrow_mut();
             if let Some(mechanism) = mechanisms.iter_mut().find(|m| m.id == id) {
                 let was_switched = mechanism.state.switched;
+                let was_pass_state = mechanism.state.switch_pass_state;
                 if mechanism.activate(true) == Activation::Started {
+                    if mechanism.kind == 8
+                        && let Some((pos, yaw)) = self.mechanism_script_pose(mechanism)
+                    {
+                        self.set_script_navigation_footprint(id, pos, yaw, false);
+                    }
+                    if let Some(pass_state) = mechanism.state.switch_pass_state
+                        && Some(pass_state) != was_pass_state
+                    {
+                        self.sync_script_navigation_pass_state(id, pass_state);
+                    }
                     if matches!(mechanism.kind, 19 | 34) {
                         self.mechanism_sounds
                             .borrow_mut()
@@ -1226,7 +1299,7 @@ impl ScnScene {
         let mut mechanisms = self.mechanisms.borrow_mut();
         let mut candidates = Vec::new();
         for (index, mechanism) in mechanisms.iter().enumerate() {
-            if !matches!(mechanism.kind, 5 | 23 | 24 | 26 | 29 | 41)
+            if !matches!(mechanism.kind, 5 | 23 | 24 | 26 | 27 | 29 | 41)
                 || mechanism.layer as usize != layer
                 || (mechanism.kind == 29 && plate_uses_contact)
             {
@@ -1253,6 +1326,26 @@ impl ScnScene {
             }
             let mechanism = &mut mechanisms[index];
             mechanism.active = true;
+            if mechanism.kind == 27 {
+                if mechanism.state.remaining == 0 {
+                    continue;
+                }
+                let Some((player, _)) = self.mechanism_player.borrow().as_ref().cloned() else {
+                    continue;
+                };
+                let center = Vec3::new(mechanism.position.x, position.y, mechanism.position.z);
+                let target = if Vec3::sub(&center, position).norm2() < 24. * 24. {
+                    *position
+                } else {
+                    self.mechanism_approach_target(mechanism, position)
+                };
+                mechanism.state.interaction = Some(SwitchInteraction {
+                    player: player.name(),
+                    target,
+                    phase: SwitchPhase::Approach,
+                });
+                return Some(None);
+            }
             if mechanism.kind == 29 {
                 if mechanism.activate(false) != Activation::Interact {
                     continue;
@@ -1485,7 +1578,14 @@ impl ScnScene {
             let target = Vec3::add(
                 position,
                 &Vec3::scalar_mul(
-                    (distance - radius - if mechanism.kind == 26 { 6. } else { 0. }).max(0.)
+                    (distance
+                        - radius
+                        - match mechanism.kind {
+                            26 => 6.,
+                            27 => 24.,
+                            _ => 0.,
+                        })
+                    .max(0.)
                         / distance,
                     &direction,
                 ),
@@ -1519,6 +1619,7 @@ impl ScnScene {
             let was_active = mechanism.active;
             let was_raised = mechanism.state.raised;
             let was_switched = mechanism.state.switched;
+            let was_pass_state = mechanism.state.switch_pass_state;
             let was_pose = self.mechanism_script_pose(mechanism);
             if mechanism.kind == 28 {
                 let ground = self
@@ -1529,7 +1630,7 @@ impl ScnScene {
                 self.apply_mechanism_pose(mechanism, false);
                 continue;
             }
-            if mechanism.kind == 29
+            if matches!(mechanism.kind, 29 | 33)
                 && mechanism
                     .state
                     .action
@@ -1568,9 +1669,11 @@ impl ScnScene {
                                 controller.inner::<RoleController>().idle();
                             }
                             mechanism.finish_plate_approach();
-                            self.mechanism_sounds
-                                .borrow_mut()
-                                .push(mechanism.action_sound(true).into());
+                            if mechanism.kind == 29 {
+                                self.mechanism_sounds
+                                    .borrow_mut()
+                                    .push(mechanism.action_sound(true).into());
+                            }
                         }
                     }
                 } else {
@@ -1612,13 +1715,27 @@ impl ScnScene {
                 self.apply_mechanism_pose(mechanism, mechanism.pose_at_end());
             }
             self.capture_platform_rider(mechanism);
-            self.update_switch_interaction(mechanism, delta_sec.max(0.));
+            match self.update_switch_interaction(mechanism, delta_sec.max(0.)) {
+                Some(FloorSwitchEvent::Dispatch) => {
+                    links.push((mechanism.target, mechanism.kind, mechanism.state.switched));
+                }
+                Some(FloorSwitchEvent::Release) => {
+                    if let Some(proc_id) = mechanism.completion_proc() {
+                        procs.push(proc_id);
+                    }
+                }
+                None => {}
+            }
             let duration = self
                 .get_root_object(mechanism.id as i32)
                 .map(|e| cvd_entity::animation_duration(&e))
                 .unwrap_or(0.);
             let animating = mechanism.animation_time().is_some();
-            let completed = mechanism.update(delta_sec, duration);
+            let mut completed = mechanism.update(delta_sec, duration);
+            if let Some(settled) = mechanism.poll_moving_floor_link(delta_sec) {
+                links.push((mechanism.target, mechanism.kind, mechanism.state.switched));
+                completed |= settled;
+            }
             if mechanism.active != was_active {
                 activity_changes.push((mechanism.id, mechanism.active));
             }
@@ -1637,6 +1754,7 @@ impl ScnScene {
             if mechanism.kind == 22
                 || mechanism.state.native.is_some()
                 || mechanism.state.action.is_some()
+                || mechanism.state.moving_floor.is_some()
                 || animating
             {
                 self.apply_mechanism_pose(mechanism, completed);
@@ -1660,12 +1778,17 @@ impl ScnScene {
                 if let Some(proc_id) = mechanism.completion_proc() {
                     procs.push(proc_id);
                 }
-                if mechanism.target != u16::MAX {
+                if mechanism.target != u16::MAX && mechanism.state.moving_floor.is_none() {
                     links.push((mechanism.target, mechanism.kind, mechanism.state.switched));
                 }
             }
             if mechanism.kind == 22 && mechanism.state.raised != was_raised {
                 pass_state_changes.push((mechanism.id, mechanism.state.raised));
+            }
+            if let Some(pass_state) = mechanism.state.switch_pass_state
+                && Some(pass_state) != was_pass_state
+            {
+                pass_state_changes.push((mechanism.id, pass_state));
             }
             // Both originals queue pass-state 1 after the bridge's deployment animation.
             if mechanism.kind == 19 && animating && mechanism.pose_at_end() {
@@ -1674,7 +1797,11 @@ impl ScnScene {
             if let (Some((old_pos, old_yaw)), Some((new_pos, new_yaw))) =
                 (was_pose, self.mechanism_script_pose(mechanism))
             {
-                if Vec3::sub(&new_pos, &old_pos).norm2() > f32::EPSILON
+                if mechanism.kind == 8 {
+                    if completed {
+                        self.set_script_navigation_footprint(mechanism.id, new_pos, new_yaw, true);
+                    }
+                } else if Vec3::sub(&new_pos, &old_pos).norm2() > f32::EPSILON
                     || (new_yaw - old_yaw).abs() > f32::EPSILON
                 {
                     pose_changes.push((mechanism.id, old_pos, old_yaw, new_pos, new_yaw));
@@ -2472,18 +2599,41 @@ impl ScnScene {
         }
     }
 
-    fn update_switch_interaction(&self, mechanism: &mut Mechanism, delta_sec: f32) {
-        let Some(interaction) = mechanism.state.interaction.as_ref() else {
-            return;
-        };
+    fn update_switch_interaction(
+        &self,
+        mechanism: &mut Mechanism,
+        delta_sec: f32,
+    ) -> Option<FloorSwitchEvent> {
+        let interaction = mechanism.state.interaction.as_ref()?;
         let Some(player) = self.mechanism_role(&interaction.player) else {
             // Scene changes/removal must not leave the interaction lock latched.
             mechanism.state.interaction = None;
-            return;
+            return None;
         };
         let controller = RoleController::get_role_controller(player.clone());
         match interaction.phase {
             SwitchPhase::Approach => {
+                if mechanism.kind == 27 {
+                    match self.walk_pickup_to(
+                        &player,
+                        usize::from(mechanism.layer),
+                        &interaction.target,
+                        delta_sec,
+                    ) {
+                        PickupWalk::Moving => {}
+                        PickupWalk::Arrived => {
+                            mechanism.state.interaction.as_mut().unwrap().phase =
+                                SwitchPhase::Action { started: false };
+                        }
+                        PickupWalk::Blocked => {
+                            if let Some(controller) = &controller {
+                                controller.inner::<RoleController>().idle();
+                            }
+                            mechanism.state.interaction = None;
+                        }
+                    }
+                    return None;
+                }
                 let mut position = player.transform().borrow().position();
                 let remain = Vec3::sub(&interaction.target, &position);
                 let distance = (remain.x * remain.x + remain.z * remain.z).sqrt();
@@ -2547,12 +2697,52 @@ impl ScnScene {
                     if let Some(interaction) = &mut mechanism.state.interaction {
                         interaction.phase = SwitchPhase::Action { started: true };
                     }
+                } else if mechanism.kind == 27 {
+                    let Some(floor) = self.get_root_object(i32::from(mechanism.target)) else {
+                        mechanism.state.interaction = None;
+                        return None;
+                    };
+                    mechanism.flip_manual_switch();
+                    let cutaway = mechanism.state.interaction.as_mut().unwrap();
+                    cutaway.target = floor.transform().borrow().position();
+                    cutaway.phase = SwitchPhase::FloorCutaway {
+                        remaining: 1.5,
+                        dispatched: false,
+                    };
+                    self.focus_camera_point(position, cutaway.target);
                 } else {
                     mechanism.start_switch_animation();
                 }
             }
             SwitchPhase::Animating => {}
+            SwitchPhase::FloorCutaway {
+                remaining,
+                dispatched,
+            } => {
+                let position = player.transform().borrow().position();
+                let remaining = remaining - delta_sec;
+                if remaining > 0. {
+                    self.focus_camera_point(position, interaction.target);
+                    mechanism.state.interaction.as_mut().unwrap().phase =
+                        SwitchPhase::FloorCutaway {
+                            remaining,
+                            dispatched,
+                        };
+                } else if dispatched {
+                    self.focus_camera_role(position, Some(player));
+                    mechanism.state.interaction = None;
+                    return Some(FloorSwitchEvent::Release);
+                } else {
+                    mechanism.state.interaction.as_mut().unwrap().phase =
+                        SwitchPhase::FloorCutaway {
+                            remaining: 1.5,
+                            dispatched: true,
+                        };
+                    return Some(FloorSwitchEvent::Dispatch);
+                }
+            }
         }
+        None
     }
 
     pub fn name(&self) -> &str {
@@ -2853,9 +3043,24 @@ impl ScnScene {
         if self.asset_mgr.game() == crate::GameType::PAL3A && !pass_through_wall {
             let (x, z) = self.nav.role_cell(layer, &target)?;
             let cell = nav.cell(layer, x, z)?;
-            // PAL3A 412623 rejects plain-terrain cliffs before wall sliding.
-            if cell.clearance >= 2 && nav.grid(layer)?.object_at((x, z)).is_none() {
-                let raw_height = self.nav.nav_file.maps[layer].map[z as usize][x as usize].height;
+            let raw_height = self.nav.nav_file.maps[layer].map[z as usize][x as usize].height;
+            if let Some(floor) = nav.moving_floor_height(layer, (x, z), raw_height) {
+                // PAL3A 412623 checks raw uphill terrain before the live floor.
+                let height = if raw_height > position.y {
+                    raw_height
+                } else {
+                    floor
+                };
+                if (f64::from(height) - f64::from(position.y)).abs() > 25. {
+                    if let Some(controller) = controller {
+                        controller.place_script_position(position);
+                    }
+                    return None;
+                }
+                if cell.clearance < 2 {
+                    return None;
+                }
+            } else if cell.clearance >= 2 && nav.grid(layer)?.object_at((x, z)).is_none() {
                 if (f64::from(raw_height) - f64::from(position.y)).abs() > 28. {
                     return None;
                 }
@@ -3623,7 +3828,8 @@ impl ScnScene {
     }
 
     fn try_activate_ground_contact(&self) -> Option<()> {
-        if self.asset_mgr.game() != crate::GameType::PAL3
+        let game = self.asset_mgr.game();
+        if !game.is_pal3_family()
             || self.mechanism_script_running.get()
             || self.mechanism_input_locked()
             || self.treasure_mouse_active()
@@ -3646,6 +3852,37 @@ impl ScnScene {
         });
         if !contact.is_some_and(|(slot, _)| self.scn_file.nodes[slot].node_type == 29) {
             self.underweight_plate.set(None);
+        }
+        if game == crate::GameType::PAL3A {
+            let node = contact
+                .map(|(slot, _)| &self.scn_file.nodes[slot])
+                .filter(|node| matches!(node.node_type, 0 | 33));
+            let id = node.map(|node| node.index);
+            let previous = self.pal3a_ground_contact.replace(id);
+            let node = node.filter(|_| id != previous)?;
+            drop(nav);
+            match node.node_type {
+                33 if node.linked_object_id != u16::MAX => {
+                    self.try_activate_contact_plate(node.index, &player, position);
+                }
+                0 => {
+                    let (target, procedure) = {
+                        let mut mechanisms = self.mechanisms.borrow_mut();
+                        let trigger = mechanisms.iter_mut().find(|m| m.id == node.index)?;
+                        if trigger.activate(false) != Activation::Started {
+                            return None;
+                        }
+                        (trigger.target, trigger.activation_proc())
+                    };
+                    controller.stop_script_work();
+                    if let Some(procedure) = procedure {
+                        self.mechanism_procs.borrow_mut().push(procedure);
+                    }
+                    self.trigger_mechanism(target);
+                }
+                _ => return None,
+            }
+            return Some(());
         }
         let (slot, object) = contact?;
         let node = &self.scn_file.nodes[slot];
@@ -3719,6 +3956,10 @@ impl ScnScene {
         if plate.activate(false) != Activation::Interact {
             return;
         }
+        if plate.kind == 33 {
+            plate.begin_plate(player.name());
+            return;
+        }
         if self.party_count.get() < plate.plate_requirement() {
             if self.underweight_plate.replace(Some(id)) != Some(id) {
                 self.mechanism_notices.borrow_mut().push("重量不够".into());
@@ -3760,6 +4001,12 @@ impl ScnScene {
         let Some(carry) = work.as_mut() else {
             return;
         };
+        // The native ride callback resolves the controlled actor on every tick.
+        if matches!(carry.phase, CarryPhase::Ride)
+            && let Some((player, _)) = self.mechanism_player.borrow().as_ref()
+        {
+            carry.player = player.clone();
+        }
         let node = &self.scn_file.nodes[carry.slot];
         let Some(owner) = RoleController::get_role_controller(carry.player.clone()) else {
             *work = None;
@@ -4631,9 +4878,13 @@ impl ScnScene {
     }
 
     fn script_navigation_scene_key(&self) -> (&str, &str) {
-        // Scene-name footprint exceptions belong to PAL3's maps, not PAL3A's.
-        if self.asset_mgr.game() == crate::GameType::PAL3 {
-            (self.cpk_name.as_str(), self.scn_name.as_str())
+        let scene = (self.name(), self.sub_name());
+        let game = self.asset_mgr.game();
+        if game == crate::GameType::PAL3
+            || (game == crate::GameType::PAL3A
+                && super::script_footprint::pal3a_moving_floor_uses_full_size(scene))
+        {
+            scene
         } else {
             ("", "")
         }
@@ -4671,6 +4922,7 @@ impl ScnScene {
                     &self.script_object_models.borrow(),
                     layers,
                     self.script_navigation_scene_key(),
+                    self.asset_mgr.game(),
                     self.type37_global_switch.get(),
                 )
                 .map_err(|error| format!("{error:#}"))
@@ -5120,10 +5372,10 @@ impl ScnScene {
     fn load_object(&self, ordinal: usize, obj: &ScnNode) -> Option<ComRc<IEntity>> {
         let mut entity: Option<ComRc<IEntity>> = None;
         let mut model_kind = 0;
-        if obj.nav_trigger_coord_min.0 != 0
-            || obj.nav_trigger_coord_min.1 != 0
-            || obj.nav_trigger_coord_max.0 != 0
-            || obj.nav_trigger_coord_max.1 != 0
+        let floor_contact =
+            obj.node_type == 0 && self.mechanisms.borrow().iter().any(|m| m.id == obj.index);
+        if !floor_contact
+            && (obj.nav_trigger_coord_min != (0, 0) || obj.nav_trigger_coord_max != (0, 0))
         {
             self.nav_triggers.borrow_mut().push(SceNavTrigger {
                 nav_coord_max: obj.nav_trigger_coord_max,
@@ -5319,7 +5571,10 @@ impl ScnScene {
             .rotate_axis_angle_local(&Vec3::new(1., 0., 0.), pitch);
     }
 
-    fn map_role_id(role_id: i32) -> i32 {
+    fn map_role_id(&self, role_id: i32) -> i32 {
+        if self.asset_mgr.game() == crate::GameType::PAL3A && (0..=5).contains(&role_id) {
+            return 101 + role_id;
+        }
         match role_id {
             0 => 101,
             1 => 104,
@@ -5346,7 +5601,7 @@ impl ScnScene {
 
     fn load_player(&self, i: i32) -> ComRc<IEntity> {
         let entity_name = format!("ROLE_{}", i);
-        let model_name = Self::map_role_id(i).to_string();
+        let model_name = self.map_role_id(i).to_string();
         let entity = self
             .asset_mgr
             .load_role(&model_name, "C01", entity_name, false)
@@ -5593,7 +5848,7 @@ impl ScnNodeTypes {
 }
 
 pub struct Nav {
-    carry_navigation: Option<Rc<RefCell<Option<ScriptMutableNavigation>>>>,
+    live_floor_navigation: Option<Rc<RefCell<Option<ScriptMutableNavigation>>>>,
     nav_file: NavFile,
     block_sizes: Vec<(f32, f32)>,
     native: bool,
@@ -5730,7 +5985,7 @@ impl Nav {
         if !x.is_finite() || !z.is_finite() {
             return 0.;
         }
-        if let Some(nav) = &self.carry_navigation
+        if let Some(nav) = &self.live_floor_navigation
             && let Ok(nav) = nav.try_borrow()
             && let Some(nav) = nav.as_ref()
             && let Some(slot) = nav
@@ -5738,9 +5993,18 @@ impl Nav {
                 .and_then(|grid| grid.object_at((x as i32, z as i32)))
             && let Some(object) = nav.object(usize::from(slot))
             && object.predicate.active
-            && u16::from(object.predicate.kind) == ScnNodeTypes::CARRY_PLATFORM
         {
-            return object.position.y;
+            if u16::from(object.predicate.kind) == ScnNodeTypes::CARRY_PLATFORM {
+                return object.position.y;
+            }
+            let raw_height = map
+                .map
+                .get(z as usize)
+                .and_then(|row| row.get(x as usize))
+                .map_or(0., |point| point.height);
+            if let Some(height) = nav.moving_floor_height(layer, (x as i32, z as i32), raw_height) {
+                return height;
+            }
         }
         self.get_with_floor_block(layer, x as i32, z as i32, (block, block))
             .map_or(0., |point| point.height)
@@ -5781,7 +6045,7 @@ impl Nav {
             vec![]
         };
         Self {
-            carry_navigation: None,
+            live_floor_navigation: None,
             nav_file,
             block_sizes,
             native,
@@ -5920,7 +6184,7 @@ impl Nav {
                     {
                         point.height = match floor.kind {
                             22 | 34 | 37 if raw_clearance >= 2 => ground.max(floor.position.y),
-                            29 => floor.position.y + 24.,
+                            29 | 33 => floor.position.y + 24.,
                             _ => floor.position.y,
                         };
                         point.distance_to_border = point.distance_to_border.max(2);

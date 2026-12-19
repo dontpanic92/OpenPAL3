@@ -30,6 +30,11 @@ pub enum ScriptPathFootprintShape {
     Circle { center: (i32, i32), radius: i32 },
 }
 
+pub(super) fn pal3a_moving_floor_uses_full_size((map, block): (&str, &str)) -> bool {
+    (map.eq_ignore_ascii_case("m05") && block == "3")
+        || (map.eq_ignore_ascii_case("m17") && block == "2")
+}
+
 impl ScriptPathBox {
     pub(super) fn for_scene_effect(node: &ScnNode, game: crate::GameType) -> Option<Self> {
         use crate::GameType::{PAL3, PAL3A};
@@ -225,12 +230,26 @@ impl ScriptPathBox {
         );
         self.ensure_finite()?;
         let kind = node.node_type as u8;
-        let size = script_box_size(
-            kind,
-            node.ladder_nav_coord1.0,
-            self.size,
-            (cell_size, cell_size),
-        );
+        let moving_floor_rectangle =
+            kind == 49 && scene.0.eq_ignore_ascii_case("m17") && scene.1 == "2";
+        let size = if kind == 49 {
+            if pal3a_moving_floor_uses_full_size(scene) {
+                self.size
+            } else {
+                Vec3::new(
+                    self.size.x - 1.5 * cell_size,
+                    self.size.y,
+                    self.size.z - 1.5 * cell_size,
+                )
+            }
+        } else {
+            script_box_size(
+                kind,
+                node.ladder_nav_coord1.0,
+                self.size,
+                (cell_size, cell_size),
+            )
+        };
         let half = Vec3::scalar_mul(0.5, &size);
         let faces = [
             [
@@ -285,7 +304,8 @@ impl ScriptPathBox {
             grid_coord(max[0], origin.0, cell_size)?,
             grid_coord(max[2], origin.1, cell_size)?,
         ];
-        let rectangle = kind == 11
+        let rectangle = moving_floor_rectangle
+            || kind == 11
             || (kind == 23 && scene.0.eq_ignore_ascii_case("m15") && scene.1 == "2")
             || (kind == 22 && scene.0.eq_ignore_ascii_case("m22") && scene.1 == "3");
         let shape = if rectangle {

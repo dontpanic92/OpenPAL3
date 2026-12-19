@@ -35,7 +35,7 @@ pub struct ScnNode {
     pub d84: u32,
     pub b88: Vec<u8>,
     pub path_waypoints: Vec<Vec3>,
-    pub w148: u16,
+    pub linked_object_id: u16,
     pub b14a: Vec<u8>,
     pub aabb_trigger_coord1: Vec3,
     pub aabb_trigger_coord2: Vec3,
@@ -44,6 +44,12 @@ pub struct ScnNode {
 }
 
 impl ScnNode {
+    pub(crate) fn pal3a_moving_floor_initial_pass(&self) -> bool {
+        self.b49
+            .get(..4)
+            .is_some_and(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.)
+    }
+
     fn special_effect_parameter(&self, game: GameType, class: u8) -> Option<i32> {
         match game {
             GameType::PAL3 if self.name.as_bytes() == [b'+', b'0' + class] => {
@@ -358,6 +364,12 @@ fn read_scn_node(reader: &mut dyn Read, game: GameType) -> ScnNode {
     let path_waypoints = decode_node_path(d84, &b88);
     let w148 = reader.read_u16::<LittleEndian>().unwrap();
     let b14a = reader.read_u8_vec(34).unwrap();
+    // PAL3A 0x42fc1b reads SCN +0x150, which is within the byte block above.
+    let linked_object_id = if game == GameType::PAL3A {
+        u16::from_le_bytes(b14a[6..8].try_into().unwrap())
+    } else {
+        w148
+    };
     let vec1_x = reader.read_f32::<LittleEndian>().unwrap();
     let vec1_y = reader.read_f32::<LittleEndian>().unwrap();
     let vec1_z = reader.read_f32::<LittleEndian>().unwrap();
@@ -397,7 +409,7 @@ fn read_scn_node(reader: &mut dyn Read, game: GameType) -> ScnNode {
         d84,
         b88,
         path_waypoints,
-        w148,
+        linked_object_id,
         b14a,
         aabb_trigger_coord1: Vec3::new(vec1_x, vec1_y, vec1_z),
         aabb_trigger_coord2: Vec3::new(vec2_x, vec2_y, vec2_z),
@@ -566,7 +578,6 @@ mod tests {
             let mut data = vec![0; size];
             data[..4].copy_from_slice(&[8, 1, 255, 1]);
             data[0x48..0x4a].copy_from_slice(&23u16.to_le_bytes());
-            data[0x148..0x14a].copy_from_slice(&3u16.to_le_bytes());
             let mut reader = Cursor::new(data);
             let node = read_scn_node(&mut reader, game);
             assert_eq!(node.index, 8);
@@ -574,7 +585,18 @@ mod tests {
             assert_eq!(node.remaining_triggers, 255);
             assert_eq!(node.switch_state, 1);
             assert_eq!(node.node_type, 23);
-            assert_eq!(node.w148, 3);
+            assert_eq!(reader.position(), size as u64);
+        }
+    }
+
+    #[test]
+    fn node_link_uses_the_game_specific_offset() {
+        for (game, size, expected) in [(GameType::PAL3, 620, 6), (GameType::PAL3A, 604, 3)] {
+            let mut data = vec![0; size];
+            data[0x148..0x14a].copy_from_slice(&6u16.to_le_bytes());
+            data[0x150..0x152].copy_from_slice(&3u16.to_le_bytes());
+            let mut reader = Cursor::new(data);
+            assert_eq!(read_scn_node(&mut reader, game).linked_object_id, expected);
             assert_eq!(reader.position(), size as u64);
         }
     }

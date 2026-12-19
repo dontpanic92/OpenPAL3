@@ -496,19 +496,54 @@ mod camera_tests {
 
     #[test]
     fn shipped_pal3a_water_platform_decodes_without_pal3_vm_overrides() {
-        // M07 procedure 1301 at byte offset 84, followed by SetRunMode.
-        let mut context = pal3_context(vec![
-            90, 0, 0, 0, 0, 0, 0, 0x40, 0xcd, 0xcc, 4, 0x41, 0, 0, 0, 0, 0, 0x40, 0x1c, 0x44, 6, 0,
-            0, 0, 2, 0, 0, 0, 1, 0, 0, 0,
-        ]);
+        // M07 procedure 1301, starting at its point focus.
+        let words = [
+            188,
+            0,
+            (-306.6_f32).to_bits(),
+            0,
+            (-557.05_f32).to_bits(),
+            2,
+            2,
+            1,
+            3_f32.to_bits(),
+            90,
+            2_f32.to_bits(),
+            8.3_f32.to_bits(),
+            0,
+            625_f32.to_bits(),
+            6,
+            2,
+            1,
+            189,
+            1,
+        ];
+        let mut context = pal3_context(words.into_iter().flat_map(u32::to_le_bytes).collect());
         context.native_pal3 = false;
         assert_eq!(
-            context.get_next_cmd().unwrap().debug(),
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandCameraControl::Pal3aFocus {
+                point: Some(Vec3::new(-557.05, 0., -306.6)),
+                input_enabled: false,
+            }
+            .debug()
+        );
+        assert!(context.decode_next_cmd(true).is_some());
+        assert!(context.decode_next_cmd(true).is_some());
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
             "SceCommandObjectMove { id: 6, offset: Vec3 { x: 625.0, y: 0.0, z: 8.3 }, duration: 2.0 }"
         );
-        assert_eq!(context.program_counter, 24);
-        assert!(context.get_next_cmd().is_some());
-        assert!(context.get_next_cmd().is_none());
+        assert!(context.decode_next_cmd(true).is_some());
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandCameraControl::Pal3aFocus {
+                point: None,
+                input_enabled: true,
+            }
+            .debug()
+        );
+        assert!(context.decode_next_cmd(true).is_none());
     }
 
     #[test]
@@ -652,14 +687,33 @@ mod camera_tests {
     }
 
     #[test]
-    fn pal3a_quake_reads_duration_first_and_blocks() {
+    fn pal3a_detached_emote_keeps_role_and_mark_order_without_waiting() {
+        let mut inst = Vec::new();
+        for opcode in [173i32, 72] {
+            for value in [opcode, 9, 1] {
+                inst.extend(value.to_le_bytes());
+            }
+        }
+        let mut context = pal3_context(inst);
+        for waiting in [false, true] {
+            assert_eq!(
+                context.decode_next_cmd(true).unwrap().debug(),
+                format!("SceCommandRoleEmote {{ role: 1, id: 9, waiting: {waiting} }}")
+            );
+        }
+        assert!(context.proc_completed());
+    }
+
+    #[test]
+    fn shipped_pal3a_collapse_quake_reads_amplitude_first_and_blocks() {
+        // M06/2 procedure 1309: 30 units of shake for two seconds.
         let mut inst = vec![118, 0, 0, 0];
+        inst.extend(30_f32.to_le_bytes());
         inst.extend(2_f32.to_le_bytes());
-        inst.extend(15_f32.to_le_bytes());
         let mut context = pal3_context(inst);
         assert_eq!(
             context.decode_next_cmd(true).unwrap().debug(),
-            SceCommandCameraTween::new(CameraTweenTarget::Quake(15.), 2., 0)
+            SceCommandCameraTween::new(CameraTweenTarget::Quake(30.), 2., 0)
                 .with_pal3a_wait(Some(true))
                 .debug()
         );
@@ -1100,8 +1154,12 @@ impl SceProcContext {
                 // RoleStop
                 command!(self, SceCommandRoleStop, role_id: i32)
             }
-            72 => {
-                command!(self, SceCommandRoleEmote, role: i32, id: i32)
+            72 | 173 if cmd == 72 || pal3a => {
+                let id = data_read::i32(self);
+                let role = data_read::i32(self);
+                let waiting = cmd == 72;
+                debug!("SceCommandRoleEmote {role} {id} wait={waiting}");
+                Some(Box::new(SceCommandRoleEmote::new(role, id, waiting)))
             }
             74 if self.native_pal3 || pal3a => {
                 let mut operand = |mask| {
@@ -1228,13 +1286,8 @@ impl SceProcContext {
                 nop_command!(self, Rotate, i32, i32, i32)
             }
             118 if self.native_pal3 => {
-                let first = data_read::f32(self);
-                let second = data_read::f32(self);
-                let (amplitude, duration) = if pal3a {
-                    (second, first)
-                } else {
-                    (first, second)
-                };
+                let amplitude = data_read::f32(self);
+                let duration = data_read::f32(self);
                 Some(Box::new(
                     SceCommandCameraTween::new(CameraTweenTarget::Quake(amplitude), duration, 0)
                         .with_pal3a_wait(pal3a.then_some(true)),
@@ -1393,6 +1446,20 @@ impl SceProcContext {
                     start, end, strength, red, green, blue, alpha,
                 )))
             }
+            188 if pal3a => {
+                let input_enabled = data_read::i32(self) == 1;
+                let z = data_read::f32(self);
+                let y = data_read::f32(self);
+                let x = data_read::f32(self);
+                Some(Box::new(SceCommandCameraControl::Pal3aFocus {
+                    point: Some(Vec3::new(x, y, z)),
+                    input_enabled,
+                }))
+            }
+            189 if pal3a => Some(Box::new(SceCommandCameraControl::Pal3aFocus {
+                point: None,
+                input_enabled: data_read::i32(self) == 1,
+            })),
             201 => {
                 // RolePathOut
                 command!(
@@ -1996,7 +2063,7 @@ mod gameplay_tests {
             "SceCommandInTeam { role_id: 4, enabled: -7 }",
             "SceCommandIfInTeam { role_id: 4 }",
             "SceCommandAddSkill { role_id: 0, skill_id: 4101 }",
-            "SceCommandRoleEmote { role: -1, id: 12, waiting: false }",
+            "SceCommandRoleEmote { role: -1, id: 12, waiting: true }",
             "SceCommandAddMoney { amount: -25 }",
             "SceCommandGetMoney { var: -10 }",
             "SceCommandFullRoleAtt { role_id: 6, attribute: 2 }",

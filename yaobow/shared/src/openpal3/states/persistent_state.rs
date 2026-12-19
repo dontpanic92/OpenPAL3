@@ -1573,6 +1573,7 @@ mod mechanism_tests {
                     raised: false,
                     motion: Some(40.),
                     animation_time: None,
+                    switch_pass_state: None,
                     native: None,
                     layer: None,
                     platform: None,
@@ -1580,6 +1581,7 @@ mod mechanism_tests {
                     action: None,
                     hazard: None,
                     chest: None,
+                    moving_floor: None,
                 },
             )]),
         );

@@ -33,6 +33,10 @@ pub enum SceCommandCameraControl {
     FocusRole(i32),
     FocusPoint(Vec3),
     FocusObject(i32),
+    Pal3aFocus {
+        point: Option<Vec3>,
+        input_enabled: bool,
+    },
 }
 
 impl SceCommandCameraControl {
@@ -67,6 +71,19 @@ impl SceCommand for SceCommandCameraControl {
             }
             Self::FocusPoint(point) => scene.focus_camera_point(position, point),
             Self::FocusObject(id) => scene.focus_camera_object(position, id as u16),
+            Self::Pal3aFocus {
+                point,
+                input_enabled,
+            } => {
+                if let Some(point) = point {
+                    scene.focus_camera_point(position, point);
+                } else {
+                    scene.focus_camera_role(position, scene_manager.get_resolved_role(state, -1));
+                }
+                state
+                    .global_state_mut()
+                    .set_adv_input_enabled(input_enabled);
+            }
         }
         true
     }

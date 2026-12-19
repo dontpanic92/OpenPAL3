@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::GameType;
 use crate::openpal3::loaders::scn_loader::ScnNode;
 use crate::openpal3::scene::path::Polyline;
 use radiance::math::Vec3;
@@ -24,6 +25,8 @@ pub struct MechanismState {
     pub raised: bool,
     pub motion: Option<f32>,
     pub animation_time: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_pass_state: Option<bool>,
     #[serde(default)]
     pub native: Option<NativeState>,
     #[serde(default)]
@@ -38,6 +41,35 @@ pub struct MechanismState {
     pub hazard: Option<HazardState>,
     #[serde(default)]
     pub chest: Option<ChestState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_floor: Option<MovingFloorState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MovingFloorState {
+    pub phase: u32,
+    pub passable: bool,
+    #[serde(default)]
+    busy: bool,
+    #[serde(skip)]
+    motion: Option<MovingFloorMotion>,
+    #[serde(skip)]
+    link_wait: Option<f32>,
+}
+
+#[derive(Debug, Clone)]
+struct MovingFloorMotion {
+    start: f32,
+    velocity: f32,
+}
+
+struct MovingFloorConfig {
+    velocity: f32,
+    acceleration: f32,
+    travel: f32,
+    link_delay: f32,
+    toggle_pass: bool,
+    initial_pass: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +226,10 @@ pub enum SwitchPhase {
         started: bool,
     },
     Animating,
+    FloorCutaway {
+        remaining: f32,
+        dispatched: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,6 +286,9 @@ pub struct Mechanism {
     proc_id: u32,
     mode: i32,
     persistent_switch: bool,
+    switch_controls_pass_state: bool,
+    selector_motion: Option<(Vec3, Vec3)>,
+    moving_floor: Option<MovingFloorConfig>,
     target_height: f32,
     path: Option<Polyline>,
     rotation: f32,
@@ -277,17 +316,28 @@ impl Mechanism {
         )
     }
 
-    pub fn from_node(node: &ScnNode) -> Option<Self> {
+    pub fn from_node(node: &ScnNode, game: GameType) -> Option<Self> {
+        let water_plate =
+            game == GameType::PAL3A && node.node_type == 33 && node.linked_object_id != u16::MAX;
+        let selector = game == GameType::PAL3A && node.node_type == 8;
+        let moving_floor = game == GameType::PAL3A && node.node_type == 49;
+        let floor_contact = game == GameType::PAL3A && node.node_type == 0;
+        let floor_switch =
+            game == GameType::PAL3A && node.node_type == 27 && node.linked_object_id != u16::MAX;
         if !matches!(
             node.node_type,
             5 | 7 | 8 | 19 | 22 | 23 | 24 | 26 | 28 | 29 | 31 | 34 | 41
-        ) {
+        ) && !water_plate
+            && !moving_floor
+            && !floor_contact
+            && !floor_switch
+        {
             return None;
         }
         if node.node_type == 26 && node.nav_layer >> 8 >= 5 {
             return None;
         }
-        let layer = if node.node_type == 26 {
+        let layer = if node.node_type == 26 || floor_switch || floor_contact {
             node.nav_layer & 0xff
         } else {
             node.nav_layer
@@ -318,13 +368,16 @@ impl Mechanism {
                 raised: false,
                 motion: None,
                 animation_time: None,
-                native: matches!(node.node_type, 7 | 8 | 31).then_some(NativeState {
-                    active: node.active != 0,
-                    rotation: node.rotation,
-                    rotation_target: None,
-                    movement: None,
-                    completed: false,
-                }),
+                switch_pass_state: None,
+                native: (!selector && matches!(node.node_type, 7 | 8 | 31)).then_some(
+                    NativeState {
+                        active: node.active != 0,
+                        rotation: node.rotation,
+                        rotation_target: None,
+                        movement: None,
+                        completed: false,
+                    },
+                ),
                 layer: Some(layer),
                 platform: matches!(node.node_type, 5 | 22 | 24 | 41).then_some(PlatformState {
                     rider: None,
@@ -353,15 +406,16 @@ impl Mechanism {
                     }),
                 }),
                 interaction: None,
-                action: matches!(node.node_type, 19 | 29 | 34).then_some(MechanismAction {
-                    phase: ActionPhase::Idle,
-                    player: None,
-                    position: node.position,
-                    origin: node.position,
-                    target: node.position,
-                    elapsed: 0.,
-                    animation_complete: false,
-                }),
+                action: (water_plate || selector || matches!(node.node_type, 19 | 29 | 34))
+                    .then_some(MechanismAction {
+                        phase: ActionPhase::Idle,
+                        player: None,
+                        position: node.position,
+                        origin: node.position,
+                        target: node.position,
+                        elapsed: 0.,
+                        animation_complete: false,
+                    }),
                 hazard: (node.node_type == 28).then_some(HazardState {
                     elapsed: 0.,
                     swing: 0.,
@@ -370,8 +424,15 @@ impl Mechanism {
                     attempts: 0,
                     phase: ChestPhase::Closed,
                 }),
+                moving_floor: moving_floor.then(|| MovingFloorState {
+                    phase: 0,
+                    passable: node.pal3a_moving_floor_initial_pass(),
+                    busy: false,
+                    motion: None,
+                    link_wait: None,
+                }),
             },
-            target: node.w148,
+            target: node.linked_object_id,
             proc_id: node.sce_proc_id,
             mode: if matches!(node.node_type, 5 | 28) {
                 node.ladder_nav_coord1.0
@@ -379,6 +440,37 @@ impl Mechanism {
                 node.ladder_nav_coord1.1
             },
             persistent_switch: node.ladder_nav_coord1.0 != 0,
+            switch_controls_pass_state: node.node_type == 23
+                && if game == GameType::PAL3A {
+                    f32::from_bits(node.ladder_nav_coord1.0 as u32) == 1.
+                } else {
+                    node.ladder_nav_coord1.0 == 1
+                },
+            selector_motion: selector.then(|| {
+                let float = |bits: i32| f32::from_bits(bits as u32);
+                let offset = Vec3::new(
+                    float(node.ladder_nav_coord1.0),
+                    float(node.ladder_nav_coord1.1),
+                    float(node.ladder_nav_coord2.0),
+                );
+                let rate = Vec3::new(
+                    float(node.ladder_nav_coord2.1),
+                    float(node.ladder_switch_layer),
+                    node.b49
+                        .get(..4)
+                        .and_then(|bytes| bytes.try_into().ok())
+                        .map_or(0., f32::from_le_bytes),
+                );
+                (offset, rate)
+            }),
+            moving_floor: moving_floor.then(|| MovingFloorConfig {
+                velocity: f32::from_bits(node.ladder_nav_coord1.0 as u32),
+                acceleration: f32::from_bits(node.ladder_nav_coord1.1 as u32),
+                travel: f32::from_bits(node.ladder_nav_coord2.0 as u32).abs(),
+                link_delay: f32::from_bits(node.ladder_nav_coord2.1 as u32),
+                toggle_pass: f32::from_bits(node.ladder_switch_layer as u32) as i32 > 0,
+                initial_pass: node.pal3a_moving_floor_initial_pass(),
+            }),
             target_height: node.ladder_nav_coord1.0 as f32,
             path,
             rotation: node.rotation,
@@ -403,6 +495,7 @@ impl Mechanism {
         let initial_action = self.state.action.clone();
         let initial_hazard = self.state.hazard.clone();
         let initial_chest = self.state.chest.clone();
+        let initial_moving_floor = self.state.moving_floor.clone();
         self.state = state.clone();
         if self.state.native.is_none() {
             self.state.native = initial_native;
@@ -421,6 +514,15 @@ impl Mechanism {
         }
         if self.state.chest.is_none() {
             self.state.chest = initial_chest;
+        }
+        if self.state.moving_floor.is_none() {
+            self.state.moving_floor = initial_moving_floor;
+        }
+        if let (Some(config), Some(floor)) = (&self.moving_floor, &mut self.state.moving_floor) {
+            // PAL3A restores the busy flag and pose, but not queued floor work.
+            floor.passable = config.initial_pass;
+            floor.motion = None;
+            floor.link_wait = None;
         }
         if matches!(self.kind, 24 | 41)
             && self
@@ -504,8 +606,34 @@ impl Mechanism {
         if self.state.remaining == 0 || (!scripted && !self.active) {
             return Activation::Ignored;
         }
-        if matches!(self.kind, 5 | 24 | 26 | 41) {
+        if matches!(self.kind, 5 | 24 | 26 | 27 | 41) {
             return Activation::Ignored;
+        }
+        if self.kind == 0 {
+            if scripted {
+                return Activation::Ignored;
+            }
+            if self.state.remaining != u8::MAX {
+                self.state.remaining -= 1;
+            }
+            return Activation::Started;
+        }
+        if let (Some(config), Some(floor)) = (&self.moving_floor, &mut self.state.moving_floor) {
+            if !scripted || floor.busy || floor.link_wait.is_some() {
+                return Activation::Ignored;
+            }
+            floor.phase += 1;
+            floor.busy = true;
+            floor.motion = Some(MovingFloorMotion {
+                start: self.state.height,
+                velocity: if floor.phase % 2 == 1 {
+                    config.velocity
+                } else {
+                    -config.velocity
+                },
+            });
+            floor.link_wait = (self.target != u16::MAX).then_some(config.link_delay);
+            return Activation::Started;
         }
         if self.kind == 28 {
             if !scripted || self.mode != 1 {
@@ -518,7 +646,7 @@ impl Mechanism {
             if action.phase != ActionPhase::Idle {
                 return Activation::Ignored;
             }
-            if self.kind == 29 {
+            if matches!(self.kind, 29 | 33) {
                 return if scripted {
                     Activation::Ignored
                 } else {
@@ -529,6 +657,12 @@ impl Mechanism {
                 return Activation::Ignored;
             }
             action.elapsed = 0.;
+            if let Some((offset, _)) = self.selector_motion {
+                let direction = if self.state.switched == 0 { 1. } else { -1. };
+                action.target = Vec3::add(&action.position, &Vec3::scalar_mul(direction, &offset));
+                action.phase = ActionPhase::Moving;
+                return Activation::Started;
+            }
             if self.kind == 19 {
                 action.phase = ActionPhase::Animating;
                 self.state.animation_time = Some(0.);
@@ -607,11 +741,15 @@ impl Mechanism {
         Activation::Started
     }
 
-    pub fn begin_switch_action(&mut self) {
+    pub fn flip_manual_switch(&mut self) {
         self.state.switched = u8::from(self.state.switched == 0);
         if self.state.remaining != u8::MAX {
             self.state.remaining -= 1;
         }
+    }
+
+    pub fn begin_switch_action(&mut self) {
+        self.flip_manual_switch();
         if let Some(interaction) = &mut self.state.interaction {
             interaction.phase = SwitchPhase::Action { started: false };
         }
@@ -623,6 +761,14 @@ impl Mechanism {
             interaction.phase = SwitchPhase::Animating;
         } else {
             self.state.switched = u8::from(self.state.switched == 0);
+            // Mode 2 publishes immediately; a manual switch waits for its CVD.
+            self.publish_switch_pass_state();
+        }
+    }
+
+    fn publish_switch_pass_state(&mut self) {
+        if self.switch_controls_pass_state {
+            self.state.switch_pass_state = Some(self.state.switched != 0);
         }
     }
 
@@ -645,10 +791,21 @@ impl Mechanism {
         let action = self.state.action.as_mut().unwrap();
         action.player = Some(player);
         action.phase = ActionPhase::Approach;
+        if self.kind == 33 && self.state.remaining != u8::MAX {
+            self.state.remaining -= 1;
+        }
     }
 
     pub fn finish_plate_approach(&mut self) {
         let action = self.state.action.as_mut().unwrap();
+        if self.kind == 33 {
+            action.phase = ActionPhase::Moving;
+            action.origin = action.position;
+            action.target = action.position;
+            action.target.y -= 5.;
+            action.elapsed = 0.;
+            return;
+        }
         action.player = None;
         action.phase = ActionPhase::Animating;
         self.state.animation_time = Some(0.);
@@ -762,9 +919,56 @@ impl Mechanism {
             .then_some(if self.mode == 1 { 0.15 } else { 0.1 })
     }
 
+    /// Returns whether the floor has settled when its one-shot link becomes due.
+    pub fn poll_moving_floor_link(&mut self, delta_sec: f32) -> Option<bool> {
+        let floor = self.state.moving_floor.as_mut()?;
+        let wait = floor.link_wait.as_mut()?;
+        if !self.active || delta_sec <= 0. {
+            return None;
+        }
+        // PAL3A 43093c: a nonnegative delay runs from the preceding task's
+        // start; a negative delay waits for that task to retire.
+        if *wait < 0. {
+            if floor.motion.is_some() {
+                return None;
+            }
+        } else if *wait > delta_sec {
+            *wait -= delta_sec;
+            return None;
+        }
+        floor.link_wait = None;
+        Some(floor.motion.is_none())
+    }
+
     /// Returns true once when a mechanism completes, allowing its link/proc to run.
     pub fn update(&mut self, delta_sec: f32, animation_duration: f32) -> bool {
         let delta_sec = delta_sec.max(0.);
+        if let (Some(config), Some(floor)) = (&self.moving_floor, &mut self.state.moving_floor) {
+            if !self.active || delta_sec == 0. {
+                return false;
+            }
+            if let Some(motion) = &mut floor.motion {
+                self.state.height += motion.velocity * delta_sec;
+                // Native 437f82 scales velocity per callback, not per second.
+                motion.velocity += motion.velocity * config.acceleration;
+                let displacement = self.state.height - motion.start;
+                if displacement.abs() >= config.travel {
+                    self.state.height = motion.start + config.travel.copysign(displacement);
+                    floor.motion = None;
+                    floor.busy = false;
+                    if config.toggle_pass {
+                        floor.passable = !floor.passable;
+                    }
+                    self.state.remaining = if self.state.remaining == u8::MAX {
+                        u8::MAX
+                    } else {
+                        self.state.remaining.saturating_sub(1)
+                    };
+                    return floor.link_wait.is_none();
+                }
+            }
+            return false;
+        }
         if let Some(action) = &mut self.state.action {
             if !self.active {
                 return false;
@@ -788,7 +992,37 @@ impl Mechanism {
                     }
                 }
                 ActionPhase::Moving => {
-                    let duration = if self.kind == 29 { 2.5 } else { 4. };
+                    if let Some((_, rate)) = self.selector_motion {
+                        // PAL3A 437134 retires on the tick after reaching the target.
+                        if action.position.x == action.target.x
+                            && action.position.y == action.target.y
+                            && action.position.z == action.target.z
+                        {
+                            action.phase = ActionPhase::Idle;
+                            self.state.switched = u8::from(self.state.switched == 0);
+                            return true;
+                        }
+                        let step = |current: f32, target: f32, rate: f32| {
+                            let step = rate.abs() * delta_sec;
+                            if current < target {
+                                (current + step).min(target)
+                            } else {
+                                (current - step).max(target)
+                            }
+                        };
+                        action.position = Vec3::new(
+                            step(action.position.x, action.target.x, rate.x),
+                            step(action.position.y, action.target.y, rate.y),
+                            step(action.position.z, action.target.z, rate.z),
+                        );
+                        self.state.height = action.position.y;
+                        return false;
+                    }
+                    let duration = match self.kind {
+                        29 => 2.5,
+                        33 => 2.,
+                        _ => 4.,
+                    };
                     action.elapsed = (action.elapsed + delta_sec).min(duration);
                     let weight =
                         (1. - (std::f32::consts::PI * action.elapsed / duration).cos()) * 0.5;
@@ -796,11 +1030,15 @@ impl Mechanism {
                     self.state.height = action.position.y;
                     if action.elapsed >= duration {
                         action.position = action.target;
-                        action.phase = if self.kind == 29 {
-                            ActionPhase::Complete
-                        } else {
-                            ActionPhase::Idle
-                        };
+                        action.phase =
+                            if self.kind == 29 || (self.kind == 33 && self.state.remaining == 0) {
+                                ActionPhase::Complete
+                            } else {
+                                ActionPhase::Idle
+                            };
+                        if self.kind == 33 {
+                            self.state.switched = u8::from(self.state.switched == 0);
+                        }
                         return true;
                     }
                 }
@@ -836,6 +1074,7 @@ impl Mechanism {
             *time = (*time + delta_sec * 2.).min(animation_duration);
             if *time >= animation_duration {
                 self.state.animation_time = None;
+                self.publish_switch_pass_state();
                 return true;
             }
         }
@@ -864,11 +1103,16 @@ impl Mechanism {
     }
 
     pub fn completion_proc(&self) -> Option<u32> {
-        (matches!(self.kind, 22 | 23) && self.proc_id != 0).then_some(self.proc_id)
+        ((matches!(self.kind, 22 | 23) && self.proc_id != 0)
+            || ((self.kind == 27 || self.selector_motion.is_some() || self.moving_floor.is_some())
+                && !matches!(self.proc_id, 0 | 0xffff)))
+        .then_some(self.proc_id)
     }
 
     pub fn activation_proc(&self) -> Option<u32> {
-        (matches!(self.kind, 24 | 29 | 31 | 41) && self.proc_id != 0).then_some(self.proc_id)
+        ((matches!(self.kind, 24 | 29 | 31 | 41) && self.proc_id != 0)
+            || (self.kind == 0 && !matches!(self.proc_id, 0 | 0xffff)))
+        .then_some(self.proc_id)
     }
 
     pub fn set_active(&mut self, active: bool) {
@@ -885,7 +1129,7 @@ impl Mechanism {
                     matches!(s.phase, TransportPhase::Start | TransportPhase::End)
                 })
                 || self.kind == 22
-                || self.kind == 29
+                || matches!(self.kind, 29 | 33)
                 || self.kind == 19
                     && self
                         .state
@@ -1021,6 +1265,7 @@ mod tests {
                 raised: false,
                 motion: None,
                 animation_time: None,
+                switch_pass_state: None,
                 native: None,
                 layer: Some(0),
                 platform: None,
@@ -1028,17 +1273,62 @@ mod tests {
                 action: None,
                 hazard: None,
                 chest: None,
+                moving_floor: None,
             },
             target: 3,
             proc_id: 500,
             mode: 1,
             persistent_switch: true,
+            switch_controls_pass_state: false,
+            selector_motion: None,
+            moving_floor: None,
             target_height: 40.,
             path: None,
             rotation: 0.,
             amplitude: 0.,
             sound: String::new(),
         }
+    }
+
+    #[test]
+    fn moving_floor_dispatches_link_during_motion_and_reverses_at_settlement() {
+        let mut floor = mechanism(49);
+        floor.state.remaining = u8::MAX;
+        floor.state.moving_floor = Some(MovingFloorState {
+            phase: 0,
+            passable: false,
+            busy: false,
+            motion: None,
+            link_wait: None,
+        });
+        floor.moving_floor = Some(MovingFloorConfig {
+            velocity: -10.,
+            acceleration: 0.2,
+            travel: 6.,
+            link_delay: 0.5,
+            toggle_pass: true,
+            initial_pass: false,
+        });
+        assert_eq!(floor.activate(true), Activation::Started);
+        assert!(!floor.update(0.25, 0.));
+        assert_eq!(floor.poll_moving_floor_link(0.25), None);
+        assert_eq!(floor.state.height, 7.5);
+        assert_eq!(floor.activate(true), Activation::Ignored);
+        assert!(!floor.update(0.25, 0.));
+        assert_eq!(floor.poll_moving_floor_link(0.25), Some(false));
+        assert_eq!(floor.state.height, 4.5);
+        assert!(floor.update(0.25, 0.));
+        assert_eq!(floor.poll_moving_floor_link(0.25), None);
+        assert_eq!(floor.state.height, 4.);
+        assert!(floor.state.moving_floor.as_ref().unwrap().passable);
+
+        assert_eq!(floor.activate(true), Activation::Started);
+        for _ in 0..3 {
+            floor.update(0.25, 0.);
+            floor.poll_moving_floor_link(0.25);
+        }
+        assert_eq!(floor.state.height, 10.);
+        assert!(!floor.state.moving_floor.as_ref().unwrap().passable);
     }
 
     #[test]

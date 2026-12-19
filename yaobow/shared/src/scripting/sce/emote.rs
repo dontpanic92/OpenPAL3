@@ -236,24 +236,21 @@ pub(super) struct SceCommandRoleEmote {
 }
 
 impl SceCommandRoleEmote {
-    pub(super) fn new(role: i32, id: i32) -> Self {
-        Self {
-            role,
-            id,
-            waiting: false,
-        }
+    pub(super) fn new(role: i32, id: i32, waiting: bool) -> Self {
+        Self { role, id, waiting }
     }
 }
 
 impl SceCommand for SceCommandRoleEmote {
     fn initialize(&mut self, scenes: ComRc<ISceneManager>, state: &mut SceState) {
+        let wait_for_mark = std::mem::take(&mut self.waiting);
         let game = state.asset_mgr().game();
         if game.is_pal3_family()
             && let Some(scene) = scenes.scene()
             && let Some(role) = scenes.get_resolved_role(state, self.role)
         {
             state.emotion_marks.start(game, scene, role, self.id);
-            self.waiting = state.emotion_marks.active.is_some();
+            self.waiting = wait_for_mark && state.emotion_marks.active.is_some();
             let sound = match self.id {
                 1 => Some("we06"),
                 11 => Some("we05"),
