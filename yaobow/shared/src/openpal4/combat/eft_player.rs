@@ -3153,16 +3153,21 @@ fn update_instance(
                 result_relative,
                 track_type,
                 sampled,
+                sampled_points,
                 min_time,
                 autoface,
                 ..
             } => {
-                let position = if !sampled
-                    && *track_type == 1
-                    && matches!(
-                        inst.effect.objects[task.object_index].kind,
-                        EftObjectKind::DynamicStrip(_)
-                    )
+                let native_points = sampled_points.as_deref().or_else(|| {
+                    (!sampled
+                        && *track_type == 1
+                        && matches!(
+                            inst.effect.objects[task.object_index].kind,
+                            EftObjectKind::DynamicStrip(_)
+                        ))
+                    .then_some(points.as_slice())
+                });
+                let position = if let Some(points) = native_points
                     && *min_time <= 0.0
                     && !result_relative
                     && !autoface
@@ -5787,10 +5792,10 @@ impl EftLinearTrack {
             endpoint.z - z,
         );
         let near = |a: Vec3, b: Vec3| {
-            a.as_slice()
-                .iter()
-                .zip(b.as_slice())
-                .all(|(&a, &b)| (f64::from(a) - f64::from(b)).abs() < f64::from(0.01_f32))
+            [a.x, a.y, a.z]
+                .into_iter()
+                .zip([b.x, b.y, b.z])
+                .all(|(a, b)| (f64::from(a) - f64::from(b)).abs() < f64::from(0.01_f32))
         };
         if near(remaining, Vec3::new(0.0, 0.0, 0.0))
             || !near(Vec3::normalized(&remaining), self.direction)
@@ -6674,6 +6679,7 @@ mod tests {
                 track_type: 1,
                 autoface: false,
                 sampled: false,
+                sampled_points: None,
                 min_time: 0.0,
             };
             effect.tasks[0].expect_time = 10.0;
@@ -6767,6 +6773,67 @@ mod tests {
     }
 
     #[test]
+    fn eft_track_arrival_uses_a_coordinate_tolerance_before_crossing_the_vertex() {
+        let points = [[0.0; 3], [10.0, 0.0, 0.0], [10.0, 20.0, 0.0]];
+        let mut track = EftLinearTrack::new(&points, 3.0);
+        let before = track.advance(&points, false, 0.998).unwrap();
+        assert!((before.x - 9.98).abs() < 0.000_01);
+        let vertex = track.advance(&points, false, 0.0015).unwrap();
+        assert_eq!([vertex.x, vertex.y], [10.0, 0.0]);
+        let next = track.advance(&points, false, 0.1).unwrap();
+        assert_eq!([next.x, next.y], [10.0, 1.0]);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_sampled_track_advances_one_resampled_segment_per_tick() {
+        use fileformats::pal4::eft::EftFile;
+
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/H_190.eft");
+        let authored = EftFile::read(&std::fs::read(file).unwrap())
+            .unwrap()
+            .decode();
+        fn find_track(
+            effect: &EftEffect,
+        ) -> Option<(&EftObject, &fileformats::pal4::eft::EftTask)> {
+            effect
+                .tasks
+                .iter()
+                .find(|task| matches!(task.kind, EftTaskKind::Track { .. }))
+                .map(|task| (&effect.objects[task.object_index], task))
+                .or_else(|| {
+                    effect.objects.iter().find_map(|object| match &object.kind {
+                        EftObjectKind::SubEffect(sub) => find_track(sub.effect.as_deref()?),
+                        _ => None,
+                    })
+                })
+        }
+        let (definition, task) = find_track(&authored).unwrap();
+        let mut player = nested_sub_effect_player();
+        let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+        root.duration = 4.0;
+        let effect = Rc::make_mut(&mut root.effect);
+        effect.objects[0] = definition.clone();
+        effect.tasks[0] = EftTask {
+            object_index: 0,
+            ..task.clone()
+        };
+        player.active[0] = root;
+        for (dt, expected) in [
+            (0.0, [-8.41, 111.05001, 11.090001]),
+            (0.5, [-6.6050878, 113.284485, 9.720836]),
+            (0.0, [-6.6050878, 113.284485, 9.720836]),
+        ] {
+            player.update(dt);
+            let actual = player.active[0].objects[0].cur_pos;
+            for (actual, expected) in [actual.x, actual.y, actual.z].into_iter().zip(expected) {
+                assert!((actual - expected).abs() <= 0.000_05);
+            }
+        }
+    }
+
+    #[test]
     fn eft_billboard_afterimages_keep_their_track_position_and_reface_the_camera() {
         use fileformats::pal4::eft::EftBillboard;
         let effect = Rc::new(EftEffect {
@@ -6804,6 +6871,7 @@ mod tests {
                         track_type: 1,
                         autoface: false,
                         sampled: true,
+                        sampled_points: None,
                         min_time: 0.0,
                     },
                 },

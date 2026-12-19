@@ -392,6 +392,7 @@ pub enum EftTaskKind {
         track_type: i32,
         autoface: bool,
         sampled: bool,
+        sampled_points: Option<Vec<[f32; 3]>>,
         min_time: f32,
     },
     RumpShadow {
@@ -416,6 +417,103 @@ pub struct ScheduledEftTask<'a> {
     pub start_time: f32,
     pub end_time: f32,
     pub task: &'a EftTask,
+}
+
+fn sample_closed_track(points: &[[f32; 3]], coefficient: i32) -> Option<Vec<[f32; 3]>> {
+    let n = points.len();
+    let samples_per_point = usize::try_from(coefficient.checked_add(1)?).ok()?;
+    let count = n.checked_mul(samples_per_point)?;
+    if n < 4 || !(2..=65_536).contains(&count) {
+        return None;
+    }
+
+    // The periodic spline uses a truncated inverse filter, at most ten input points.
+    let width = n.min(10);
+    let half = width / 2;
+    let odd = width % 2 != 0;
+    let recurrence = |second| {
+        let mut values = [1; 6];
+        values[1] = second;
+        for i in 2..=half {
+            values[i] = 4 * values[i - 1] - values[i - 2];
+        }
+        values
+    };
+    let denominator = recurrence(if odd { 3 } else { 4 })[if odd { half } else { half - 1 }];
+    let weights = recurrence(if odd { 5 } else { 2 });
+    let reciprocal = (1.0_f32 / denominator as f32) as f64;
+    let mut controls = Vec::with_capacity(n);
+    for i in 0..n {
+        controls.push(std::array::from_fn(|axis| {
+            let mut sum = f64::from(points[i][axis]) * f64::from(weights[half]);
+            for (count, backwards) in [(half, false), (width.div_ceil(2) - 1, true)] {
+                for offset in 1..=count {
+                    let point = if backwards {
+                        n + i - offset
+                    } else {
+                        i + offset
+                    };
+                    let weight = weights[half - offset] * if offset % 2 == 0 { 1 } else { -1 };
+                    sum += f64::from(points[point % n][axis]) * f64::from(weight);
+                }
+                if axis == 2 {
+                    sum = f64::from(sum as f32);
+                }
+            }
+            (sum * reciprocal) as f32
+        }));
+    }
+
+    let basis = |index: usize| {
+        let t = index as f64 / 256.0;
+        let sixth = f64::from(1.0_f32 / 6.0);
+        [
+            ((1.0 - t).powi(3) * sixth) as f32,
+            ((4.0 + (3.0 * t - 6.0) * t * t) * sixth) as f32,
+            ((1.0 + ((3.0 - 3.0 * t) * t + 3.0) * t) * sixth) as f32,
+            (t.powi(3) * sixth) as f32,
+        ]
+    };
+    Some(
+        (0..count)
+            .map(|i| {
+                let t = (i as f64 / (count - 1) as f64) as f32;
+                if t < 1.0 {
+                    let span = (f64::from(t) * n as f64) as f32;
+                    let segment = (span as usize).min(n - 1);
+                    let fraction = (f64::from(span) - segment as f64) * 256.0;
+                    let cell = (fraction as usize).min(255);
+                    let k = fraction - cell as f64;
+                    evaluate_closed_track(&controls, segment, basis(cell), basis(cell + 1), k)
+                } else {
+                    evaluate_closed_track(&controls, n - 1, basis(255), basis(256), 1.0)
+                }
+            })
+            .collect(),
+    )
+}
+
+fn evaluate_closed_track(
+    controls: &[[f32; 3]],
+    span: usize,
+    left: [f32; 4],
+    right: [f32; 4],
+    k: f64,
+) -> [f32; 3] {
+    std::array::from_fn(|axis| {
+        let mut value = 0.0_f32;
+        for (i, (&a, &b)) in left.iter().zip(&right).enumerate() {
+            let weight = f64::from(a) + (f64::from(b) - f64::from(a)) * k;
+            let weight = if i >= 2 {
+                f64::from(weight as f32)
+            } else {
+                weight
+            };
+            let control = controls[(span + controls.len() + i - 1) % controls.len()][axis];
+            value = (f64::from(value) + weight * f64::from(control)) as f32;
+        }
+        value
+    })
 }
 
 fn prop_i32(node: &Pal4Node, name: &str, default: i32) -> i32 {
@@ -844,7 +942,7 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             scale_time: prop_f32(node, "Attr_Task_SlowMotion_ScaleTime", 0.0),
         },
         "TrackTask" => {
-            let points = node
+            let points: Vec<_> = node
                 .children
                 .iter()
                 .filter(|c| {
@@ -855,14 +953,25 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
                 })
                 .map(|c| prop_vec3(c, "Attr_Task_Track_Position", [0.0; 3]))
                 .collect();
+            let track_type = prop_native_i32(node, "Attr_Task_Track_Type", 2);
+            let sampled = prop_native_i32(node, "Attr_Task_Track_Sample", 1) > 0;
+            let sampled_points = if sampled && track_type == 2 {
+                sample_closed_track(
+                    &points,
+                    prop_native_i32(node, "Attr_Task_Track_Sample_Coeff", 4),
+                )
+            } else {
+                None
+            };
             EftTaskKind::Track {
                 points,
                 track_time: prop_native_f32(node, "Attr_Task_Track_Time", 5.0),
                 looping: prop_positive_flag(node, "Attr_Task_Track_Loop"),
                 result_relative: prop_positive_flag(node, "Attr_Task_Track_Result"),
-                track_type: prop_native_i32(node, "Attr_Task_Track_Type", 2),
+                track_type,
                 autoface: prop_positive_flag(node, "Attr_Task_Track_Autoface"),
-                sampled: prop_native_i32(node, "Attr_Task_Track_Sample", 1) > 0,
+                sampled,
+                sampled_points,
                 min_time: prop_native_f32(node, "Attr_Task_Track_Min_Time", 0.0),
             }
         }
@@ -2586,6 +2695,79 @@ mod tests {
                 (track_time, track_type, looping, result_relative, autoface),
                 expected
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires extracted original Effect/script assets; set PAL4_ASSET_ROOT"]
+    fn shipped_track_splines_match_native_periodic_samples() {
+        fn first_sampled_track(effect: &EftEffect) -> Option<&[[f32; 3]]> {
+            effect
+                .tasks
+                .iter()
+                .find_map(|task| match &task.kind {
+                    EftTaskKind::Track { sampled_points, .. } => sampled_points.as_deref(),
+                    _ => None,
+                })
+                .or_else(|| {
+                    effect.objects.iter().find_map(|obj| match &obj.kind {
+                        EftObjectKind::SubEffect(sub) => {
+                            first_sampled_track(sub.effect.as_deref()?)
+                        }
+                        _ => None,
+                    })
+                })
+        }
+        let directory = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script");
+        for (file, count, expected) in [
+            (
+                "H_190.eft",
+                36,
+                [
+                    [-8.41, 111.05001, 11.090001],
+                    [-6.6050878, 113.284485, 9.720836],
+                    [-8.586321, 76.38265, 5.826238],
+                    [-9.085093, 106.960724, 11.337191],
+                ],
+            ),
+            (
+                "H_094.eft",
+                25,
+                [
+                    [-9.400001, 48.050003, 14.360001],
+                    [-6.9977007, 45.828255, 16.610395],
+                    [6.8340907, 38.70909, -24.26057],
+                    [-11.08691, 49.47877, 13.187356],
+                ],
+            ),
+            (
+                "CA47.eft",
+                60,
+                [
+                    [-247.37856, 39.22603, 141.59322],
+                    [-240.72809, 40.556793, 118.54674],
+                    [255.39803, 92.99761, 204.35727],
+                    [-252.01338, 38.60976, 165.85098],
+                ],
+            ),
+        ] {
+            let effect = EftFile::read(&std::fs::read(directory.join(file)).unwrap())
+                .unwrap()
+                .decode();
+            let samples = first_sampled_track(&effect).unwrap();
+            assert_eq!(samples.len(), count);
+            for (index, expected) in [0, 1, count / 2, count - 2, count - 1]
+                .into_iter()
+                .zip(expected.into_iter().chain([expected[0]]))
+            {
+                for (actual, expected) in samples[index].into_iter().zip(expected) {
+                    assert!(
+                        (actual - expected).abs() <= 0.000_05,
+                        "{file}[{index}]: {actual} vs {expected}"
+                    );
+                }
+            }
         }
     }
 

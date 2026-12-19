@@ -8060,8 +8060,23 @@ the new stepping in effect-local coordinates for unsampled type-1
 DynamicStrip tracks with nonpositive minimum time, no Result and no
 Autoface. The asset regression exercises both nested strip bindings in
 `H_B12_X01_2.1`, including restart. Nonidentity native placement and the
-native normalization lookup, sampled paths, and acceleration/relative/
-autoface behavior remain open.
+native normalization lookup and acceleration/relative/autoface behavior
+remain open.
+
+All 30 shipped sampled tracks use type 2, which builds a periodic cubic
+B-spline (`0x007d6c20` → `0x007d61d0`) even when the playback loop flag
+is off. It filters authored points over at most ten cyclic neighbors,
+then evaluates four adjacent controls using linearly interpolated
+entries from the 256-interval cubic basis tables (`0x007d6e60`,
+`0x007d6850`). The Track reader produces `point_count * (Sample_Coeff + 1)`
+samples at equally spaced parameters, including the repeated first
+sample at the end; `Sample_Coeff` defaults to 4. The original initializer,
+constructor and sampler were executed with only allocation/free
+substituted. Asset tests compare the 36-, 25- and 60-sample paths for
+`H_190`, `H_094` and `CA47`, which cover even, odd and truncated control
+filters. Combat steps along the sampled points using the same
+constant-speed state as unsampled tracks; nonconstant modes retain their
+previous behavior.
 
 Combat EFT looping sounds now belong to their `Sound3DObject`.
 The reader (`0x0061f410`) enables looping only for a positive integer;
