@@ -120,7 +120,7 @@ pub struct EftParticle {
     pub is_strip: bool,
     pub render_before_clump: bool,
     pub alpha_blend: bool,
-    /// Native `0x644330`: `Attr_Prt_AlphaBlend_off <= 0` → Additive, `> 0` → AlphaBlend.
+    /// Native `0x644330`: a positive integer conversion of `Attr_Prt_AlphaBlend_off` selects alpha blend.
     pub additive: bool,
 }
 
@@ -669,7 +669,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             max_prt: prop_native_i32(node, "Attr_Prt_MaxPrt", 100),
             prt_life: prop_native_f32(node, "Attr_Prt_PrtLife", 0.0),
             prt_life_bias: prop_native_f32(node, "Attr_Prt_PrtLife_Bias", 0.0),
-            inherit_frame: prop_i32(node, "Attr_prt_Inherit_Frame", 0) > 0,
+            inherit_frame: prop_positive_flag(node, "Attr_prt_Inherit_Frame"),
             is_billboard: prop_positive_flag(node, "Attr_Prt_Is_Billboard"),
             is_point: prop_positive_flag(node, "Attr_Prt_Is_Point"),
             axis_xz: prop_positive_flag(node, "Attr_Prt_Axis_XZ"),
@@ -677,11 +677,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             is_strip: prop_positive_flag(node, "Attr_Prt_Strip"),
             render_before_clump: prop_positive_flag(node, "Attr_Render_BeforeClump"),
             alpha_blend: prop_i32(node, "Attr_Prt_Use_AlphaBlend", 1) != 0,
-            additive: prop_f32(
-                node,
-                "Attr_Prt_AlphaBlend_off",
-                prop_i32(node, "Attr_Prt_AlphaBlend_off", 0) as f32,
-            ) <= 0.0,
+            additive: !prop_positive_flag(node, "Attr_Prt_AlphaBlend_off"),
         }),
         "BillBordObject" => EftObjectKind::Billboard(EftBillboard {
             texture: prop_str(node, "Attr_BillBord_Texture"),
@@ -1969,22 +1965,29 @@ mod tests {
     }
 
     #[test]
-    fn decode_particle_inherit_frame_requires_a_positive_value() {
-        for flag in [None, Some(-1), Some(0), Some(1), Some(2)] {
-            let properties = flag
-                .map(|value| {
-                    vec![Pal4NodeProperty::Int(Pal4NodePropertyValue {
-                        name: "Attr_prt_Inherit_Frame".into(),
-                        value,
-                    })]
-                })
-                .unwrap_or_default();
+    fn decode_particle_blend_and_inherit_frame_require_positive_converted_integers() {
+        let blend = "Attr_Prt_AlphaBlend_off";
+        let inherit = "Attr_prt_Inherit_Frame";
+        for (properties, positive) in [
+            (vec![], false),
+            (vec![integer(blend, -2), integer(inherit, -2)], false),
+            (
+                vec![float_prop(blend, 0.75), float_prop(inherit, 0.75)],
+                false,
+            ),
+            (
+                vec![float_prop(blend, 1.75), float_prop(inherit, 1.75)],
+                true,
+            ),
+            (vec![integer(blend, 1), integer(inherit, 1)], true),
+        ] {
             let EftObjectKind::Particle(particle) =
                 decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
             else {
                 panic!("expected particle");
             };
-            assert_eq!(particle.inherit_frame, flag.is_some_and(|v| v > 0));
+            assert_eq!(particle.inherit_frame, positive);
+            assert_eq!(particle.additive, !positive);
         }
     }
 

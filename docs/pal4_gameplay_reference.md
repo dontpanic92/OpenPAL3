@@ -11166,6 +11166,14 @@ random ownership/seeding and running-original frame comparisons remain
 open. No full-parity todo is closed.
 
 `Attr_prt_Inherit_Frame` selects a different particle coordinate space.
+
+The native particle reader (`0x00613123..0x0061318c`) converts both
+`Attr_Prt_AlphaBlend_off` and `Attr_prt_Inherit_Frame` to integers before
+testing positivity. Emulation substituted only property lookup: omitted,
+`-2` and `0.75` selected additive blend and left frame inheritance off;
+`1` and `1.75` selected standard alpha blend and enabled inheritance.
+The combat decoder follows these rules. The bounded field adapter still
+admits only its supported authored flag values.
 The original reader defaults it to zero and sets emitter byte `+4` only
 for a positive value (`0x613153..0x613189`). Ordinary emitters with that
 byte set keep the sampled birth position and subsequent displacement
