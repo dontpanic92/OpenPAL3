@@ -9968,6 +9968,13 @@ emulation up to the factory call. Combat tests each source and copy
 independently without discarding capture history. Live visual
 comparison remains open for all clone types.
 
+Neither Strip draw branch (`0x00618e00`) nor the Cylinder draw
+wrapper (`0x0060c690`) excludes source geometry based on alpha.
+Emulation at bytes 0, 1, and 255 reached the render boundary for both
+Strip branches and Cylinder when shown, but not when hidden. Combat
+preserves alpha in the vertices while still applying the independent
+visibility and distance gates.
+
 The original does not sort these copies by camera distance or age.
 The source is registered during effect-group preparation
 (`0x00628e57`, `0x0062969b` / `0x006296dd`); task Start registers the preallocated
@@ -10115,7 +10122,11 @@ visible update subtracts the stored rate times the delta in wide
 precision, then truncates back to a byte (`0x0061b590`). Native alpha
 100 became 97, 94, 43 and 0 at f32 deltas 0.016, 0.016, 0.4 and 0.5,
 without changing RGB. A visible zero-alpha bolt still reaches the
-refresh path. Yaobow preserves the cached ribbon and byte fade.
+refresh path and submits if it has at least two rows. Emulation of a
+cached ribbon at `0x00649790` reached the vertex append with the
+original color at alpha 0, 1, and 255, but not with a hidden ribbon or
+one row. Yaobow preserves the cached ribbon, byte fade, and draw
+admission.
 
 Billboard, Clump, Cylinder, SequenceAnim and Strip use the same
 visible-update byte fade. Native setup/update pairs are

@@ -4310,7 +4310,7 @@ fn update_cylinder_quad_mesh(
     clones: &[EftRumpSample],
 ) {
     let segments = cylinder_quad_count(cylinder);
-    let show_source = visible && color_rgba[3] > 0.0;
+    let show_source = visible;
     if segments == 0
         || capacity < segments
         || (!show_source && !clones.iter().any(|sample| sample.argb >> 24 != 0))
@@ -4682,7 +4682,7 @@ fn update_strip_quad_mesh(
     uv_rect: [f32; 4],
     clones: &[EftRumpSample],
 ) {
-    let show_source = visible && color_rgba[3] > 0.005;
+    let show_source = visible;
     if capacity == 0 || (!show_source && !clones.iter().any(|sample| sample.argb >> 24 != 0)) {
         entity.set_visible(false);
         return;
@@ -5239,15 +5239,11 @@ fn prepare_instance_draws<'a>(
             EftObjectKind::Billboard(_) | EftObjectKind::Cylinder(_) | EftObjectKind::Strip(_)
         ) {
             if clip {
-                let visible_source = object.visible
-                    && match &def.kind {
-                        EftObjectKind::Billboard(_) => true,
-                        EftObjectKind::Cylinder(_) => object.cur_color[3] > 0.0,
-                        _ => object.cur_color[3] > 0.005,
-                    };
                 clip_object_quad_draws(
                     object,
-                    visible_source.then(|| transform_particle_point(parent, object.cur_pos)),
+                    object
+                        .visible
+                        .then(|| transform_particle_point(parent, object.cur_pos)),
                     eye,
                     clip_distance,
                 );
@@ -5486,7 +5482,7 @@ fn update_thunder_quad_mesh(
     color_rgba: [f32; 4],
 ) {
     let seg_count = points.len().saturating_sub(1).min(capacity);
-    if !visible || seg_count == 0 || color_rgba[3] <= 0.005 {
+    if !visible || seg_count == 0 {
         entity.set_visible(false);
         return;
     }
@@ -10717,7 +10713,7 @@ mod tests {
         instance.task_clocks.resize(2, EftTaskClock::default());
         keep_position_fixture_visible(instance);
 
-        for (dt, alpha) in [(0.0, 254), (0.5, 254), (0.5, 127), (0.496, 1)] {
+        for (dt, alpha) in [(0.0, 254), (0.5, 254), (0.5, 127), (0.496, 1), (0.005, 0)] {
             player.update(dt);
             assert_task_color(&player, [169, 185, 248, alpha]);
             assert!(entity.visible());
@@ -10733,9 +10729,6 @@ mod tests {
                 assert_eq!(&vertex[offset..offset + 4], &[248, 185, 169, alpha]);
             }
         }
-        player.update(0.005);
-        assert_task_color(&player, [169, 185, 248, 0]);
-        assert!(!entity.visible());
         restart_instance(&mut player.active[0]);
         assert_task_color(&player, [169, 185, 248, 254]);
     }
@@ -12051,7 +12044,7 @@ mod tests {
     }
 
     #[test]
-    fn eft_billboard_and_sequence_submit_visible_low_alpha_quads() {
+    fn eft_source_quads_with_low_alpha_still_obey_visibility_and_clipping() {
         for kind in [
             EftObjectKind::Billboard(EftBillboard {
                 width: 8.0,
@@ -12064,7 +12057,35 @@ mod tests {
                 fps: 8.0,
                 ..Default::default()
             }),
+            EftObjectKind::Strip(EftStrip {
+                straight_creator: true,
+                width: 8.0,
+                height: 6.0,
+                ..Default::default()
+            }),
+            EftObjectKind::Strip(EftStrip {
+                cylinder_creator: true,
+                cylinder_border_count: 4,
+                cylinder_loop_count: 1,
+                cylinder_top_radius: 5.0,
+                cylinder_bottom_radius: 5.0,
+                height: 6.0,
+                ..Default::default()
+            }),
+            EftObjectKind::Cylinder(EftCylinder {
+                sides: 4,
+                angle: 360,
+                top_radius: 5.0,
+                bottom_radius: 5.0,
+                height: 6.0,
+                ..Default::default()
+            }),
         ] {
+            let capacity = match &kind {
+                EftObjectKind::Strip(spec) => strip_quad_count(spec),
+                EftObjectKind::Cylinder(spec) => cylinder_quad_count(spec),
+                _ => 1,
+            };
             let mut player = nested_sub_effect_player();
             let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
             instance.duration = 0.0;
@@ -12075,10 +12096,10 @@ mod tests {
             effect.objects[0].kind = kind;
             instance.task_clocks.clear();
             let entity = CoreEntity::create("low-alpha-quad".into(), false);
-            let draw = capture_quad_mesh(&entity, 1);
+            let draw = capture_quad_mesh(&entity, capacity);
             let object = &mut instance.objects[0];
             object.quad_entity = Some(entity.clone());
-            object.quad_capacity = 1;
+            object.quad_capacity = capacity;
             object.cur_pos = Vec3::new_zeros();
             object.visible = true;
             player.active[0] = *instance;
@@ -12089,7 +12110,9 @@ mod tests {
                 player.prepare_effect_draws(Vec3::new(1.0, 0.0, 0.0));
                 assert!(entity.visible());
                 let vertices = draw.0.borrow();
-                assert!(vertices.position(1).unwrap().x > vertices.position(0).unwrap().x);
+                let a = vertices.position(0).unwrap();
+                let b = vertices.position(1).unwrap();
+                assert_ne!([a.x, a.y, a.z], [b.x, b.y, b.z]);
                 drop(vertices);
                 player.prepare_effect_draws(Vec3::new_zeros());
                 assert!(!entity.visible());
@@ -12098,6 +12121,29 @@ mod tests {
             player.update(0.0);
             player.prepare_effect_draws(Vec3::new(1.0, 0.0, 0.0));
             assert!(!entity.visible());
+        }
+    }
+
+    #[test]
+    fn eft_thunder_submits_low_alpha_only_with_a_visible_segment() {
+        let entity = CoreEntity::create("low-alpha-thunder".into(), false);
+        let draw = capture_quad_mesh(&entity, 1);
+        let rows = [
+            [Vec3::new_zeros(), Vec3::EAST],
+            [Vec3::UP, Vec3::new(1.0, 1.0, 0.0)],
+        ];
+        for (visible, row_count, alpha, submitted) in [
+            (true, 2, 0, true),
+            (true, 2, 1, true),
+            (false, 2, 1, false),
+            (true, 1, 1, false),
+        ] {
+            let color = [1.0, 1.0, 1.0, alpha as f32 / 255.0];
+            update_thunder_quad_mesh(&entity, visible, &rows[..row_count], 1, color);
+            assert_eq!(entity.visible(), submitted);
+            if submitted {
+                assert_eq!(draw.0.borrow().position(3).unwrap().y, 1.0);
+            }
         }
     }
 
