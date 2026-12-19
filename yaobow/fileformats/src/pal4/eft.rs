@@ -667,8 +667,8 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             prt_emit: prop_native_i32(node, "Attr_Prt_PrtEmit", 0),
             prt_emit_bias: prop_native_i32(node, "Attr_Prt_PrtEmit_Bias", 0),
             max_prt: prop_native_i32(node, "Attr_Prt_MaxPrt", 100),
-            prt_life: prop_f32(node, "Attr_Prt_PrtLife", 0.0),
-            prt_life_bias: prop_f32(node, "Attr_Prt_PrtLife_Bias", 0.0),
+            prt_life: prop_native_f32(node, "Attr_Prt_PrtLife", 0.0),
+            prt_life_bias: prop_native_f32(node, "Attr_Prt_PrtLife_Bias", 0.0),
             inherit_frame: prop_i32(node, "Attr_prt_Inherit_Frame", 0) > 0,
             is_billboard: prop_positive_flag(node, "Attr_Prt_Is_Billboard"),
             is_point: prop_positive_flag(node, "Attr_Prt_Is_Point"),
@@ -1993,21 +1993,34 @@ mod tests {
 
     #[test]
     fn decode_particle_lifetime_preserves_native_zero_default_and_authored_bounds() {
-        for life in [None, Some(-1.0), Some(0.0), Some(0.03125), Some(8.0)] {
-            let properties = life
-                .map(|value| {
-                    vec![Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                        name: "Attr_Prt_PrtLife".into(),
-                        value,
-                    })]
-                })
-                .unwrap_or_default();
+        for (properties, expected) in [
+            (vec![], [0.0, 0.0]),
+            (
+                vec![
+                    integer("Attr_Prt_PrtLife", -1),
+                    float_prop("Attr_Prt_PrtLife_Bias", 0.125),
+                ],
+                [-1.0, 0.125],
+            ),
+            (vec![float_prop("Attr_Prt_PrtLife", 0.0)], [0.0, 0.0]),
+            (
+                vec![float_prop("Attr_Prt_PrtLife", 0.03125)],
+                [0.03125, 0.0],
+            ),
+            (
+                vec![
+                    integer("Attr_Prt_PrtLife", 8),
+                    integer("Attr_Prt_PrtLife_Bias", -2),
+                ],
+                [8.0, -2.0],
+            ),
+        ] {
             let EftObjectKind::Particle(particle) =
                 decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
             else {
                 panic!("expected particle");
             };
-            assert_eq!(particle.prt_life, life.unwrap_or(0.0));
+            assert_eq!([particle.prt_life, particle.prt_life_bias], expected);
         }
     }
 

@@ -10692,9 +10692,11 @@ is closed.
 ### EFT authored particle lifetimes without synthetic clamps
 
 The owned particle reader `0x611ec7..0x611f32` defaults both
-`Attr_Prt_PrtLife` and `Attr_Prt_PrtLife_Bias` to zero, then stores them
-unchanged in emitter `+0x114` and `+0x118`. It does not impose a minimum
-positive lifetime.
+`Attr_Prt_PrtLife` and `Attr_Prt_PrtLife_Bias` to zero, then stores the
+numeric values as floats in emitter `+0x114` and `+0x118`. Native
+emulation with only property lookup substituted confirmed that integer
+and float inputs preserve their sign. The reader does not impose a
+minimum positive lifetime.
 
 Common particle initialization `0x6467ac..0x6467ea` calls process-global
 CRT `rand` unconditionally, including when bias is zero. Its x87 expression
