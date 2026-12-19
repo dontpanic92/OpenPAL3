@@ -10549,6 +10549,35 @@ The corresponding inherited case moves local `(1,2,3)` to
 `(2.540402,2.734619,1.051887)`. The combat regression also checks that
 the velocity still changes only through scalar gravity.
 
+### Model-hook HEF emitters and weapon strip admission
+
+The explicit spawn-list branch (`0x646951..0x646a5e`) belongs to the
+model-hook `.hef` loader, not the standard `.eft` reader. Group
+registration `0x6306a0` reaches `0x6305e0`, which first tries a model-hook
+emitter (`0x63a330`, `0x63a410`, `0x6443e0`) and then a strip (`0x63ba40`,
+strip reader `0x63bb68`). The former looks for `hook_effect` on the model
+and accepts `Hook_Tag` zero, including an absent tag; the latter accepts
+exactly one. Running both native tag branches with property access
+substituted confirmed missing, negative, zero, one, and two.
+
+The local `Equip` table has 27 populated `EA_EF1` rows referencing
+25 distinct `DG` strips; `EA_EF2` and `EA_EF3` are empty. All 25
+loose `DG` scripts have `Hook_Tag=1`; 75 `ZL`-family scripts contain
+particle fields without a tag and are not equipment strip references.
+Among the 499 shipped EFTs, 251 particle nodes enable point rendering
+but none also enable `Attr_Prt_Strip`; the point-strip matrix branches
+are not part of the observed standard EFT corpus. Point geometry
+itself and other callers of the `.hef` particle path remain open.
+
+Yaobow's strip reader now requires the native tag and a positive authored
+lifetime, preserves native low-byte colors, and selects additive blending
+only for positive `Attr_StripSystem_AlphaBlend`. Playback no longer
+clamps valid authored lifetimes. The original strip initializer
+(`0x648860`) resolves `hook_blade_a` / `hook_blade_b` or
+`hook_blade_c` / `hook_blade_d`, depending on its endpoint selector.
+Yaobow still draws a synthetic swing arc; attachment sampling, native
+start/stop timing, and live-original render comparison remain open.
+
 ### Combat MT and CRT are independent native random domains
 
 Tracing actual hit rolls (`0x57cc00`) and initial ATB

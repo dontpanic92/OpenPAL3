@@ -657,11 +657,11 @@ pub fn parse_hef_strip_system(bytes: &[u8]) -> Option<HefStripConfig> {
     let attr_count = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
     let mut off = 16usize;
     let mut cfg = HefStripConfig {
-        alpha_blend: 1,
-        color: [255, 255, 255, 200],
-        life: 0.3,
+        alpha_blend: 0,
+        color: [255; 4],
+        life: 0.0,
         texture: String::new(),
-        hook_tag: 1,
+        hook_tag: 0,
     };
     for _ in 0..attr_count {
         if off + 8 > bytes.len() {
@@ -684,10 +684,10 @@ pub fn parse_hef_strip_system(bytes: &[u8]) -> Option<HefStripConfig> {
                 off += 4;
                 match name {
                     "Attr_StripSystem_AlphaBlend" => cfg.alpha_blend = v,
-                    "Attr_StripSystem_Color_Red" => cfg.color[0] = v.clamp(0, 255) as u8,
-                    "Attr_StripSystem_Color_Green" => cfg.color[1] = v.clamp(0, 255) as u8,
-                    "Attr_StripSystem_Color_Blue" => cfg.color[2] = v.clamp(0, 255) as u8,
-                    "Attr_StripSystem_Color_Alpha" => cfg.color[3] = v.clamp(0, 255) as u8,
+                    "Attr_StripSystem_Color_Red" => cfg.color[0] = v as u8,
+                    "Attr_StripSystem_Color_Green" => cfg.color[1] = v as u8,
+                    "Attr_StripSystem_Color_Blue" => cfg.color[2] = v as u8,
+                    "Attr_StripSystem_Color_Alpha" => cfg.color[3] = v as u8,
                     "Hook_Tag" => cfg.hook_tag = v,
                     _ => {}
                 }
@@ -698,7 +698,7 @@ pub fn parse_hef_strip_system(bytes: &[u8]) -> Option<HefStripConfig> {
                 }
                 let v = f32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
                 off += 4;
-                if name == "Attr_StripSystem_Life" && v.is_finite() && v > 0.0 {
+                if name == "Attr_StripSystem_Life" {
                     cfg.life = v;
                 }
             }
@@ -720,7 +720,8 @@ pub fn parse_hef_strip_system(bytes: &[u8]) -> Option<HefStripConfig> {
             _ => return None,
         }
     }
-    Some(cfg)
+    (cfg.hook_tag == 1 && cfg.life.is_finite() && cfg.life > 0.0 && !cfg.texture.is_empty())
+        .then_some(cfg)
 }
 
 struct ActiveWeaponTrail {
@@ -1013,14 +1014,14 @@ impl EftCombatPlayer {
             return false;
         };
         let (entity, _) =
-            build_eft_quad_entity_with_dims(loader, scene, &cfg.texture, cfg.alpha_blend != 0, 10);
+            build_eft_quad_entity_with_dims(loader, scene, &cfg.texture, cfg.alpha_blend > 0, 10);
         self.active_trails.push(ActiveWeaponTrail {
             entity,
             origin,
             target,
             color: cfg.color,
             age: 0.0,
-            life: cfg.life.clamp(0.15, 1.5),
+            life: cfg.life,
         });
         true
     }
@@ -4708,7 +4709,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_hef_strip_system_decodes_native_dg_format() {
+    fn parse_hef_strip_system_requires_the_strip_tag_and_positive_life() {
         let mut buf = Vec::new();
         buf.extend_from_slice(&1u32.to_le_bytes()); // version
         buf.extend_from_slice(&1u32.to_le_bytes()); // block count
@@ -4735,21 +4736,68 @@ mod tests {
         };
         push_i32(&mut buf, "Attr_StripSystem_AlphaBlend", 1);
         push_i32(&mut buf, "Attr_StripSystem_Color_Alpha", 100);
-        push_i32(&mut buf, "Attr_StripSystem_Color_Blue", 200);
+        push_i32(&mut buf, "Attr_StripSystem_Color_Blue", 456);
         push_i32(&mut buf, "Attr_StripSystem_Color_Green", 255);
-        push_i32(&mut buf, "Attr_StripSystem_Color_Red", 11);
-        push_f32(&mut buf, "Attr_StripSystem_Life", 0.5);
+        push_i32(&mut buf, "Attr_StripSystem_Color_Red", -245);
+        push_f32(&mut buf, "Attr_StripSystem_Life", 0.125);
+        let life_end = buf.len();
         push_str(&mut buf, "Attr_StripSystem_Texture", "HY\\DG.png");
+        let tag_start = buf.len();
         push_i32(&mut buf, "Hook_Tag", 1);
-        buf.extend_from_slice(&0u32.to_le_bytes());
+        let tag_end = buf.len();
 
         let parsed = parse_hef_strip_system(&buf).expect("valid .hef");
         assert_eq!(parsed.alpha_blend, 1);
         assert_eq!(parsed.color, [11, 255, 200, 100]);
-        assert!((parsed.life - 0.5).abs() < 1e-6);
+        assert_eq!(parsed.life, 0.125);
         assert_eq!(parsed.texture, "HY\\DG.png");
         assert_eq!(parsed.hook_tag, 1);
+
+        for tag in [-1i32, 0, 2] {
+            let mut other = buf.clone();
+            other[tag_end - 4..tag_end].copy_from_slice(&tag.to_le_bytes());
+            assert!(parse_hef_strip_system(&other).is_none());
+        }
+        for life in [-1.0f32, 0.0, f32::NAN] {
+            let mut other = buf.clone();
+            other[life_end - 4..life_end].copy_from_slice(&life.to_le_bytes());
+            assert!(parse_hef_strip_system(&other).is_none());
+        }
+        buf.truncate(tag_start);
+        buf[12..16].copy_from_slice(&7u32.to_le_bytes());
+        assert!(parse_hef_strip_system(&buf).is_none());
     }
+
+    #[test]
+    #[ignore = "requires extracted original HEF assets; set PAL4_ASSET_ROOT"]
+    fn shipped_weapon_strips_decode_without_admitting_model_hook_particles() {
+        let scripts = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script");
+        let mut trails = 0;
+        let mut particles = 0;
+        for entry in std::fs::read_dir(scripts).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_ascii_uppercase();
+            if !name.ends_with(".HEF") {
+                continue;
+            }
+            if name.starts_with("DG-") {
+                let cfg = parse_hef_strip_system(&std::fs::read(&path).unwrap())
+                    .unwrap_or_else(|| panic!("{} is not a weapon strip", path.display()));
+                assert!(cfg.life > 0.0);
+                trails += 1;
+            } else if name.starts_with("ZL") {
+                assert!(parse_hef_strip_system(&std::fs::read(&path).unwrap()).is_none());
+                particles += 1;
+            }
+        }
+        assert!(trails > 0 && particles > 0);
+    }
+
     use fileformats::pal4::eft::{EftCamera, EftObject, EftSound3D, EftTask};
 
     #[test]
