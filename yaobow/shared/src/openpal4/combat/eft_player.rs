@@ -112,7 +112,7 @@ struct EftObjectRuntime {
     trail: EftDynamicStripTrail,
     sequence: EftSequencePlayback,
     /// Cached lightning bolt points and refresh timer for `ThunderObject`.
-    thunder_points: Vec<Vec3>,
+    thunder_points: Vec<[Vec3; 2]>,
     thunder_timer: f32,
     camera_active: bool,
     camera: EftCameraRuntime,
@@ -3315,6 +3315,8 @@ fn update_instance(
                 obj_rt.visible,
                 world_pos,
                 end_world,
+                out.previous_camera.map(|camera| camera.eye),
+                cam_right,
                 th,
                 obj_rt.quad_capacity,
                 dt,
@@ -3325,11 +3327,7 @@ fn update_instance(
                     obj_rt.visible,
                     &obj_rt.thunder_points,
                     obj_rt.quad_capacity,
-                    th,
-                    eff_scale,
                     obj_rt.cur_color,
-                    cam_right,
-                    cam_up,
                 );
             }
         } else if let Some(ref mut sub) = obj_rt.sub_instance {
@@ -4993,12 +4991,14 @@ fn resolve_thunder_end(
 
 #[allow(clippy::too_many_arguments)]
 fn update_thunder_bolt_points(
-    points: &mut Vec<Vec3>,
+    points: &mut Vec<[Vec3; 2]>,
     timer: &mut f32,
     seed: &mut u32,
     visible: bool,
     start_world: Vec3,
     end_world: Vec3,
+    eye: Option<Vec3>,
+    camera_right: Vec3,
     spec: &EftThunder,
     segments: usize,
     dt: f32,
@@ -5011,26 +5011,130 @@ fn update_thunder_bolt_points(
         return;
     }
 
-    let dx = end_world.x - start_world.x;
-    let dy = end_world.y - start_world.y;
-    let dz = end_world.z - start_world.z;
-    let bolt_len = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0);
-    let jitter = (spec.range * bolt_len).clamp(2.0, 60.0);
-
+    let direction = Vec3::sub(&end_world, &start_world);
+    let length = direction.norm();
     points.clear();
-    points.reserve(segments + 1);
-    for i in 0..=segments {
-        let t = i as f32 / segments as f32;
-        let base = lerp_vec3(start_world, end_world, t);
-        if i == 0 || i == segments {
-            points.push(base);
+    if !length.is_finite() || length <= 0.0 {
+        return;
+    }
+    let axis = Vec3::scalar_mul(length.recip(), &direction);
+    let middle = Vec3::add(&start_world, &Vec3::scalar_mul(0.5, &direction));
+    let toward_eye = eye
+        .map(|eye| Vec3::sub(&eye, &middle))
+        .filter(|direction| direction.norm2() > 1e-8)
+        .map(|direction| Vec3::normalized(&direction));
+    let mut side = toward_eye.map_or(camera_right, |depth| Vec3::cross(&axis, &depth));
+    if side.norm2() <= 1e-8 {
+        let other = if axis.y.abs() < 0.9 {
+            Vec3::UP
         } else {
-            let env = (t * std::f32::consts::PI).sin();
-            points.push(Vec3::new(
-                base.x + next_rand_signed(seed) * jitter * env,
-                base.y + next_rand_signed(seed) * jitter * env * 0.4,
-                base.z + next_rand_signed(seed) * jitter * env,
-            ));
+            Vec3::BACK
+        };
+        side = Vec3::cross(&axis, &other);
+    }
+    let side = Vec3::normalized(&side);
+    let depth = toward_eye.unwrap_or_else(|| Vec3::cross(&side, &axis));
+    build_thunder_rows(points, seed, spec, length, segments + 1);
+    for row in points {
+        for point in row {
+            *point = Vec3::add(
+                &middle,
+                &Vec3::add(
+                    &Vec3::scalar_mul(point.x, &side),
+                    &Vec3::add(
+                        &Vec3::scalar_mul(point.y, &axis),
+                        &Vec3::scalar_mul(point.z, &depth),
+                    ),
+                ),
+            );
+        }
+    }
+}
+
+fn build_thunder_rows(
+    rows: &mut Vec<[Vec3; 2]>,
+    seed: &mut u32,
+    spec: &EftThunder,
+    length: f32,
+    capacity: usize,
+) {
+    fn draw(seed: &mut u32, min: f32, max: f32) -> f64 {
+        let unit = f64::from(next_effect_rand(seed)) * f64::from(1.0_f32 / 32767.0);
+        f64::from(min) + (f64::from(max) - f64::from(min)) * unit
+    }
+
+    let min_width = spec.section_min_width * length;
+    let max_width = spec.section_max_width * length;
+    let min_height = spec.section_min_height * length;
+    let max_height = spec.section_max_height * length;
+    let min_range = spec.min_range * length;
+    let max_range = spec.max_range * length;
+    let mut remaining = length;
+    let mut y = -length * 0.5;
+    for index in 0..capacity {
+        let half_width = if spec.size_gradual {
+            max_width * 0.5
+        } else {
+            (draw(seed, min_width, max_width) * 0.5) as f32
+        };
+        let range = if spec.range_gradual {
+            min_range
+        } else {
+            draw(seed, min_range, max_range) as f32
+        };
+        let (x, z) = if index == 0 {
+            (0.0, 0.0)
+        } else {
+            let step = if remaining < max_height {
+                f64::from(remaining)
+            } else {
+                draw(seed, min_height, max_height)
+            };
+            if !step.is_finite() || step <= 0.0 {
+                break;
+            }
+            remaining = (f64::from(remaining) - step) as f32;
+            y = (f64::from(y) + step) as f32;
+            if spec.lock_target && (y - length * 0.5).abs() < 0.0001 {
+                y = length * 0.5;
+                (0.0, 0.0)
+            } else {
+                (
+                    draw(seed, -range, range) as f32,
+                    draw(seed, -range, range) as f32,
+                )
+            }
+        };
+        rows.push([
+            Vec3::new(x - half_width, y, z),
+            Vec3::new(x + half_width, y, z),
+        ]);
+        if remaining <= 0.0 {
+            break;
+        }
+    }
+    if rows.len() < 2 {
+        return;
+    }
+    let last = rows.len() - 1;
+    if spec.size_gradual {
+        let taper = ((f64::from(max_width) - f64::from(min_width)) * 0.5 / last as f64) as f32;
+        for (index, row) in rows.iter_mut().enumerate().skip(1) {
+            let offset = f64::from(taper) * index as f64;
+            row[0].x = (f64::from(row[0].x) + offset) as f32;
+            row[1].x = (f64::from(row[1].x) - offset) as f32;
+        }
+    }
+    if spec.range_gradual {
+        let taper = ((f64::from(max_range) - f64::from(min_range)) / last as f64) as f32;
+        let end = if spec.lock_target { last } else { last + 1 };
+        for (index, row) in rows[..end].iter_mut().enumerate().skip(1) {
+            let x = (draw(seed, -taper, taper) * index as f64) as f32;
+            let z = draw(seed, -taper, taper) * index as f64;
+            for point in row {
+                point.x += x;
+                point.z = (f64::from(point.z) + z) as f32;
+            }
         }
     }
 }
@@ -5051,13 +5155,9 @@ fn advance_thunder_refresh(elapsed: &mut f32, fps: f32, dt: f32) -> bool {
 fn update_thunder_quad_mesh(
     entity: &ComRc<IEntity>,
     visible: bool,
-    points: &[Vec3],
+    points: &[[Vec3; 2]],
     capacity: usize,
-    spec: &EftThunder,
-    cur_scale: Vec3,
     color_rgba: [f32; 4],
-    cam_right: Vec3,
-    cam_up: Vec3,
 ) {
     let seg_count = points.len().saturating_sub(1).min(capacity);
     if !visible || seg_count == 0 || color_rgba[3] <= 0.005 {
@@ -5071,19 +5171,6 @@ fn update_thunder_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let start = points[0];
-    let end = points[points.len() - 1];
-    let bolt_len =
-        ((end.x - start.x).powi(2) + (end.y - start.y).powi(2) + (end.z - start.z).powi(2))
-            .sqrt()
-            .max(10.0);
-    let avg_w = 0.5 * (spec.section_min_width + spec.section_max_width);
-    let half_w = (avg_w * bolt_len * 0.5 * cur_scale.x).clamp(2.0, 40.0);
-    let cam_fwd = Vec3::new(
-        cam_right.y * cam_up.z - cam_right.z * cam_up.y,
-        cam_right.z * cam_up.x - cam_right.x * cam_up.z,
-        cam_right.x * cam_up.y - cam_right.y * cam_up.x,
-    );
     let argb = pack_argb_f32(color_rgba);
 
     ro.as_dyn().update_vertices(&|mut vb| {
@@ -5092,47 +5179,11 @@ fn update_thunder_quad_mesh(
                 clear_quad_vertices(&mut vb, i);
                 continue;
             }
-            let p0 = points[i];
-            let p1 = points[i + 1];
-            let dir = Vec3::new(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
-            let mut side = Vec3::new(
-                dir.y * cam_fwd.z - dir.z * cam_fwd.y,
-                dir.z * cam_fwd.x - dir.x * cam_fwd.z,
-                dir.x * cam_fwd.y - dir.y * cam_fwd.x,
-            );
-            let slen = (side.x * side.x + side.y * side.y + side.z * side.z).sqrt();
-            if slen > 1e-4 {
-                side = Vec3::new(
-                    side.x / slen * half_w,
-                    side.y / slen * half_w,
-                    side.z / slen * half_w,
-                );
-            } else {
-                side = Vec3::new(
-                    cam_right.x * half_w,
-                    cam_right.y * half_w,
-                    cam_right.z * half_w,
-                );
-            }
-            let v0 = i as f32 / seg_count as f32;
-            let v1 = (i + 1) as f32 / seg_count as f32;
             let corners = [
-                (
-                    Vec3::new(p0.x - side.x, p0.y - side.y, p0.z - side.z),
-                    Vec2::new(0.0, v0),
-                ),
-                (
-                    Vec3::new(p0.x + side.x, p0.y + side.y, p0.z + side.z),
-                    Vec2::new(1.0, v0),
-                ),
-                (
-                    Vec3::new(p1.x - side.x, p1.y - side.y, p1.z - side.z),
-                    Vec2::new(0.0, v1),
-                ),
-                (
-                    Vec3::new(p1.x + side.x, p1.y + side.y, p1.z + side.z),
-                    Vec2::new(1.0, v1),
-                ),
+                (points[i][0], Vec2::new(0.0, 0.0)),
+                (points[i][1], Vec2::new(0.0, 1.0)),
+                (points[i + 1][0], Vec2::new(1.0, 0.0)),
+                (points[i + 1][1], Vec2::new(1.0, 1.0)),
             ];
             for (c, (pos, uv)) in corners.into_iter().enumerate() {
                 let vi = i * 4 + c;
@@ -5374,15 +5425,6 @@ fn sample_camera_permission(probability: f32, seed: &mut u32) -> bool {
     }
     let draw = next_effect_rand(seed) as f64 * (1.0_f32 / 32767.0) as f64;
     probability > 0.0 && draw <= probability as f64
-}
-
-fn next_rand_signed(seed: &mut u32) -> f32 {
-    ((next_rand(seed) >> 8) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0
-}
-
-fn next_rand(seed: &mut u32) -> u32 {
-    *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-    *seed
 }
 
 fn vec3_from(v: [f32; 3]) -> Vec3 {
@@ -7393,9 +7435,13 @@ mod tests {
             position: [0.0, 200.0, 0.0],
             target: [0.0, -200.0, 0.0],
             fps: 20.0,
-            range: 0.08,
+            size_gradual: true,
+            min_range: 0.06,
+            max_range: 0.06,
             section_min_width: 0.05,
             section_max_width: 0.1,
+            section_min_height: 0.1,
+            section_max_height: 0.2,
             ..Default::default()
         };
         let end = resolve_thunder_end(
@@ -7409,7 +7455,7 @@ mod tests {
         let mut pts = Vec::new();
         let mut timer = 0.0;
         let mut seed = 42;
-        for (dt, expected_points) in [(0.025, 0), (0.025, 13)] {
+        for (dt, expected_points) in [(0.025, 0), (0.025, 8)] {
             update_thunder_bolt_points(
                 &mut pts,
                 &mut timer,
@@ -7417,14 +7463,74 @@ mod tests {
                 true,
                 Vec3::new(0.0, 200.0, 0.0),
                 end,
+                None,
+                Vec3::EAST,
                 &th,
                 12,
                 dt,
             );
             assert_eq!(pts.len(), expected_points);
         }
-        assert!((pts[0].y - 200.0).abs() < 1e-3);
-        assert!(pts[12].y.abs() < 1e-3);
+        assert!((pts[0][0].y - 200.0).abs() < 1e-3);
+        assert!(pts[7][0].y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn thunder_rows_match_native_geometry_and_random_consumption() {
+        for (lock, size_gradual, range_gradual, count, state, first, last) in [
+            (
+                false,
+                true,
+                false,
+                8,
+                0x97cb95a6,
+                0.3643145,
+                [-6.179617, -3.769341],
+            ),
+            (true, true, false, 8, 0x9b8020cc, 0.3643145, [-2.5, 0.0]),
+            (
+                false,
+                true,
+                true,
+                8,
+                0xc425cb14,
+                -7.439229,
+                [-4.3986483, 0.47331157],
+            ),
+            (true, true, true, 8, 0x0e834150, -7.5341678, [-2.5, 0.0]),
+            (
+                false,
+                false,
+                false,
+                9,
+                0x6b4d62cd,
+                -5.146764,
+                [-3.6405377, 4.0597553],
+            ),
+        ] {
+            let mut seed = 42;
+            let mut rows = Vec::new();
+            let spec = EftThunder {
+                lock_target: lock,
+                size_gradual,
+                range_gradual,
+                min_range: if range_gradual { 0.03 } else { 0.06 },
+                max_range: if range_gradual { 0.01 } else { 0.06 },
+                section_min_height: 0.1,
+                section_max_height: 0.2,
+                section_min_width: 0.05,
+                section_max_width: 0.1,
+                ..Default::default()
+            };
+            build_thunder_rows(&mut rows, &mut seed, &spec, 100.0, 13);
+            assert_eq!(rows.len(), count);
+            assert_eq!(seed, state);
+            assert!((rows[1][0].x - first).abs() < 1e-5);
+            let end = rows[count - 1][0];
+            assert!((end.x - last[0]).abs() < 1e-5);
+            assert!((end.y - 50.0).abs() < 1e-5);
+            assert!((end.z - last[1]).abs() < 1e-5);
+        }
     }
 
     fn nested_sub_effect_player() -> EftCombatPlayer {

@@ -230,9 +230,14 @@ pub struct EftThunder {
     pub target_name: String,
     pub lock_target: bool,
     pub fps: f32,
-    pub range: f32,
+    pub min_range: f32,
+    pub max_range: f32,
+    pub size_gradual: bool,
+    pub range_gradual: bool,
     pub section_min_width: f32,
     pub section_max_width: f32,
+    pub section_min_height: f32,
+    pub section_max_height: f32,
     pub color_rgba: [u8; 4],
     pub alpha_blend: bool,
 }
@@ -711,11 +716,16 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             scale: prop_vec3(node, "Attr_Thunder_Scale", [1.0; 3]),
             target: prop_vec3(node, "Attr_Thunder_Target", [0.0, -100.0, 0.0]),
             target_name: prop_str(node, "Attr_Thunder_Target_Name"),
-            lock_target: prop_i32(node, "Attr_Thunder_Lock_Target", 0) != 0,
+            lock_target: prop_i32(node, "Attr_Thunder_Lock_Target", 0) > 0,
             fps: prop_f32(node, "Attr_Thunder_Fps", 0.0),
-            range: prop_f32(node, "Attr_Thunder_Range", 0.08).abs(),
-            section_min_width: prop_f32(node, "Attr_Thunder_Section_Min_Width", 0.05).max(0.005),
-            section_max_width: prop_f32(node, "Attr_Thunder_Section_Max_Width", 0.1).max(0.005),
+            min_range: prop_f32(node, "Attr_Thunder_MinRange", 0.0),
+            max_range: prop_f32(node, "Attr_Thunder_MaxRange", 0.0),
+            size_gradual: prop_i32(node, "Attr_Thunder_Size_Gradual", 0) > 0,
+            range_gradual: prop_i32(node, "Attr_Thunder_Range_Gradual", 0) > 0,
+            section_min_width: prop_f32(node, "Attr_Thunder_Section_Min_Width", 0.0),
+            section_max_width: prop_f32(node, "Attr_Thunder_Section_Max_Width", 0.0),
+            section_min_height: prop_f32(node, "Attr_Thunder_Section_Min_Height", 0.0),
+            section_max_height: prop_f32(node, "Attr_Thunder_Section_Max_Height", 0.0),
             color_rgba: prop_rgba(node, "Attr_Thunder_Color", [255, 255, 255, 255]),
             alpha_blend: prop_i32(node, "Attr_Thunder_AlphaBlend", 1) != 0,
         }),
@@ -1345,6 +1355,41 @@ mod tests {
             };
             assert_eq!(thunder.fps, expected);
         }
+    }
+
+    #[test]
+    fn decode_thunder_keeps_reversed_ranges_and_positive_gradual_flags() {
+        let mut properties = vec![
+            integer("Attr_Thunder_Lock_Target", -1),
+            integer("Attr_Thunder_Size_Gradual", 1),
+            integer("Attr_Thunder_Range_Gradual", 2),
+        ];
+        properties.extend(
+            [
+                ("Attr_Thunder_MinRange", 0.03),
+                ("Attr_Thunder_MaxRange", 0.01),
+                ("Attr_Thunder_Range", 0.9),
+                ("Attr_Thunder_Section_Min_Height", 0.1),
+                ("Attr_Thunder_Section_Max_Height", 0.2),
+            ]
+            .map(|(name, value)| {
+                Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                    name: name.into(),
+                    value,
+                })
+            }),
+        );
+        let EftObjectKind::Thunder(thunder) =
+            decode_oxn_object(&node("ThunderObject", properties, vec![])).kind
+        else {
+            panic!("expected a Thunder object");
+        };
+        assert_eq!([thunder.min_range, thunder.max_range], [0.03, 0.01]);
+        assert_eq!(
+            [thunder.section_min_height, thunder.section_max_height],
+            [0.1, 0.2]
+        );
+        assert!(thunder.size_gradual && thunder.range_gradual && !thunder.lock_target);
     }
 
     #[test]

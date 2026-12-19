@@ -9926,9 +9926,17 @@ can still consume draws. The shipped corpus has 47 Thunder records in 15
 assets, all at 30 or 40 FPS with size gradual enabled; none enables
 sampling. `Attr_Thunder_MinRange` and `Attr_Thunder_MaxRange`, not the
 legacy `Attr_Thunder_Range` property, feed this routine. Yaobow now follows
-the timer gate but still uses its local geometry approximation and local
-jitter stream. Native geometry, render-phase CRT ordering, and original-game
-visual comparison remain open.
+the timer gate and builds paired ribbon edges along the endpoint axis, with
+sampled section heights, authored width taper and range jitter, and full
+texture UVs on each quad (`0x0064984b..0x006499bb`). Unicorn fixtures ran
+the native unsampled row builder with a preallocated vector and the real CRT.
+Five fixtures match Rust row counts, selected coordinates, and final CRT
+state, including reversed ranges, equal ranges, and locked/unlocked ends.
+The locked last row skips center jitter and gradual range draws; non-gradual
+range still draws before that decision. Yaobow uses CRT arithmetic on a
+local seed until Thunder can draw at the native render-phase slot. The
+endpoint attachment adapter, unshipped nonzero sampling, process-wide
+draw order, and original-game visual comparison remain open.
 
 ### EFT SequenceAnim atlas playback
 
