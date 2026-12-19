@@ -10639,6 +10639,12 @@ The owned particle reader `0x612317..0x61239f` reads
 looks up `Force_y` and `Force_z`, but discards their parsed float values
 with `fstp st(0)`; neither becomes an acceleration component.
 
+Native emulation of the force and attraction readers
+(`0x0061222f..0x006123a5`) with property lookup substituted confirmed
+zero defaults, integer-to-float conversion, and lowercase axis suffixes.
+The decoder retains authored `Force_y/z` for inspection but playback
+still ignores them.
+
 Standard simulation `0x645171..0x6451eb` computes displacement from the
 particle's old velocity, applies the mode-dependent displacement transform
 and adds it to position. Only afterward, `0x6451ee..0x6451fd` subtracts
