@@ -134,6 +134,7 @@ pub struct EftBillboard {
     pub scale_width: f32,
     pub scale_height: f32,
     pub axis_billboard: bool,
+    pub bottom_anchored: bool,
     pub color_rgba: [u8; 4],
     pub alpha_blend: bool,
     pub render_last: bool,
@@ -676,6 +677,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             scale_width: prop_native_f32(node, "Attr_BillBord_Scale_Width", 1.0),
             scale_height: prop_native_f32(node, "Attr_BillBord_Scale_Height", 1.0),
             axis_billboard: prop_positive_flag(node, "Attr_BillBord_AxisBillbord"),
+            bottom_anchored: prop_native_i32(node, "Attr_Center", 1) <= 0,
             color_rgba: [
                 prop_native_i32(node, "Attr_BillBord_Color_Red", 255) as u8,
                 prop_native_i32(node, "Attr_BillBord_Color_Green", 255) as u8,
@@ -2552,6 +2554,7 @@ mod tests {
         fn check_objects(
             node: &Pal4Node,
             point_modes: &mut std::collections::BTreeMap<(bool, bool, bool, bool), usize>,
+            billboard_modes: &mut [usize; 2],
         ) -> usize {
             let mut count = 0;
             if node.name == "EffectObject" {
@@ -2574,11 +2577,16 @@ mod tests {
                     ))
                     .or_default() += 1;
             }
+            if node.name == "BillBordObject"
+                && let EftObjectKind::Billboard(spec) = decode_oxn_object(node).kind
+            {
+                billboard_modes[usize::from(spec.bottom_anchored)] += 1;
+            }
             count
                 + node
                     .children
                     .iter()
-                    .map(|child| check_objects(child, point_modes))
+                    .map(|child| check_objects(child, point_modes, billboard_modes))
                     .sum::<usize>()
         }
 
@@ -2591,6 +2599,7 @@ mod tests {
         let mut embedded = 0;
         let mut bound_preroll = 0;
         let mut point_modes = std::collections::BTreeMap::new();
+        let mut billboard_modes = [0; 2];
         let mut h168 = None;
         for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
@@ -2620,7 +2629,7 @@ mod tests {
                     }
                 )));
             }
-            embedded += check_objects(&effect.root, &mut point_modes);
+            embedded += check_objects(&effect.root, &mut point_modes, &mut billboard_modes);
             if path.file_stem().unwrap().eq_ignore_ascii_case("H_168") {
                 h168 = Some(effect);
             }
@@ -2629,6 +2638,7 @@ mod tests {
         assert!(parsed > 0);
         assert!(embedded > 0);
         assert_eq!(bound_preroll, 548);
+        assert_eq!(billboard_modes, [996, 0]);
         assert_eq!(
             point_modes,
             [
@@ -3477,6 +3487,23 @@ mod tests {
         assert_eq!(spec.color_rgba, [255, 1, 128, 255]);
         assert!(!spec.alpha_blend);
         assert!(!spec.render_last);
+    }
+
+    #[test]
+    fn billboard_center_defaults_on_and_uses_the_converted_integer() {
+        for (properties, bottom_anchored) in [
+            (vec![], false),
+            (vec![float_prop("Attr_Center", 1.75)], false),
+            (vec![float_prop("Attr_Center", 0.75)], true),
+            (vec![integer("Attr_Center", -1)], true),
+        ] {
+            let EftObjectKind::Billboard(spec) =
+                decode_oxn_object(&node("BillBordObject", properties, vec![])).kind
+            else {
+                panic!("expected a BillBordObject");
+            };
+            assert_eq!(spec.bottom_anchored, bottom_anchored);
+        }
     }
 
     #[test]

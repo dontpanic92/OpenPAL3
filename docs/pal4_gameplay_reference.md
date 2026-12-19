@@ -8399,6 +8399,17 @@ confirmed that RGBA defaults to white and keeps the low byte of each
 converted integer, and that additive blend and render-last default on and
 require a positive converted integer.
 
+`Attr_Center` defaults to 1 and centers the Billboard only when its
+converted integer is positive (`0x00604e04..0x00604e34`). A native probe
+ran the reader and shared quad corner writer: an 8-by-6 quad spans
+local X from -4 to 4 in both modes, and Y from -3 to 3 when centered or
+0 to 6 otherwise. Combat applies the bottom anchor along the transformed
+up axis, leaving the original position for facing and distance clipping.
+Afterimages use the same authored anchor when they recreate the geometry.
+All 996 Billboards in the parsed EFT corpus are centered. The zero
+center values in `H_TH06.1` belong to Strip objects, not Billboards.
+The bottom-anchor regression uses synthetic Billboard geometry.
+
 The Billboard constructor tries two texture lookups (`0x00604e48` and
 `0x00604e6f`) and then builds its quad even if both return null. A
 native instruction probe through `0x006476b0` substituted material

@@ -4229,12 +4229,18 @@ fn update_billboard_quad_mesh(
         |draw: &radiance::rendering::RenderObjectHandle, frame: &Mat44, pos, roll, scale, argb| {
             draw.as_dyn().update_vertices(&|mut vb| {
                 let (right, up) = parented_billboard_basis(frame, facing(pos), roll, scale);
+                let half_h = spec.height * 0.5;
+                let center = if spec.bottom_anchored {
+                    Vec3::add(&pos, &Vec3::scalar_mul(half_h, &up))
+                } else {
+                    pos
+                };
                 write_quad_vertices(
                     &mut vb,
                     0,
-                    pos,
+                    center,
                     spec.width * 0.5,
-                    spec.height * 0.5,
+                    half_h,
                     argb,
                     right,
                     up,
@@ -12342,6 +12348,58 @@ mod tests {
                 assert!((v.x - x).abs() < 0.00001, "{index}: {}", v.x);
                 assert!((v.y - y).abs() < 0.00001, "{index}: {}", v.y);
                 assert_eq!(v.z, 7.0);
+            }
+        }
+    }
+
+    #[test]
+    fn eft_billboard_bottom_anchor_moves_source_and_afterimage_along_rolled_up() {
+        let entity = CoreEntity::create("billboard-origin".into(), false);
+        let draws = capture_quad_meshes(&entity, [1, 1]);
+        let spec = EftBillboard {
+            width: 8.0,
+            height: 6.0,
+            rotate: [90.0, 0.0, 0.0],
+            scale_width: 2.0,
+            scale_height: 3.0,
+            bottom_anchored: true,
+            ..Default::default()
+        };
+        let source_origin = Vec3::new(-3.0, 4.0, 7.0);
+        let faced_origins = RefCell::new(Vec::new());
+        update_billboard_quad_mesh(
+            &entity,
+            2,
+            true,
+            &Mat44::new_identity(),
+            source_origin,
+            &spec,
+            Vec3::new(2.0, 3.0, 1.0),
+            90.0,
+            [1.0; 4],
+            &[EftRumpSample {
+                frame: Mat44::new_identity(),
+                slot: 0,
+                age: 0.0,
+                source_argb: u32::MAX,
+                argb: u32::MAX,
+            }],
+            |pos| {
+                faced_origins.borrow_mut().push((pos.x, pos.y, pos.z));
+                (Vec3::EAST, Vec3::UP)
+            },
+        );
+        assert_eq!(*faced_origins.borrow(), [(-3.0, 4.0, 7.0), (0.0, 0.0, 0.0)]);
+        for (draw, origin) in draws.iter().zip([source_origin, Vec3::new(0.0, 0.0, 0.0)]) {
+            let vertices = draw.0.borrow();
+            for (index, (dx, dy)) in [(-12.0, -12.0), (-12.0, 12.0), (0.0, -12.0), (0.0, 12.0)]
+                .into_iter()
+                .enumerate()
+            {
+                let v = vertices.position(index).unwrap();
+                assert!((v.x - origin.x - dx).abs() < 0.00001, "{index}: {}", v.x);
+                assert!((v.y - origin.y - dy).abs() < 0.00001, "{index}: {}", v.y);
+                assert_eq!(v.z, origin.z);
             }
         }
     }
