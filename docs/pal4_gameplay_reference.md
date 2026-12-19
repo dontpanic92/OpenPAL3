@@ -9259,6 +9259,15 @@ lifetime. Yaobow likewise keeps live samples until expiration and
 grows the ribbon mesh as needed. Endpoint-only mode keeps the same
 live history but allocates a single quad for the newest and oldest pair.
 
+The standard DynamicStrip initializer (`0x648630`) rejects zero or
+negative width and lifetime before creating endpoint frames. Its
+frame adapter (`0x649450`) also saturates negative local scale axes
+to zero before X/Y/Z rotation and translation. An instruction probe
+with frame operations substituted captured `[-2, 3, -0]` becoming
+`[0, 3, -0]` and confirmed the rotation order. Yaobow applies both
+rules only to DynamicStrip objects; parent transforms can still
+reflect the ribbon, and weapon HEF strips keep their own socket path.
+
 For shipped CA50, native Start and one-second Update calls for Revolute
 then Position, in authored order, move the eye from `[-112, 27, 361]` to
 `[-29.618946, 27.726595, 361]` at 60 seconds and

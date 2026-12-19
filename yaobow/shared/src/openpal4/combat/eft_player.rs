@@ -1433,7 +1433,7 @@ impl EftCombatPlayer {
                     let ent = build_eft_quad_entity(loader, scene, &s.texture, s.alpha_blend, cap);
                     (ent, cap)
                 }
-                EftObjectKind::DynamicStrip(ds) => {
+                EftObjectKind::DynamicStrip(ds) if dynamic_strip_has_dimensions(ds) => {
                     let cap = if ds.sample_ends_only {
                         1
                     } else {
@@ -2943,8 +2943,16 @@ fn update_instance(
     // Update 3D Clump entities, particle emitters, nested SubEffects, and camera track.
     for (obj_idx, obj_rt) in inst.objects.iter_mut().enumerate() {
         let def = &inst.effect.objects[obj_idx];
-        let object_local =
-            particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, obj_rt.cur_scale);
+        let mut scale = obj_rt.cur_scale;
+        if matches!(&def.kind, EftObjectKind::DynamicStrip(_)) {
+            // 0x649450 saturates negative local axes before composing the parent frame.
+            for axis in [&mut scale.x, &mut scale.y, &mut scale.z] {
+                if *axis < 0.0 {
+                    *axis = 0.0;
+                }
+            }
+        }
+        let object_local = particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, scale);
         let object_frame = Mat44::multiplied(&world_frame, &object_local);
         let world_pos = transform_particle_point(&object_frame, Vec3::new(0., 0., 0.));
         let eff_scale = Vec3::new(
@@ -4075,6 +4083,10 @@ struct EftDynamicStripTrail {
     allocate_mesh: Option<Box<dyn Fn(usize) -> RenderingComponent>>,
 }
 
+fn dynamic_strip_has_dimensions(spec: &EftDynamicStrip) -> bool {
+    spec.width > 0.0 && spec.life > 0.0
+}
+
 impl EftDynamicStripTrail {
     fn new((width, height): (u32, u32)) -> Self {
         Self {
@@ -4084,7 +4096,7 @@ impl EftDynamicStripTrail {
     }
 
     fn update(&mut self, emit: bool, frame: &Mat44, spec: &EftDynamicStrip, dt: f32) {
-        if spec.life <= 0.0 {
+        if !dynamic_strip_has_dimensions(spec) {
             return;
         }
         let endpoints = || {
@@ -7777,6 +7789,7 @@ mod tests {
         let grandchild = inner.objects[0].sub_instance.as_deref_mut().unwrap();
         Rc::make_mut(&mut grandchild.effect).objects[0].kind =
             EftObjectKind::DynamicStrip(EftDynamicStrip {
+                width: 2.0,
                 life: 1.5,
                 ..Default::default()
             });
@@ -9548,6 +9561,40 @@ mod tests {
         let trail = &player.active[0].objects[0].trail.samples;
         assert_eq!(trail.len(), 1);
         assert_eq!(trail[0].0.map(|pos| pos.z), [0.0; 2]);
+    }
+
+    #[test]
+    fn eft_dynamic_strip_saturates_local_scale_without_clamping_its_parent() {
+        for (width, life, local_x, expected) in [
+            (2.0, 0.5, -2.0, Some([10.0, 10.0])),
+            (2.0, 0.5, 2.0, Some([14.0, 6.0])),
+            (0.0, 0.5, 2.0, None),
+            (-2.0, 0.5, 2.0, None),
+            (2.0, 0.0, 2.0, None),
+        ] {
+            let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+            let instance = &mut player.active[0];
+            instance.anchor_pos = Vec3::new(10.0, 0.0, 0.0);
+            instance.parent_scale = Vec3::new(-2.0, 1.0, 1.0);
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.tasks[0].kind = EftTaskKind::ShowObj;
+            effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip {
+                width,
+                life,
+                ..Default::default()
+            });
+            let rt = &mut instance.objects[0];
+            rt.cur_scale = Vec3::new(local_x, 1.0, 1.0);
+            rt.base_pos = Vec3::new(0.0, 0.0, 0.0);
+            rt.cur_pos = rt.base_pos;
+            rt.sub_instance = None;
+            rt.visible = true;
+
+            player.update(0.0);
+            let samples = &player.active[0].objects[0].trail.samples;
+            assert_eq!(samples.len(), usize::from(expected.is_some()));
+            assert_eq!(samples.first().map(|(pair, _)| pair.map(|p| p.x)), expected);
+        }
     }
 
     #[test]
