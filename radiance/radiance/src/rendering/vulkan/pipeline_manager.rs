@@ -25,7 +25,24 @@ impl PipelineManager {
         extent: vk::Extent2D,
     ) -> Self {
         let render_pass = RenderPass::new(device.clone(), color_format, depth_format);
+        Self::with_render_pass(
+            device,
+            descriptor_manager,
+            color_format,
+            depth_format,
+            extent,
+            render_pass,
+        )
+    }
 
+    pub(super) fn with_render_pass(
+        device: Rc<Device>,
+        descriptor_manager: &Rc<DescriptorManager>,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+        extent: vk::Extent2D,
+        render_pass: RenderPass,
+    ) -> Self {
         Self {
             device,
             descriptor_manager: descriptor_manager.clone(),

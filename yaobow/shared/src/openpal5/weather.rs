@@ -1,5 +1,5 @@
 //! PAL5 atmospheric weather particles (`Shader/snow.vsh`) and sun/moon sky
-//! billboards (`envinfo.env` `EnvSun`).
+//! models (`envinfo.env` `EnvSun`).
 //!
 //! PAL5 drives per-map precipitation from Lua via
 //! `map.Weather(kind [, wind_azimuth_deg, wind_pitch_deg])`:
@@ -16,7 +16,7 @@ use crosscom::ComRc;
 use fileformats::pal5::env::EnvSun;
 use image::{ImageBuffer, Rgba, RgbaImage};
 use radiance::comdef::{IEntity, IEntityExt};
-use radiance::math::{Vec2, Vec3};
+use radiance::math::{Mat44, Vec2, Vec3};
 use radiance::rendering::{
     BlendMode, CullMode, MaterialParams, SimpleMaterialDef, VertexBuffer, VertexComponents,
 };
@@ -25,8 +25,6 @@ use radiance::scene::CoreEntity;
 use super::asset_loader::AssetLoader;
 
 const SNOW_TEXTURE_PATH: &str = "/Texture/Effect/xuehua.dds";
-const SUN_TEXTURE_PATH: &str = "/Texture/sun/flare0.dds";
-const MOON_TEXTURE_PATH: &str = "/Texture/sun/Moon.dds";
 
 const PARTICLE_COUNT: usize = 480;
 const BOX_HALF_XZ: f32 = 280.0;
@@ -336,86 +334,76 @@ impl Pal5WeatherSystem {
     }
 }
 
-/// Camera-locked sun/moon sky billboard built from `envinfo.env`'s `EnvSun`.
-pub struct Pal5SunBillboard {
+pub(super) struct Pal5Sun {
     entity: ComRc<IEntity>,
-    sun_dir: Vec3,
-    distance: f32,
-    half_size: f32,
+    placement: SunPlacement,
+    scale: f32,
 }
 
-impl Pal5SunBillboard {
-    pub fn spawn(asset_loader: &AssetLoader, env_sun: &EnvSun, sun_dir: Vec3) -> Option<Self> {
-        let is_moon = env_sun.asset_id == 3664;
-        let tex_path = if is_moon {
-            MOON_TEXTURE_PATH
-        } else {
-            SUN_TEXTURE_PATH
-        };
-        let image = load_texture_or(asset_loader, tex_path, make_soft_disc_image);
+enum SunPlacement {
+    Fixed(Vec3),
+    CameraRelative(Vec3),
+}
 
-        let mut params = MaterialParams::default();
-        params.tint = if is_moon {
-            [0.92, 0.96, 1.0, 0.90]
-        } else {
-            [1.0, 0.95, 0.82, 0.85]
-        };
-        params.fog_exempt = true;
-
-        let material = SimpleMaterialDef::create_with_image(
-            if is_moon {
-                "pal5_sky_moon"
-            } else {
-                "pal5_sky_sun"
-            },
-            Some(image),
-        )
-        .with_blend(BlendMode::Additive)
-        .with_cull(CullMode::None)
-        .with_params(params);
-
-        let mut vertices =
-            VertexBuffer::new(VertexComponents::POSITION | VertexComponents::TEXCOORD, 4);
-        let uvs = [
-            Vec2::new(0.0, 0.0),
-            Vec2::new(1.0, 0.0),
-            Vec2::new(1.0, 1.0),
-            Vec2::new(0.0, 1.0),
-        ];
-        for (i, uv) in uvs.iter().enumerate() {
-            vertices.set_data(
-                i,
-                Some(&Vec3::new(0.0, 0.0, 0.0)),
-                None,
-                None,
-                Some(uv),
-                None,
-            );
+impl SunPlacement {
+    fn new(position: Option<[f32; 3]>, direction: Vec3, height: f32) -> Option<Self> {
+        if let Some([x, y, z]) = position {
+            return Some(Self::Fixed(Vec3::new(x, y, z)));
         }
-        let indices = vec![0, 1, 2, 0, 2, 3];
+        // The serialized distance is the height above the eye, not the length of the ray.
+        let offset = Vec3::scalar_mul(height / direction.y, &direction);
+        (offset.norm2().is_finite() && offset.norm2() > 0.0).then_some(Self::CameraRelative(offset))
+    }
 
-        let factory = asset_loader.component_factory();
-        let render_object = factory.create_render_object(vertices, indices, &material, true);
-        let rc = factory.create_rendering_component(vec![render_object]);
-
-        let entity = CoreEntity::create("PAL5_SUN_BILLBOARD".to_string(), true);
-        entity.set_rendering_component(Some(rc.into()));
-
-        let mut dir = sun_dir;
-        if dir.norm2() > 1e-6 {
-            dir.normalize();
-        } else {
-            dir = Vec3::new(0.3, 0.8, 0.4);
-            dir.normalize();
+    fn center(&self, eye: Vec3) -> Vec3 {
+        match *self {
+            Self::Fixed(center) => center,
+            Self::CameraRelative(offset) => Vec3::add(&eye, &offset),
         }
-        let distance = (env_sun.distance as f32).clamp(1800.0, 3400.0);
-        let half_size = (distance * env_sun.scale.clamp(0.06, 0.35) * 0.65).clamp(140.0, 620.0);
+    }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sun_distance_is_signed_height_above_the_camera() {
+        let direction = Vec3::new(0.6, 0.4, 0.7);
+        let placement = SunPlacement::new(None, direction, 1000.0).unwrap();
+        let center = placement.center(Vec3::new(100., 500., 200.));
+        assert_eq!([center.x, center.y, center.z], [1600., 1500., 1950.]);
+        let below = SunPlacement::new(None, Vec3::new(0., -0.5, 1.), -500.).unwrap();
+        let center = below.center(Vec3::new(0., 600., 0.));
+        assert_eq!([center.x, center.y, center.z], [0., 100., 1000.]);
+        assert!(SunPlacement::new(None, Vec3::new(1., 0., 0.), 1000.).is_none());
+    }
+
+    #[test]
+    fn fixed_sun_position_ignores_camera_motion_and_light_direction() {
+        let placement =
+            SunPlacement::new(Some([1200., 1600., 2400.]), Vec3::new(1., 0., 0.), 0.).unwrap();
+        for eye in [Vec3::new(400., 600., 800.), Vec3::new(900., 1000., 1100.)] {
+            let center = placement.center(eye);
+            assert_eq!([center.x, center.y, center.z], [1200., 1600., 2400.]);
+        }
+    }
+}
+
+impl Pal5Sun {
+    pub fn spawn(
+        loader: &AssetLoader,
+        authored: &EnvSun,
+        direction: Vec3,
+        position: Option<[f32; 3]>,
+    ) -> Option<Self> {
+        let placement = SunPlacement::new(position, direction, authored.distance as f32)?;
+        let entity = loader.load_sun_model(authored.asset_id)?;
+        entity.set_visible(false);
         Some(Self {
             entity,
-            sun_dir: dir,
-            distance,
-            half_size,
+            placement,
+            scale: authored.scale,
         })
     }
 
@@ -423,49 +411,33 @@ impl Pal5SunBillboard {
         self.entity.clone()
     }
 
-    pub(super) fn offset(&self) -> Vec3 {
-        Vec3::scalar_mul(self.distance, &self.sun_dir)
-    }
-
-    pub fn update(&self, cam_eye: Vec3) {
-        let center = Vec3::add(&cam_eye, &self.offset());
-        let mut right = Vec3::cross(&self.sun_dir, &Vec3::UP);
+    pub fn update(&self, eye: Vec3) -> Vec3 {
+        let center = self.placement.center(eye);
+        let offset = Vec3::sub(&center, &eye);
+        let mut at = offset;
+        if at.norm2() <= f32::EPSILON {
+            self.entity.set_visible(false);
+            return offset;
+        }
+        at.normalize();
+        let mut right = Vec3::cross(&Vec3::UP, &at);
         if right.norm2() < 1e-6 {
             right = Vec3::new(1.0, 0.0, 0.0);
         } else {
             right.normalize();
         }
-        let mut up = Vec3::cross(&right, &self.sun_dir);
-        up.normalize();
-
-        let h = self.half_size;
-        let rx = right.x * h;
-        let ry = right.y * h;
-        let rz = right.z * h;
-        let ux = up.x * h;
-        let uy = up.y * h;
-        let uz = up.z * h;
-
-        let Some(rc) = self.entity.get_rendering_component() else {
-            return;
-        };
-        let Some(ro) = rc.render_objects().first() else {
-            return;
-        };
-        ro.as_dyn().update_vertices(&|mut vb| {
-            vb.set_component(0, VertexComponents::POSITION, |v: &mut Vec3| {
-                *v = Vec3::new(center.x - rx + ux, center.y - ry + uy, center.z - rz + uz);
-            });
-            vb.set_component(1, VertexComponents::POSITION, |v: &mut Vec3| {
-                *v = Vec3::new(center.x + rx + ux, center.y + ry + uy, center.z + rz + uz);
-            });
-            vb.set_component(2, VertexComponents::POSITION, |v: &mut Vec3| {
-                *v = Vec3::new(center.x + rx - ux, center.y + ry - uy, center.z + rz - uz);
-            });
-            vb.set_component(3, VertexComponents::POSITION, |v: &mut Vec3| {
-                *v = Vec3::new(center.x - rx - ux, center.y - ry - uy, center.z - rz - uz);
-            });
-        });
+        // Retail's sun frame uses right × at, so local Y points down.
+        let up = Vec3::cross(&right, &at);
+        let mut matrix = Mat44::new_identity();
+        for (i, v) in [right, up, at, center].into_iter().enumerate() {
+            let scale = if i == 3 { 1.0 } else { self.scale };
+            matrix[0][i] = v.x * scale;
+            matrix[1][i] = v.y * scale;
+            matrix[2][i] = v.z * scale;
+        }
+        self.entity.transform().borrow_mut().set_matrix(matrix);
+        self.entity.set_visible(true);
+        offset
     }
 }
 
@@ -501,14 +473,6 @@ fn load_texture_with_flag(
         Some(img) => (img, true),
         None => (fallback(), false),
     }
-}
-
-fn load_texture_or(
-    asset_loader: &AssetLoader,
-    vfs_path: &str,
-    fallback: fn() -> RgbaImage,
-) -> RgbaImage {
-    load_texture_with_flag(asset_loader, vfs_path, fallback).0
 }
 
 fn make_soft_disc_image() -> RgbaImage {

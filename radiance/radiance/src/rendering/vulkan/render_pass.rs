@@ -53,6 +53,24 @@ impl RenderPass {
         )
     }
 
+    pub(super) fn new_color_visibility(
+        device: Rc<Device>,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+    ) -> VkResult<Self> {
+        let render_pass = Self::create_render_pass(
+            &device,
+            color_format,
+            depth_format,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            true,
+        )?;
+        Ok(Self {
+            device,
+            render_pass,
+        })
+    }
+
     /// Render pass for an imgui-only pass that draws on top of an
     /// already-populated swapchain image. Color attachment uses
     /// `LOAD` op (preserve the underlying blit result),
@@ -78,9 +96,14 @@ impl RenderPass {
         depth_format: vk::Format,
         color_final_layout: vk::ImageLayout,
     ) -> Self {
-        let render_pass =
-            Self::create_render_pass(&device, color_format, depth_format, color_final_layout)
-                .unwrap();
+        let render_pass = Self::create_render_pass(
+            &device,
+            color_format,
+            depth_format,
+            color_final_layout,
+            false,
+        )
+        .unwrap();
         Self {
             device,
             render_pass,
@@ -139,6 +162,7 @@ impl RenderPass {
         color_format: vk::Format,
         depth_format: vk::Format,
         color_final_layout: vk::ImageLayout,
+        color_visibility: bool,
     ) -> VkResult<vk::RenderPass> {
         let color_attachment = vk::AttachmentDescription::default()
             .format(color_format)
@@ -185,7 +209,34 @@ impl RenderPass {
 
         let attachments = [color_attachment, depth_attachment];
         let subpasses = [subpass_description];
-        let dependencies = if color_final_layout == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL {
+        let dependencies = if color_visibility {
+            let depth_stages = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+            vec![
+                vk::SubpassDependency::default()
+                    .src_subpass(vk::SUBPASS_EXTERNAL)
+                    .dst_subpass(0)
+                    .src_stage_mask(vk::PipelineStageFlags::TRANSFER | depth_stages)
+                    .src_access_mask(
+                        vk::AccessFlags::TRANSFER_READ
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                    )
+                    .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | depth_stages)
+                    .dst_access_mask(
+                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::COLOR_ATTACHMENT_READ
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ,
+                    ),
+                vk::SubpassDependency::default()
+                    .src_subpass(0)
+                    .dst_subpass(vk::SUBPASS_EXTERNAL)
+                    .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags::TRANSFER)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ),
+            ]
+        } else if color_final_layout == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL {
             // The next preview can start while the previous main pass still
             // samples this image. Order reuse on the GPU, not with queue idle.
             vec![

@@ -92,6 +92,7 @@ pub struct VulkanRenderingEngine {
     dub_manager: Option<Arc<DynamicUniformBufferManager>>,
     draw_frames: Vec<super::draw_frame::DrawFrame>,
     pending_quads: Vec<crate::rendering::Pal3QuadDraw>,
+    pending_color_visibility: Option<super::color_visibility::ColorVisibilityRequest>,
     adhoc_command_runner: Rc<AdhocCommandRunner>,
 
     /// Directional shadow map, allocated once and shared with the swapchain.
@@ -149,6 +150,31 @@ impl RenderingEngine for VulkanRenderingEngine {
     ) -> Result<(), Vec<crate::rendering::Pal3QuadDraw>> {
         self.pending_quads.extend(draws);
         Ok(())
+    }
+
+    fn submit_color_visibility_probe(
+        &mut self,
+        center: [f32; 2],
+        result: Rc<std::cell::Cell<Option<bool>>>,
+    ) -> bool {
+        if self.pending_color_visibility.is_some()
+            || !center.into_iter().all(|v| (-1.0..1.0).contains(&v))
+            || !self
+                .swapchain
+                .as_mut()
+                .is_some_and(SwapChain::prepare_color_visibility)
+        {
+            return false;
+        }
+        let Some(buffer) = self.draw_frames[self.current_frame].color_visibility_buffer() else {
+            return false;
+        };
+        self.pending_color_visibility = Some(super::color_visibility::ColorVisibilityRequest {
+            center,
+            result,
+            buffer,
+        });
+        true
     }
 
     fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, ui_frame: ImguiFrame) {
@@ -251,10 +277,12 @@ impl RenderingEngine for VulkanRenderingEngine {
 
     fn begin_frame(&mut self) {
         self.pending_quads.clear();
+        self.pending_color_visibility = None;
     }
 
     fn end_frame(&mut self) {
         self.pending_quads.clear();
+        self.pending_color_visibility = None;
     }
 
     fn render_scene_to_target(
@@ -631,6 +659,7 @@ impl VulkanRenderingEngine {
             dub_manager: Some(dub_manager),
             draw_frames,
             pending_quads: Vec::new(),
+            pending_color_visibility: None,
             adhoc_command_runner,
             shadow_map,
             component_factory,
@@ -805,6 +834,8 @@ impl VulkanRenderingEngine {
         self.device
             .wait_for_fences(&[self.in_flight_fences[frame]], true, u64::MAX)?;
         self.draw_frames[frame].resolve_visibility_query();
+        self.draw_frames[frame].resolve_color_visibility();
+        let color_visibility = self.pending_color_visibility.take();
 
         // Shadows run only when the scene has a directional sun (and a camera
         // to derive the light frustum focus from).
@@ -983,6 +1014,7 @@ impl VulkanRenderingEngine {
                 shadow_data.map(|_| tile_size),
                 lighting.5,
                 water_reflection_ubo.as_ref(),
+                color_visibility.as_ref(),
             )
             .unwrap();
 
@@ -1021,6 +1053,9 @@ impl VulkanRenderingEngine {
             self.device
                 .queue_submit(self.queue, &[submit_info], self.in_flight_fences[frame])?;
             self.draw_frames[frame].mark_visibility_submitted();
+            if let Some(probe) = color_visibility {
+                self.draw_frames[frame].mark_color_visibility_submitted(probe.result);
+            }
         }
 
         // Present

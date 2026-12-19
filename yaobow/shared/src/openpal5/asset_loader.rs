@@ -201,6 +201,10 @@ impl AssetLoader {
         matches!(self.video_options.terrain_quality, 1 | 2)
     }
 
+    pub(super) fn sun_effects_enabled(&self) -> bool {
+        self.video_options.sun_effects_enabled()
+    }
+
     pub(super) fn sun_shadows_enabled(&self) -> bool {
         self.video_options
             .sun_shadows_enabled(std::env::var("PAL5_NO_SHADOWS").ok().as_deref())
@@ -521,9 +525,31 @@ impl AssetLoader {
         )
     }
 
+    /// Like [`load_model`](Self::load_model), but opts the model's materials out of scene fog.
     pub fn load_model_fog_exempt(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
         self.load_model_ex(model_path, true, false, 1.0)
             .map(|(model, _)| model)
+    }
+
+    pub(super) fn load_sun_model(&self, asset_id: u32) -> Option<ComRc<IEntity>> {
+        let path = self.index.get(&asset_id)?.file_path.to_string();
+        match self.load_model_fog_exempt(&path) {
+            Ok(entity) => {
+                // Retail replaces the clump root matrix, not its children's authored frames.
+                for root in entity.children() {
+                    root.transform()
+                        .borrow_mut()
+                        .set_matrix(radiance::math::Mat44::new_identity());
+                }
+                set_sun_material(&entity);
+                log::info!("PAL5 sun model loaded: asset {asset_id} -> '{path}'");
+                Some(entity)
+            }
+            Err(error) => {
+                log::warn!("PAL5 sun model '{path}' (asset {asset_id}) failed to load: {error}");
+                None
+            }
+        }
     }
 
     pub(super) fn load_particle_texture(&self, model_path: &str, name: &str) -> Option<Vec<u8>> {
@@ -531,10 +557,6 @@ impl AssetLoader {
             .resolve_texture(&self.vfs, Path::new(model_path), name)
     }
 
-    /// Like [`load_model`](Self::load_model) but lets the caller opt the
-    /// model's materials out of scene fog (`fog_exempt`). Used by
-    /// [`load_skybox`](Self::load_skybox): the camera-locked sky dome must
-    /// never fade to the fog color.
     fn load_dff_clumps(&self, model_path: &str) -> anyhow::Result<Rc<Vec<Clump>>> {
         if let Some(cached) = self.dff_cache.borrow().get(model_path) {
             return Ok(cached.clone());
@@ -699,6 +721,28 @@ fn set_skybox_depth(entity: &ComRc<IEntity>) {
     }
     for child in entity.children() {
         set_skybox_depth(&child);
+    }
+}
+
+fn set_sun_material(entity: &ComRc<IEntity>) {
+    if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
+        let mesh = component.inner::<StaticMeshComponent>();
+        for i in 0..mesh.geometry_count() {
+            let material = mesh.get_geometries()[i].material.clone();
+            let mut params = *material.params();
+            params.visibility_background = true;
+            // The sun pass uses SRCALPHA / INVSRCALPHA with fog disabled.
+            mesh.replace_material(
+                i,
+                material
+                    .with_blend(radiance::rendering::BlendMode::AlphaBlend)
+                    .with_cull(radiance::rendering::CullMode::None)
+                    .with_params(params),
+            );
+        }
+    }
+    for child in entity.children() {
+        set_sun_material(&child);
     }
 }
 
@@ -931,6 +975,7 @@ struct VideoOptions {
     grass_dist: u32,
     visible_range: u32,
     shadow_quality: Option<u32>,
+    particle_effect: u32,
 }
 
 impl Default for VideoOptions {
@@ -940,6 +985,7 @@ impl Default for VideoOptions {
             grass_dist: 10,
             visible_range: 100,
             shadow_quality: None,
+            particle_effect: 3,
         }
     }
 }
@@ -964,10 +1010,16 @@ impl VideoOptions {
                     result.visible_range = value;
                 } else if key.eq_ignore_ascii_case("ShadowQuality") && value <= 3 {
                     result.shadow_quality = Some(value);
+                } else if key.eq_ignore_ascii_case("ParticleEffect") {
+                    result.particle_effect = value;
                 }
             }
         }
         result
+    }
+
+    fn sun_effects_enabled(&self) -> bool {
+        self.particle_effect >= 3
     }
 
     fn sun_shadows_enabled(&self, override_no_shadows: Option<&str>) -> bool {
@@ -1079,7 +1131,38 @@ fn load_role_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fileformats::pal5::env::EnvFile;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
+
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
+    fn installed_opening_sun_resolves_model_and_material_textures() {
+        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, crate::GameType::PAL5.pkg_key());
+        let env =
+            EnvFile::read(&vfs.read_to_end("/Map/kuangfengzhai/envinfo.env").unwrap()).unwrap();
+        let (index, _) = load_role_tables(&vfs);
+        let asset = &index[&env.sun.unwrap().asset_id];
+        let path = format!("/Model/{}", asset.file_path.to_string().replace('\\', "/"));
+        let clumps = read_dff(&vfs.read_to_end(&path).unwrap()).unwrap();
+        let mut textured = 0;
+        for texture in clumps
+            .iter()
+            .flat_map(|clump| &clump.geometries)
+            .flat_map(|geometry| &geometry.materials)
+            .filter_map(|material| material.texture.as_ref())
+        {
+            let bytes = Pal5TextureResolver
+                .resolve_texture(&vfs, Path::new(&path), &texture.name)
+                .unwrap_or_else(|| panic!("missing sun texture {}", texture.name));
+            let rgba = image::load_from_memory(&bytes)
+                .unwrap_or_else(|e| panic!("undecodable sun texture {}: {e}", texture.name))
+                .to_rgba8();
+            assert!(rgba.pixels().any(|pixel| pixel[3] > 0));
+            textured += 1;
+        }
+        assert!(textured > 0);
+    }
 
     #[test]
     fn npc_model_parses_axis_percentages_with_independent_defaults() {
@@ -1125,8 +1208,18 @@ mod tests {
             assert_eq!(profile.fit_depths, fit_depths);
             assert_eq!(profile.tile_size, tile_size);
         }
+
         let absent = VideoOptions::read("[system]\nShadowQuality=0\n[video]\nShadowQuality=9");
         assert!(absent.sun_shadows_enabled(None));
+    }
+
+    #[test]
+    fn pal5_particle_quality_gates_sun_effects_in_video_section() {
+        let low = VideoOptions::read("[video]\nParticleEffect=2\n[system]\nParticleEffect=3");
+        assert!(!low.sun_effects_enabled());
+        let high = VideoOptions::read("[video]\nParticleEffect=3\n[system]\nParticleEffect=1");
+        assert!(high.sun_effects_enabled());
+        assert!(VideoOptions::read("[video]\nParticleEffect=?").sun_effects_enabled());
     }
 
     fn card(atlas: &str) -> UvListEntry {

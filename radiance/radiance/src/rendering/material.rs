@@ -135,6 +135,8 @@ pub struct MaterialParams {
     pub fog_exempt: bool,
     /// Draw after ordinary scene transparency, independently of shader choice.
     pub render_last: bool,
+    /// Draw with the skybox in the reference image for color visibility probes.
+    pub visibility_background: bool,
     /// When `true`, this material casts a shadow even when its `BlendMode`
     /// is `AlphaBlend` — routed through the alpha-clip cutout depth pass so
     /// graded-alpha foliage (PAL5 tree leaves, leaf billboards) projects a
@@ -178,6 +180,7 @@ impl Default for MaterialParams {
             uv_offset: [0.0, 0.0],
             fog_exempt: false,
             render_last: false,
+            visibility_background: false,
             casts_shadow: false,
             shadow_alpha_ref: 0.0,
         }

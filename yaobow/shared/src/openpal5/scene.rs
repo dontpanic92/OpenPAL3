@@ -6,14 +6,14 @@ use super::asset_loader::AssetLoader;
 use super::grass::GrassPatchFade;
 use super::lens_flare::LensFlare;
 use super::particles::{ParticleTemplates, SpriteEmitter};
-use super::weather::{Pal5SunBillboard, Pal5WeatherSystem, WeatherKind};
+use super::weather::{Pal5Sun, Pal5WeatherSystem, WeatherKind};
 use radiance::comdef::{IEntityExt, ISceneExt};
 
 pub struct Pal5Scene {
     pub scene: ComRc<IScene>,
     terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
     grass_fades: Vec<GrassPatchFade>,
-    sun_billboard: Option<Pal5SunBillboard>,
+    sun: Option<Pal5Sun>,
     lens_flare: Option<LensFlare>,
     weather: Option<Pal5WeatherSystem>,
     sprite_emitters: Vec<SpriteEmitter>,
@@ -31,7 +31,7 @@ impl Pal5Scene {
             scene: CoreScene::create(),
             terrain_patches: Vec::new(),
             grass_fades: Vec::new(),
-            sun_billboard: None,
+            sun: None,
             lens_flare: None,
             weather: None,
             sprite_emitters: Vec::new(),
@@ -62,7 +62,7 @@ impl Pal5Scene {
         // directional light in the parsed azimuth/elevation direction. If the
         // `.env` is missing, fall back to full ambient so geometry never
         // renders black.
-        let mut sun_billboard = None;
+        let mut sun_model = None;
         let mut lens_flare = None;
         match asset_loader.load_map_env(scene_name) {
             Some(env) => {
@@ -170,18 +170,18 @@ impl Pal5Scene {
                     }
                 }
 
-                // Sun/moon sky billboard authored in `envinfo.env` (`b0 == 1`).
-                if let Some(env_sun) = env.sun {
-                    if let Some(bb) = Pal5SunBillboard::spawn(
+                if asset_loader.sun_effects_enabled()
+                    && let Some(env_sun) = env.sun
+                    && let Some(model) = Pal5Sun::spawn(
                         asset_loader,
                         &env_sun,
                         Vec3::new(dir[0], dir[1], dir[2]),
-                    ) {
-                        scene.add_entity(bb.entity());
-                        lens_flare =
-                            LensFlare::spawn(asset_loader, &scene, &env.lens_flares, bb.offset());
-                        sun_billboard = Some(bb);
-                    }
+                        map_lighting.as_ref().and_then(|map| map.position),
+                    )
+                {
+                    scene.add_entity(model.entity());
+                    lens_flare = LensFlare::spawn(asset_loader, &scene, &env.lens_flares);
+                    sun_model = Some(model);
                 }
 
                 // Animated water planes (`Shader/waterX2.*` + `wavesbump.tga`)
@@ -354,7 +354,7 @@ impl Pal5Scene {
             scene,
             terrain_patches,
             grass_fades,
-            sun_billboard,
+            sun: sun_model,
             lens_flare,
             weather: None,
             sprite_emitters,
@@ -412,11 +412,11 @@ impl Pal5Scene {
         engine: &mut dyn radiance::rendering::RenderingEngine,
     ) {
         let camera = self.scene.camera();
-        if let Some(sun) = &self.sun_billboard {
-            sun.update(camera.transform().position());
-        }
-        if let Some(flare) = &mut self.lens_flare {
-            flare.update(&camera, engine);
+        if let Some(sun) = &self.sun {
+            let offset = sun.update(camera.transform().position());
+            if let Some(flare) = &mut self.lens_flare {
+                flare.update(&camera, offset, engine);
+            }
         }
         let matrix = camera.transform().matrix();
         let axis = |column| Vec3::new(matrix[0][column], matrix[1][column], matrix[2][column]);

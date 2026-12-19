@@ -96,12 +96,13 @@ pub struct EnvBloom {
     pub threshold: [f32; 3],
 }
 
-/// Per-map sun or moon sky billboard decoded from `envinfo.env`'s 12-byte
+/// Per-map sun or moon model decoded from `envinfo.env`'s 12-byte
 /// `b0 == 1` block (`asset_id == 3663` for daytime sun, `3664` for night moon).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct EnvSun {
     pub asset_id: u32,
-    pub distance: u32,
+    /// Signed vertical offset from the camera eye when there is no fixed map position.
+    pub distance: i32,
     pub scale: f32,
 }
 
@@ -161,7 +162,7 @@ pub struct EnvFile {
     pub skybox_id: u32,
     /// Per-map bloom ("Glow") parameters when enabled (`body[0x44] == 1`).
     pub bloom: Option<EnvBloom>,
-    /// Per-map sun/moon sky billboard (`b0 == 1`).
+    /// Per-map sun/moon sky model (`b0 == 1`).
     pub sun: Option<EnvSun>,
     /// Per-map sun lens-flare ghosts (`b1 == 1`).
     pub lens_flares: Vec<EnvLensFlare>,
@@ -270,7 +271,7 @@ impl EnvFile {
                     return None;
                 }
                 let asset_id = u32::from_le_bytes(body[off..off + 4].try_into().ok()?);
-                let distance = u32::from_le_bytes(body[off + 4..off + 8].try_into().ok()?);
+                let distance = i32::from_le_bytes(body[off + 4..off + 8].try_into().ok()?);
                 let scale = f32::from_le_bytes(body[off + 8..off + 12].try_into().ok()?);
                 off += 12;
                 Some(EnvSun {
@@ -616,7 +617,7 @@ mod tests {
         // has_sun = 1 (3663, 1000, 0.1), has_flares = 1 (1 ghost)
         raw.push(1);
         raw.extend_from_slice(&3663u32.to_le_bytes());
-        raw.extend_from_slice(&1000u32.to_le_bytes());
+        raw.extend_from_slice(&(-1000i32).to_le_bytes());
         raw.extend_from_slice(&0.1f32.to_le_bytes());
         raw.push(1);
         raw.extend_from_slice(&1u32.to_le_bytes());
@@ -653,7 +654,7 @@ mod tests {
         assert!(env.bloom.is_some());
         let sun = env.sun.expect("sun decoded");
         assert_eq!(sun.asset_id, 3663);
-        assert_eq!(sun.distance, 1000);
+        assert_eq!(sun.distance, -1000);
         assert!((sun.scale - 0.1).abs() < 1e-6);
         assert_eq!(env.lens_flares.len(), 1);
         assert_eq!(

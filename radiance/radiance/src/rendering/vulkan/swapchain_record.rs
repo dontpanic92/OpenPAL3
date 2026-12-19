@@ -240,6 +240,22 @@ impl SwapChain {
         objects: &[Rc<VulkanRenderObject>],
         dub_manager: &DrawFrame,
     ) {
+        Self::draw_bucket(
+            &self.device,
+            &mut self.pipeline_manager,
+            command_buffer,
+            objects.iter(),
+            dub_manager,
+        );
+    }
+
+    pub(super) fn draw_bucket<'a>(
+        device: &super::device::Device,
+        pipelines: &mut super::pipeline_manager::PipelineManager,
+        command_buffer: vk::CommandBuffer,
+        objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
+        dub_manager: &DrawFrame,
+    ) {
         let mut last_key: Option<MaterialKey> = None;
         let mut pipeline_layout = vk::PipelineLayout::null();
         let mut last_material_ptr: *const super::material::VulkanMaterial = std::ptr::null();
@@ -250,11 +266,9 @@ impl SwapChain {
             let object_material = object.material();
             let key = *object_material.key();
             if Some(key) != last_key {
-                self.pipeline_manager
-                    .create_pipeline_if_not_exist(object_material);
-                let pipeline = self.pipeline_manager.get_pipeline(&key);
+                let pipeline = pipelines.create_pipeline_if_not_exist(object_material);
                 pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
-                self.device.cmd_bind_pipeline(
+                device.cmd_bind_pipeline(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
                     pipeline.vk_pipeline(),
@@ -267,19 +281,17 @@ impl SwapChain {
             let vb = dub_manager.vertex_buffer(object);
             let ib = index_buffer.vk_buffer();
             if vb != last_vertex_buffer {
-                self.device
-                    .cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
+                device.cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
                 last_vertex_buffer = vb;
             }
             if ib != last_index_buffer {
-                self.device
-                    .cmd_bind_index_buffer(command_buffer, ib, 0, vk::IndexType::UINT32);
+                device.cmd_bind_index_buffer(command_buffer, ib, 0, vk::IndexType::UINT32);
                 last_index_buffer = ib;
             }
 
             let object_material_ptr = object_material as *const super::material::VulkanMaterial;
             if object_material_ptr != last_material_ptr {
-                self.device.cmd_bind_descriptor_sets(
+                device.cmd_bind_descriptor_sets(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
                     pipeline_layout,
@@ -290,7 +302,7 @@ impl SwapChain {
                 last_material_ptr = object_material_ptr;
             }
 
-            self.device.cmd_bind_descriptor_sets(
+            device.cmd_bind_descriptor_sets(
                 command_buffer,
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline_layout,
@@ -301,8 +313,7 @@ impl SwapChain {
                 ],
                 &[dub_manager.get_offset(object.dub_index()) as u32],
             );
-            self.device
-                .cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
+            device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
         }
 
         let _ = last_material_ptr;

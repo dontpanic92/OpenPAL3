@@ -88,6 +88,8 @@ pub(super) struct DrawFrame {
     visibility: Option<(usize, Rc<Cell<Option<bool>>>)>,
     visibility_query: Option<VisibilityQuery>,
     visibility_submitted: bool,
+    color_visibility_buffer: Option<Buffer>,
+    color_visibility_result: Option<Rc<Cell<Option<bool>>>>,
     allocator: Rc<vk_mem::Allocator>,
     descriptor_manager: Rc<DescriptorManager>,
     material_pool: Rc<DescriptorPool>,
@@ -131,6 +133,8 @@ impl DrawFrame {
             visibility: None,
             visibility_query: None,
             visibility_submitted: false,
+            color_visibility_buffer: None,
+            color_visibility_result: None,
             used_objects: HashSet::new(),
             used_materials: HashSet::new(),
             instances: Vec::new(),
@@ -446,6 +450,28 @@ impl DrawFrame {
 
     pub(super) fn mark_visibility_submitted(&mut self) {
         self.visibility_submitted = self.visibility.is_some() && self.visibility_query.is_some();
+    }
+
+    pub(super) fn color_visibility_buffer(&mut self) -> Option<vk::Buffer> {
+        if self.color_visibility_buffer.is_none() {
+            self.color_visibility_buffer = Buffer::new_staging_dst(&self.allocator, 8).ok();
+        }
+        self.color_visibility_buffer.as_ref().map(Buffer::vk_buffer)
+    }
+
+    pub(super) fn mark_color_visibility_submitted(&mut self, result: Rc<Cell<Option<bool>>>) {
+        self.color_visibility_result = Some(result);
+    }
+
+    pub(super) fn resolve_color_visibility(&mut self) {
+        if let Some(result) = self.color_visibility_result.take() {
+            let bytes = self
+                .color_visibility_buffer
+                .as_mut()
+                .unwrap()
+                .read_into_vec(8);
+            result.set(Some(bytes[..3] == bytes[4..7]));
+        }
     }
 
     #[cfg(test)]

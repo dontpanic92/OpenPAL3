@@ -67,6 +67,7 @@ pub struct SwapChain {
     /// Lazily-allocated 512×512 planar reflection pass for PAL5 water planes.
     /// Stays `None` until a scene draws a `ShaderProgram::Pal5Water` object.
     water_reflection: Option<WaterReflectionPass>,
+    color_visibility: Option<super::color_visibility::ColorVisibilityTarget>,
 
     device_fn: ash::khr::swapchain::Device,
 }
@@ -266,6 +267,7 @@ impl SwapChain {
             logical,
             bloom: None,
             water_reflection: None,
+            color_visibility: None,
             device_fn,
         })
     }
@@ -357,6 +359,30 @@ impl SwapChain {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_color_visibility(&mut self) -> bool {
+        if self.color_visibility.is_none() {
+            if !matches!(
+                self.format.format,
+                vk::Format::R8G8B8A8_UNORM
+                    | vk::Format::R8G8B8A8_SRGB
+                    | vk::Format::B8G8R8A8_UNORM
+                    | vk::Format::B8G8R8A8_SRGB
+            ) {
+                return false;
+            }
+            self.color_visibility = super::color_visibility::ColorVisibilityTarget::new(
+                &self.instance,
+                self.physical_device,
+                self.device.clone(),
+                &self.allocator,
+                &self.descriptor_manager,
+                self.format.format,
+            )
+            .ok();
+        }
+        self.color_visibility.is_some()
+    }
+
     pub fn record_command_buffers(
         &mut self,
         image_index: usize,
@@ -370,6 +396,7 @@ impl SwapChain {
         shadow_tile_size: Option<u32>,
         bloom: Option<Bloom>,
         water_reflection_ubo: Option<&PerFrameUniformBuffer>,
+        color_visibility: Option<&super::color_visibility::ColorVisibilityRequest>,
     ) -> Result<vk::CommandBuffer, vk::Result> {
         // Lazily allocate bloom resources on the first frame that requests
         // bloom; if allocation fails, log and fall back to non-bloom rendering.
@@ -513,6 +540,21 @@ impl SwapChain {
                 self.draw_bucket_grouped(command_buffer, cutout_objects, dub_manager);
                 self.device.cmd_end_render_pass(command_buffer);
             }
+        }
+
+        if let Some((probe, target)) = color_visibility.zip(self.color_visibility.as_mut()) {
+            let (Viewport::CustomViewport(rect) | Viewport::FullExtent(rect)) = viewport;
+            crate::perf::time("vulkan.render.color_visibility_record_ns", || {
+                target.record(
+                    command_buffer,
+                    rect,
+                    probe,
+                    per_frame_descriptor_set,
+                    [opaque_objects, cutout_objects, transparent_objects],
+                    dub_manager,
+                    &clear_values,
+                );
+            });
         }
 
         if self.logical.is_some() {

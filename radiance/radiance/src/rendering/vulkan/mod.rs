@@ -1,6 +1,7 @@
 mod adhoc_command_runner;
 mod bloom;
 mod buffer;
+mod color_visibility;
 mod creation_helpers;
 mod culling;
 mod descriptor_managers;

@@ -31,6 +31,8 @@ pub struct MapSun {
     /// Unit direction from the ground toward the sun (engine LH Y-up world),
     /// or `None` when the map ships no `sunX/sunY/sunZ`.
     pub direction: Option<[f32; 3]>,
+    /// Fixed position of the visible sun model when all three coordinates are nonzero.
+    pub position: Option<[f32; 3]>,
     /// Fraction of grass tint retained in full shadow (`Ambient`, or 1 for `UnderWater`).
     pub grass_shadow_ambient: f32,
     /// Base visibility distance before applying the user's `VisibleRange` percentage.
@@ -62,6 +64,14 @@ impl MapInfoFile {
                          underwater,
                          vis_len_scale| {
             if let Some(n) = name.take() {
+                let position = match *sun {
+                    [Some(x), Some(y), Some(z)]
+                        if [x, y, z].into_iter().all(|v| v.is_finite() && v != 0.0) =>
+                    {
+                        Some([x, y, z])
+                    }
+                    _ => None,
+                };
                 let direction = match (sun[0], sun[1], sun[2]) {
                     (Some(x), Some(y), Some(z)) => {
                         let v = [x - center.0, y, z - center.1];
@@ -78,6 +88,7 @@ impl MapInfoFile {
                     n,
                     MapSun {
                         direction,
+                        position,
                         grass_shadow_ambient: if underwater {
                             1.0
                         } else {
@@ -165,6 +176,10 @@ mod tests {
     fn map_with_sun_normalizes_relative_to_center() {
         let ini = "[12]\nName=qingmucun\nMidMapArray=6029,780,340,4640,4200\nsunX=4476\nsunY=2120\nsunZ=2403\n";
         let mi = MapInfoFile::parse(ini);
+        assert_eq!(
+            mi.sun("qingmucun").unwrap().position,
+            Some([4476., 2120., 2403.])
+        );
         let d = mi.sun("qingmucun").unwrap().direction.unwrap();
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         assert!((len - 1.0).abs() < 1e-4);

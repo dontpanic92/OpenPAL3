@@ -30,6 +30,16 @@ pub trait RenderingEngine {
         Err(draws)
     }
 
+    /// Compare a scene pixel against its sky background, before overlays.
+    /// Coordinates are NDC with Y up; the result arrives after GPU completion.
+    fn submit_color_visibility_probe(
+        &mut self,
+        _center: [f32; 2],
+        _result: Rc<std::cell::Cell<Option<bool>>>,
+    ) -> bool {
+        false
+    }
+
     fn begin_frame(&mut self);
     fn end_frame(&mut self);
     /// Record + present one frame. `scene` is optional so the engine can

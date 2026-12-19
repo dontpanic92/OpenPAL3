@@ -848,6 +848,219 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
     device.destroy_command_pool(pool);
 }
 
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn color_visibility_gpu_detects_translucent_occlusion_but_ignores_overlays() {
+    let entry = Rc::new(unsafe { ash::Entry::load().unwrap() });
+    let instance = Rc::new(Instance::new(entry));
+    let physical = creation_helpers::get_physical_device(instance.vk_instance()).unwrap();
+    let family = unsafe {
+        instance
+            .vk_instance()
+            .get_physical_device_queue_family_properties(physical)
+    }
+    .iter()
+    .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+    .unwrap() as u32;
+    let device = Rc::new(Device::new(instance.clone(), physical, family));
+    let allocator = Rc::new(unsafe {
+        vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
+            instance.vk_instance(),
+            device.vk_device(),
+            physical,
+        ))
+        .unwrap()
+    });
+    let pool = device
+        .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family))
+        .unwrap();
+    {
+        let runner = Rc::new(AdhocCommandRunner::new(
+            device.clone(),
+            pool,
+            device.get_device_queue(family, 0),
+        ));
+        let descriptors = Rc::new(
+            DescriptorManager::new(device.clone(), &instance, physical, &allocator, &runner)
+                .unwrap(),
+        );
+        let alignment = instance
+            .get_physical_device_properties(physical)
+            .limits
+            .min_uniform_buffer_offset_alignment;
+        check_color_visibility(
+            &instance,
+            physical,
+            &device,
+            &allocator,
+            &runner,
+            &descriptors,
+            &Arc::new(DynamicUniformBufferManager::new(alignment)),
+            &VulkanShaderCache::new(device.clone()),
+            &mut VulkanTextureStore::new(),
+        );
+    }
+    device.destroy_command_pool(pool);
+}
+
+fn check_color_visibility(
+    instance: &super::super::instance::Instance,
+    physical_device: vk::PhysicalDevice,
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+) {
+    use super::super::color_visibility::{ColorVisibilityRequest, ColorVisibilityTarget};
+    use crate::{
+        math::{Mat44, Rect},
+        rendering::{MaterialParams, SimpleMaterialDef},
+    };
+
+    let mut target = ColorVisibilityTarget::new(
+        instance,
+        physical_device,
+        device.clone(),
+        allocator,
+        descriptors,
+        vk::Format::R8G8B8A8_UNORM,
+    )
+    .unwrap();
+    let mut quad = |name, color, right, background, overlay| {
+        let def = SimpleMaterialDef::create_with_image(
+            name,
+            Some(image::RgbaImage::from_pixel(1, 1, image::Rgba(color))),
+        )
+        .with_blend(BlendMode::AlphaBlend)
+        .with_cull(CullMode::None)
+        .with_params(MaterialParams {
+            visibility_background: background,
+            render_last: overlay,
+            ..Default::default()
+        });
+        let material = Rc::new(VulkanMaterial::new(
+            &def,
+            device,
+            allocator,
+            runner,
+            textures,
+            shaders,
+            descriptors,
+        ));
+        let vertices = [
+            (-1., -1.),
+            (right, -1.),
+            (-1., 1.),
+            (-1., 1.),
+            (right, -1.),
+            (right, 1.),
+        ]
+        .into_iter()
+        .flat_map(|(x, y)| {
+            [x, y, 0.1f32, 0.5, 0.5]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+        })
+        .collect();
+        Rc::new(
+            VulkanRenderObject::new(
+                VertexBuffer::new_with_data_blob(
+                    VertexComponents::POSITION | VertexComponents::TEXCOORD,
+                    vertices,
+                ),
+                (0..6).collect(),
+                material,
+                false,
+                allocator,
+                runner,
+                manager,
+                descriptors,
+            )
+            .unwrap(),
+        )
+    };
+    let sky = quad("test::color_probe_sky", [255, 0, 0, 255], 1., true, false);
+    let translucent = quad(
+        "test::color_probe_glass",
+        [0, 0, 255, 128],
+        0.,
+        false,
+        false,
+    );
+    let overlay = quad(
+        "test::color_probe_overlay",
+        [0, 255, 0, 255],
+        1.,
+        false,
+        true,
+    );
+    let identity = Mat44::new_identity();
+    let uniform = Buffer::new_dynamic_buffer_with_data(
+        allocator,
+        BufferType::Uniform,
+        &[PerFrameUniformBuffer::new(&identity, &identity)],
+    )
+    .unwrap();
+    let sets = descriptors
+        .allocate_per_frame_descriptor_sets(std::slice::from_ref(&uniform))
+        .unwrap();
+    let mut frame = DrawFrame::new(allocator, descriptors, manager);
+    let buckets = [sky, translucent, overlay];
+    let instances: Vec<_> = buckets
+        .iter()
+        .map(|obj| (obj.clone(), PerInstanceUniformBuffer::_new(&identity)))
+        .collect();
+    frame.prepare_visible_with_quads(&instances, &[], &[], &[]);
+    let clear = [
+        vk::ClearValue {
+            color: vk::ClearColorValue {
+                float32: [0., 0., 0., 1.],
+            },
+        },
+        vk::ClearValue {
+            depth_stencil: vk::ClearDepthStencilValue {
+                depth: 1.,
+                stencil: 0,
+            },
+        },
+    ];
+    let viewport = Rect {
+        x: 13.,
+        y: 7.,
+        width: 16.,
+        height: 12.,
+    };
+    let result = Rc::new(std::cell::Cell::new(None));
+    for (x, expected) in [(0.5, true), (-0.5, false), (0.5, true)] {
+        let probe = ColorVisibilityRequest {
+            center: [x, 0.],
+            buffer: frame.color_visibility_buffer().unwrap(),
+            result: result.clone(),
+        };
+        runner
+            .run_commands_one_shot(|_, cb| {
+                target.record(
+                    *cb,
+                    viewport,
+                    &probe,
+                    sets[0],
+                    [&[], &[], &buckets],
+                    &frame,
+                    &clear,
+                )
+            })
+            .unwrap();
+        assert_eq!(result.get(), None);
+        frame.mark_color_visibility_submitted(probe.result);
+        frame.resolve_color_visibility();
+        assert_eq!(result.take(), Some(expected));
+    }
+    descriptors.free_per_frame_descriptor_sets(&sets);
+}
+
 fn check_pal4_effect(
     device: &Rc<Device>,
     allocator: &Rc<vk_mem::Allocator>,

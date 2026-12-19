@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use crosscom::ComRc;
 use fileformats::pal5::env::EnvLensFlare;
 use radiance::{
@@ -14,9 +16,37 @@ use super::asset_loader::AssetLoader;
 
 pub(super) struct LensFlare {
     sprites: Vec<FlareSprite>,
-    sun_offset: Vec3,
-    visibility: f32,
-    probe: Option<Rc<Cell<Option<bool>>>>,
+    visibility: FlareVisibility,
+}
+
+type ProbeResult = Rc<Cell<Option<bool>>>;
+
+#[derive(Default)]
+struct FlareVisibility {
+    frames_since_sample: u8,
+    pending: Option<ProbeResult>,
+    visible: bool,
+    fade: f32,
+}
+
+impl FlareVisibility {
+    fn advance(&mut self, sample: impl FnOnce() -> Option<ProbeResult>) -> f32 {
+        self.frames_since_sample += 1;
+        // Retail refreshes the visibility flag every tenth draw but fades on every draw.
+        if self.frames_since_sample == 10 {
+            self.frames_since_sample = 0;
+            self.pending = sample();
+            if self.pending.is_none() {
+                self.visible = false;
+            }
+        }
+        if let Some(visible) = self.pending.as_ref().and_then(|probe| probe.get()) {
+            self.pending = None;
+            self.visible = visible;
+        }
+        self.fade = (self.fade + if self.visible { 0.1 } else { -0.1 }).clamp(0.0, 1.0);
+        self.fade
+    }
 }
 
 struct FlareSprite {
@@ -29,7 +59,6 @@ impl LensFlare {
         loader: &AssetLoader,
         scene: &ComRc<IScene>,
         records: &[EnvLensFlare],
-        sun_offset: Vec3,
     ) -> Option<Self> {
         let uvlist = loader.sprite_uvlist()?;
         let factory = loader.component_factory();
@@ -97,17 +126,15 @@ impl LensFlare {
         log::info!("PAL5: loaded {} lens-flare sprites", sprites.len());
         Some(Self {
             sprites,
-            sun_offset,
-            visibility: 0.0,
-            probe: None,
+            visibility: FlareVisibility::default(),
         })
     }
 
-    pub fn update(&mut self, camera: &Camera, engine: &mut dyn RenderingEngine) {
+    pub fn update(&mut self, camera: &Camera, sun_offset: Vec3, engine: &mut dyn RenderingEngine) {
         let matrix = camera.transform().matrix();
         let local = |column| {
             Vec3::dot(
-                &self.sun_offset,
+                &sun_offset,
                 &Vec3::new(matrix[0][column], matrix[1][column], matrix[2][column]),
             )
         };
@@ -116,7 +143,12 @@ impl LensFlare {
         let offset = Vec3::new(local(0), local(1), local(2));
         let sun = project_sun(offset, [px, py]);
         let on_screen = sun.filter(|p| p.iter().all(|v| v.abs() < 1.0));
-        let visible_sun = on_screen.is_some_and(|[x, y]| {
+        let fade = self.visibility.advance(|| {
+            let [x, y] = on_screen?;
+            let probe = ProbeResult::default();
+            if engine.submit_color_visibility_probe([x, y], probe.clone()) {
+                return Some(probe);
+            }
             let viewport = match camera.viewport() {
                 Viewport::CustomViewport(r) => [r.width, r.height],
                 Viewport::FullExtent(_) => {
@@ -125,21 +157,15 @@ impl LensFlare {
                 }
             };
             let z = ((projection[2][2] * offset.z + projection[2][3]) / -offset.z + 1.0) * 0.5;
-            let probe = self.probe.get_or_insert_with(Default::default);
-            let Some(draw) =
-                Pal3QuadDraw::visibility_probe(Vec3::new(x, y, z), viewport, probe.clone())
-            else {
-                return false;
-            };
-            engine.submit_quads(vec![draw]).is_err() || probe.get() == Some(true)
+            let draw = Pal3QuadDraw::visibility_probe(Vec3::new(x, y, z), viewport, probe.clone())?;
+            if engine.submit_quads(vec![draw]).is_err() {
+                probe.set(Some(true));
+            }
+            Some(probe)
         });
-        if on_screen.is_none() {
-            self.probe = None;
-        }
-        self.visibility = (self.visibility + if visible_sun { 0.1 } else { -0.1 }).clamp(0.0, 1.0);
         let depth = camera.near_clip() * 2.0;
         for sprite in &self.sprites {
-            let visible = sun.is_some() && self.visibility > 0.0;
+            let visible = sun.is_some() && fade > 0.0;
             sprite.entity.set_visible(visible);
             let Some([x, y]) = sun.filter(|_| visible) else {
                 continue;
@@ -153,7 +179,7 @@ impl LensFlare {
             let size = record.scale * depth / px;
             let [r, g, b, a] = record.color;
             let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let argb = u32::from_be_bytes([byte(a * self.visibility), byte(r), byte(g), byte(b)]);
+            let argb = u32::from_be_bytes([byte(a * fade), byte(r), byte(g), byte(b)]);
             if let Some(component) = sprite.entity.get_rendering_component() {
                 if let Some(draw) = component.render_objects().first() {
                     draw.as_dyn().update_vertices(&|mut vertices| {
@@ -244,6 +270,52 @@ mod tests {
     use fileformats::pal5::{env::EnvFile, uvlist::UvListFile};
 
     #[test]
+    fn flare_samples_every_tenth_frame_and_holds_visibility_while_pending() {
+        let mut visibility = FlareVisibility::default();
+        let no_sample = || panic!("unexpected flare visibility sample");
+        for _ in 1..10 {
+            assert_eq!(visibility.advance(no_sample), 0.0);
+        }
+
+        let clear = ProbeResult::default();
+        assert_eq!(visibility.advance(|| Some(clear.clone())), 0.0);
+        assert_eq!(visibility.advance(no_sample), 0.0);
+        clear.set(Some(true));
+        assert_eq!(visibility.advance(no_sample), 0.1);
+        for _ in 13..20 {
+            visibility.advance(no_sample);
+        }
+
+        let blocked = ProbeResult::default();
+        let fade_while_pending = visibility.advance(|| Some(blocked.clone()));
+        assert!((fade_while_pending - 0.9).abs() < 1e-6);
+        blocked.set(Some(false));
+        assert!((visibility.advance(no_sample) - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn offscreen_sample_discards_unfinished_visibility_result() {
+        let mut visibility = FlareVisibility::default();
+        let no_sample = || panic!("unexpected flare visibility sample");
+        for _ in 1..10 {
+            visibility.advance(no_sample);
+        }
+        let stale = ProbeResult::default();
+        visibility.advance(|| Some(stale.clone()));
+        for _ in 11..20 {
+            visibility.advance(no_sample);
+        }
+
+        visibility.advance(|| None);
+        stale.set(Some(true));
+        for _ in 21..30 {
+            assert_eq!(visibility.advance(no_sample), 0.0);
+        }
+        let reentry = Rc::new(Cell::new(Some(true)));
+        assert_eq!(visibility.advance(|| Some(reentry)), 0.1);
+    }
+
+    #[test]
     #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
     fn installed_opening_flare_textures_decode() {
         let root = std::env::var("PAL5_ASSET_PATH").unwrap();
@@ -283,4 +355,3 @@ mod tests {
         assert_eq!(project_sun(Vec3::new(0.5, 0.25, 1.), [2., 2.]), None);
     }
 }
-use std::{cell::Cell, rc::Rc};
