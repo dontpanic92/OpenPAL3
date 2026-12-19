@@ -8240,6 +8240,12 @@ ChangeColor implementations:
 - Reader `0x00622470` maps `Attr_Task_Scale_Time_Bias` to `+0x74`,
   `Attr_Time_Interval` to `+0x7c`, and `Attr_Time_Interval2` to `+0x88`.
   The inheritance flag is `Attr_Inherit_Pre_Task`, not transform inheritance.
+  Targeted emulation substituting property lookup confirmed the scale
+  coordinates and timing fields accept signed integers and floats with
+  zero defaults and that axis suffixes are lowercase. Rollback and Result
+  require positive converted integers: `-1` and `0.75` are off, `1.75`
+  is on. The ScaleTask decoder now follows these reads; the shared
+  predecessor-timing decoder and runtime phase calculations are unchanged.
 - Start `0x00622660` captures the object's **current** scale in `+0x90..+0x98`.
   Target mode computes `(destination - captured) / leg_duration`; velocity
   mode uses the authored vector directly. Start itself does not move it.

@@ -943,12 +943,12 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             is_absolute_target: prop_i32(node, "Attr_Task_Rotate_Result", 0) > 0,
         },
         "ScaleTask" => EftTaskKind::Scale {
-            scale: prop_vec3(node, "Attr_Task_Scale", [0.0; 3]),
-            rollback: prop_i32(node, "Attr_Task_Scale_Rollback", 0) != 0,
-            time_bias: prop_f32(node, "Attr_Task_Scale_Time_Bias", 0.0),
-            interval: prop_f32(node, "Attr_Time_Interval", 0.0),
-            interval2: prop_f32(node, "Attr_Time_Interval2", 0.0),
-            is_absolute_target: prop_i32(node, "Attr_Task_Scale_Result", 0) > 0,
+            scale: prop_native_vec3_lowercase(node, "Attr_Task_Scale", 0.0),
+            rollback: prop_positive_flag(node, "Attr_Task_Scale_Rollback"),
+            time_bias: prop_native_f32(node, "Attr_Task_Scale_Time_Bias", 0.0),
+            interval: prop_native_f32(node, "Attr_Time_Interval", 0.0),
+            interval2: prop_native_f32(node, "Attr_Time_Interval2", 0.0),
+            is_absolute_target: prop_positive_flag(node, "Attr_Task_Scale_Result"),
         },
         "ChangeColorTask" => EftTaskKind::ChangeColor {
             end_rgba: prop_rgba_bytes(node, "Attr_Task_ChangeColor_End", [0; 4]),
@@ -2109,41 +2109,36 @@ mod tests {
     }
 
     #[test]
-    fn decode_preserves_scale_rollback_timing() {
+    fn decode_scale_reads_signed_mixed_values_and_positive_converted_flags() {
         let parameters = node(
             "ScaleTask",
             vec![
-                integer("Attr_Task_Scale_Result", 1),
-                integer("Attr_Task_Scale_Rollback", 1),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Task_Scale_Time_Bias".into(),
-                    value: 0.25,
-                }),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Time_Interval".into(),
-                    value: 0.5,
-                }),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Time_Interval2".into(),
-                    value: 0.75,
-                }),
+                float_prop("Attr_Task_Scale_Result", 1.75),
+                integer("Attr_Task_Scale_Rollback", -1),
+                integer("Attr_Task_Scale_x", -3),
+                float_prop("Attr_Task_Scale_y", 0.5),
+                integer("Attr_Task_Scale_Z", 99),
+                integer("Attr_Task_Scale_Time_Bias", -2),
+                float_prop("Attr_Time_Interval", 0.25),
+                integer("Attr_Time_Interval2", 3),
             ],
             vec![],
         );
         let parsed = EftFile::read(&encode(&[parameters])).unwrap();
         let EftTaskKind::Scale {
+            scale,
             rollback,
             time_bias,
             interval,
             interval2,
             is_absolute_target,
-            ..
         } = decode_task(0, &parsed.root).kind
         else {
             panic!("expected scale task");
         };
-        assert!(rollback && is_absolute_target);
-        assert_eq!((time_bias, interval, interval2), (0.25, 0.5, 0.75));
+        assert!(!rollback && is_absolute_target);
+        assert_eq!(scale, [-3.0, 0.5, 0.0]);
+        assert_eq!((time_bias, interval, interval2), (-2.0, 0.25, 3.0));
     }
 
     #[test]
