@@ -555,6 +555,8 @@ operand. Both titles use the native `loseitem` notice and `wa007` sound.
 `GetFavor` (50) and `GetFavorite` (52) now read the native favor slots.
 Favorite selection skips role 4 in PAL3 and role 2 in PAL3A, preserves the
 first tied candidate, and includes the extra index 5.
+`CameraYaw` (155) now sets the adventure camera yaw directly in radians in
+both titles, preserving its target, pitch and distance.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

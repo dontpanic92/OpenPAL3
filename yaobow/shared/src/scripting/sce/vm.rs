@@ -1388,7 +1388,7 @@ impl SceProcContext {
             }
             155 => {
                 // CameraYaw
-                nop_command!(self, CameraYaw, f32)
+                Some(Box::new(SceCommandCameraControl::Yaw(data_read::f32(self))))
             }
             156 => {
                 // XJ_Pic
@@ -1583,6 +1583,76 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn camera_yaw_decodes_radians_without_conversion_for_both_titles() {
+        for pal3a in [false, true] {
+            let mut inst = vec![155, 0, 0, 0];
+            inst.extend((-4.37_f32).to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "yaw".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "yaw".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "Yaw(-4.37)"
+            );
+            assert!(context.proc_completed());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_camera_yaw_decodes_for_both_titles() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        for (variable, pal3a, path, proc, offset, expected) in [
+            (
+                "PAL3_ASSET_PATH",
+                false,
+                "/scene/m22/m22.sce",
+                1005,
+                4257,
+                0.64_f32,
+            ),
+            (
+                "PAL3A_ASSET_PATH",
+                true,
+                "/scene/sce/Sce/m14.sce",
+                2001,
+                2570,
+                1.45_f32,
+            ),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+            let sce = Rc::new(sce_load_from_file(&vfs, path));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            context.program_counter = offset;
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                format!("Yaw({expected:?})")
+            );
+        }
+    }
 
     #[test]
     fn favor_queries_decode_native_operand_widths_for_both_titles() {

@@ -88,6 +88,11 @@ impl AdventureCamera {
         self.pose.distance = distance;
     }
 
+    pub(super) fn set_yaw(&mut self, yaw: f32) {
+        self.pose.yaw = yaw;
+        self.yaw_remaining = 0.;
+    }
+
     pub(super) fn is_following(&self) -> bool {
         self.following
     }
@@ -357,6 +362,21 @@ mod tests {
         assert_eq!(camera.pose().pitch, initial.pitch);
         camera.set_distance(initial.distance);
         assert_eq!(camera.distance(), initial.distance);
+    }
+
+    #[test]
+    fn scripted_camera_yaw_sets_radians_without_replacing_other_pose_fields() {
+        let mut camera = AdventureCamera::new(Vec3::new(10., 20., 30.), false);
+        let initial = camera.pose();
+        camera.yaw_remaining = 0.5;
+        camera.set_yaw(-4.37);
+        assert_eq!(camera.pose().yaw, -4.37);
+        assert_eq!(camera.yaw_remaining, 0.);
+        assert_eq!(camera.pose().pitch, initial.pitch);
+        assert_eq!(camera.pose().distance, initial.distance);
+        assert_eq!(camera.pose().target.x, initial.target.x);
+        assert_eq!(camera.pose().target.y, initial.target.y);
+        assert_eq!(camera.pose().target.z, initial.target.z);
     }
     use radiance::scene::CoreEntity;
 

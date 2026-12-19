@@ -30,6 +30,7 @@ pub enum SceCommandCameraControl {
     Push,
     Pop,
     Follow(bool),
+    Yaw(f32),
     FocusRole(i32),
     FocusPoint(Vec3),
     FocusObject(i32),
@@ -65,6 +66,7 @@ impl SceCommand for SceCommandCameraControl {
                 }
             }
             Self::Follow(enabled) => scene.set_camera_following(position, enabled),
+            Self::Yaw(yaw) => scene.set_camera_yaw(position, yaw),
             Self::FocusRole(id) => {
                 let entity = scene_manager.get_resolved_role(state, i32::from(id as i16));
                 scene.focus_camera_role(position, entity);
