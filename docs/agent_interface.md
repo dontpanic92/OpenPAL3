@@ -709,16 +709,17 @@ opens overlay mode 7 (`0x4a4fc0`). Its selection callback leads through
 `0x4b2750` to PAL3 save-slot lookup. A cloud-like effect alone is not
 evidence that a node inflicts poison or can be dispelled.
 
-**Original terrain poison (not yet implemented in Yaobow).** PAL3
+**Terrain poison.** PAL3
 `0x41ec01` and PAL3A `0x41c880` read byte 5 of the controlled actor's
-current-layer NAV cell. They arm a new effect only if its mode differs from
-the current mode. Ordinary terrain does not clear an active effect.
+current-layer NAV cell using a fixed 12-unit grid. They arm a new effect
+only if its mode differs from the current mode. Ordinary terrain does not
+clear an active effect.
 
-| NAV tag | Mode | First hit | Subsequent hit |
+| NAV tag | Mode | First hit | Subsequent damage |
 | --- | --- | --- | --- |
-| 10 | 0 | Current HP minus truncated half current HP (minimum retained half: 1) | 1 HP |
-| 6 | 2 | 50% of maximum HP | 50% of maximum HP |
-| 13 | 3 | Truncated 5% of maximum HP | Truncated 5% of maximum HP |
+| 10 | 0 | Leaves half current HP, rounded down | 1 HP |
+| 6 | 2 | Deals 50% of maximum HP | 50% of maximum HP |
+| 13 | 3 | Deals truncated 5% of maximum HP | Truncated 5% of maximum HP |
 
 Both originals target only the controlled party member and clamp HP to
 at least 1. Mode 2 truncates *after* subtracting the percentage. The first
@@ -726,15 +727,32 @@ hit permits a voice cue; subsequent hits do not. Native tick replay
 (`0x40c30b` PAL3, `0x40bdef` PAL3A) confirms that repeat damage is due
 at four seconds even while stationary. The timer resets to zero on a
 repeat, and the effect expires at 1,200 units of accumulated XYZ travel,
-not displacement from the starting point. PAL3 serializes the active
-mode, previous position, accumulated distance, and damage timing
-(`0x53802e` / `0x538730`).
+not displacement from the starting point. Both originals serialize the
+active mode, previous position, accumulated distance, and damage timing
+(PAL3 `0x53802e` / `0x538730`; PAL3A `0x522d17` / `0x523391`).
+Yaobow implements the shared NAV sampling, damage, distance expiry,
+active-state persistence, and elemental remedies. A remedy targets the
+character carrying its matching field condition; curing a nonleader does
+not stop the leader's effect. On a leader change, the originals switch to
+the incoming character's field condition without replaying the first hit
+(PAL3 `0x40e80d`; PAL3A `0x40d655`). The PAL3 battle setup reads a separate
+poison record (`0x4ed3d8`), so terrain exposure does not seed battle poison.
+Both originals tint all three field HUD portrait variants, not the HP
+gauge or a poison badge (PAL3 `0x45224c`; PAL3A `0x45855b`). Modes 0, 2,
+and 3 use RGB `52b66b`, `399aad`, and `de7531`. Below 25% HP, PAL3 divides
+red by four and green and blue by five; PAL3A multiplies each channel by
+0.6 and truncates. Yaobow matches both rules. The equipment-immunity path
+and PAL3A's battle handoff remain to be verified.
 
 Shipped PAL3 fixtures include M06/3 `(74,139)` for tag 10, M18/1
 `(149,286)` for tag 6, and M20/1 `(153,211)` for tag 13 (layer 0,
 NAV coordinates). The installed PAL3A archives contain none of those
 three tags in their 273 NAV files, even though its executable contains
 the same activation and tick logic.
+In live PAL3 M06/3, a Right-arrow approach reduced the leader from 88
+to 44 HP; staying still then cost 1 HP. Reloading the earlier active
+save restored 44 HP without firing the first hit again. Frame readback
+also confirmed the green mode-0 portrait tint on that route.
 
 ### PAL3 / PAL3A adventure jump reference
 

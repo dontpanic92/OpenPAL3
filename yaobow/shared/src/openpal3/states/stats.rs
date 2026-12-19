@@ -95,6 +95,13 @@ impl Attributes {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum FieldPoisonMode {
+    HalfCurrentThenOne = 0,
+    HalfMaximum = 2,
+    FivePercent = 3,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CharacterStats {
     level: i32,
@@ -104,6 +111,9 @@ pub struct CharacterStats {
     equipment: [Option<u32>; 6],
     /// Native poison order: wind, thunder, water, fire, earth.
     poisons: [u8; 5],
+    /// Terrain's role-local condition is not part of the battle poison record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    field_poison: Option<FieldPoisonMode>,
 }
 
 impl CharacterStats {
@@ -173,6 +183,7 @@ impl CharacterStats {
             current: base.resources(),
             equipment,
             poisons: [0; 5],
+            field_poison: None,
         }
     }
 
@@ -199,6 +210,16 @@ impl CharacterStats {
 
     pub fn poisons(&self) -> &[u8; 5] {
         &self.poisons
+    }
+
+    pub(crate) fn field_poison(&self) -> Option<FieldPoisonMode> {
+        self.field_poison
+    }
+
+    fn menu_poison(&self, index: usize) -> i32 {
+        self.poisons[index].max(u8::from(
+            self.field_poison.is_some_and(|mode| mode as usize == index),
+        )) as i32
     }
 
     fn attributes(&self, data: &StatsData, magic_sword: &MagicSwordStats) -> Attributes {
@@ -326,6 +347,12 @@ impl StatsState {
         true
     }
 
+    pub(crate) fn set_field_poison(&mut self, role: i32, mode: Option<FieldPoisonMode>) {
+        if let Some(character) = self.characters.get_mut(role as usize) {
+            character.field_poison = mode;
+        }
+    }
+
     pub(crate) fn item_applies(&self, role: i32, item: &ItemDefinition, data: &StatsData) -> bool {
         let Some(character) = self.character(role) else {
             return false;
@@ -352,7 +379,7 @@ impl StatsState {
         }
         for i in 0..5 {
             if item.conditions[i] != 0 {
-                score = score.wrapping_add(character.poisons[i] as i32);
+                score = score.wrapping_add(character.menu_poison(i));
             }
         }
         score > 0
@@ -386,7 +413,7 @@ impl StatsState {
                 // attribute loop; eligibility 0x49ca70 counts them only once.
                 for element in [2, 3, 0, 1, 4] {
                     if item.conditions[element] != 0 {
-                        *score = score.wrapping_add(character.poisons[element] as i32);
+                        *score = score.wrapping_add(character.menu_poison(element));
                         potential = potential.wrapping_add(item.conditions[element] as i32);
                     }
                 }
@@ -467,6 +494,12 @@ impl StatsState {
             if item.conditions[i] >= 2 {
                 character.poisons[i] = 0;
             }
+        }
+        if character
+            .field_poison
+            .is_some_and(|mode| item.conditions[mode as usize] >= 2)
+        {
+            character.field_poison = None;
         }
         character.clamp_resources(data, &self.magic_sword);
     }

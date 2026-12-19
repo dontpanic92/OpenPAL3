@@ -869,6 +869,39 @@ mod tests {
     }
 
     #[test]
+    fn terrain_poison_enables_matching_remedy_portrait_until_use() {
+        use fileformats::pal3::gdb::ItemDefinition;
+        use radiance::math::Vec3;
+
+        let mut remedy = ItemDefinition {
+            id: 6226,
+            category: 1,
+            use_scope: 1,
+            use_context: 3,
+            ..Default::default()
+        };
+        remedy.conditions[2] = 2;
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let data = Rc::new(test_data_with_items(&[remedy.clone()]).with_game_for_test(game));
+            let mut state = PersistentState::new(game.app_name().into());
+            state.party_mut().set_in_team(1, true);
+            state.set_role_controlled(1);
+            state.arm_field_poison(6, Vec3::new(0., 0., 0.));
+            state.grant_world_item(6226, &data);
+            state.grant_world_item(6226, &data);
+            let state = Rc::new(RefCell::new(state));
+            let ui = Pal3MenuState::create(state.clone(), Some(data));
+            assert_eq!(ui.item_target_hint(6226), 1);
+            assert_eq!(ui.item_target_mask(6226, -1, true), 1 << 1);
+            assert!(!ui.use_item(0, 6226));
+            assert!(ui.use_item(1, 6226));
+            assert_eq!(ui.item_target_mask(6226, -1, true), 0);
+            assert!(!state.borrow().has_field_poison());
+            assert_eq!(state.borrow().inventory().quantity(6226), 1);
+        }
+    }
+
+    #[test]
     fn native_skill_catalog_filters_roles_schools_and_remains_read_only() {
         let mut spells = vec![];
         for (id, kind, elements) in [

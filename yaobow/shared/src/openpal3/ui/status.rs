@@ -71,7 +71,13 @@ impl Pal3StatusRenderer {
 }
 
 impl IPal3StatusRendererImpl for Pal3StatusRenderer {
-    fn render_status(&self, ui: ComRc<IUiHost>, _dt: f32, game: ComRc<IPal3MenuState>) {
+    fn render_status(
+        &self,
+        ui: ComRc<IUiHost>,
+        _dt: f32,
+        game: ComRc<IPal3MenuState>,
+        portrait_rgb: i32,
+    ) {
         let lw = f64::from(ui.display_size_x());
         let lh = f64::from(ui.display_size_y());
         if lw <= 0. || lh <= 0. {
@@ -101,12 +107,10 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         if press {
             self.hud_pressed.set(over && !was_open);
         }
-        let (mut role, mut hp, mut mp) = (0, 1., 1.);
+        let role = game.controlled_role();
+        let role = if (0..5).contains(&role) { role } else { 0 };
+        let (mut hp, mut mp) = (1., 1.);
         if game.available() {
-            role = game.controlled_role();
-            if !(0..5).contains(&role) {
-                role = 0;
-            }
             hp = resource_fraction(game.role_value(role, 3), game.role_value(role, 6));
             mp = resource_fraction(game.role_value(role, 5), game.role_value(role, 8));
         }
@@ -117,10 +121,28 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 [x0, y0, x0 + (x1 - x0), y0 + (y1 - y0)],
             );
             let variant = if over { if down { 2 } else { 1 } } else { 0 };
-            c.sprite(
-                self.faces[(role * 3 + variant) as usize].as_ref(),
-                [ax0, ay0, ax0 + (ax1 - ax0), ay0 + (ay1 - ay0)],
-            );
+            let face = self.faces[(role * 3 + variant) as usize].as_ref();
+            if portrait_rgb == 0xffffff {
+                c.sprite(face, [ax0, ay0, ax1, ay1]);
+            } else if let Some(face) = face {
+                let [r, g, b] =
+                    [16, 8, 0].map(|shift| ((portrait_rgb >> shift) & 255) as f32 / 255.);
+                ui.image_rect_tinted(
+                    face.com_id(),
+                    ax0 as f32,
+                    ay0 as f32,
+                    ax1 as f32,
+                    ay1 as f32,
+                    face.u0(),
+                    face.v0(),
+                    face.u1(),
+                    face.v1(),
+                    r,
+                    g,
+                    b,
+                    1.,
+                );
+            }
             if !ui.mouse_down(0) {
                 ui.set_press_latch(-1);
             }

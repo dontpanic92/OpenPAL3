@@ -35,7 +35,7 @@ use crosscom::ComRc;
 use log::debug;
 use radiance::{
     audio::AudioEngine,
-    comdef::{IDirector, IDirectorImpl, IEntityExt, IScene, ISceneExt, ISceneManager},
+    comdef::{IDirector, IDirectorImpl, IEntity, IEntityExt, IScene, ISceneExt, ISceneManager},
     input::{Axis, InputEngine, Key},
     math::Vec3,
     radiance::UiManager,
@@ -1748,6 +1748,24 @@ impl AdventureDirectorProps {
         }
     }
 
+    fn sample_field_poison(
+        &mut self,
+        scene: &crate::openpal3::scene::ScnScene,
+        entity: &ComRc<IEntity>,
+    ) {
+        let Some(controller) = RoleController::get_role_controller(entity.clone()) else {
+            return;
+        };
+        let layer = controller.inner::<RoleController>().nav_layer();
+        let position = entity.transform().borrow().position();
+        if let Some(terrain) = scene.field_terrain_at_position(layer, &position) {
+            self.sce_vm
+                .global_state_mut()
+                .persistent_state_mut()
+                .arm_field_poison(terrain, position);
+        }
+    }
+
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
         if self.update_appraisal(delta_sec) {
             return None;
@@ -1843,12 +1861,26 @@ impl AdventureDirectorProps {
             let notices = scene.take_mechanism_notices();
             let mut reward_notices = vec![];
             let mut reward_sound_count = 0;
-            let stats_data = (!rewards.is_empty() || hazard.is_some())
+            let poisoned = game.is_pal3_family()
+                && self
+                    .sce_vm
+                    .global_state()
+                    .persistent_state()
+                    .has_field_poison();
+            let stats_data = (!rewards.is_empty() || hazard.is_some() || poisoned)
                 .then(|| self.sce_vm.state().asset_mgr().stats_data());
             let mut damage_delta = 0;
+            let mut field_damage = None;
             {
                 let state = self.sce_vm.global_state_mut();
                 let mut persistent = state.persistent_state_mut();
+                if poisoned && let Some((entity, _)) = &player {
+                    field_damage = persistent.tick_field_poison(
+                        entity.transform().borrow().position(),
+                        delta_sec,
+                        stats_data.as_ref().unwrap(),
+                    );
+                }
                 if let Some(fraction) = hazard {
                     let party = persistent.party().clone();
                     let role = persistent.role_controlled();
@@ -1887,12 +1919,18 @@ impl AdventureDirectorProps {
                     .show_mechanism_notice(notices.join("\n"));
             }
             self.sce_vm.state_mut().show_reward_notices(reward_notices);
-            if damage_delta < 0 {
-                self.sce_vm.state_mut().show_hazard_damage(damage_delta);
+            for (delta, voice) in field_damage.into_iter().chain([(damage_delta, true)]) {
+                if delta >= 0 {
+                    continue;
+                }
+                self.sce_vm.state_mut().show_hazard_damage(delta);
                 let role = self.sce_vm.global_state().role_controlled();
-                if let Some(sound) =
-                    ["we015", "we016", "we017", "we018", "we019"].get(role as usize)
-                {
+                let sounds = if game == crate::GameType::PAL3A {
+                    ["we002", "we003", "we004", "we005", "we006"]
+                } else {
+                    ["we015", "we016", "we017", "we018", "we019"]
+                };
+                if voice && let Some(sound) = sounds.get(role as usize) {
                     self.play_mechanism_sound(sound);
                 }
             }
@@ -1921,6 +1959,7 @@ impl AdventureDirectorProps {
                 if let Some((entity, _)) = player {
                     let position = entity.transform().borrow().position();
                     if game.is_pal3_family() {
+                        self.sample_field_poison(scene, &entity);
                         scene.update_locked_camera(position, delta_sec);
                     } else if adv_enabled
                         && scene.traversal_in_progress()
@@ -1947,6 +1986,12 @@ impl AdventureDirectorProps {
             delta_sec,
             self.scene_manager.scene().unwrap(),
         );
+        if self.sce_vm.state().asset_mgr().game().is_pal3_family()
+            && let Some(scene) = self.scene_manager.scn_scene()
+            && let Some(entity) = self.scene_manager.get_resolved_role(self.sce_vm.state(), -1)
+        {
+            self.sample_field_poison(scene.inner::<crate::openpal3::scene::ScnScene>(), &entity);
+        }
 
         if self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3 {
             self.sce_vm

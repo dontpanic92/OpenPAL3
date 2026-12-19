@@ -593,8 +593,20 @@ impl SceState {
                 &Mat44::inversed(&camera.transform().matrix()),
             )
         });
+        let portrait_rgb = if self.asset_mgr.game().is_pal3_family() {
+            self.global_state()
+                .persistent_state()
+                .adventure_portrait_rgb(&self.asset_mgr.stats_data())
+        } else {
+            0xffffff
+        };
         self.ui.with_ui_host(|ui_host| {
-            renderer.render_status(ui_host.clone(), delta_sec, self.menu_state.clone());
+            renderer.render_status(
+                ui_host.clone(),
+                delta_sec,
+                self.menu_state.clone(),
+                portrait_rgb,
+            );
             if let Some((text, _)) = &self.mechanism_notice {
                 renderer.render_notice(ui_host.clone(), text);
             }

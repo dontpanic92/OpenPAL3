@@ -14,7 +14,7 @@ use crosscom::ComRc;
 use super::inventory::{InventoryState, linked_items};
 use super::magic::MagicState;
 use super::party::PartyState;
-use super::stats::{Resource, StatsState};
+use super::stats::{FieldPoisonMode, Resource, StatsState};
 use crate::openpal3::combat::settlement::{BattleFields, SettlementFailure};
 
 pub const PAL3_APP_NAME: &str = "OpenPAL3";
@@ -161,6 +161,15 @@ fn deserialize_role_presence<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+struct FieldPoison {
+    mode: FieldPoisonMode,
+    previous_position: Option<Vec3>,
+    distance: f32,
+    elapsed: f32,
+    first_hit: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PersistentState {
     app_name: String,
     global_vars: HashMap<i16, i32>,
@@ -195,6 +204,8 @@ pub struct PersistentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thumbnail_png: Option<Vec<u8>>,
     stats: StatsState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    field_poison: Option<FieldPoison>,
     inventory: InventoryState,
     #[serde(default)]
     magic: MagicState,
@@ -251,6 +262,7 @@ impl PersistentState {
             play_seconds: 0.0,
             thumbnail_png: None,
             stats,
+            field_poison: None,
             inventory: InventoryState::default(),
             magic: MagicState::default(),
             scene: None,
@@ -263,6 +275,107 @@ impl PersistentState {
             scene_carry_platform_layers: HashMap::new(),
             type37_global_switch: None,
         }
+    }
+
+    pub(crate) fn arm_field_poison(&mut self, terrain: u8, position: Vec3) {
+        let mode = match terrain {
+            10 => FieldPoisonMode::HalfCurrentThenOne,
+            6 => FieldPoisonMode::HalfMaximum,
+            13 => FieldPoisonMode::FivePercent,
+            _ => return,
+        };
+        if self
+            .field_poison
+            .as_ref()
+            .is_some_and(|poison| poison.mode == mode)
+        {
+            return;
+        }
+        self.stats
+            .set_field_poison(self.role_controlled, Some(mode));
+        self.field_poison = Some(FieldPoison {
+            mode,
+            previous_position: Some(position),
+            distance: 0.,
+            elapsed: 0.,
+            first_hit: true,
+        });
+    }
+
+    pub(crate) fn has_field_poison(&self) -> bool {
+        self.field_poison.is_some()
+    }
+
+    pub(crate) fn adventure_portrait_rgb(&self, data: &StatsData) -> i32 {
+        let [mut r, mut g, mut b] = match self.field_poison.as_ref().map(|poison| poison.mode) {
+            Some(FieldPoisonMode::HalfCurrentThenOne) => [0x52, 0xb6, 0x6b],
+            Some(FieldPoisonMode::HalfMaximum) => [0x39, 0x9a, 0xad],
+            Some(FieldPoisonMode::FivePercent) => [0xde, 0x75, 0x31],
+            None => [255; 3],
+        };
+        let role = self.role_controlled;
+        if let (Some(character), Some(maximum)) = (
+            self.stats.character(role),
+            self.stats.attributes(role, data),
+        ) && maximum.hp > 0
+            && i64::from(character.current().hp) * 4 < i64::from(maximum.hp)
+        {
+            [r, g, b] = if data.game() == crate::GameType::PAL3A {
+                [r, g, b].map(|channel| channel * 3 / 5)
+            } else {
+                [r / 4, g / 5, b / 5]
+            };
+        }
+        (r << 16) | (g << 8) | b
+    }
+
+    pub(crate) fn tick_field_poison(
+        &mut self,
+        position: Vec3,
+        delta_sec: f32,
+        data: &StatsData,
+    ) -> Option<(i32, bool)> {
+        let poison = self.field_poison.as_mut()?;
+        let first = poison.first_hit;
+        if !first {
+            poison.elapsed += delta_sec;
+        }
+        let damage = if first || poison.elapsed >= 4. {
+            poison.first_hit = false;
+            poison.elapsed = 0.;
+            let role = self.role_controlled;
+            let current_hp = self
+                .stats
+                .character(role)
+                .map(|character| character.current().hp);
+            current_hp.filter(|_| self.party.contains(role)).map(|old| {
+                let maximum = self.stats.attributes(role, data).unwrap().hp;
+                let new = match poison.mode {
+                    FieldPoisonMode::HalfCurrentThenOne if first => (old / 2).max(1),
+                    FieldPoisonMode::HalfCurrentThenOne => old - 1,
+                    FieldPoisonMode::HalfMaximum => {
+                        (f64::from(old) - f64::from(maximum) * 0.5) as i32
+                    }
+                    FieldPoisonMode::FivePercent => {
+                        old - (f64::from(maximum) * f64::from(0.05_f32)) as i32
+                    }
+                }
+                .max(1);
+                self.stats.set_resource(role, Resource::Hp, new, data);
+                (new - old, first)
+            })
+        } else {
+            None
+        };
+        // Native applies the frame's damage before retiring the effect on distance.
+        if let Some(previous) = poison.previous_position.replace(position) {
+            poison.distance += Vec3::sub(&position, &previous).norm();
+        }
+        if poison.distance >= 1200. {
+            self.stats.set_field_poison(self.role_controlled, None);
+            self.field_poison = None;
+        }
+        damage
     }
 
     fn get_data_dir(app_name: &str) -> PathBuf {
@@ -358,6 +471,20 @@ impl PersistentState {
     }
 
     pub fn set_role_controlled(&mut self, role: i32) {
+        if self.role_controlled != role {
+            // Both native role-switch paths resume the incoming role's condition without a first hit.
+            let previous_mode = self.field_poison.as_ref().map(|poison| poison.mode);
+            let incoming_mode = self.stats.character(role).and_then(|c| c.field_poison());
+            if incoming_mode != previous_mode {
+                self.field_poison = incoming_mode.map(|mode| FieldPoison {
+                    mode,
+                    previous_position: None,
+                    distance: 0.,
+                    elapsed: 0.,
+                    first_hit: false,
+                });
+            }
+        }
         self.role_controlled = role;
     }
 
@@ -637,6 +764,13 @@ impl PersistentState {
                 return true;
             }
         }
+        let cured_leader = (item.use_scope == 2 || role == self.role_controlled)
+            && self.field_poison.as_ref().is_some_and(|poison| {
+                self.stats
+                    .character(self.role_controlled)
+                    .is_some_and(|character| character.field_poison() == Some(poison.mode))
+                    && item.conditions[poison.mode as usize] >= 2
+            });
         if item.use_scope == 2 {
             for role in self.party.members() {
                 if self.stats.item_applies(role, item, data) {
@@ -645,6 +779,9 @@ impl PersistentState {
             }
         } else {
             self.stats.apply_item(role, item, data);
+        }
+        if cured_leader {
+            self.field_poison = None;
         }
         self.inventory.remove_one(item.id);
         true
@@ -1545,6 +1682,112 @@ mod gameplay_tests {
 #[cfg(test)]
 mod mechanism_tests {
     use super::*;
+
+    #[test]
+    fn field_poison_roundtrips_and_expires_on_cumulative_xyz_travel() {
+        let data = crate::openpal3::loaders::stats::test_data();
+        let mut state = PersistentState::new(PAL3_APP_NAME.into());
+        let origin = Vec3::new(0., 0., 0.);
+        let far = Vec3::new(600., 0., 0.);
+        let near = Vec3::new(1., 0., 0.);
+        let hp = state.stats().character(0).unwrap().current().hp;
+        state.arm_field_poison(10, origin);
+        assert_eq!(
+            state.tick_field_poison(origin, 0.125, &data),
+            Some((hp / 2 - hp, true))
+        );
+        state.arm_field_poison(10, origin);
+        assert_eq!(state.tick_field_poison(origin, 3.875, &data), None);
+        let mut state: PersistentState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        state.arm_field_poison(0, origin);
+        assert_eq!(
+            state.tick_field_poison(origin, 0.125, &data),
+            Some((-1, false))
+        );
+        state.tick_field_poison(far, 1., &data);
+        state.tick_field_poison(near, 1., &data);
+        assert!(state.has_field_poison());
+        state.tick_field_poison(Vec3::new(1., 1., 0.), 1., &data);
+        assert!(!state.has_field_poison());
+    }
+
+    #[test]
+    fn field_poison_follows_the_incoming_leaders_status_without_replaying_first_hit() {
+        let data = crate::openpal3::loaders::stats::test_data();
+        let mut state = PersistentState::new(PAL3_APP_NAME.into());
+        state.party_mut().set_in_team(1, true);
+        let pos = Vec3::new(0., 0., 0.);
+        state.arm_field_poison(6, pos);
+        assert!(state.tick_field_poison(pos, 0.1, &data).unwrap().1);
+        let hp0 = state.stats().character(0).unwrap().current().hp;
+        state.set_role_controlled(1);
+        assert!(!state.has_field_poison());
+        assert!(state.stats_mut().set_resource(1, Resource::Hp, 1, &data));
+        state.arm_field_poison(13, pos);
+        assert_eq!(state.tick_field_poison(pos, 0.1, &data), Some((0, true)));
+        assert_eq!(state.stats().character(1).unwrap().current().hp, 1);
+        state.set_role_controlled(0);
+        assert!(state.has_field_poison());
+        assert_eq!(state.tick_field_poison(pos, 3.875, &data), None);
+        assert_eq!(
+            state.tick_field_poison(pos, 0.125, &data),
+            Some((1 - hp0, false))
+        );
+        assert_eq!(state.stats().character(0).unwrap().current().hp, 1);
+    }
+
+    #[test]
+    fn field_poison_remedies_match_the_element_and_target_and_do_not_seed_combat_poison() {
+        use fileformats::pal3::gdb::ItemDefinition;
+
+        let single_cure = |id, element| {
+            let mut item = ItemDefinition {
+                id,
+                category: 1,
+                use_scope: 1,
+                use_context: 3,
+                ..Default::default()
+            };
+            item.conditions[element] = 2;
+            item
+        };
+        let mut broad = single_cure(6230, 0);
+        broad.conditions[..5].fill(2);
+        let data = crate::openpal3::loaders::stats::test_data_with_items(&[
+            single_cure(6226, 2),
+            single_cure(6227, 0),
+            broad,
+        ]);
+        let mut state = PersistentState::new(PAL3_APP_NAME.into());
+        state.party_mut().set_in_team(1, true);
+        for id in [6226, 6227, 6230] {
+            state.inventory.add_stack(id, 1);
+        }
+        let pos = Vec3::new(0., 0., 0.);
+        state.arm_field_poison(10, pos);
+        state.set_role_controlled(1);
+        state.arm_field_poison(6, pos);
+        assert_eq!(state.stats().character(1).unwrap().poisons(), &[0; 5]);
+        assert_eq!(
+            state
+                .stats()
+                .item_target(state.party(), data.item(6226).unwrap(), &data),
+            Some(1)
+        );
+        assert!(!state.use_item(0, 6226, &data));
+        assert_eq!(state.inventory.quantity(6226), 1);
+        assert!(state.use_item(0, 6227, &data));
+        assert!(
+            state.has_field_poison(),
+            "curing a nonleader must not stop the leader's effect"
+        );
+        assert!(state.use_item(1, 6230, &data));
+        assert!(!state.has_field_poison());
+        assert!(!state.can_use_item(1, 6226, &data));
+        assert!(!state.use_item(1, 6230, &data));
+        assert_eq!(state.inventory.quantity(6230), 0);
+    }
 
     #[test]
     fn old_saves_without_mechanisms_remain_readable() {

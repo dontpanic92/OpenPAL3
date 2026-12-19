@@ -72,7 +72,7 @@ impl StatusHarness {
         self.recorder.time_milliseconds.set(now);
         self.recorder.calls.borrow_mut().clear();
         self.renderer
-            .render_status(self.ui.clone(), 0.016, self.game.clone());
+            .render_status(self.ui.clone(), 0.016, self.game.clone(), 0xffffff);
     }
 }
 
@@ -570,6 +570,77 @@ fn native_status_defers_menu_chrome_and_uses_items_and_equipment_without_a_vm() 
 }
 
 #[test]
+fn field_poison_tints_each_hud_portrait_at_the_native_quarter_hp_boundary() {
+    use crate::openpal3::states::stats::Attributes;
+    use radiance::math::Vec3;
+
+    for (game, dim_colors) in [
+        (crate::GameType::PAL3, [0x142415, 0x0e1e22, 0x371709]),
+        (crate::GameType::PAL3A, [0x316d40, 0x225c67, 0x85461d]),
+    ] {
+        let data = Rc::new(menu_data().with_game_for_test(game));
+        let native = StatusHarness::new((game == crate::GameType::PAL3).then(|| data.clone()), &[]);
+        native.recorder.set_display_size(800, 600);
+        {
+            let mut state = native.state.borrow_mut();
+            state.party_mut().set_in_team(1, true);
+            state.set_role_controlled(1);
+            let hp = state.stats().attributes(1, &data).unwrap().hp;
+            state.stats_mut().add_base_attributes(
+                1,
+                Attributes {
+                    hp: 100 - hp,
+                    ..Default::default()
+                },
+                &data,
+            );
+        }
+        for ((tag, full_color), low_color) in [(10, 0x52b66b), (6, 0x399aad), (13, 0xde7531)]
+            .into_iter()
+            .zip(dim_colors)
+        {
+            native
+                .state
+                .borrow_mut()
+                .arm_field_poison(tag, Vec3::new(0., 0., 0.));
+            for (hp, rgb, x, down, variant) in [
+                (25, full_color, 0., false, 0),
+                (24, low_color, 760., false, 1),
+                (24, low_color, 760., true, 2),
+            ] {
+                let portrait_rgb = {
+                    let mut state = native.state.borrow_mut();
+                    state.stats_mut().set_resource(1, Resource::Hp, hp, &data);
+                    state.adventure_portrait_rgb(&data)
+                };
+                *native.recorder.mouse_pos.borrow_mut() = (x, 40.);
+                native.recorder.set_mouse_down(down);
+                native.recorder.calls.borrow_mut().clear();
+                native.renderer.render_status(
+                    native.ui.clone(),
+                    0.,
+                    native.game.clone(),
+                    portrait_rgb,
+                );
+                let texture = sprite_id(&format!(
+                    "/basedata/basedata/ui/scene/face/face1/face1{variant}.tga"
+                ));
+                let [r, g, b] = [16, 8, 0].map(|shift| ((rgb >> shift) & 255) as f32 / 255.);
+                assert!(
+                    native.recorder.calls.borrow().iter().any(|call| matches!(
+                        call,
+                        UiCall::TintedImageRect { texture_com_id, color, .. }
+                            if *texture_com_id == texture && *color == [r, g, b, 1.]
+                    )),
+                    "{}, tag {tag}, HP {hp}, variant {variant}",
+                    game.app_name()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn newly_opened_menu_leaves_one_clean_hud_frame_for_thumbnail_capture() {
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);
@@ -584,7 +655,7 @@ fn newly_opened_menu_leaves_one_clean_hud_frame_for_thumbnail_capture() {
     );
     let frame = || {
         recorder.calls.borrow_mut().clear();
-        renderer.render_status(ui.clone(), 0., game.clone());
+        renderer.render_status(ui.clone(), 0., game.clone(), 0xffffff);
         recorder.calls.borrow().iter().any(|call| {
             matches!(call,
             UiCall::ImageRect {texture_com_id,..}

@@ -6858,6 +6858,68 @@ fn switch_pass_state_distinguishes_manual_animation_from_linked_activation() {
 
 #[test]
 #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_field_poison_tiles_apply_all_three_native_damage_modes() {
+    use crate::openpal3::{
+        comdef::IScnSceneComponent,
+        states::stats::{Attributes, Resource},
+    };
+
+    let path = std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH");
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+    ));
+    let data = assets.stats_data();
+    for (map, block, x, z, tag, hp_after_first, hp_after_repeat, remedy) in [
+        ("m06", "3", 74.5, 139.5, 10, 37, 36, 6227),
+        ("m18", "1", 149.5, 286.5, 6, 15, 1, 6226),
+        ("m20", "1", 153.5, 211.5, 13, 69, 63, 6225),
+    ] {
+        let root = assets.load_scn(map, block);
+        let component = root
+            .get_component(IScnSceneComponent::uuid())
+            .unwrap()
+            .query_interface::<IScnSceneComponent>()
+            .unwrap();
+        let scene = component.inner::<ScnScene>();
+        let min = scene.nav_min_coord(0);
+        let pos = Vec3::new(min.x + x * 12., 0., min.z + z * 12.);
+        let terrain = scene.field_terrain_at_position(0, &pos).unwrap();
+        assert_eq!(terrain, tag, "{map}/{block}");
+        if map == "m06" {
+            let mut edge = Vec3::new(min.x + 181.5 * 12., 0., min.z + 154. * 12. - 0.1);
+            assert_eq!(scene.field_terrain_at_position(0, &edge), Some(10));
+            edge.z += 0.2;
+            assert_ne!(scene.field_terrain_at_position(0, &edge), Some(10));
+        }
+        let mut state = PersistentState::new("OpenPAL3".into());
+        let maximum = state.stats().attributes(0, &data).unwrap().hp;
+        state.stats_mut().add_base_attributes(
+            0,
+            Attributes {
+                hp: 120 - maximum,
+                ..Attributes::default()
+            },
+            &data,
+        );
+        state.stats_mut().set_resource(0, Resource::Hp, 75, &data);
+        state.arm_field_poison(terrain, pos);
+        assert_eq!(
+            state.tick_field_poison(pos, 0.1, &data),
+            Some((hp_after_first - 75, true))
+        );
+        assert_eq!(
+            state.tick_field_poison(pos, 4., &data),
+            Some((hp_after_repeat - hp_after_first, false))
+        );
+        assert!(state.grant_world_item(remedy, &data));
+        assert!(state.use_item(0, remedy, &data), "{map}/{block}");
+        assert_eq!(state.tick_field_poison(pos, 4., &data), None);
+    }
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
 fn shipped_hazard_geometry_hits_grounded_actor_and_rejects_distant_actor() {
     use crate::openpal3::comdef::IScnSceneComponent;
     use common::store_ext::StoreExt2;

@@ -4241,20 +4241,31 @@ impl ScnScene {
         let layer = RoleController::get_role_controller(entity.clone()).map_or(0, |controller| {
             controller.inner::<RoleController>().nav_layer()
         });
-        let Some(map) = self.nav.nav_file.maps.get(layer) else {
+        if self.nav.nav_file.maps.get(layer).is_none() {
             return 2;
-        };
+        }
         let pos = entity.transform().borrow().position();
-        let (nav_x, nav_z) = self.scene_coord_to_nav_coord(layer, &pos);
+        let (x, z) = self.scene_coord_to_nav_coord(layer, &pos);
+        self.terrain_at_nav_coord(layer, x, z).unwrap_or(2)
+    }
+
+    pub(crate) fn field_terrain_at_position(&self, layer: usize, pos: &Vec3) -> Option<u8> {
+        let min = self.nav.nav_file.maps.get(layer)?.min_coord;
+        // The native field sampler divides by 12, independent of NAV extents.
+        self.terrain_at_nav_coord(layer, (pos.x - min.x) / 12., (pos.z - min.z) / 12.)
+    }
+
+    fn terrain_at_nav_coord(&self, layer: usize, nav_x: f32, nav_z: f32) -> Option<u8> {
+        let map = self.nav.nav_file.maps.get(layer)?;
         if !nav_x.is_finite() || !nav_z.is_finite() {
-            return 2;
+            return None;
         }
         let tx = nav_x as i32;
         let tz = nav_z as i32;
         if tx < 0 || tz < 0 || tx as u32 >= map.width || tz as u32 >= map.height {
-            return 2;
+            return None;
         }
-        (map.map[tz as usize][tx as usize].distance_to_border >> 8) as u8
+        Some((map.map[tz as usize][tx as usize].distance_to_border >> 8) as u8)
     }
 
     /// Resolve a loaded PAL3 encounter source slot now, not a role ID on return.
