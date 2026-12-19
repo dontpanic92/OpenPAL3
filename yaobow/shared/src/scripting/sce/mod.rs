@@ -28,6 +28,7 @@ use crate::openpal3::{
 use self::vm::{SceExecutionContext, SceExecutionOptions};
 
 pub mod commands;
+mod caption;
 mod emote;
 pub mod fade;
 pub mod vm;
@@ -140,6 +141,7 @@ pub struct SceState {
     pal3_camera_stack: Vec<crate::openpal3::scene::AdventureCameraPose>,
     pal3_effect_position: Vec3,
     pal3_objects_not_to_restore: Vec<i32>,
+    caption: Option<caption::CaptionState>,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -277,6 +279,7 @@ impl SceState {
             pal3_camera_stack: Vec::new(),
             pal3_effect_position: Vec3::new_zeros(),
             pal3_objects_not_to_restore: Vec::new(),
+            caption: None,
             pending_hide_and_seek_entry: false,
             pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,
@@ -629,6 +632,14 @@ impl SceState {
             0xffffff
         };
         self.ui.with_ui_host(|ui_host| {
+            if let Some(caption) = &mut self.caption
+                && !caption.advance(delta_sec, self.fast_forward)
+            {
+                self.caption = None;
+            }
+            if let Some(caption) = &self.caption {
+                caption.render(ui_host);
+            }
             renderer.render_status(
                 ui_host.clone(),
                 delta_sec,
@@ -718,13 +729,39 @@ impl SceState {
         self.reward_notices.retain(|notice| notice.elapsed < 4.);
     }
 
-    pub(super) fn render_notice_only(&mut self, delta: f32) {
+    pub(super) fn render_script_overlays(&mut self, delta: f32) {
+        if let Some(caption) = &mut self.caption
+            && !caption.advance(delta, self.fast_forward)
+        {
+            self.caption = None;
+        }
         if let Some((text, _)) = &self.mechanism_notice {
             let renderer = self.status_renderer.clone();
             self.ui
                 .with_ui_host(|ui| renderer.render_notice(ui.clone(), text));
         }
+        if let Some(caption) = &self.caption {
+            self.ui.with_ui_host(|ui| caption.render(ui));
+        }
         advance_notice(&mut self.mechanism_notice, delta);
+    }
+
+    pub(crate) fn start_caption(&mut self, name: &str, rows: i32) -> bool {
+        self.caption = None;
+        if rows <= 0 {
+            log::warn!("PAL3 Caption rejected nonpositive column count {rows}");
+            return false;
+        }
+        let Some(sprite) = self.status_renderer.caption_sprite(name) else {
+            log::warn!("PAL3 Caption texture {name} unavailable");
+            return false;
+        };
+        self.caption = Some(caption::CaptionState::new(sprite, rows));
+        true
+    }
+
+    pub(crate) fn caption_active(&self) -> bool {
+        self.caption.is_some()
     }
 
     pub fn show_mechanism_notice(&mut self, text: String) {

@@ -599,6 +599,10 @@ PAL3A leaves it retryable. The shipped PAL3A M16/4 has no object 22.
 `LoadAct` (150) now prepares a role action without switching playback in both
 titles. It uses the native word-sized role ID (`0xffff` resolves the controlled
 role) and the existing model-scoped animation cache.
+`Caption` (86) now consumes PAL3A's extra wait operand and renders the native
+caption texture as 42-pixel columns: two seconds per column, five seconds held,
+then a three-second fade. PAL3 waits for completion; PAL3A waits only when its
+extra operand is nonpositive.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

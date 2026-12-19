@@ -16,6 +16,7 @@ use crate::openpal3::comdef::{
 
 pub struct Pal3StatusRenderer {
     atlas: ComRc<IPal3UiAtlas>,
+    sprites: ComRc<ISpriteService>,
     background: Option<ComRc<ISprite>>,
     hp: Option<ComRc<ISprite>>,
     mp: Option<ComRc<ISprite>>,
@@ -48,6 +49,7 @@ impl Pal3StatusRenderer {
         let face = "/basedata/basedata/ui/scene/face/";
         ComRc::from_object(Self {
             atlas,
+            sprites: sprites.clone(),
             background: sprites.load_sprite(&format!("{face}bk.tga")),
             hp: sprites.load_sprite(&format!("{face}mp.tga")),
             mp: sprites.load_sprite(&format!("{face}hp.tga")),
@@ -270,6 +272,19 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
 
     fn is_menu_open(&self) -> bool {
         self.menu_open.get()
+    }
+
+    fn caption_sprite(&self, name: &str) -> Option<ComRc<ISprite>> {
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+        {
+            log::warn!("PAL3 Caption rejected invalid texture name {name:?}");
+            return None;
+        }
+        self.sprites
+            .load_sprite(&format!("/basedata/basedata/caption/{name}.tga"))
     }
 }
 

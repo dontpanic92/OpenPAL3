@@ -1,6 +1,7 @@
 mod _let;
 mod between;
 mod call;
+mod caption;
 mod camera_control;
 mod camera_default;
 mod camera_move;
@@ -86,6 +87,7 @@ mod world_rotation;
 pub use _let::SceCommandLet;
 pub use between::SceCommandBetween;
 pub use call::SceCommandCall;
+pub(crate) use caption::SceCommandCaption;
 pub use camera_control::SceCommandCameraControl;
 pub use camera_default::SceCommandCameraDefault;
 pub use camera_move::SceCommandCameraMove;

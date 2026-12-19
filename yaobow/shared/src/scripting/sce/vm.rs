@@ -151,7 +151,7 @@ impl SceVm {
                 self.state
                     .render_status(delta_sec, self.scene_manager.clone());
             } else {
-                self.state.render_notice_only(delta_sec);
+                self.state.render_script_overlays(delta_sec);
             }
             return None;
         }
@@ -216,7 +216,7 @@ impl SceVm {
             self.state
                 .render_status(delta_sec, self.scene_manager.clone());
         } else {
-            self.state.render_notice_only(delta_sec);
+            self.state.render_script_overlays(delta_sec);
         }
         None
     }
@@ -1172,8 +1172,10 @@ impl SceProcContext {
                 command!(self, SceCommandObjectActive, object_id: i32, active: i32)
             }
             86 => {
-                // Caption
-                nop_command!(self, Caption, string, i32)
+                let wait = if pal3a { data_read::i32(self) <= 0 } else { true };
+                let rows = data_read::i32(self);
+                let name = data_read::string(self);
+                Some(Box::new(SceCommandCaption::new(name, rows, wait)))
             }
             87 => {
                 command!(self, SceCommandOpenDoor, id: i32)
@@ -1621,6 +1623,78 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn caption_decodes_title_specific_wait_operand_and_preserves_alignment() {
+        for pal3a in [false, true] {
+            let mut inst = vec![86, 0, 0, 0];
+            if pal3a {
+                inst.extend_from_slice(&1i32.to_le_bytes());
+            }
+            inst.extend_from_slice(&17i32.to_le_bytes());
+            inst.extend_from_slice(&4u16.to_le_bytes());
+            inst.extend_from_slice(b"13E\0");
+            inst.extend_from_slice(&25u16.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "caption".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "caption".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                format!(
+                    "SceCommandCaption {{ name: \"13E\", rows: 17, wait: {}, started: false }}",
+                    !pal3a
+                )
+            );
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandTeam { open: true, advanced: false, waits: [], camera: None }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_caption_decodes_for_both_titles() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        for (variable, pal3a, path, proc, offset, name, rows) in [
+            ("PAL3_ASSET_PATH", false, "/scene/m22/m22.sce", 1004, 283, "13E", 17),
+            ("PAL3A_ASSET_PATH", true, "/scene/sce/Sce/m19.sce", 2002, 11221, "s14", 17),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+            let sce = Rc::new(sce_load_from_file(&vfs, path));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            context.program_counter = offset;
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                format!(
+                    "SceCommandCaption {{ name: \"{name}\", rows: {rows}, wait: true, started: false }}"
+                )
+            );
+        }
+    }
 
     #[test]
     fn load_act_decodes_action_before_role_and_preserves_the_next_command_for_both_titles() {

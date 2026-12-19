@@ -27,6 +27,30 @@ struct StatusHarness {
     state: Rc<RefCell<PersistentState>>,
 }
 
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_caption_sprites_load_for_both_titles() {
+    use mini_fs::StoreExt;
+    use std::io::Read;
+
+    for (variable, name, width) in [
+        ("PAL3_ASSET_PATH", "13E", 1024),
+        ("PAL3A_ASSET_PATH", "s1", 256),
+    ] {
+        let vfs = Rc::new(packfs::init_virtual_fs(std::env::var(variable).unwrap(), None));
+        let mut bytes = Vec::new();
+        vfs.open(format!("/basedata/basedata/caption/{name}.tga"))
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(u16::from_le_bytes(bytes[12..14].try_into().unwrap()), width);
+        assert_eq!(u16::from_le_bytes(bytes[14..16].try_into().unwrap()), 256);
+    }
+    let renderer = StatusHarness::new(None, &[]).renderer;
+    assert!(renderer.caption_sprite("13E").is_some());
+    assert!(renderer.caption_sprite("../invalid").is_none());
+}
+
 impl StatusHarness {
     fn new(data: Option<Rc<StatsData>>, items: &[i32]) -> Self {
         let sprites = ComRc::<ISpriteService>::from_object(TestSprites);

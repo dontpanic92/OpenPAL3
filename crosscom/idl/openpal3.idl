@@ -339,6 +339,9 @@ interface IPal3StatusRenderer: IUnknown {
     // adventure director reads this each frame to freeze the game world
     // (scene entity updates + world simulation) while the menu is up.
     bool is_menu_open();
+
+    // Native caption strip from basedata/caption/<name>.tga.
+    ISprite? caption_sprite(&str name);
 }
 
 [uuid(8e5a1d3f-4c2b-4061-ad7e-3b9c2f85fab1)]
