@@ -261,6 +261,11 @@ impl MaterialDef {
         &self.textures
     }
 
+    pub fn with_texture(mut self, slot: usize, texture: Arc<TextureDef>) -> Self {
+        self.textures[slot] = texture;
+        self
+    }
+
     pub fn texture_animation(&self) -> Option<&TextureAnimation> {
         self.texture_animation.as_ref()
     }

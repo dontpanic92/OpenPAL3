@@ -1719,6 +1719,79 @@ fn team_movement_requests_owned_straight_work_for_both_titles() {
 }
 
 #[test]
+fn role_texture_paths_are_model_scoped_and_reject_traversal() {
+    assert_eq!(
+        role_texture_path("101", "101A"),
+        Some("/basedata/basedata/ROLE/101/101A.tga".into())
+    );
+    for (model, name) in [
+        ("", "skin"),
+        ("..", "skin"),
+        ("101", ""),
+        ("101", "../skin"),
+        ("101", "a\\b"),
+    ] {
+        assert!(role_texture_path(model, name).is_none());
+    }
+}
+
+#[test]
+fn role_texture_override_replaces_only_the_selected_material_binding() {
+    use radiance::rendering::{MaterialDef, ShaderProgram, TextureStore};
+    let first = TextureStore::get_or_update_straight("test::role-texture-first", || {
+        Some(image::RgbaImage::new(1, 1))
+    });
+    let second = TextureStore::get_or_update_straight("test::role-texture-second", || {
+        Some(image::RgbaImage::new(1, 1))
+    });
+    let material = MaterialDef::builder(ShaderProgram::Pal3Actor)
+        .textures(vec![first.clone(), second.clone()])
+        .build();
+    let changed = material.with_texture(0, second.clone());
+    assert_eq!(changed.textures()[0].name(), second.name());
+    assert_eq!(changed.textures()[1].name(), second.name());
+    assert_eq!(changed.program(), ShaderProgram::Pal3Actor);
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_role_textures_load_for_both_titles_and_missing_override_is_rejected() {
+    for (game, variable) in [
+        (crate::GameType::PAL3, "PAL3_ASSET_PATH"),
+        (crate::GameType::PAL3A, "PAL3A_ASSET_PATH"),
+    ] {
+        let factory = Rc::new(super::super::mechanism_tests::UnusedFactory);
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var(variable).unwrap(),
+            None,
+        ));
+        let assets = Rc::new(AssetManager::new_for_game(factory.clone(), vfs, game));
+        let entity = CoreEntity::create("role-texture".into(), true);
+        let clip = AnimatedMeshComponent::new(entity.clone(), factory);
+        let clip = ComRc::<IAnimatedMeshComponent>::from_object(clip);
+        let role = RoleController::new_from_idle_animation(entity, assets, "101", "attack", clip);
+        assert!(role.set_script_texture("101A"));
+        assert!(
+            role.script_texture
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .name()
+                .ends_with("101A.tga")
+        );
+        assert!(!role.set_script_texture("missing_texture"));
+        assert!(
+            role.script_texture
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .name()
+                .ends_with("101A.tga")
+        );
+    }
+}
+
+#[test]
 fn scripted_role_scale_eases_for_two_seconds_and_overlap_is_explicit_for_both_titles() {
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
         let entity = CoreEntity::create("role-scale".into(), true);

@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::io::BufReader;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::error::EntityError;
 use super::scene::Nav;
@@ -46,6 +47,18 @@ pub enum RoleState {
     Idle,
     Walking,
     Running,
+}
+
+fn role_texture_path(model: &str, name: &str) -> Option<String> {
+    if model.is_empty()
+        || name.is_empty()
+        || [model, name]
+            .iter()
+            .any(|part| part.contains(['/', '\\']) || *part == "." || *part == "..")
+    {
+        return None;
+    }
+    Some(format!("/basedata/basedata/ROLE/{model}/{name}.tga"))
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +132,7 @@ pub struct RoleController {
     playback_id: Cell<u64>,
     model_alpha: Cell<Option<f32>>,
     model_tint: Cell<Option<[f32; 3]>>,
+    script_texture: RefCell<Option<Arc<radiance::rendering::TextureDef>>>,
     weapon_meshes: RefCell<Vec<ComRc<IStaticMeshComponent>>>,
     idle_anim_name: String,
     walking_anim_name: String,
@@ -240,6 +254,7 @@ impl RoleController {
             playback_id: Cell::new(0),
             model_alpha: Cell::new(None),
             model_tint: Cell::new(None),
+            script_texture: RefCell::new(None),
             weapon_meshes: RefCell::new(Vec::new()),
             idle_anim_name: idle_anim_name.to_string(),
             walking_anim_name,
@@ -1400,6 +1415,11 @@ impl RoleController {
         let Some(animation) = animation else {
             return false;
         };
+        if let Some(texture) = self.script_texture.borrow().as_ref() {
+            animation
+                .inner::<AnimatedMeshComponent>()
+                .set_texture_override(texture.clone());
+        }
         self.animations.insert(name, animation);
         true
     }
@@ -1451,6 +1471,9 @@ impl RoleController {
         preserve_script_action: bool,
     ) -> bool {
         let component = anim.inner::<AnimatedMeshComponent>();
+        if let Some(texture) = self.script_texture.borrow().as_ref() {
+            component.set_texture_override(texture.clone());
+        }
         if !component.set_alpha_override(self.model_alpha.get())
             || !component.set_tint_override(self.model_tint.get())
         {
@@ -1555,6 +1578,29 @@ impl RoleController {
 
     pub fn model_name(&self) -> String {
         self.model_name.borrow().clone()
+    }
+
+    pub(crate) fn set_script_texture(&self, name: &str) -> bool {
+        let Some(path) = role_texture_path(&self.model_name(), name) else {
+            log::warn!("Invalid PAL3 role texture {name}");
+            return false;
+        };
+        let Ok(file) = self.asset_mgr.vfs().open(&path) else {
+            log::warn!("Missing PAL3 role texture {path}");
+            return false;
+        };
+        let material = radiance::rendering::Pal3ActorMaterialDef::create(&path, |_| Some(file));
+        let Some(texture) = material.textures().first().cloned() else {
+            return false;
+        };
+        self.script_texture.replace(Some(texture.clone()));
+        for animation in self.animations.iter() {
+            animation
+                .value()
+                .inner::<AnimatedMeshComponent>()
+                .set_texture_override(texture.clone());
+        }
+        true
     }
 
     /// Native PAL3 `0x436b40` -> `0x536d20` -> `0x412710` -> `0x412940` model handoff.

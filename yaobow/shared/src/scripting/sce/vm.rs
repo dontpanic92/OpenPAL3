@@ -1239,7 +1239,7 @@ impl SceProcContext {
             }
             116 => {
                 // SetRoleTexture
-                nop_command!(self, SetRoleTexture, i32, string)
+                command!(self, SceCommandSetRoleTexture, role: i32, texture: string)
             }
             117 => {
                 // Rotate
@@ -1586,6 +1586,41 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn set_role_texture_decodes_string_before_role_for_both_titles() {
+        for pal3a in [false, true] {
+            let mut inst = vec![116, 0, 0, 0, 5, 0];
+            inst.extend_from_slice(b"101A\0");
+            inst.extend_from_slice(&2i32.to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "texture".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "texture".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandSetRoleTexture { role: 2, texture: \"101A\" }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn scene_effect_commands_decode_positions_roles_spawns_and_preloads_for_both_titles() {

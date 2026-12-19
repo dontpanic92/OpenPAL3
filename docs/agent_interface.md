@@ -561,6 +561,8 @@ both titles, preserving its target, pitch and distance.
 now share the native effect position and preload/spawn through the scene
 effect runtime in both titles. Role anchors add the native two-unit height
 offset; loading does not spawn a group.
+`SetRoleTexture` (116) now resolves `role/<model>/<name>.tga` and applies the
+texture to cached and subsequently played role animations in both titles.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

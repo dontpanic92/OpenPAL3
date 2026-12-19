@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use crosscom::ComRc;
@@ -8,7 +9,7 @@ use crosscom::ComRc;
 use crate::{
     comdef::{IAnimatedMeshComponentImpl, IComponentImpl, IEntity, IEntityExt},
     math::{Mat44, Vec2, Vec3},
-    rendering::{ComponentFactory, RenderingComponent, VertexBuffer, VertexComponents},
+    rendering::{ComponentFactory, RenderingComponent, TextureDef, VertexBuffer, VertexComponents},
 };
 
 use super::{
@@ -28,6 +29,7 @@ pub struct AnimatedMeshComponent {
     playback_id: std::cell::Cell<u64>,
     alpha_override: Cell<Option<f32>>,
     tint_override: Cell<Option<[f32; 3]>>,
+    texture_override: RefCell<Option<Arc<TextureDef>>>,
     rendering: RefCell<Weak<RenderingComponent>>,
     rendered_time: Cell<f32>,
     playback_paused: Cell<bool>,
@@ -67,6 +69,7 @@ impl AnimatedMeshComponent {
             playback_id: std::cell::Cell::new(0),
             alpha_override: Cell::new(None),
             tint_override: Cell::new(None),
+            texture_override: RefCell::new(None),
             rendering: RefCell::new(Weak::new()),
             rendered_time: Cell::new(0.),
             playback_paused: Cell::new(false),
@@ -108,6 +111,17 @@ impl AnimatedMeshComponent {
 
     pub fn set_attachment_sampler(&self, sampler: Rc<AttachmentSampler>) {
         self.props_mut().attachment_sampler = Some(sampler);
+    }
+
+    pub fn set_texture_override(&self, texture: Arc<TextureDef>) {
+        self.texture_override.replace(Some(texture));
+        let time = self.rendered_time.get();
+        if self.entity.get_rendering_component().is_some() && !self.props().morph_targets.is_empty()
+        {
+            let geometries = self.blend_morph_target(time);
+            self.load_geometries(&geometries);
+            self.rendered_time.set(time);
+        }
     }
 
     pub fn attachment_transform(&self, name: &str) -> Option<Mat44> {
@@ -495,10 +509,20 @@ impl AnimatedMeshComponent {
         self.rendered_time.set(0.);
         let mut objects = vec![];
         for geometry in geometries {
+            let material = if let Some(texture) = self
+                .texture_override
+                .borrow()
+                .as_ref()
+                .filter(|_| !geometry.material.textures().is_empty())
+            {
+                geometry.material.clone().with_texture(0, texture.clone())
+            } else {
+                geometry.material.clone()
+            };
             let ro = self.component_factory.create_render_object(
                 geometry.vertices.clone(),
                 geometry.indices.clone(),
-                &geometry.material,
+                &material,
                 true,
             );
             if !ro.as_dyn().set_alpha_override(self.alpha_override.get()) {
