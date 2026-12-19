@@ -10819,6 +10819,13 @@ named `Attr_Prt_PrtSize_x/y`. The `SizeGradual` reader
 positive integer. Separate `StartSize_x/y` and `EndSize_x/y` values
 default to zero; they do not inherit the constant size.
 
+Native emulation substituting property lookup confirmed the constant
+dimensions, ramp endpoints and biases accept signed integers and floats
+on their exact lowercase axis keys. `SizeGradual` truncates float inputs
+before testing positivity (`0.75` is off, `1.75` is on). Ramp channels
+are read even when gradual sizing is off. The combat decoder matches
+these reads without changing size sampling or rendering.
+
 When gradual sizing is enabled, initialization `0x647008..0x64716d`
 samples four endpoint components and stores per-axis start values and
 float rates `(end - start) / particle_life`. The CRT draws at

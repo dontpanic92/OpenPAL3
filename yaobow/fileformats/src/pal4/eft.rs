@@ -622,25 +622,25 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             },
             emitter_size: prop_vec3(node, "Attr_Prt_Size", [0.0; 3]),
             size: [
-                prop_f32(node, "Attr_PrtSize_x", 4.0),
-                prop_f32(node, "Attr_PrtSize_y", 4.0),
+                prop_native_f32(node, "Attr_PrtSize_x", 4.0),
+                prop_native_f32(node, "Attr_PrtSize_y", 4.0),
             ],
-            size_gradual: prop_i32(node, "Attr_Prt_SizeGradual", 1) > 0,
+            size_gradual: prop_native_i32(node, "Attr_Prt_SizeGradual", 1) > 0,
             start_size: [
-                prop_f32(node, "Attr_Prt_StartSize_x", 0.0),
-                prop_f32(node, "Attr_Prt_StartSize_y", 0.0),
+                prop_native_f32(node, "Attr_Prt_StartSize_x", 0.0),
+                prop_native_f32(node, "Attr_Prt_StartSize_y", 0.0),
             ],
             end_size: [
-                prop_f32(node, "Attr_Prt_EndSize_x", 0.0),
-                prop_f32(node, "Attr_Prt_EndSize_y", 0.0),
+                prop_native_f32(node, "Attr_Prt_EndSize_x", 0.0),
+                prop_native_f32(node, "Attr_Prt_EndSize_y", 0.0),
             ],
             start_size_bias: [
-                prop_f32(node, "Attr_Prt_StartSizeBias_x", 0.0),
-                prop_f32(node, "Attr_Prt_StartSizeBias_y", 0.0),
+                prop_native_f32(node, "Attr_Prt_StartSizeBias_x", 0.0),
+                prop_native_f32(node, "Attr_Prt_StartSizeBias_y", 0.0),
             ],
             end_size_bias: [
-                prop_f32(node, "Attr_Prt_EndSizeBias_x", 0.0),
-                prop_f32(node, "Attr_Prt_EndSizeBias_y", 0.0),
+                prop_native_f32(node, "Attr_Prt_EndSizeBias_x", 0.0),
+                prop_native_f32(node, "Attr_Prt_EndSizeBias_y", 0.0),
             ],
             start_color: prop_rgba_bytes(node, "Attr_Prt_StartCol", [0; 4]),
             end_color: prop_rgba_bytes(node, "Attr_Prt_EndCol", [0; 4]),
@@ -1874,33 +1874,29 @@ mod tests {
         assert!(defaults.size_gradual);
         assert_eq!(defaults.start_size, [0.0; 2]);
         assert_eq!(defaults.end_size, [0.0; 2]);
-        for flag in [None, Some(-1), Some(0), Some(1), Some(2)] {
-            let mut properties: Vec<_> = [
-                ("Attr_PrtSize_x", 2.0),
-                ("Attr_PrtSize_y", 100.0),
-                ("Attr_Prt_StartSize_x", -2.0),
-                ("Attr_Prt_EndSize_y", 200.0),
-            ]
-            .into_iter()
-            .map(|(name, value)| {
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: name.into(),
-                    value,
-                })
-            })
-            .collect();
-            if let Some(flag) = flag {
-                properties.push(integer("Attr_Prt_SizeGradual", flag));
-            }
+        for (flag, enabled) in [(0.75, false), (1.75, true)] {
+            let properties = vec![
+                integer("Attr_PrtSize_x", 2),
+                float_prop("Attr_PrtSize_y", 100.5),
+                float_prop("Attr_Prt_SizeGradual", flag),
+                integer("Attr_Prt_StartSize_x", -2),
+                integer("Attr_Prt_StartSizeBias_x", -1),
+                float_prop("Attr_Prt_EndSize_x", 5.25),
+                integer("Attr_Prt_EndSize_y", 200),
+                float_prop("Attr_Prt_EndSizeBias_x", -0.5),
+                integer("Attr_Prt_EndSizeBias_y", 2),
+            ];
             let EftObjectKind::Particle(particle) =
                 decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
             else {
                 panic!("expected particle");
             };
-            assert_eq!(particle.size_gradual, flag.unwrap_or(1) > 0);
-            assert_eq!(particle.size, [2.0, 100.0]);
+            assert_eq!(particle.size_gradual, enabled);
+            assert_eq!(particle.size, [2.0, 100.5]);
             assert_eq!(particle.start_size, [-2.0, 0.0]);
-            assert_eq!(particle.end_size, [0.0, 200.0]);
+            assert_eq!(particle.start_size_bias, [-1.0, 0.0]);
+            assert_eq!(particle.end_size, [5.25, 200.0]);
+            assert_eq!(particle.end_size_bias, [-0.5, 2.0]);
         }
     }
 
