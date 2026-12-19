@@ -73,6 +73,7 @@ mod show_chat_rest;
 mod skee_entry;
 mod start_hidefight;
 mod stop_music;
+mod switch_menu;
 mod team;
 mod testgoto;
 mod world_rotation;
@@ -167,6 +168,7 @@ pub use show_chat_rest::SceCommandShowChatRest;
 pub use skee_entry::SceCommandSkeeEntry;
 pub use start_hidefight::{SceCommandEntryHideAndSeek, SceCommandStartHideFight};
 pub use stop_music::SceCommandStopMusic;
+pub(crate) use switch_menu::SceCommandSwitch2Menu;
 pub use team::SceCommandTeam;
 pub use testgoto::SceCommandTestGoto;
 

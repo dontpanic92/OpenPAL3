@@ -436,6 +436,28 @@ fn pal3a_unavailable_gameplay_keeps_native_menu_read_only() {
 }
 
 #[test]
+fn scripted_switch_to_menu_opens_and_keeps_the_native_menu_open_in_both_titles() {
+    use crate::scripting::sce::commands::SceCommandSwitch2Menu;
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let data = Rc::new(menu_data().with_game_for_test(game));
+        let native = StatusHarness::new(Some(data), &[]);
+        native.recorder.set_display_size(800, 600);
+        assert!(!native.renderer.is_menu_open());
+        SceCommandSwitch2Menu::open(&native.renderer);
+        assert!(native.renderer.is_menu_open());
+        native.frame(0., 0., false, 0);
+        SceCommandSwitch2Menu::open(&native.renderer);
+        native.frame(0., 0., false, 16);
+        assert!(native.renderer.is_menu_open());
+        native.renderer.set_menu_open(false);
+        assert!(!native.renderer.is_menu_open());
+        SceCommandSwitch2Menu::open(&native.renderer);
+        assert!(native.renderer.is_menu_open());
+    }
+}
+
+#[test]
 fn pal3a_native_tabs_exclude_pal3_sword_and_handbook() {
     let data = Rc::new(
         menu_data_with_items(&[(7000, "PAL3A cloth", 7)])

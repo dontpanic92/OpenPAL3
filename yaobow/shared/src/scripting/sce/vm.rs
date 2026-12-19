@@ -1391,8 +1391,7 @@ impl SceProcContext {
                 }
             }
             147 => {
-                // Switch2Menu
-                nop_command!(self, Switch2Menu)
+                Some(Box::new(SceCommandSwitch2Menu))
             }
             148 => {
                 // CEft_Load
@@ -1618,6 +1617,42 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn switch_to_menu_decodes_without_operands_for_both_titles() {
+        for pal3a in [false, true] {
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "menu".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "menu".into(),
+                        local_vars: vec![],
+                        inst: vec![147, 0, 0, 0, 25, 0, 0, 0],
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            let command = context.decode_next_cmd(pal3a).unwrap();
+            assert_eq!(command.debug(), "SceCommandSwitch2Menu");
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, 4);
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandTeam { open: true, advanced: false, waits: [], camera: None }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn dist_decodes_native_variable_flags_and_literal_widths_for_both_titles() {

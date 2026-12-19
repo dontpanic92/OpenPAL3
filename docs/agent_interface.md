@@ -578,6 +578,9 @@ scalar operands to the destination variable in both titles. Operand flags
 select variables or 32-bit literals independently; a literal destination
 does not write state. Subtraction and negation wrap like the native x86
 instructions (including `i32::MIN` remaining negative).
+`Switch2Menu` (147) now opens the in-game status menu in both titles without
+waiting or resetting an already-open menu. Native PAL3 selects UI mode 4
+(`0x438a20`); PAL3A selects mode 3 with argument `-1` (`0x440dd6`).
 
 ### PAL3 / PAL3A ordinary movement and camera
 
