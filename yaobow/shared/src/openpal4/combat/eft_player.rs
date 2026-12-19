@@ -4580,14 +4580,17 @@ fn particle_size(p: &LiveParticle) -> [f32; 2] {
 }
 
 fn particle_rgba(p: &LiveParticle, alpha_auto_gradual: bool) -> [f32; 4] {
-    let k = (p.age / p.life).clamp(0.0, 1.0);
     if let Some(color) = p.cur_rgba {
         let mut rgba = quantize_eft_color(color);
         if alpha_auto_gradual {
-            rgba[3] = ((rgba[3] * 255.0).round() * (1.0 - k)).trunc() / 255.0;
+            // Both native render paths store the remaining-life factor, then truncate the wide product.
+            let remaining = (1.0 - f64::from(p.age) / f64::from(p.life)) as f32;
+            let alpha = (rgba[3] * 255.0).round();
+            rgba[3] = (f64::from(alpha) * f64::from(remaining)).trunc() as f32 / 255.0;
         }
         rgba
     } else {
+        let k = (p.age / p.life).clamp(0.0, 1.0);
         let mut rgba =
             std::array::from_fn(|i| p.start_rgba[i] + (p.end_rgba[i] - p.start_rgba[i]) * k);
         rgba[3] *= 1.0 - k * 0.4;
@@ -8212,6 +8215,24 @@ mod tests {
                     [159, 0, 96, if auto_alpha { 159 } else { 255 }],
                 );
             }
+        }
+    }
+
+    #[test]
+    fn eft_particle_alpha_keeps_native_remaining_life_and_product_rounding_boundaries() {
+        let mut player = particle_color_task_player(false);
+        player.update(0.25);
+        let particle = &mut player.active[0].objects[0].particles[0];
+        for (age, life, alpha, expected) in [
+            (0x3e8b63b0, 0x3f2104cf, 67, 37),
+            (0x3fdb7590, 0x409c3659, 205, 132),
+        ] {
+            particle.age = f32::from_bits(age);
+            particle.life = f32::from_bits(life);
+            particle.cur_rgba = Some(rgba_u8_to_f32([25, 50, 75, alpha]));
+            let bytes = |fade| particle_rgba(particle, fade).map(|v| (v * 255.0).round() as u8);
+            assert_eq!(bytes(true), [25, 50, 75, expected]);
+            assert_eq!(bytes(false), [25, 50, 75, alpha]);
         }
     }
 
