@@ -26,7 +26,7 @@ use radiance::{
 use crate::openpal4::{
     asset_loader::AssetLoader,
     effect_particles::{
-        GRAVITATE_EPS, ParticleEmissionControl, next_effect_rand, normalize_particle_direction,
+        GRAVITATE_EPS, ParticleEmissionControl, next_effect_rand, normalize_eft_direction,
         particle_emitter_matrix, sample_particle_burst, sample_particle_position,
         sample_particle_ramp, sample_particle_rotation, sample_particle_scalar,
         transform_point as transform_particle_point, transform_vector as transform_particle_vector,
@@ -5581,7 +5581,7 @@ fn step_emitter(
                         next_effect_rand(random_seed),
                     )
                 });
-                let dir = normalize_particle_direction(vec3_from(direction));
+                let dir = normalize_eft_direction(vec3_from(direction));
                 let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
                 let position =
                     sample_particle_position(spec.emitter_shape, spec.emitter_size, || {
@@ -5700,7 +5700,7 @@ fn step_emitter(
         p.pos = Vec3::add(&p.pos, &step);
         p.vel.y = (p.vel.y as f64 - spec.force[0] as f64 * dt) as f32;
         if let Some((target, distance)) = radial_motion {
-            let dir = normalize_particle_direction(Vec3::sub(&target, &p.pos));
+            let dir = normalize_eft_direction(Vec3::sub(&target, &p.pos));
             // Native keeps X in x87 but stores the Y/Z displacement before adding it.
             p.pos.x = (p.pos.x as f64 + dir.x as f64 * distance) as f32;
             p.pos.y += (dir.y as f64 * distance) as f32;
@@ -5784,7 +5784,7 @@ impl EftLinearTrack {
             next_point: 1,
             speed: (length / f64::from(duration)) as f32,
             segment_elapsed: 0.0,
-            direction: Vec3::normalized(&Vec3::sub(&vec3_from(points[1]), &position)),
+            direction: normalize_eft_direction(Vec3::sub(&vec3_from(points[1]), &position)),
             position,
         }
     }
@@ -5813,7 +5813,7 @@ impl EftLinearTrack {
                 .all(|(a, b)| (f64::from(a) - f64::from(b)).abs() < f64::from(0.01_f32))
         };
         if near(remaining, Vec3::new(0.0, 0.0, 0.0))
-            || !near(Vec3::normalized(&remaining), self.direction)
+            || !near(normalize_eft_direction(remaining), self.direction)
         {
             self.next_point += 1;
             if self.next_point == points.len() && looping {
@@ -5822,7 +5822,8 @@ impl EftLinearTrack {
             }
             if let Some(&next) = points.get(self.next_point) {
                 self.position = vec3_from(points[self.next_point - 1]);
-                self.direction = Vec3::normalized(&Vec3::sub(&vec3_from(next), &self.position));
+                self.direction =
+                    normalize_eft_direction(Vec3::sub(&vec3_from(next), &self.position));
             }
         }
         Some(self.position)
@@ -6854,6 +6855,23 @@ mod tests {
             let position = player.active[0].objects[0].cur_pos;
             assert_eq!([position.x, position.y, position.z], points[0]);
         }
+    }
+
+    #[test]
+    fn eft_track_non_axis_motion_matches_native_position_writes() {
+        let points = [[0.0; 3], [1.1, 2.3, 4.9], [12.865, 1.88, 9.156]];
+        let mut track = EftLinearTrack::new(&points, 3.0);
+        for (dt, expected) in [
+            (0.15, [0x3e37f72e, 0x3ec053df, 0x3f4cdee8]),
+            (0.125, [0x3ea8a295, 0x3f304ce2, 0x3fbbcc54]),
+            (0.75, [0x3f8ccccd, 0x40133333, 0x409ccccd]),
+            (0.5, [0x407b46db, 0x400cbe2c, 0x40bd8424]),
+            (3.0, [0x41a71133, 0x3fcc0004, 0x4140e818]),
+        ] {
+            let p = track.advance(&points, false, dt).unwrap();
+            assert_eq!([p.x, p.y, p.z].map(f32::to_bits), expected);
+        }
+        assert!(track.advance(&points, false, 0.2).is_none());
     }
 
     #[test]

@@ -112,7 +112,7 @@ pub(crate) fn sample_particle_position(
     }
 }
 
-pub(crate) fn normalize_particle_direction(direction: Vec3) -> Vec3 {
+pub(crate) fn normalize_eft_direction(direction: Vec3) -> Vec3 {
     let squared = ((direction.x as f64 * direction.x as f64
         + direction.y as f64 * direction.y as f64)
         + direction.z as f64 * direction.z as f64) as f32;
@@ -1040,7 +1040,7 @@ impl ParticleRuntime {
                 self.next_rand(),
             ),
         );
-        let dir = normalize_particle_direction(raw_dir);
+        let dir = normalize_eft_direction(raw_dir);
         let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
 
         let local_pos = sample_particle_position(
@@ -1726,7 +1726,7 @@ mod tests {
             ([1e-12, -2e-12, 3e-12], [0x3e88d9a9, 0xbf08d9a9, 0x3f4d467d]),
         ] {
             let result =
-                normalize_particle_direction(Vec3::new(direction[0], direction[1], direction[2]));
+                normalize_eft_direction(Vec3::new(direction[0], direction[1], direction[2]));
             assert_eq!(
                 [result.x.to_bits(), result.y.to_bits(), result.z.to_bits()],
                 expected

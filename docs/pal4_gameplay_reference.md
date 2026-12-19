@@ -8081,8 +8081,20 @@ interface lookup and normalization substituted. A path starting at
 gave reconstructed strip centers `[25, 62, 29] -> [45, 62, 29]`
 for a placed root and `[9, 17, 16] -> [16.5, 17, 16]` for a child
 under the same parent after a 0.375-second tick. The combat regression
-checks both paths through actual strip samples. Live socket placement,
-normalization lookup and additional task modes still need validation.
+checks both paths through actual strip samples. None of the seven
+stock boss auras (`EFF20`–`EFF24`, `H_B20`, `H_B21`) handled by the
+combat socket path contains a TrackTask. No socket behavior changed.
+
+Track Start and Update use RenderWare normalization (`0x00694260`) for
+the segment and remaining directions. Its reciprocal square root
+rounds into a 4096-entry table initialized at `0x00694710`, rather than
+using an exact unit-vector division. All inverse table entries matched
+the synthesis already used by the particle runtime. An emulated
+non-axis-aligned three-point path executed the original transform and
+normalization with allocation, interface lookup and the position
+receiver substituted. The regression matches all five movement
+publications bit for bit, including the intermediate snap and final
+overshoot. Additional task modes and live placement remain unverified.
 
 All 30 shipped sampled tracks use type 2, which builds a periodic cubic
 B-spline (`0x007d6c20` → `0x007d61d0`) even when the playback loop flag
