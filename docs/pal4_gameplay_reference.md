@@ -9898,6 +9898,13 @@ omitted mode never starts, while a mode-2 task with negative wait
 is ready at clock zero. The typed decoder now preserves these
 defaults and conversions without changing scheduling predicates.
 
+The shared native integer accessor (`0x005f3510`, conversion helper
+`0x0067441c`) truncates float inputs to a signed 64-bit integer before
+returning its low 32 bits. Direct emulation confirmed that `2^31`
+becomes `i32::MIN`, `2^32 + 512` becomes 512, and nonfinite or
+64-bit-overflowing inputs return zero (the low bits of x87's integer
+indefinite). Yaobow reproduces this instead of saturating at 32 bits.
+
 ### EFT Position facing and authored bias
 
 The Position reader at `0x00625780` treats both facing and rollback flags

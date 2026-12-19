@@ -528,7 +528,19 @@ fn prop_positive_flag(node: &Pal4Node, name: &str) -> bool {
 
 fn prop_native_i32(node: &Pal4Node, name: &str, default: i32) -> i32 {
     node.get_property_by_name(name)
-        .and_then(|p| p.i32().or_else(|| p.f32().map(|value| value as i32)))
+        .and_then(|p| {
+            p.i32().or_else(|| {
+                p.f32().map(|value| {
+                    // The original truncates to an x87 qword and returns its low 32 bits.
+                    let limit = -(i64::MIN as f32);
+                    if (-limit..limit).contains(&value) {
+                        value as i64 as i32
+                    } else {
+                        0
+                    }
+                })
+            })
+        })
         .unwrap_or(default)
 }
 
@@ -3718,6 +3730,28 @@ mod tests {
             .map(|task| (task.object_index, task.wait_time))
             .collect();
         assert_eq!(bindings, [(0, 0.0), (1, 1.0)]);
+    }
+
+    #[test]
+    fn native_integer_fields_keep_the_low_word_of_a_truncated_float() {
+        for (value, expected) in [
+            (2_147_483_648.0, i32::MIN),
+            (-2_147_483_904.0, 2_147_483_392),
+            (4_294_967_808.0, 512),
+            (f32::MAX, 0),
+            (f32::INFINITY, 0),
+            (f32::NAN, 0),
+        ] {
+            let task = decode_task(
+                0,
+                &node(
+                    "ShowobjTask",
+                    vec![float_prop("Attr_Task_Wait_Mode", value)],
+                    vec![],
+                ),
+            );
+            assert_eq!(task.wait_mode, expected, "{value}");
+        }
     }
 
     #[test]
