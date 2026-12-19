@@ -3388,24 +3388,7 @@ fn update_instance(
             }
             entity.set_visible(obj_rt.visible);
             if obj_rt.visible {
-                let matrix = if parent_frame.is_some() || inst.attachment_socket.is_some() {
-                    object_frame
-                } else {
-                    let sx = eff_scale.x.clamp(0.05, 12.0);
-                    let sy = eff_scale.y.clamp(0.05, 12.0);
-                    let sz = eff_scale.z.clamp(0.05, 12.0);
-                    let mut parent = Transform::new();
-                    parent
-                        .translate(&world_pos)
-                        .rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad);
-                    let orientation = particle_emitter_matrix(
-                        Vec3::new(0.0, 0.0, 0.0),
-                        obj_rt.cur_rot,
-                        Vec3::new(sx, sy, sz),
-                    );
-                    Mat44::multiplied(parent.matrix(), &orientation)
-                };
-                entity.transform().borrow_mut().set_matrix(matrix);
+                entity.transform().borrow_mut().set_matrix(object_frame);
             }
         }
 
@@ -8816,6 +8799,50 @@ mod tests {
                         (actual - expected).abs() < 0.00001,
                         "{actual} vs {expected}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn root_clump_composes_nonuniform_parent_and_preserves_unclamped_scale() {
+        use fileformats::pal4::eft::EftClump;
+
+        let mut player = nested_sub_effect_player();
+        let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
+        instance.anchor_pos = Vec3::new(10.0, 20.0, 30.0);
+        instance.yaw_rad = std::f32::consts::FRAC_PI_2;
+        instance.parent_scale = Vec3::new(2.0, 3.0, 4.0);
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.tasks.clear();
+        effect.objects[0].kind = EftObjectKind::Clump(EftClump::default());
+        instance.task_clocks.clear();
+        let mesh = &mut instance.objects[0];
+        let entity = CoreEntity::create("root-clump".into(), false);
+        mesh.entity = Some(entity.clone());
+        mesh.visible = true;
+        mesh.cur_pos = Vec3::new(1.0, 2.0, 3.0);
+        mesh.cur_rot = Vec3::new(0.0, 0.0, 90.0);
+        player.active[0] = *instance;
+
+        for (scale_y, expected_z) in [(0.015625, 0.03125), (0.0, 0.0)] {
+            player.active[0].objects[0].cur_scale = Vec3::new(-2.0, scale_y, 14.0);
+            player.update(0.0);
+            assert!(entity.visible());
+            let transform = entity.transform();
+            let transform = transform.borrow();
+            let matrix = transform.matrix();
+            for (column, expected) in [
+                [0.0, -6.0, 0.0],
+                [0.0, 0.0, expected_z],
+                [56.0, 0.0, 0.0],
+                [22.0, 26.0, 28.0],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for (row, expected) in expected.into_iter().enumerate() {
+                    assert!((matrix[row][column] - expected).abs() < 0.00001);
                 }
             }
         }

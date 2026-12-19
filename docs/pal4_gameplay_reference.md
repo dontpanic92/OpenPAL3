@@ -10042,11 +10042,17 @@ creation (`0x0060fb5f`) and playback (`0x0060fcea`). RenderWare's dirty
 frame walk (`0x006aa2c8`, `0x006aa32a`) passes the child local matrix
 followed by the parent world matrix to the row-vector multiply at
 `0x0069aac0`, equivalent to `parent_world * child_local` in Yaobow.
-The scene mesh now uses that composed matrix directly rather than
-reconstructing its basis from accumulated yaw and componentwise scale.
-Top-level Clumps retain the existing scale clamp. A scene-entity
-regression checks all three basis vectors and translation under live
-parent pitch and roll, nonuniform scale and child yaw. Expected values
+Root and nested Clump meshes both use that composed matrix directly
+rather than reconstructing the basis from yaw and componentwise scale.
+The native model scale setter (`0x00665c80`) passed `(-2, 0.015625, 14)`
+and `(1, 0, 1)` unchanged to the frame scale callback in emulation;
+root Clumps no longer clamp these axes to `[0.05, 12]`. The setter's
+all-zero early return and the ScaleTask adapter's own nonnegative
+clamp are separate from mesh publication. A root regression checks
+a collapsed axis and scaling order under nonuniform parent scale and
+model roll. A nested scene-entity regression checks all three basis
+vectors and translation under live parent pitch and roll, nonuniform
+scale and child yaw. Expected values
 come from emulating native frame attach and synchronization with a
 substituted matrix multiply callback. Other nested renderable adapters
 and live visual comparison remain open.
