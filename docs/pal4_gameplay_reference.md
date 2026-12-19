@@ -8006,9 +8006,19 @@ deleting existing tails.
 The combat player now cancels nested task evaluation on smooth stop, freezes
 task-driven transforms, fades quad-based geometry and retains existing
 particle/trail tails without new emissions. A parent's estimated duration
-cannot truncate a draining descendant. Immediate/repeated stops and replay
-clear or restore the corresponding state. `RewindEffectTask` is decoded and
+cannot truncate a draining descendant. `RewindEffectTask` is decoded and
 does not restart or resurrect an embedded child.
+
+Smooth stop sets the wrapper's `+0xb` latch (`0x0060f650`). Its update
+(`0x0060fab0`) skips child task polling while the latch is set; separate
+object updates still let the drain tails run. Immediate stop
+(`0x0060fda0`) and Play (`0x0060fc90`) toggle the active flags without
+clearing the latch. A native wrapper probe with child callbacks
+substituted confirmed that replay rearms the child but does not poll it
+until the latch is cleared. The parent playback reset (`0x0060f930`)
+clears it. Yaobow preserves the latch across explicit stop/replay and
+clears it on parent restart. None of the 499 extracted scripts lists a
+Play after a smooth Stop on the same binding in the same task list.
 
 An owned-asset scan found **301 smooth-stop tasks**, all targeting embedded
 `EffectObject`s, and no authored rewind tasks among the 499 EFT files.

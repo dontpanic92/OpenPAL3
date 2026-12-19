@@ -155,6 +155,7 @@ struct ActiveEftInstance {
     /// releasing the combat action lock while lingering trail particles finish playing.
     end_act_fired: bool,
     drain: Option<EftDrain>,
+    parent_drain_latched: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1711,6 +1712,7 @@ impl EftCombatPlayer {
             task_clocks,
             end_act_fired: false,
             drain: None,
+            parent_drain_latched: false,
         }
     }
 
@@ -2104,6 +2106,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         }
         obj.thunder_timer = 0.0;
         if let Some(sub) = obj.sub_instance.as_deref_mut() {
+            sub.parent_drain_latched = false;
             restart_instance(sub);
         }
     }
@@ -2582,6 +2585,7 @@ fn update_instance(
                 if *smooth && just_started {
                     clock.stop_delay = Some(if obj_rt.sub_playing {
                         obj_rt.sub_instance.as_deref_mut().map_or(0.0, |sub| {
+                            sub.parent_drain_latched = true;
                             stop_instance_cameras(sub, out.active_camera);
                             begin_instance_drain(sub)
                         })
@@ -3419,6 +3423,10 @@ fn update_instance(
                 sub.yaw_rad = inst.yaw_rad + obj_rt.cur_rot.y.to_radians();
                 sub.parent_scale = eff_scale;
                 sub.looping = obj_rt.sub_looping;
+                // The wrapper stops polling tasks after smooth stop, even after Play.
+                if sub.parent_drain_latched && sub.drain.is_none() {
+                    continue;
+                }
                 if !sub.prepared {
                     // Native completion destroys the task group. A looping child
                     // prepares on its next object update, without ticking that group yet.
@@ -6108,6 +6116,7 @@ mod tests {
             objects: runtimes,
             end_act_fired: false,
             drain: None,
+            parent_drain_latched: false,
         });
 
         // Wobble starts alongside the interpolated camera, particles and sound.
@@ -6338,6 +6347,7 @@ mod tests {
             age: 0.0,
             end_act_fired: false,
             drain: None,
+            parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -6438,6 +6448,7 @@ mod tests {
             age: 0.0,
             end_act_fired: false,
             drain: None,
+            parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -6570,6 +6581,7 @@ mod tests {
             age: 0.0,
             end_act_fired: false,
             drain: None,
+            parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -6689,6 +6701,7 @@ mod tests {
             age: 0.0,
             end_act_fired: false,
             drain: None,
+            parent_drain_latched: false,
             objects: vec![],
         });
 
@@ -7426,6 +7439,7 @@ mod tests {
             age: 0.0,
             end_act_fired: false,
             drain: None,
+            parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
                 visible: true,
                 base_pos: Vec3::new(-5.0, 58.0, -74.0),
@@ -7546,6 +7560,7 @@ mod tests {
             age: 0.0,
             end_act_fired: false,
             drain: None,
+            parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
                 visible: true,
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -8049,6 +8064,7 @@ mod tests {
             age: 0.0,
             end_act_fired: false,
             drain: None,
+            parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 base_pos: Vec3::new(0.0, 10.0, 0.0),
@@ -8109,6 +8125,7 @@ mod tests {
             age: 0.0,
             end_act_fired: false,
             drain: None,
+            parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 base_pos: Vec3::new(5.0, 0.0, 0.0),
@@ -8911,7 +8928,7 @@ mod tests {
     }
 
     #[test]
-    fn eft_repeated_smooth_stop_does_not_restart_the_drain_and_replay_restores_opacity() {
+    fn eft_repeated_smooth_stop_keeps_replayed_child_tasks_latched_until_parent_reset() {
         let mut player = nested_sub_effect_player();
         let parent = &mut player.active[0];
         let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
@@ -8922,9 +8939,6 @@ mod tests {
         let mut replay = tasks[0].clone();
         replay.wait_time = 1.0;
         tasks.push(replay);
-        let mut stop = tasks[3].clone();
-        stop.wait_time = 1.0;
-        tasks.push(stop);
         parent
             .task_clocks
             .resize(tasks.len(), EftTaskClock::default());
@@ -8936,12 +8950,17 @@ mod tests {
         let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
         assert_eq!(child.drain.as_ref().unwrap().elapsed, 0.5);
         player.update(0.25);
+        assert!(player.active[0].objects[0].sub_playing);
         let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
-        assert_eq!(child.age, 0.25);
+        assert!(child.drain.is_none());
+        assert_eq!(child.age, 0.0);
         assert_eq!(child.objects[0].cur_color[3], 1.0);
-        // The same-scan stop cancels Show before the restarted child's first update.
         assert!(child.task_clocks[0].elapsed.is_none());
         assert!(player.collect_sprites().is_empty());
+
+        restart_instance(&mut player.active[0]);
+        player.update(0.25);
+        assert_eq!(player.collect_sprites().len(), 1);
     }
 
     #[test]
