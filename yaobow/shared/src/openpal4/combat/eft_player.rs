@@ -373,8 +373,8 @@ impl EftVectorTaskState {
         current: &mut Vec3,
         dt: f32,
         seed: &mut u32,
-    ) {
-        self.update_with_write_mode(params, current, dt, seed, false);
+    ) -> bool {
+        self.update_with_write_mode(params, current, dt, seed, false)
     }
 
     fn update_with_write_mode(
@@ -384,7 +384,7 @@ impl EftVectorTaskState {
         dt: f32,
         seed: &mut u32,
         replace_displacement: bool,
-    ) {
+    ) -> bool {
         if let Some(elapsed) = self.interval_elapsed.as_mut() {
             let interval = if self.returning {
                 params.intervals[0]
@@ -394,7 +394,7 @@ impl EftVectorTaskState {
             // Native tests the hold clock before adding this frame's delta.
             if *elapsed < interval {
                 *elapsed += dt;
-                return;
+                return false;
             }
             self.interval_elapsed = None;
         }
@@ -462,6 +462,7 @@ impl EftVectorTaskState {
             }
             self.interval_elapsed = Some(0.0);
         }
+        true
     }
 }
 
@@ -2995,15 +2996,29 @@ fn update_instance(
                         out.task_random_seed,
                     ));
                 } else if active_window {
-                    if let Some(state) = clock.vector.as_mut() {
-                        state.update(&params, current, dt, out.task_random_seed);
-                    }
-                    if just_completed && params.absolute {
+                    let wrote = clock.vector.as_mut().is_some_and(|state| {
+                        state.update(&params, current, dt, out.task_random_seed)
+                    });
+                    let snapped = just_completed && params.absolute;
+                    if snapped {
                         *current = Vec3::new(
                             params.stop_target[0],
                             params.stop_target[1],
                             params.stop_target[2],
                         );
+                    }
+                    if (wrote || snapped)
+                        && is_scale
+                        && matches!(
+                            inst.effect.objects[task.object_index].kind,
+                            EftObjectKind::Clump(_)
+                        )
+                    {
+                        for axis in [&mut current.x, &mut current.y, &mut current.z] {
+                            if *axis < 0.0 {
+                                *axis = 0.0;
+                            }
+                        }
                     }
                 }
                 if !is_scale
@@ -10054,6 +10069,54 @@ mod tests {
         assert_eq!(player.active[0].objects[0].cur_scale.x, 5.5);
         player.update(0.5);
         assert_eq!(player.active[0].objects[0].cur_scale.x, 5.5);
+    }
+
+    #[test]
+    fn eft_clump_scale_task_saturates_before_the_next_write() {
+        use fileformats::pal4::eft::EftClump;
+
+        let mut player = scale_task_player(false, false, 0.5, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        instance.objects[0].cur_scale = Vec3::new(1.0, 0.015625, 14.0);
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.objects[0].kind = EftObjectKind::Clump(EftClump::default());
+        let mut next = effect.tasks[0].clone();
+        if let EftTaskKind::Scale { scale, .. } = &mut effect.tasks[0].kind {
+            *scale = [-4.0, 0.0, 2.0];
+        }
+        next.wait_time = 0.5;
+        if let EftTaskKind::Scale { scale, .. } = &mut next.kind {
+            *scale = [1.0, 0.0, -100.0];
+        }
+        effect.tasks.push(next);
+        instance.task_clocks.push(EftTaskClock::default());
+
+        for (dt, expected) in [
+            (0.0, [1.0, 0.015625, 14.0]),
+            (0.5, [0.0, 0.015625, 15.0]),
+            (0.25, [0.25, 0.015625, 0.0]),
+        ] {
+            player.update(dt);
+            let scale = player.active[0].objects[0].cur_scale;
+            assert_eq!([scale.x, scale.y, scale.z], expected);
+        }
+    }
+
+    #[test]
+    fn eft_clump_scale_task_saturates_the_absolute_stop_snap() {
+        use fileformats::pal4::eft::EftClump;
+
+        let mut player = scale_task_player(false, true, 0.0, 0.0, 0.0, 0.0);
+        let effect = Rc::make_mut(&mut player.active[0].effect);
+        effect.objects[0].kind = EftObjectKind::Clump(EftClump::default());
+        if let EftTaskKind::Scale { scale, .. } = &mut effect.tasks[0].kind {
+            *scale = [-2.0, 0.015625, 14.0];
+        }
+        player.update(0.0);
+        assert_eq!(player.active[0].objects[0].cur_scale.x, 1.5);
+        player.update(0.0);
+        let scale = player.active[0].objects[0].cur_scale;
+        assert_eq!([scale.x, scale.y, scale.z], [0.0, 0.015625, 14.0]);
     }
 
     #[test]
