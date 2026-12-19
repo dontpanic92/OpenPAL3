@@ -9985,6 +9985,19 @@ precision, then truncates back to a byte (`0x0061b590`). Native alpha
 without changing RGB. A visible zero-alpha bolt still reaches the
 refresh path. Yaobow preserves the cached ribbon and byte fade.
 
+Billboard, Clump, Cylinder, SequenceAnim and Strip use the same
+visible-update byte fade. Native setup/update pairs are
+`0x00604a00`/`0x00605080`, `0x00608dc0`/`0x00609c80`,
+`0x0060bd70`/`0x0060c5c0`, `0x00614c90`/`0x00615490`, and
+`0x00617d00`/`0x00618c80`. With color accessors substituted, all
+five froze at 100 while hidden and reproduced the Thunder alpha
+sequence without changing RGB. SequenceAnim also checks for a positive
+stored period. With a resolved texture, setup stores `1 / FPS` (positive
+infinity at zero authored FPS); failed texture lookup stores `-1.0`
+instead. Yaobow retains its existing missing-texture fallback. The
+shared fade leaves manager deadlines and particle and ribbon tails
+unchanged.
+
 Thunder also exposes a persistent translation channel (`0x0061b810`,
 `0x0061b9c0`). Four consecutive absolute/additive writes in emulation
 retained all three coordinates and passed them to the frame translation

@@ -2142,6 +2142,18 @@ fn sample_position_targets(
     }
 }
 
+fn uses_byte_fade(kind: &EftObjectKind) -> bool {
+    matches!(
+        kind,
+        EftObjectKind::Billboard(_)
+            | EftObjectKind::Clump(_)
+            | EftObjectKind::Cylinder(_)
+            | EftObjectKind::SequenceAnim(_)
+            | EftObjectKind::Strip(_)
+            | EftObjectKind::Thunder(_)
+    )
+}
+
 fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
     // Native 0x629b60 destroys task playback, then drains every loaded object.
     if inst.drain.is_some() {
@@ -2169,10 +2181,7 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         if matches!(def.kind, EftObjectKind::Strip(_)) {
             obj.particles.clear();
         }
-        let alpha = if matches!(
-            def.kind,
-            EftObjectKind::Strip(_) | EftObjectKind::Thunder(_)
-        ) {
+        let alpha = if uses_byte_fade(&def.kind) {
             (obj.cur_color[3] * 255.0).round()
         } else {
             obj.cur_color[3]
@@ -2397,8 +2406,10 @@ fn update_instance(
     for (obj_idx, obj) in inst.objects.iter_mut().enumerate() {
         if let Some(drain) = inst.drain.as_ref() {
             let kind = &inst.effect.objects[obj_idx].kind;
-            if matches!(kind, EftObjectKind::Strip(_) | EftObjectKind::Thunder(_)) {
-                if obj.visible || matches!(kind, EftObjectKind::Strip(_)) {
+            if uses_byte_fade(kind) {
+                if obj.visible
+                    && !matches!(kind, EftObjectKind::SequenceAnim(spec) if spec.fps < 0.0)
+                {
                     let alpha = f64::from((obj.cur_color[3] * 255.0).round());
                     obj.cur_color[3] = (alpha
                         - f64::from(drain.alpha_rates[obj_idx]) * f64::from(dt))
@@ -2407,7 +2418,7 @@ fn update_instance(
                         / 255.0;
                 }
             } else if !matches!(
-                inst.effect.objects[obj_idx].kind,
+                kind,
                 EftObjectKind::Particle(_)
                     | EftObjectKind::DynamicStrip(_)
                     | EftObjectKind::SubEffect(_)
@@ -7647,26 +7658,39 @@ mod tests {
     }
 
     #[test]
-    fn thunder_smooth_stop_quantizes_visible_alpha_each_tick() {
-        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
-        let instance = &mut player.active[0];
-        Rc::make_mut(&mut instance.effect).objects[0].kind =
-            EftObjectKind::Thunder(EftThunder::default());
-        let object = &mut instance.objects[0];
-        object.cur_color = rgba_u8_to_f32([24, 48, 96, 100]);
-        object.visible = false;
-        begin_instance_drain(instance);
-        for (visible, dt, alpha) in [
-            (false, 0.01, 100),
-            (true, 0.016, 97),
-            (true, 0.016, 94),
-            (true, 0.4, 43),
-            (true, 0.5, 0),
+    fn eft_smooth_stop_quantizes_visible_alpha_each_tick() {
+        use fileformats::pal4::eft::EftClump;
+
+        for kind in [
+            EftObjectKind::Billboard(EftBillboard::default()),
+            EftObjectKind::Clump(EftClump::default()),
+            EftObjectKind::Cylinder(EftCylinder::default()),
+            EftObjectKind::SequenceAnim(EftSequenceAnim {
+                fps: 0.0,
+                ..Default::default()
+            }),
+            EftObjectKind::Strip(EftStrip::default()),
+            EftObjectKind::Thunder(EftThunder::default()),
         ] {
-            player.active[0].objects[0].visible = visible;
-            player.update(dt);
-            let color = player.active[0].objects[0].cur_color;
-            assert_eq!(color, rgba_u8_to_f32([24, 48, 96, alpha]));
+            let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+            let instance = &mut player.active[0];
+            Rc::make_mut(&mut instance.effect).objects[0].kind = kind;
+            let object = &mut instance.objects[0];
+            object.cur_color = rgba_u8_to_f32([24, 48, 96, 100]);
+            object.visible = false;
+            begin_instance_drain(instance);
+            for (visible, dt, alpha) in [
+                (false, 0.25, 100),
+                (true, 0.016, 97),
+                (true, 0.016, 94),
+                (true, 0.4, 43),
+                (true, 0.5, 0),
+            ] {
+                player.active[0].objects[0].visible = visible;
+                player.update(dt);
+                let color = player.active[0].objects[0].cur_color;
+                assert_eq!(color, rgba_u8_to_f32([24, 48, 96, alpha]));
+            }
         }
     }
 
@@ -8896,8 +8920,7 @@ mod tests {
         player.update(0.25);
         let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
         assert_eq!(child.age, 0.25);
-        assert_eq!(child.drain.as_ref().unwrap().alpha_rates, vec![1.25]);
-        assert!(child.objects[0].cur_color[3] > 0.5);
+        assert_eq!(child.objects[0].cur_color[3], 1.0);
         // The same-scan stop cancels Show before the restarted child's first update.
         assert!(child.task_clocks[0].elapsed.is_none());
         assert!(player.collect_sprites().is_empty());
