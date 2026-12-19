@@ -150,6 +150,8 @@ impl SceVm {
                 self.state.global_state_mut().set_adv_input_enabled(true);
                 self.state
                     .render_status(delta_sec, self.scene_manager.clone());
+            } else {
+                self.state.render_notice_only(delta_sec);
             }
             return None;
         }
@@ -213,6 +215,8 @@ impl SceVm {
             self.state.global_state_mut().set_adv_input_enabled(true);
             self.state
                 .render_status(delta_sec, self.scene_manager.clone());
+        } else {
+            self.state.render_notice_only(delta_sec);
         }
         None
     }
@@ -1099,8 +1103,7 @@ impl SceProcContext {
                 command!(self, SceCommandDlgFace, id: i32, face_name: string, left_or_right: i32)
             }
             68 => {
-                // Note
-                nop_command!(self, Note, string)
+                command!(self, SceCommandNote, text: string)
             }
             69 => {
                 // FadeOut
@@ -1616,6 +1619,46 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn note_decodes_text_and_preserves_the_next_command_for_both_titles() {
+        for pal3a in [false, true] {
+            let mut inst = vec![68, 0, 0, 0, 6, 0];
+            inst.extend_from_slice(b"hello\0");
+            inst.extend_from_slice(&25u16.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "note".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "note".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            let command = context.decode_next_cmd(pal3a).unwrap();
+            assert_eq!(command.debug(), "SceCommandNote { text: \"hello\" }");
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, 12);
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandTeam { open: true, advanced: false, waits: [], camera: None }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn open_door_decodes_one_object_operand_for_both_titles() {

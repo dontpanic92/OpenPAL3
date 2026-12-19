@@ -585,6 +585,9 @@ waiting or resetting an already-open menu. Native PAL3 selects UI mode 4
 waits for all animated parts to finish, and plays the native authored or
 node-type sound. PAL3 and PAL3A share the door lifecycle; PAL3A's node-12
 sound variants and node-22 sound retain their native title-specific mapping.
+`Note` (68) now displays scripted text through the same native notice UI used
+by mechanisms. It replaces the current notice, restarts its four-second timer,
+and remains visible while an SCE procedure is running in both titles.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

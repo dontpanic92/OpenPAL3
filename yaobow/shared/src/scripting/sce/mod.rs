@@ -70,6 +70,23 @@ mod native_feedback_tests {
     use super::*;
 
     #[test]
+    fn scripted_notice_restarts_four_second_timer_and_expires_at_the_native_boundary() {
+        let mut notice = None;
+        replace_notice(&mut notice, "first".into());
+        advance_notice(&mut notice, 3.);
+        assert_eq!(notice.as_ref().unwrap().0, "first");
+        assert_eq!(notice.as_ref().unwrap().1, 1.);
+        replace_notice(&mut notice, "second".into());
+        assert_eq!(notice.as_ref().unwrap().1, 4.);
+        advance_notice(&mut notice, -1.);
+        assert_eq!(notice.as_ref().unwrap().1, 4.);
+        advance_notice(&mut notice, 3.99);
+        assert!(notice.is_some());
+        advance_notice(&mut notice, 0.01);
+        assert!(notice.is_none());
+    }
+
+    #[test]
     fn damage_number_uses_native_anchor_motion_and_horizontal_offset() {
         let projected = project_damage_number(
             &Mat44::new_identity(),
@@ -97,6 +114,19 @@ mod native_feedback_tests {
         assert_eq!(damage_number_alpha(0.), 1.);
         assert!((damage_number_alpha(1.5) - 0.4).abs() < f32::EPSILON);
         assert_eq!(damage_number_alpha(2.5), 0.);
+    }
+}
+
+fn replace_notice(notice: &mut Option<(String, f32)>, text: String) {
+    *notice = Some((text, 4.));
+}
+
+fn advance_notice(notice: &mut Option<(String, f32)>, delta: f32) {
+    if let Some((_, remaining)) = notice {
+        *remaining -= delta.max(0.);
+        if *remaining <= 0. {
+            *notice = None;
+        }
     }
 }
 
@@ -674,12 +704,7 @@ impl SceState {
             }
         }
         let elapsed = delta_sec.max(0.);
-        if let Some((_, remaining)) = &mut self.mechanism_notice {
-            *remaining -= elapsed;
-            if *remaining <= 0. {
-                self.mechanism_notice = None;
-            }
-        }
+        advance_notice(&mut self.mechanism_notice, elapsed);
         for feedback in &mut self.hazard_damage_feedback {
             feedback.elapsed += elapsed;
         }
@@ -691,8 +716,17 @@ impl SceState {
         self.reward_notices.retain(|notice| notice.elapsed < 4.);
     }
 
+    pub(super) fn render_notice_only(&mut self, delta: f32) {
+        if let Some((text, _)) = &self.mechanism_notice {
+            let renderer = self.status_renderer.clone();
+            self.ui
+                .with_ui_host(|ui| renderer.render_notice(ui.clone(), text));
+        }
+        advance_notice(&mut self.mechanism_notice, delta);
+    }
+
     pub fn show_mechanism_notice(&mut self, text: String) {
-        self.mechanism_notice = Some((text, 4.));
+        replace_notice(&mut self.mechanism_notice, text);
     }
 
     pub fn show_reward_notices(&mut self, notices: Vec<String>) {
