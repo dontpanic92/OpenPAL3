@@ -8966,6 +8966,21 @@ also plays the entry cue `WE160.wav`. Yaobow now leaves these roots with
 the status owner rather than restarting their tasks on an estimated
 timer and replaying entry cues.
 
+The embedded chains also have no independent retirement timer. The
+`EffectObject` update (`0x0060fab0`) advances a live child through
+`0x00629c50`; only when the task runtime is gone does the wrapper
+reprepare a loop or clear its active flags for a one-shot. A native
+instruction probe executed the wrapper, task group and base completion
+predicate with task callbacks and teardown substituted. Four 64-second
+updates left a negative-expectation task active. A finite control finished
+its task on the first update, dropped its task runtime on the second,
+and deactivated the one-shot wrapper on the third. Yaobow no longer
+expires or restarts an indefinite child at its estimated duration. The
+three shipped status assets each retain an indefinite descendant beyond
+its estimate in a 16-second playback regression, then release their root
+on owner stop. This does not change estimated retirement for root effects
+whose original combat owner has not been mapped.
+
 A successful same-ID refresh is a new attachment, not an ordinary tick.
 For ungrouped timed states the original clears the old matching row
 (`0x00588b64..0x00588ba0`), installs the new row, then invokes

@@ -3559,13 +3559,11 @@ fn update_instance(
                     }
                     continue;
                 }
-                let finite_group = has_finite_task_group(sub);
                 // Native groups count only tasks already complete at the start of the poll.
-                if finite_group && sub.drain.is_none() && task_group_finished(sub) {
+                if has_finite_task_group(sub) && sub.drain.is_none() && task_group_finished(sub) {
                     complete_task_group(sub, out.active_camera);
                     continue;
                 }
-                let camera_start = out.camera_writes.len();
                 update_instance(
                     sub,
                     dt,
@@ -3574,16 +3572,6 @@ fn update_instance(
                     out,
                     Some((&object_local, &object_frame)),
                 );
-                if !finite_group
-                    && sub.drain.is_none()
-                    && (!sub.looping || sub.duration > 0.0)
-                    && sub.age >= sub.duration
-                    && tasks_allow_retirement(sub)
-                    && !has_draining_children(sub)
-                {
-                    out.camera_writes.truncate(camera_start);
-                    complete_task_group(sub, out.active_camera);
-                }
             } else {
                 stop_instance_cameras(sub, out.active_camera);
                 hide_instance(sub);
@@ -9325,6 +9313,46 @@ mod tests {
         assert_eq!(*random.state(), 0x3d6c1037);
         assert_eq!(player.collect_sprites().len(), 1);
         assert_eq!(random.script_integer(0, 100), 78);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original status EFT assets; set PAL4_ASSET_ROOT"]
+    fn eft_status_children_outlive_estimated_duration_until_owner_stop() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        fn running_past_estimate(instance: &ActiveEftInstance) -> bool {
+            instance.objects.iter().any(|obj| {
+                obj.sub_playing
+                    && obj.sub_instance.as_deref().is_some_and(|sub| {
+                        (sub.prepared
+                            && sub.age > sub.duration
+                            && sub.effect.tasks.iter().any(task_runs_until_stopped))
+                            || running_past_estimate(sub)
+                    })
+            })
+        }
+
+        let dir =
+            Path::new(&std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&dir)),
+        );
+        let scene = CoreScene::create();
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        for name in ["H_B19_X03.1", "H_TM03.2", "H_TM05.3"] {
+            let mut player = EftCombatPlayer::new();
+            assert!(
+                player.play_owner_managed_tagged("status", name, origin, origin, &scene, &loader)
+            );
+            for _ in 0..128 {
+                player.update(0.125);
+            }
+            assert!(running_past_estimate(&player.active[0]), "{name}");
+            player.stop_tag("status");
+            assert_eq!(player.active_count(), 0);
+        }
     }
 
     #[test]
