@@ -246,11 +246,13 @@ class Pal3SaveSlots: IPal3SaveSlots {}
 [uuid(d153792a-889a-434e-a68a-aac20e8bdba0)]
 interface IPal3MenuState: IUnknown {
     bool available();
-    // PAL3A currently enables status, inventory and equipment only.
+    bool is_pal3a();
+    // PAL3A: status, inventory, equipment, magic, formation, RWTS and System.
     bool menu_page_available(int page);
     int controlled_role();
     int member_count();
     int member_role(int index);
+    int formation_slot(int role);
     int money();
     int play_seconds();
     // 0 level, 1 EXP, 2 EXP remaining; 3..5 current HP/Qi/MP;

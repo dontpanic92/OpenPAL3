@@ -1597,6 +1597,14 @@ impl ScnScene {
     }
 
     pub fn update_mechanisms(&self, delta_sec: f32) -> Vec<u32> {
+        self.update_mechanisms_with_rng(delta_sec, &mut || rand::random::<u16>() & 0x7fff)
+    }
+
+    pub(crate) fn update_mechanisms_with_rng(
+        &self,
+        delta_sec: f32,
+        rng: &mut dyn FnMut() -> u16,
+    ) -> Vec<u32> {
         // A traversal that retires this frame must not immediately trigger boarding.
         let was_traversing = self.traversal_in_progress();
         self.update_climb(delta_sec);
@@ -1693,7 +1701,7 @@ impl ScnScene {
                 continue;
             }
             if mechanism.kind == 26 {
-                self.update_chest(mechanism, delta_sec.max(0.));
+                self.update_chest(mechanism, delta_sec.max(0.), rng);
                 self.apply_mechanism_pose(mechanism, false);
                 continue;
             }
@@ -2034,7 +2042,7 @@ impl ScnScene {
         }
     }
 
-    fn update_chest(&self, mechanism: &mut Mechanism, delta_sec: f32) {
+    fn update_chest(&self, mechanism: &mut Mechanism, delta_sec: f32, rng: &mut dyn FnMut() -> u16) {
         let mut chest = mechanism.state.chest.take().unwrap();
         let phase = std::mem::replace(&mut chest.phase, ChestPhase::Closed);
         chest.phase = match phase {
@@ -2102,11 +2110,12 @@ impl ScnScene {
                             .iter()
                             .find(|n| n.index == mechanism.id)
                             .unwrap();
-                        let opened = chest.try_open(
-                            (node.nav_layer >> 8) as usize,
-                            role,
-                            rand::random::<u16>() & 0x7fff,
-                        );
+                        let color = (node.nav_layer >> 8) as usize;
+                        let opened = if self.asset_mgr.game() == crate::GameType::PAL3A {
+                            chest.try_open_pal3a(color, role, rng)
+                        } else {
+                            chest.try_open(color, role, rng())
+                        };
                         self.mechanism_sounds
                             .borrow_mut()
                             .push(mechanism.action_sound(opened).into());
@@ -2158,7 +2167,20 @@ impl ScnScene {
                     } else if role != 0 {
                         self.mechanism_sounds.borrow_mut().push("wa048".into());
                     }
-                    self.chest_rewards.borrow_mut().push(chest.reward(role));
+                    let mut reward = chest.reward(role);
+                    if self.asset_mgr.game() == crate::GameType::PAL3A {
+                        reward.experience = 0;
+                        if chest.attempts < 3
+                            && let Some(node) = self.scn_file.nodes.iter().find(|n| n.index == mechanism.id)
+                        {
+                            reward.pal3a_exp_percent = Some(chest.pal3a_exp_percent(
+                                (node.nav_layer >> 8) as usize,
+                                role as usize,
+                                rng,
+                            ));
+                        }
+                    }
+                    self.chest_rewards.borrow_mut().push(reward);
                     ChestPhase::Opened
                 } else {
                     ChestPhase::Opening { role, elapsed }

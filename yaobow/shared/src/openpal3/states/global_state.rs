@@ -226,6 +226,11 @@ impl GlobalState {
         Ok(id)
     }
 
+    pub(crate) fn next_chest_rng(&mut self) -> u16 {
+        self.crt_rng_seed = self.crt_rng_seed.wrapping_mul(214013).wrapping_add(2531011);
+        ((self.crt_rng_seed >> 16) & 0x7fff) as u16
+    }
+
     pub fn take_battle_return(
         &mut self,
         id: BattleId,

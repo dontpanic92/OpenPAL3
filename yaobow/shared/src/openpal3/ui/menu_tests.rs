@@ -436,19 +436,22 @@ fn pal3a_unavailable_gameplay_keeps_native_menu_read_only() {
 }
 
 #[test]
-fn pal3a_inventory_and_equipment_are_available_without_enabling_other_gameplay_tabs() {
+fn pal3a_native_tabs_exclude_pal3_sword_and_handbook() {
     let data = Rc::new(
         menu_data_with_items(&[(7000, "PAL3A cloth", 7)])
             .with_game_for_test(crate::GameType::PAL3A),
     );
     let native = StatusHarness::new(Some(data), &[7000]);
     assert!(native.game.available());
+    assert!(native.game.is_pal3a());
     assert!(native.game.menu_page_available(0));
     assert!(native.game.menu_page_available(1));
     assert!(native.game.menu_page_available(2));
-    for page in 3..=7 {
-        assert!(!native.game.menu_page_available(page));
+    for page in 3..=5 {
+        assert!(native.game.menu_page_available(page));
     }
+    assert!(!native.game.menu_page_available(6));
+    assert!(native.game.menu_page_available(7));
     native.recorder.set_display_size(800, 600);
     native.renderer.set_menu_open(true);
     native.frame(0., 0., false, 0);

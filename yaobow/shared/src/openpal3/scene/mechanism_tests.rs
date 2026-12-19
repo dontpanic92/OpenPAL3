@@ -6428,6 +6428,7 @@ fn shipped_chest_uses_real_animation_duration_and_broken_model() {
                 role: 1,
                 experience: if attempts == 0 { 55 } else { 0 },
                 favor: if attempts == 3 { -2 } else { 0 },
+                pal3a_exp_percent: None,
             }]
         );
     }
@@ -11673,6 +11674,7 @@ fn colored_chest_settles_all_six_items_and_bonus_or_penalty_once() {
                     role,
                     experience: [55, 33, 11, 0][attempts as usize],
                     favor: if attempts == 3 && role != 0 { -2 } else { 0 },
+                    pal3a_exp_percent: None,
                 }]
             );
             let mut saved = PersistentState::new("OpenPAL3".into());

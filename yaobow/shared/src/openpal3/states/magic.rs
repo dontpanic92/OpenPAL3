@@ -13,6 +13,37 @@ const SCRIPT_LEVEL_SKILLS: [&[(u32, i32)]; 5] = [
     &[(4501, 8), (4502, 24), (4503, 38), (4504, 50), (4505, 64)],
 ];
 
+const PAL3A_SCRIPT_LEVEL_SKILLS: [&[(u32, i32)]; 5] = [
+    &[(4104, 15)],
+    &[
+        (4201, 4),
+        (4202, 10),
+        (4203, 20),
+        (4204, 30),
+        (4205, 40),
+        (4207, 60),
+    ],
+    &[(4301, 5), (4302, 12), (4304, 30), (4306, 40), (4307, 60)],
+    &[
+        (4401, 20),
+        (4402, 30),
+        (4403, 35),
+        (4404, 45),
+        (4405, 40),
+        (4406, 50),
+        (4407, 60),
+    ],
+    &[
+        (4501, 25),
+        (4502, 30),
+        (4503, 45),
+        (4504, 50),
+        (4505, 55),
+        (4506, 35),
+        (4507, 60),
+    ],
+];
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpellProgress {
     pub level: u8,
@@ -40,6 +71,18 @@ impl Default for MagicState {
 }
 
 impl MagicState {
+    pub fn new_for_game(game: crate::GameType) -> Self {
+        if game == crate::GameType::PAL3A {
+            let mut learned: [BTreeMap<u32, SpellProgress>; 5] = Default::default();
+            for (role, spell) in [306, 316, 301, 321, 311].into_iter().enumerate() {
+                learned[role].insert(spell, SpellProgress::default());
+            }
+            Self { learned }
+        } else {
+            Self::default()
+        }
+    }
+
     pub fn progress(&self, role: i32, id: u32) -> Option<&SpellProgress> {
         usize::try_from(role)
             .ok()
@@ -73,10 +116,12 @@ impl MagicState {
     }
 
     pub fn learn_from_script_level(&mut self, role: i32, level: i32, data: &StatsData) -> Vec<u32> {
-        let Some(schedule) = usize::try_from(role)
-            .ok()
-            .and_then(|r| SCRIPT_LEVEL_SKILLS.get(r))
-        else {
+        let schedule = if data.game() == crate::GameType::PAL3A {
+            &PAL3A_SCRIPT_LEVEL_SKILLS
+        } else {
+            &SCRIPT_LEVEL_SKILLS
+        };
+        let Some(schedule) = usize::try_from(role).ok().and_then(|r| schedule.get(r)) else {
             return vec![];
         };
         let mut learned = vec![];
@@ -484,6 +529,37 @@ mod tests {
         assert!(script.learn_from_script_level(-1, 99, &data).is_empty());
         assert!(script.learn_after_level_up(5, 99, &data).is_empty());
         assert_eq!(serde_json::to_string(&script).unwrap(), before);
+    }
+
+    #[test]
+    fn pal3a_starting_spells_and_script_skill_schedule_are_title_specific() {
+        let magic = MagicState::new_for_game(crate::GameType::PAL3A);
+        for (role, spell) in [306, 316, 301, 321, 311].into_iter().enumerate() {
+            assert!(magic.progress(role as i32, spell).is_some());
+        }
+        let definitions = [
+            (4104, 0),
+            (4201, 1),
+            (4202, 1),
+            (4207, 1),
+            (4301, 2),
+            (4404, 3),
+            (4506, 4),
+        ]
+        .map(|(id, role)| MagicDefinition {
+            id,
+            kind: 0,
+            usable_by: std::array::from_fn(|i| i == role),
+            ..Default::default()
+        });
+        let data = test_data_with_magic(&definitions).with_game_for_test(crate::GameType::PAL3A);
+        let mut magic = MagicState::new_for_game(crate::GameType::PAL3A);
+        assert_eq!(magic.learn_from_script_level(0, 15, &data), [4104]);
+        assert_eq!(magic.learn_from_script_level(1, 10, &data), [4201, 4202]);
+        assert_eq!(magic.learn_from_script_level(1, 60, &data), [4207]);
+        assert_eq!(magic.learn_from_script_level(2, 5, &data), [4301]);
+        assert_eq!(magic.learn_from_script_level(3, 45, &data), [4404]);
+        assert_eq!(magic.learn_from_script_level(4, 35, &data), [4506]);
     }
 
     #[test]

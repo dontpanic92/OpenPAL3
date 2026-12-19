@@ -610,6 +610,19 @@ impl StatsState {
         true
     }
 
+    pub(crate) fn chest_experience(&self, role: i32, percent: i32, data: &StatsData) -> i32 {
+        let Some(character) = self.character(role) else {
+            return 0;
+        };
+        if percent <= 0 {
+            return 0;
+        }
+        let difference = data
+            .experience_threshold(character.level + 1)
+            .wrapping_sub(data.experience_threshold(character.level));
+        native_round(difference.wrapping_mul(percent) as f64 * 0.01).max(0)
+    }
+
     pub(crate) fn apply_battle_progress(
         &mut self,
         role: usize,
@@ -914,6 +927,16 @@ mod tests {
         let restored: StatsState =
             serde_json::from_str(&serde_json::to_string(&stats).unwrap()).unwrap();
         assert_eq!(restored, stats);
+    }
+
+    #[test]
+    fn pal3a_chest_exp_uses_next_level_threshold_and_native_rounding() {
+        let data = test_data().with_game_for_test(crate::GameType::PAL3A);
+        let stats = StatsState::new_for_game(crate::GameType::PAL3A);
+        assert_eq!(stats.chest_experience(0, 10, &data), 10);
+        assert_eq!(stats.chest_experience(0, 5, &data), 5);
+        assert_eq!(stats.chest_experience(0, 3, &data), 3);
+        assert_eq!(stats.chest_experience(0, 0, &data), 0);
     }
 
     #[test]

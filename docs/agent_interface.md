@@ -512,9 +512,13 @@ PAL3's special sword grants do not apply; PAL3A has its own linked story items
 (`6119..=6124` → `8152..=8157`, `6123` also grants `6427`, `6646` → `8158`).
 PAL3A currently enables only Status, Inventory and Equipment menu tabs. PAL3-only map
 exceptions (M09 group2, M15/2 and M22/3 footprints) also remain title-specific.
-PAL3A stat formulas and `AverageLv` use its native role model; `FullRoleAtt`,
-`FullTeamAtt`, hazard damage and chest EXP call sites remain separate gates.
-Unrelated stat-dependent menus remain separate validation surfaces. Experimental battle
+PAL3A stat formulas, `AverageLv`, `FullRoleAtt`, `FullTeamAtt` and new-game
+resource filling now use its native role model. Hazard damage uses the shared
+path (the shipped PAL3A SCN archive contains no kind-28 hazards). PAL3A chests
+use native role/color outcomes and percentage EXP rewards. Its in-game tabs
+are Status, Inventory, Equipment, Magic (read-only), Formation (read-only),
+RWTS (read-only), and System; PAL3's Sword/Handbook toolbar entries are not
+PAL3A tabs. Experimental battle
 presentation retains its PAL3-specific assets/rules; ordinary encounters and
 unsupported graphics remain gated for both titles.
 

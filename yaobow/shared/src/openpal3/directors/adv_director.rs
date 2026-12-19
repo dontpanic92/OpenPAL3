@@ -307,7 +307,7 @@ impl AdventureDirector {
             fades.borrow_mut().clear();
         }
         let mut p_state = PersistentState::new(app_name.to_string());
-        if asset_mgr.game() == crate::GameType::PAL3 {
+        if asset_mgr.game().is_pal3_family() {
             p_state
                 .stats_mut()
                 .fill_all_resources(&asset_mgr.stats_data());
@@ -1847,11 +1847,16 @@ impl AdventureDirectorProps {
                     .members()
                     .count(),
             );
-            let procs = scene.update_mechanisms(delta_sec);
+            let procs = if self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3A {
+                scene.update_mechanisms_with_rng(delta_sec, &mut || {
+                    self.sce_vm.global_state_mut().next_chest_rng()
+                })
+            } else {
+                scene.update_mechanisms(delta_sec)
+            };
             scene.update_treasure_mouse(delta_sec);
             let game = self.sce_vm.state().asset_mgr().game();
-            // PAL3A character initialization/growth is not PAL3's hard-coded stat model.
-            let hazard = (game == crate::GameType::PAL3)
+            let hazard = game.is_pal3_family()
                 .then(|| scene.update_hazard_damage(delta_sec, &mut self.hazard_cooldown))
                 .flatten();
             let rewards = scene.take_pickup_rewards();
@@ -1865,7 +1870,10 @@ impl AdventureDirectorProps {
                     .global_state()
                     .persistent_state()
                     .has_field_poison();
-            let stats_data = (!rewards.is_empty() || hazard.is_some() || poisoned)
+            let stats_data = (!rewards.is_empty()
+                || hazard.is_some()
+                || poisoned
+                || (game == crate::GameType::PAL3A && !chest_rewards.is_empty()))
                 .then(|| self.sce_vm.state().asset_mgr().stats_data());
             let mut damage_delta = 0;
             let mut field_damage = None;
@@ -1894,7 +1902,13 @@ impl AdventureDirectorProps {
                         apply_pickup_rewards(&mut persistent, data, rewards);
                 }
                 for reward in chest_rewards {
-                    if reward.experience != 0 && game == crate::GameType::PAL3 {
+                    if let Some(percent) = reward.pal3a_exp_percent {
+                        let data = stats_data.as_ref().unwrap();
+                        let experience = persistent.apply_pal3a_chest_experience(reward.role, percent, data);
+                        if experience > 0 {
+                            reward_notices.push(format!("经验增加{experience}"));
+                        }
+                    } else if reward.experience != 0 && game == crate::GameType::PAL3 {
                         persistent
                             .stats_mut()
                             .add_experience(reward.role, reward.experience);

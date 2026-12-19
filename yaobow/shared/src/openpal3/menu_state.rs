@@ -658,10 +658,16 @@ impl IPal3MenuStateImpl for Pal3MenuState {
         self.data.is_some()
     }
 
+    fn is_pal3a(&self) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|data| data.game() == crate::GameType::PAL3A)
+    }
+
     fn menu_page_available(&self, page: i32) -> bool {
         self.data.as_ref().is_some_and(|data| {
             if data.game() == crate::GameType::PAL3A {
-                matches!(page, 0..=2)
+                matches!(page, 0..=5 | 7)
             } else {
                 (0..=7).contains(&page)
             }
@@ -683,6 +689,14 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             .members()
             .nth(index as usize)
             .unwrap_or(-1)
+    }
+
+    fn formation_slot(&self, role: i32) -> i32 {
+        self.state
+            .borrow()
+            .party()
+            .formation_slot(role)
+            .map_or(0, i32::from)
     }
 
     fn money(&self) -> i32 {

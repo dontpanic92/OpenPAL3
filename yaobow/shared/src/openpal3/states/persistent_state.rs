@@ -240,7 +240,12 @@ pub struct PersistentState {
 
 impl PersistentState {
     pub fn new(app_name: String) -> Self {
-        let stats = if app_name == crate::GameType::PAL3A.app_name() {
+        let game = if app_name == crate::GameType::PAL3A.app_name() {
+            crate::GameType::PAL3A
+        } else {
+            crate::GameType::PAL3
+        };
+        let stats = if game == crate::GameType::PAL3A {
             StatsState::new_for_game(crate::GameType::PAL3A)
         } else {
             StatsState::default()
@@ -265,7 +270,7 @@ impl PersistentState {
             stats,
             field_poison: None,
             inventory: InventoryState::default(),
-            magic: MagicState::default(),
+            magic: MagicState::new_for_game(game),
             scene: None,
             sub_scene: None,
             scene_role_presence: None,
@@ -885,6 +890,19 @@ impl PersistentState {
         true
     }
 
+    pub(crate) fn apply_pal3a_chest_experience(&mut self, role: i32, percent: i32, data: &StatsData) -> i32 {
+        let experience = self.stats.chest_experience(role, percent, data);
+        if experience <= 0 || !self.stats.add_experience(role, experience) {
+            return 0;
+        }
+        let Some(character) = self.stats.character(role) else { return 0 };
+        let target = data.level_for_experience(character.experience());
+        while self.stats.character(role).is_some_and(|character| character.level() < target) {
+            self.advance_level(role, data);
+        }
+        experience
+    }
+
     pub fn set_scene_name(&mut self, scene: String, sub_scene: String) {
         // Even a same-map cached reentry reconstructs actors from authored defaults.
         self.scene_role_presence = None;
@@ -1144,8 +1162,9 @@ mod gameplay_tests {
         ] {
             state.inventory_mut().add_stack(id, 1);
             assert_eq!(state.item_use_scope(id as i32, &data), 1);
-            assert!(state.use_item(1, id as i32, &data));
-            assert!(state.magic().progress(1, spell).is_some());
+            let role = if spell == 316 { 0 } else { 1 };
+            assert!(state.use_item(role, id as i32, &data));
+            assert!(state.magic().progress(role, spell).is_some());
             assert!(!state.inventory().contains(id));
         }
         for id in [6402, 6405] {
@@ -1156,6 +1175,37 @@ mod gameplay_tests {
         }
         assert!(state.encounter_helpers().stealth);
         assert!(state.encounter_helpers().extreme_sight);
+    }
+
+    #[test]
+    fn pal3a_chest_exp_grants_native_percentage_and_levels_up_immediately() {
+        let data = test_data().with_game_for_test(crate::GameType::PAL3A);
+        let mut state = PersistentState::new("OpenPAL3A".into());
+        state.stats_mut().add_experience(0, 95);
+        assert_eq!(state.apply_pal3a_chest_experience(0, 10, &data), 10);
+        assert_eq!(state.stats().character(0).unwrap().experience(), 105);
+        assert_eq!(state.stats().character(0).unwrap().level(), 2);
+        assert_eq!(state.apply_pal3a_chest_experience(0, 0, &data), 0);
+    }
+
+    #[test]
+    fn pal3a_restoration_uses_party_and_equipment_maxima() {
+        let data = test_data().with_game_for_test(crate::GameType::PAL3A);
+        let mut state = PersistentState::new("OpenPAL3A".into());
+        state.party_mut().set_in_team(1, true);
+        for role in 0..2 {
+            state.stats_mut().set_resource(role, Resource::Hp, 1, &data);
+            state.stats_mut().set_resource(role, Resource::Qi, 1, &data);
+            state.stats_mut().set_resource(role, Resource::Mp, 1, &data);
+        }
+        assert!(state.restore_attribute(6, 0, &data));
+        assert_eq!(state.stats().character(0).unwrap().current().hp, state.stats().attributes(0, &data).unwrap().hp);
+        assert_eq!(state.stats().character(1).unwrap().current().hp, state.stats().attributes(1, &data).unwrap().hp);
+        state.restore_team_attributes(&data);
+        for role in 0..2 {
+            let maximum = state.stats().attributes(role, &data).unwrap();
+            assert_eq!(state.stats().character(role).unwrap().current(), Resources { hp: maximum.hp, qi: maximum.qi, mp: maximum.mp });
+        }
     }
 
     #[test]

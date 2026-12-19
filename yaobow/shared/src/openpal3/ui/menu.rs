@@ -155,8 +155,12 @@ impl Menu {
 
     fn enter_panel(&mut self, game: &ComRc<IPal3MenuState>) {
         self.reset_panel();
-        if matches!(self.tab, 1..=3) {
-            self.role = game.member_role(0);
+        if matches!(self.tab, 1..=3) || (self.tab == 5 && game.is_pal3a()) {
+            self.role = if self.tab == 5 && game.is_pal3a() {
+                game.member_role(0).max(0)
+            } else {
+                game.member_role(0)
+            };
             self.party_page = 0;
         }
         match self.tab {
@@ -196,6 +200,15 @@ impl Menu {
     }
 
     fn panel_keys(&mut self, game: &ComRc<IPal3MenuState>, keys: BrowserKeys) -> bool {
+        if self.tab == 5 && game.is_pal3a() {
+            if keys.left || keys.right || keys.up || keys.down {
+                let step = if keys.left || keys.up { 4 } else { 1 };
+                self.role = (self.role.max(0) + step) % 5;
+                self.held = -1;
+                return true;
+            }
+            return false;
+        }
         if !matches!(self.tab, 1..=3) {
             return false;
         }
@@ -490,6 +503,7 @@ impl Menu {
                 2 => self.paint_equipment(c, game, p),
                 3 => self.paint_magic(c, game, p),
                 4 => self.paint_formation(c, game, p),
+                5 if game.is_pal3a() => self.paint_rwts(c, game, p),
                 5 => self.paint_sword(c, game, p),
                 6 => self.paint_handbook(c, game, p),
                 _ => {}
@@ -508,23 +522,38 @@ impl Menu {
         ] {
             c.blit(&format!("{TOOLBAR}{name}.tga"), x, 543., w, 57.);
         }
-        for (i, name) in [
-            "State",
-            "Prop",
-            "Equip",
-            "Magic",
-            "Battle_Array",
-            "Sword",
-            "JusticeBook",
-            "System",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let x = 38. + i as f64 * 88.;
+        let pal3a = game.is_pal3a();
+        let tabs: &[(i32, &str)] = if pal3a {
+            &[
+                (0, "State"),
+                (1, "Prop"),
+                (2, "Equip"),
+                (3, "Magic"),
+                (4, "Battle_Array"),
+                (5, "RWTS"),
+                (7, "System"),
+            ]
+        } else {
+            &[
+                (0, "State"),
+                (1, "Prop"),
+                (2, "Equip"),
+                (3, "Magic"),
+                (4, "Battle_Array"),
+                (5, "Sword"),
+                (6, "JusticeBook"),
+                (7, "System"),
+            ]
+        };
+        for (position, &(i, name)) in tabs.iter().enumerate() {
+            let x = if pal3a {
+                [39., 137., 235., 333., 431., 529., 626.][position]
+            } else {
+                38. + i as f64 * 88.
+            };
             let over = !modal && p.over(x + 35., 551., 39., 40.);
             let enabled = game.menu_page_available(i as i32);
-            let art = if self.tab == i as i32 {
+            let art = if self.tab == i {
                 format!("{TOOLBAR}Un{name}.tga")
             } else {
                 format!(
@@ -533,8 +562,8 @@ impl Menu {
                 )
             };
             c.blit(&art, x, 546., 110., 50.);
-            if enabled && !modal && self.button(i as i32, over, p) {
-                self.tab = i as i32;
+            if enabled && !modal && self.button(i, over, p) {
+                self.tab = i;
                 self.enter_panel(game);
                 self.feedback.clear();
                 if i == 7 {
@@ -1119,12 +1148,19 @@ impl Menu {
 
     fn paint_magic(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
         paint_item_header(c, game, self.role, false);
-        for (name, x, y, w, h) in [
-            ("ListFrame", 213., 125., 373., 394.),
-            ("Info", 10., 125., 190., 414.),
-            ("xs", 18., 128., 176., 242.),
-        ] {
-            c.blit(&format!("{ROOT}Magic/{name}.tga"), x, y, w, h);
+        if game.is_pal3a() {
+            c.blit(&format!("{COMMON}Frame.tga"), 597., 0., 203., 549.);
+            c.blit(&format!("{COMMON}ListFrame.tga"), 254., 121., 339., 418.);
+            c.blit(&format!("{ROOT}Magic/TopFrameXS.tga"), 337., 0., 256., 122.);
+            c.blit(&format!("{ROOT}Magic/xs.tga"), 5., 119., 248., 250.);
+        } else {
+            for (name, x, y, w, h) in [
+                ("ListFrame", 213., 125., 373., 394.),
+                ("Info", 10., 125., 190., 414.),
+                ("xs", 18., 128., 176., 242.),
+            ] {
+                c.blit(&format!("{ROOT}Magic/{name}.tga"), x, y, w, h);
+            }
         }
         for (i, (category, name)) in [
             (0, "Skill"),
@@ -1234,7 +1270,17 @@ impl Menu {
     }
 
     fn paint_formation(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
-        c.blit(&format!("{ROOT}Lineup/RoleFrame.tga"), 0., 0., 488., 110.);
+        if game.is_pal3a() {
+            c.blit(
+                &format!("{ROOT}Lineup/RoleFrame.tga"),
+                157.,
+                246.,
+                486.,
+                108.,
+            );
+        } else {
+            c.blit(&format!("{ROOT}Lineup/RoleFrame.tga"), 0., 0., 488., 110.);
+        }
         for (i, x) in [50., 136., 216., 296., 376.].iter().enumerate() {
             let role = game.member_role(i as i32);
             let over = role >= 0 && p.over(*x, 24., 55., 57.);
@@ -1253,20 +1299,30 @@ impl Menu {
                 )
             };
             c.blit(&format!("{ROOT}Lineup/{art}.tga"), *x, 24., 55., 57.);
+            if role >= 0 {
+                c.small_text(*x, 84., &format!("阵位 {}", game.formation_slot(role)));
+            }
             if self.button(420 + i as i32, over, p) {
                 self.role = role;
             }
         }
-        c.blit(&format!("{ROOT}Lineup/zhenlie.tga"), 100., 95., 42., 223.);
+        if game.is_pal3a() {
+            c.blit(&format!("{ROOT}Lineup/zhenlie.tga"), 0., 99., 81., 440.);
+        } else {
+            c.blit(&format!("{ROOT}Lineup/zhenlie.tga"), 100., 95., 42., 223.);
+        }
         paint_page_preview(c, game, 4);
         if self.role >= 0 {
-            c.menu_text(646., 76., role_name(self.role), false);
+            c.menu_text(646., 76., role_name(self.role, game.is_pal3a()), false);
             c.menu_text(
                 646.,
                 108.,
                 &format!("等级 {}", game.role_value(self.role, 0)),
                 false,
             );
+            if game.controlled_role() == self.role {
+                c.menu_text(646., 140., "领队", true);
+            }
         }
         c.menu_text(156., 494., "阵位与领队调整尚未接入", true);
     }
@@ -1346,6 +1402,55 @@ impl Menu {
         c.blit(&format!("{ROOT}JusticeBook/UnDw.tga"), 690., 368., 22., 36.);
         c.menu_text(156., 500., "图鉴记录尚未接入", true);
     }
+
+    fn paint_rwts(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        for (name, x, y, w, h) in [
+            ("tsk", 11., 2., 407., 540.),
+            ("xsk", 110., 55., 223., 172.),
+            ("tp1", 602., 3., 184., 64.),
+            ("tp2", 602., 483., 184., 64.),
+            ("rwdt", 444., 160., 16., 256.),
+            ("bk", 759., 0., 41., 549.),
+        ] {
+            c.blit(&format!("{ROOT}RWTS/{name}.tga"), x, y, w, h);
+        }
+        c.menu_text(450., 105., "人物图释", true);
+        for role in 0..5 {
+            let y = 110. + role as f64 * 40.;
+            let selected = self.role == role;
+            let over = p.over(130., y, 140., 32.);
+            c.menu_text(130., y + 8., role_name(role, true), selected);
+            if self.button(500 + role, over, p) {
+                self.role = role;
+            }
+        }
+        c.blit(
+            &format!(
+                "{ROOT}RWTS/rw{}.tga",
+                if p.over(444., 270., 302., 37.) { 1 } else { 0 }
+            ),
+            444.,
+            270.,
+            302.,
+            37.,
+        );
+        if (0..5).contains(&self.role) {
+            c.blit(
+                &format!("{COMMON}AttFrameHead{}.tga", self.role),
+                300.,
+                100.,
+                64.,
+                85.,
+            );
+            c.menu_text(300., 210., role_name(self.role, true), true);
+            c.menu_text(
+                300.,
+                250.,
+                &format!("等级 {}", game.role_value(self.role, 0)),
+                false,
+            );
+        }
+    }
 }
 
 fn elapsed(now: i32, last: i32) -> i64 {
@@ -1402,7 +1507,7 @@ fn paint_item_header(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, equipm
         64.,
         85.,
     );
-    c.small_text(118., 0., role_name(role));
+    c.small_text(118., 0., role_name(role, game.is_pal3a()));
     c.small_text(118., 22., &format!("等级 {}", game.role_value(role, 0)));
     c.small_text(118., 42., &format!("经验 {}", game.role_value(role, 1)));
     c.small_text(
@@ -1571,7 +1676,7 @@ fn paint_capabilities(c: &Canvas, game: &ComRc<IPal3MenuState>, role: i32, x: f6
         [x - 4., y - 4., x + 128., y + 116.],
         [0.02, 0.09, 0.10, 0.92],
     );
-    c.menu_text(x + 4., y + 2., role_name(role), true);
+    c.menu_text(x + 4., y + 2., role_name(role, game.is_pal3a()), true);
     for (i, label) in ["武", "防", "速", "运"].iter().enumerate() {
         c.menu_text(
             x + 8.,
@@ -1592,11 +1697,15 @@ pub(super) fn resource_fraction(current: i32, maximum: i32) -> f64 {
     }
 }
 
-fn role_name(role: i32) -> &'static str {
-    ["景天", "雪见", "龙葵", "紫萱", "长卿"]
-        .get(role as usize)
-        .copied()
-        .unwrap_or("")
+fn role_name(role: i32, pal3a: bool) -> &'static str {
+    (if pal3a {
+        ["南宫煌", "温慧", "王蓬絮", "星璇", "雷元戈"]
+    } else {
+        ["景天", "雪见", "龙葵", "紫萱", "长卿"]
+    })
+    .get(role as usize)
+    .copied()
+    .unwrap_or("")
 }
 
 #[cfg(test)]

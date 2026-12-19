@@ -99,9 +99,52 @@ pub struct ChestReward {
     pub role: i32,
     pub experience: i32,
     pub favor: i32,
+    pub pal3a_exp_percent: Option<i32>,
 }
 
 impl ChestState {
+    pub fn try_open_pal3a(
+        &mut self,
+        color: usize,
+        role: usize,
+        rng: &mut dyn FnMut() -> u16,
+    ) -> bool {
+        // PAL3A 0x432139: the first draw selects a dialogue variant, then
+        // separate threshold rolls choose opening, destruction, or retry.
+        rng();
+        let category = pal3a_chest_category(color, role);
+        if pal3a_chest_chance([100, 70, 0][category], rng) {
+            self.attempts = 0;
+            return true;
+        }
+        if pal3a_chest_chance([0, 10, 50][category], rng) {
+            self.attempts = 3;
+        } else {
+            self.attempts = 0;
+        }
+        false
+    }
+
+    pub fn pal3a_exp_percent(
+        &self,
+        color: usize,
+        role: usize,
+        rng: &mut dyn FnMut() -> u16,
+    ) -> i32 {
+        // PAL3A 0x432733: a dialogue draw precedes the reward-chance draw.
+        rng();
+        let category = pal3a_chest_category(color, role);
+        let chance = if role == 1 {
+            [100, 70, 40]
+        } else {
+            [80, 50, 20]
+        }[category];
+        if !pal3a_chest_chance(chance, rng) {
+            return 0;
+        }
+        (if role == 1 { [10, 5, 3] } else { [10, 5, 0] })[category]
+    }
+
     pub fn try_open(&mut self, color: usize, role: usize, roll: u16) -> bool {
         // Original 0x428ccb..0x428cf4 indexes the packed SCN color, not the model name.
         const THRESHOLDS: [[u16; 5]; 5] = [
@@ -130,8 +173,36 @@ impl ChestState {
             } else {
                 0
             },
+            pal3a_exp_percent: None,
         }
     }
+}
+
+fn pal3a_chest_category(color: usize, role: usize) -> usize {
+    const CATEGORIES: [[usize; 5]; 5] = [
+        [2, 0, 1, 1, 1],
+        [0, 1, 1, 1, 2],
+        [1, 1, 1, 2, 0],
+        [1, 1, 2, 0, 1],
+        [1, 2, 0, 1, 1],
+    ];
+    CATEGORIES
+        .get(color)
+        .and_then(|row| row.get(role))
+        .copied()
+        .unwrap_or(0)
+}
+
+fn pal3a_chest_chance(percent: i32, rng: &mut dyn FnMut() -> u16) -> bool {
+    if percent <= 0 {
+        return false;
+    }
+    if percent >= 100 {
+        return true;
+    }
+    // 0x43268c stores f32 before fistp; 10.24 maps percent to 1024.
+    let threshold = (percent as f32 * 10.24f32).round_ties_even() as u16;
+    rng() % 1024 < threshold
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1250,6 +1321,59 @@ impl Mechanism {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pal3a_chest_uses_native_role_color_thresholds_and_separate_outcomes() {
+        let mut chest = ChestState {
+            attempts: 0,
+            phase: ChestPhase::Closed,
+        };
+        assert_eq!(pal3a_chest_category(0, 0), 2);
+        assert_eq!(pal3a_chest_category(0, 1), 0);
+        assert_eq!(pal3a_chest_category(4, 1), 2);
+        let mut draws = std::collections::VecDeque::from([0, 511]);
+        assert!(!chest.try_open_pal3a(0, 0, &mut || draws.pop_front().unwrap()));
+        assert_eq!(chest.attempts, 3);
+        assert!(draws.is_empty());
+        let mut draws = std::collections::VecDeque::from([0, 512]);
+        assert!(!chest.try_open_pal3a(0, 0, &mut || draws.pop_front().unwrap()));
+        assert_eq!(chest.attempts, 0);
+        let mut draws = std::collections::VecDeque::from([0]);
+        assert!(chest.try_open_pal3a(0, 1, &mut || draws.pop_front().unwrap()));
+        assert!(draws.is_empty());
+        let mut draws = std::collections::VecDeque::from([0, 716]);
+        assert!(chest.try_open_pal3a(0, 2, &mut || draws.pop_front().unwrap()));
+        assert!(draws.is_empty());
+        let mut draws = std::collections::VecDeque::from([0, 717, 101]);
+        assert!(!chest.try_open_pal3a(0, 2, &mut || draws.pop_front().unwrap()));
+        assert_eq!(chest.attempts, 3);
+    }
+
+    #[test]
+    fn pal3a_chest_exp_chance_and_percent_follow_native_role_category() {
+        let chest = ChestState {
+            attempts: 0,
+            phase: ChestPhase::Closed,
+        };
+        let mut draws = std::collections::VecDeque::from([0]);
+        assert_eq!(
+            chest.pal3a_exp_percent(0, 1, &mut || draws.pop_front().unwrap()),
+            10
+        );
+        assert!(draws.is_empty());
+        let mut draws = std::collections::VecDeque::from([0, 409]);
+        assert_eq!(
+            chest.pal3a_exp_percent(0, 0, &mut || draws.pop_front().unwrap()),
+            0
+        );
+        assert!(draws.is_empty());
+        let mut draws = std::collections::VecDeque::from([0, 409]);
+        assert_eq!(
+            chest.pal3a_exp_percent(4, 1, &mut || draws.pop_front().unwrap()),
+            3
+        );
+        assert!(draws.is_empty());
+    }
 
     fn mechanism(kind: u16) -> Mechanism {
         Mechanism {

@@ -1,7 +1,4 @@
-use crate::{
-    GameType,
-    scripting::sce::{SceCommand, SceState},
-};
+use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
@@ -158,7 +155,7 @@ impl SceCommand for SceCommandFullRoleAtt {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             let data = state.asset_mgr().stats_data();
             if !state
                 .global_state_mut()
@@ -193,7 +190,7 @@ impl SceCommand for SceCommandFullTeamAtt {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             let data = state.asset_mgr().stats_data();
             state
                 .global_state_mut()
