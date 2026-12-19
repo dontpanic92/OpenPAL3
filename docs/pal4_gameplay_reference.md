@@ -9934,9 +9934,20 @@ Five fixtures match Rust row counts, selected coordinates, and final CRT
 state, including reversed ranges, equal ranges, and locked/unlocked ends.
 The locked last row skips center jitter and gradual range draws; non-gradual
 range still draws before that decision. Yaobow uses CRT arithmetic on a
-local seed until Thunder can draw at the native render-phase slot. The
-endpoint attachment adapter, unshipped nonzero sampling, process-wide
-draw order, and original-game visual comparison remain open.
+local seed until Thunder can draw at the native render-phase slot.
+
+All 47 shipped records set `Attr_Thunder_Local_Model`. In that mode
+`0x00649b90..0x00649c41` reads the source from the RenderWare world matrix
+and transforms the authored `Attr_Thunder_Target_{x,y,z}` through that
+same matrix. It ignores the target name, and `Attr_Thunder_Lock_Target`
+only affects ribbon generation, not endpoint resolution. A native fixture
+with different modeling and world matrices verified the source and endpoint
+with both lock values, substituting only the RenderWare point-transform
+dispatch. Yaobow uses the live composed object frame for this branch.
+Nonlocal Thunder can look up live group objects and has a different frame
+conversion; Yaobow currently only resolves static named targets there.
+That unshipped mode, nonzero sampling, process-wide draw order, and
+original-game visual comparison remain open.
 
 ### EFT SequenceAnim atlas playback
 

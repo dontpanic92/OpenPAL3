@@ -3125,8 +3125,11 @@ fn update_instance(
     for (obj_idx, obj_rt) in inst.objects.iter_mut().enumerate() {
         let def = &inst.effect.objects[obj_idx];
         let mut scale = obj_rt.cur_scale;
-        if matches!(&def.kind, EftObjectKind::DynamicStrip(_)) {
-            // 0x649450 saturates negative local axes before composing the parent frame.
+        if matches!(
+            &def.kind,
+            EftObjectKind::DynamicStrip(_) | EftObjectKind::Thunder(_)
+        ) {
+            // Both native frame setters saturate negative local scale axes.
             for axis in [&mut scale.x, &mut scale.y, &mut scale.z] {
                 if *axis < 0.0 {
                     *axis = 0.0;
@@ -3301,13 +3304,7 @@ fn update_instance(
                 );
             }
         } else if let EftObjectKind::Thunder(th) = &def.kind {
-            let end_world = resolve_thunder_end(
-                th,
-                &inst.effect.targets,
-                inst.anchor_pos,
-                inst.target_pos,
-                inst.yaw_rad,
-            );
+            let end_world = resolve_thunder_end(th, &inst.effect.targets, &object_frame);
             update_thunder_bolt_points(
                 &mut obj_rt.thunder_points,
                 &mut obj_rt.thunder_timer,
@@ -4963,30 +4960,14 @@ fn eye_facing_basis(
     (right, up)
 }
 
-fn resolve_thunder_end(
-    spec: &EftThunder,
-    targets: &[EftTarget],
-    anchor_pos: Vec3,
-    target_pos: Vec3,
-    yaw_rad: f32,
-) -> Vec3 {
-    if spec.lock_target {
-        return target_pos;
+fn resolve_thunder_end(spec: &EftThunder, targets: &[EftTarget], object_frame: &Mat44) -> Vec3 {
+    if spec.local_model {
+        return transform_particle_point(object_frame, vec3_from(spec.target));
     }
-    if !spec.target_name.is_empty() {
-        if let Some(t) = targets
-            .iter()
-            .find(|t| t.name.eq_ignore_ascii_case(&spec.target_name))
-        {
-            return transform_point(anchor_pos, yaw_rad, vec3_from(t.position));
-        }
-    }
-    let local_end = Vec3::new(
-        spec.position[0] + spec.target[0],
-        spec.position[1] + spec.target[1],
-        spec.position[2] + spec.target[2],
-    );
-    transform_point(anchor_pos, yaw_rad, local_end)
+    targets
+        .iter()
+        .find(|target| target.name == spec.target_name)
+        .map_or_else(Vec3::new_zeros, |target| vec3_from(target.position))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7434,6 +7415,7 @@ mod tests {
         let th = EftThunder {
             position: [0.0, 200.0, 0.0],
             target: [0.0, -200.0, 0.0],
+            local_model: true,
             fps: 20.0,
             size_gradual: true,
             min_range: 0.06,
@@ -7444,13 +7426,12 @@ mod tests {
             section_max_height: 0.2,
             ..Default::default()
         };
-        let end = resolve_thunder_end(
-            &th,
-            &[],
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 0.0, 0.0),
-            0.0,
+        let frame = particle_emitter_matrix(
+            vec3_from(th.position),
+            Vec3::new_zeros(),
+            Vec3::new(1.0, 1.0, 1.0),
         );
+        let end = resolve_thunder_end(&th, &[], &frame);
         assert!(end.y.abs() < 1e-3);
         let mut pts = Vec::new();
         let mut timer = 0.0;
@@ -7473,6 +7454,29 @@ mod tests {
         }
         assert!((pts[0][0].y - 200.0).abs() < 1e-3);
         assert!(pts[7][0].y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn thunder_local_endpoint_inherits_world_frame_and_ignores_name_and_lock() {
+        let mut frame = Mat44::new_identity();
+        frame[0] = [0.0, 0.0, 4.0, 100.0];
+        frame[1] = [0.0, 2.0, 0.0, 10.0];
+        frame[2] = [-3.0, 0.0, 0.0, 200.0];
+        let targets = [EftTarget {
+            name: "1".into(),
+            position: [999.0; 3],
+        }];
+        for lock_target in [false, true] {
+            let spec = EftThunder {
+                target: [5.0, -8.0, 3.0],
+                target_name: "1".into(),
+                local_model: true,
+                lock_target,
+                ..Default::default()
+            };
+            let end = resolve_thunder_end(&spec, &targets, &frame);
+            assert_eq!([end.x, end.y, end.z], [112.0, -6.0, 185.0]);
+        }
     }
 
     #[test]

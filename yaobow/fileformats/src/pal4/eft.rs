@@ -228,6 +228,7 @@ pub struct EftThunder {
     pub scale: [f32; 3],
     pub target: [f32; 3],
     pub target_name: String,
+    pub local_model: bool,
     pub lock_target: bool,
     pub fps: f32,
     pub min_range: f32,
@@ -714,8 +715,9 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             position: prop_vec3(node, "Attr_Thunder_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_Thunder_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_Thunder_Scale", [1.0; 3]),
-            target: prop_vec3(node, "Attr_Thunder_Target", [0.0, -100.0, 0.0]),
+            target: prop_vec3(node, "Attr_Thunder_Target", [0.0; 3]),
             target_name: prop_str(node, "Attr_Thunder_Target_Name"),
+            local_model: prop_i32(node, "Attr_Thunder_Local_Model", 0) > 0,
             lock_target: prop_i32(node, "Attr_Thunder_Lock_Target", 0) > 0,
             fps: prop_f32(node, "Attr_Thunder_Fps", 0.0),
             min_range: prop_f32(node, "Attr_Thunder_MinRange", 0.0),
@@ -1361,6 +1363,7 @@ mod tests {
     fn decode_thunder_keeps_reversed_ranges_and_positive_gradual_flags() {
         let mut properties = vec![
             integer("Attr_Thunder_Lock_Target", -1),
+            integer("Attr_Thunder_Local_Model", 1),
             integer("Attr_Thunder_Size_Gradual", 1),
             integer("Attr_Thunder_Range_Gradual", 2),
         ];
@@ -1389,7 +1392,13 @@ mod tests {
             [thunder.section_min_height, thunder.section_max_height],
             [0.1, 0.2]
         );
-        assert!(thunder.size_gradual && thunder.range_gradual && !thunder.lock_target);
+        assert!(
+            thunder.local_model
+                && thunder.size_gradual
+                && thunder.range_gradual
+                && !thunder.lock_target
+        );
+        assert_eq!(thunder.target, [0.0; 3]);
     }
 
     #[test]
