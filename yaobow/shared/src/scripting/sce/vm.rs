@@ -1173,8 +1173,7 @@ impl SceProcContext {
                 nop_command!(self, Caption, string, i32)
             }
             87 => {
-                // OpenDoor
-                nop_command!(self, OpenDoor, i32)
+                command!(self, SceCommandOpenDoor, id: i32)
             }
             88 => {
                 // HY_Mode
@@ -1617,6 +1616,64 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn open_door_decodes_one_object_operand_for_both_titles() {
+        for pal3a in [false, true] {
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "door".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "door".into(),
+                        local_vars: vec![],
+                        inst: vec![87, 0, 0, 0, 3, 0, 0, 0, 25, 0, 0, 0],
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            let command = context.decode_next_cmd(pal3a).unwrap();
+            assert_eq!(command.debug(), "SceCommandOpenDoor { id: 3, attached: false }");
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, 8);
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandTeam { open: true, advanced: false, waits: [], camera: None }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_open_door_decodes_for_both_titles() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        for (variable, pal3a, path, proc, offset, id) in [
+            ("PAL3_ASSET_PATH", false, "/scene/q01/Q01.sce", 369, 32, 4),
+            ("PAL3A_ASSET_PATH", true, "/scene/sce/Sce/q10.sce", 1001, 70, 1),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+            let sce = Rc::new(sce_load_from_file(&vfs, path));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            context.program_counter = offset;
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                format!("SceCommandOpenDoor {{ id: {id}, attached: false }}")
+            );
+        }
+    }
 
     #[test]
     fn switch_to_menu_decodes_without_operands_for_both_titles() {

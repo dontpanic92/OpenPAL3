@@ -630,6 +630,35 @@ pub(in super::super) fn set_animation_time(entity: &ComRc<IEntity>, time: f32) {
     }
 }
 
+pub(in super::super) fn restart_once(entity: &ComRc<IEntity>) -> Option<bool> {
+    entity.get_component(ICvdModel::uuid())?;
+    fn restart(entity: &ComRc<IEntity>) {
+        for child in entity.children() {
+            if let Some(component) = child.get_component(ICvdModel::uuid()) {
+                let component = component.inner::<CvdModelComponent>();
+                component.playback.set(Playback::Once);
+                component.playback_rate.set(2.);
+                component.playback_time.set(0.);
+                component.set_time(0., 0.);
+            }
+            restart(&child);
+        }
+    }
+    restart(entity);
+    Some(animation_duration(entity) > 0.)
+}
+
+pub(in super::super) fn animation_finished(entity: &ComRc<IEntity>) -> bool {
+    entity
+        .get_component(ICvdModel::uuid())
+        .is_none_or(|component| {
+            let component = component.inner::<CvdModelComponent>();
+            let duration = f64::from(component.duration());
+            duration <= 0. || component.playback_time.get() >= duration
+        })
+        && entity.children().iter().all(animation_finished)
+}
+
 pub(super) fn configure_scene_playback(entity: &ComRc<IEntity>, node_type: u16, mode: i32) {
     // PAL3unpacked.exe 0x424052 startup pause table and 0x4242e4 loop limit.
     let playback = if matches!(
@@ -1574,6 +1603,56 @@ mod animation_tests {
         assert_eq!(root.transform().borrow().position().x, 50.);
         assert_eq!(root.transform().borrow().position().y, 60.);
         assert_eq!(root.transform().borrow().position().z, 70.);
+        root.unload();
+    }
+
+    #[test]
+    fn scripted_open_door_restarts_all_cvd_children_once_at_twice_native_speed() {
+        let root = CoreEntity::create("door".into(), true);
+        let short = playback_node(2.);
+        let long = playback_node(5.);
+        root.attach(short.clone());
+        root.attach(long.clone());
+        assert_eq!(restart_once(&root), None);
+        root.add_component(
+            ICvdModel::uuid(),
+            ComRc::from_object(CvdModelComponent::new(
+                root.clone(),
+                Rc::new(super::super::mechanism_tests::UnusedFactory),
+            )),
+        );
+        configure_scene_playback(&root, 4, 0);
+        root.load();
+        assert_eq!(restart_once(&root), Some(true));
+        assert!(!animation_finished(&root));
+        root.update(0.75);
+        assert_mesh_offset(&short, 7.5);
+        assert_mesh_offset(&long, 3.);
+        assert!(!animation_finished(&root));
+        root.update(1.75);
+        assert!(animation_finished(&root));
+        assert_eq!(
+            short
+                .get_component(ICvdModel::uuid())
+                .unwrap()
+                .inner::<CvdModelComponent>()
+                .playback_time
+                .get(),
+            2.
+        );
+        assert_eq!(
+            long
+                .get_component(ICvdModel::uuid())
+                .unwrap()
+                .inner::<CvdModelComponent>()
+                .playback_time
+                .get(),
+            5.
+        );
+        root.update(3.);
+        assert!(animation_finished(&root));
+        assert_eq!(restart_once(&root), Some(true));
+        assert!(!animation_finished(&root));
         root.unload();
     }
 

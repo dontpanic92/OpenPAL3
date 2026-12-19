@@ -581,6 +581,10 @@ instructions (including `i32::MIN` remaining negative).
 `Switch2Menu` (147) now opens the in-game status menu in both titles without
 waiting or resetting an already-open menu. Native PAL3 selects UI mode 4
 (`0x438a20`); PAL3A selects mode 3 with argument `-1` (`0x440dd6`).
+`OpenDoor` (87) now restarts CVD scene-object playback once at 2× speed,
+waits for all animated parts to finish, and plays the native authored or
+node-type sound. PAL3 and PAL3A share the door lifecycle; PAL3A's node-12
+sound variants and node-22 sound retain their native title-specific mapping.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

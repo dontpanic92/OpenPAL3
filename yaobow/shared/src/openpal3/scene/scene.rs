@@ -4302,6 +4302,26 @@ impl ScnScene {
             .cloned()
     }
 
+    pub(crate) fn open_door(&self, id: i32) -> Option<(ComRc<IEntity>, bool, Option<String>)> {
+        let entity = self.get_root_object(id)?;
+        let animated = cvd_entity::restart_once(&entity)?;
+        let sound = self
+            .scn_file
+            .nodes
+            .iter()
+            .find(|node| i32::from(node.index) == id)
+            .and_then(|node| node.open_door_sound(self.asset_mgr.game()));
+        Some((entity, animated, sound))
+    }
+
+    pub(crate) fn door_animation_finished(entity: &ComRc<IEntity>) -> bool {
+        cvd_entity::animation_finished(entity)
+    }
+
+    pub(crate) fn finish_door_animation(entity: &ComRc<IEntity>) {
+        cvd_entity::set_animation_time(entity, cvd_entity::animation_duration(entity));
+    }
+
     pub fn get_role_entity(&self, id: i32) -> Option<ComRc<IEntity>> {
         let pos = self
             .scene

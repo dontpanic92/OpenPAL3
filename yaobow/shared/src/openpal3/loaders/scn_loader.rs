@@ -1,5 +1,6 @@
 use byteorder::{LittleEndian, ReadBytesExt};
 use common::read_ext::ReadExt;
+use encoding::Encoding;
 use mini_fs::{MiniFs, StoreExt};
 use radiance::math::Vec3;
 use serde::Serialize;
@@ -44,10 +45,72 @@ pub struct ScnNode {
 }
 
 impl ScnNode {
+    pub(crate) fn open_door_sound(&self, game: GameType) -> Option<String> {
+        let bytes: Vec<_> = self
+            .dw184
+            .iter()
+            .skip(1)
+            .take(4)
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let end = bytes
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(bytes.len());
+        if end != 0 {
+            match encoding::all::GBK.decode(&bytes[..end], encoding::DecoderTrap::Strict) {
+                Ok(sound) => return Some(sound),
+                Err(error) => log::warn!(
+                    "PAL3 OpenDoor sound override invalid for object {}: {error}",
+                    self.index
+                ),
+            }
+        }
+        let variant = if game == GameType::PAL3A && self.node_type == 12 {
+            f32::from_bits(self.ladder_nav_coord1.0 as u32) as i32
+        } else {
+            self.ladder_nav_coord1.0
+        };
+        Self::native_open_door_sound(game, self.node_type, variant).map(str::to_owned)
+    }
+
     pub(crate) fn pal3a_moving_floor_initial_pass(&self) -> bool {
         self.b49
             .get(..4)
             .is_some_and(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.)
+    }
+
+    fn native_open_door_sound(game: GameType, kind: u16, variant: i32) -> Option<&'static str> {
+        match kind {
+            3 | 4 => Some("wg006"),
+            6 => Some("wg007"),
+            7 => Some("wg004"),
+            11 => Some("We025"),
+            12 => match (game, variant) {
+                (GameType::PAL3A, 1) => Some("We029"),
+                (GameType::PAL3A, 2) => Some("We030"),
+                (GameType::PAL3A, 3) => Some("We027"),
+                (GameType::PAL3A, 4) => Some("We028"),
+                (_, 0) => Some("We026"),
+                (_, 1) => Some("We027"),
+                (_, 2) => Some("We028"),
+                (_, 3) => Some("We029"),
+                (_, 4) => Some("We030"),
+                _ => None,
+            },
+            13 => Some("Wb002"),
+            19 => Some("Wg001"),
+            22 if game == GameType::PAL3A => Some("Wg029"),
+            22 | 29 | 30 | 34 => Some("Wg005"),
+            26 => Some("wa004"),
+            28 => Some("wg010"),
+            31 => Some("Wc007"),
+            32 => Some("WG008"),
+            36 => Some("wg009"),
+            39 => Some("wc014"),
+            41 => Some("wg011"),
+            _ => None,
+        }
     }
 
     fn special_effect_parameter(&self, game: GameType, class: u8) -> Option<i32> {
@@ -454,6 +517,60 @@ mod tests {
         data[0x4c..0x50].copy_from_slice(&substate.to_le_bytes());
         data[0x58..0x5c].copy_from_slice(&parameter.to_le_bytes());
         read_scn_node(&mut Cursor::new(data), GameType::PAL3)
+    }
+
+    #[test]
+    fn open_door_sounds_use_native_title_variants_and_authored_override() {
+        for game in [GameType::PAL3, GameType::PAL3A] {
+            assert_eq!(
+                navigation_node(4, 0, 0, 0, 0).open_door_sound(game).as_deref(),
+                Some("wg006")
+            );
+            assert_eq!(
+                navigation_node(28, 0, 0, 0, 0).open_door_sound(game).as_deref(),
+                Some("wg010")
+            );
+            assert_eq!(
+                navigation_node(99, 0, 0, 0, 0).open_door_sound(game),
+                None
+            );
+            let mut node = navigation_node(4, 0, 0, 0, 0);
+            node.dw184[1] = u32::from_le_bytes(*b"test");
+            node.dw184[2] = u32::from_le_bytes(*b"123\0");
+            assert_eq!(node.open_door_sound(game).as_deref(), Some("test123"));
+        }
+        assert_eq!(
+            navigation_node(22, 0, 0, 0, 0)
+                .open_door_sound(GameType::PAL3A)
+                .as_deref(),
+            Some("Wg029")
+        );
+        assert_eq!(
+            navigation_node(22, 0, 0, 0, 0)
+                .open_door_sound(GameType::PAL3)
+                .as_deref(),
+            Some("Wg005")
+        );
+        for (variant, pal3, pal3a) in [
+            (0, "We026", "We026"),
+            (1, "We027", "We029"),
+            (2, "We028", "We030"),
+            (3, "We029", "We027"),
+            (4, "We030", "We028"),
+        ] {
+            assert_eq!(
+                navigation_node(12, variant, 0, 0, 0)
+                    .open_door_sound(GameType::PAL3)
+                    .as_deref(),
+                Some(pal3)
+            );
+            assert_eq!(
+                navigation_node(12, (variant as f32).to_bits() as i32, 0, 0, 0)
+                    .open_door_sound(GameType::PAL3A)
+                    .as_deref(),
+                Some(pal3a)
+            );
+        }
     }
 
     #[test]
