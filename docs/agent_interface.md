@@ -530,6 +530,13 @@ and unoccupied cells with live clearance of at least 2 whose raw floor differs
 from the current logical Y by more than 28 units. Exactly 28 is accepted.
 This extra check does not apply to PAL3 or replace the later height guard.
 
+Live frame-stepped runs in PAL3 M01/1 and PAL3A M18/2 matched the expected
+planar displacement at 1/120, 1/60, and 1/30 seconds. Opposing arrows
+resolved to Right and Up, a fresh diagonal kept run speed, and a 125 ms
+step traveled 18 units rather than 25. On release the actor stayed put
+while the camera followed. Both original keyboard replay fixtures also
+passed against the shared input policy.
+
 PAL3A also has a kind-49 occupied-cell branch. If the raw floor is
 above the actor, it checks that upward difference; otherwise it checks the
 absolute distance to the object's floor (`0x42a9fa`). Exactly 25 is accepted
@@ -589,6 +596,10 @@ rectangle trigger. Ordinary unlinked rectangle triggers are unchanged.
 Live M18/2 verification covered node 19 → floors 18 and 33. Both moved
 245 units and flipped clearance; a disposable reload retained their lowered
 positions and the spent trigger while restoring authored clearance.
+Live M18/1 also verified this on layer 1: Right contacted node 10 and
+dispatched procedure 1304. Floor 2 dropped 145 units and closed. Reload
+kept the layer, lowered floor, and spent trigger while restoring authored
+clearance. Arrows and camera follow resumed without movement after release.
 
 The PAL3A kind-27 manual switch cutaway is scoped to the authored kind-49
 links in M05/3 and M21/1 (`0x428bc8`, `0x42905a`, `0x42922f`). The switch uses
@@ -599,7 +610,10 @@ seconds; the floor can still be moving at release. The shipped M21/1 scene
 test starts with manual interaction. Live M05/3 verified F, the cutaway's
 input lock, arrow movement and camera follow after release, and restoration
 of the switch and floor in a disposable save. A second F after reload reversed
-the restored floor. Stationary rider behavior remains unverified.
+the restored floor. A staged M05/3 idle actor did not ride the moving floor,
+as described above. M21/1's switch and floor are covered by scene-level
+tests; the shipped PAL3A archives contain its scene data but no `m21.sce`,
+so a staged M21/1 adventure save cannot load through the normal script path.
 
 Ordinary layer switches pair NAV rectangles by slot, project to the closest
 destination cell, and test the actor's facing, not the requested arrow
@@ -609,6 +623,11 @@ velocity (`0x4121f3` / `0x410423`), so an idle, previously controlled
 actor can finish the handoff. A control lock or a different controlled
 actor clears Yaobow's ground-control state. Follow uses the new floor
 in the same frame.
+
+Live PAL3A M10/1 crossed paired rectangle slot 5 in both directions:
+Left+Up transferred from layer 0 to layer 1, and Right+Down returned
+after a fresh upper-layer reload. Both crossings landed at the projected
+NAV cell centers, with camera follow and no release drift or layer bounce.
 
 PAL3 and PAL3A share the preset orbit, 20-unit follow radius with gain 4.6,
 and eased field yaw on A/D. Their ordinary camera updates are `0x41c280`
@@ -702,12 +721,32 @@ role (`0x441606`). Both set adventure input only for operand 1
 play, arrows walked onto plate 4 without F, procedure 1301 moved platform
 6 by `(625, 0, 8.3)`, and arrows and camera follow resumed afterward.
 A disposable save/reload preserved the moved platform and spent plate.
+Live arrows also activated plates 11, 13, and 17 on one disposable save
+lineage. Platforms 10, 15, and 19 reached the endpoints encoded by
+procedures 1302–1304, and arrows and camera follow resumed after each
+procedure. After staging that save at the M18/1 upper approach, the
+collapse and reload preserved all three M07 platform poses, the spent
+plates, and inventory.
 
 PAL3 kind 42 is not the kind-28 timed hazard. A successful manual approach
 reaches object work state 1 (`0x42995f`), clears the current dialog, and
 opens overlay mode 7 (`0x4a4fc0`). Its selection callback leads through
-`0x4b2750` to PAL3 save-slot lookup. A cloud-like effect alone is not
-evidence that a node inflicts poison or can be dispelled.
+`0x4b2750` to PAL3 save-slot lookup. All 94 shipped PAL3 kind-42 records
+use `+2`, including M01/1 nodes 23/24; all 156 PAL3A records use `+`.
+These are save points, not poison or dispel targets.
+
+PAL3A mode-1 dispatch (`0x42a053`) first checks readiness, current layer,
+distance strictly below 600, and a path predicate (`0x42e593`). It queues
+an approach stopping 48 units short, task 19, then work state 1. Task 19
+(`0x4314bd`) rejects when the native transform distance to the flattened
+target, minus half the larger horizontal box extent, exceeds 108. A rejection
+clears queued work and displays `outdist`. Acceptance publishes work state 1;
+the object update (`0x42c840`) clears it and opens window 4, overlay mode 6.
+Slot confirmation reaches the save writer (`0x49fad5` → `0x4a24f4` →
+`0x522a3f`). Bounded native replay verified the inclusive completion cutoff,
+queue disposal, and overlay state with model bounds and UI calls supplied.
+This identifies the original behavior; it does not add an in-game save
+overlay to Yaobow.
 
 **Terrain poison.** PAL3
 `0x41ec01` and PAL3A `0x41c880` read byte 5 of the controlled actor's
@@ -741,8 +780,24 @@ Both originals tint all three field HUD portrait variants, not the HP
 gauge or a poison badge (PAL3 `0x45224c`; PAL3A `0x45855b`). Modes 0, 2,
 and 3 use RGB `52b66b`, `399aad`, and `de7531`. Below 25% HP, PAL3 divides
 red by four and green and blue by five; PAL3A multiplies each channel by
-0.6 and truncates. Yaobow matches both rules. The equipment-immunity path
-and PAL3A's battle handoff remain to be verified.
+0.6 and truncates. Yaobow matches both rules and uses the native pickup
+text presentation for the localized `p0`/`p2`/`p3` notices from
+`lang.txt`. Reentering the active mode does not repeat the notice.
+
+Native replay of `0x410470` (PAL3) and `0x40f0c2` (PAL3A) confirms that
+a nonzero field byte 25 suppresses the character's poison mark and
+notice, but the active terrain damage still starts. The original single-
+and party-target adventure item paths copy the low byte of item condition
+25 into that field (`PAL3 0x49e222`/`0x49e360`, `PAL3A 0x498022`/`0x49813b`).
+Of 408 PAL3 and 501 PAL3A shipped item records, only PAL3 ornament 8152
+and PAL3A ornaments 8147/8158 have a nonzero condition 25; none are
+usable through those item paths. Menu equipment installation instead
+recalculates stats (`0x46a845` → `0x40be80`, `0x46c41f` → `0x40b99c`).
+Native replay with those ornaments in either accessory slot left the
+field record unchanged, so Yaobow does not grant field immunity from
+equipping them. PAL3A battle entry (`0x4df2ff`)
+and settlement (`0x4df791`) both use a separate combat flag record;
+native replay confirmed that neither depends on nor alters the terrain mark.
 
 Shipped PAL3 fixtures include M06/3 `(74,139)` for tag 10, M18/1
 `(149,286)` for tag 6, and M20/1 `(153,211)` for tag 13 (layer 0,
@@ -752,7 +807,8 @@ the same activation and tick logic.
 In live PAL3 M06/3, a Right-arrow approach reduced the leader from 88
 to 44 HP; staying still then cost 1 HP. Reloading the earlier active
 save restored 44 HP without firing the first hit again. Frame readback
-also confirmed the green mode-0 portrait tint on that route.
+also confirmed the green mode-0 portrait tint and localized pickup-style
+poison notice on that route.
 
 ### PAL3 / PAL3A adventure jump reference
 
@@ -767,10 +823,11 @@ agent saves return 409 during traversal.
   live occupancy slot under the actor must be kind 44 in either game; PAL3
   also accepts kind 38 (`0x41ee60` versus PAL3A `0x41cae9`). A separate runtime
   override bypasses the zone gate and the landing ray, but not the pointer or
-  layer checks. Neither original's main executable has a verified gameplay path
-  that turns the override on; PAL3A's subgame code only clears and restores
-  it (`0x515f65`, `0x5160e9`, `0x516219`). PAL3 M01/1 and PAL3A M16/3
-  both contain authored kind-44 zones.
+  layer checks. Both override bytes start at zero. PAL3 has two direct
+  readers and no direct writer; PAL3A's only direct writes are a subgame
+  clear (`0x515f70`) and two restores (`0x5160e9`, `0x516219`). With no
+  verified gameplay path that sets the flag, Yaobow leaves it unwired.
+  PAL3 M01/1 and PAL3A M16/3 both contain authored kind-44 zones.
 - **Landing:** Setup (`PAL3 0x414a30`, `PAL3A 0x412832`) caps the requested
   **3D displacement** to 168 units before sampling the landing surface.
   Picking uphill or downhill therefore shortens horizontal reach even when
@@ -795,6 +852,12 @@ agent saves return 409 during traversal.
   the landing animation at 2x before returning control (`PAL3 0x415a55`,
   `PAL3A 0x4135f4`). This is separate from opcode 74 scripted climbing.
 
+  PAL3A registers opcode 74, but no installed script uses it. The original
+  descriptor initializer (`0x43b569`) and operand reader (`0x43ce3b`),
+  with command dispatch disabled, checked instruction boundaries in all
+  316 candidate procedures across 34 SCE files (1,960 procedures total).
+  Apparent opcode matches in raw bytes were operands, not climbs.
+
 ### PAL3 M15 carry platforms
 
 Walk onto a kind-40 platform to board; `F` is not needed. The original
@@ -806,8 +869,24 @@ pose during the ride. The original keeps source-layer occupancy until the
 ride finishes, and occupied kind-40 cells sample the live deck height.
 The ride callback (`0x42f542`) reads the controlled actor on every tick.
 If control changes mid-ride, the next pose write goes to the new leader;
-the old one stops following. Native replay and the shipped M15/C1 fixture
-exercise a staged handoff during the ride, not a player-facing switch route.
+the old one stops following. Both boarding and dismount issue straight work
+to the leader at task start (`0x42ee39`). Their update callback (`0x42f5b5`)
+polls the current leader and retires the walk if an incoming idle actor
+has no work4. A staged change during boarding advances to the ride without
+moving either actor that tick; during dismount it releases input and leaves
+the settled platform in place. Native replay and shipped M15/C1 fixtures
+cover staged idle replacements in all three phases.
+
+The original queues input disable before boarding and enable after dismount.
+Task 8 (`0x42ec7e` → `0x41e720`) changes the adventure input counter, which
+the keyboard dispatcher checks before its leader-cycle branch (`0x41d9ae`
+before `0x41dc06`). Native replay reached the switch branch with input
+enabled, but not during the carry lock. The ordinary leader setter
+(`0x40e5f0` → `0x4181e0` → `0x4142e0`) clears the incoming actor's work4
+and velocity before assigning control. Both setter branches did so with
+work4 preseeded; preserving that work across a normal leader change is
+not expected. These checks do not imply a shipped scripted interruption.
+
 Both kind-40 walks pass `(0, 0)` to `0x42cb70`: per-step walkability and ground
 updates in the type-2 task are disabled, but work4 still validates and samples
 the final snap. On M15/A, the upper dismount starts outside the destination NAV
@@ -832,6 +911,16 @@ layer states. A live M15/C1 run saved after the ascent, loaded a separate
 lower-layer save, then reloaded the upper save and rode back down.
 No kind-40 nodes were found in the shipped PAL3A scene data.
 
+A disposable PAL3 save lineage also linked M11/1, M15/C1, and M06/3.
+Frame-stepped arrows crossed the M11/1 layer boundary with camera follow
+and no drift or layer bounce after reload. The M15/C1 ascent rejected
+saving in motion and restored the upper deck after loading a lower save.
+Entering poison with Right in M06/3 showed the notice and portrait tint,
+dealt the first hit and a stationary repeat, and restored the active
+effect without a second first hit. The final save retained the upper
+deck state, prior M01 mechanisms, and inventory. Scene approaches were
+staged in disposable save copies.
+
 ### PAL3 pressure plates and linked bridges
 
 PAL3 kind-29 pressure plates use the same mode-0 live NAV contact dispatch
@@ -845,9 +934,13 @@ No kind-29 records were found in the shipped PAL3A scene data.
 
 The shipped M01/1 regression checks weight rejection, contact activation,
 and deployment of bridge 11; the M01/M10 geometry fixtures check the
-deployed bridge connects to the bank. A live M01/1 run walked onto plate
-10 with arrow input and verified completed bridge deployment in an
-isolated save.
+deployed bridge connects to the bank. In a single isolated M01/1 adventure,
+`F` opened chest 14 and granted its five items exactly once, then arrow
+contact on plate 10 deployed bridge 11. Stick input crossed the deck and
+stopped on release; after saving and reloading on the west bank, it crossed
+back with the camera following. A right-click jump in the same adventure
+rejected an airborne save and restored arrow control after landing. The
+harness staged the approaches with teleports, not a continuous walkthrough.
 
 ### Experimental PAL3 story combat
 

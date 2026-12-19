@@ -1758,11 +1758,18 @@ impl AdventureDirectorProps {
         };
         let layer = controller.inner::<RoleController>().nav_layer();
         let position = entity.transform().borrow().position();
-        if let Some(terrain) = scene.field_terrain_at_position(layer, &position) {
-            self.sce_vm
-                .global_state_mut()
-                .persistent_state_mut()
-                .arm_field_poison(terrain, position);
+        let Some(terrain) = scene.field_terrain_at_position(layer, &position) else {
+            return;
+        };
+        let mode = self
+            .sce_vm
+            .global_state_mut()
+            .persistent_state_mut()
+            .arm_field_poison(terrain, position);
+        if let Some(mode) = mode
+            && let Some(notice) = self.sce_vm.state().asset_mgr().field_poison_notice(mode)
+        {
+            self.sce_vm.state_mut().show_reward_notices(vec![notice]);
         }
     }
 

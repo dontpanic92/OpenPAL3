@@ -6870,10 +6870,10 @@ fn shipped_field_poison_tiles_apply_all_three_native_damage_modes() {
         Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
     ));
     let data = assets.stats_data();
-    for (map, block, x, z, tag, hp_after_first, hp_after_repeat, remedy) in [
-        ("m06", "3", 74.5, 139.5, 10, 37, 36, 6227),
-        ("m18", "1", 149.5, 286.5, 6, 15, 1, 6226),
-        ("m20", "1", 153.5, 211.5, 13, 69, 63, 6225),
+    for (map, block, x, z, tag, hp_after_first, hp_after_repeat, remedy, notice) in [
+        ("m06", "3", 74.5, 139.5, 10, 37, 36, 6227, "中风毒"),
+        ("m18", "1", 149.5, 286.5, 6, 15, 1, 6226, "中水毒"),
+        ("m20", "1", 153.5, 211.5, 13, 69, 63, 6225, "中火毒"),
     ] {
         let root = assets.load_scn(map, block);
         let component = root
@@ -6903,7 +6903,9 @@ fn shipped_field_poison_tiles_apply_all_three_native_damage_modes() {
             &data,
         );
         state.stats_mut().set_resource(0, Resource::Hp, 75, &data);
-        state.arm_field_poison(terrain, pos);
+        let mode = state.arm_field_poison(terrain, pos).unwrap();
+        assert_eq!(assets.field_poison_notice(mode).as_deref(), Some(notice));
+        assert!(state.arm_field_poison(terrain, pos).is_none());
         assert_eq!(
             state.tick_field_poison(pos, 0.1, &data),
             Some((hp_after_first - 75, true))
@@ -9074,6 +9076,82 @@ fn shipped_m15_carry_ride_tracks_a_changed_controlled_role() {
     assert_eq!(controller.inner::<super::RoleController>().nav_layer(), 1);
     assert!(!scene.mechanism_input_locked());
     assert!(Vec3::sub(&player.transform().borrow().position(), &before).norm() < 0.001);
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_m15_carry_idle_role_change_retires_board_and_exit_walks() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let root = assets.load_scn("m15", "c1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let platform = scene.get_root_object(37).unwrap();
+    let deck = || platform.transform().borrow().position();
+    let start = deck();
+    let player = scene.get_role_entity(0).unwrap();
+    let next = scene.get_role_entity(1).unwrap();
+    for role in [&player, &next] {
+        let controller = super::RoleController::get_role_controller(role.clone()).unwrap();
+        let controller = controller.inner::<super::RoleController>();
+        controller.set_active(true);
+        controller.set_nav_layer(0);
+        role.load();
+    }
+
+    let origin = scene.nav_origin(0).unwrap();
+    let x = ((start.x - origin.x) / 12.) as i32;
+    let z = ((start.z - origin.z) / 12.) as i32;
+    let contact = {
+        let nav = scene.script_mutable_navigation().unwrap();
+        let grid = nav.grid(0).unwrap();
+        let slot = grid.object_at((x, z)).unwrap();
+        (x - 4..=x + 4)
+            .find(|&col| (col - x).abs() >= 2 && grid.object_at((col, z)) == Some(slot))
+            .unwrap()
+    };
+    let source = scene.nav().role_grid_position(0, (contact, z)).unwrap();
+    let source = Vec3::new(source.x, start.y, source.z);
+    player.transform().borrow_mut().set_position(&source);
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+    scene.update_mechanisms(1. / 60.);
+    assert!(scene.mechanism_input_locked());
+    let before_board_switch = player.transform().borrow().position();
+    let before_ride = next.transform().borrow().position();
+
+    scene.set_mechanism_player(Some((next.clone(), 0)));
+    scene.update_mechanisms(1. / 60.);
+    let assert_position = |actual: Vec3, expected: Vec3| {
+        assert!(
+            Vec3::sub(&actual, &expected).norm() < 0.001,
+            "{actual:?} != {expected:?}"
+        );
+    };
+    assert_position(player.transform().borrow().position(), before_board_switch);
+    assert_position(next.transform().borrow().position(), before_ride);
+    assert_position(deck(), start);
+    scene.update_mechanisms(8.);
+    let top = deck();
+    assert!(top.y > start.y + 100.);
+    assert_position(next.transform().borrow().position(), top);
+    let controller = super::RoleController::get_role_controller(next.clone()).unwrap();
+    assert_eq!(controller.inner::<super::RoleController>().nav_layer(), 1);
+    assert!(scene.mechanism_input_locked());
+
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+    scene.update_mechanisms(1. / 60.);
+    assert!(!scene.mechanism_input_locked());
+    assert_position(player.transform().borrow().position(), before_board_switch);
+    assert_position(next.transform().borrow().position(), top);
 }
 
 #[test]

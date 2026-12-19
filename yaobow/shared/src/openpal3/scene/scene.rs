@@ -4001,11 +4001,23 @@ impl ScnScene {
         let Some(carry) = work.as_mut() else {
             return;
         };
-        // The native ride callback resolves the controlled actor on every tick.
-        if matches!(carry.phase, CarryPhase::Ride)
-            && let Some((player, _)) = self.mechanism_player.borrow().as_ref()
+        if let Some((player, _)) = self.mechanism_player.borrow().as_ref()
+            && player.ptr_value() != carry.player.ptr_value()
         {
             carry.player = player.clone();
+            // A type-2 walk belongs to the actor that started it. The native
+            // callback polls the current leader and retires if it has no work4.
+            match carry.phase {
+                CarryPhase::Board(_) => {
+                    carry.phase = CarryPhase::Ride;
+                    return;
+                }
+                CarryPhase::Exit(_) => {
+                    *work = None;
+                    return;
+                }
+                CarryPhase::Ride => {}
+            }
         }
         let node = &self.scn_file.nodes[carry.slot];
         let Some(owner) = RoleController::get_role_controller(carry.player.clone()) else {

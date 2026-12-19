@@ -277,19 +277,19 @@ impl PersistentState {
         }
     }
 
-    pub(crate) fn arm_field_poison(&mut self, terrain: u8, position: Vec3) {
+    pub(crate) fn arm_field_poison(&mut self, terrain: u8, position: Vec3) -> Option<FieldPoisonMode> {
         let mode = match terrain {
             10 => FieldPoisonMode::HalfCurrentThenOne,
             6 => FieldPoisonMode::HalfMaximum,
             13 => FieldPoisonMode::FivePercent,
-            _ => return,
+            _ => return None,
         };
         if self
             .field_poison
             .as_ref()
             .is_some_and(|poison| poison.mode == mode)
         {
-            return;
+            return None;
         }
         self.stats
             .set_field_poison(self.role_controlled, Some(mode));
@@ -300,6 +300,7 @@ impl PersistentState {
             elapsed: 0.,
             first_hit: true,
         });
+        Some(mode)
     }
 
     pub(crate) fn has_field_poison(&self) -> bool {

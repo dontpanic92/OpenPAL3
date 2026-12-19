@@ -31,6 +31,7 @@ use super::scene::ScnScene;
 use super::scene::create_cvd_entity_from_open_file;
 use super::scene::create_mv3_animation_from_open_file;
 use super::scene::create_mv3_entity;
+use super::states::stats::FieldPoisonMode;
 
 // gbGfxManager's default ambient in both PAL3 and PAL3A.
 const PAL3_SCENE_AMBIENT: [f32; 3] = [0.2; 3];
@@ -132,6 +133,26 @@ impl AssetManager {
                 Rc::new(names)
             })
             .clone()
+    }
+
+    pub(crate) fn field_poison_notice(&self, mode: FieldPoisonMode) -> Option<String> {
+        let key = match mode {
+            FieldPoisonMode::HalfCurrentThenOne => "p0",
+            FieldPoisonMode::HalfMaximum => "p2",
+            FieldPoisonMode::FivePercent => "p3",
+        };
+        let text = self
+            .vfs
+            .read_to_end_from_gbk(self.basedata_path.join("datascript/lang.txt"))
+            .ok()?;
+        text.lines().find_map(|line| {
+            let (label, text) = line.split_once('$')?;
+            if label.trim() != key {
+                return None;
+            }
+            let (text, _) = text.split_once('&')?;
+            (!text.is_empty()).then(|| text.to_owned())
+        })
     }
 
     pub fn stats_data(&self) -> Rc<StatsData> {
