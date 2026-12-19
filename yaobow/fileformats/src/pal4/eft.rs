@@ -890,9 +890,9 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         .name
         .to_string()
         .unwrap_or_else(|_| prop_str(node, "Attr_Class_Name"));
-    let wait_mode = prop_i32(node, "Attr_Task_Wait_Mode", 2);
-    let wait_time = prop_f32(node, "Attr_Task_Wait_Time", 0.0).max(0.0);
-    let expect_time = prop_f32(node, "Attr_Task_Expect_Time", 0.0);
+    let wait_mode = prop_native_i32(node, "Attr_Task_Wait_Mode", 0);
+    let wait_time = prop_native_f32(node, "Attr_Task_Wait_Time", 0.0);
+    let expect_time = prop_native_f32(node, "Attr_Task_Expect_Time", 0.0);
     let kind = match class_name.as_str() {
         "ShowobjTask" => EftTaskKind::ShowObj,
         "HideobjTask" => EftTaskKind::HideObj,
@@ -3657,6 +3657,32 @@ mod tests {
             assert_eq!(modifiers.fixed_rotation, [45.0, 0.0, 0.0]);
             assert_eq!(modifiers.position_bias, [0.0, -3.0, 0.0]);
             assert_eq!(modifiers.rotation_bias, [0.0, 0.0, 12.0]);
+        }
+    }
+
+    #[test]
+    fn task_clock_reads_mixed_numeric_fields_with_zero_defaults() {
+        for (properties, expected) in [
+            (vec![], (0, 0.0, 0.0)),
+            (
+                vec![
+                    float_prop("Attr_Task_Wait_Mode", 2.75),
+                    integer("Attr_Task_Wait_Time", -3),
+                    integer("Attr_Task_Expect_Time", 4),
+                ],
+                (2, -3.0, 4.0),
+            ),
+            (
+                vec![
+                    integer("Attr_Task_Wait_Mode", 1),
+                    float_prop("Attr_Task_Wait_Time", -1.25),
+                    integer("Attr_Task_Expect_Time", -2),
+                ],
+                (1, -1.25, -2.0),
+            ),
+        ] {
+            let task = decode_task(0, &node("ShowobjTask", properties, vec![]));
+            assert_eq!((task.wait_mode, task.wait_time, task.expect_time), expected);
         }
     }
 

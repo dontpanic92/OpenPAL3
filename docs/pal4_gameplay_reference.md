@@ -9868,6 +9868,17 @@ and positive are covered. This establishes loader suppression, not
 full dummy task/lifecycle or visual parity; no running-original visual
 comparison was performed and no parity todo is closed.
 
+### EFT common task timing fields
+
+The EFT task loader (`0x00628f48..0x00628fda`) defaults Wait Mode,
+Wait Time and Expect Time to zero. It truncates float modes and
+accepts signed integer and float times. Task setup (`0x005ebdd0`)
+copies the three values without clamping. Targeted emulation of the
+reader and readiness predicate (`0x005ebea0`) demonstrated that
+omitted mode never starts, while a mode-2 task with negative wait
+is ready at clock zero. The typed decoder now preserves these
+defaults and conversions without changing scheduling predicates.
+
 ### EFT Position facing and authored bias
 
 The Position reader at `0x00625780` treats both facing and rollback flags
