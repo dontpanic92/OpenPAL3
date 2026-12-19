@@ -546,6 +546,10 @@ fn prop_native_f32(node: &Pal4Node, name: &str, default: f32) -> f32 {
         .unwrap_or(default)
 }
 
+fn prop_native_vec3_lowercase(node: &Pal4Node, prefix: &str, default: f32) -> [f32; 3] {
+    ["x", "y", "z"].map(|axis| prop_native_f32(node, &format!("{prefix}_{axis}"), default))
+}
+
 fn prop_str(node: &Pal4Node, name: &str) -> String {
     node.get_property_by_name(name)
         .and_then(|p| p.string())
@@ -863,22 +867,22 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         }),
         "ThunderObject" => EftObjectKind::Thunder(EftThunder {
             texture: prop_str(node, "Attr_Thunder_Texture"),
-            position: prop_vec3(node, "Attr_Thunder_Position", [0.0; 3]),
-            rotate: prop_vec3(node, "Attr_Thunder_Rotate", [0.0; 3]),
-            scale: prop_vec3(node, "Attr_Thunder_Scale", [1.0; 3]),
-            target: prop_vec3(node, "Attr_Thunder_Target", [0.0; 3]),
+            position: prop_native_vec3_lowercase(node, "Attr_Thunder_Position", 0.0),
+            rotate: prop_native_vec3_lowercase(node, "Attr_Thunder_Rotate", 0.0),
+            scale: prop_native_vec3_lowercase(node, "Attr_Thunder_Scale", 1.0),
+            target: prop_native_vec3_lowercase(node, "Attr_Thunder_Target", 0.0),
             target_name: prop_str(node, "Attr_Thunder_Target_Name"),
-            local_model: prop_i32(node, "Attr_Thunder_Local_Model", 0) > 0,
-            lock_target: prop_i32(node, "Attr_Thunder_Lock_Target", 0) > 0,
-            fps: prop_f32(node, "Attr_Thunder_Fps", 0.0),
-            min_range: prop_f32(node, "Attr_Thunder_MinRange", 0.0),
-            max_range: prop_f32(node, "Attr_Thunder_MaxRange", 0.0),
-            size_gradual: prop_i32(node, "Attr_Thunder_Size_Gradual", 0) > 0,
-            range_gradual: prop_i32(node, "Attr_Thunder_Range_Gradual", 0) > 0,
-            section_min_width: prop_f32(node, "Attr_Thunder_Section_Min_Width", 0.0),
-            section_max_width: prop_f32(node, "Attr_Thunder_Section_Max_Width", 0.0),
-            section_min_height: prop_f32(node, "Attr_Thunder_Section_Min_Height", 0.0),
-            section_max_height: prop_f32(node, "Attr_Thunder_Section_Max_Height", 0.0),
+            local_model: prop_positive_flag(node, "Attr_Thunder_Local_Model"),
+            lock_target: prop_positive_flag(node, "Attr_Thunder_Lock_Target"),
+            fps: prop_native_f32(node, "Attr_Thunder_Fps", 0.0),
+            min_range: prop_native_f32(node, "Attr_Thunder_MinRange", 0.0),
+            max_range: prop_native_f32(node, "Attr_Thunder_MaxRange", 0.0),
+            size_gradual: prop_positive_flag(node, "Attr_Thunder_Size_Gradual"),
+            range_gradual: prop_positive_flag(node, "Attr_Thunder_Range_Gradual"),
+            section_min_width: prop_native_f32(node, "Attr_Thunder_Section_Min_Width", 0.0),
+            section_max_width: prop_native_f32(node, "Attr_Thunder_Section_Max_Width", 0.0),
+            section_min_height: prop_native_f32(node, "Attr_Thunder_Section_Min_Height", 0.0),
+            section_max_height: prop_native_f32(node, "Attr_Thunder_Section_Max_Height", 0.0),
             color_rgba: [
                 prop_native_i32(node, "Attr_Thunder_Color_Red", 255) as u8,
                 prop_native_i32(node, "Attr_Thunder_Color_Green", 255) as u8,
@@ -2612,6 +2616,48 @@ mod tests {
         // wait_mode == 1 waits 0.25s after predecessor (end=2.5) -> start=2.75
         assert!((sched[1].start_time - 2.75).abs() < 1e-5);
         assert!((sched[2].start_time - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn thunder_reads_native_geometry_and_ribbon_controls() {
+        let EftObjectKind::Thunder(spec) = decode_oxn_object(&node(
+            "ThunderObject",
+            vec![
+                integer("Attr_Thunder_Target_x", 100),
+                float_prop("Attr_Thunder_Target_y", 2.5),
+                float_prop("Attr_Thunder_Target_Z", 99.0),
+                integer("Attr_Thunder_Position_x", 3),
+                integer("Attr_Thunder_Scale_y", 2),
+                integer("Attr_Thunder_Rotate_x", -30),
+                integer("Attr_Thunder_Fps", 30),
+                integer("Attr_Thunder_MinRange", 1),
+                float_prop("Attr_Thunder_MaxRange", 4.5),
+                integer("Attr_Thunder_Section_Min_Width", 2),
+                integer("Attr_Thunder_Section_Max_Width", 8),
+                float_prop("Attr_Thunder_Section_Min_Height", 3.5),
+                integer("Attr_Thunder_Section_Max_Height", 9),
+                float_prop("Attr_Thunder_Local_Model", 1.9),
+                float_prop("Attr_Thunder_Lock_Target", 0.9),
+                float_prop("Attr_Thunder_Size_Gradual", 2.5),
+                integer("Attr_Thunder_Range_Gradual", -1),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected a ThunderObject");
+        };
+        assert_eq!(spec.target, [100.0, 2.5, 0.0]);
+        assert_eq!(spec.position, [3.0, 0.0, 0.0]);
+        assert_eq!(spec.scale, [1.0, 2.0, 1.0]);
+        assert_eq!(spec.rotate, [-30.0, 0.0, 0.0]);
+        assert_eq!([spec.fps, spec.min_range, spec.max_range], [30.0, 1.0, 4.5]);
+        assert_eq!([spec.section_min_width, spec.section_max_width], [2.0, 8.0]);
+        assert_eq!(
+            [spec.section_min_height, spec.section_max_height],
+            [3.5, 9.0]
+        );
+        assert!(spec.local_model && !spec.lock_target && spec.size_gradual && !spec.range_gradual);
     }
 
     #[test]

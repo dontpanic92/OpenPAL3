@@ -10136,6 +10136,12 @@ gate after float truncation, and color-byte wrapping. All 47 shipped
 records explicitly author alpha and set the blend flag to 0 or 1.
 
 The Thunder reader defaults `Attr_Thunder_Fps` to zero (`0x0061ad87`).
+The numeric reader (`0x0061abf0..0x0061b09d`) accepts integer and float
+values for transforms, target coordinates, FPS, and ribbon dimensions.
+It reads lowercase axis suffixes. A native fixture substituting only the
+property lookup confirmed those keys, unit scale, zero defaults for other
+numeric fields, and the positivity test after integer conversion for local
+model, target lock, and gradual width/range.
 Initialization (`0x006495e8`) stores `1/fps` for positive rates and
 zero otherwise. The timer adds the update delta to stored f32 elapsed
 in wider precision and compares the sum to that interval before rounding.
