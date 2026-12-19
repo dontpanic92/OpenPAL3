@@ -9707,8 +9707,11 @@ rotation defaults, and unit scale.
 
 The property reader `0x00609098..0x0060913c` defaults authored
 `Attr_Clump_Color_*` channels to 255 and stores their low bytes, rather
-than saturating out-of-range integers. Initial loading also applies the
-254 alpha cap (`0x00609738..0x0060974d`). The decoder preserves the raw
+than saturating out-of-range integers. Targeted emulation substituting
+property lookup confirmed fractional channels are truncated before
+that byte conversion and `Attr_Dumy` checks positivity after the same
+integer conversion. The decoder now matches both reads. Initial loading
+also applies the 254 alpha cap (`0x00609738..0x0060974d`). The decoder preserves the raw
 authored bytes; the combat runtime applies the cap before color tasks
 capture the live color, including overlapping alpha-only tasks.
 

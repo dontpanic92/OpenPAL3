@@ -562,17 +562,6 @@ fn prop_native_rgba_bytes(node: &Pal4Node, prefix: &str, default: u8) -> [u8; 4]
         .map(|channel| prop_native_i32(node, &format!("{prefix}_{channel}"), default as i32) as u8)
 }
 
-fn prop_rgba_bytes(node: &Pal4Node, prefix: &str, default: [u8; 4]) -> [u8; 4] {
-    let channels = ["Red", "Green", "Blue", "Alpha"];
-    std::array::from_fn(|i| {
-        prop_i32(
-            node,
-            &format!("{prefix}_{}", channels[i]),
-            default[i] as i32,
-        ) as u8
-    })
-}
-
 fn decode_oxn_object(node: &Pal4Node) -> EftObject {
     let class_name = node
         .name
@@ -581,12 +570,12 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
     let label = prop_str(node, "Attr_Label");
     let kind = match class_name.as_str() {
         "ClumpObject" => EftObjectKind::Clump(EftClump {
-            dummy: prop_i32(node, "Attr_Dumy", 0) > 0,
+            dummy: prop_positive_flag(node, "Attr_Dumy"),
             file_name: prop_str(node, "Attr_Clump_FileName"),
             position: prop_native_vec3_lowercase(node, "Attr_Clump_Position", 0.0),
             rotate: prop_native_vec3_lowercase(node, "Attr_Clump_Rotate", 0.0),
             scale: prop_native_vec3_lowercase(node, "Attr_Clump_Scale", 1.0),
-            color_rgba: prop_rgba_bytes(node, "Attr_Clump_Color", [255; 4]),
+            color_rgba: prop_native_rgba_bytes(node, "Attr_Clump_Color", 255),
         }),
         "RtkPrtStdAtomicObject" => EftObjectKind::Particle(EftParticle {
             pre_render_time: prop_native_f32(node, "Attr_PreRender_Time", 0.0),
@@ -2396,8 +2385,8 @@ mod tests {
         let clump = node(
             "ClumpObject",
             vec![
-                integer("Attr_Clump_Color_Red", -1),
-                integer("Attr_Clump_Color_Green", 256),
+                float_prop("Attr_Clump_Color_Red", -1.75),
+                float_prop("Attr_Clump_Color_Green", 256.5),
                 integer("Attr_Clump_Color_Blue", 257),
                 integer("Attr_Clump_Color_Alpha", 511),
             ],
@@ -2410,17 +2399,20 @@ mod tests {
     }
 
     #[test]
-    fn decode_clump_dummy_requires_a_positive_authored_flag() {
-        for value in [None, Some(-1), Some(0), Some(1), Some(2)] {
-            let properties = value
-                .map(|value| vec![integer("Attr_Dumy", value)])
-                .unwrap_or_default();
+    fn decode_clump_dummy_requires_a_positive_converted_integer() {
+        for (properties, expected) in [
+            (vec![], false),
+            (vec![integer("Attr_Dumy", -1)], false),
+            (vec![float_prop("Attr_Dumy", 0.75)], false),
+            (vec![float_prop("Attr_Dumy", 1.75)], true),
+            (vec![integer("Attr_Dumy", 2)], true),
+        ] {
             let EftObjectKind::Clump(clump) =
                 decode_oxn_object(&node("ClumpObject", properties, vec![])).kind
             else {
                 panic!("expected clump");
             };
-            assert_eq!(clump.dummy, value.is_some_and(|value| value > 0));
+            assert_eq!(clump.dummy, expected);
         }
     }
 
