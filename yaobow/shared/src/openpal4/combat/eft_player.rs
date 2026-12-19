@@ -725,12 +725,35 @@ pub fn parse_hef_strip_system(bytes: &[u8]) -> Option<HefStripConfig> {
 }
 
 struct ActiveWeaponTrail {
-    entity: Option<ComRc<IEntity>>,
-    origin: Vec3,
-    target: Vec3,
+    entity: ComRc<IEntity>,
+    owner: ComRc<IEntity>,
+    blade: WeaponBladeSockets,
+    history: EftDynamicStripTrail,
+    capacity: usize,
     color: [u8; 4],
-    age: f32,
     life: f32,
+}
+
+#[derive(Clone)]
+pub(super) struct WeaponBladeSockets {
+    pub weapon: ComRc<IEntity>,
+    pub endpoints: [ComRc<IEntity>; 2],
+}
+
+const DYNAMIC_STRIP_INITIAL_SEGMENTS: usize = 24;
+
+fn sample_weapon_trail(
+    history: &mut EftDynamicStripTrail,
+    endpoints: [Vec3; 2],
+    life: f32,
+    dt: f32,
+) {
+    if history.last_endpoints.is_none() {
+        history.last_endpoints = Some(endpoints);
+        history.samples.push((endpoints, life));
+    }
+    history.age_samples(dt);
+    history.append_if_moved(endpoints, life);
 }
 
 /// Manages decoded `.eft` caches and active playback instances in a combat scene.
@@ -974,13 +997,11 @@ impl EftCombatPlayer {
         }
     }
 
-    /// Spawns a native `.hef` weapon blade-trail ribbon (`Equip.EA_EF1` / `EA_EF2`,
-    /// `pal4_dump.exe` `0x529cc2..0x529d2c`) sweeping across a melee slash arc.
-    pub fn play_weapon_trail(
+    pub(super) fn attach_weapon_trails(
         &mut self,
         hef_name: &str,
-        origin: Vec3,
-        target: Vec3,
+        owner: &ComRc<IEntity>,
+        pairs: &[WeaponBladeSockets],
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
@@ -988,7 +1009,7 @@ impl EftCombatPlayer {
             .trim()
             .trim_end_matches(".hef")
             .trim_end_matches(".HEF");
-        if stem.is_empty() {
+        if stem.is_empty() || pairs.is_empty() {
             return false;
         }
         let key = stem.to_ascii_lowercase();
@@ -996,13 +1017,11 @@ impl EftCombatPlayer {
             .hef_cache
             .entry(key)
             .or_insert_with(|| {
-                let candidates = [
-                    format!("/gamedata/effect/Effect/script/{stem}.hef"),
-                    format!("/gamedata/effect/Effect/script/{}.hef", stem.to_uppercase()),
-                ];
-                for path in &candidates {
-                    if let Ok(bytes) = loader.vfs().read_to_end(path) {
-                        if let Some(parsed) = parse_hef_strip_system(&bytes) {
+                for dir in ["/gamedata/effect/script", "/gamedata/effect/Effect/script"] {
+                    for name in [stem.to_owned(), stem.to_ascii_uppercase()] {
+                        if let Ok(bytes) = loader.vfs().read_to_end(format!("{dir}/{name}.hef"))
+                            && let Some(parsed) = parse_hef_strip_system(&bytes)
+                        {
                             return Some(parsed);
                         }
                     }
@@ -1013,17 +1032,42 @@ impl EftCombatPlayer {
         let Some(cfg) = cfg else {
             return false;
         };
-        let (entity, _) =
-            build_eft_quad_entity_with_dims(loader, scene, &cfg.texture, cfg.alpha_blend > 0, 10);
-        self.active_trails.push(ActiveWeaponTrail {
-            entity,
-            origin,
-            target,
-            color: cfg.color,
-            age: 0.0,
-            life: cfg.life,
-        });
-        true
+        #[cfg(not(vita))]
+        {
+            let Some((texture, dims)) =
+                try_load_eft_texture(loader, "/gamedata/effect/tex", &cfg.texture).or_else(|| {
+                    try_load_eft_texture(loader, "/gamedata/effect/Effect/tex", &cfg.texture)
+                })
+            else {
+                return false;
+            };
+            let material = eft_quad_material(texture, cfg.alpha_blend > 0);
+            let factory = loader.component_factory();
+            for blade in pairs {
+                let factory = factory.clone();
+                let material = material.clone();
+                let allocate = move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
+                let capacity = DYNAMIC_STRIP_INITIAL_SEGMENTS;
+                let entity = add_eft_quad_entity(scene, &cfg.texture, allocate(capacity));
+                let mut history = EftDynamicStripTrail::new(dims);
+                history.allocate_mesh = Some(Box::new(allocate));
+                self.active_trails.push(ActiveWeaponTrail {
+                    entity,
+                    owner: owner.clone(),
+                    blade: blade.clone(),
+                    history,
+                    capacity,
+                    color: cfg.color,
+                    life: cfg.life,
+                });
+            }
+            true
+        }
+        #[cfg(vita)]
+        {
+            let _ = (owner, scene, cfg);
+            false
+        }
     }
 
     /// Returns `true` if at least one active instance has `tag`.
@@ -1064,6 +1108,9 @@ impl EftCombatPlayer {
     }
 
     pub(super) fn release_group(&mut self) {
+        for trail in self.active_trails.drain(..) {
+            trail.entity.set_visible(false);
+        }
         let mut roots = std::mem::take(&mut self.active);
         // 0x630920 releases attached roots before the detached queue.
         roots.sort_by_key(|root| root.drain.is_some());
@@ -1311,7 +1358,6 @@ impl EftCombatPlayer {
                 e.set_visible(false);
             }
 
-            const DYNAMIC_STRIP_INITIAL_SEGMENTS: usize = 24;
             const THUNDER_SEGMENTS: usize = 12;
             let mut sequence = EftSequencePlayback::default();
             let mut trail = EftDynamicStripTrail::default();
@@ -1648,22 +1694,31 @@ impl EftCombatPlayer {
         }
 
         // Update active `.hef` weapon blade-trail ribbons (`Equip.EA_EF1` / `EA_EF2`).
-        let mut finished_trails = Vec::new();
-        for (idx, trail) in self.active_trails.iter_mut().enumerate() {
-            trail.age += dt;
-            if trail.age >= trail.life {
-                if let Some(ref ent) = trail.entity {
-                    ent.set_visible(false);
-                }
-                finished_trails.push(idx);
+        for trail in &mut self.active_trails {
+            if !trail.owner.visible() || !trail.blade.weapon.visible() {
+                trail.history.samples.clear();
+                trail.history.last_endpoints = None;
+                trail.entity.set_visible(false);
                 continue;
             }
-            if let Some(ref ent) = trail.entity {
-                update_weapon_trail_arc(ent, trail);
-            }
-        }
-        for idx in finished_trails.into_iter().rev() {
-            self.active_trails.remove(idx);
+            let endpoints = trail
+                .blade
+                .endpoints
+                .each_ref()
+                .map(|socket| socket.world_transform().position());
+            sample_weapon_trail(&mut trail.history, endpoints, trail.life, dt);
+            trail
+                .history
+                .grow_mesh(&trail.entity, &mut trail.capacity, false);
+            let [r, g, b, a] = trail.color;
+            update_strip_history_mesh(
+                &trail.entity,
+                &trail.history,
+                trail.capacity,
+                false,
+                trail.life,
+                u32::from_be_bytes([a, r, g, b]),
+            );
         }
     }
 
@@ -3370,13 +3425,14 @@ fn add_eft_quad_entity(
     entity
 }
 
-fn load_eft_texture_with_dims(
+fn try_load_eft_texture(
     loader: &AssetLoader,
+    directory: &str,
     texture_rel: &str,
-) -> (std::sync::Arc<radiance::rendering::TextureDef>, (u32, u32)) {
+) -> Option<(std::sync::Arc<radiance::rendering::TextureDef>, (u32, u32))> {
     let clean = texture_rel.trim().replace('\\', "/");
     if !clean.is_empty() {
-        let base = Path::new("/gamedata/effect/tex").join(&clean);
+        let base = Path::new(directory).join(&clean);
         let candidates = [
             base.clone(),
             base.with_extension("dds"),
@@ -3390,11 +3446,21 @@ fn load_eft_texture_with_dims(
                         let rgba = img.to_rgba8();
                         let dims = (rgba.width().max(1), rgba.height().max(1));
                         let tex = TextureStore::get_or_update_straight(&key, || Some(rgba));
-                        return (tex, dims);
+                        return Some((tex, dims));
                     }
                 }
             }
         }
+    }
+    None
+}
+
+fn load_eft_texture_with_dims(
+    loader: &AssetLoader,
+    texture_rel: &str,
+) -> (std::sync::Arc<radiance::rendering::TextureDef>, (u32, u32)) {
+    if let Some(texture) = try_load_eft_texture(loader, "/gamedata/effect/tex", texture_rel) {
+        return texture;
     }
     // Soft radial glow fallback texture (32x32) when an .eft references a missing texture.
     let tex = TextureStore::get_or_update_straight("pal4-combat:eft_radial_glow", || {
@@ -3851,11 +3917,7 @@ impl EftDynamicStripTrail {
             self.last_endpoints = Some(first);
             self.samples.push((first, spec.life));
         }
-        self.samples.retain_mut(|(_, remaining)| {
-            let next = f64::from(*remaining) - f64::from(dt);
-            *remaining = next as f32;
-            next > 0.0
-        });
+        self.age_samples(dt);
         if spec.fps != 0 {
             let period = (1.0 / f64::from(spec.fps)) as f32;
             let elapsed = f64::from(self.cadence_elapsed) + f64::from(dt);
@@ -3868,7 +3930,18 @@ impl EftDynamicStripTrail {
         if !emit {
             return;
         }
-        let endpoints = endpoints();
+        self.append_if_moved(endpoints(), spec.life);
+    }
+
+    fn age_samples(&mut self, dt: f32) {
+        self.samples.retain_mut(|(_, remaining)| {
+            let next = f64::from(*remaining) - f64::from(dt);
+            *remaining = next as f32;
+            next > 0.0
+        });
+    }
+
+    fn append_if_moved(&mut self, endpoints: [Vec3; 2], life: f32) {
         const ENDPOINT_EPSILON: f64 = 0.0001_f32 as f64;
         if let Some(previous) = self.last_endpoints
             && previous.into_iter().zip(endpoints).all(|(old, new)| {
@@ -3881,7 +3954,7 @@ impl EftDynamicStripTrail {
             return;
         }
         self.last_endpoints = Some(endpoints);
-        self.samples.push((endpoints, spec.life));
+        self.samples.push((endpoints, life));
     }
 
     fn grow_mesh(&self, entity: &ComRc<IEntity>, capacity: &mut usize, endpoints_only: bool) {
@@ -3903,7 +3976,25 @@ fn update_dynamic_strip_quad_mesh(
     spec: &EftDynamicStrip,
     color_rgba: [f32; 4],
 ) {
-    let max_segments = if spec.sample_ends_only {
+    update_strip_history_mesh(
+        entity,
+        trail,
+        capacity,
+        spec.sample_ends_only,
+        spec.life,
+        pack_argb_f32(color_rgba),
+    );
+}
+
+fn update_strip_history_mesh(
+    entity: &ComRc<IEntity>,
+    trail: &EftDynamicStripTrail,
+    capacity: usize,
+    endpoints_only: bool,
+    life: f32,
+    argb: u32,
+) {
+    let max_segments = if endpoints_only {
         capacity.min(1)
     } else {
         capacity
@@ -3921,8 +4012,7 @@ fn update_dynamic_strip_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let inv_life = 1.0 / f64::from(spec.life);
-    let argb = pack_argb_f32(color_rgba);
+    let inv_life = 1.0 / f64::from(life);
     let alpha = f64::from(argb >> 24);
     let rgb = argb & 0x00ff_ffff;
     let color = |remaining: f32| {
@@ -3940,7 +4030,7 @@ fn update_dynamic_strip_quad_mesh(
                 continue;
             }
             let ([left0, right0], remaining0) = trail.samples[sample_count - 1 - i];
-            let next = if spec.sample_ends_only {
+            let next = if endpoints_only {
                 0
             } else {
                 sample_count - 2 - i
@@ -4601,86 +4691,37 @@ fn rgba_u8_to_f32(c: [u8; 4]) -> [f32; 4] {
     ]
 }
 
-/// Updates the 10-quad curved slash ribbon mesh for an active `.hef` weapon trail.
-fn update_weapon_trail_arc(entity: &ComRc<IEntity>, trail: &ActiveWeaponTrail) {
-    let Some(rc) = entity.get_rendering_component() else {
-        return;
-    };
-    let ros = rc.render_objects();
-    let Some(ro) = ros.first() else {
-        return;
-    };
-    let k = (trail.age / trail.life).clamp(0.0, 1.0);
-    let fade = (1.0 - k).powf(1.4);
-    let fwd = Vec3::new(
-        trail.target.x - trail.origin.x,
-        0.0,
-        trail.target.z - trail.origin.z,
-    );
-    let flen = (fwd.x * fwd.x + fwd.z * fwd.z).sqrt().max(1e-4);
-    let fx = fwd.x / flen;
-    let fz = fwd.z / flen;
-    let rx = -fz;
-    let rz = fx;
-    let center = Vec3::new(
-        trail.origin.x + fx * 35.0,
-        trail.origin.y + 82.0,
-        trail.origin.z + fz * 35.0,
-    );
-    let segs = 10usize;
-    let head_angle = -1.2 + k.min(0.65) / 0.65 * 2.4;
-    let tail_angle = head_angle - 1.35 * (1.0 - k * 0.4);
-    let r_inner = 22.0f32;
-    let r_outer = 74.0f32;
-    let base_a = trail.color[3] as f32 / 255.0 * fade;
-    let base_r = trail.color[0] as f32 / 255.0;
-    let base_g = trail.color[1] as f32 / 255.0;
-    let base_b = trail.color[2] as f32 / 255.0;
-
-    ro.as_dyn().update_vertices(&|mut vb| {
-        for i in 0..segs {
-            let u0 = i as f32 / segs as f32;
-            let u1 = (i + 1) as f32 / segs as f32;
-            let a0 = tail_angle + (head_angle - tail_angle) * u0;
-            let a1 = tail_angle + (head_angle - tail_angle) * u1;
-            let pt = |ang: f32, r: f32, y_tilt: f32| {
-                let c = ang.cos();
-                let s = ang.sin();
-                Vec3::new(
-                    center.x + (fx * c + rx * s) * r,
-                    center.y + s * y_tilt,
-                    center.z + (fz * c + rz * s) * r,
-                )
-            };
-            let p0_in = pt(a0, r_inner, 16.0);
-            let p0_out = pt(a0, r_outer, 28.0);
-            let p1_in = pt(a1, r_inner, 16.0);
-            let p1_out = pt(a1, r_outer, 28.0);
-            let argb0 = pack_argb_f32([base_r, base_g, base_b, base_a * u0]);
-            let argb1 = pack_argb_f32([base_r, base_g, base_b, base_a * u1]);
-            let corners = [
-                (p0_in, Vec2::new(u0, 0.0), argb0),
-                (p0_out, Vec2::new(u0, 1.0), argb0),
-                (p1_in, Vec2::new(u1, 0.0), argb1),
-                (p1_out, Vec2::new(u1, 1.0), argb1),
-            ];
-            for (c_idx, (pos, uv, argb)) in corners.iter().enumerate() {
-                let v_idx = i * 4 + c_idx;
-                vb.set_component(v_idx, VertexComponents::POSITION, |p: &mut Vec3| *p = *pos);
-                vb.set_component(v_idx, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
-                    *c = *argb
-                });
-                vb.set_component(v_idx, VertexComponents::TEXCOORD, |t: &mut Vec2| *t = *uv);
-            }
-        }
-    });
-    entity.set_visible(true);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::openpal4::effect_cache::ReleasedEffectRoots;
+
+    #[test]
+    fn weapon_history_ages_the_first_pose_and_keeps_the_last_motion_baseline() {
+        let mut trail = EftDynamicStripTrail::default();
+        let start = [Vec3::new(1.0, 2.0, 3.0), Vec3::new(5.0, 6.0, 7.0)];
+        let mut moved = start;
+        moved[1].z += 1.0;
+        let snapshot = |trail: &EftDynamicStripTrail| {
+            trail
+                .samples
+                .iter()
+                .map(|(pair, life)| (pair.map(|p| [p.x, p.y, p.z]), *life))
+                .collect::<Vec<_>>()
+        };
+        let first = [[1.0, 2.0, 3.0], [5.0, 6.0, 7.0]];
+        let second = [[1.0, 2.0, 3.0], [5.0, 6.0, 8.0]];
+        sample_weapon_trail(&mut trail, start, 0.25, 0.125);
+        assert_eq!(snapshot(&trail), vec![(first, 0.125)]);
+        sample_weapon_trail(&mut trail, moved, 0.25, 0.0625);
+        assert_eq!(snapshot(&trail), vec![(first, 0.0625), (second, 0.25)]);
+        sample_weapon_trail(&mut trail, moved, 0.25, 0.25);
+        assert!(trail.samples.is_empty());
+        sample_weapon_trail(&mut trail, moved, 0.25, 0.0);
+        assert!(trail.samples.is_empty(), "still sockets must not reseed");
+        sample_weapon_trail(&mut trail, start, 0.25, 0.0);
+        assert_eq!(snapshot(&trail), vec![(first, 0.25)]);
+    }
 
     #[test]
     fn released_effect_roots_evict_at_threshold_by_release_frequency_then_name() {

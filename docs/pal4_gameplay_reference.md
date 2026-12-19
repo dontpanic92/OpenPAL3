@@ -10575,8 +10575,31 @@ only for positive `Attr_StripSystem_AlphaBlend`. Playback no longer
 clamps valid authored lifetimes. The original strip initializer
 (`0x648860`) resolves `hook_blade_a` / `hook_blade_b` or
 `hook_blade_c` / `hook_blade_d`, depending on its endpoint selector.
-Yaobow still draws a synthetic swing arc; attachment sampling, native
-start/stop timing, and live-original render comparison remain open.
+
+Equipment setup (`0x529c90`) registers the strip on the attached weapon,
+not at melee action start. The wrapper requires the A/B pair (`0x63bd87`);
+it creates an independent second ribbon if C/D also resolves (`0x63bdf9`).
+The combat loader resolves all 27 authored equipment references from
+their actual hand models and textures. Eight have both pairs. In
+particular, the dual-sword UI preview model is not the equipped DFF.
+
+The strip update (`0x6489e0`) stores both hook world positions, ages the
+first sample immediately, and keeps its last admitted positions after
+history expires. It appends a new full-life sample only when an endpoint
+component changes by at least `0.0001` (f32 constant at `0x84c474`); the
+equipment wrapper sets no fixed sampling period. A native instruction
+probe substituted the frame getters and list allocator to verify first
+sample aging, stationary expiry, and movement after expiry. Yaobow now
+samples the published armature/socket transforms and renders adjacent
+world-space samples instead of a target-directed swing arc. The original
+renderer (`0x648d20`) walks newest to oldest, uses half-texel offsets and
+authored alpha scaled by remaining sample life.
+
+The original weapon visibility toggle (`0x529fe0`) releases the equipped
+handles on hide and rebuilds them on show; it does not preserve stale
+history across the change. Yaobow resets history when the weapon is
+hidden at the presentation tick. Same-tick visibility transitions and
+live-original render comparison are not verified.
 
 ### Combat MT and CRT are independent native random domains
 

@@ -26,7 +26,7 @@ use radiance::{
 use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
-    eft_player::{EftActionId, EftCameraPose, EftCombatPlayer},
+    eft_player::{EftActionId, EftCameraPose, EftCombatPlayer, WeaponBladeSockets},
     state::{CombatEvent, CombatSide, Combatant, CombatantId, StatusKind},
 };
 use crate::{
@@ -377,7 +377,6 @@ struct ActorLunge {
     /// Action clip played on arrival at `attack_pos` (`"Z03"`, stunt clip, or `"Z05"` for protect).
     action_clip: String,
     /// Optional weapon blade-trail `.hef` played on entering `ActionHold`.
-    weapon_trail: Option<String>,
     phase_elapsed: f32,
     run_duration: f32,
     hold_duration: f32,
@@ -429,8 +428,6 @@ struct ActorVisual {
     weapon_effect_eft: Option<(&'static str, String)>,
     /// Native `Equip.EA_EF1` / `EA_EF2` (`pal4_dump.exe` `0x529cc2..0x529d2c`):
     /// `.hef` weapon blade-trail ribbons played on melee attack swings.
-    weapon_trail_ef1: Option<String>,
-    weapon_trail_ef2: Option<String>,
     dead: bool,
     fled: bool,
     /// Countdown (seconds) before hiding a defeated or fled enemy after its exit clip/EFT.
@@ -801,8 +798,6 @@ impl CombatPresentation {
                 model_name == "106" || model_name == "107" || c.physical_atk_range == 1;
             let mut weapon_entities = Vec::new();
             let mut weapon_effect_eft: Option<(&'static str, String)> = None;
-            let mut weapon_trail_ef1: Option<String> = None;
-            let mut weapon_trail_ef2: Option<String> = None;
             if let Some(weapon_id) = c.equipped_weapon {
                 if let Some(equip) = sim.gameplay.equipment.get(&weapon_id) {
                     if equip.kind == EquipmentType::Zither {
@@ -820,8 +815,6 @@ impl CombatPresentation {
                         .get(&weapon_id)
                         .map(String::as_str)
                         .unwrap_or("");
-                    weapon_trail_ef1 = sim.gameplay.equipment_trail_ef1.get(&weapon_id).cloned();
-                    weapon_trail_ef2 = sim.gameplay.equipment_trail_ef2.get(&weapon_id).cloned();
                     if let (Some(role_slot), Some(ef3)) =
                         (c.role_slot, sim.gameplay.equipment_effects.get(&weapon_id))
                     {
@@ -844,6 +837,22 @@ impl CombatPresentation {
                         rhand,
                         &equip.texture,
                     );
+                    let pairs = weapon_blade_pairs(&weapon_entities);
+                    for hef in [
+                        sim.gameplay.equipment_trail_ef1.get(&weapon_id),
+                        sim.gameplay.equipment_trail_ef2.get(&weapon_id),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        self.eft_player.attach_weapon_trails(
+                            hef,
+                            &entity,
+                            &pairs,
+                            &self.scene,
+                            &self.loader,
+                        );
+                    }
                 }
             } else if let Some(role_slot) = c.role_slot {
                 // Native `cbRole::equipWeapon` (`pal4_dump.exe` `0x539b89..0x539d02`):
@@ -906,8 +915,6 @@ impl CombatPresentation {
                     action_recover_timer: 0.0,
                     ranged_weapon,
                     weapon_effect_eft,
-                    weapon_trail_ef1,
-                    weapon_trail_ef2,
                     dead: !c.alive(),
                     fled: c.fled,
                     death_hide_timer: 0.0,
@@ -1943,7 +1950,6 @@ impl CombatPresentation {
         let mut cleared_turned_back_side: Option<CombatSide> = None;
         let mut pending_lunge_clips: Vec<(CombatantId, String, Pal4ActorAnimationConfig)> =
             Vec::new();
-        let mut pending_weapon_trails: Vec<(String, Vec3, Vec3)> = Vec::new();
         for (&actor_id, actor) in &mut self.actors {
             if let Some(mut lunge) = actor.lunge.take() {
                 lunge.phase_elapsed += dt;
@@ -1968,13 +1974,6 @@ impl CombatPresentation {
                                     actor_id,
                                     lunge.action_clip.clone(),
                                     Pal4ActorAnimationConfig::OneTime,
-                                ));
-                            }
-                            if let Some(hef) = lunge.weapon_trail.take() {
-                                pending_weapon_trails.push((
-                                    hef,
-                                    lunge.attack_pos,
-                                    lunge.target_pos,
                                 ));
                             }
                         }
@@ -2128,20 +2127,10 @@ impl CombatPresentation {
             }
         }
 
-        // Apply phase-transition clips & weapon trails queued by `ActorLunge` above.
+        // Apply phase-transition clips before sampling weapon sockets.
         for (actor_id, clip, cfg) in pending_lunge_clips {
             self.play_actor_clip(actor_id, &clip, cfg);
         }
-        for (hef, origin, target_pos) in pending_weapon_trails {
-            let _ = self.eft_player.play_weapon_trail(
-                &hef,
-                origin,
-                target_pos,
-                &self.scene,
-                &self.loader,
-            );
-        }
-
         for actor in self.actors.values() {
             let active_model = actor
                 .alt_model
@@ -2935,7 +2924,7 @@ impl CombatPresentation {
         let Some(target_pos) = self.actors.get(&target).map(|a| a.home_pos) else {
             return 0.0;
         };
-        let (run_dur, start_clip, start_cfg, immediate_trail) = {
+        let (run_dur, start_clip, start_cfg) = {
             let Some(a) = self.actors.get_mut(&attacker) else {
                 return 0.0;
             };
@@ -2945,11 +2934,6 @@ impl CombatPresentation {
             } else {
                 compute_run_task_duration(a.home_pos, attack_pos)
             };
-            let trail = a
-                .weapon_trail_ef1
-                .as_ref()
-                .or(a.weapon_trail_ef2.as_ref())
-                .cloned();
             if run_dur <= 0.001 {
                 orient_actor_toward(
                     &mut a.entity.transform().borrow_mut(),
@@ -2962,7 +2946,6 @@ impl CombatPresentation {
                     target_pos,
                     instant,
                     action_clip: action_clip.to_string(),
-                    weapon_trail: None,
                     phase_elapsed: 0.0,
                     run_duration: 0.0,
                     hold_duration,
@@ -2971,7 +2954,6 @@ impl CombatPresentation {
                     0.0,
                     action_clip.to_string(),
                     Pal4ActorAnimationConfig::OneTime,
-                    trail.map(|hef| (hef, attack_pos, target_pos)),
                 )
             } else {
                 orient_actor_toward(
@@ -2985,7 +2967,6 @@ impl CombatPresentation {
                     target_pos,
                     instant: false,
                     action_clip: action_clip.to_string(),
-                    weapon_trail: trail,
                     phase_elapsed: 0.0,
                     run_duration: run_dur,
                     hold_duration,
@@ -2994,17 +2975,11 @@ impl CombatPresentation {
                     run_dur,
                     RUN_TASK_CLIP.to_string(),
                     Pal4ActorAnimationConfig::Looping,
-                    None,
                 )
             }
         };
         if !start_clip.is_empty() {
             self.play_actor_clip(attacker, &start_clip, start_cfg);
-        }
-        if let Some((hef, origin, tpos)) = immediate_trail {
-            let _ =
-                self.eft_player
-                    .play_weapon_trail(&hef, origin, tpos, &self.scene, &self.loader);
         }
         run_dur
     }
@@ -3033,7 +3008,6 @@ impl CombatPresentation {
                 target_pos: face_target,
                 instant: false,
                 action_clip: "Z05".to_string(),
-                weapon_trail: None,
                 phase_elapsed: 0.0,
                 run_duration: run_dur,
                 hold_duration: 0.65,
@@ -3730,6 +3704,23 @@ fn find_named_child(entity: &ComRc<IEntity>, target: &str) -> Option<ComRc<IEnti
         }
     }
     None
+}
+
+fn weapon_blade_pairs(weapons: &[ComRc<IEntity>]) -> Vec<WeaponBladeSockets> {
+    let find = |a, b| {
+        weapons.iter().find_map(|weapon| {
+            Some(WeaponBladeSockets {
+                weapon: weapon.clone(),
+                endpoints: [find_named_child(weapon, a)?, find_named_child(weapon, b)?],
+            })
+        })
+    };
+    let Some(primary) = find("hook_blade_a", "hook_blade_b") else {
+        return Vec::new();
+    };
+    std::iter::once(primary)
+        .chain(find("hook_blade_c", "hook_blade_d"))
+        .collect()
 }
 
 fn load_weapon_entity(
@@ -4434,6 +4425,120 @@ mod tests {
                     packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
                 ),
         )
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_equipped_weapon_trails_follow_published_blade_sockets() {
+        use crate::openpal4::{gameplay::GameplayCatalog, object_blend::tests::eft_fixture_loader};
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let vfs = packfs::init_virtual_fs(&data, None);
+        let gameplay = GameplayCatalog::load(&vfs).unwrap();
+        let gamedata = data.join("gamedata");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount(
+                    "/gamedata/PALWeapon",
+                    packfs::cpk::CpkFs::new(gamedata.join("palweapon.cpk")).unwrap(),
+                )
+                .mount(
+                    "/gamedata/effect",
+                    packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
+                ),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let mut attached = 0;
+        let mut paired = 0;
+        let mut visible_fixture = None;
+        for (id, hef) in &gameplay.equipment_trail_ef1 {
+            let equip = &gameplay.equipment[id];
+            let actor = CoreEntity::create("weapon-fixture".into(), true);
+            for hook in ["hook_LHWeapon", "hook_RHWeapon"] {
+                actor.attach(CoreEntity::create(hook.into(), true));
+            }
+            let hand = |models: &std::collections::BTreeMap<i32, String>| {
+                models.get(id).cloned().unwrap_or_default()
+            };
+            let weapons = attach_weapon_to_actor(
+                &loader,
+                &actor,
+                equip.kind,
+                &equip.model,
+                &hand(&gameplay.equipment_lhand_models),
+                &hand(&gameplay.equipment_rhand_models),
+                &equip.texture,
+            );
+            assert!(!weapons.is_empty(), "{id} {}", equip.model);
+            let pairs = weapon_blade_pairs(&weapons);
+            scene.add_entity(actor.clone());
+            assert_eq!(
+                player.attach_weapon_trails(hef, &actor, &pairs, &scene, &loader),
+                !pairs.is_empty(),
+                "{id} {} {hef}",
+                equip.model
+            );
+            attached += usize::from(!pairs.is_empty());
+            paired += usize::from(pairs.len() == 2);
+            if pairs.len() == 2 && visible_fixture.is_none() {
+                visible_fixture = Some((actor, pairs));
+            }
+        }
+        assert_eq!((attached, paired), (27, 8));
+
+        scene.load();
+        let (actor, pairs) = visible_fixture.unwrap();
+        actor
+            .inner::<CoreEntity>()
+            .publish_animation_before_scene(0.0);
+        player.update(0.0);
+        let visible_trails = || {
+            scene
+                .root_entities()
+                .iter()
+                .filter(|root| root.name().starts_with("eft-quads-") && root.visible())
+                .count()
+        };
+        assert_eq!(visible_trails(), 0);
+        let tip = &pairs[0].endpoints[0];
+        let initial = tip.world_transform().position();
+        actor
+            .transform()
+            .borrow_mut()
+            .translate(&Vec3::new(10.0, 0.0, 0.0));
+        actor
+            .inner::<CoreEntity>()
+            .publish_animation_before_scene(0.0);
+        assert!((tip.world_transform().position().x - initial.x - 10.0).abs() < 0.001);
+        player.update(0.01);
+        assert_eq!(
+            visible_trails(),
+            2,
+            "both pairs should produce ribbons from the newly published motion"
+        );
+        player.update(1.0);
+        assert_eq!(visible_trails(), 0, "stationary history should expire");
+        for pair in &pairs {
+            pair.weapon.set_visible(false);
+        }
+        player.update(0.01);
+        actor
+            .transform()
+            .borrow_mut()
+            .translate(&Vec3::new(10.0, 0.0, 0.0));
+        actor
+            .inner::<CoreEntity>()
+            .publish_animation_before_scene(0.0);
+        for pair in &pairs {
+            pair.weapon.set_visible(true);
+        }
+        player.update(0.01);
+        assert_eq!(
+            visible_trails(),
+            0,
+            "a re-shown weapon must not bridge its hidden poses"
+        );
     }
 
     #[test]
