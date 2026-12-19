@@ -646,12 +646,12 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             end_color: prop_rgba_bytes(node, "Attr_Prt_EndCol", [0; 4]),
             start_color_bias: prop_rgba_bytes(node, "Attr_Prt_StartColBias", [0; 4]),
             end_color_bias: prop_rgba_bytes(node, "Attr_Prt_EndColBias", [0; 4]),
-            rot2d: prop_f32(node, "Attr_Prt_2DRotate", 0.),
-            rot2d_gradual: prop_i32(node, "Attr_Prt_2DRotateGradual", 0) > 0,
-            start_rot2d: prop_f32(node, "Attr_Prt_Start2DRotate", 0.),
-            end_rot2d: prop_f32(node, "Attr_Prt_End2DRotate", 0.),
-            start_rot2d_bias: prop_f32(node, "Attr_Prt_Start2DRotateBias", 0.),
-            end_rot2d_bias: prop_f32(node, "Attr_Prt_End2DRotateBias", 0.),
+            rot2d: prop_native_f32(node, "Attr_Prt_2DRotate", 0.0),
+            rot2d_gradual: prop_positive_flag(node, "Attr_Prt_2DRotateGradual"),
+            start_rot2d: prop_native_f32(node, "Attr_Prt_Start2DRotate", 0.0),
+            end_rot2d: prop_native_f32(node, "Attr_Prt_End2DRotate", 0.0),
+            start_rot2d_bias: prop_native_f32(node, "Attr_Prt_Start2DRotateBias", 0.0),
+            end_rot2d_bias: prop_native_f32(node, "Attr_Prt_End2DRotateBias", 0.0),
             color_rgba: prop_rgba_bytes(node, "Attr_Prt_Color", [255; 4]),
             color_gradual: prop_i32(node, "Attr_Prt_ColorGradual", 1) > 0,
             alpha_auto_gradual: prop_i32(node, "Attr_Prt_Alpha_AutoGradual", 1) > 0,
@@ -1716,15 +1716,12 @@ mod tests {
         let properties = vec![
             integer("Attr_Prt_StartColBias_Red", -1),
             integer("Attr_Prt_EndColBias_Alpha", 257),
-            integer("Attr_Prt_2DRotateGradual", 1),
-            Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                name: "Attr_Prt_Start2DRotateBias".into(),
-                value: -0.4,
-            }),
-            Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                name: "Attr_Prt_End2DRotate".into(),
-                value: 2.7,
-            }),
+            integer("Attr_Prt_2DRotate", -3),
+            float_prop("Attr_Prt_2DRotateGradual", 1.75),
+            integer("Attr_Prt_Start2DRotate", 2),
+            float_prop("Attr_Prt_Start2DRotateBias", -0.25),
+            float_prop("Attr_Prt_End2DRotate", 2.75),
+            integer("Attr_Prt_End2DRotateBias", -1),
         ];
         let EftObjectKind::Particle(p) =
             decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
@@ -1734,8 +1731,11 @@ mod tests {
         assert_eq!(p.start_color_bias, [255, 0, 0, 0]);
         assert_eq!(p.end_color_bias, [0, 0, 0, 1]);
         assert!(p.rot2d_gradual);
-        assert_eq!(p.start_rot2d_bias, -0.4);
-        assert_eq!(p.end_rot2d, 2.7);
+        assert_eq!(p.rot2d, -3.0);
+        assert_eq!(p.start_rot2d, 2.0);
+        assert_eq!(p.start_rot2d_bias, -0.25);
+        assert_eq!(p.end_rot2d, 2.75);
+        assert_eq!(p.end_rot2d_bias, -1.0);
         let EftObjectKind::Particle(p) =
             decode_oxn_object(&node("RtkPrtStdAtomicObject", vec![], vec![])).kind
         else {
@@ -1744,6 +1744,21 @@ mod tests {
         assert!(!p.rot2d_gradual);
         assert_eq!(p.rot2d, 0.);
         assert_eq!(p.start_color_bias, [0; 4]);
+    }
+
+    #[test]
+    fn decode_particle_rotation_reads_ramp_even_when_gradual_is_off() {
+        let properties = vec![
+            float_prop("Attr_Prt_2DRotateGradual", 0.75),
+            integer("Attr_Prt_End2DRotate", -4),
+        ];
+        let EftObjectKind::Particle(p) =
+            decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+        else {
+            panic!("expected particle");
+        };
+        assert!(!p.rot2d_gradual);
+        assert_eq!(p.end_rot2d, -4.0);
     }
 
     #[test]

@@ -11007,6 +11007,13 @@ end-Y order, even when every bias is zero. Size sampling adds negative
 bias before base, unlike the lifetime initializer's final additions.
 Constant-size mode skips these four draws and ignores ramp biases.
 
+The particle spin readers (`0x611e91..0x611ec7`, `0x612ae4..0x612c12`)
+default the constant, ramp and bias values to zero and accept signed
+integers and floats. Emulation substituting property lookup confirmed the
+gradual flag tests the converted integer (`0.75` is off, `1.75` is on).
+The ramp and bias values are read and stored even when gradual spin is off.
+The combat decoder now matches these reads without changing playback.
+
 There is an asymmetric storage boundary: start-X, start-Y and end-X
 are stored as f32 samples, but end-Y stays in x87 until its gradient
 write. Both gradients use the reciprocal of the stored sampled lifetime.
