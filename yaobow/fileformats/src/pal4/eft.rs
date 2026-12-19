@@ -391,6 +391,8 @@ pub enum EftTaskKind {
         result_relative: bool,
         track_type: i32,
         autoface: bool,
+        sampled: bool,
+        min_time: f32,
     },
     RumpShadow {
         fps: f32,
@@ -860,6 +862,8 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
                 result_relative: prop_positive_flag(node, "Attr_Task_Track_Result"),
                 track_type: prop_native_i32(node, "Attr_Task_Track_Type", 2),
                 autoface: prop_positive_flag(node, "Attr_Task_Track_Autoface"),
+                sampled: prop_native_i32(node, "Attr_Task_Track_Sample", 1) > 0,
+                min_time: prop_native_f32(node, "Attr_Task_Track_Min_Time", 0.0),
             }
         }
         "RumpShahdowTask" => {

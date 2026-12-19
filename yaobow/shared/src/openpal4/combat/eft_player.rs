@@ -185,6 +185,7 @@ struct EftTaskClock {
     color: Option<EftColorTaskState>,
     camera_motion: Option<(Vec3, Option<Vec3>)>,
     camera_orbit: Option<EftCameraOrbit>,
+    linear_track: Option<EftLinearTrack>,
 }
 
 impl EftTaskClock {
@@ -3151,9 +3152,36 @@ fn update_instance(
                 looping,
                 result_relative,
                 track_type,
+                sampled,
+                min_time,
+                autoface,
                 ..
             } => {
-                if let Some(sampled) = sample_track_points(
+                let position = if !sampled
+                    && *track_type == 1
+                    && matches!(
+                        inst.effect.objects[task.object_index].kind,
+                        EftObjectKind::DynamicStrip(_)
+                    )
+                    && *min_time <= 0.0
+                    && !result_relative
+                    && !autoface
+                    && track_time.is_finite()
+                    && *track_time > 0.0
+                    && points.len() >= 2
+                {
+                    if just_started {
+                        clock.linear_track = Some(EftLinearTrack::new(points, *track_time));
+                        Some(vec3_from(points[0]))
+                    } else if active_window {
+                        clock
+                            .linear_track
+                            .as_mut()
+                            .and_then(|track| track.advance(points, *looping, dt))
+                    } else {
+                        None
+                    }
+                } else if let Some(sampled) = sample_track_points(
                     points,
                     t - st.start_time,
                     *track_time,
@@ -3169,8 +3197,13 @@ fn update_instance(
                     } else {
                         sampled
                     };
-                    obj_rt.cur_pos = pos;
-                    obj_rt.cam_cur_pos = pos;
+                    Some(pos)
+                } else {
+                    None
+                };
+                if let Some(position) = position {
+                    obj_rt.cur_pos = position;
+                    obj_rt.cam_cur_pos = position;
                 }
             }
             EftTaskKind::RumpShadow {
@@ -5704,6 +5737,78 @@ fn lerp_vec3(a: Vec3, b: Vec3, k: f32) -> Vec3 {
     )
 }
 
+#[derive(Clone, Copy)]
+struct EftLinearTrack {
+    next_point: usize,
+    speed: f32,
+    segment_elapsed: f32,
+    position: Vec3,
+    direction: Vec3,
+}
+
+impl EftLinearTrack {
+    fn new(points: &[[f32; 3]], duration: f32) -> Self {
+        let length: f64 = points
+            .windows(2)
+            .map(|pair| {
+                pair[0]
+                    .into_iter()
+                    .zip(pair[1])
+                    .map(|(a, b)| (f64::from(b) - f64::from(a)).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            })
+            .sum();
+        let position = vec3_from(points[0]);
+        Self {
+            next_point: 1,
+            speed: (length / f64::from(duration)) as f32,
+            segment_elapsed: 0.0,
+            direction: Vec3::normalized(&Vec3::sub(&vec3_from(points[1]), &position)),
+            position,
+        }
+    }
+
+    fn advance(&mut self, points: &[[f32; 3]], looping: bool, dt: f32) -> Option<Vec3> {
+        let endpoint = vec3_from(*points.get(self.next_point)?);
+        let elapsed = f64::from(self.segment_elapsed);
+        let next_elapsed = elapsed + f64::from(dt);
+        self.segment_elapsed = next_elapsed as f32;
+        let speed = f64::from(self.speed);
+        let step = speed * next_elapsed - speed * elapsed;
+        // Native Update spills Y/Z displacement to f32, but retains X in x87.
+        let x = f64::from(self.position.x) + f64::from(self.direction.x) * step;
+        let y = f64::from(self.position.y) + f64::from((f64::from(self.direction.y) * step) as f32);
+        let z = self.position.z + (f64::from(self.direction.z) * step) as f32;
+        self.position = Vec3::new(x as f32, y as f32, z);
+        let remaining = Vec3::new(
+            (f64::from(endpoint.x) - x) as f32,
+            (f64::from(endpoint.y) - y) as f32,
+            endpoint.z - z,
+        );
+        let near = |a: Vec3, b: Vec3| {
+            a.as_slice()
+                .iter()
+                .zip(b.as_slice())
+                .all(|(&a, &b)| (f64::from(a) - f64::from(b)).abs() < f64::from(0.01_f32))
+        };
+        if near(remaining, Vec3::new(0.0, 0.0, 0.0))
+            || !near(Vec3::normalized(&remaining), self.direction)
+        {
+            self.next_point += 1;
+            if self.next_point == points.len() && looping {
+                self.next_point = 1;
+                self.segment_elapsed = 0.0;
+            }
+            if let Some(&next) = points.get(self.next_point) {
+                self.position = vec3_from(points[self.next_point - 1]);
+                self.direction = Vec3::normalized(&Vec3::sub(&vec3_from(next), &self.position));
+            }
+        }
+        Some(self.position)
+    }
+}
+
 fn sample_track_points(
     points: &[[f32; 3]],
     elapsed: f32,
@@ -6555,6 +6660,113 @@ mod tests {
     }
 
     #[test]
+    fn eft_unsampled_strip_track_advances_one_segment_and_discards_corner_overshoot() {
+        for (looping, after_corner) in [(false, [10.0, 35.0, 0.0]), (true, [0.0; 3])] {
+            let mut player = nested_sub_effect_player();
+            let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+            let effect = Rc::make_mut(&mut root.effect);
+            effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip::default());
+            effect.tasks[0].kind = EftTaskKind::Track {
+                points: vec![[0.0; 3], [10.0, 0.0, 0.0], [10.0, 20.0, 0.0]],
+                track_time: 3.0,
+                looping,
+                result_relative: false,
+                track_type: 1,
+                autoface: false,
+                sampled: false,
+                min_time: 0.0,
+            };
+            effect.tasks[0].expect_time = 10.0;
+            root.duration = 10.0;
+            player.active[0] = root;
+            for (dt, expected) in [
+                (0.0, [0.0; 3]),
+                (0.5, [5.0, 0.0, 0.0]),
+                (0.75, [10.0, 0.0, 0.0]),
+                (0.5, [10.0, 5.0, 0.0]),
+                (3.0, after_corner),
+                (
+                    0.5,
+                    if looping {
+                        [5.0, 0.0, 0.0]
+                    } else {
+                        after_corner
+                    },
+                ),
+            ] {
+                player.update(dt);
+                let position = player.active[0].objects[0].cur_pos;
+                assert_eq!([position.x, position.y, position.z], expected);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_B12_X01_2.1.eft; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_unsampled_tracks_move_both_bound_strip_heads() {
+        use fileformats::pal4::eft::EftFile;
+
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/H_B12_X01_2.1.eft");
+        let authored = EftFile::read(&std::fs::read(file).unwrap())
+            .unwrap()
+            .decode();
+        fn collect_tracks<'a>(
+            effect: &'a EftEffect,
+            tracks: &mut Vec<(&'a EftObject, &'a fileformats::pal4::eft::EftTask)>,
+        ) {
+            for task in &effect.tasks {
+                if matches!(task.kind, EftTaskKind::Track { .. }) {
+                    tracks.push((&effect.objects[task.object_index], task));
+                }
+            }
+            for object in &effect.objects {
+                if let EftObjectKind::SubEffect(sub) = &object.kind
+                    && let Some(child) = &sub.effect
+                {
+                    collect_tracks(child, tracks);
+                }
+            }
+        }
+        let mut tracks = Vec::new();
+        collect_tracks(&authored, &mut tracks);
+        assert_eq!(tracks.len(), 2);
+        for (expected_index, (definition, task)) in [12, 13].into_iter().zip(tracks) {
+            let EftTaskKind::Track {
+                points,
+                sampled: false,
+                ..
+            } = &task.kind
+            else {
+                panic!("expected an unsampled track, got {task:?}");
+            };
+            assert_eq!(points.len(), 14);
+            assert_eq!(task.object_index, expected_index);
+            assert!(matches!(definition.kind, EftObjectKind::DynamicStrip(_)));
+            assert_eq!(definition.label, "tdtd");
+
+            let mut player = nested_sub_effect_player();
+            let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+            let effect = Rc::make_mut(&mut root.effect);
+            effect.objects[0] = definition.clone();
+            effect.tasks[0] = EftTask {
+                object_index: 0,
+                ..task.clone()
+            };
+            player.active[0] = root;
+            for (dt, expected) in [(0.0, points[0]), (0.25, points[1]), (0.25, points[2])] {
+                player.update(dt);
+                let position = player.active[0].objects[0].cur_pos;
+                assert_eq!([position.x, position.y, position.z], expected);
+            }
+            restart_instance(&mut player.active[0]);
+            player.update(0.0);
+            let position = player.active[0].objects[0].cur_pos;
+            assert_eq!([position.x, position.y, position.z], points[0]);
+        }
+    }
+
+    #[test]
     fn eft_billboard_afterimages_keep_their_track_position_and_reface_the_camera() {
         use fileformats::pal4::eft::EftBillboard;
         let effect = Rc::new(EftEffect {
@@ -6591,6 +6803,8 @@ mod tests {
                         result_relative: false,
                         track_type: 1,
                         autoface: false,
+                        sampled: true,
+                        min_time: 0.0,
                     },
                 },
                 EftTask {

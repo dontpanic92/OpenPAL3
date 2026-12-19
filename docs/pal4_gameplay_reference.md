@@ -8039,6 +8039,30 @@ in eight EFTs explicitly set durations (0.2–20 seconds) and types
 spline, autoface, and runtime handling of short or nonpositive
 durations remain separate from decoding.
 
+Track sampling defaults on and requires a positive integer
+`Attr_Task_Track_Sample`; `Attr_Task_Track_Min_Time` defaults to zero.
+Native Start (`0x00624a90`) transforms the task's point array by the
+owner's modeling matrix and sets speed to the sum of adjacent segment
+lengths divided by the Track duration when minimum time is nonpositive.
+Update (`0x00624ce0`) advances at most one segment per tick, using a
+strict per-axis 0.01 threshold on the remaining point distance and
+normalized direction. It drops overshoot at internal vertices, preserves
+the final overshoot for a nonlooping track, or snaps to point zero for a
+loop (no closing segment). With point transform, normalization and
+object callbacks substituted, the original 0→10→30 unit path produced
+those transitions for both loop flags. The task group (`0x005ec0b0`)
+does not Update on the Start tick, and calls Update before checking
+the authored expectation (`0x005ebef0`) and invoking Stop.
+
+The DynamicStrip Track adapter (`0x0060e7f0`) replaces the emitter
+translation and rebuilds its modeling frame (`0x00649450`). Combat uses
+the new stepping in effect-local coordinates for unsampled type-1
+DynamicStrip tracks with nonpositive minimum time, no Result and no
+Autoface. The asset regression exercises both nested strip bindings in
+`H_B12_X01_2.1`, including restart. Nonidentity native placement and the
+native normalization lookup, sampled paths, and acceleration/relative/
+autoface behavior remain open.
+
 Combat EFT looping sounds now belong to their `Sound3DObject`.
 The reader (`0x0061f410`) enables looping only for a positive integer;
 the task (`0x0061f470`) passes a play count of zero for loop or one
