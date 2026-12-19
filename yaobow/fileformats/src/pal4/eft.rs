@@ -758,7 +758,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         "Sound3DObject" => EftObjectKind::Sound3D(EftSound3D {
             sound_file: prop_str(node, "Attr_Sound3D_SoundFile"),
             positional: prop_positive_flag(node, "Attr_Sound3D_2D"),
-            position: prop_vec3(node, "Attr_Sound3D_SoundPos", [0.0; 3]),
+            position: prop_native_vec3_lowercase(node, "Attr_Sound3D_SoundPos", 0.0),
         }),
         "EffectObject" => EftObjectKind::SubEffect(EftSubEffect {
             position: prop_native_vec3_lowercase(node, "Attr_EffectObject_Position", 0.0),
@@ -3095,6 +3095,24 @@ mod tests {
             };
             assert_eq!(sound.positional, positional);
         }
+    }
+
+    #[test]
+    fn sound_object_reads_mixed_position_numbers_and_lowercase_axis_keys() {
+        let EftObjectKind::Sound3D(sound) = decode_oxn_object(&node(
+            "Sound3DObject",
+            vec![
+                integer("Attr_Sound3D_SoundPos_x", -12),
+                float_prop("Attr_Sound3D_SoundPos_y", 3.5),
+                float_prop("Attr_Sound3D_SoundPos_Z", 99.0),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected a Sound3D object");
+        };
+        assert_eq!(sound.position, [-12.0, 3.5, 0.0]);
     }
 
     #[test]

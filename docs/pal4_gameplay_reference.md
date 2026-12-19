@@ -8146,6 +8146,11 @@ and a listener-relative origin for flat audio. All 622 shipped sound
 objects in the 499 extracted scripts use zero. This does not establish
 that Radiance and the original audio backend attenuate identically.
 
+The Sound3D EFT position reader (`0x0061657e..0x0061663b`) accepts
+integer and float coordinates, defaults to zero, and uses lowercase
+`SoundPos_x/y/z`. Native emulation confirmed the conversions with the
+X/Y iterator lookups and Z property lookup substituted.
+
 An owned-asset scan found **301 smooth-stop tasks**, all targeting embedded
 `EffectObject`s, and no authored rewind tasks among the 499 EFT files.
 Regression tests cover cancellation of pending messages, retained/fading
