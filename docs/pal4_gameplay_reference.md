@@ -9974,6 +9974,17 @@ origin against the eye at draw time. `0x0063c180` admits the inclusive
 Yaobow clips against the camera used for battle submission; a clipped bolt
 leaves the shared stream untouched while its timer continues to run.
 
+Thunder Hide/Show only toggles update and draw admission
+(`0x0060e4a0`, `0x0060e480`). A native probe hid a bolt with an
+elapsed refresh clock and two cached rows, then showed it and
+reached the cached ribbon draw without a rebuild. Smooth stop stores
+the initial alpha byte divided by `0.8_f32` (`0x0061aa40`). Each
+visible update subtracts the stored rate times the delta in wide
+precision, then truncates back to a byte (`0x0061b590`). Native alpha
+100 became 97, 94, 43 and 0 at f32 deltas 0.016, 0.016, 0.4 and 0.5,
+without changing RGB. A visible zero-alpha bolt still reaches the
+refresh path. Yaobow preserves the cached ribbon and byte fade.
+
 All 47 shipped records set `Attr_Thunder_Local_Model`. In that mode
 `0x00649b90..0x00649c41` reads the source from the RenderWare world matrix
 and transforms the authored `Attr_Thunder_Target_{x,y,z}` through that

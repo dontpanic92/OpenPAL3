@@ -2166,8 +2166,13 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         };
         duration = duration.max(tail);
         stop_rump_trail(&def.kind, obj);
-        let alpha = if matches!(def.kind, EftObjectKind::Strip(_)) {
+        if matches!(def.kind, EftObjectKind::Strip(_)) {
             obj.particles.clear();
+        }
+        let alpha = if matches!(
+            def.kind,
+            EftObjectKind::Strip(_) | EftObjectKind::Thunder(_)
+        ) {
             (obj.cur_color[3] * 255.0).round()
         } else {
             obj.cur_color[3]
@@ -2390,12 +2395,16 @@ fn update_instance(
     // this frame spawns new ones.
     for (obj_idx, obj) in inst.objects.iter_mut().enumerate() {
         if let Some(drain) = inst.drain.as_ref() {
-            if matches!(inst.effect.objects[obj_idx].kind, EftObjectKind::Strip(_)) {
-                let alpha = (obj.cur_color[3] * 255.0).round() as f64;
-                obj.cur_color[3] = (alpha - f64::from(drain.alpha_rates[obj_idx]) * f64::from(dt))
+            let kind = &inst.effect.objects[obj_idx].kind;
+            if matches!(kind, EftObjectKind::Strip(_) | EftObjectKind::Thunder(_)) {
+                if obj.visible || matches!(kind, EftObjectKind::Strip(_)) {
+                    let alpha = f64::from((obj.cur_color[3] * 255.0).round());
+                    obj.cur_color[3] = (alpha
+                        - f64::from(drain.alpha_rates[obj_idx]) * f64::from(dt))
                     .max(0.0)
                     .trunc() as f32
-                    / 255.0;
+                        / 255.0;
+                }
             } else if !matches!(
                 inst.effect.objects[obj_idx].kind,
                 EftObjectKind::Particle(_)
@@ -3378,8 +3387,6 @@ fn update_instance(
         } else if let EftObjectKind::Thunder(th) = &def.kind {
             if obj_rt.visible {
                 advance_thunder_refresh(&mut obj_rt.thunder_timer, th.fps, dt);
-            } else {
-                obj_rt.thunder_points.clear();
             }
         } else if let Some(ref mut sub) = obj_rt.sub_instance {
             if obj_rt.sub_playing {
@@ -7594,6 +7601,71 @@ mod tests {
                     "fps={fps}, dt={dt}, elapsed={elapsed}",
                 );
             }
+        }
+    }
+
+    #[test]
+    fn thunder_hide_and_show_keep_the_cached_ribbon_until_refresh() {
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.tasks.clear();
+        instance.task_clocks.clear();
+        effect.objects[0].kind = EftObjectKind::Thunder(EftThunder {
+            fps: 40.0,
+            local_model: true,
+            ..Default::default()
+        });
+        let object = &mut instance.objects[0];
+        object.sub_instance = None;
+        object.visible = false;
+        object.thunder_timer = 0.01;
+        object.thunder_points = vec![
+            [Vec3::new(1.0, 2.0, 0.0), Vec3::new(3.0, 2.0, 0.0)],
+            [Vec3::new(1.0, 4.0, 0.0), Vec3::new(3.0, 4.0, 0.0)],
+        ];
+        let entity = CoreEntity::create("cached-thunder-ribbon".into(), false);
+        let draw = capture_quad_mesh(&entity, 1);
+        entity
+            .get_rendering_component()
+            .unwrap()
+            .set_transparent_order(0, (2, 0));
+        object.quad_entity = Some(entity.clone());
+        object.quad_capacity = 1;
+
+        player.update(0.1);
+        player.prepare_effect_draws(Vec3::new_zeros(), Vec3::EAST);
+        assert!(!entity.visible());
+        let object = &mut player.active[0].objects[0];
+        assert_eq!(object.thunder_timer, 0.01);
+        object.visible = true;
+        player.update(0.0);
+        player.prepare_effect_draws(Vec3::new_zeros(), Vec3::EAST);
+        assert!(entity.visible());
+        assert_eq!(draw.0.borrow().position(0).unwrap().x, 1.0);
+    }
+
+    #[test]
+    fn thunder_smooth_stop_quantizes_visible_alpha_each_tick() {
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        Rc::make_mut(&mut instance.effect).objects[0].kind =
+            EftObjectKind::Thunder(EftThunder::default());
+        let object = &mut instance.objects[0];
+        object.cur_color = rgba_u8_to_f32([24, 48, 96, 100]);
+        object.visible = false;
+        begin_instance_drain(instance);
+        for (visible, dt, alpha) in [
+            (false, 0.01, 100),
+            (true, 0.016, 97),
+            (true, 0.016, 94),
+            (true, 0.4, 43),
+            (true, 0.5, 0),
+        ] {
+            player.active[0].objects[0].visible = visible;
+            player.update(dt);
+            let color = player.active[0].objects[0].cur_color;
+            assert_eq!(color, rgba_u8_to_f32([24, 48, 96, alpha]));
         }
     }
 
