@@ -10682,7 +10682,11 @@ Combat applies the steps once at playback setup before task updates,
 using the placed emitter frame and the same CRT stream as regular
 particle simulation. Automatic looping replay warms on the prepare
 frame, before the new group's first task tick (native root calls
-`0x630ec5` and `0x631119`, nested call `0x60fd05`).
+`0x630ec5` and `0x631119`, nested update call `0x60fb7a`).
+An explicit nested `PlayEffectTask` (`0x61f010` → `0x60fc90`
+→ `0x60fd05`) also warms synchronously before the parent advances
+to its next task. A duplicate Play does not warm again, and a
+later immediate Stop discards the particles but not the CRT draws.
 Showing an emitter does not rearm it. Warm-up advances neither the effect clock
 nor visibility. An instruction probe executing both the original
 warm-up loop and particle aging produced f32 age bits `0x408ffffc`

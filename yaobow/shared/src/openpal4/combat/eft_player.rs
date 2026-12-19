@@ -2305,6 +2305,13 @@ fn update_instance(
                             prepare_playback(sub, out.task_random_seed, out.bias_random);
                         }
                         sub.camera_allowed = inst.camera_allowed;
+                        let local = particle_emitter_matrix(
+                            obj_rt.cur_pos,
+                            obj_rt.cur_rot,
+                            obj_rt.cur_scale,
+                        );
+                        let frame = Mat44::multiplied(&world_frame, &local);
+                        preroll_particles(sub, &frame, out.task_random_seed);
                     }
                 }
             }
@@ -7530,6 +7537,38 @@ mod tests {
         assert_eq!(*random.state(), 0x3d6c1037);
         assert_eq!(player.collect_sprites().len(), 1);
         assert_eq!(random.script_integer(0, 100), 78);
+    }
+
+    #[test]
+    fn eft_nested_play_prerolls_before_a_later_stop_in_the_same_parent_tick() {
+        let mut player = nested_sub_effect_player();
+        let random = Rc::new(crate::openpal4::random::Pal4CrtRandom::new());
+        *random.state() = 1;
+        player.shared_random = Some(random.clone());
+        let parent = &mut player.active[0];
+        let definition = Rc::make_mut(&mut parent.effect);
+        definition.tasks[1].wait_time = 0.0; // Duplicate Play must not start twice.
+        definition.tasks[2].wait_time = 0.0;
+        definition.tasks[2].kind = EftTaskKind::StopEffect { smooth: false };
+        let child = parent.objects[0].sub_instance.as_deref_mut().unwrap();
+        Rc::make_mut(&mut child.effect).objects[0].kind = EftObjectKind::Particle(EftParticle {
+            pre_render_time: 4.5,
+            emit_gap: 10.0,
+            prt_life: 10.0,
+            prt_emit: 1,
+            max_prt: 1,
+            ..Default::default()
+        });
+
+        player.update(0.0);
+        // One unbiased burst: gap, lifetime, speed, three direction and three volume draws.
+        let mut expected = 1;
+        for _ in 0..9 {
+            next_effect_rand(&mut expected);
+        }
+        assert_eq!(*random.state(), expected);
+        assert!(!player.active[0].objects[0].sub_playing);
+        assert!(player.collect_sprites().is_empty());
     }
 
     #[test]
