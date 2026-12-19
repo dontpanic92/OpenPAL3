@@ -71,6 +71,12 @@ impl RenderingComponent {
             .flatten()
     }
 
+    pub fn clear_transparent_order(&self, index: usize) {
+        if let Some(order) = self.transparent_order.borrow_mut().get_mut(index) {
+            *order = None;
+        }
+    }
+
     /// Backend-typed view of the same render objects, populated for
     /// handles that originated from the Vulkan factory. The slice
     /// length matches `render_objects()` exactly when every render

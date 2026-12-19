@@ -9772,6 +9772,16 @@ native destruction removes the clone objects (`0x00621800`). The
 shipped H_168 regression checks world-fixed corners, byte alpha and
 stop cleanup.
 
+Natural completion runs one last update before destroying the copies.
+The group poll calls the update virtual, checks elapsed time against
+the authored duration, then invokes the finish virtual
+(`0x005ec0f8..0x005ec129`). A native scheduler probe substituting those
+two callbacks observed update only below the deadline, and update
+then finish at and above it. The finish callback (`0x00621f90`)
+detaches and unregisters the copies (`0x00622006`, `0x00622016`) in
+the same poll, before the next draw. Yaobow clears the copy draws
+and their keys without unregistering the source or neighboring draws.
+
 Billboard copies are re-created from the source's authored object
 properties (`0x00605740` → `0x0063d950`), not from its mutable draw
 state. The afterimage task copies the parent-composed control frame

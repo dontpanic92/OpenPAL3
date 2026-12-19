@@ -1977,13 +1977,13 @@ fn stop_instance_cameras(inst: &mut ActiveEftInstance, view: &mut Option<EftCame
 }
 
 fn hide_instance(inst: &mut ActiveEftInstance) {
-    for obj in &mut inst.objects {
+    for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
         obj.visible = false;
         obj.camera_active = false;
         obj.camera = EftCameraRuntime::default();
         obj.sub_playing = false;
         obj.particles.clear();
-        obj.rump.reset();
+        stop_rump_trail(&def.kind, obj);
         obj.trail.samples.clear();
         obj.trail.last_endpoints = None;
         obj.trail.cadence_elapsed = 0.0;
@@ -2104,26 +2104,7 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
             _ => EFT_OBJECT_FADE_DURATION,
         };
         duration = duration.max(tail);
-        // Destroying the trail task removes its copies, independently of the source fade.
-        if !obj.rump.samples.is_empty() {
-            let quads_per_copy = match &def.kind {
-                EftObjectKind::Cylinder(cylinder) => cylinder_quad_count(cylinder),
-                _ => 1,
-            };
-            if let Some(entity) = &obj.quad_entity
-                && let Some(rc) = entity.get_rendering_component()
-            {
-                for copy in rc.render_objects().iter().skip(1) {
-                    copy.as_dyn().update_vertices(&|mut vb| {
-                        for quad in 0..quads_per_copy {
-                            clear_quad_vertices(&mut vb, quad);
-                        }
-                    });
-                }
-                entity.set_visible(obj.visible);
-            }
-            obj.rump.reset();
-        }
+        stop_rump_trail(&def.kind, obj);
         let alpha = if matches!(def.kind, EftObjectKind::Strip(_)) {
             obj.particles.clear();
             (obj.cur_color[3] * 255.0).round()
@@ -3051,28 +3032,26 @@ fn update_instance(
                         && !obj_rt.rump.clumps.is_empty())
                         || matches!(kind, EftObjectKind::Strip(spec) if strip_supports_rump(spec)))
                 {
-                    if just_started || just_completed {
-                        obj_rt.rump.reset();
-                        if just_started {
-                            if let Some(pass) = eft_draw_pass(kind)
-                                && let Some(rc) = obj_rt
-                                    .quad_entity
-                                    .as_ref()
-                                    .and_then(|e| e.get_rendering_component())
-                            {
-                                register_eft_draws(
-                                    &rc,
-                                    pass,
-                                    1..rc.render_objects().len(),
-                                    out.next_draw_order,
-                                );
-                            }
-                            for copy in &obj_rt.rump.clumps {
-                                set_clump_draw_order(
-                                    &copy.entity,
-                                    take_eft_draw_order(out.next_draw_order),
-                                );
-                            }
+                    if just_started {
+                        stop_rump_trail(kind, obj_rt);
+                        if let Some(pass) = eft_draw_pass(kind)
+                            && let Some(rc) = obj_rt
+                                .quad_entity
+                                .as_ref()
+                                .and_then(|e| e.get_rendering_component())
+                        {
+                            register_eft_draws(
+                                &rc,
+                                pass,
+                                1..rc.render_objects().len().min(max_count.saturating_add(1)),
+                                out.next_draw_order,
+                            );
+                        }
+                        for copy in obj_rt.rump.clumps.iter().take(*max_count) {
+                            set_clump_draw_order(
+                                &copy.entity,
+                                take_eft_draw_order(out.next_draw_order),
+                            );
                         }
                     } else if active_window {
                         let frame = || {
@@ -3098,6 +3077,9 @@ fn update_instance(
                         obj_rt
                             .rump
                             .advance(dt, *fps, *life, *max_count, frame, obj_rt.cur_color);
+                        if just_completed {
+                            stop_rump_trail(kind, obj_rt);
+                        }
                     }
                 } else if !just_started && active_window && obj_rt.visible && *max_count > 0 {
                     if obj_rt.rump.sample_due(dt, *fps) {
@@ -4428,15 +4410,51 @@ fn take_eft_draw_order(next_order: &mut u64) -> u64 {
 }
 
 fn set_clump_draw_order(entity: &ComRc<IEntity>, order: u64) {
+    update_clump_draw_order(entity, Some(order));
+}
+
+fn update_clump_draw_order(entity: &ComRc<IEntity>, order: Option<u64>) {
     const CLUMP_PASS: u8 = 0;
     if let Some(rendering) = entity.get_rendering_component() {
         for index in 0..rendering.render_objects().len() {
-            rendering.set_transparent_order(index, (CLUMP_PASS, order));
+            if let Some(order) = order {
+                rendering.set_transparent_order(index, (CLUMP_PASS, order));
+            } else {
+                rendering.clear_transparent_order(index);
+            }
         }
     }
     for child in entity.children() {
-        set_clump_draw_order(&child, order);
+        update_clump_draw_order(&child, order);
     }
+}
+
+fn stop_rump_trail(kind: &EftObjectKind, obj: &mut EftObjectRuntime) {
+    let quads_per_copy = match kind {
+        EftObjectKind::Cylinder(cylinder) => cylinder_quad_count(cylinder),
+        _ => 1,
+    };
+    if let Some(entity) = &obj.quad_entity
+        && let Some(rendering) = entity.get_rendering_component()
+    {
+        for (index, copy) in rendering.render_objects().iter().enumerate().skip(1) {
+            if rendering.transparent_order(index).is_some() || !obj.rump.samples.is_empty() {
+                rendering.clear_transparent_order(index);
+                copy.as_dyn().update_vertices(&|mut vb| {
+                    for quad in 0..quads_per_copy {
+                        clear_quad_vertices(&mut vb, quad);
+                    }
+                });
+            }
+        }
+        if !obj.rump.samples.is_empty() {
+            entity.set_visible(obj.visible);
+        }
+    }
+    for copy in &obj.rump.clumps {
+        update_clump_draw_order(&copy.entity, None);
+    }
+    obj.rump.reset();
 }
 
 fn register_instance_sources(inst: &ActiveEftInstance, next_order: &mut u64) {
@@ -10367,6 +10385,14 @@ mod tests {
         let samples = &player.active[0].objects[0].rump.samples;
         assert_eq!([samples[0].slot, samples[1].slot], [1, 0]);
         assert_eq!(order(), expected);
+        player.update(1.5);
+        assert_eq!(order(), expected);
+        player.update(0.125);
+        assert_eq!(
+            order(),
+            [Some((255, 0)), Some((255, 1)), Some((255, 2)), None, None]
+        );
+        assert!(player.active[0].objects[0].rump.samples.is_empty());
     }
 
     #[test]
@@ -10467,6 +10493,7 @@ mod tests {
         player.update(0.0);
         assert_eq!(order(), [Some((255, 2)), Some((255, 3)), Some((255, 4))]);
         player.update(0.625);
+        assert_eq!(order(), [Some((255, 2)), None, None]);
         player.update(0.5);
         assert_eq!(order(), [Some((255, 5)), Some((255, 6)), Some((255, 7))]);
         assert_eq!(sibling.transparent_order(0), Some((255, 1)));
