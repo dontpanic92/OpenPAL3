@@ -9835,7 +9835,8 @@ callbacks. In both the ordinary Strip list and the shared final list,
 it produced `source → unrelated source → slot 0 → slot 1` for objects
 registered in that sequence, then confirmed the class-pass order
 above. Yaobow's Clump, Thunder, Billboard, SequenceAnim, Strip,
-Cylinder, and DynamicStrip draws use a Vulkan pass/registration key.
+Cylinder, DynamicStrip, and particle draws use a Vulkan
+pass/registration key.
 The source receives its key during instance
 construction; the copies receive theirs at task Start and retain them
 as the samples recycle. Regressions verify that other classes can draw
@@ -9868,10 +9869,20 @@ Thunder and DynamicStrip use the common zero-initialized final-list
 flag (`0x00619d81`, `0x0060d380`) and neither reads `Attr_Render_Last`.
 The ordinary Thunder list registers at manager `+0x5c` and draws
 before Billboard (`0x0062f8ec`, `0x006317b0`); the DynamicStrip list
-registers at `+0x50` and draws after Cylinder and the specialized
-particle pass (`0x0062f8c3`, `0x00631866..0x00631886`). Yaobow
+registers at `+0x50` and draws after Cylinder and a separate
+manager render hook (`0x0062f8c3`, `0x00631866..0x00631886`). Yaobow
 preserves the DynamicStrip draw key when replacing its mesh during
 trail growth so the effect does not move in the draw list.
+
+The particle reader defaults `Attr_Render_BeforeClump` to zero and
+sets the alternate-list byte at `+0x09` only for a positive integer
+(`0x0061303f..0x0061306d`). Despite the name, the main traversal draws
+the alternate list at manager `+0x98` after SequenceAnim and before
+Strip (`0x0062f6af..0x0062f6bc`, `0x00631807..0x00631843`). Unflagged
+particles join `+0xb0`, which draws after DynamicStrip but before the
+shared final list (`0x0062f776`, `0x00631886..0x006318e8`). This routing
+is independent of point-versus-PTank geometry. The manager's separate
+call at `0x00631866` uses `+0xac` rather than either particle list.
 
 ### EFT SequenceAnim atlas playback
 

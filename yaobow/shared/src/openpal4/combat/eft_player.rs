@@ -4385,14 +4385,24 @@ fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
     const THUNDER_PASS: u8 = 2;
     const BILLBOARD_PASS: u8 = 3;
     const SEQUENCE_ANIM_PASS: u8 = 4;
-    const STRIP_PASS: u8 = 5;
-    const CYLINDER_PASS: u8 = 6;
-    const DYNAMIC_STRIP_PASS: u8 = 7;
+    const PARTICLE_BEFORE_CLUMP_PASS: u8 = 5;
+    const STRIP_PASS: u8 = 6;
+    const CYLINDER_PASS: u8 = 7;
+    const DYNAMIC_STRIP_PASS: u8 = 8;
+    const PARTICLE_PASS: u8 = 9;
     const FINAL_PASS: u8 = u8::MAX;
     let (ordinary, render_last) = match kind {
         EftObjectKind::Thunder(_) => (THUNDER_PASS, false),
         EftObjectKind::Billboard(spec) => (BILLBOARD_PASS, spec.render_last),
         EftObjectKind::SequenceAnim(spec) => (SEQUENCE_ANIM_PASS, spec.render_last),
+        EftObjectKind::Particle(spec) => (
+            if spec.render_before_clump {
+                PARTICLE_BEFORE_CLUMP_PASS
+            } else {
+                PARTICLE_PASS
+            },
+            false,
+        ),
         EftObjectKind::Strip(spec) => (STRIP_PASS, spec.render_last),
         EftObjectKind::Cylinder(_) => (CYLINDER_PASS, false),
         EftObjectKind::DynamicStrip(_) => (DYNAMIC_STRIP_PASS, false),
@@ -10344,6 +10354,10 @@ mod tests {
             None,
             Rc::new(EftEffect {
                 objects: [
+                    EftObjectKind::Particle(EftParticle {
+                        max_prt: 1,
+                        ..Default::default()
+                    }),
                     EftObjectKind::DynamicStrip(EftDynamicStrip {
                         width: 2.0,
                         life: 1.0,
@@ -10355,6 +10369,11 @@ mod tests {
                     }),
                     EftObjectKind::Strip(EftStrip {
                         straight_creator: true,
+                        ..Default::default()
+                    }),
+                    EftObjectKind::Particle(EftParticle {
+                        max_prt: 1,
+                        render_before_clump: true,
                         ..Default::default()
                     }),
                     EftObjectKind::SequenceAnim(EftSequenceAnim::default()),
@@ -10400,7 +10419,7 @@ mod tests {
                 .into_iter()
                 .map(|(_, registration)| registration)
                 .collect::<Vec<_>>(),
-            [5, 4, 3, 2, 1, 0]
+            [7, 6, 5, 4, 3, 2, 1, 0]
         );
     }
 

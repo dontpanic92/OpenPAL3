@@ -118,6 +118,7 @@ pub struct EftParticle {
     pub axis_xz: bool,
     pub axis_face_point: bool,
     pub is_strip: bool,
+    pub render_before_clump: bool,
     pub alpha_blend: bool,
     /// Native `0x644330`: `Attr_Prt_AlphaBlend_off <= 0` → Additive, `> 0` → AlphaBlend.
     pub additive: bool,
@@ -573,6 +574,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             axis_xz: prop_positive_flag(node, "Attr_Prt_Axis_XZ"),
             axis_face_point: prop_positive_flag(node, "Attr_Prt_Axis_FacePoint"),
             is_strip: prop_positive_flag(node, "Attr_Prt_Strip"),
+            render_before_clump: prop_positive_flag(node, "Attr_Render_BeforeClump"),
             alpha_blend: prop_i32(node, "Attr_Prt_Use_AlphaBlend", 1) != 0,
             additive: prop_f32(
                 node,
@@ -2462,6 +2464,27 @@ mod tests {
                 panic!("expected a SequenceAnim object");
             };
             assert_eq!(spec.fps, expected);
+        }
+    }
+
+    #[test]
+    fn particle_render_before_clump_defaults_off_and_requires_a_positive_integer() {
+        for (value, expected) in [
+            (None, false),
+            (Some(-1.0), false),
+            (Some(0.75), false),
+            (Some(1.75), true),
+        ] {
+            let properties = value
+                .into_iter()
+                .map(|v| float_prop("Attr_Render_BeforeClump", v))
+                .collect();
+            let EftObjectKind::Particle(spec) =
+                decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+            else {
+                panic!("expected a RtkPrtStdAtomicObject");
+            };
+            assert_eq!(spec.render_before_clump, expected);
         }
     }
 
