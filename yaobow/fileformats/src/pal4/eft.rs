@@ -576,6 +576,11 @@ fn prop_vec3(node: &Pal4Node, prefix: &str, default: [f32; 3]) -> [f32; 3] {
     [x, y, z]
 }
 
+fn prop_native_rgba_bytes(node: &Pal4Node, prefix: &str, default: u8) -> [u8; 4] {
+    ["Red", "Green", "Blue", "Alpha"]
+        .map(|channel| prop_native_i32(node, &format!("{prefix}_{channel}"), default as i32) as u8)
+}
+
 fn prop_rgba_bytes(node: &Pal4Node, prefix: &str, default: [u8; 4]) -> [u8; 4] {
     let channels = ["Red", "Green", "Blue", "Alpha"];
     std::array::from_fn(|i| {
@@ -642,17 +647,17 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
                 prop_native_f32(node, "Attr_Prt_EndSizeBias_x", 0.0),
                 prop_native_f32(node, "Attr_Prt_EndSizeBias_y", 0.0),
             ],
-            start_color: prop_rgba_bytes(node, "Attr_Prt_StartCol", [0; 4]),
-            end_color: prop_rgba_bytes(node, "Attr_Prt_EndCol", [0; 4]),
-            start_color_bias: prop_rgba_bytes(node, "Attr_Prt_StartColBias", [0; 4]),
-            end_color_bias: prop_rgba_bytes(node, "Attr_Prt_EndColBias", [0; 4]),
+            start_color: prop_native_rgba_bytes(node, "Attr_Prt_StartCol", 0),
+            end_color: prop_native_rgba_bytes(node, "Attr_Prt_EndCol", 0),
+            start_color_bias: prop_native_rgba_bytes(node, "Attr_Prt_StartColBias", 0),
+            end_color_bias: prop_native_rgba_bytes(node, "Attr_Prt_EndColBias", 0),
             rot2d: prop_native_f32(node, "Attr_Prt_2DRotate", 0.0),
             rot2d_gradual: prop_positive_flag(node, "Attr_Prt_2DRotateGradual"),
             start_rot2d: prop_native_f32(node, "Attr_Prt_Start2DRotate", 0.0),
             end_rot2d: prop_native_f32(node, "Attr_Prt_End2DRotate", 0.0),
             start_rot2d_bias: prop_native_f32(node, "Attr_Prt_Start2DRotateBias", 0.0),
             end_rot2d_bias: prop_native_f32(node, "Attr_Prt_End2DRotateBias", 0.0),
-            color_rgba: prop_rgba_bytes(node, "Attr_Prt_Color", [255; 4]),
+            color_rgba: prop_native_rgba_bytes(node, "Attr_Prt_Color", 255),
             color_gradual: prop_native_i32(node, "Attr_Prt_ColorGradual", 1) > 0,
             alpha_auto_gradual: prop_native_i32(node, "Attr_Prt_Alpha_AutoGradual", 1) > 0,
             init_vel: prop_native_f32(node, "Attr_Prt_InitVel", 0.0),
@@ -1714,8 +1719,8 @@ mod tests {
     #[test]
     fn decode_particle_color_biases_and_rotation_preserves_native_channels() {
         let properties = vec![
-            integer("Attr_Prt_StartColBias_Red", -1),
-            integer("Attr_Prt_EndColBias_Alpha", 257),
+            float_prop("Attr_Prt_StartColBias_Red", -1.75),
+            float_prop("Attr_Prt_EndColBias_Alpha", 257.5),
             integer("Attr_Prt_2DRotate", -3),
             float_prop("Attr_Prt_2DRotateGradual", 1.75),
             integer("Attr_Prt_Start2DRotate", 2),
@@ -2321,10 +2326,10 @@ mod tests {
         let object = node(
             "RtkPrtStdAtomicObject",
             vec![
-                integer("Attr_Prt_Color_Red", -1),
+                float_prop("Attr_Prt_Color_Red", -2.75),
                 integer("Attr_Prt_Color_Blue", 257),
-                integer("Attr_Prt_StartCol_Red", 256),
-                integer("Attr_Prt_EndCol_Alpha", -1),
+                float_prop("Attr_Prt_StartCol_Red", 258.75),
+                float_prop("Attr_Prt_EndCol_Alpha", -1.75),
                 float_prop("Attr_Prt_ColorGradual", 0.75),
                 float_prop("Attr_Prt_Alpha_AutoGradual", 1.75),
             ],
@@ -2333,8 +2338,8 @@ mod tests {
         let EftObjectKind::Particle(particle) = decode_oxn_object(&object).kind else {
             panic!("expected particle");
         };
-        assert_eq!(particle.color_rgba, [255, 255, 1, 255]);
-        assert_eq!(particle.start_color, [0; 4]);
+        assert_eq!(particle.color_rgba, [254, 255, 1, 255]);
+        assert_eq!(particle.start_color, [2, 0, 0, 0]);
         assert_eq!(particle.end_color, [0, 0, 0, 255]);
         assert!(!particle.color_gradual && particle.alpha_auto_gradual);
         let EftObjectKind::Particle(defaults) =

@@ -9624,6 +9624,14 @@ The loader's constant color normalization is at
 `0x00611dd2..0x00611e11`. The decoder now preserves those fields and the
 low-byte conversion of authored particle channels.
 
+Targeted emulation of the constant and ramp color readers
+(`0x006120f8..0x0061222f`, `0x006123a5..0x006128a0`) substituted only
+property lookup and confirmed that all twenty channels accept both
+integer and float inputs. The original truncates fractional inputs and
+keeps the low byte (`-1.75` becomes 255; `257.5` becomes 1) before
+normalizing. The combat decoder matches that conversion; color sampling
+and blending are unchanged.
+
 Automatic alpha is a separate render-time operation. The native renderer
 computes `1 - age/life` at `0x0064592f..0x00645958`, rounds the current
 float RGBA to bytes, then optionally multiplies the alpha byte by that
