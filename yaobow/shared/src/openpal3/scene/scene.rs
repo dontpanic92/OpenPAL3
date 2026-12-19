@@ -254,6 +254,17 @@ impl ScnScene {
         delta: f32,
         state: &mut crate::openpal3::states::global_state::GlobalState,
     ) {
+        {
+            let persistent = state.persistent_state();
+            let position = self.get_role_entity(persistent.role_controlled())
+                .map(|entity| entity.transform().borrow().position());
+            self.emitters.borrow_mut().update_water_magic(
+                &self.asset_mgr,
+                &self.scene,
+                persistent.water_magic(),
+                position,
+            );
+        }
         let cues = self
             .emitters
             .borrow_mut()

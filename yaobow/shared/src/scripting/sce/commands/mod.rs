@@ -82,6 +82,7 @@ mod stop_music;
 mod switch_menu;
 mod team;
 mod testgoto;
+mod water_magic;
 mod weather;
 mod world_rotation;
 mod xj_pic;
@@ -100,6 +101,7 @@ pub(crate) use climb::SceCommandClimb;
 pub(crate) use object_move::SceCommandObjectMove;
 pub(crate) use world_rotation::SceCommandWorldRotation;
 pub(crate) use weather::SceCommandWeather;
+pub(crate) use water_magic::SceCommandWaterMagic;
 pub(crate) use xj_pic::SceCommandXjPic;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ScalarOperand {

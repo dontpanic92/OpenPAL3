@@ -201,6 +201,8 @@ pub struct PersistentState {
     encounter_helpers: EncounterHelpers,
     #[serde(default)]
     weather: Weather,
+    #[serde(default)]
+    water_magic: bool,
     /// Native PAL3 `0xDBA250..=0xDBA252` (`S_GAME_A/B/C`) minigame unlock flags saved at `0x538a8c..0x538aa6`.
     #[serde(default)]
     minigame_unlocks: [bool; 3],
@@ -275,6 +277,7 @@ impl PersistentState {
             five_wheel_charges: [0; 5],
             encounter_helpers: EncounterHelpers::default(),
             weather: Weather::default(),
+            water_magic: false,
             minigame_unlocks: [false; 3],
             hide_and_seek_wins: 0,
             appraisal_attempted: false,
@@ -477,6 +480,14 @@ impl PersistentState {
 
     pub fn set_weather(&mut self, weather: Weather) {
         self.weather = weather;
+    }
+
+    pub fn water_magic(&self) -> bool {
+        self.water_magic
+    }
+
+    pub fn set_water_magic(&mut self, enabled: bool) {
+        self.water_magic = enabled;
     }
 
     pub fn position(&mut self) -> Vec3 {
@@ -1129,6 +1140,25 @@ mod gameplay_tests {
         states::stats::{Attributes, Resources},
     };
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    fn water_magic_persists_and_defaults_off_in_both_titles() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let mut state = PersistentState::new(game.app_name().into());
+            assert!(!state.water_magic());
+            let mut old = serde_json::to_value(&state).unwrap();
+            old.as_object_mut().unwrap().remove("water_magic");
+            assert!(!serde_json::from_value::<PersistentState>(old)
+                .unwrap()
+                .water_magic());
+            state.set_water_magic(true);
+            let restored: PersistentState =
+                serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+            assert!(restored.water_magic());
+            state.set_water_magic(false);
+            assert!(!state.water_magic());
+        }
+    }
 
     #[test]
     fn weather_flags_persist_independently_and_default_off_for_both_titles() {

@@ -18,6 +18,8 @@ pub(super) struct SceneEmitters {
     pending_round: Vec<(Vec3, i32)>,
     round_groups: Vec<u32>,
     playback: Option<EffectRuntime>,
+    water_magic: Option<u32>,
+    water_magic_failed: bool,
     time: f32,
     faulted: bool,
 }
@@ -55,6 +57,64 @@ impl SceneEmitters {
 
     pub(super) fn preload(&mut self, effect: i32) {
         self.pending_preload.push(effect);
+    }
+
+    pub(super) fn update_water_magic(
+        &mut self,
+        assets: &AssetManager,
+        scene: &ComRc<IScene>,
+        enabled: bool,
+        position: Option<Vec3>,
+    ) {
+        if !enabled {
+            if let Some(group) = self.water_magic.take()
+                && let Some(playback) = &mut self.playback
+            {
+                playback.world.remove_group(group);
+                playback.sync_models(scene);
+            }
+            self.water_magic_failed = false;
+            return;
+        }
+        if self.water_magic_failed {
+            return;
+        }
+        let Some(position) = position else { return };
+        let position = [-position.x, position.y + 40., -position.z];
+        if let Some(group) = self.water_magic {
+            if let Some(playback) = &mut self.playback {
+                playback.world.set_group_origin(group, position);
+            }
+            return;
+        }
+        let result = (|| -> anyhow::Result<u32> {
+            if self.playback.is_none() {
+                self.playback = Some(EffectRuntime::new(
+                    assets.combat_effect_catalog(),
+                    assets.vfs_rc(),
+                    assets.component_factory(),
+                    0.,
+                )?);
+            }
+            self.playback
+                .as_mut()
+                .unwrap()
+                .spawn_particle("effect/gbparticle/slht.par", position)
+        })();
+        match result {
+            Ok(group) => self.water_magic = Some(group),
+            Err(error) => {
+                let missing = error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+                if assets.game() == crate::GameType::PAL3A && missing {
+                    log::debug!("Cannot start PAL3A WaterMagic: {error:#}");
+                } else {
+                    log::warn!("Cannot start PAL3-family WaterMagic: {error:#}");
+                }
+                self.water_magic_failed = true;
+            }
+        }
     }
 
     pub(super) fn register_round_effect(&mut self, position: Vec3, effect: i32) {
@@ -208,6 +268,47 @@ mod tests {
     use crate::{GameType, openpal3::scene::mechanism_tests::UnusedFactory};
     use radiance::scene::CoreScene;
     use std::rc::Rc;
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_water_magic_loads_tracks_and_stops_in_both_titles() {
+        for (game, variable) in [
+            (GameType::PAL3, "PAL3_ASSET_PATH"),
+            (GameType::PAL3A, "PAL3A_ASSET_PATH"),
+        ] {
+            let vfs = Rc::new(packfs::init_virtual_fs(
+                std::env::var(variable).unwrap(),
+                None,
+            ));
+            let assets = AssetManager::new_for_game(Rc::new(UnusedFactory), vfs, game);
+            let particle = crate::openpal3::combat::particle_playback::ParticleAsset::load(
+                assets.vfs(), "effect/gbparticle/slht.par",
+            );
+            let scene = CoreScene::create();
+            let mut emitters = SceneEmitters::default();
+            emitters.update_water_magic(&assets, &scene, true, None);
+            assert!(emitters.water_magic.is_none());
+            emitters.update_water_magic(&assets, &scene, true, Some(Vec3::new(10., 20., 30.)));
+            if game == GameType::PAL3A {
+                assert!(particle.is_err(), "the PAL3A archive has no slht.par");
+                assert!(emitters.water_magic_failed);
+                assert!(emitters.water_magic.is_none());
+                emitters.update_water_magic(&assets, &scene, false, None);
+                assert!(!emitters.water_magic_failed);
+                continue;
+            }
+            assert!(!particle.unwrap().texture_names.is_empty());
+            assert!(!emitters.water_magic_failed);
+            let group = emitters.water_magic.unwrap();
+            emitters.update(&assets, &scene, 0.1);
+            assert!(emitters.playback.as_ref().unwrap().world.group_active(group).unwrap());
+            emitters.update_water_magic(&assets, &scene, true, Some(Vec3::new(50., 60., 70.)));
+            assert_eq!(emitters.water_magic, Some(group));
+            emitters.update_water_magic(&assets, &scene, false, None);
+            assert!(emitters.water_magic.is_none());
+            assert!(!emitters.playback.as_ref().unwrap().world.group_active(group).unwrap());
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]

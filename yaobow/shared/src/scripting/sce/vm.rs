@@ -1425,8 +1425,12 @@ impl SceProcContext {
                 Some(Box::new(SceCommandWeather::rain(operand)))
             }
             152 => {
-                // WaterMagic
-                nop_command!(self, WaterMagic, i32)
+                let operand = if access_local_var & 1 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                Some(Box::new(SceCommandWaterMagic(operand)))
             }
             153 => {
                 // FullTeamAtt
@@ -1634,6 +1638,54 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn water_magic_decodes_literals_and_variables_for_both_titles() {
+        for pal3a in [false, true] {
+            let mut inst = vec![];
+            for (flag, operand) in [(0, -2i32), (1, -1), (0, 0)] {
+                inst.extend_from_slice(&152u16.to_le_bytes());
+                inst.extend_from_slice(&(flag as u16).to_le_bytes());
+                if flag == 0 {
+                    inst.extend_from_slice(&operand.to_le_bytes());
+                } else {
+                    inst.extend_from_slice(&(operand as i16).to_le_bytes());
+                }
+            }
+            inst.extend_from_slice(&156u16.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1, offset: 0, name: "water".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1, name: "water".into(), local_vars: vec![], inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            for expected in [
+                "SceCommandWaterMagic(Literal(-2))",
+                "SceCommandWaterMagic(Variable(-1))",
+                "SceCommandWaterMagic(Literal(0))",
+            ] {
+                let command = context.decode_next_cmd(pal3a).unwrap();
+                assert_eq!(command.debug(), expected);
+                assert!(!command.blocks_script());
+            }
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandXjPic"
+            );
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn weather_decodes_literal_and_variable_operands_and_keeps_alignment_in_both_titles() {

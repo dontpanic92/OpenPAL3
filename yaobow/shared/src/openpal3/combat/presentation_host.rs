@@ -298,6 +298,38 @@ impl EffectRuntime {
             Err(error) => bail!("Invalid spell effect {effect_id}: {error:?}"),
         };
         #[cfg(not(vita))]
+        if !self.prepare_plan(effect_id, &plan)? {
+            return Ok(None);
+        }
+        Ok(Some(plan))
+    }
+
+    #[cfg(not(vita))]
+    pub(in crate::openpal3) fn spawn_particle(
+        &mut self,
+        path: &str,
+        position: [f32; 3],
+    ) -> Result<u32> {
+        if !self.particle_assets.contains_key(path) {
+            let asset = std::rc::Rc::new(super::particle_playback::ParticleAsset::load(&self.vfs, path)?);
+            self.particle_assets.insert(asset.par_path.clone(), asset.clone());
+            self.world.register_particle_asset(asset.par_path.clone(), asset);
+        }
+        let plan = std::rc::Rc::new(
+            EffectPlan::particle(path)
+                .map_err(|error| anyhow::anyhow!("Cannot prepare particle {path}: {error:?}"))?,
+        );
+        if !self.prepare_plan(-1, &plan)? {
+            anyhow::bail!("Cannot load particle resources for {path}");
+        }
+        self.world
+            .start(&mut self.ids, plan, position)
+            .map_err(|error| anyhow::anyhow!("Cannot start particle {path}: {error:?}"))
+    }
+
+    #[cfg(not(vita))]
+    fn prepare_plan(&mut self, effect_id: i32, plan: &EffectPlan) -> Result<bool> {
+        #[cfg(not(vita))]
         for texture_name in plan.quad_texture_names() {
             if !self.quad_textures.contains_key(&texture_name) {
                 match super::quad_material::QuadTextureResource::load(&self.vfs, &texture_name) {
@@ -305,10 +337,10 @@ impl EffectRuntime {
                         self.quad_textures.insert(texture_name, resource);
                     }
                     Err(error) => {
-                        log::warn!(
-                            "Skipping quad effect {effect_id}: cannot load texture {texture_name}: {error}"
-                        );
-                        return Ok(None);
+                        if effect_id != -1 {
+                            log::warn!("Skipping quad effect {effect_id}: cannot load texture {texture_name}: {error}");
+                        }
+                        return Ok(false);
                     }
                 }
             }
@@ -327,10 +359,10 @@ impl EffectRuntime {
                         asset
                     }
                     Err(error) => {
-                        log::warn!(
-                            "Skipping particle effect {effect_id}: cannot load {par_name}: {error}"
-                        );
-                        return Ok(None);
+                        if effect_id != -1 {
+                            log::warn!("Skipping particle effect {effect_id}: cannot load {par_name}: {error}");
+                        }
+                        return Ok(false);
                     }
                 }
             };
@@ -341,10 +373,10 @@ impl EffectRuntime {
                             self.quad_textures.insert(texture_name.clone(), resource);
                         }
                         Err(error) => {
-                            log::warn!(
-                                "Skipping particle effect {effect_id}: cannot load texture {texture_name}: {error}"
-                            );
-                            return Ok(None);
+                            if effect_id != -1 {
+                                log::warn!("Skipping particle effect {effect_id}: cannot load texture {texture_name}: {error}");
+                            }
+                            return Ok(false);
                         }
                     }
                 }
@@ -374,7 +406,7 @@ impl EffectRuntime {
                 Err(error) => log::warn!("Skipping SParticle layer {name}: {error}"),
             }
         }
-        Ok(Some(plan))
+        Ok(true)
     }
 
     #[cfg(not(vita))]

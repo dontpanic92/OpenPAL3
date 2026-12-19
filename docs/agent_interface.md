@@ -613,6 +613,11 @@ titles allocate 500 drops for each effect and pass `effect\snow.tga` for snow;
 the renderer uses a fallback snow sprite or simple particles when that texture
 is absent, and draws rain streaks without a texture. The screen-space fallback
 is not a claim of native particle-motion or depth parity.
+`WaterMagic` (152) now enables or disables the shared `slht.par` particle
+effect in both titles. It persists across save/load, follows the controlled
+role 40 units above its position, and removes the effect when disabled. Native
+PAL3 and PAL3A use the same particle and height offset. PAL3 ships `slht.par`;
+the PAL3A archive lacks it, so its flag still persists and clears without drawing.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

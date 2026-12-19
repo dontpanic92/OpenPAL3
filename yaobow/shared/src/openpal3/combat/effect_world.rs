@@ -3,6 +3,8 @@ use std::{
     rc::Rc,
 };
 
+#[cfg(not(vita))]
+use fileformats::pal3::effect::EffectTrack;
 use fileformats::pal3::effect::{EffectCatalog, EffectKind, EffectObject, EffectTemplate};
 
 use super::{
@@ -176,6 +178,30 @@ pub struct EffectPlan {
 }
 
 impl EffectPlan {
+    #[cfg(not(vita))]
+    pub(super) fn particle(path: &str) -> Result<Self, EffectWorldError> {
+        let mut template = EffectTemplate {
+            id: u32::MAX,
+            kind: EffectKind::Particle,
+            name: String::new(),
+            audio_prefix: None,
+            resource_name: Some(path.into()),
+            properties: [0; 28],
+        };
+        template.properties[8] = 1f32.to_bits();
+        let mut track = EffectTrack { words: [0; 31] };
+        track.words[19] = 1_000_000f32.to_bits();
+        Self::prepare_with(-1, |_| {
+            Ok(vec![PlannedObject {
+                template: template.clone(),
+                object: EffectObject {
+                    template_id: u32::MAX,
+                    tracks: vec![track.clone()],
+                },
+            }])
+        })
+    }
+
     pub fn prepare(catalog: &EffectCatalog, root: i32) -> Result<Self, EffectWorldError> {
         Self::prepare_with(root, |id| {
             catalog
@@ -724,6 +750,24 @@ impl EffectWorld {
             return Err(EffectWorldError::Faulted);
         }
         Ok(self.pool.group_active(group))
+    }
+
+    #[cfg(not(vita))]
+    pub(in crate::openpal3) fn set_group_origin(&mut self, group: u32, origin: [f32; 3]) {
+        let ids: Vec<_> = self
+            .pool
+            .instances()
+            .filter_map(|(id, instance)| {
+                (instance.group_id == group && !instance.finished).then_some(id)
+            })
+            .collect();
+        for id in ids {
+            if let Ok(instance) = self.pool.payload_mut(id)
+                && let Playback::Particle(particle) = &mut instance.playback
+            {
+                particle.set_origin(origin);
+            }
+        }
     }
 
     #[cfg(not(vita))]

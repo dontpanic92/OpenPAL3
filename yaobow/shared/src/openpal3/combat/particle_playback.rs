@@ -346,6 +346,13 @@ impl ParticlePlayback {
         add3(self.base_pos, self.offset)
     }
 
+    #[cfg(not(vita))]
+    pub(super) fn set_origin(&mut self, origin: [f32; 3]) {
+        if origin.iter().all(|value| value.is_finite()) {
+            self.base_pos = add3(origin, self.template.position_offset);
+        }
+    }
+
     pub fn scale(&self) -> f32 {
         self.scale
     }
@@ -705,6 +712,18 @@ fn multiply_row_major(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(vita))]
+    fn water_magic_origin_updates_without_resetting_the_particle_clock() {
+        let template = particle_template(Some("effect/slht.par"), [1., 2., 3.], 1.);
+        let mut playback = ParticlePlayback::new(&template, &[], [10., 20., 30.], 0.).unwrap();
+        playback.set_origin([50., 60., 70.]);
+        assert_eq!(playback.position(), [51., 62., 73.]);
+        playback.set_origin([f32::NAN, 0., 0.]);
+        assert_eq!(playback.position(), [51., 62., 73.]);
+        assert_eq!(playback.clock, 0.);
+    }
 
     fn particle_template(resource: Option<&str>, offset: [f32; 3], scale: f32) -> EffectTemplate {
         let mut properties = [0u32; 28];
