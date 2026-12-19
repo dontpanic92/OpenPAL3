@@ -9758,8 +9758,21 @@ at most once after the strict interval has elapsed (`0x00621910`) and
 discards overshoot. A task-binding audit found 409 shipped afterimage
 tasks, of which 390 target StripObject, 12 Billboard, four Cylinder,
 and three Clump. None enables CheckChange. The shaped clone renderer,
-copy-age/color behavior, and clone cleanup are still outstanding; this
-change only corrects parameters and cadence in the existing fallback.
+copy-age/color behavior, and clone cleanup are independent of the
+sampling clock.
+
+Combat now draws static straight-strip afterimages with the source
+texture, UVs, cull mode and geometry. The task captures the current
+world frame and color before later tasks can change them
+(`0x00621e18..0x00621e9d`), recycles the oldest slot
+(`0x006219b3`), and ages every copy, including the newborn, before
+applying rank and lifetime alpha (`0x00621ea0..0x00621f73`). Smooth
+stop clears the cloned quads immediately, leaving the source to drain;
+native destruction removes the clone objects (`0x00621800`). The
+shipped H_168 regression checks world-fixed corners, byte alpha and
+stop cleanup. Clones share the source's transparent batch in Yaobow;
+ordering against other translucent objects and live visual comparison
+remain open, as do the Billboard, Cylinder and Clump afterimage paths.
 
 ### EFT SequenceAnim atlas playback
 

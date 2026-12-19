@@ -109,7 +109,7 @@ struct EftObjectRuntime {
     particle_render_frame: Option<Mat44>,
     emit_accum: f32,
     emit_seed: u32,
-    rump_accum: f32,
+    rump: EftRumpTrail,
     particles: Vec<LiveParticle>,
     trail: EftDynamicStripTrail,
     sequence: EftSequencePlayback,
@@ -1429,7 +1429,22 @@ impl EftCombatPlayer {
                     }
                 }
                 EftObjectKind::Strip(s) => {
-                    let cap = strip_quad_count(s);
+                    let cap = strip_quad_count(s)
+                        + if strip_supports_rump(s) {
+                            effect
+                                .tasks
+                                .iter()
+                                .filter(|task| task.object_index == idx)
+                                .filter_map(|task| match &task.kind {
+                                    EftTaskKind::RumpShadow { max_count, .. } => Some(*max_count),
+                                    _ => None,
+                                })
+                                .max()
+                                .unwrap_or(0)
+                                .min(MAX_STRIP_RUMP_COPIES)
+                        } else {
+                            0
+                        };
                     let ent = if cap == 0 {
                         None
                     } else {
@@ -1571,7 +1586,7 @@ impl EftCombatPlayer {
                     _ => 0.0,
                 },
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 particles: Vec::new(),
                 trail,
                 sequence,
@@ -1885,6 +1900,7 @@ fn hide_instance(inst: &mut ActiveEftInstance) {
         obj.camera = EftCameraRuntime::default();
         obj.sub_playing = false;
         obj.particles.clear();
+        obj.rump = EftRumpTrail::default();
         obj.trail.samples.clear();
         obj.trail.last_endpoints = None;
         obj.trail.cadence_elapsed = 0.0;
@@ -1926,7 +1942,6 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
             EftObjectKind::Particle(_) => obj.particle_emission.next_gap(),
             _ => 0.0,
         };
-        obj.rump_accum = 0.0;
         obj.sequence.frame = 0;
         // The straight-strip reset rewinds the atlas, not its partial frame time.
         if !matches!(&def.kind, EftObjectKind::Strip(s) if s.straight_atlas.is_some()) {
@@ -2009,6 +2024,20 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         let alpha = if matches!(def.kind, EftObjectKind::Strip(_)) {
             // The strip's trail task owns its clones; destroying it leaves only the source strip.
             obj.particles.clear();
+            if !obj.rump.samples.is_empty() {
+                if let Some(entity) = &obj.quad_entity
+                    && let Some(rc) = entity.get_rendering_component()
+                    && let Some(ro) = rc.render_objects().first()
+                {
+                    ro.as_dyn().update_vertices(&|mut vb| {
+                        for quad in 1..obj.quad_capacity {
+                            clear_quad_vertices(&mut vb, quad);
+                        }
+                    });
+                    entity.set_visible(obj.visible);
+                }
+                obj.rump.samples.clear();
+            }
             (obj.cur_color[3] * 255.0).round()
         } else {
             obj.cur_color[3]
@@ -2073,7 +2102,8 @@ fn has_draining_children(inst: &ActiveEftInstance) -> bool {
 
 fn instance_has_visible_geometry(inst: &ActiveEftInstance) -> bool {
     inst.objects.iter().any(|o| {
-        (o.visible && (o.entity.is_some() || o.quad_entity.is_some()))
+        ((o.visible || o.rump.samples.iter().any(|sample| sample.argb >> 24 != 0))
+            && (o.entity.is_some() || o.quad_entity.is_some()))
             || (o.sub_playing
                 && o.sub_instance
                     .as_deref()
@@ -2921,13 +2951,32 @@ fn update_instance(
                 fps,
                 life,
                 max_count,
-                ..
+                check_change,
             } => {
-                if !just_started && active_window && obj_rt.visible && *max_count > 0 {
-                    let elapsed = f64::from(obj_rt.rump_accum) + f64::from(dt);
-                    obj_rt.rump_accum = elapsed as f32;
-                    if elapsed > f64::from(1.0_f32 / fps) {
-                        obj_rt.rump_accum = 0.0;
+                if let EftObjectKind::Strip(spec) = &inst.effect.objects[task.object_index].kind
+                    && strip_supports_rump(spec)
+                    && !check_change
+                {
+                    if just_started || just_completed {
+                        obj_rt.rump = EftRumpTrail::default();
+                    } else if active_window {
+                        let frame = || {
+                            Mat44::multiplied(
+                                &world_frame,
+                                &strip_local_frame(
+                                    spec,
+                                    obj_rt.cur_pos,
+                                    obj_rt.cur_rot,
+                                    obj_rt.cur_scale,
+                                ),
+                            )
+                        };
+                        obj_rt
+                            .rump
+                            .advance(dt, *fps, *life, *max_count, frame, obj_rt.cur_color);
+                    }
+                } else if !just_started && active_window && obj_rt.visible && *max_count > 0 {
+                    if obj_rt.rump.sample_due(dt, *fps) {
                         if obj_rt.particles.len() >= *max_count {
                             obj_rt.particles.remove(0);
                         }
@@ -2978,12 +3027,8 @@ fn update_instance(
                 }
             }
         }
-        let object_local = if matches!(&def.kind, EftObjectKind::Strip(s) if s.rotate_before_scale)
-        {
-            let zero = Vec3::new(0.0, 0.0, 0.0);
-            let translation_scale = particle_emitter_matrix(obj_rt.cur_pos, zero, scale);
-            let rotation = particle_emitter_matrix(zero, obj_rt.cur_rot, Vec3::new(1.0, 1.0, 1.0));
-            Mat44::multiplied(&translation_scale, &rotation)
+        let object_local = if let EftObjectKind::Strip(s) = &def.kind {
+            strip_local_frame(s, obj_rt.cur_pos, obj_rt.cur_rot, scale)
         } else {
             particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, scale)
         };
@@ -3093,6 +3138,7 @@ fn update_instance(
                     &object_frame,
                     obj_rt.cur_color,
                     obj_rt.sequence.uv_rect(),
+                    &obj_rt.rump.samples,
                 );
             }
         } else if let EftObjectKind::DynamicStrip(ds) = &def.kind {
@@ -3992,6 +4038,91 @@ fn strip_quad_count(spec: &EftStrip) -> usize {
     }
 }
 
+const MAX_STRIP_RUMP_COPIES: usize = 128;
+
+fn strip_supports_rump(spec: &EftStrip) -> bool {
+    spec.straight_creator && !spec.cylinder_creator && spec.straight_atlas.is_none()
+}
+
+fn strip_local_frame(spec: &EftStrip, position: Vec3, rotate: Vec3, scale: Vec3) -> Mat44 {
+    if spec.rotate_before_scale {
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        let translation_scale = particle_emitter_matrix(position, zero, scale);
+        let rotation = particle_emitter_matrix(zero, rotate, Vec3::new(1.0, 1.0, 1.0));
+        Mat44::multiplied(&translation_scale, &rotation)
+    } else {
+        particle_emitter_matrix(position, rotate, scale)
+    }
+}
+
+#[derive(Default)]
+struct EftRumpTrail {
+    elapsed: f32,
+    next_slot: usize,
+    samples: Vec<EftRumpSample>,
+}
+
+struct EftRumpSample {
+    frame: Mat44,
+    slot: usize,
+    age: f32,
+    source_argb: u32,
+    argb: u32,
+}
+
+impl EftRumpTrail {
+    fn sample_due(&mut self, dt: f32, fps: f32) -> bool {
+        let elapsed = f64::from(self.elapsed) + f64::from(dt);
+        if elapsed > f64::from(1.0_f32 / fps) {
+            self.elapsed = 0.0;
+            true
+        } else {
+            self.elapsed = elapsed as f32;
+            false
+        }
+    }
+
+    fn advance(
+        &mut self,
+        dt: f32,
+        fps: f32,
+        life: f32,
+        max_count: usize,
+        frame: impl FnOnce() -> Mat44,
+        rgba: [f32; 4],
+    ) {
+        let capacity = max_count.min(MAX_STRIP_RUMP_COPIES);
+        if capacity == 0 || life <= 0.0 {
+            return;
+        }
+        if self.sample_due(dt, fps) {
+            // Native takes the final clone in its preallocated rank list, then moves it to the front.
+            let slot = (self.next_slot + capacity - 1) % capacity;
+            self.next_slot = slot;
+            if self.samples.len() == capacity {
+                self.samples.pop();
+            }
+            self.samples.insert(
+                0,
+                EftRumpSample {
+                    frame: frame(),
+                    slot,
+                    age: 0.0,
+                    source_argb: pack_argb_f32(rgba),
+                    argb: 0,
+                },
+            );
+        }
+        for (rank, sample) in self.samples.iter_mut().enumerate() {
+            sample.age = (f64::from(sample.age) + f64::from(dt)).min(f64::from(life)) as f32;
+            let alpha = ((1.0 - rank as f64 / max_count as f64)
+                * (1.0 - f64::from(sample.age) / f64::from(life))
+                * f64::from(sample.source_argb >> 24)) as u32;
+            sample.argb = (sample.source_argb & 0x00ff_ffff) | (alpha << 24);
+        }
+    }
+}
+
 fn strip_cull_mode(spec: &EftStrip) -> CullMode {
     match spec.cull_mode {
         1 => CullMode::Front,
@@ -4007,9 +4138,11 @@ fn update_strip_quad_mesh(
     spec: &EftStrip,
     frame: &Mat44,
     color_rgba: [f32; 4],
-    [u0, v0, u1, v1]: [f32; 4],
+    uv_rect: [f32; 4],
+    clones: &[EftRumpSample],
 ) {
-    if !visible || capacity == 0 || color_rgba[3] <= 0.005 {
+    let show_source = visible && color_rgba[3] > 0.005;
+    if capacity == 0 || (!show_source && !clones.iter().any(|sample| sample.argb >> 24 != 0)) {
         entity.set_visible(false);
         return;
     }
@@ -4023,6 +4156,12 @@ fn update_strip_quad_mesh(
     let argb = pack_argb_f32(color_rgba);
     ro.as_dyn().update_vertices(&|mut vb| {
         if !spec.cylinder_creator {
+            if clones.is_empty() {
+                for quad in 1..capacity {
+                    clear_quad_vertices(&mut vb, quad);
+                }
+            }
+            let [u0, v0, u1, v1] = uv_rect;
             let half_w = spec.width * 0.5;
             let bottom = if spec.bottom_anchored {
                 0.0
@@ -4030,28 +4169,38 @@ fn update_strip_quad_mesh(
                 -spec.height * 0.5
             };
             let top = bottom + spec.height;
-            for (index, (x, y, u, v)) in [
+            let corners = [
                 (-half_w, top, u0, v0),
                 (half_w, top, u1, v0),
                 (-half_w, bottom, u0, v1),
                 (half_w, bottom, u1, v1),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                vb.set_component(index, VertexComponents::POSITION, |p: &mut Vec3| {
-                    *p = transform_particle_point(frame, Vec3::new(x, y, 0.0));
-                });
-                vb.set_component(index, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
-                    *col = argb;
-                });
-                vb.set_component(index, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
-                    *uv = if spec.flip_uv {
-                        Vec2::new(v, u)
-                    } else {
-                        Vec2::new(u, v)
-                    };
-                });
+            ];
+            let mut write_quad = |quad, frame: &Mat44, argb| {
+                for (index, (x, y, u, v)) in corners.into_iter().enumerate() {
+                    let index = quad * 4 + index;
+                    vb.set_component(index, VertexComponents::POSITION, |p: &mut Vec3| {
+                        *p = transform_particle_point(frame, Vec3::new(x, y, 0.0));
+                    });
+                    vb.set_component(index, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
+                        *col = argb;
+                    });
+                    vb.set_component(index, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
+                        *uv = if spec.flip_uv {
+                            Vec2::new(v, u)
+                        } else {
+                            Vec2::new(u, v)
+                        };
+                    });
+                }
+            };
+            if show_source {
+                write_quad(0, frame, argb);
+            }
+            for sample in clones.iter().filter(|sample| sample.slot + 1 < capacity) {
+                write_quad(sample.slot + 1, &sample.frame, sample.argb);
+            }
+            if !show_source {
+                clear_quad_vertices(&mut vb, 0);
             }
         } else {
             let borders = (spec.cylinder_border_count as usize).clamp(4, 24);
@@ -5223,7 +5372,7 @@ mod tests {
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
@@ -5260,7 +5409,7 @@ mod tests {
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 2,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
@@ -5297,7 +5446,7 @@ mod tests {
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 3,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
@@ -5588,7 +5737,7 @@ mod tests {
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
@@ -5689,7 +5838,7 @@ mod tests {
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
@@ -5815,7 +5964,7 @@ mod tests {
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
@@ -6636,7 +6785,7 @@ mod tests {
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
@@ -6757,7 +6906,7 @@ mod tests {
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
@@ -6953,7 +7102,7 @@ mod tests {
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
@@ -7014,7 +7163,7 @@ mod tests {
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 emit_seed: 1,
-                rump_accum: 0.0,
+                rump: EftRumpTrail::default(),
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
                 thunder_points: vec![],
@@ -9388,6 +9537,7 @@ mod tests {
                 frame.matrix(),
                 [1.0; 4],
                 [0.0, 0.0, 1.0, 1.0],
+                &[],
             );
             let vertices = draw.0.borrow();
             let tr = vertices.position(1).unwrap();
@@ -9397,6 +9547,66 @@ mod tests {
             assert_eq!([bl.x, bl.y, bl.z], [-0.75, bottom, 0.0]);
             assert_eq!([uv.x, uv.y], tr_uv);
         }
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_168.eft; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_strip_afterimages_capture_frames_age_and_clear_on_stop() {
+        use fileformats::pal4::eft::EftFile;
+
+        let path = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/H_168.eft");
+        let mut effect = EftFile::read(&std::fs::read(path).unwrap())
+            .unwrap()
+            .decode();
+        let mut task = effect
+            .tasks
+            .into_iter()
+            .find(|t| matches!(t.kind, EftTaskKind::RumpShadow { .. }))
+            .unwrap();
+        let strip = effect.objects.swap_remove(task.object_index);
+        let EftObjectKind::Strip(spec) = &strip.kind else {
+            panic!("expected a StripObject")
+        };
+        let half_width = spec.width * 0.5;
+        task.object_index = 0;
+        effect.objects = vec![strip];
+        effect.tasks = vec![task];
+
+        let mut player = nested_sub_effect_player();
+        let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
+        instance.effect = Rc::new(effect);
+        instance.task_clocks = vec![EftTaskClock::default()];
+        instance.duration = 0.0;
+        instance.anchor_pos = Vec3::new(10.0, 0.0, 0.0);
+        let object = &mut instance.objects[0];
+        object.cur_pos = Vec3::new(0.0, 0.0, 0.0);
+        object.cur_color[3] = 100.0 / 255.0;
+        object.visible = true;
+        let entity = CoreEntity::create("strip-afterimages".into(), false);
+        let draw = capture_quad_mesh(&entity, 5);
+        object.quad_entity = Some(entity.clone());
+        object.quad_capacity = 5;
+        player.active[0] = *instance;
+
+        player.update(0.0);
+        player.update(0.125);
+        assert_eq!(player.active[0].objects[0].rump.samples[0].argb >> 24, 75);
+        player.active[0].anchor_pos.x = 20.0;
+        player.update(0.125);
+        let samples = &player.active[0].objects[0].rump.samples;
+        assert_eq!([samples[0].argb >> 24, samples[1].argb >> 24], [75, 37]);
+        {
+            let vertices = draw.0.borrow();
+            assert_eq!(vertices.position(0).unwrap().x, 20.0 - half_width);
+            assert_eq!(vertices.position(16).unwrap().x, 10.0 - half_width);
+            assert_eq!(vertices.position(12).unwrap().x, 20.0 - half_width);
+        }
+        begin_instance_drain(&mut player.active[0]);
+        assert!(entity.visible());
+        assert!(player.active[0].objects[0].rump.samples.is_empty());
+        assert_eq!(draw.0.borrow().position(16).unwrap().x, 0.0);
+        assert_eq!(draw.0.borrow().position(0).unwrap().x, 20.0 - half_width);
     }
 
     #[test]
