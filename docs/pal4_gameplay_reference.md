@@ -9933,8 +9933,14 @@ the native unsampled row builder with a preallocated vector and the real CRT.
 Five fixtures match Rust row counts, selected coordinates, and final CRT
 state, including reversed ranges, equal ranges, and locked/unlocked ends.
 The locked last row skips center jitter and gradual range draws; non-gradual
-range still draws before that decision. Yaobow uses CRT arithmetic on a
-local seed until Thunder can draw at the native render-phase slot.
+range still draws before that decision. The native Thunder list traverses
+registered objects FIFO (`0x006317b0..0x006317c9`). Yaobow advances timers in
+EFT update, then visits visible bolts by draw key at the end of the battle
+director tick, using the final camera and shared CRT. A two-bolt regression
+reverses active-instance order and verifies both meshes and a following
+script draw against a native CRT–ribbon–ribbon–CRT fixture. This is a
+battle submission phase, not a verification of mixed field/battle ordering
+or of skipped frames in the original renderer.
 
 Thunder also checks distance before generating ribbon geometry. The group
 reader enables `DistanceClip` for positive integers and defaults it on
@@ -9943,9 +9949,8 @@ reader enables `DistanceClip` for positive integers and defaults it on
 clipping: 1200 or 1800 (`0x005cc2f0`). `0x0061b6c0` tests the source
 origin against the eye at draw time. `0x0063c180` admits the inclusive
 3D squared-distance boundary; the object timer runs independently.
-Yaobow skips mesh rebuilds while clipped and leaves the timer running.
-Current combat playback evaluates this against the camera sampled at EFT
-update; moving the check to the actual draw phase remains open.
+Yaobow clips against the camera used for battle submission; a clipped bolt
+leaves the shared stream untouched while its timer continues to run.
 
 All 47 shipped records set `Attr_Thunder_Local_Model`. In that mode
 `0x00649b90..0x00649c41` reads the source from the RenderWare world matrix
@@ -11084,7 +11089,7 @@ including owned-world-effect cases, five combat E2E tests, all-targets
 checking, the game build and scoped formatting/whitespace checks.
 
 This is not complete process-global parity: remaining CRT consumers
-(including thunder/other world/script random paths), world-task draw
+(including other world/script random paths), world-task draw
 ordering, complete native construction/cache lifecycles, MT ownership/
 `timeGetTime` reseed lifecycles and original mixed-frame acceptance
 remain open. No RNG parity todo is closed.

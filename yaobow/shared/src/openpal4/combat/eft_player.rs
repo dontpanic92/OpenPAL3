@@ -106,7 +106,6 @@ struct EftObjectRuntime {
     particle_emission: ParticleEmissionControl,
     particle_render_frame: Option<Mat44>,
     emit_accum: f32,
-    emit_seed: u32,
     rump: EftRumpTrail,
     particles: Vec<LiveParticle>,
     trail: EftDynamicStripTrail,
@@ -631,7 +630,6 @@ enum EftCameraWrite {
 struct EftUpdateOutputs<'a> {
     active_camera: &'a mut Option<EftCameraPose>,
     previous_camera: Option<EftCameraPose>,
-    clip_distance: f32,
     camera_writes: Vec<(u64, EftCameraWrite)>,
     next_camera_order: &'a mut u64,
     next_draw_order: &'a mut u64,
@@ -642,6 +640,15 @@ struct EftUpdateOutputs<'a> {
     action: Option<EftActionId>,
     task_random_seed: &'a mut u32,
     bias_random: Option<&'a crate::openpal4::random::EftBiasRandom>,
+}
+
+struct ThunderDraw<'a> {
+    object: &'a mut EftObjectRuntime,
+    spec: &'a EftThunder,
+    order: (u8, u64),
+    source: Vec3,
+    target: Vec3,
+    clip: bool,
 }
 
 /// Decoded PAL4 `.hef` weapon blade-trail (`Attr_StripSystem`, e.g. `DG-01.hef..DG-27.hef`,
@@ -1650,7 +1657,6 @@ impl EftCombatPlayer {
                     EftObjectKind::Particle(spec) => spec.emit_gap.max(0.0),
                     _ => 0.0,
                 },
-                emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
                 rump,
                 particles: Vec::new(),
                 trail,
@@ -1732,7 +1738,6 @@ impl EftCombatPlayer {
         let mut out = EftUpdateOutputs {
             active_camera: &mut self.active_camera,
             previous_camera,
-            clip_distance: self.clip_distance,
             camera_writes: Vec::new(),
             next_camera_order: &mut self.next_camera_order,
             next_draw_order: &mut self.next_draw_order,
@@ -1862,6 +1867,46 @@ impl EftCombatPlayer {
                 false,
                 trail.life,
                 u32::from_be_bytes([a, r, g, b]),
+            );
+        }
+    }
+
+    pub(super) fn draw_thunder(&mut self, eye: Vec3, camera_right: Vec3) {
+        let mut draws = Vec::new();
+        for instance in &mut self.active {
+            let frame = root_effect_frame(instance);
+            collect_thunder_draws(instance, &frame, &mut draws);
+        }
+        if draws.is_empty() {
+            return;
+        }
+        draws.sort_unstable_by_key(|draw| draw.order);
+        let mut shared_seed = self.shared_random.as_ref().map(|random| random.state());
+        let seed = shared_seed
+            .as_deref_mut()
+            .unwrap_or(&mut self.task_random_seed);
+        for draw in draws {
+            let object = draw.object;
+            let visible = object.visible
+                && thunder_within_clip(draw.clip, draw.source, eye, self.clip_distance);
+            if visible && thunder_refresh_due(object.thunder_timer) {
+                rebuild_thunder_bolt_points(
+                    &mut object.thunder_points,
+                    seed,
+                    draw.source,
+                    draw.target,
+                    eye,
+                    camera_right,
+                    draw.spec,
+                    object.quad_capacity,
+                );
+            }
+            update_thunder_quad_mesh(
+                object.quad_entity.as_ref().unwrap(),
+                visible,
+                &object.thunder_points,
+                object.quad_capacity,
+                object.cur_color,
             );
         }
     }
@@ -3133,11 +3178,8 @@ fn update_instance(
     for (obj_idx, obj_rt) in inst.objects.iter_mut().enumerate() {
         let def = &inst.effect.objects[obj_idx];
         let mut scale = obj_rt.cur_scale;
-        if matches!(
-            &def.kind,
-            EftObjectKind::DynamicStrip(_) | EftObjectKind::Thunder(_)
-        ) {
-            // Both native frame setters saturate negative local scale axes.
+        if matches!(&def.kind, EftObjectKind::DynamicStrip(_)) {
+            // 0x649450 saturates negative local axes before composing the parent frame.
             for axis in [&mut scale.x, &mut scale.y, &mut scale.z] {
                 if *axis < 0.0 {
                     *axis = 0.0;
@@ -3312,36 +3354,10 @@ fn update_instance(
                 );
             }
         } else if let EftObjectKind::Thunder(th) = &def.kind {
-            let end_world = resolve_thunder_end(th, &inst.effect.targets, &object_frame);
-            let eye = out.previous_camera.map(|camera| camera.eye);
-            let within_clip = thunder_within_clip(
-                inst.effect.distance_clip > 0.0,
-                world_pos,
-                eye,
-                out.clip_distance,
-            );
-            update_thunder_bolt_points(
-                &mut obj_rt.thunder_points,
-                &mut obj_rt.thunder_timer,
-                &mut obj_rt.emit_seed,
-                obj_rt.visible,
-                within_clip,
-                world_pos,
-                end_world,
-                eye,
-                cam_right,
-                th,
-                obj_rt.quad_capacity,
-                dt,
-            );
-            if let Some(ref qe) = obj_rt.quad_entity {
-                update_thunder_quad_mesh(
-                    qe,
-                    obj_rt.visible && within_clip,
-                    &obj_rt.thunder_points,
-                    obj_rt.quad_capacity,
-                    obj_rt.cur_color,
-                );
+            if obj_rt.visible {
+                advance_thunder_refresh(&mut obj_rt.thunder_timer, th.fps, dt);
+            } else {
+                obj_rt.thunder_points.clear();
             }
         } else if let Some(ref mut sub) = obj_rt.sub_instance {
             if obj_rt.sub_playing {
@@ -4986,38 +5002,63 @@ fn resolve_thunder_end(spec: &EftThunder, targets: &[EftTarget], object_frame: &
         .map_or_else(Vec3::new_zeros, |target| vec3_from(target.position))
 }
 
-fn thunder_within_clip(enabled: bool, source: Vec3, eye: Option<Vec3>, distance: f32) -> bool {
+fn collect_thunder_draws<'a>(
+    instance: &'a mut ActiveEftInstance,
+    parent: &Mat44,
+    draws: &mut Vec<ThunderDraw<'a>>,
+) {
+    for (object, def) in instance.objects.iter_mut().zip(&instance.effect.objects) {
+        if let EftObjectKind::Thunder(spec) = &def.kind {
+            let Some(order) = object
+                .quad_entity
+                .as_ref()
+                .and_then(|entity| entity.get_rendering_component())
+                .and_then(|component| component.transparent_order(0))
+            else {
+                continue;
+            };
+            let scale = object.cur_scale;
+            let local = particle_emitter_matrix(
+                object.cur_pos,
+                object.cur_rot,
+                Vec3::new(scale.x.max(0.0), scale.y.max(0.0), scale.z.max(0.0)),
+            );
+            let frame = Mat44::multiplied(parent, &local);
+            draws.push(ThunderDraw {
+                object,
+                spec,
+                order,
+                source: transform_particle_point(&frame, Vec3::new_zeros()),
+                target: resolve_thunder_end(spec, &instance.effect.targets, &frame),
+                clip: instance.effect.distance_clip > 0.0,
+            });
+        } else if object.sub_playing
+            && let Some(child) = object.sub_instance.as_deref_mut()
+        {
+            let local = particle_emitter_matrix(object.cur_pos, object.cur_rot, object.cur_scale);
+            collect_thunder_draws(child, &Mat44::multiplied(parent, &local), draws);
+        }
+    }
+}
+
+fn thunder_within_clip(enabled: bool, source: Vec3, eye: Vec3, distance: f32) -> bool {
+    let delta = |a: f32, b: f32| (f64::from(a) - f64::from(b)).powi(2);
     !enabled
-        || eye.is_none_or(|eye| {
-            let delta = |a: f32, b: f32| (f64::from(a) - f64::from(b)).powi(2);
-            delta(eye.x, source.x) + delta(eye.y, source.y) + delta(eye.z, source.z)
-                <= f64::from(distance * distance)
-        })
+        || delta(eye.x, source.x) + delta(eye.y, source.y) + delta(eye.z, source.z)
+            <= f64::from(distance * distance)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn update_thunder_bolt_points(
+fn rebuild_thunder_bolt_points(
     points: &mut Vec<[Vec3; 2]>,
-    timer: &mut f32,
     seed: &mut u32,
-    visible: bool,
-    within_clip: bool,
     start_world: Vec3,
     end_world: Vec3,
-    eye: Option<Vec3>,
+    eye: Vec3,
     camera_right: Vec3,
     spec: &EftThunder,
     segments: usize,
-    dt: f32,
 ) {
-    if !visible || segments == 0 {
-        points.clear();
-        return;
-    }
-    if !advance_thunder_refresh(timer, spec.fps, dt) || !within_clip {
-        return;
-    }
-
     let direction = Vec3::sub(&end_world, &start_world);
     let length = direction.norm();
     points.clear();
@@ -5026,10 +5067,8 @@ fn update_thunder_bolt_points(
     }
     let axis = Vec3::scalar_mul(length.recip(), &direction);
     let middle = Vec3::add(&start_world, &Vec3::scalar_mul(0.5, &direction));
-    let toward_eye = eye
-        .map(|eye| Vec3::sub(&eye, &middle))
-        .filter(|direction| direction.norm2() > 1e-8)
-        .map(|direction| Vec3::normalized(&direction));
+    let toward_eye = Vec3::sub(&eye, &middle);
+    let toward_eye = (toward_eye.norm2() > 1e-8).then(|| Vec3::normalized(&toward_eye));
     let mut side = toward_eye.map_or(camera_right, |depth| Vec3::cross(&axis, &depth));
     if side.norm2() <= 1e-8 {
         let other = if axis.y.abs() < 0.9 {
@@ -5146,8 +5185,7 @@ fn build_thunder_rows(
     }
 }
 
-fn advance_thunder_refresh(elapsed: &mut f32, fps: f32, dt: f32) -> bool {
-    const REFRESH_EPSILON: f32 = 0.0001;
+fn advance_thunder_refresh(elapsed: &mut f32, fps: f32, dt: f32) {
     let interval = if fps > 0.0 { fps.recip() } else { 0.0 };
     let total = f64::from(*elapsed) + f64::from(dt);
     *elapsed = if total >= f64::from(interval) {
@@ -5155,7 +5193,10 @@ fn advance_thunder_refresh(elapsed: &mut f32, fps: f32, dt: f32) -> bool {
     } else {
         total as f32
     };
-    elapsed.abs() < REFRESH_EPSILON
+}
+
+fn thunder_refresh_due(elapsed: f32) -> bool {
+    elapsed.abs() < 0.0001
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5791,7 +5832,6 @@ mod tests {
                 particle_emission: ParticleEmissionControl::default(),
                 particle_render_frame: None,
                 emit_accum: 0.0,
-                emit_seed: 1,
                 rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
@@ -5828,7 +5868,6 @@ mod tests {
                 particle_emission: ParticleEmissionControl::default(),
                 particle_render_frame: None,
                 emit_accum: 0.0,
-                emit_seed: 2,
                 rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
@@ -5865,7 +5904,6 @@ mod tests {
                 particle_emission: ParticleEmissionControl::default(),
                 particle_render_frame: None,
                 emit_accum: 0.0,
-                emit_seed: 3,
                 rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
@@ -6156,7 +6194,6 @@ mod tests {
                 particle_emission: ParticleEmissionControl::default(),
                 particle_render_frame: None,
                 emit_accum: 0.0,
-                emit_seed: 1,
                 rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
@@ -6257,7 +6294,6 @@ mod tests {
                 particle_emission: ParticleEmissionControl::default(),
                 particle_render_frame: None,
                 emit_accum: 0.0,
-                emit_seed: 1,
                 rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
@@ -6390,7 +6426,6 @@ mod tests {
                 particle_emission: ParticleEmissionControl::default(),
                 particle_render_frame: None,
                 emit_accum: 0.0,
-                emit_seed: 1,
                 rump: EftRumpTrail::default(),
                 particles: vec![],
                 trail: EftDynamicStripTrail::default(),
@@ -7248,7 +7283,6 @@ mod tests {
                 particle_emission: ParticleEmissionControl::default(),
                 particle_render_frame: None,
                 emit_accum: 0.0,
-                emit_seed: 1,
                 rump: EftRumpTrail::default(),
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
@@ -7369,7 +7403,6 @@ mod tests {
                 particle_emission: ParticleEmissionControl::default(),
                 particle_render_frame: None,
                 emit_accum: 0.0,
-                emit_seed: 1,
                 rump: EftRumpTrail::default(),
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
@@ -7427,8 +7460,9 @@ mod tests {
         ] {
             let mut elapsed = 0.0;
             for &(dt, refresh) in frames {
+                advance_thunder_refresh(&mut elapsed, fps, dt);
                 assert_eq!(
-                    advance_thunder_refresh(&mut elapsed, fps, dt),
+                    thunder_refresh_due(elapsed),
                     refresh,
                     "fps={fps}, dt={dt}, elapsed={elapsed}",
                 );
@@ -7437,12 +7471,33 @@ mod tests {
     }
 
     #[test]
-    fn eft_player_evaluates_thunder_objects() {
-        let th = EftThunder {
+    fn thunder_distance_clip_uses_the_inclusive_3d_limit() {
+        let start = Vec3::new(100.0, 0.0, 1400.0);
+        let eye = Vec3::new(100.0, 0.0, 200.0);
+        assert!(thunder_within_clip(true, start, eye, 1200.0));
+        let beyond = Vec3::new(100.0, 1.0, 1400.0);
+        assert!(!thunder_within_clip(true, beyond, eye, 1200.0));
+        assert!(thunder_within_clip(true, beyond, eye, 1800.0));
+        assert!(thunder_within_clip(false, beyond, eye, 1200.0));
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn thunder_draw_uses_final_camera_and_shared_crt_in_registration_order() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let random = loader.crt_random();
+        player.shared_random = Some(random.clone());
+        let spec = EftThunder {
             position: [0.0, 200.0, 0.0],
-            target: [0.0, -200.0, 0.0],
+            target: [0.0, -100.0, 0.0],
             local_model: true,
-            fps: 20.0,
+            scale: [1.0; 3],
+            fps: 40.0,
             size_gradual: true,
             min_range: 0.06,
             max_range: 0.06,
@@ -7450,83 +7505,72 @@ mod tests {
             section_max_width: 0.1,
             section_min_height: 0.1,
             section_max_height: 0.2,
+            color_rgba: [255; 4],
             ..Default::default()
         };
-        let frame = particle_emitter_matrix(
-            vec3_from(th.position),
-            Vec3::new_zeros(),
-            Vec3::new(1.0, 1.0, 1.0),
-        );
-        let end = resolve_thunder_end(&th, &[], &frame);
-        assert!(end.y.abs() < 1e-3);
-        let mut pts = Vec::new();
-        let mut timer = 0.0;
-        let mut seed = 42;
-        for (dt, expected_points) in [(0.025, 0), (0.025, 8)] {
-            update_thunder_bolt_points(
-                &mut pts,
-                &mut timer,
-                &mut seed,
-                true,
-                true,
-                Vec3::new(0.0, 200.0, 0.0),
-                end,
+        for order in 0..2 {
+            let mut instance = player.build_instance(
                 None,
-                Vec3::EAST,
-                &th,
-                12,
-                dt,
-            );
-            assert_eq!(pts.len(), expected_points);
-        }
-        assert!((pts[0][0].y - 200.0).abs() < 1e-3);
-        assert!(pts[7][0].y.abs() < 1e-3);
-    }
-
-    #[test]
-    fn thunder_distance_clip_skips_draws_without_stopping_the_timer() {
-        let start = Vec3::new(100.0, 0.0, 1400.0);
-        let eye = Some(Vec3::new(100.0, 0.0, 200.0));
-        assert!(thunder_within_clip(true, start, eye, 1200.0));
-        let beyond = Vec3::new(100.0, 1.0, 1400.0);
-        assert!(!thunder_within_clip(true, beyond, eye, 1200.0));
-        assert!(thunder_within_clip(true, beyond, eye, 1800.0));
-        assert!(thunder_within_clip(false, beyond, eye, 1200.0));
-
-        let spec = EftThunder {
-            fps: 40.0,
-            size_gradual: true,
-            section_min_width: 0.05,
-            section_max_width: 0.1,
-            section_min_height: 0.1,
-            section_max_height: 0.2,
-            ..Default::default()
-        };
-        let mut points = Vec::new();
-        let mut timer = 0.0;
-        let mut seed = 42;
-        for (distance, dt) in [(1200.0, 0.025), (1800.0, 0.01), (1800.0, 0.02)] {
-            update_thunder_bolt_points(
-                &mut points,
-                &mut timer,
-                &mut seed,
+                Rc::new(EftEffect {
+                    distance_clip: 1.0,
+                    objects: vec![EftObject {
+                        label: "bolt".into(),
+                        kind: EftObjectKind::Thunder(spec.clone()),
+                    }],
+                    ..Default::default()
+                }),
+                Vec3::new_zeros(),
+                Vec3::new_zeros(),
+                0.0,
+                Vec3::new(1.0, 1.0, 1.0),
+                false,
                 true,
-                thunder_within_clip(true, beyond, eye, distance),
-                beyond,
-                Vec3::new(100.0, -99.0, 1400.0),
-                eye,
-                Vec3::EAST,
-                &spec,
-                12,
-                dt,
+                &scene,
+                &loader,
+                0,
+                false,
             );
-            if dt != 0.02 {
-                assert!(points.is_empty());
-                assert_eq!(seed, 42);
-            }
+            let object = &mut instance.objects[0];
+            let entity = object.quad_entity.as_ref().unwrap();
+            let _capture = capture_quad_mesh(entity, object.quad_capacity);
+            entity
+                .get_rendering_component()
+                .unwrap()
+                .set_transparent_order(0, (2, order));
+            object.visible = true;
+            player.active.insert(0, instance);
         }
-        assert_eq!(points.len(), 8);
-        assert_eq!(seed, 0x97cb95a6);
+        *random.state() = 0x18d70e33;
+        let far = Vec3::new(0.0, 150.0, 1500.0);
+        let near = Vec3::new(0.0, 150.0, 100.0);
+        player.update(0.025);
+        player.draw_thunder(far, Vec3::EAST);
+        assert_eq!(*random.state(), 0x18d70e33);
+        player.update(0.01);
+        player.draw_thunder(near, Vec3::EAST);
+        assert_eq!(*random.state(), 0x18d70e33);
+
+        player.update_with_camera(
+            0.02,
+            Vec3::EAST,
+            Vec3::UP,
+            Some(EftCameraPose {
+                eye: far,
+                look_at: Vec3::new_zeros(),
+                up: None,
+            }),
+        );
+        assert_eq!(*random.state(), 0x18d70e33);
+        random.script_integer(0, 100);
+        player.draw_thunder(near, Vec3::EAST);
+        assert_eq!(*random.state(), 0xf406f662);
+        for (instance, row_y) in player.active.iter().zip([180.7889, 184.54665]) {
+            let object = &instance.objects[0];
+            assert!(object.quad_entity.as_ref().unwrap().visible());
+            assert_eq!(object.thunder_points.len(), 8);
+            assert!((object.thunder_points[1][0].y - row_y).abs() < 1e-4);
+        }
+        assert_eq!(random.script_integer(0, 100), 45);
     }
 
     #[test]
@@ -7730,7 +7774,6 @@ mod tests {
                 particle_emission: ParticleEmissionControl::default(),
                 particle_render_frame: None,
                 emit_accum: 0.0,
-                emit_seed: 1,
                 rump: EftRumpTrail::default(),
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),
@@ -7791,7 +7834,6 @@ mod tests {
                 particle_emission: ParticleEmissionControl::default(),
                 particle_render_frame: None,
                 emit_accum: 0.0,
-                emit_seed: 1,
                 rump: EftRumpTrail::default(),
                 trail: EftDynamicStripTrail::default(),
                 sequence: EftSequencePlayback::default(),

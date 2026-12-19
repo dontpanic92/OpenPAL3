@@ -78,6 +78,12 @@ pub struct Pal4BattleDirector {
 ComObject_Pal4BattleDirector!(super::Pal4BattleDirector);
 
 impl Pal4BattleDirector {
+    fn draw_thunder(&self) {
+        if let Some(presentation) = self.presentation.borrow_mut().as_mut() {
+            presentation.draw_thunder();
+        }
+    }
+
     pub fn new(
         loader: Rc<AssetLoader>,
         scene_manager: ComRc<ISceneManager>,
@@ -745,7 +751,7 @@ impl IDirectorImpl for Pal4BattleDirector {
             1.0
         };
 
-        match self.phase.get() {
+        let next = match self.phase.get() {
             BattleDirectorPhase::Fighting => {
                 // While `quickCombat.xml` (`xiaoyouxikuang` + animated `tianhea`/`tianheb`)
                 // is playing, hold the transition into `CombatEndingWindow` until it finishes.
@@ -754,6 +760,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                     let next_rem = (qc_rem - delta_sec).max(0.0);
                     self.quick_combat_overlay_timer.set(next_rem);
                     if next_rem > 0.0 {
+                        self.draw_thunder();
                         return None;
                     }
                 }
@@ -860,7 +867,11 @@ impl IDirectorImpl for Pal4BattleDirector {
                 }
                 Some(self.return_director.clone())
             }
+        };
+        if next.is_none() {
+            self.draw_thunder();
         }
+        next
     }
 
     fn deactivate(&self) {

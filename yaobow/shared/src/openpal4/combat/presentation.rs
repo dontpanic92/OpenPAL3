@@ -2449,6 +2449,14 @@ impl CombatPresentation {
         }
     }
 
+    pub(super) fn draw_thunder(&mut self) {
+        let camera = self.scene.camera();
+        let transform = camera.transform();
+        let frame = transform.matrix();
+        let right = Vec3::new(frame[0][0], frame[1][0], frame[2][0]);
+        self.eft_player.draw_thunder(transform.position(), right);
+    }
+
     fn camera_axes(&self) -> (Vec3, Vec3, Vec3) {
         let forward = normalize3(Vec3::sub(&self.cam_target, &self.cam_pos));
         let up = self
