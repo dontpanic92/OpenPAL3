@@ -10035,6 +10035,19 @@ axis on the scene entity at Start and after the absolute position snap.
 Camera's query (`0x006063d0`) returns no interface, including for the
 flagged task in `H_TY04.1`, so the flag leaves Camera facing unchanged.
 
+The Clump RotateTask adapter (`0x0060a150`) forwards relative and
+absolute writes to the model setter (`0x00665990`), also used by
+construction and reset. It stores each axis as a float before testing
+the upper and lower wrap branches; those branches use the stored
+float reciprocal of 360 and a truncated integer turn count. Exact
+positive 360 is left intact and negative full turns can also produce
+360. With starting Euler angles `(350, 5, -360)`, the native setter
+then adds `(20, -25, 0)` to produce `(10, 340, 360)`. Combat retains
+that wrapped state before a later task captures it, instead of
+deferring normalization until rendering. The regression covers a
+relative write, an absolute task's subsequent interpolation, and
+its final Stop write.
+
 Nested Clumps also inherit the complete parent frame. Group preparation
 attaches the Clump's object frame to the group root (`0x006296fe`).
 EffectObject attaches that child group root to its own frame on both

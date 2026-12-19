@@ -176,6 +176,30 @@ fn write_clump_task_scale(current: &mut Vec3, retained: &mut Option<Vec3>, mut v
     *current = value;
 }
 
+fn wrap_clump_rotation(rotation: Vec3) -> Vec3 {
+    fn wrap(mut angle: f32) -> f32 {
+        let whole_turns = |angle: f32| {
+            let turns = f64::from(angle) * f64::from(1.0_f32 / 360.0);
+            let limit = -(i64::MIN as f64);
+            let native_integer = if (-limit..limit).contains(&turns) {
+                turns as i64 as i32
+            } else {
+                0
+            };
+            f64::from(native_integer) * 360.0
+        };
+        // The two native branches are independent, and an exact 360 is left intact.
+        if angle > 360.0 {
+            angle = (f64::from(angle) - whole_turns(angle)) as f32;
+        }
+        if angle < 0.0 {
+            angle = (f64::from(angle) - whole_turns(angle) + 360.0) as f32;
+        }
+        angle
+    }
+    Vec3::new(wrap(rotation.x), wrap(rotation.y), wrap(rotation.z))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EftLifetime {
     Once,
@@ -1337,7 +1361,7 @@ impl EftCombatPlayer {
                         };
                         (
                             vec3_from(c.position),
-                            vec3_from(c.rotate),
+                            wrap_clump_rotation(vec3_from(c.rotate)),
                             vec3_from(c.scale),
                             ent,
                             slot,
@@ -2805,6 +2829,9 @@ fn update_instance(
                             obj_rt.cur_scale,
                             vec3_from(fixed),
                         );
+                        if matches!(kind, EftObjectKind::Clump(_)) {
+                            obj_rt.cur_rot = wrap_clump_rotation(obj_rt.cur_rot);
+                        }
                         obj_rt.clump_retained_scale = None;
                     }
                     continue;
@@ -3046,7 +3073,11 @@ fn update_instance(
                                 value,
                             );
                         } else {
-                            *current = value;
+                            *current = if is_clump {
+                                wrap_clump_rotation(value)
+                            } else {
+                                value
+                            };
                             obj_rt.clump_retained_scale = None;
                         }
                     };
@@ -10358,6 +10389,57 @@ mod tests {
         assert_eq!(player.active[0].objects[0].cur_rot.y, 1228.75);
         player.update(0.25);
         assert_eq!(player.active[0].objects[0].cur_rot.y, 1228.75);
+    }
+
+    #[test]
+    fn eft_clump_rotation_task_captures_wrapped_angles_and_wraps_its_stop_write() {
+        use fileformats::pal4::eft::EftClump;
+
+        let mut player = rotation_task_player(EftTaskKind::Rotate {
+            angle: [40.0, -50.0, 0.0],
+            add_velocity: false,
+            end_velocity: [0.0; 3],
+            rollback: false,
+            locked_look_at: false,
+            time_bias: 0.0,
+            interval: 0.0,
+            interval2: 0.0,
+            is_absolute_target: false,
+        });
+        let instance = &mut player.active[0];
+        instance.objects[0].cur_rot = wrap_clump_rotation(Vec3::new(350.0, 5.0, -360.0));
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.objects[0].kind = EftObjectKind::Clump(EftClump::default());
+        effect.tasks[0].expect_time = 0.5;
+        effect.tasks.push(EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 0.5,
+            expect_time: 1.0,
+            kind: EftTaskKind::Rotate {
+                angle: [35.0, 350.0, 350.0],
+                add_velocity: false,
+                end_velocity: [-720.0, 720.0, 360.0],
+                rollback: false,
+                locked_look_at: false,
+                time_bias: 0.0,
+                interval: 0.0,
+                interval2: 0.0,
+                is_absolute_target: true,
+            },
+        });
+        instance.task_clocks.push(EftTaskClock::default());
+
+        for (dt, expected) in [
+            (0.0, [350.0, 5.0, 360.0]),
+            (0.5, [10.0, 340.0, 360.0]),
+            (0.5, [22.5, 345.0, 355.0]),
+            (0.5, [360.0, 0.0, 360.0]),
+        ] {
+            player.update(dt);
+            let rotation = player.active[0].objects[0].cur_rot;
+            assert_eq!([rotation.x, rotation.y, rotation.z], expected);
+        }
     }
 
     #[test]
