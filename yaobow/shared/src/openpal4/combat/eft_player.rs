@@ -1365,7 +1365,14 @@ impl EftCombatPlayer {
             let (quad_entity, quad_capacity) = match &obj.kind {
                 EftObjectKind::Particle(p) => {
                     let cap = p.max_prt.max(0) as usize;
-                    let ent = build_eft_quad_entity(loader, scene, &p.texture, p.additive, cap);
+                    let (ent, _) = build_eft_quad_entity_with_dims(
+                        loader,
+                        scene,
+                        &p.texture,
+                        p.additive,
+                        cap,
+                        PointParticleFacing::uses_emitter_plane(p),
+                    );
                     (ent, cap)
                 }
                 EftObjectKind::Billboard(b) => {
@@ -1435,6 +1442,7 @@ impl EftCombatPlayer {
                         &sa.texture,
                         sa.alpha_blend,
                         1,
+                        false,
                     );
                     sequence = EftSequencePlayback::new(dims, sa);
                     (ent, 1)
@@ -3315,7 +3323,7 @@ fn build_eft_quad_entity(
     additive: bool,
     quad_capacity: usize,
 ) -> Option<ComRc<IEntity>> {
-    build_eft_quad_entity_with_dims(loader, scene, texture_rel, additive, quad_capacity).0
+    build_eft_quad_entity_with_dims(loader, scene, texture_rel, additive, quad_capacity, false).0
 }
 
 fn build_eft_quad_entity_with_dims(
@@ -3324,18 +3332,30 @@ fn build_eft_quad_entity_with_dims(
     texture_rel: &str,
     additive: bool,
     quad_capacity: usize,
+    one_sided: bool,
 ) -> (Option<ComRc<IEntity>>, (u32, u32)) {
     #[cfg(vita)]
     {
-        let _ = (loader, scene, texture_rel, additive, quad_capacity);
+        let _ = (
+            loader,
+            scene,
+            texture_rel,
+            additive,
+            quad_capacity,
+            one_sided,
+        );
         return (None, (32, 32));
     }
     #[cfg(not(vita))]
     {
         let (tex, dims) = load_eft_texture_with_dims(loader, texture_rel);
-        let material = eft_quad_material(tex, additive);
+        let mut material = eft_quad_material(tex, additive);
         let factory = loader.component_factory();
-        let rendering = eft_quad_rendering(factory.as_ref(), &material, quad_capacity);
+        if one_sided {
+            material = material.with_cull(CullMode::Back);
+        }
+        let rendering =
+            eft_quad_rendering_with_winding(factory.as_ref(), &material, quad_capacity, one_sided);
         (
             Some(add_eft_quad_entity(scene, texture_rel, rendering)),
             dims,
@@ -3369,7 +3389,7 @@ fn eft_quad_material(
 }
 
 #[cfg(any(not(vita), test))]
-fn eft_quad_geometry(quad_capacity: usize) -> (VertexBuffer, Vec<u32>) {
+fn eft_quad_geometry(quad_capacity: usize, one_sided: bool) -> (VertexBuffer, Vec<u32>) {
     let cap = quad_capacity.max(1);
     let mut vertices = VertexBuffer::new(
         VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD,
@@ -3396,7 +3416,13 @@ fn eft_quad_geometry(quad_capacity: usize) -> (VertexBuffer, Vec<u32>) {
                 *t = uv;
             });
         }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+        // Translate the native TL/BL/TR/BR indices to our TL/TR/BL/BR layout.
+        let corners = if one_sided {
+            [0, 2, 1, 2, 3, 1]
+        } else {
+            [0, 1, 2, 1, 3, 2]
+        };
+        indices.extend(corners.map(|corner| base + corner));
     }
 
     (vertices, indices)
@@ -3408,7 +3434,17 @@ fn eft_quad_rendering(
     material: &MaterialDef,
     capacity: usize,
 ) -> RenderingComponent {
-    let (vertices, indices) = eft_quad_geometry(capacity);
+    eft_quad_rendering_with_winding(factory, material, capacity, false)
+}
+
+#[cfg(not(vita))]
+fn eft_quad_rendering_with_winding(
+    factory: &dyn radiance::rendering::ComponentFactory,
+    material: &MaterialDef,
+    capacity: usize,
+    one_sided: bool,
+) -> RenderingComponent {
+    let (vertices, indices) = eft_quad_geometry(capacity, one_sided);
     let object = factory.create_render_object(vertices, indices, material, true);
     factory.create_rendering_component(vec![object])
 }
@@ -3535,51 +3571,66 @@ fn clear_quad_vertices(vb: &mut VertexBuffer, quad_idx: usize) {
 
 #[derive(Clone, Copy)]
 enum PointParticleFacing {
-    Emitter(Vec3),
+    Emitter { origin: Vec3, face_point: bool },
     Camera(Vec3),
 }
 
 impl PointParticleFacing {
+    fn uses_emitter_plane(spec: &EftParticle) -> bool {
+        spec.is_point
+            && spec.is_billboard
+            && !spec.axis_face_point
+            && !spec.axis_xz
+            && !spec.is_strip
+    }
+
     fn from_emitter(
         spec: &EftParticle,
         origin: Vec3,
         camera: Option<EftCameraPose>,
     ) -> Option<Self> {
-        if !spec.is_point || !spec.axis_face_point || spec.axis_xz || spec.is_strip {
+        if !spec.is_point || spec.axis_xz || spec.is_strip {
             return None;
         }
         if spec.is_billboard {
-            Some(Self::Emitter(origin))
-        } else {
+            Some(Self::Emitter {
+                origin,
+                face_point: spec.axis_face_point,
+            })
+        } else if spec.axis_face_point {
             camera.map(|camera| Self::Camera(camera.eye))
+        } else {
+            None
         }
     }
 
     fn axes(self, center: Vec3, size: [f32; 2], spin: f32) -> (Vec3, Vec3) {
         let target = match self {
-            Self::Emitter(pos) | Self::Camera(pos) => pos,
+            Self::Emitter { origin, .. } => origin,
+            Self::Camera(pos) => pos,
         };
         let forward = Vec3::normalized(&Vec3::sub(&target, &center));
         let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
         let (sin, cos) = spin.to_radians().sin_cos();
         match self {
-            // 0x642630: scale, spin around Z, then lay the quad into the XZ plane.
-            Self::Emitter(_) => (
-                Vec3::scalar_mul(
-                    size[0],
-                    &Vec3::sub(
-                        &Vec3::scalar_mul(cos, &right),
-                        &Vec3::scalar_mul(sin, &forward),
+            // 0x642630: scale, spin around Z, then lay the quad into XZ only for FacePoint.
+            Self::Emitter { face_point, .. } => {
+                let up = if face_point {
+                    Vec3::scalar_mul(-1.0, &forward)
+                } else {
+                    Vec3::normalized(&Vec3::cross(&forward, &right))
+                };
+                (
+                    Vec3::scalar_mul(
+                        size[0],
+                        &Vec3::add(&Vec3::scalar_mul(cos, &right), &Vec3::scalar_mul(sin, &up)),
                     ),
-                ),
-                Vec3::scalar_mul(
-                    -size[1],
-                    &Vec3::add(
-                        &Vec3::scalar_mul(sin, &right),
-                        &Vec3::scalar_mul(cos, &forward),
+                    Vec3::scalar_mul(
+                        size[1],
+                        &Vec3::sub(&Vec3::scalar_mul(cos, &up), &Vec3::scalar_mul(sin, &right)),
                     ),
-                ),
-            ),
+                )
+            }
             // 0x641fe0: lay the quad into XZ before spinning and scaling.
             Self::Camera(_) => {
                 let up = Vec3::normalized(&Vec3::cross(&forward, &right));
@@ -9389,7 +9440,7 @@ mod tests {
             let mut trail = EftDynamicStripTrail::new((256, 128));
             let capture = current_draw.clone();
             trail.allocate_mesh = Some(Box::new(move |capacity| {
-                let (vertices, indices) = eft_quad_geometry(capacity);
+                let (vertices, indices) = eft_quad_geometry(capacity, false);
                 assert_eq!(indices.len(), 6 * capacity);
                 let draw = Rc::new(QuadMeshCapture(RefCell::new(vertices)));
                 *capture.borrow_mut() = draw.clone();
@@ -10304,11 +10355,12 @@ mod tests {
     }
 
     #[test]
-    fn eft_point_face_particles_publish_distinct_native_corner_transforms() {
+    fn eft_point_particles_publish_distinct_native_corner_transforms() {
         let center = Vec3::new(2.0, 1.0, 0.0);
-        for (billboard, offsets) in [
+        for (billboard, face_point, offsets) in [
             (
                 false,
+                true,
                 [
                     [-1.632017, -0.620784, -0.671676],
                     [1.820161, 0.338567, -0.269045],
@@ -10318,11 +10370,22 @@ mod tests {
             ),
             (
                 true,
+                true,
                 [
                     [-0.908887, 0.089316, 2.041065],
                     [-0.693027, -1.244017, -1.723988],
                     [0.693027, 1.244017, 1.723988],
                     [0.908887, -0.089316, -2.041065],
+                ],
+            ),
+            (
+                true,
+                false,
+                [
+                    [-0.918316, -0.099859, 2.036350],
+                    [-0.561693, 1.390853, -1.658321],
+                    [0.561693, -1.390853, 1.658321],
+                    [0.918316, 0.099859, -2.036350],
                 ],
             ),
         ] {
@@ -10338,10 +10401,12 @@ mod tests {
                 unreachable!()
             };
             spec.is_point = true;
-            spec.axis_face_point = true;
+            spec.axis_face_point = face_point;
             spec.is_billboard = billboard;
+            let one_sided = PointParticleFacing::uses_emitter_plane(spec);
             let object = &mut instance.objects[0];
-            object.cur_pos = Vec3::new(6.0, 5.0, 2.0);
+            let origin = Vec3::new(6.0, 5.0, 2.0);
+            object.cur_pos = origin;
             object.base_pos = object.cur_pos;
             let particle = &mut object.particles[0];
             particle.pos = center;
@@ -10368,8 +10433,18 @@ mod tests {
                 let actual = vertices.position(index).unwrap();
                 assert!(
                     Vec3::sub(actual, &expected).norm2() < 1e-9,
-                    "billboard={billboard} corner {index}: {actual:?} != {expected:?}"
+                    "billboard={billboard} face_point={face_point} corner {index}: {actual:?} != {expected:?}"
                 );
+            }
+            assert_eq!(one_sided, !face_point);
+            if one_sided {
+                let (_, indices) = eft_quad_geometry(1, one_sided);
+                for triangle in indices.chunks_exact(3) {
+                    let [a, b, c] =
+                        std::array::from_fn(|i| *vertices.position(triangle[i] as usize).unwrap());
+                    let normal = Vec3::cross(&Vec3::sub(&b, &a), &Vec3::sub(&c, &a));
+                    assert!(Vec3::dot(&normal, &Vec3::sub(&origin, &center)) > 0.0);
+                }
             }
         }
     }

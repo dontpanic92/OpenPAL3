@@ -10613,8 +10613,8 @@ truncate to an integer. With auto-alpha disabled the factor is one.
 Native instruction probes for both paths returned 37 instead of 38
 when rounding the ratio too early, and 132 instead of 133 when rounding
 the product too early. Combat quad and overlay publication now share
-those rounding boundaries. Mode 1's separate geometry and facing
-adapters remain open.
+those rounding boundaries. The shipped mode 1 facing adapters are
+described below.
 
 ### Shipped point-mode particle orientation flags
 
@@ -10648,10 +10648,22 @@ all four mesh corners for each branch against native adapter probes
 with frame and matrix helpers substituted, and the sign of both
 rotation matrices was checked separately in the original builder
 at `0x69af10`. This covers both orientations used by the 247
-face-point nodes. The four point nodes without `Axis_FacePoint`
-still use the previous quads; their orientation and back-face
-culling, the unobserved strip/XZ combinations, and live Windows
-comparison remain open.
+face-point nodes.
+
+The remaining four point nodes (`CA43`, `CA44`, `CA45`, and
+`H_B05_X01.1`) all set `Is_Billboard` but clear `Axis_FacePoint`.
+Their `0x642630` branch scales and spins the quad in the emitter-facing
+XY plane without the X rotation. `0x641c10` selects back-face culling
+(mode 2, passed to RenderWare state `0x14` by `0x647a50`).
+The native template writes TL/BL/TR/BR and emits triangles `(0,1,2)`
+and `(1,3,2)` (`0x64772b..0x647849`). In Yaobow's TL/TR/BL/BR order
+those are `(0,2,1)` and `(2,3,1)`. Only this one-sided particle path
+uses the translated winding and back-face culling. The corner probe
+also checks that both triangle normals point toward the emitter, and
+the PAL4 shader's Vulkan readback checks that the front is drawn and
+the reversed side is rejected. This covers the three facing variants
+observed in the extracted corpus, not the unobserved strip/XZ
+combinations or live original-game visual acceptance.
 
 ### Combat MT and CRT are independent native random domains
 

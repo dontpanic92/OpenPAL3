@@ -845,10 +845,11 @@ fn check_pal4_effect(
             .allocate_per_frame_descriptor_sets(&ubos)
             .unwrap();
         for fog_exempt in [false, true] {
-            for (blend, uv_scale, uv_offset, vertex_alpha) in [
-                (BlendMode::AlphaBlend, 1., 0., 254),
-                (BlendMode::Additive, 1., 0., 254),
-                (BlendMode::AlphaBlend, 0.5, 0.5, 25),
+            for (blend, uv_scale, uv_offset, vertex_alpha, cull) in [
+                (BlendMode::AlphaBlend, 1., 0., 254, CullMode::None),
+                (BlendMode::Additive, 1., 0., 254, CullMode::None),
+                (BlendMode::AlphaBlend, 0.5, 0.5, 25, CullMode::None),
+                (BlendMode::AlphaBlend, 1., 0., 254, CullMode::Back),
             ] {
                 let material = Rc::new(VulkanMaterial::new(
                     &MaterialDef::builder(ShaderProgram::Pal4Effect)
@@ -862,7 +863,7 @@ fn check_pal4_effect(
                         })
                         .blend(blend)
                         .depth(DepthMode::TestOnly)
-                        .cull(CullMode::None)
+                        .cull(cull)
                         .build(),
                     device,
                     allocator,
@@ -873,14 +874,20 @@ fn check_pal4_effect(
                 ));
                 let objects: Vec<_> = [-0.5, -0.3]
                     .into_iter()
-                    .map(|z| {
+                    .enumerate()
+                    .map(|(layer, z)| {
                         let mut vertices = vertices(z);
                         for index in 0..vertices.count() {
                             vertices.set_component(
                                 index,
                                 VertexComponents::POSITION,
                                 |point: &mut crate::math::Vec3| {
-                                    point.x *= 2.;
+                                    // Reflect the nearer layer to show the opposite side.
+                                    point.x *= if cull == CullMode::Back && layer == 0 {
+                                        -2.
+                                    } else {
+                                        2.
+                                    };
                                     point.y *= 2.;
                                 },
                             );
@@ -954,7 +961,7 @@ fn check_pal4_effect(
                     let mut expected = [20u8, 40, 60, 80];
                     let mut tolerance = 0;
                     for (depth, distance) in [(0.25, 0.5), (0.35, 0.3)] {
-                        if depth > clear_depth {
+                        if depth > clear_depth || (cull == CullMode::Back && distance == 0.5) {
                             continue;
                         }
                         // Filter/blend UNORM rounding can cost one LSB per draw.
@@ -991,7 +998,7 @@ fn check_pal4_effect(
                                 .iter()
                                 .zip(expected)
                                 .all(|(&a, b)| a.abs_diff(b) <= tolerance),
-                            "fog={fog_enabled}/{fog_exempt}, blend={blend:?}, UV={uv_scale}/{uv_offset}, depth={clear_depth}: {pixel:?} != {expected:?}"
+                            "fog={fog_enabled}/{fog_exempt}, blend={blend:?}, cull={cull:?}, UV={uv_scale}/{uv_offset}, depth={clear_depth}: {pixel:?} != {expected:?}"
                         );
                     }
                 }
