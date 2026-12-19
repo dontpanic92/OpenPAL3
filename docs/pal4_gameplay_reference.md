@@ -8588,8 +8588,13 @@ this unused marker path for the checked release; its authored
 EFT slow-motion path is independent.
 
 `CameraStart` is a permission probability for the effect, not a task
-start time. The reader (`0x00628d57..0x00628dd9`) defaults it to 1 and
-floors negative values at zero. Preparation (`0x00629810`) consumes one
+start time. The reader (`0x00628d57..0x00628dd9`) defaults it to 1,
+floors negative values at zero, and does not clamp values above 1.
+Targeted emulation supplying the lookup result confirmed that it accepts
+integer and float inputs. The target-position reader
+(`0x00628b37..0x00628be5`) also accepts both types, with zero defaults
+and exact `TargetPosX/Y/Z` keys. The typed decoder now follows both
+numeric readers. Preparation (`0x00629810`) consumes one
 shared CRT draw for every value except exactly 1, even if permission is
 zero. The comparison uses `draw * f32(1/32767)` without rounding the
 product to a float: a positive probability accepts a sample less than

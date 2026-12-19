@@ -532,13 +532,6 @@ fn prop_native_i32(node: &Pal4Node, name: &str, default: i32) -> i32 {
         .unwrap_or(default)
 }
 
-fn prop_f32(node: &Pal4Node, name: &str, default: f32) -> f32 {
-    node.get_property_by_name(name)
-        .and_then(|p| p.f32())
-        .filter(|v| v.is_finite())
-        .unwrap_or(default)
-}
-
 fn prop_native_f32(node: &Pal4Node, name: &str, default: f32) -> f32 {
     node.get_property_by_name(name)
         .and_then(|p| p.f32().or_else(|| p.i32().map(|value| value as f32)))
@@ -1063,7 +1056,7 @@ impl EftFile {
 }
 
 fn decode_effect_node(root: &Pal4Node) -> EftEffect {
-    let camera_start = prop_f32(root, "CameraStart", 1.0);
+    let camera_start = prop_native_f32(root, "CameraStart", 1.0);
     let camera_start = if camera_start < 0.0 {
         0.0
     } else {
@@ -1143,9 +1136,9 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
                 .map(|n| EftTarget {
                     name: prop_str(n, "TargetName"),
                     position: [
-                        prop_f32(n, "TargetPosX", 0.0),
-                        prop_f32(n, "TargetPosY", 0.0),
-                        prop_f32(n, "TargetPosZ", 0.0),
+                        prop_native_f32(n, "TargetPosX", 0.0),
+                        prop_native_f32(n, "TargetPosY", 0.0),
+                        prop_native_f32(n, "TargetPosZ", 0.0),
                     ],
                 })
                 .collect()
@@ -1341,17 +1334,41 @@ mod tests {
 
     #[test]
     fn camera_probability_defaults_to_certain_and_floors_negative_values() {
-        let missing = node("Effect", vec![], vec![]);
-        let negative = node(
+        for (properties, expected) in [
+            (vec![], 1.0),
+            (vec![integer("CameraStart", -3)], 0.0),
+            (vec![integer("CameraStart", 0)], 0.0),
+            (vec![integer("CameraStart", 2)], 2.0),
+            (vec![float_prop("CameraStart", 0.5)], 0.5),
+        ] {
+            let effect = node("Effect", properties, vec![]);
+            assert_eq!(decode_effect_node(&effect).camera_start, expected);
+        }
+    }
+
+    #[test]
+    fn effect_target_reads_mixed_coordinates_with_exact_axis_keys() {
+        let effect = node(
             "Effect",
-            vec![Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                name: "CameraStart".into(),
-                value: -1.0,
-            })],
             vec![],
+            vec![node(
+                "TargetList",
+                vec![],
+                vec![node(
+                    "Target",
+                    vec![
+                        integer("TargetPosX", -3),
+                        float_prop("TargetPosY", 0.5),
+                        integer("TargetPosz", 42),
+                    ],
+                    vec![],
+                )],
+            )],
         );
-        assert_eq!(decode_effect_node(&missing).camera_start, 1.0);
-        assert_eq!(decode_effect_node(&negative).camera_start, 0.0);
+        assert_eq!(
+            decode_effect_node(&effect).targets[0].position,
+            [-3.0, 0.5, 0.0]
+        );
     }
 
     fn encode(nodes: &[Pal4Node]) -> Vec<u8> {
