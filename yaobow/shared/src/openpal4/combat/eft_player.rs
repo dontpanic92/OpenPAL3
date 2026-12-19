@@ -1543,29 +1543,37 @@ impl EftCombatPlayer {
                     (ent, cap)
                 }
                 EftObjectKind::DynamicStrip(ds) if dynamic_strip_has_dimensions(ds) => {
+                    let texture = try_load_eft_texture(loader, "/gamedata/effect/tex", &ds.texture)
+                        .or_else(|| {
+                            try_load_eft_texture(loader, "/gamedata/effect/Effect/tex", &ds.texture)
+                        });
                     let cap = if ds.sample_ends_only {
                         1
                     } else {
                         DYNAMIC_STRIP_INITIAL_SEGMENTS
                     };
-                    #[cfg(not(vita))]
-                    let ent = {
-                        let (texture, dims) = load_eft_texture_with_dims(loader, &ds.texture);
-                        let material = eft_quad_material(texture, ds.alpha_blend);
-                        let factory = loader.component_factory();
-                        let allocate =
-                            move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
-                        let entity = add_eft_quad_entity(scene, &ds.texture, allocate(cap));
+                    if let Some((texture, dims)) = texture {
                         trail = EftDynamicStripTrail::new(dims);
-                        trail.allocate_mesh = Some(Box::new(allocate));
-                        Some(entity)
-                    };
-                    #[cfg(vita)]
-                    let ent = {
-                        trail = EftDynamicStripTrail::new((32, 32));
-                        None
-                    };
-                    (ent, cap)
+                        #[cfg(not(vita))]
+                        let entity = {
+                            let material = eft_quad_material(texture, ds.alpha_blend);
+                            let factory = loader.component_factory();
+                            let allocate =
+                                move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
+                            let entity = add_eft_quad_entity(scene, &ds.texture, allocate(cap));
+                            trail.allocate_mesh = Some(Box::new(allocate));
+                            Some(entity)
+                        };
+                        #[cfg(vita)]
+                        let entity = {
+                            let _ = texture;
+                            None
+                        };
+                        (entity, cap)
+                    } else {
+                        trail.texture_missing = true;
+                        (None, 0)
+                    }
                 }
                 EftObjectKind::SequenceAnim(sa) => {
                     let atlas = try_load_eft_texture(loader, "/gamedata/effect/tex", &sa.texture)
@@ -4801,6 +4809,7 @@ fn update_strip_quad_mesh(
 
 #[derive(Default)]
 struct EftDynamicStripTrail {
+    texture_missing: bool,
     samples: Vec<([Vec3; 2], f32)>,
     // The native movement baseline survives expiration of the last sample.
     last_endpoints: Option<[Vec3; 2]>,
@@ -4822,7 +4831,7 @@ impl EftDynamicStripTrail {
     }
 
     fn update(&mut self, emit: bool, frame: &Mat44, spec: &EftDynamicStrip, dt: f32) {
-        if !dynamic_strip_has_dimensions(spec) {
+        if self.texture_missing || !dynamic_strip_has_dimensions(spec) {
             return;
         }
         let endpoints = || {
@@ -11579,6 +11588,61 @@ mod tests {
 
     #[test]
     #[cfg(not(vita))]
+    fn eft_dynamic_strip_only_samples_with_a_resolved_texture() {
+        use radiance::scene::CoreScene;
+
+        let loader = sequence_atlas_fixture_loader();
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        let mut player = EftCombatPlayer::new();
+        let mut instance = player.build_instance(
+            None,
+            Rc::new(EftEffect {
+                objects: ["missing.png", "sequence-fixture.png"]
+                    .into_iter()
+                    .map(|texture| EftObject {
+                        label: String::new(),
+                        kind: EftObjectKind::DynamicStrip(EftDynamicStrip {
+                            texture: texture.into(),
+                            width: 2.0,
+                            life: 1.0,
+                            ..Default::default()
+                        }),
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            origin,
+            origin,
+            0.0,
+            Vec3::new(1.0, 1.0, 1.0),
+            false,
+            true,
+            &scene,
+            &loader,
+            0,
+            false,
+        );
+        for object in &mut instance.objects {
+            object.visible = true;
+        }
+        player.active.push(instance);
+        player.update(0.125);
+        player.active[0].anchor_pos.x = 10.0;
+        player.update(0.125);
+        player.prepare_effect_draws(origin);
+
+        let [missing, loaded] = player.active[0].objects.as_slice() else {
+            panic!("expected two ribbons");
+        };
+        assert!(missing.quad_entity.is_none());
+        assert!(missing.trail.samples.is_empty());
+        assert_eq!(loaded.trail.samples.len(), 2);
+        assert!(loaded.quad_entity.as_ref().unwrap().visible());
+    }
+
+    #[test]
+    #[cfg(not(vita))]
     fn eft_sequence_missing_atlas_disables_updates_but_zero_fps_keeps_initial_cell() {
         use radiance::scene::CoreScene;
 
@@ -11884,6 +11948,7 @@ mod tests {
                         ..Default::default()
                     }),
                     EftObjectKind::DynamicStrip(EftDynamicStrip {
+                        texture: "sequence-fixture.png".into(),
                         width: 2.0,
                         life: 1.0,
                         ..Default::default()

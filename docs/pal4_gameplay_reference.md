@@ -9424,8 +9424,19 @@ lifetime. Yaobow likewise keeps live samples until expiration and
 grows the ribbon mesh as needed. Endpoint-only mode keeps the same
 live history but allocates a single quad for the newest and oldest pair.
 
-The standard DynamicStrip initializer (`0x648630`) rejects zero or
-negative width and lifetime before creating endpoint frames. Its
+The standard DynamicStrip initializer (`0x648630`) rejects a null
+texture and zero or negative width and lifetime before creating endpoint
+frames. The object reader forwards the result of both texture lookups
+(`0x0060e179`, `0x0060e19c`) and only enables the object on
+initializer success (`0x0060e234..0x0060e298`). Emulating the
+initializer with reset and frame operations substituted confirmed
+that a missing texture creates no frames, while a valid texture and
+dimensions create all three. Combat no longer substitutes a glow or
+advances the history for a missing texture. All 27 distinct texture
+references in the 476 shipped DynamicStrip objects resolve in the
+extracted texture tree. The separate weapon HEF path is unchanged.
+
+The DynamicStrip
 frame adapter (`0x649450`) also saturates negative local scale axes
 to zero before X/Y/Z rotation and translation. An instruction probe
 with frame operations substituted captured `[-2, 3, -0]` becoming
