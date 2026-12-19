@@ -1538,19 +1538,30 @@ impl EftCombatPlayer {
                     (ent, cap)
                 }
                 EftObjectKind::SequenceAnim(sa) => {
-                    let (ent, dims) = build_eft_quad_entity_with_dims(
-                        loader,
-                        scene,
-                        &sa.texture,
-                        sa.alpha_blend,
-                        1,
-                        false,
-                        CullMode::None,
-                        false,
-                    );
-                    sequence =
-                        EftSequencePlayback::new(dims, [sa.sub_tex_width, sa.sub_tex_height]);
-                    (ent, 1)
+                    let atlas = try_load_eft_texture(loader, "/gamedata/effect/tex", &sa.texture)
+                        .or_else(|| {
+                            try_load_eft_texture(loader, "/gamedata/effect/Effect/tex", &sa.texture)
+                        });
+                    if let Some((texture, dims)) = atlas {
+                        sequence =
+                            EftSequencePlayback::new(dims, [sa.sub_tex_width, sa.sub_tex_height]);
+                        #[cfg(not(vita))]
+                        let entity = {
+                            let material = eft_quad_material(texture, sa.alpha_blend);
+                            let factory = loader.component_factory();
+                            let rendering = eft_quad_rendering(factory.as_ref(), &material, 1);
+                            Some(add_eft_quad_entity(scene, &sa.texture, rendering))
+                        };
+                        #[cfg(vita)]
+                        let entity = {
+                            let _ = texture;
+                            None
+                        };
+                        (entity, 1)
+                    } else {
+                        sequence.atlas_missing = true;
+                        (None, 0)
+                    }
                 }
                 EftObjectKind::Thunder(th) => {
                     let ent = build_eft_quad_entity(
@@ -2408,7 +2419,7 @@ fn update_instance(
             let kind = &inst.effect.objects[obj_idx].kind;
             if uses_byte_fade(kind) {
                 if obj.visible
-                    && !matches!(kind, EftObjectKind::SequenceAnim(spec) if spec.fps < 0.0)
+                    && !matches!(kind, EftObjectKind::SequenceAnim(spec) if !obj.sequence.enabled(spec.fps))
                 {
                     let alpha = f64::from((obj.cur_color[3] * 255.0).round());
                     obj.cur_color[3] = (alpha
@@ -3373,13 +3384,14 @@ fn update_instance(
                 }
             }
         } else if let EftObjectKind::SequenceAnim(sa) = &def.kind {
-            if obj_rt.visible && sa.fps >= 0.0 {
+            let visible = obj_rt.visible && obj_rt.sequence.enabled(sa.fps);
+            if visible {
                 obj_rt.sequence.advance(dt, sa.fps);
             }
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_sequence_anim_quad_mesh(
                     qe,
-                    obj_rt.visible && sa.fps >= 0.0,
+                    visible,
                     sa,
                     obj_rt.sequence.uv_rect(),
                     &world_frame,
@@ -4872,6 +4884,7 @@ fn update_strip_history_mesh(
 }
 
 struct EftSequencePlayback {
+    atlas_missing: bool,
     grid: (u32, u32),
     uv_step: (f32, f32),
     frame: u32,
@@ -4881,6 +4894,7 @@ struct EftSequencePlayback {
 impl Default for EftSequencePlayback {
     fn default() -> Self {
         Self {
+            atlas_missing: false,
             grid: (1, 1),
             uv_step: (1.0, 1.0),
             frame: 0,
@@ -4890,6 +4904,10 @@ impl Default for EftSequencePlayback {
 }
 
 impl EftSequencePlayback {
+    fn enabled(&self, fps: f32) -> bool {
+        !self.atlas_missing && 1.0_f32 / fps > 0.0
+    }
+
     fn new((width, height): (u32, u32), [cell_width, cell_height]: [f32; 2]) -> Self {
         let width = width.max(1) as f32;
         let height = height.max(1) as f32;
@@ -10894,12 +10912,87 @@ mod tests {
     }
 
     #[cfg(not(vita))]
-    fn assert_final_list_order(billboard_trail: bool) {
+    fn sequence_atlas_fixture_loader() -> Rc<AssetLoader> {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            32,
+            32,
+            image::Rgba([255; 4]),
+        ))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+        let mut files = mini_fs::RamFs::new();
+        files.touch("sequence-fixture.png", bytes.into_inner());
+        eft_fixture_loader(mini_fs::MiniFs::new(false).mount("/gamedata/effect/Effect/tex", files))
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn eft_sequence_missing_atlas_disables_updates_but_zero_fps_keeps_initial_cell() {
+        use radiance::scene::CoreScene;
+
+        let loader = sequence_atlas_fixture_loader();
+        let scene = CoreScene::create();
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let mut player = EftCombatPlayer::new();
+        let mut instance = player.build_instance(
+            None,
+            Rc::new(EftEffect {
+                objects: [("missing.png", 60.0), ("sequence-fixture.png", 0.0)]
+                    .into_iter()
+                    .map(|(texture, fps)| EftObject {
+                        label: String::new(),
+                        kind: EftObjectKind::SequenceAnim(EftSequenceAnim {
+                            texture: texture.into(),
+                            fps,
+                            sub_tex_width: 16.0,
+                            sub_tex_height: 16.0,
+                            scale_width: 1.0,
+                            scale_height: 1.0,
+                            color_rgba: [255; 4],
+                            ..Default::default()
+                        }),
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            origin,
+            origin,
+            0.0,
+            Vec3::new(1.0, 1.0, 1.0),
+            false,
+            false,
+            &scene,
+            &loader,
+            0,
+            false,
+        );
+        for object in &mut instance.objects {
+            object.visible = true;
+        }
+        begin_instance_drain(&mut instance);
+        player.active.push(instance);
+        player.update(0.125);
+
+        let [missing, static_cell] = player.active[0].objects.as_slice() else {
+            panic!("expected two atlas objects");
+        };
+        assert!(missing.quad_entity.is_none());
+        assert_eq!(missing.sequence.elapsed, 0.0);
+        assert_eq!(missing.cur_color[3], 1.0);
+        assert!(static_cell.quad_entity.as_ref().unwrap().visible());
+        assert_eq!(static_cell.sequence.uv_rect(), [0.0, 0.5, 0.5, 1.0]);
+        assert!(static_cell.cur_color[3] < 1.0);
+    }
+
+    #[cfg(not(vita))]
+    fn assert_final_list_order(billboard_trail: bool) {
         use fileformats::pal4::eft::{EftObject, EftTask};
         use radiance::scene::CoreScene;
 
-        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let loader = sequence_atlas_fixture_loader();
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
         let origin = Vec3::new(0.0, 0.0, 0.0);
@@ -10929,6 +11022,7 @@ mod tests {
                 .chain((!trail).then(|| EftObject {
                     label: "sequence-between-source-and-copies".into(),
                     kind: EftObjectKind::SequenceAnim(EftSequenceAnim {
+                        texture: "sequence-fixture.png".into(),
                         render_last: true,
                         ..Default::default()
                     }),
@@ -11126,10 +11220,9 @@ mod tests {
     #[test]
     #[cfg(not(vita))]
     fn eft_ordinary_quads_draw_by_class_not_registration_order() {
-        use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance::scene::CoreScene;
 
-        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let loader = sequence_atlas_fixture_loader();
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
         let origin = Vec3::new(0.0, 0.0, 0.0);
@@ -11159,7 +11252,10 @@ mod tests {
                         render_before_clump: true,
                         ..Default::default()
                     }),
-                    EftObjectKind::SequenceAnim(EftSequenceAnim::default()),
+                    EftObjectKind::SequenceAnim(EftSequenceAnim {
+                        texture: "sequence-fixture.png".into(),
+                        ..Default::default()
+                    }),
                     EftObjectKind::Billboard(EftBillboard::default()),
                     EftObjectKind::Thunder(EftThunder::default()),
                 ]

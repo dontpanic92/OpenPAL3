@@ -9994,9 +9994,8 @@ five froze at 100 while hidden and reproduced the Thunder alpha
 sequence without changing RGB. SequenceAnim also checks for a positive
 stored period. With a resolved texture, setup stores `1 / FPS` (positive
 infinity at zero authored FPS); failed texture lookup stores `-1.0`
-instead. Yaobow retains its existing missing-texture fallback. The
-shared fade leaves manager deadlines and particle and ribbon tails
-unchanged.
+instead. The shared fade leaves manager deadlines and particle and
+ribbon tails unchanged.
 
 Thunder also exposes a persistent translation channel (`0x0061b810`,
 `0x0061b9c0`). Four consecutive absolute/additive writes in emulation
@@ -10042,6 +10041,14 @@ dimensions to 16 pixels. Texture size divided by cell size is truncated
 for the row and column counts. UV increments use the actual cell/texture
 ratios, so unused pixels at the atlas edge are not folded into each cell.
 Playback starts at column zero of the bottom complete row.
+
+With the original update and draw wrappers executed up to their first
+post-gate instruction, periods `-1.0` and `0.0` rejected both paths
+and positive infinity admitted both. Combat SequenceAnim therefore
+does not allocate a placeholder or advance/fade when the atlas is
+unresolved. A resolved atlas with authored zero FPS still draws its
+initial cell and can fade. All 11 distinct authored SequenceAnim texture
+paths in the extracted scripts resolve in the shipped texture tree.
 
 The object's update (`0x00615490`) only advances enabled playback. It
 stores the rounded elapsed sum but compares the unrounded sum against
