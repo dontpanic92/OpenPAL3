@@ -5,6 +5,7 @@ pub mod ctr;
 pub mod env;
 pub mod mapinfo;
 pub mod mp;
+pub mod particle;
 pub mod script;
 pub mod uvlist;
 

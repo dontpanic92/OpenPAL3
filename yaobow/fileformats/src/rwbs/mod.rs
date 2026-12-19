@@ -5,6 +5,7 @@ pub mod extension;
 pub mod frame;
 pub mod geometry;
 pub mod material;
+pub mod particle;
 pub mod plugins;
 pub mod sector;
 pub mod uva;
@@ -56,6 +57,7 @@ impl ChunkType {
     pub const PLUGIN_SKIN: Self = Self(0x116);
     pub const PLUGIN_HANIM: Self = Self(0x11e);
     pub const PLUGIN_USERDATA: Self = Self(0x11f);
+    pub const PLUGIN_PARTICLE: Self = Self(0x130);
     pub const PLUGIN_UVANIM: Self = Self(0x135);
     pub const PLUGIN_BINMESH: Self = Self(0x50e);
 

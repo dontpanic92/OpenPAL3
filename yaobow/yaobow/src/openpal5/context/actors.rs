@@ -888,8 +888,8 @@ mod tests {
     #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
     fn installed_opening_cues_resolve_authored_actor_clips() {
         use common::store_ext::StoreExt2;
-        use fileformats::{binrw::BinRead, role_bin::RoleBinFile};
-        use std::{io::Cursor, path::Path};
+        use fileformats::role_bin::RoleBinFile;
+        use std::path::Path;
 
         let root = std::env::var("PAL5_ASSET_PATH").unwrap();
         let vfs = packfs::init_virtual_fs(&root, shared::GameType::PAL5.pkg_key());
@@ -918,7 +918,7 @@ mod tests {
             ),
         ] {
             let bytes = vfs.read_to_end(format!("/Config/{table}")).unwrap();
-            let role = RoleBinFile::read(&mut Cursor::new(&bytes)).unwrap();
+            let role = RoleBinFile::read(&bytes).unwrap();
             let groups = role.read_animation_groups(&bytes).unwrap();
             for &(model, action, expected) in cues {
                 let (_, clips) = groups.iter().find(|(id, _)| *id == model).unwrap();

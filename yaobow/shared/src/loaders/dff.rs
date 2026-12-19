@@ -193,8 +193,16 @@ pub fn create_entity_from_dff_chunks_ref(
     chunks: &[Clump],
 ) -> ComRc<IEntity> {
     let entity = CoreEntity::create(name, visible);
-    for chunk in chunks {
-        load_clump(chunk, entity.clone(), component_factory, vfs, path, config);
+    for (clump_index, chunk) in chunks.iter().enumerate() {
+        load_clump(
+            chunk,
+            entity.clone(),
+            component_factory,
+            vfs,
+            path,
+            config,
+            clump_index,
+        );
     }
 
     entity
@@ -245,6 +253,8 @@ pub(crate) struct SkinnedMeshInfo {
     bond_poses: Vec<Mat44>,
 }
 
+pub(crate) const DFF_ATOMIC_TAG: &str = "rw_atomic:";
+
 fn load_clump(
     chunk: &Clump,
     parent: ComRc<IEntity>,
@@ -252,6 +262,7 @@ fn load_clump(
     vfs: &MiniFs,
     path: &Path,
     config: &DffLoaderConfig,
+    clump_index: usize,
 ) {
     let mut root_bone = None;
     let mut root_bone_frame_idx: Option<usize> = None;
@@ -456,16 +467,24 @@ fn load_clump(
         )
         .unwrap_or_else(|| parent.clone());
 
-    for atomic in &chunk.atomics {
+    for (atomic_index, atomic) in chunk.atomics.iter().enumerate() {
         if config.keep_right_to_render_only && !atomic.contains_right_to_render() {
             continue;
         }
 
         let frame = &chunk.frames[atomic.frame as usize];
-        if check_frame_name(frame)
-            || (config.hide_tagged_part_meshes
-                && frame_prt(frame).is_some_and(|tag| has_part_slot(&tag)))
-        {
+        let hidden_mount = config.hide_tagged_part_meshes
+            && frame_prt(frame).is_some_and(|tag| has_part_slot(&tag));
+        let has_emitter = atomic.extensions.iter().any(|extension| matches!(
+            extension,
+            Extension::UnknownPlugin(plugin) if plugin.ty == fileformats::rwbs::ChunkType::PLUGIN_PARTICLE
+        ));
+        if hidden_mount || has_emitter {
+            entities[atomic.frame as usize]
+                .0
+                .add_tag(&format!("{DFF_ATOMIC_TAG}{clump_index}:{atomic_index}"));
+        }
+        if check_frame_name(frame) || hidden_mount {
             continue;
         }
 

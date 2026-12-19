@@ -19,7 +19,7 @@ use radiance::{
 };
 
 use crate::loaders::{
-    FoliageCard, FoliageResolver, Pal5TextureResolver,
+    FoliageCard, FoliageResolver, Pal5TextureResolver, TextureResolver,
     dff::{
         BillboardLighting, DffGlossLighting, DffLoaderConfig, create_entity_from_dff_chunks_ref,
     },
@@ -371,6 +371,10 @@ impl AssetLoader {
         Ok(self.vfs.read_to_end(path)?)
     }
 
+    pub(super) fn sprite_uvlist(&self) -> Option<&fileformats::pal5::uvlist::UvListFile> {
+        Some(&self.foliage_resolver.as_ref()?.uvlist)
+    }
+
     pub fn npc_model(&self, npc_id: i32) -> Option<(i32, Vec3)> {
         self.npc_models.get(&npc_id).copied()
     }
@@ -466,6 +470,7 @@ impl AssetLoader {
 
     pub fn load_model(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
         self.load_model_ex(model_path, false, false, 1.0)
+            .map(|(model, _)| model)
     }
 
     pub fn weapon_models(&self, item_id: i32) -> Option<[u32; 2]> {
@@ -507,7 +512,7 @@ impl AssetLoader {
         &self,
         model_path: &str,
         placement_height_scale: f32,
-    ) -> anyhow::Result<ComRc<IEntity>> {
+    ) -> anyhow::Result<(ComRc<IEntity>, Rc<Vec<Clump>>)> {
         self.load_model_ex(
             model_path,
             false,
@@ -518,6 +523,12 @@ impl AssetLoader {
 
     pub fn load_model_fog_exempt(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
         self.load_model_ex(model_path, true, false, 1.0)
+            .map(|(model, _)| model)
+    }
+
+    pub(super) fn load_particle_texture(&self, model_path: &str, name: &str) -> Option<Vec<u8>> {
+        self.texture_resolver
+            .resolve_texture(&self.vfs, Path::new(model_path), name)
     }
 
     /// Like [`load_model`](Self::load_model) but lets the caller opt the
@@ -577,7 +588,7 @@ impl AssetLoader {
         fog_exempt: bool,
         static_prop: bool,
         placement_height_scale: f32,
-    ) -> anyhow::Result<ComRc<IEntity>> {
+    ) -> anyhow::Result<(ComRc<IEntity>, Rc<Vec<Clump>>)> {
         // PAL5's `role_*.bin` stores Windows backslash separators in
         // `file_path`; normalise to forward slashes so downstream log
         // lines (and `Pal5TextureResolver`'s path math) see a uniform
@@ -632,7 +643,7 @@ impl AssetLoader {
         if let Some(dict) = uva {
             crate::loaders::uv_anim::attach_uv_anim(&entity, &dict);
         }
-        Ok(entity)
+        Ok((entity, chunks))
     }
 
     /// Load the scene's skybox model by its `role_*.bin` asset id (the
@@ -1049,7 +1060,7 @@ fn load_role_table(
     animation_paths: &mut AnimationPaths,
 ) -> anyhow::Result<()> {
     let bytes = vfs.read_to_end(path)?;
-    let role_bin = RoleBinFile::read(&mut Cursor::new(&bytes))?;
+    let role_bin = RoleBinFile::read(&bytes)?;
     let groups = role_bin.read_animation_groups(&bytes);
     for item in role_bin.items {
         index.entry(item.id).or_insert(item);

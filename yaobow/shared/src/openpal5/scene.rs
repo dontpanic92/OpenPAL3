@@ -4,6 +4,7 @@ use radiance::{comdef::IScene, math::Vec3, scene::CoreScene};
 
 use super::asset_loader::AssetLoader;
 use super::grass::GrassPatchFade;
+use super::particles::{ParticleTemplates, SpriteEmitter};
 use super::weather::{Pal5SunBillboard, Pal5WeatherSystem, WeatherKind};
 use radiance::comdef::{IEntityExt, ISceneExt};
 
@@ -13,6 +14,7 @@ pub struct Pal5Scene {
     grass_fades: Vec<GrassPatchFade>,
     sun_billboard: Option<Pal5SunBillboard>,
     weather: Option<Pal5WeatherSystem>,
+    sprite_emitters: Vec<SpriteEmitter>,
 }
 
 impl Pal5Scene {
@@ -29,6 +31,7 @@ impl Pal5Scene {
             grass_fades: Vec::new(),
             sun_billboard: None,
             weather: None,
+            sprite_emitters: Vec::new(),
         }
     }
 
@@ -222,6 +225,8 @@ impl Pal5Scene {
         let mut loaded = 0usize;
         let mut skipped = 0usize;
         let mut failed = 0usize;
+        let mut particle_templates = ParticleTemplates::new(asset_loader);
+        let mut sprite_emitters = Vec::new();
 
         for node in &nod.nodes {
             // Resolve the node's asset entry from the role index. Many
@@ -252,7 +257,7 @@ impl Pal5Scene {
             // model must not abort the whole scene (foliage is
             // interleaved with buildings, so an early `?` would hide
             // everything after the first bad node).
-            let model = match asset_loader.load_static_prop(&file_path, node.scale[1]) {
+            let (model, clumps) = match asset_loader.load_static_prop(&file_path, node.scale[1]) {
                 Ok(model) => model,
                 Err(err) => {
                     failed += 1;
@@ -278,17 +283,32 @@ impl Pal5Scene {
                     node.position[1],
                     node.position[2],
                 ));
-            scene.add_entity(model);
+            scene.add_entity(model.clone());
+            if particle_templates.load_embedded(&model, &clumps) || !asset.attachments.is_empty() {
+                model.update_world_transform(&radiance::math::Transform::new());
+            }
+            particle_templates.attach_embedded(&scene, &model, node.id, &mut sprite_emitters);
+            for (i, attachment) in asset.attachments.iter().enumerate() {
+                if let Some(emitter) = particle_templates.attach(
+                    &scene,
+                    &model,
+                    attachment,
+                    node.id.wrapping_add(i as u32),
+                ) {
+                    sprite_emitters.push(emitter);
+                }
+            }
             loaded += 1;
         }
 
         log::info!(
-            "Pal5Scene '{}': {} models loaded, {} skipped (non-model/unindexed), {} failed of {} nodes",
+            "Pal5Scene '{}': {} models loaded, {} skipped (non-model/unindexed), {} failed of {} nodes, {} sprite emitters",
             scene_name,
             loaded,
             skipped,
             failed,
             nod.nodes.len(),
+            sprite_emitters.len(),
         );
 
         let mut grass_fades = Vec::new();
@@ -330,6 +350,7 @@ impl Pal5Scene {
             grass_fades,
             sun_billboard,
             weather: None,
+            sprite_emitters,
         };
         if let Ok(kind_str) = std::env::var("PAL5_WEATHER") {
             if let Some(kind) = WeatherKind::from_env_str(&kind_str) {
@@ -378,6 +399,19 @@ impl Pal5Scene {
         }
         if let Some(weather) = &mut self.weather {
             weather.update(dt, focus, cam_eye, cam_target);
+        }
+    }
+
+    pub fn update_sprite_emitters(&mut self, dt: f32) {
+        if self.sprite_emitters.is_empty() {
+            return;
+        }
+        let camera = self.scene.camera();
+        let matrix = camera.transform().matrix();
+        let axis = |column| Vec3::new(matrix[0][column], matrix[1][column], matrix[2][column]);
+        let (right, up) = (axis(0), axis(1));
+        for emitter in &mut self.sprite_emitters {
+            emitter.update(dt, right, up);
         }
     }
 

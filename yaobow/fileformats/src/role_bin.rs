@@ -1,19 +1,25 @@
 use std::io::Cursor;
 
-use binrw::{BinRead, NullString, binread, binrw};
+use binrw::{BinRead, NullString, binread};
 
-#[binrw]
-#[brw(little, magic = 0x87654321u32)]
+#[binread]
+#[br(little, magic = 0x87654321u32)]
+#[derive(Debug)]
+struct RoleBinHeader {
+    version: u32,
+    item_count: u32,
+    group_count: u32,
+    #[br(pad_before = 8)]
+    directory_offset: u32,
+}
+
 #[derive(Debug)]
 pub struct RoleBinFile {
-    pub version: u32,
-    pub item_count: u32,
-    pub header_padding: [u32; 4],
-
-    // version < 105 is not supported
-    #[br(if(version >= 105), count = item_count)]
+    header: RoleBinHeader,
     pub items: Vec<AssetItem>,
 }
+
+const DIRECTORY_ENTRY_SIZE: usize = 12;
 
 #[derive(BinRead)]
 #[br(little)]
@@ -32,17 +38,58 @@ pub struct RoleAnimation {
 }
 
 impl RoleBinFile {
+    pub fn read(bytes: &[u8]) -> binrw::BinResult<Self> {
+        let mut reader = Cursor::new(bytes);
+        let header = RoleBinHeader::read(&mut reader)?;
+        let directory_start = header.directory_offset as usize;
+        let invalid = || binrw::Error::AssertFail {
+            pos: u64::from(header.directory_offset),
+            message: "Invalid role model directory".into(),
+        };
+        let mut items = Vec::new();
+        if header.version >= 105 && header.item_count != 0 {
+            let data_start = reader.position() as usize;
+            let directory_size = (header.item_count as usize)
+                .checked_mul(DIRECTORY_ENTRY_SIZE)
+                .ok_or_else(invalid)?;
+            let directory = bytes
+                .get(directory_start..)
+                .and_then(|tail| tail.get(..directory_size))
+                .ok_or_else(invalid)?;
+            let mut reader = Cursor::new(directory);
+            for _ in 0..header.item_count {
+                let entry = RoleDirectoryEntry::read(&mut reader)?;
+                let start = entry.offset as usize;
+                let end = start.checked_add(entry.size as usize).ok_or_else(invalid)?;
+                if start < data_start || end > directory_start {
+                    return Err(invalid());
+                }
+                let item = AssetItem::read(&mut Cursor::new(&bytes[start..end]))?;
+                if item.id != entry.model_id {
+                    return Err(invalid());
+                }
+                items.push(item);
+            }
+        }
+        Ok(Self { header, items })
+    }
+
     pub fn read_animation_groups(
         &self,
         bytes: &[u8],
     ) -> binrw::BinResult<Vec<(u32, Vec<RoleAnimation>)>> {
-        let [group_count, _, _, directory_offset] = self.header_padding;
+        let RoleBinHeader {
+            item_count,
+            group_count,
+            directory_offset,
+            ..
+        } = self.header;
         let invalid = || binrw::Error::AssertFail {
             pos: u64::from(directory_offset),
             message: "Invalid role animation directory".into(),
         };
-        let start = (self.item_count as usize)
-            .checked_mul(12)
+        let start = (item_count as usize)
+            .checked_mul(DIRECTORY_ENTRY_SIZE)
             .and_then(|size| (directory_offset as usize).checked_add(size))
             .ok_or_else(invalid)?;
         // The directory lists model records first, then animation groups,
@@ -64,13 +111,29 @@ impl RoleBinFile {
     }
 }
 
-#[binrw]
-#[brw(little)]
+#[binread]
+#[br(little)]
+#[derive(Debug)]
+pub struct RoleAttachment {
+    pub mount: u32,
+    pub resource_id: u32,
+    pub unknown: i32,
+    pub kind: u32,
+    pub offset: [f32; 3],
+}
+
+#[binread]
+#[br(little)]
 #[derive(Debug)]
 pub struct AssetItem {
     pub id: u32,
     pub unknown: [u32; 17],
-    pub unknown_f32: [f32; 3],
+    pub unknown_f32: [f32; 2],
+    #[br(temp)]
+    attachment_count: u32,
+
+    #[br(count = attachment_count)]
+    pub attachments: Vec<RoleAttachment>,
 
     pub file_path: NullString,
     pub folder_folder: NullString,
@@ -80,34 +143,53 @@ pub struct AssetItem {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
-
-    use binrw::BinRead;
-
     use super::RoleBinFile;
 
     #[test]
-    fn skips_v105_header_padding_before_assets() {
+    fn reads_models_with_and_without_attachments_in_directory_order() {
         let mut bytes = Vec::new();
-        for value in [0x8765_4321u32, 105, 1, 337, 0, 5000, 0x799cc] {
+        for value in [0x8765_4321u32, 105, 2, 0, 0, 5000, 0] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        bytes.extend_from_slice(&1u32.to_le_bytes());
-        for value in [0u32; 17] {
-            bytes.extend_from_slice(&value.to_le_bytes());
+        let mut entries = Vec::new();
+        for (id, attachments, paths) in [
+            (3587u32, 1u32, &b"falls.dff\0scenery\\\0\0falls.uva\0"[..]),
+            (3588, 0, &b"rock.dff\0scenery\\\0\0\0"[..]),
+        ] {
+            let start = bytes.len() as u32;
+            bytes.extend_from_slice(&id.to_le_bytes());
+            bytes.extend_from_slice(&[0; 19 * 4]);
+            bytes.extend_from_slice(&attachments.to_le_bytes());
+            if attachments != 0 {
+                for word in [u32::from(b'1'), 2616, u32::MAX, 2, 0, 0, 0] {
+                    bytes.extend_from_slice(&word.to_le_bytes());
+                }
+            }
+            bytes.extend_from_slice(paths);
+            entries.push([id, start, bytes.len() as u32 - start]);
         }
-        for value in [1.0f32, 0.0, 0.0] {
-            bytes.extend_from_slice(&value.to_le_bytes());
+        let directory = bytes.len() as u32;
+        bytes[24..28].copy_from_slice(&directory.to_le_bytes());
+        for entry in entries.iter().rev() {
+            for word in entry {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
         }
-        bytes.extend_from_slice(b"NpcP5\\JYF\\JYF.dff\0");
-        bytes.extend_from_slice(b"NpcP5\\JYF\\\0\0\0");
+        let role = RoleBinFile::read(&bytes).unwrap();
+        assert_eq!(role.items[0].file_path.to_string(), "rock.dff");
+        assert!(role.items[0].attachments.is_empty());
+        assert_eq!(role.items[1].file_path.to_string(), "falls.dff");
+        assert_eq!(role.items[1].empty_string2.to_string(), "falls.uva");
+        let [spray] = role.items[1].attachments.as_slice() else {
+            panic!("expected one waterfall attachment");
+        };
+        assert_eq!((spray.mount, spray.resource_id, spray.kind), (49, 2616, 2));
 
-        let file = RoleBinFile::read(&mut Cursor::new(bytes)).expect("role index parses");
-
-        assert_eq!(file.header_padding, [337, 0, 5000, 0x799cc]);
-        assert_eq!(file.items.len(), 1);
-        assert_eq!(file.items[0].id, 1);
-        assert_eq!(file.items[0].file_path.to_string(), "NpcP5\\JYF\\JYF.dff");
+        // A short directory record must not read the missing terminator
+        // from the next model, even though it exists in the same file.
+        let size = directory as usize + 20;
+        bytes[size..size + 4].copy_from_slice(&(entries[0][2] - 1).to_le_bytes());
+        assert!(RoleBinFile::read(&bytes).is_err());
     }
 
     #[test]
@@ -132,7 +214,7 @@ mod tests {
         for value in [6506u32, group, directory - group] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        let role = RoleBinFile::read(&mut Cursor::new(&bytes)).unwrap();
+        let role = RoleBinFile::read(&bytes).unwrap();
         let groups = role.read_animation_groups(&bytes).unwrap();
         let (model_id, clips) = &groups[0];
         assert_eq!(*model_id, 6506);

@@ -584,6 +584,7 @@ impl Pal5ScriptContext {
             scene.update_grass(delta_sec, Vec3::new(x, y, z));
             scene.update_atmosphere(delta_sec, self.player_pos, self.cam_eye, self.cam_look);
         }
+        self.update_sprite_emitters(delta_sec);
         self.actdrop.update(self.ui.ui(), delta_sec);
         self.update_audio(delta_sec);
         self.update_video();
@@ -593,6 +594,12 @@ impl Pal5ScriptContext {
         self.update_battle();
         self.update_choice();
         self.update_pause_menu();
+    }
+
+    pub(super) fn update_sprite_emitters(&mut self, delta_sec: f32) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.update_sprite_emitters(delta_sec);
+        }
     }
 
     pub fn map_weather(&mut self, kind_id: f64, wind_az_deg: f64, wind_pitch_deg: f64) {
