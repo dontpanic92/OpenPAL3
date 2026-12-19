@@ -842,12 +842,16 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
                 autoface: prop_i32(node, "Attr_Task_Track_Autoface", 0) != 0,
             }
         }
-        "RumpShahdowTask" => EftTaskKind::RumpShadow {
-            fps: prop_f32(node, "Attr_Task_RumpShadow_Fps", 12.0).clamp(1.0, 60.0),
-            life: prop_f32(node, "Attr_Task_RumpShadow_Life", 0.5).clamp(0.05, 6.0),
-            max_count: prop_i32(node, "Attr_Task_RumpShadow_MaxCount", 8).clamp(1, 32) as usize,
-            check_change: prop_i32(node, "Attr_Task_RumpShadow_CheckChange", 0) != 0,
-        },
+        "RumpShahdowTask" => {
+            let fps = prop_native_f32(node, "Attr_Task_RumpShadow_Fps", 24.0);
+            let life = prop_native_f32(node, "Attr_Task_RumpShadow_Life", 0.5);
+            EftTaskKind::RumpShadow {
+                fps: if fps <= 0.0 { 24.0 } else { fps },
+                life: if life < 0.0 { 0.5 } else { life },
+                max_count: prop_i32(node, "Attr_Task_RumpShadow_MaxCount", 5).max(0) as usize,
+                check_change: prop_positive_flag(node, "Attr_Task_RumpShadow_CheckChange"),
+            }
+        }
         _ => EftTaskKind::Other(class_name),
     };
     EftTask {
@@ -2478,6 +2482,42 @@ mod tests {
                 panic!("expected a SequenceAnim object");
             };
             assert_eq!(spec.axis_billboard, expected);
+        }
+    }
+
+    #[test]
+    fn rump_shadow_preserves_native_limits_and_defaults() {
+        for (properties, expected) in [
+            (vec![], (24.0, 0.5, 5, false)),
+            (
+                vec![
+                    float_prop("Attr_Task_RumpShadow_Fps", 100.0),
+                    float_prop("Attr_Task_RumpShadow_Life", 10.0),
+                    integer("Attr_Task_RumpShadow_MaxCount", 40),
+                    integer("Attr_Task_RumpShadow_CheckChange", 1),
+                ],
+                (100.0, 10.0, 40, true),
+            ),
+            (
+                vec![
+                    float_prop("Attr_Task_RumpShadow_Fps", 0.0),
+                    float_prop("Attr_Task_RumpShadow_Life", 0.0),
+                    integer("Attr_Task_RumpShadow_MaxCount", -1),
+                    integer("Attr_Task_RumpShadow_CheckChange", -1),
+                ],
+                (24.0, 0.0, 0, false),
+            ),
+        ] {
+            let EftTaskKind::RumpShadow {
+                fps,
+                life,
+                max_count,
+                check_change,
+            } = decode_task(0, &node("RumpShahdowTask", properties, vec![])).kind
+            else {
+                panic!("expected a RumpShahdowTask");
+            };
+            assert_eq!((fps, life, max_count, check_change), expected);
         }
     }
 

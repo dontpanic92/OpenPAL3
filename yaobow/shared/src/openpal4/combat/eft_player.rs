@@ -2923,11 +2923,11 @@ fn update_instance(
                 max_count,
                 ..
             } => {
-                if active_window && obj_rt.visible {
-                    obj_rt.rump_accum += dt;
-                    let step = (1.0 / (*fps).max(1.0)).max(0.016);
-                    while obj_rt.rump_accum >= step {
-                        obj_rt.rump_accum -= step;
+                if !just_started && active_window && obj_rt.visible && *max_count > 0 {
+                    let elapsed = f64::from(obj_rt.rump_accum) + f64::from(dt);
+                    obj_rt.rump_accum = elapsed as f32;
+                    if elapsed > f64::from(1.0_f32 / fps) {
+                        obj_rt.rump_accum = 0.0;
                         if obj_rt.particles.len() >= *max_count {
                             obj_rt.particles.remove(0);
                         }
@@ -5762,7 +5762,7 @@ mod tests {
                     wait_time: 0.0,
                     expect_time: 1.0,
                     kind: EftTaskKind::RumpShadow {
-                        fps: 10.0,
+                        fps: 8.0,
                         life: 0.5,
                         max_count: 6,
                         check_change: false,
@@ -5834,12 +5834,16 @@ mod tests {
         });
 
         player.update(0.0);
-        player.update(0.5);
+        player.update(0.125);
+        assert!(player.active[0].objects[0].particles.is_empty());
+        player.update(0.375);
         // Track halfway between (0,0,0) and (100,20,0) -> (50,10,0), plus RumpShadow ghosts spawned.
         let pos = player.active[0].objects[0].cur_pos;
         assert!((pos.x - 50.0).abs() < 1e-3);
         assert!((pos.y - 10.0).abs() < 1e-3);
-        assert!(!player.active[0].objects[0].particles.is_empty());
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
+        player.update(0.0625);
+        assert_eq!(player.active[0].objects[0].particles.len(), 1);
     }
 
     #[test]
