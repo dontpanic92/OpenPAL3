@@ -98,6 +98,9 @@ impl SceCommand for SceCommandLoadScene {
             .set_scene_name(self.name.clone(), self.sub_name.clone());
         if let Some(scene) = scene_manager.scn_scene() {
             let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
+            if let Some(mode) = state.global_state().persistent_state().hy_mode() {
+                scene.apply_hy_mode(mode, state.global_state().persistent_state().hy_work());
+            }
             scene.bind_role_presence(&mut state.global_state_mut().persistent_state_mut());
             if self.camera_follow_disabled {
                 scene.set_camera_following(e.transform().borrow().position(), false);

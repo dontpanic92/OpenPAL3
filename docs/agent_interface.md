@@ -618,6 +618,12 @@ effect in both titles. It persists across save/load, follows the controlled
 role 40 units above its position, and removes the effect when disabled. Native
 PAL3 and PAL3A use the same particle and height offset. PAL3 ships `slht.par`;
 the PAL3A archive lacks it, so its flag still persists and clears without drawing.
+`HY_Mode` (88) now retains the raw mode across save/load and applies native
+role-5 side effects in both titles: mode 0 clears presence and movement, mode 1
+sets presence 1 and movement 10 with texture `109` (PAL3) or `106` (PAL3A),
+and mode 2 sets presence 1, movement 0 and the work flag. Modes outside 0–2
+change only the raw value. The mode-10/11 special movement update is not yet
+implemented; this does not claim that behavior.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

@@ -4367,6 +4367,16 @@ impl ScnScene {
         }
     }
 
+    pub(crate) fn apply_hy_mode(&self, mode: i32, work: bool) {
+        if let Some(entity) = self.get_role_entity(5)
+            && let Some(controller) = RoleController::get_role_controller(entity)
+        {
+            let controller = controller.inner::<RoleController>();
+            controller.restore_hy_work(work);
+            controller.apply_hy_mode(mode);
+        }
+    }
+
     /// Native 0x407350..0x4073d1 battle-arena terrain lookup: read raw byte 5
     /// (`distance_to_border >> 8`) of the nav tile under `role_id` on its
     /// current nav layer, defaulting to `2` when out of bounds or missing.

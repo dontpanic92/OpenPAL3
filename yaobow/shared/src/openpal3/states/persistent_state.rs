@@ -203,6 +203,10 @@ pub struct PersistentState {
     weather: Weather,
     #[serde(default)]
     water_magic: bool,
+    #[serde(default)]
+    hy_mode: Option<i32>,
+    #[serde(skip)]
+    hy_work: bool,
     /// Native PAL3 `0xDBA250..=0xDBA252` (`S_GAME_A/B/C`) minigame unlock flags saved at `0x538a8c..0x538aa6`.
     #[serde(default)]
     minigame_unlocks: [bool; 3],
@@ -278,6 +282,8 @@ impl PersistentState {
             encounter_helpers: EncounterHelpers::default(),
             weather: Weather::default(),
             water_magic: false,
+            hy_mode: None,
+            hy_work: false,
             minigame_unlocks: [false; 3],
             hide_and_seek_wins: 0,
             appraisal_attempted: false,
@@ -488,6 +494,21 @@ impl PersistentState {
 
     pub fn set_water_magic(&mut self, enabled: bool) {
         self.water_magic = enabled;
+    }
+
+    pub fn hy_mode(&self) -> Option<i32> {
+        self.hy_mode
+    }
+
+    pub fn set_hy_mode(&mut self, mode: i32) {
+        if mode == 2 || self.hy_mode == Some(2) {
+            self.hy_work = true;
+        }
+        self.hy_mode = Some(mode);
+    }
+
+    pub fn hy_work(&self) -> bool {
+        self.hy_work
     }
 
     pub fn position(&mut self) -> Vec3 {
@@ -1140,6 +1161,31 @@ mod gameplay_tests {
         states::stats::{Attributes, Resources},
     };
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    fn hy_mode_keeps_the_raw_value_and_defaults_unset_in_both_titles() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let mut state = PersistentState::new(game.app_name().into());
+            assert_eq!(state.hy_mode(), None);
+            let mut old = serde_json::to_value(&state).unwrap();
+            old.as_object_mut().unwrap().remove("hy_mode");
+            assert_eq!(serde_json::from_value::<PersistentState>(old).unwrap().hy_mode(), None);
+            for mode in [0, 1, 2, 3, -2] {
+                state.set_hy_mode(mode);
+                let restored: PersistentState =
+                    serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+                assert_eq!(restored.hy_mode(), Some(mode));
+                assert!(!restored.hy_work(), "native work is not serialized");
+            }
+            assert!(state.hy_work());
+            state.set_hy_mode(0);
+            assert!(state.hy_work(), "native mode 0 does not clear work");
+            state.hy_work = false;
+            state.hy_mode = Some(2);
+            state.set_hy_mode(3);
+            assert!(state.hy_work(), "leaving restored mode 2 preserves work");
+        }
+    }
 
     #[test]
     fn water_magic_persists_and_defaults_off_in_both_titles() {

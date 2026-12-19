@@ -961,6 +961,34 @@ pub(crate) fn fixture_for_game(
 }
 
 #[test]
+fn hy_mode_updates_role5_native_presence_movement_and_work_for_both_titles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (controller, _) = fixture_for_game(CoreEntity::create("hy".into(), true), game);
+        let role = controller.inner::<RoleController>();
+        assert_eq!(
+            hy_texture(game),
+            if game == crate::GameType::PAL3A { "106" } else { "109" }
+        );
+        role.apply_hy_mode(1);
+        assert_eq!(role.presence(), 1);
+        assert_eq!(role.native_movement_mode.get(), 10);
+        assert!(!role.hy_work.get());
+        role.apply_hy_mode(2);
+        assert_eq!(role.presence(), 1);
+        assert_eq!(role.native_movement_mode.get(), 0);
+        assert!(role.hy_work.get());
+        role.apply_hy_mode(3);
+        assert_eq!(role.presence(), 1);
+        assert_eq!(role.native_movement_mode.get(), 0);
+        assert!(role.hy_work.get());
+        role.apply_hy_mode(0);
+        assert_eq!(role.presence(), 0);
+        assert_eq!(role.native_movement_mode.get(), 0);
+        assert!(role.hy_work.get(), "native modes 0/1 do not clear work");
+    }
+}
+
+#[test]
 fn scripted_load_act_prepares_cached_clip_without_switching_playback_in_both_titles() {
     use crate::scripting::sce::commands::SceCommandLoadAct;
 

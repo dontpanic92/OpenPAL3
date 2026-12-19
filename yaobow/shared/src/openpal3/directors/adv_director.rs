@@ -1608,6 +1608,9 @@ impl AdventureDirectorProps {
         if let Err(error) = scn.restore_role_presence(&global_state.persistent_state()) {
             log::warn!("Cannot restore scene role presence: {error:#}");
         }
+        if let Some(mode) = global_state.persistent_state().hy_mode() {
+            scn.apply_hy_mode(mode, global_state.persistent_state().hy_work());
+        }
         scn.bind_role_presence(&mut global_state.persistent_state_mut());
         let role_entity = scn
             .get_role_entity(global_state.role_controlled())

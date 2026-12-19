@@ -172,12 +172,21 @@ pub struct RoleController {
     script_pending_removal: Cell<bool>,
     // Native [ecx + 0x4f4] (authored ScnRole::dw58); mode 3 skips non-presence restore.
     native_movement_mode: Cell<u32>,
+    hy_work: Cell<bool>,
     player_slide_direction: Cell<Vec3>,
 }
 
 /// Captures an actual role instance, never an authored ID to look up after battle.
 pub struct EncounterRoleOwner {
     controller: ComRc<IRoleController>,
+}
+
+fn hy_texture(game: crate::GameType) -> &'static str {
+    if game == crate::GameType::PAL3A {
+        "106"
+    } else {
+        "109"
+    }
 }
 
 impl EncounterRoleOwner {
@@ -287,6 +296,7 @@ impl RoleController {
             script_overlap: Cell::new(None),
             script_pending_removal: Cell::new(false),
             native_movement_mode: Cell::new(0),
+            hy_work: Cell::new(false),
             player_slide_direction: Cell::new(Vec3::new_zeros()),
         };
         if asset_mgr.game().is_pal3_family() {
@@ -574,6 +584,32 @@ impl RoleController {
 
     pub(crate) fn set_native_movement_mode(&self, mode: u32) {
         self.native_movement_mode.set(mode);
+    }
+
+    pub(crate) fn apply_hy_mode(&self, mode: i32) {
+        match mode {
+            0 => {
+                self.set_native_presence(0);
+                self.set_native_movement_mode(0);
+            }
+            1 => {
+                self.set_native_presence(1);
+                self.set_native_movement_mode(10);
+                self.set_script_texture(hy_texture(self.asset_mgr.game()));
+            }
+            2 => {
+                self.set_native_presence(1);
+                self.set_native_movement_mode(0);
+                self.hy_work.set(true);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn restore_hy_work(&self, work: bool) {
+        if work {
+            self.hy_work.set(true);
+        }
     }
 
     pub(crate) fn native_yaw(&self) -> f32 {
