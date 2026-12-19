@@ -9842,8 +9842,21 @@ construction; the copies receive theirs at task Start and retain them
 as the samples recycle. Regressions verify that other classes can draw
 between a trail's source and copies in the shared final list without
 changing the depth sort for ordinary scene transparency.
-Ordering for the remaining classes and registration timing on nested
-group transitions remain open.
+Nested models and quads participate in the same global lists.
+`EffectObject` attaches the child group to the parent manager and
+prepares it during wrapper initialization (`0x0060f86e..0x0060f883`).
+The separate wrapper list at manager `+0xd4` invokes `0x0060fc00`
+before the global lists (`0x0062f55e..0x0062f566`), but the wrapper
+does not recursively draw a second copy of the child lists: its
+call at `0x0060fc77` ends at the no-op `0x0057a850`.
+
+Nested Play resets the child group and prepares it again
+(`0x0060f9a5..0x0060f9d4`). Group reset unregisters source objects
+(`0x00629b3e`); preparation appends them again (`0x0062969b`,
+`0x006296dd`). Yaobow reassigns source keys on child Play and
+finite group loop restart; copy keys are assigned at the next trail
+task Start. A stop/replay regression verifies the child source moves
+behind an already registered sibling and ahead of its new copies.
 
 Cylinder's constructor calls the common initializer, which clears
 the final-list byte at `+0x08` (`0x0060b1ef`, `0x0063cf30`). Its

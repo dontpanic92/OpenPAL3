@@ -1554,13 +1554,12 @@ impl EftCombatPlayer {
                 }
                 _ => (None, 0),
             };
-            if let Some(pass) = eft_draw_pass(&obj.kind)
-                && let Some(rc) = quad_entity
-                    .as_ref()
-                    .and_then(|e| e.get_rendering_component())
-            {
-                register_eft_draws(&rc, pass, 0..1, &mut self.next_draw_order);
-            }
+            register_source_draw(
+                &obj.kind,
+                quad_entity.as_ref(),
+                entity.as_ref(),
+                &mut self.next_draw_order,
+            );
             let base_color = eft_initial_color(&obj.kind);
             let clump_color = entity.as_ref().and_then(|entity| {
                 let model = ClumpColorModel::new_clump(entity).filter(|model| {
@@ -1572,9 +1571,6 @@ impl EftCombatPlayer {
                 model
             });
             let mut rump = EftRumpTrail::default();
-            if let Some(entity) = &entity {
-                set_clump_draw_order(entity, take_eft_draw_order(&mut self.next_draw_order));
-            }
             if let EftObjectKind::Clump(c) = &obj.kind
                 && clump_color.is_some()
             {
@@ -1772,6 +1768,7 @@ impl EftCombatPlayer {
                 if !inst.prepared {
                     if inst.looping {
                         restart_instance(inst);
+                        register_instance_sources(inst, out.next_draw_order);
                         prepare_playback(inst, out.task_random_seed, out.bias_random);
                         let frame = root_effect_frame(inst);
                         preroll_particles(inst, &frame, out.task_random_seed);
@@ -2470,6 +2467,7 @@ fn update_instance(
                     if let Some(ref mut sub) = obj_rt.sub_instance {
                         stop_instance_cameras(sub, out.active_camera);
                         restart_instance(sub);
+                        register_instance_sources(sub, out.next_draw_order);
                         if !sub.prepared {
                             prepare_playback(sub, out.task_random_seed, out.bias_random);
                         }
@@ -3364,6 +3362,7 @@ fn update_instance(
                     // prepares on its next object update, without ticking that group yet.
                     if sub.looping {
                         restart_instance(sub);
+                        register_instance_sources(sub, out.next_draw_order);
                         prepare_playback(sub, out.task_random_seed, out.bias_random);
                         sub.camera_allowed = inst.camera_allowed;
                         preroll_particles(sub, &object_frame, out.task_random_seed);
@@ -4437,6 +4436,36 @@ fn set_clump_draw_order(entity: &ComRc<IEntity>, order: u64) {
     }
     for child in entity.children() {
         set_clump_draw_order(&child, order);
+    }
+}
+
+fn register_instance_sources(inst: &ActiveEftInstance, next_order: &mut u64) {
+    for (def, object) in inst.effect.objects.iter().zip(&inst.objects) {
+        register_source_draw(
+            &def.kind,
+            object.quad_entity.as_ref(),
+            object.entity.as_ref(),
+            next_order,
+        );
+        if let Some(child) = &object.sub_instance {
+            register_instance_sources(child, next_order);
+        }
+    }
+}
+
+fn register_source_draw(
+    kind: &EftObjectKind,
+    quad: Option<&ComRc<IEntity>>,
+    clump: Option<&ComRc<IEntity>>,
+    next_order: &mut u64,
+) {
+    if let Some(pass) = eft_draw_pass(kind)
+        && let Some(rendering) = quad.and_then(|entity| entity.get_rendering_component())
+    {
+        register_eft_draws(&rendering, pass, 0..1, next_order);
+    }
+    if let Some(entity) = clump {
+        set_clump_draw_order(entity, take_eft_draw_order(next_order));
     }
 }
 
@@ -10338,6 +10367,109 @@ mod tests {
         let samples = &player.active[0].objects[0].rump.samples;
         assert_eq!([samples[0].slot, samples[1].slot], [1, 0]);
         assert_eq!(order(), expected);
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn eft_nested_play_reregisters_sources_before_new_copy_slots() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use fileformats::pal4::eft::EftSubEffect;
+        use radiance::scene::CoreScene;
+
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let billboard = || EftObject {
+            label: "billboard".into(),
+            kind: EftObjectKind::Billboard(EftBillboard {
+                width: 2.0,
+                height: 2.0,
+                render_last: true,
+                ..Default::default()
+            }),
+        };
+        let task = |wait_time, expect_time, kind| EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time,
+            expect_time,
+            kind,
+        };
+        let child = EftEffect {
+            objects: vec![billboard()],
+            tasks: vec![task(
+                0.0,
+                4.0,
+                EftTaskKind::RumpShadow {
+                    life: 1.0,
+                    fps: 16.0,
+                    max_count: 2,
+                    check_change: false,
+                },
+            )],
+            ..Default::default()
+        };
+        let play = EftTaskKind::PlayEffect { looping: false };
+        let effect = EftEffect {
+            objects: vec![
+                EftObject {
+                    label: "nested".into(),
+                    kind: EftObjectKind::SubEffect(EftSubEffect {
+                        scale: [1.0; 3],
+                        effect: Some(Box::new(child)),
+                        ..Default::default()
+                    }),
+                },
+                billboard(),
+            ],
+            tasks: vec![
+                task(0.0, 0.0, play.clone()),
+                task(0.5, 0.0, EftTaskKind::StopEffect { smooth: false }),
+                task(1.0, 0.0, play),
+            ],
+            ..Default::default()
+        };
+        let instance = player.build_instance(
+            None,
+            Rc::new(effect),
+            origin,
+            origin,
+            0.0,
+            Vec3::new(1.0, 1.0, 1.0),
+            false,
+            false,
+            &scene,
+            &loader,
+            0,
+            false,
+        );
+        let rendering = |object: &EftObjectRuntime| {
+            object
+                .quad_entity
+                .as_ref()
+                .unwrap()
+                .get_rendering_component()
+                .unwrap()
+        };
+        let sub = instance.objects[0].sub_instance.as_ref().unwrap();
+        let child_draws = rendering(&sub.objects[0]);
+        let sibling = rendering(&instance.objects[1]);
+        let order = || {
+            [
+                child_draws.transparent_order(0),
+                child_draws.transparent_order(1),
+                child_draws.transparent_order(2),
+            ]
+        };
+        assert_eq!(order(), [Some((255, 0)), None, None]);
+        player.active.push(instance);
+        player.update(0.0);
+        assert_eq!(order(), [Some((255, 2)), Some((255, 3)), Some((255, 4))]);
+        player.update(0.625);
+        player.update(0.5);
+        assert_eq!(order(), [Some((255, 5)), Some((255, 6)), Some((255, 7))]);
+        assert_eq!(sibling.transparent_order(0), Some((255, 1)));
     }
 
     #[test]
