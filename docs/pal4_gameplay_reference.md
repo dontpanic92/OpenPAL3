@@ -6337,6 +6337,13 @@ objects: `ObjectList` names `tdt` and `tdt2`. Its parallel task bindings
 are `[0,0,0,0,1,1]`, and `TaskParamList` contains, in order:
 `ShowobjTask`, `RotateTask`, `ChangeColorTask`, `RumpShahdowTask`,
 `ShowobjTask`, `ChangeColorTask`. Task IDs are not task-kind opcodes.
+
+Targeted emulation of the `TaskId` reader (`0x006289f9..0x00628a2e`)
+confirmed a zero default and signed truncation for float properties.
+The original later uses that ID directly as an object-table index
+(`0x006292a1..0x006292ae`). Yaobow matches conversion for valid IDs
+and skips out-of-range bindings rather than redirecting a negative ID
+to object zero or letting an invalid entry become a timing predecessor.
 `OxnList` defines an additional, unselected `ClumpObject` labelled `mx`
 before the two selected `StripObject` definitions. Do not draw every
 definition or bind tasks by `OxnList` position. Native metadata reader

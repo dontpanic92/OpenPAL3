@@ -1102,7 +1102,12 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
     ) {
         let mut previous_timing = None;
         for (t_node, p_node) in task_list.children.iter().zip(param_list.children.iter()) {
-            let obj_idx = prop_i32(t_node, "TaskId", 0).max(0) as usize;
+            let Ok(obj_idx) = usize::try_from(prop_native_i32(t_node, "TaskId", 0)) else {
+                continue;
+            };
+            if obj_idx >= objects.len() {
+                continue;
+            }
             let mut task = decode_task(obj_idx, p_node);
             if !task.is_dummy_bound(&objects) {
                 if let Some(timing) = previous_timing
@@ -3667,6 +3672,52 @@ mod tests {
             assert_eq!(modifiers.position_bias, [0.0, -3.0, 0.0]);
             assert_eq!(modifiers.rotation_bias, [0.0, 0.0, 12.0]);
         }
+    }
+
+    #[test]
+    fn task_bindings_convert_numeric_ids_without_retargeting_invalid_indices() {
+        let bindings = [
+            vec![],
+            vec![float_prop("TaskId", 1.75)],
+            vec![float_prop("TaskId", -1.75)],
+            vec![integer("TaskId", 2)],
+        ]
+        .map(|properties| node("Task", properties, vec![]));
+        let effect = node(
+            "Effect",
+            vec![],
+            vec![
+                node(
+                    "OxnList",
+                    vec![],
+                    vec![
+                        node("CameraObject", vec![], vec![]),
+                        node("BillBordObject", vec![], vec![]),
+                    ],
+                ),
+                node("TaskList", vec![], Vec::from(bindings)),
+                node(
+                    "TaskParamList",
+                    vec![],
+                    (0..4)
+                        .map(|i| {
+                            node(
+                                "ShowobjTask",
+                                vec![integer("Attr_Task_Wait_Time", i)],
+                                vec![],
+                            )
+                        })
+                        .collect(),
+                ),
+            ],
+        );
+        let decoded = decode_effect_node(&effect);
+        let bindings: Vec<_> = decoded
+            .tasks
+            .iter()
+            .map(|task| (task.object_index, task.wait_time))
+            .collect();
+        assert_eq!(bindings, [(0, 0.0), (1, 1.0)]);
     }
 
     #[test]
