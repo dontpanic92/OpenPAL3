@@ -483,6 +483,8 @@ impl ScnScene {
                 restored_activity.push((mechanism.id, mechanism.active));
                 if mechanism.kind == 22 {
                     restored_pass_states.push((mechanism.id, mechanism.state.raised));
+                } else if mechanism.kind == 19 {
+                    restored_pass_states.push((mechanism.id, mechanism.pose_at_end()));
                 } else if matches!(mechanism.kind, 5 | 7 | 34) {
                     if let (Some(node), Some((new_pos, new_yaw))) = (
                         self.scn_file.nodes.iter().find(|n| n.index == mechanism.id),
@@ -1664,6 +1666,10 @@ impl ScnScene {
             }
             if mechanism.kind == 22 && mechanism.state.raised != was_raised {
                 pass_state_changes.push((mechanism.id, mechanism.state.raised));
+            }
+            // Both originals queue pass-state 1 after the bridge's deployment animation.
+            if mechanism.kind == 19 && animating && mechanism.pose_at_end() {
+                pass_state_changes.push((mechanism.id, true));
             }
             if let (Some((old_pos, old_yaw)), Some((new_pos, new_yaw))) =
                 (was_pose, self.mechanism_script_pose(mechanism))

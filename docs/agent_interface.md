@@ -530,6 +530,17 @@ and unoccupied cells with live clearance of at least 2 whose raw floor differs
 from the current logical Y by more than 28 units. Exactly 28 is accepted.
 This extra check does not apply to PAL3 or replace the later height guard.
 
+PAL3A also has an unported kind-49 occupied-cell branch. If the raw floor is
+above the actor, it checks that upward difference; otherwise it checks the
+absolute distance to the object's floor (`0x42a9fa`). Exactly 25 is accepted
+if the cell also meets the actor's required clearance. Exceeding 25 rejects
+the step and calls the placement routine on the current transform. The
+object floor is the live object Y in positive odd phases with its floor flag
+set; with that flag set in other phases it falls back to raw ground only at
+clearance 2 or higher. Otherwise it returns zero. A bounded replay of 4,800
+native cases verifies admission and the placement call, not the downstream
+placement or the object lifecycle.
+
 Ordinary layer switches pair NAV rectangles by slot, project to the closest
 destination cell, and test the actor's facing, not the requested arrow
 direction (`0x41b6c0` / `0x41892e`). Releasing the arrows clears velocity
@@ -570,6 +581,16 @@ and its blocking two-second `CameraMove` takes 20 updates at 0.1 seconds
 each, starting on the frame after issue. M14/2 procedure 2002's detached
 1.5-second `CameraMove` takes 15 such updates while actor path commands
 run.
+
+### PAL3 / PAL3A deployed bridges
+
+Kind-19 activation (`PAL3 0x42594a`, `PAL3A 0x42815f`) queues a pass-state
+write after the deployment animation. The live grid uses the same footprint
+before and after the write: raw-blocked cells under the bridge become
+walkable only at deployment. Yaobow reapplies this state when restoring a
+settled bridge. PAL3 M01/1 was crossed with arrows after activating plate 10,
+then crossed back after reloading an opposite-bank save. No kind-19 records
+were found in PAL3A's shipped scene archive.
 
 ### PAL3 / PAL3A adventure jump reference
 

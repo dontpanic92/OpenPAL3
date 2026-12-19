@@ -6183,6 +6183,17 @@ fn shipped_m01_plate_activates_on_contact_and_deploys_its_linked_bridge() {
             .unwrap();
         assert_eq!(nav.object(usize::from(slot)).unwrap().predicate.kind, 29);
     }
+    let bridge_walkable = |scene: &ScnScene| {
+        scene
+            .script_live_cell(0, 183, 49)
+            .unwrap()
+            .unwrap()
+            .walkable
+    };
+    assert!(
+        !bridge_walkable(scene),
+        "folded bridge must not span the gap"
+    );
     let contact = Vec3::new(center.x, center.y + 25., center.z);
     player.transform().borrow_mut().set_position(&contact);
     controller.sync_external_position(contact);
@@ -6198,6 +6209,10 @@ fn shipped_m01_plate_activates_on_contact_and_deploys_its_linked_bridge() {
     assert_eq!(scene.interact_mechanism(0, &contact), None);
     scene.update_mechanisms(1. / 60.);
     assert!(scene.mechanism_input_locked());
+    assert!(
+        !bridge_walkable(scene),
+        "plate contact must not admit the crossing yet"
+    );
     for _ in 0..600 {
         scene.update_mechanisms(1. / 60.);
         player.update(1. / 60.);
@@ -6208,6 +6223,38 @@ fn shipped_m01_plate_activates_on_contact_and_deploys_its_linked_bridge() {
     scene.snapshot_mechanisms(&mut saved);
     let bridge = &saved.mechanism_states("m01", "1").unwrap()[&11];
     assert!(bridge.action.as_ref().unwrap().animation_complete);
+    assert!(
+        bridge_walkable(scene),
+        "deployed bridge must admit the crossing"
+    );
+    let start = scene.nav().role_grid_position(0, (187, 49)).unwrap();
+    let mut position = Vec3::new(start.x, start.y + 1., start.z);
+    for frame in 1..=50 {
+        position = scene
+            .player_movement_target(
+                0,
+                position,
+                Vec3::new(-1., 0., 0.),
+                1. / 60.,
+                Some(200.),
+                false,
+                Some(controller),
+            )
+            .expect("continuous walk from the east bank across the deployed bridge");
+        if frame == 14 {
+            assert!((position.y - 131.).abs() < 0.01);
+        }
+    }
+    let west_bank = scene.nav().role_grid_position(0, (173, 49)).unwrap();
+    assert!((position.x - west_bank.x).abs() < 2.);
+    assert!((position.y - west_bank.y - 1.).abs() < 0.01);
+
+    let reloaded = assets.load_scn("m01", "1");
+    let reloaded = reloaded.get_component(IScnSceneComponent::uuid()).unwrap();
+    reloaded.on_loading();
+    let reloaded = reloaded.inner::<ScnScene>();
+    reloaded.restore_mechanisms(&saved);
+    assert!(bridge_walkable(reloaded));
 }
 
 #[test]
