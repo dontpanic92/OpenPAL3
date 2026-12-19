@@ -168,6 +168,8 @@ pub struct EftStrip {
     pub alpha_blend: bool,
     pub flip_uv: bool,
     pub rotate_before_scale: bool,
+    pub bottom_anchored: bool,
+    pub cull_mode: i32,
     pub cylinder_creator: bool,
     pub cylinder_bottom_radius: f32,
     pub cylinder_top_radius: f32,
@@ -175,6 +177,7 @@ pub struct EftStrip {
     pub cylinder_loop_count: i32,
     pub straight_creator: bool,
     pub straight_face_count: i32,
+    pub straight_sequence: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -628,19 +631,22 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             position: prop_vec3(node, "Attr_Strip_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_Strip_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_Strip_Scale", [1.0; 3]),
-            width: prop_f32(node, "Attr_Strip_Wdith", 10.0),
-            height: prop_f32(node, "Attr_Strip_Height", 20.0),
+            width: prop_f32(node, "Attr_Strip_Wdith", 0.0),
+            height: prop_f32(node, "Attr_Strip_Height", 0.0),
             color_rgba: prop_rgba(node, "Attr_Strip_Vertex_Col", [255, 255, 255, 255]),
             alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
-            flip_uv: prop_i32(node, "Attr_Strip_FlipUV", 0) != 0,
+            flip_uv: prop_positive_flag(node, "Attr_Strip_FlipUV"),
             rotate_before_scale: prop_positive_flag(node, "Attr_Strip_RS"),
+            bottom_anchored: prop_i32(node, "Attr_Center", 1) <= 0,
+            cull_mode: prop_i32(node, "Attr_Strip_Cullmode", 0),
             cylinder_creator: prop_i32(node, "Attr_Strip_Cylinder_Creator", 0) != 0,
             cylinder_bottom_radius: prop_f32(node, "Attr_Strip_Cylinder_BRadius", 10.0),
             cylinder_top_radius: prop_f32(node, "Attr_Strip_Cylinder_TRadius", 10.0),
             cylinder_border_count: prop_i32(node, "Attr_Strip_Cylinder_Border_Numb", 10),
             cylinder_loop_count: prop_i32(node, "Attr_Strip_Cylinder_Loop_Numb", 1),
-            straight_creator: prop_i32(node, "Attr_Strip_Straight_Creator", 1) != 0,
+            straight_creator: prop_positive_flag(node, "Attr_Strip_Straight_Creator"),
             straight_face_count: prop_i32(node, "Attr_Strip_Straight_Face_Numb", 1),
+            straight_sequence: prop_native_f32(node, "Attr_Strip_Straight_Sequence", 0.0) > 0.0,
         }),
         "DynamicStripObject" => EftObjectKind::DynamicStrip(EftDynamicStrip {
             texture: prop_str(node, "Attr_StripSystem_Texture"),
@@ -2460,6 +2466,27 @@ mod tests {
             };
             assert_eq!(spec.axis_billboard, expected);
         }
+    }
+
+    #[test]
+    fn static_strip_reads_native_origin_cull_and_flip() {
+        let EftObjectKind::Strip(spec) = decode_oxn_object(&node(
+            "StripObject",
+            vec![
+                integer("Attr_Center", 0),
+                integer("Attr_Strip_Straight_Creator", 1),
+                integer("Attr_Strip_FlipUV", -1),
+                integer("Attr_Strip_Cullmode", 2),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected a StripObject");
+        };
+        assert!(spec.straight_creator && spec.bottom_anchored);
+        assert!(!spec.flip_uv && !spec.straight_sequence);
+        assert_eq!(spec.cull_mode, 2);
     }
 
     #[test]

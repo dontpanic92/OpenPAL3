@@ -1388,13 +1388,19 @@ impl EftCombatPlayer {
             let (quad_entity, quad_capacity) = match &obj.kind {
                 EftObjectKind::Particle(p) => {
                     let cap = p.max_prt.max(0) as usize;
+                    let emitter_plane = PointParticleFacing::uses_emitter_plane(p);
                     let (ent, _) = build_eft_quad_entity_with_dims(
                         loader,
                         scene,
                         &p.texture,
                         p.additive,
                         cap,
-                        PointParticleFacing::uses_emitter_plane(p),
+                        emitter_plane,
+                        if emitter_plane {
+                            CullMode::Back
+                        } else {
+                            CullMode::None
+                        },
                     );
                     (ent, cap)
                 }
@@ -1423,14 +1429,26 @@ impl EftCombatPlayer {
                     }
                 }
                 EftObjectKind::Strip(s) => {
-                    let cap = if s.cylinder_creator {
-                        let borders = (s.cylinder_border_count as usize).clamp(4, 24);
-                        let loops = (s.cylinder_loop_count as usize).clamp(1, 3);
-                        (borders * loops).min(48)
+                    let cap = strip_quad_count(s);
+                    let ent = if cap == 0 {
+                        None
                     } else {
-                        (s.straight_face_count as usize).clamp(1, 16)
+                        let static_straight = !s.cylinder_creator && !s.straight_sequence;
+                        build_eft_quad_entity_with_dims(
+                            loader,
+                            scene,
+                            &s.texture,
+                            s.alpha_blend,
+                            cap,
+                            static_straight,
+                            if static_straight {
+                                strip_cull_mode(s)
+                            } else {
+                                CullMode::None
+                            },
+                        )
+                        .0
                     };
-                    let ent = build_eft_quad_entity(loader, scene, &s.texture, s.alpha_blend, cap);
                     (ent, cap)
                 }
                 EftObjectKind::DynamicStrip(ds) if dynamic_strip_has_dimensions(ds) => {
@@ -1466,6 +1484,7 @@ impl EftCombatPlayer {
                         sa.alpha_blend,
                         1,
                         false,
+                        CullMode::None,
                     );
                     sequence = EftSequencePlayback::new(dims, sa);
                     (ent, 1)
@@ -3398,7 +3417,16 @@ fn build_eft_quad_entity(
     additive: bool,
     quad_capacity: usize,
 ) -> Option<ComRc<IEntity>> {
-    build_eft_quad_entity_with_dims(loader, scene, texture_rel, additive, quad_capacity, false).0
+    build_eft_quad_entity_with_dims(
+        loader,
+        scene,
+        texture_rel,
+        additive,
+        quad_capacity,
+        false,
+        CullMode::None,
+    )
+    .0
 }
 
 fn build_eft_quad_entity_with_dims(
@@ -3407,7 +3435,8 @@ fn build_eft_quad_entity_with_dims(
     texture_rel: &str,
     additive: bool,
     quad_capacity: usize,
-    one_sided: bool,
+    reverse_winding: bool,
+    cull: CullMode,
 ) -> (Option<ComRc<IEntity>>, (u32, u32)) {
     #[cfg(vita)]
     {
@@ -3417,20 +3446,22 @@ fn build_eft_quad_entity_with_dims(
             texture_rel,
             additive,
             quad_capacity,
-            one_sided,
+            reverse_winding,
+            cull,
         );
         return (None, (32, 32));
     }
     #[cfg(not(vita))]
     {
         let (tex, dims) = load_eft_texture_with_dims(loader, texture_rel);
-        let mut material = eft_quad_material(tex, additive);
+        let material = eft_quad_material(tex, additive).with_cull(cull);
         let factory = loader.component_factory();
-        if one_sided {
-            material = material.with_cull(CullMode::Back);
-        }
-        let rendering =
-            eft_quad_rendering_with_winding(factory.as_ref(), &material, quad_capacity, one_sided);
+        let rendering = eft_quad_rendering_with_winding(
+            factory.as_ref(),
+            &material,
+            quad_capacity,
+            reverse_winding,
+        );
         (
             Some(add_eft_quad_entity(scene, texture_rel, rendering)),
             dims,
@@ -3464,7 +3495,7 @@ fn eft_quad_material(
 }
 
 #[cfg(any(not(vita), test))]
-fn eft_quad_geometry(quad_capacity: usize, one_sided: bool) -> (VertexBuffer, Vec<u32>) {
+fn eft_quad_geometry(quad_capacity: usize, reverse_winding: bool) -> (VertexBuffer, Vec<u32>) {
     let cap = quad_capacity.max(1);
     let mut vertices = VertexBuffer::new(
         VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD,
@@ -3492,7 +3523,7 @@ fn eft_quad_geometry(quad_capacity: usize, one_sided: bool) -> (VertexBuffer, Ve
             });
         }
         // Translate the native TL/BL/TR/BR indices to our TL/TR/BL/BR layout.
-        let corners = if one_sided {
+        let corners = if reverse_winding {
             [0, 2, 1, 2, 3, 1]
         } else {
             [0, 1, 2, 1, 3, 2]
@@ -3517,9 +3548,9 @@ fn eft_quad_rendering_with_winding(
     factory: &dyn radiance::rendering::ComponentFactory,
     material: &MaterialDef,
     capacity: usize,
-    one_sided: bool,
+    reverse_winding: bool,
 ) -> RenderingComponent {
-    let (vertices, indices) = eft_quad_geometry(capacity, one_sided);
+    let (vertices, indices) = eft_quad_geometry(capacity, reverse_winding);
     let object = factory.create_render_object(vertices, indices, material, true);
     factory.create_rendering_component(vec![object])
 }
@@ -3935,6 +3966,28 @@ fn update_cylinder_quad_mesh(
     });
 }
 
+fn strip_quad_count(spec: &EftStrip) -> usize {
+    if spec.cylinder_creator {
+        let borders = (spec.cylinder_border_count as usize).clamp(4, 24);
+        let loops = (spec.cylinder_loop_count as usize).clamp(1, 3);
+        (borders * loops).min(48)
+    } else if !spec.straight_creator {
+        0
+    } else if spec.straight_sequence {
+        (spec.straight_face_count as usize).clamp(1, 16)
+    } else {
+        1
+    }
+}
+
+fn strip_cull_mode(spec: &EftStrip) -> CullMode {
+    match spec.cull_mode {
+        1 => CullMode::Front,
+        2 => CullMode::Back,
+        _ => CullMode::None,
+    }
+}
+
 fn update_strip_quad_mesh(
     entity: &ComRc<IEntity>,
     visible: bool,
@@ -3956,7 +4009,38 @@ fn update_strip_quad_mesh(
     };
     let argb = pack_argb_f32(color_rgba);
     ro.as_dyn().update_vertices(&|mut vb| {
-        if spec.cylinder_creator {
+        if !spec.cylinder_creator && !spec.straight_sequence {
+            let half_w = spec.width * 0.5;
+            let bottom = if spec.bottom_anchored {
+                0.0
+            } else {
+                -spec.height * 0.5
+            };
+            let top = bottom + spec.height;
+            for (index, (x, y, u, v)) in [
+                (-half_w, top, 0.0, 0.0),
+                (half_w, top, 1.0, 0.0),
+                (-half_w, bottom, 0.0, 1.0),
+                (half_w, bottom, 1.0, 1.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                vb.set_component(index, VertexComponents::POSITION, |p: &mut Vec3| {
+                    *p = transform_particle_point(frame, Vec3::new(x, y, 0.0));
+                });
+                vb.set_component(index, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
+                    *col = argb;
+                });
+                vb.set_component(index, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
+                    *uv = if spec.flip_uv {
+                        Vec2::new(v, u)
+                    } else {
+                        Vec2::new(u, v)
+                    };
+                });
+            }
+        } else if spec.cylinder_creator {
             let borders = (spec.cylinder_border_count as usize).clamp(4, 24);
             let loops = (spec.cylinder_loop_count as usize).clamp(1, 3);
             let total = (borders * loops).min(capacity);
@@ -9304,6 +9388,37 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn eft_static_strip_preserves_single_quad_origin_and_transposes_uvs() {
+        let entity = CoreEntity::create("static-strip".into(), false);
+        let draw = capture_quad_mesh(&entity, 1);
+        let frame = Transform::new();
+        for (bottom_anchored, flip_uv, top, bottom, tr_uv) in [
+            (false, false, 200.0, -200.0, [1.0, 0.0]),
+            (true, true, 400.0, 0.0, [0.0, 1.0]),
+        ] {
+            let spec = EftStrip {
+                width: 1.5,
+                height: 400.0,
+                straight_creator: true,
+                straight_face_count: 4,
+                flip_uv,
+                bottom_anchored,
+                ..Default::default()
+            };
+            let capacity = strip_quad_count(&spec);
+            assert_eq!(capacity, 1);
+            update_strip_quad_mesh(&entity, true, capacity, &spec, frame.matrix(), [1.0; 4]);
+            let vertices = draw.0.borrow();
+            let tr = vertices.position(1).unwrap();
+            let bl = vertices.position(2).unwrap();
+            let uv = vertices.tex_coord(1).unwrap();
+            assert_eq!([tr.x, tr.y, tr.z], [0.75, top, 0.0]);
+            assert_eq!([bl.x, bl.y, bl.z], [-0.75, bottom, 0.0]);
+            assert_eq!([uv.x, uv.y], tr_uv);
         }
     }
 

@@ -9725,8 +9725,21 @@ The combat regression checks the resulting corners under nonuniform
 local and inherited scales with a rotated and translated parent.
 Of 1,442 shipped strip definitions, 1,253 are embedded, 199 have a
 nonuniform authored ancestor, and 18 set `Attr_Strip_RS`, including
-both selected strips in H_168. Geometry, UV/cull behavior, and
-running-original visual comparison are separate from this transform change.
+both selected strips in H_168.
+
+The static straight branch calls the common quad constructor at
+`0x006188ae` and does not use `Straight_Face_Numb` for subdivision.
+The native constructor writes one XY quad at the authored dimensions;
+positive `Attr_Center` (the default) centers it, otherwise the bottom
+edge stays at local Y=0. `FlipUV` transposes U and V (`0x006475c0`);
+the cull setter (`0x00647680`) maps `0` and unrecognized values to
+two-sided, `1` to front culling, and `2` to back culling. A native
+probe with graphics allocation substituted captured the four
+vertices, two triangles, flipped UVs and cull-state values. Combat
+uses that winding and origin without clamping dimensions. The corpus
+has 100 bottom-anchored definitions, six flipped and 23 back-culled.
+The one authored straight-atlas strip (`H_B06_X02.1`) uses a separate
+native path and remains open, as does live visual comparison.
 
 ### EFT SequenceAnim atlas playback
 
