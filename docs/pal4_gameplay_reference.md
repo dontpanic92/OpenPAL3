@@ -8029,8 +8029,13 @@ while active; smooth stop dispatches the stop adapter immediately
 tail. Native dispatch and a single stop were verified with the audio
 calls substituted. Among the 499 extracted scripts, 9 of 686 authored
 PlaySound3D tasks request looping, including `H_094`. Yaobow retains a
-separate voice for each loop until drain or effect teardown. One-shot
-ownership and EFT positional audio are unchanged.
+separate voice for each sound object until drain or effect teardown.
+An additional probe of `0x00616d80`, `0x00616a00` and `0x00616eb0`
+confirmed one-shots remain latched even after the audio handle expires.
+Failed starts leave the latch clear, and stop clears it whether or not
+the source is still playing. Combat one-shots therefore no longer go
+through the shared UI sound ring, which could evict them independently
+of their owner. EFT positional audio remains unchanged.
 
 An owned-asset scan found **301 smooth-stop tasks**, all targeting embedded
 `EffectObject`s, and no authored rewind tasks among the 499 EFT files.

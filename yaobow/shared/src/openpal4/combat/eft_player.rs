@@ -13,7 +13,7 @@ use fileformats::pal4::eft::{
     EftSequenceAnim, EftStrip, EftTarget, EftTaskKind, EftThunder, ScheduledEftTask,
 };
 use radiance::{
-    audio::AudioMemorySource,
+    audio::{AudioMemorySource, AudioSourceState},
     comdef::{IEntity, IEntityExt, IScene},
     math::{Mat44, Transform, Vec2, Vec3},
     rendering::{
@@ -87,7 +87,7 @@ struct EftCameraRuntime {
 }
 
 struct EftObjectRuntime {
-    loop_sound: Option<EftLoopSound>,
+    sound: Option<EftSound>,
     visible: bool,
     entity: Option<ComRc<IEntity>>,
     clump_slot: Option<(String, usize)>,
@@ -638,21 +638,24 @@ struct EftUpdateOutputs<'a> {
     next_draw_order: &'a mut u64,
     wobble_ticks: fn() -> u32,
     time_scale: &'a mut f32,
+    #[cfg(test)]
     pending_sounds: &'a mut Vec<String>,
-    load_loop_sound: Option<&'a LoopSoundLoader>,
+    load_sound: Option<&'a EftSoundLoader>,
     pending_messages: &'a mut Vec<(String, Option<EftActionId>)>,
     action: Option<EftActionId>,
     task_random_seed: &'a mut u32,
     bias_random: Option<&'a crate::openpal4::random::EftBiasRandom>,
 }
 
-type LoopSoundLoader = dyn Fn(&str) -> Option<Box<dyn AudioMemorySource>>;
+type EftSoundLoader = dyn Fn(&str) -> Option<Box<dyn AudioMemorySource>>;
 
-struct EftLoopSound(Box<dyn AudioMemorySource>);
+struct EftSound(Box<dyn AudioMemorySource>);
 
-impl Drop for EftLoopSound {
+impl Drop for EftSound {
     fn drop(&mut self) {
-        self.0.stop();
+        if self.0.state() != AudioSourceState::Stopped {
+            self.0.stop();
+        }
     }
 }
 
@@ -802,8 +805,9 @@ pub struct EftCombatPlayer {
     pending_camera_restore: Option<EftCameraPose>,
     next_camera_order: u64,
     pub(super) time_scale: f32,
+    #[cfg(test)]
     pub pending_sounds: Vec<String>,
-    load_loop_sound: Option<Box<LoopSoundLoader>>,
+    load_sound: Option<Box<EftSoundLoader>>,
     /// Authored `MessageTask` cues (`"ATK"`, `"ENDACT"`) emitted on their scheduled timestamp,
     /// paired with the cast owning the root effect, if any.
     pub(super) pending_messages: Vec<(String, Option<EftActionId>)>,
@@ -827,8 +831,9 @@ impl Default for EftCombatPlayer {
             pending_camera_restore: None,
             next_camera_order: 0,
             time_scale: 1.0,
+            #[cfg(test)]
             pending_sounds: Vec::new(),
-            load_loop_sound: None,
+            load_sound: None,
             pending_messages: Vec::new(),
         }
     }
@@ -1247,11 +1252,11 @@ impl EftCombatPlayer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn set_loop_sound_loader(
+    pub(super) fn set_sound_loader(
         &mut self,
         load: impl Fn(&str) -> Option<Box<dyn AudioMemorySource>> + 'static,
     ) {
-        self.load_loop_sound = Some(Box::new(load));
+        self.load_sound = Some(Box::new(load));
     }
 
     fn build_instance(
@@ -1705,7 +1710,7 @@ impl EftCombatPlayer {
                 cam_cur_look_at: cam_look,
                 sub_instance,
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             });
         }
@@ -1779,8 +1784,9 @@ impl EftCombatPlayer {
             next_draw_order: &mut self.next_draw_order,
             wobble_ticks,
             time_scale: &mut self.time_scale,
+            #[cfg(test)]
             pending_sounds: &mut self.pending_sounds,
-            load_loop_sound: self.load_loop_sound.as_deref(),
+            load_sound: self.load_sound.as_deref(),
             pending_messages: &mut self.pending_messages,
             action: None,
             task_random_seed: match shared_state.as_mut() {
@@ -2080,7 +2086,7 @@ fn hide_instance(inst: &mut ActiveEftInstance) {
         obj.camera_active = false;
         obj.camera = EftCameraRuntime::default();
         obj.sub_playing = false;
-        obj.loop_sound = None;
+        obj.sound = None;
         obj.particles.clear();
         stop_rump_trail(&def.kind, obj);
         obj.trail.samples.clear();
@@ -2201,7 +2207,7 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
     let mut duration = 0.0_f32;
     let mut alpha_rates = Vec::with_capacity(inst.objects.len());
     for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
-        obj.loop_sound = None;
+        obj.sound = None;
         let tail = match &def.kind {
             EftObjectKind::SubEffect(_) => {
                 if obj.sub_playing {
@@ -2659,20 +2665,19 @@ fn update_instance(
             }
             EftTaskKind::PlaySound3D { looping } => {
                 if just_started
-                    && obj_rt.loop_sound.is_none()
+                    && obj_rt.sound.is_none()
                     && let EftObjectKind::Sound3D(snd) =
                         &inst.effect.objects[task.object_index].kind
                     && !snd.sound_file.trim().is_empty()
                 {
-                    if *looping {
-                        if let Some(mut source) =
-                            out.load_loop_sound.and_then(|load| load(&snd.sound_file))
-                        {
-                            source.play(true);
-                            obj_rt.loop_sound = Some(EftLoopSound(source));
-                        }
-                    } else {
+                    #[cfg(test)]
+                    if !looping {
                         out.pending_sounds.push(snd.sound_file.clone());
+                    }
+                    if let Some(mut source) = out.load_sound.and_then(|load| load(&snd.sound_file))
+                    {
+                        source.play(*looping);
+                        obj_rt.sound = Some(EftSound(source));
                     }
                 }
             }
@@ -6049,7 +6054,7 @@ mod tests {
                 cam_cur_look_at: Vec3::new(0.0, 20.0, 0.0),
                 sub_instance: None,
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             },
             EftObjectRuntime {
@@ -6086,7 +6091,7 @@ mod tests {
                 cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
                 sub_instance: None,
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             },
             EftObjectRuntime {
@@ -6123,7 +6128,7 @@ mod tests {
                 cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
                 sub_instance: None,
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             },
         ];
@@ -6416,7 +6421,7 @@ mod tests {
                 cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
                 sub_instance: None,
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             }],
         });
@@ -6518,7 +6523,7 @@ mod tests {
                 cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
                 sub_instance: None,
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             }],
         });
@@ -6652,7 +6657,7 @@ mod tests {
                 cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
                 sub_instance: None,
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             }],
         });
@@ -7511,7 +7516,7 @@ mod tests {
                 cam_cur_look_at: Vec3::new(-6.278, 45.479, -3.606),
                 sub_instance: None,
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             }],
         });
@@ -7633,7 +7638,7 @@ mod tests {
                 cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
                 sub_instance: None,
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             }],
         });
@@ -8138,7 +8143,7 @@ mod tests {
                 cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
                 sub_instance: None,
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             }],
         };
@@ -8200,7 +8205,7 @@ mod tests {
                 cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
                 sub_instance: Some(Box::new(sub_instance)),
                 sub_playing: false,
-                loop_sound: None,
+                sound: None,
                 sub_looping: false,
             }],
         });
@@ -8969,29 +8974,36 @@ mod tests {
     }
 
     #[test]
-    fn eft_loop_sound_does_not_retrigger_and_stops_when_nested_drain_starts() {
+    fn eft_sound_ownership_outlives_the_clip_and_stops_active_voices_at_drain() {
         use fileformats::pal4::eft::EftSound3D;
         use radiance::audio::{AudioSource, AudioSourceState, Codec};
         use std::sync::{Arc, Mutex};
 
-        struct RecordingSound(Arc<Mutex<Vec<&'static str>>>);
+        struct RecordingSound(Arc<Mutex<(bool, Vec<&'static str>)>>);
 
         impl AudioSource for RecordingSound {
             fn update(&mut self) {}
             fn play(&mut self, looping: bool) {
-                assert!(looping);
-                self.0.lock().unwrap().push("play");
+                self.0
+                    .lock()
+                    .unwrap()
+                    .1
+                    .push(if looping { "loop" } else { "one-shot" });
             }
             fn restart(&mut self) {
-                panic!("loop should not restart");
+                panic!("voice should not restart");
             }
             fn pause(&mut self) {}
             fn resume(&mut self) {}
             fn stop(&mut self) {
-                self.0.lock().unwrap().push("stop");
+                self.0.lock().unwrap().1.push("stop");
             }
             fn state(&self) -> AudioSourceState {
-                AudioSourceState::Playing
+                if self.0.lock().unwrap().0 {
+                    AudioSourceState::Playing
+                } else {
+                    AudioSourceState::Stopped
+                }
             }
         }
 
@@ -8999,38 +9011,47 @@ mod tests {
             fn set_data(&mut self, _: Vec<u8>, _: Codec) {}
         }
 
-        let mut player = nested_sub_effect_player();
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let recorded = calls.clone();
-        player.set_loop_sound_loader(move |path| {
-            assert_eq!(path, "WE191.wav");
-            Some(Box::new(RecordingSound(recorded.clone())))
-        });
-        let parent = &mut player.active[0];
-        let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
-        tasks.truncate(2);
-        tasks[1].wait_time = 0.5;
-        tasks[1].kind = EftTaskKind::StopEffect { smooth: true };
-        parent.task_clocks.truncate(2);
-        let child = parent.objects[0].sub_instance.as_deref_mut().unwrap();
-        let effect = Rc::make_mut(&mut child.effect);
-        effect.objects[0].kind = EftObjectKind::Sound3D(EftSound3D {
-            sound_file: "WE191.wav".into(),
-            ..Default::default()
-        });
-        effect.tasks[0].kind = EftTaskKind::PlaySound3D { looping: true };
-        let mut duplicate = effect.tasks[0].clone();
-        duplicate.wait_time = 0.25;
-        effect.tasks.push(duplicate);
-        child.task_clocks.push(EftTaskClock::default());
+        for (looping, finishes) in [(true, false), (false, false), (false, true)] {
+            let mut player = nested_sub_effect_player();
+            let calls = Arc::new(Mutex::new((true, Vec::new())));
+            let recorded = calls.clone();
+            player.set_sound_loader(move |path| {
+                assert_eq!(path, "WE191.wav");
+                Some(Box::new(RecordingSound(recorded.clone())))
+            });
+            let parent = &mut player.active[0];
+            let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
+            tasks.truncate(2);
+            tasks[1].wait_time = 0.5;
+            tasks[1].kind = EftTaskKind::StopEffect { smooth: true };
+            parent.task_clocks.truncate(2);
+            let child = parent.objects[0].sub_instance.as_deref_mut().unwrap();
+            let effect = Rc::make_mut(&mut child.effect);
+            effect.objects[0].kind = EftObjectKind::Sound3D(EftSound3D {
+                sound_file: "WE191.wav".into(),
+                ..Default::default()
+            });
+            effect.tasks[0].kind = EftTaskKind::PlaySound3D { looping };
+            let mut duplicate = effect.tasks[0].clone();
+            duplicate.wait_time = 0.25;
+            effect.tasks.push(duplicate);
+            child.task_clocks.push(EftTaskClock::default());
 
-        player.update(0.125);
-        player.update(0.125);
-        player.update(0.125);
-        assert_eq!(*calls.lock().unwrap(), ["play"]);
-        assert!(player.pending_sounds.is_empty());
-        player.update(0.125);
-        assert_eq!(*calls.lock().unwrap(), ["play", "stop"]);
+            let start = if looping { "loop" } else { "one-shot" };
+            player.update(0.125);
+            assert_eq!(calls.lock().unwrap().1, [start]);
+            calls.lock().unwrap().0 = !finishes;
+            player.update(0.125);
+            player.update(0.125);
+            assert_eq!(calls.lock().unwrap().1, [start]);
+            player.update(0.125);
+            let expected = if finishes {
+                &[start][..]
+            } else {
+                &[start, "stop"]
+            };
+            assert_eq!(calls.lock().unwrap().1, expected);
+        }
     }
 
     #[test]

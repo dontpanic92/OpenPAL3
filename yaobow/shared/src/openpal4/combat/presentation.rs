@@ -622,7 +622,7 @@ impl CombatPresentation {
         let mut eft_player = EftCombatPlayer::new();
         let sound_loader = loader.clone();
         let sound_engine = audio_engine.clone();
-        eft_player.set_loop_sound_loader(move |wav| {
+        eft_player.set_sound_loader(move |wav| {
             let stem = wav.trim().trim_end_matches(".wav").trim_end_matches(".WAV");
             let data = sound_loader.load_sound(stem, "wav").ok()?;
             let mut source = sound_engine.create_source();
@@ -2191,13 +2191,6 @@ impl CombatPresentation {
         };
         self.eft_player
             .update_with_camera(raw_dt, cam_right, cam_up, Some(current_view));
-        let eft_sounds: Vec<String> = self.eft_player.pending_sounds.drain(..).collect();
-        for wav in eft_sounds {
-            let stem = wav.trim().trim_end_matches(".wav").trim_end_matches(".WAV");
-            if !stem.is_empty() {
-                self.play_sfx_first(&[stem]);
-            }
-        }
         let eft_atk_actions: Vec<_> = self
             .eft_player
             .pending_messages
