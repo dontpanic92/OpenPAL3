@@ -10954,6 +10954,14 @@ The typed decoder now retains both emitter shape and these signed
 dimensions; it GBK-decodes the shape rather than using the generic
 lossy UTF-8 property accessor.
 
+Targeted emulation of the particle frame and volume readers
+(`0x612c12..0x612e19`, `0x612e9b..0x612f40`) confirmed all twelve
+components use exact lowercase axis keys and accept signed integers
+and floats. Position, rotation and volume default to zero, and scale
+defaults to one per axis. The probe substituted property lookup and
+skipped frame rebuilds to inspect the raw reader fields. The decoder
+matches those reads without changing transform composition or sampling.
+
 Original normal-emitter initialization has three distinct distributions:
 
 - Cuboid (`0x646a63..0x646b3d`) samples `Size_x` onto X, `Size_y`

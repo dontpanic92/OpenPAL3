@@ -605,9 +605,9 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         "RtkPrtStdAtomicObject" => EftObjectKind::Particle(EftParticle {
             pre_render_time: prop_native_f32(node, "Attr_PreRender_Time", 0.0),
             texture: prop_str(node, "Attr_Prt_Texture"),
-            position: prop_vec3(node, "Attr_Prt_Atomic_Position", [0.0; 3]),
-            rotate: prop_vec3(node, "Attr_Prt_Atomic_Rotate", [0.0; 3]),
-            scale: prop_vec3(node, "Attr_Prt_Atomic_Scale", [1.0; 3]),
+            position: prop_native_vec3_lowercase(node, "Attr_Prt_Atomic_Position", 0.0),
+            rotate: prop_native_vec3_lowercase(node, "Attr_Prt_Atomic_Rotate", 0.0),
+            scale: prop_native_vec3_lowercase(node, "Attr_Prt_Atomic_Scale", 1.0),
             emitter_shape: match node
                 .get_property_by_name("Attr_Prt_EmitterType")
                 .and_then(|p| match p {
@@ -620,7 +620,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
                 Some("圆球体") => EftEmitterShape::Sphere,
                 _ => EftEmitterShape::Cuboid,
             },
-            emitter_size: prop_vec3(node, "Attr_Prt_Size", [0.0; 3]),
+            emitter_size: prop_native_vec3_lowercase(node, "Attr_Prt_Size", 0.0),
             size: [
                 prop_native_f32(node, "Attr_PrtSize_x", 4.0),
                 prop_native_f32(node, "Attr_PrtSize_y", 4.0),
@@ -1806,14 +1806,9 @@ mod tests {
                     name: "Attr_Prt_EmitterType".into(),
                     value: SizedString::from_bytes(encoded.to_vec()),
                 }),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Prt_Size_x".into(),
-                    value: -20.,
-                }),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Prt_Size_z".into(),
-                    value: 60.,
-                }),
+                integer("Attr_Prt_Size_x", -20),
+                integer("Attr_Prt_Size_Y", 99),
+                float_prop("Attr_Prt_Size_z", 60.5),
             ];
             let EftObjectKind::Particle(particle) =
                 decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
@@ -1821,7 +1816,7 @@ mod tests {
                 panic!("expected particle");
             };
             assert_eq!(particle.emitter_shape, expected);
-            assert_eq!(particle.emitter_size, [-20., 0., 60.]);
+            assert_eq!(particle.emitter_size, [-20.0, 0.0, 60.5]);
         }
         let EftObjectKind::Particle(defaults) =
             decode_oxn_object(&node("RtkPrtStdAtomicObject", vec![], vec![])).kind
@@ -1830,6 +1825,27 @@ mod tests {
         };
         assert_eq!(defaults.emitter_shape, EftEmitterShape::Cuboid);
         assert_eq!(defaults.emitter_size, [0.; 3]);
+    }
+
+    #[test]
+    fn decode_particle_frame_reads_mixed_values_with_independent_axis_defaults() {
+        let properties = vec![
+            integer("Attr_Prt_Atomic_Position_x", 4),
+            float_prop("Attr_Prt_Atomic_Position_y", 3.5),
+            integer("Attr_Prt_Atomic_Position_Z", 99),
+            integer("Attr_Prt_Atomic_Rotate_x", -3),
+            float_prop("Attr_Prt_Atomic_Rotate_y", 0.5),
+            integer("Attr_Prt_Atomic_Scale_y", 0),
+            float_prop("Attr_Prt_Atomic_Scale_z", -0.25),
+        ];
+        let EftObjectKind::Particle(particle) =
+            decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+        else {
+            panic!("expected particle");
+        };
+        assert_eq!(particle.position, [4.0, 3.5, 0.0]);
+        assert_eq!(particle.rotate, [-3.0, 0.5, 0.0]);
+        assert_eq!(particle.scale, [1.0, 0.0, -0.25]);
     }
 
     #[test]
