@@ -198,8 +198,8 @@ pub(crate) fn test_data() -> StatsData {
         ),
     ]);
     for id in [
-        42, 6008, 6119, 6120, 6122, 6123, 6124, 6125, 6427, 6601, 6602, 6603, 8146, 8147, 8149,
-        8150, 8151, 8152,
+        42, 6008, 6119, 6120, 6121, 6122, 6123, 6124, 6125, 6427, 6601, 6602, 6603, 6646, 8146,
+        8147, 8149, 8150, 8151, 8152,
     ] {
         items.insert(
             id,
@@ -325,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn pal3a_inventory_shares_stacking_without_pal3_story_weapon_and_linked_item_rules() {
+    fn pal3a_inventory_shares_stacking_without_pal3_story_weapon_rules() {
         use crate::openpal3::states::persistent_state::PersistentState;
         let mut data = test_data();
         data.game = crate::GameType::PAL3A;
@@ -336,13 +336,94 @@ mod tests {
         assert_eq!(state.stats(), &stats);
         assert!(state.add_item(6119, 3, &data));
         assert!(!state.inventory().contains(8146));
+        assert_eq!(state.inventory().quantity(8152), 1);
         assert!(state.add_item(8146, 4, &data));
         assert!(state.remove_item(6119, &data));
         assert_eq!(state.inventory().quantity(6119), 2);
         assert_eq!(state.inventory().quantity(8146), 4);
+        assert_eq!(state.inventory().quantity(8152), 1);
         assert_eq!(state.stats(), &stats);
         assert!(!state.add_item(-1, 1, &data));
         assert!(!state.remove_item(-1, &data));
+    }
+
+    #[test]
+    #[ignore = "requires original assets via PAL3A_ASSET_PATH"]
+    fn original_pal3a_inventory_links_books_and_starting_equipment_use_its_database() {
+        use crate::openpal3::states::persistent_state::PersistentState;
+        use common::store_ext::StoreExt2;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let database = vfs
+            .read_to_end("/basedata/basedata/cbdata/PAL3A_Softstar.gdb")
+            .unwrap();
+        let combat = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap();
+        let data = StatsData::load_for_game(&database, &combat, crate::GameType::PAL3A).unwrap();
+        assert_eq!(data.items().count(), 501);
+        assert_eq!(data.magics().count(), 159);
+        let mut state = PersistentState::new("OpenPAL3A".into());
+        for (primary, linked) in [
+            (6119, 8152),
+            (6120, 8153),
+            (6121, 8154),
+            (6122, 8155),
+            (6123, 8156),
+            (6124, 8157),
+            (6646, 8158),
+        ] {
+            assert!(data.item(primary).is_some());
+            assert!(data.item(linked).is_some());
+            assert!(state.add_item(primary as i32, 2, &data));
+            assert_eq!(state.inventory().quantity(linked), 1);
+        }
+        assert_eq!(state.inventory().quantity(6427), 1);
+        assert!(!state.inventory().contains(8146));
+        for (book, spell) in [
+            (6409, 306),
+            (6410, 311),
+            (6411, 301),
+            (6412, 316),
+            (6413, 321),
+        ] {
+            assert!(data.item(book).is_some());
+            assert!(data.magic(spell).is_some());
+            state.grant_world_item(book as i32, &data);
+            assert_eq!(state.item_use_scope(book as i32, &data), 1);
+        }
+        for (role, equipment) in [
+            (0, [80001, 0, 83002, 0, 0, 82101]),
+            (1, [0, 84101, 0, 0, 0, 82201]),
+            (2, [80102, 84102, 83101, 0, 0, 82301]),
+            (3, [80006, 84004, 83005, 0, 0, 82404]),
+            (4, [80005, 84007, 83006, 0, 0, 82508]),
+        ] {
+            for (slot, id) in equipment.into_iter().enumerate() {
+                assert_eq!(
+                    state.stats().character(role).unwrap().equipment()[slot],
+                    if id == 0 { None } else { Some(id) }
+                );
+                if id != 0 {
+                    assert!(data.item(id).unwrap().usable_by[role as usize]);
+                }
+            }
+        }
+        let replacement = data
+            .items()
+            .find(|item| item.category == 7 && item.usable_by[0] && item.id != 80001)
+            .unwrap()
+            .id;
+        assert!(state.grant_world_item(replacement as i32, &data));
+        assert!(state.can_equip_item(0, 0, replacement as i32, &data));
+        assert!(state.equip_item(0, 0, replacement as i32, &data));
+        assert_eq!(
+            state.stats().character(0).unwrap().equipment()[0],
+            Some(replacement)
+        );
+        assert_eq!(state.inventory().quantity(80001), 1);
+        assert!(state.equip_item(0, 0, 0, &data));
+        assert_eq!(state.inventory().quantity(replacement), 1);
+        assert_eq!(data.item(6603).unwrap().category, 6);
     }
 
     #[test]

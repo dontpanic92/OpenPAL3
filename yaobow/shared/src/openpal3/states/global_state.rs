@@ -468,7 +468,7 @@ impl GlobalState {
     pub fn menu_state(&self) -> crosscom::ComRc<crate::openpal3::comdef::IPal3MenuState> {
         crate::openpal3::menu_state::Pal3MenuState::create_with_persisted_audio(
             self.persistent_state.clone(),
-            (self.asset_mgr.game() == crate::GameType::PAL3).then(|| self.asset_mgr.stats_data()),
+            Some(self.asset_mgr.stats_data()),
             self.audio_mix.clone(),
             self.asset_mgr.scene_names(),
         )

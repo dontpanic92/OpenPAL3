@@ -1081,11 +1081,7 @@ impl AdventureDirectorProps {
             return;
         };
         if let Some(end_script) = session.end_script {
-            let alive = if self.sce_vm.uses_registered_instances() {
-                self.sce_vm.state().context().is_instance_alive(end_script)
-            } else {
-                self.sce_vm.state().context().is_running()
-            };
+            let alive = self.sce_vm.state().context().is_instance_alive(end_script);
             if !alive {
                 self.hide_and_seek_return_to_cover = true;
                 return;
@@ -1125,14 +1121,9 @@ impl AdventureDirectorProps {
                 }
             }
             let proc_id = session.end_proc(outcome);
-            let spawned_id = if self.sce_vm.uses_registered_instances() {
-                let state = self.sce_vm.state_mut();
-                let (context, global_state) = state.context_and_global_mut();
-                context.spawn_instance(proc_id, true, global_state)
-            } else {
-                self.sce_vm.call_proc(proc_id);
-                None
-            };
+            let state = self.sce_vm.state_mut();
+            let (context, global_state) = state.context_and_global_mut();
+            let spawned_id = context.spawn_instance(proc_id, true, global_state);
             if session.is_cover {
                 session.end_script = spawned_id;
                 self.hide_and_seek = Some(session);
@@ -2000,7 +1991,7 @@ impl AdventureDirectorProps {
             self.sample_field_poison(scene.inner::<crate::openpal3::scene::ScnScene>(), &entity);
         }
 
-        if self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3 {
+        if self.sce_vm.state().asset_mgr().game().is_pal3_family() {
             self.sce_vm
                 .global_state_mut()
                 .persistent_state_mut()
@@ -2101,30 +2092,25 @@ impl AdventureDirectorProps {
                         self.encounter_waits.clear_nodes();
                         self.tracked_scene_key = Some(scene_key);
                     }
-                    if self.sce_vm.uses_registered_instances() {
-                        for id in self.sce_vm.tracked_instance_ids() {
-                            if !self.encounter_waits.script_waits().contains(&id) {
-                                self.encounter_waits.add_script(id);
-                            }
+                    for id in self.sce_vm.tracked_instance_ids() {
+                        if !self.encounter_waits.script_waits().contains(&id) {
+                            self.encounter_waits.add_script(id);
                         }
-                        for node_id in scn.blocking_node_ids() {
-                            if !self.encounter_waits.node_waits().contains(&node_id) {
-                                self.encounter_waits.add_node(node_id);
-                            }
-                        }
-                        self.encounter_waits.prune(
-                            |id| self.sce_vm.is_instance_alive(id),
-                            |node_id| scn.node_wait_state(node_id),
-                        );
-                        scn.poll_world_encounter_with_blockers(
-                            &player,
-                            role_input_counter,
-                            self.encounter_waits.blocking_counts(),
-                        )
-                    } else {
-                        let script_blocking = i32::from(self.sce_vm.has_active_script());
-                        scn.poll_world_encounter(&player, role_input_counter, script_blocking)
                     }
+                    for node_id in scn.blocking_node_ids() {
+                        if !self.encounter_waits.node_waits().contains(&node_id) {
+                            self.encounter_waits.add_node(node_id);
+                        }
+                    }
+                    self.encounter_waits.prune(
+                        |id| self.sce_vm.is_instance_alive(id),
+                        |node_id| scn.node_wait_state(node_id),
+                    );
+                    scn.poll_world_encounter_with_blockers(
+                        &player,
+                        role_input_counter,
+                        self.encounter_waits.blocking_counts(),
+                    )
                 });
             if let Some(trigger) = trigger {
                 let count = if helpers.extreme_sight {

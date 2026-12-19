@@ -17,7 +17,13 @@ use super::{
     states::persistent_state::PersistentState,
 };
 
-pub(crate) const EARTH_PEARL_PROC: u32 = 2101;
+pub(crate) fn earth_pearl_proc(game: crate::GameType) -> u32 {
+    if game == crate::GameType::PAL3A {
+        1601
+    } else {
+        2101
+    }
+}
 
 pub struct Pal3MenuState {
     state: Rc<RefCell<PersistentState>>,
@@ -29,6 +35,7 @@ pub struct Pal3MenuState {
     pending_return_to_menu: Cell<bool>,
     earth_pearl_available: Cell<bool>,
     pending_earth_pearl: Cell<bool>,
+    adventure_scene: Cell<bool>,
     bee_proc: Cell<Option<u32>>,
     pending_bee: Cell<bool>,
     mouse_available: Cell<bool>,
@@ -137,6 +144,7 @@ impl Pal3MenuState {
             pending_return_to_menu: Cell::new(false),
             earth_pearl_available: Cell::new(false),
             pending_earth_pearl: Cell::new(false),
+            adventure_scene: Cell::new(false),
             bee_proc: Cell::new(None),
             pending_bee: Cell::new(false),
             mouse_available: Cell::new(false),
@@ -192,9 +200,20 @@ impl Pal3MenuState {
         scene_name: &str,
         has_return_proc: bool,
     ) {
-        // Native 0x49ce82 excludes M22; 0x49d314 requires procedure 2101.
+        let excluded = if self
+            .data
+            .as_ref()
+            .is_some_and(|data| data.game() == crate::GameType::PAL3A)
+        {
+            ["M08", "M10", "M11", "M18", "M02"]
+                .iter()
+                .any(|name| scene_name.eq_ignore_ascii_case(name))
+        } else {
+            scene_name.eq_ignore_ascii_case("M22")
+        };
+        self.adventure_scene.set(scene_type == 2);
         self.earth_pearl_available
-            .set(scene_type == 2 && !scene_name.eq_ignore_ascii_case("M22") && has_return_proc);
+            .set(scene_type == 2 && !excluded && has_return_proc);
     }
 
     pub(crate) fn take_earth_pearl_request(&self) -> bool {
@@ -350,6 +369,15 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn item_use_scope(&self, id: i32) -> i32 {
+        if id == 6407
+            && self
+                .data
+                .as_ref()
+                .is_some_and(|data| data.game() == crate::GameType::PAL3A)
+        {
+            // PAL3A 0x496e76 rejects kind 5 in CanUseItem; 0x4977e8 is a no-op.
+            return 0;
+        }
         if matches!(id, 6401 | 6407 | 6427) {
             return self.data.as_ref().map_or(0, |data| {
                 data.item(id as u32).map_or(0, |item| {
@@ -398,8 +426,19 @@ impl IPal3MenuStateImpl for Pal3MenuState {
                 && !self.pending_mouse.get()
                 && self.state.borrow().inventory().contains(6427);
         }
-        if id == 6405 && !self.earth_pearl_available.get() {
-            return false;
+        if id == 6405 {
+            let available = if self
+                .data
+                .as_ref()
+                .is_some_and(|data| data.game() == crate::GameType::PAL3A)
+            {
+                self.adventure_scene.get()
+            } else {
+                self.earth_pearl_available.get()
+            };
+            if !available {
+                return false;
+            }
         }
         self.data
             .as_ref()
@@ -617,6 +656,16 @@ impl IPal3MenuStateImpl for Pal3MenuState {
 
     fn available(&self) -> bool {
         self.data.is_some()
+    }
+
+    fn menu_page_available(&self, page: i32) -> bool {
+        self.data.as_ref().is_some_and(|data| {
+            if data.game() == crate::GameType::PAL3A {
+                matches!(page, 0..=2)
+            } else {
+                (0..=7).contains(&page)
+            }
+        })
     }
 
     fn controlled_role(&self) -> i32 {
@@ -1177,6 +1226,93 @@ mod tests {
             assert!(!menu.take_earth_pearl_request());
             assert_eq!(state.borrow().inventory().quantity(6427), 1);
         }
+    }
+
+    #[test]
+    fn pal3a_earth_pearl_and_extreme_sight_use_title_specific_scene_gates() {
+        use fileformats::pal3::gdb::ItemDefinition;
+        let data = Rc::new(
+            test_data_with_items(&[
+                ItemDefinition {
+                    id: 6427,
+                    category: 3,
+                    use_kind: 3,
+                    use_scope: 2,
+                    use_context: 2,
+                    ..Default::default()
+                },
+                ItemDefinition {
+                    id: 6405,
+                    category: 3,
+                    use_kind: 4,
+                    use_scope: 2,
+                    use_context: 2,
+                    ..Default::default()
+                },
+            ])
+            .with_game_for_test(crate::GameType::PAL3A),
+        );
+        let state = Rc::new(RefCell::new(PersistentState::new("OpenPAL3A".into())));
+        let ui = Pal3MenuState::create(state.clone(), Some(data.clone()));
+        let menu = ui.inner::<Pal3MenuState>();
+        assert_eq!(earth_pearl_proc(crate::GameType::PAL3A), 1601);
+        state.borrow_mut().grant_world_item(6427, &data);
+        state.borrow_mut().grant_world_item(6405, &data);
+        for scene in ["M08", "M10", "M11", "M18", "M02"] {
+            menu.set_earth_pearl_context(2, scene, true);
+            assert!(!ui.can_use_item(-1, 6427), "{scene}");
+            assert!(ui.can_use_item(-1, 6405), "{scene}");
+        }
+        menu.set_earth_pearl_context(2, "M22", false);
+        assert!(!ui.can_use_item(-1, 6427));
+        assert!(ui.can_use_item(-1, 6405));
+        assert!(ui.use_item(-1, 6405));
+        assert!(state.borrow().encounter_helpers().extreme_sight);
+        assert!(!state.borrow().inventory().contains(6405));
+        menu.set_earth_pearl_context(2, "M22", true);
+        assert!(ui.use_item(-1, 6427));
+        assert!(menu.take_earth_pearl_request());
+        assert!(state.borrow().inventory().contains(6427));
+    }
+
+    #[test]
+    fn pal3a_bee_uses_native_scene_proc_and_treasure_mouse_remains_unavailable() {
+        use fileformats::pal3::gdb::ItemDefinition;
+        let data = Rc::new(
+            test_data_with_items(&[
+                ItemDefinition {
+                    id: 6401,
+                    category: 3,
+                    use_kind: 3,
+                    use_scope: 2,
+                    use_context: 2,
+                    ..Default::default()
+                },
+                ItemDefinition {
+                    id: 6407,
+                    category: 3,
+                    use_kind: 5,
+                    use_scope: 2,
+                    use_context: 2,
+                    ..Default::default()
+                },
+            ])
+            .with_game_for_test(crate::GameType::PAL3A),
+        );
+        let state = Rc::new(RefCell::new(PersistentState::new("OpenPAL3A".into())));
+        let ui = Pal3MenuState::create(state.clone(), Some(data.clone()));
+        let menu = ui.inner::<Pal3MenuState>();
+        state.borrow_mut().grant_world_item(6401, &data);
+        state.borrow_mut().grant_world_item(6407, &data);
+        menu.set_bee_context(2, Some(2102), true);
+        assert!(ui.use_item(-1, 6401));
+        assert_eq!(menu.take_bee_request(), Some(2102));
+        assert!(!state.borrow().inventory().contains(6401));
+        menu.set_treasure_mouse_context(true);
+        assert_eq!(ui.item_use_scope(6407), 0);
+        assert!(!ui.use_item(-1, 6407));
+        assert!(!menu.take_treasure_mouse_request());
+        assert_eq!(state.borrow().inventory().quantity(6407), 1);
     }
 
     #[test]

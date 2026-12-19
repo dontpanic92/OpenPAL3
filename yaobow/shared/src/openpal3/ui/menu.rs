@@ -523,7 +523,7 @@ impl Menu {
         {
             let x = 38. + i as f64 * 88.;
             let over = !modal && p.over(x + 35., 551., 39., 40.);
-            let enabled = game.available();
+            let enabled = game.menu_page_available(i as i32);
             let art = if self.tab == i as i32 {
                 format!("{TOOLBAR}Un{name}.tga")
             } else {

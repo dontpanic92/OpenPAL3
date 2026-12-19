@@ -214,6 +214,10 @@ impl SceCommandAverageLv {
     pub fn new(role_id: i32, offset: i32) -> Self {
         Self { role_id, offset }
     }
+
+    pub fn new_pal3a(role_id: i32) -> Self {
+        Self { role_id, offset: 0 }
+    }
 }
 
 impl SceCommand for SceCommandAverageLv {
@@ -224,14 +228,14 @@ impl SceCommand for SceCommandAverageLv {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             let data = state.asset_mgr().stats_data();
             if !state
                 .global_state_mut()
                 .persistent_state_mut()
                 .average_level(self.role_id, self.offset, &data)
             {
-                log::warn!("AverageLv: invalid PAL3 party role {}", self.role_id);
+                log::warn!("AverageLv: invalid PAL3-family party role {}", self.role_id);
             }
         }
         true

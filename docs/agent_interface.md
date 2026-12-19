@@ -504,15 +504,32 @@ state instead of PAL3A placeholders. Original PAL3A asset checks cover its own
 
 This is an explicit shared-logic assumption, not independent PAL3A binary proof:
 native addresses and oracle results below refer to PAL3 unless stated otherwise.
-Title-specific SCN layouts/archive paths, UI assets, movies, ghost/bee/mouse story
-helpers and character initialization/growth are not ported automatically. PAL3A inventory
+Title-specific SCN layouts/archive paths, UI assets, movies, and ghost/mouse story
+helpers are not ported automatically. PAL3A character initialization/growth and
+inventory/equipment menu actions are implemented separately. PAL3A inventory
 uses `PAL3A_Softstar.gdb`, not the PAL3 database also present in its archive;
-PAL3's special swords and linked story items do not apply. PAL3-only map
+PAL3's special sword grants do not apply; PAL3A has its own linked story items
+(`6119..=6124` → `8152..=8157`, `6123` also grants `6427`, `6646` → `8158`).
+PAL3A currently enables only Status, Inventory and Equipment menu tabs. PAL3-only map
 exceptions (M09 group2, M15/2 and M22/3 footprints) also remain title-specific.
-Stat restoration/leveling, hazard damage, chest EXP and stat-dependent menus still depend
-on the PAL3 character model and are not enabled for PAL3A. Experimental battle
+PAL3A stat formulas and `AverageLv` use its native role model; `FullRoleAtt`,
+`FullTeamAtt`, hazard damage and chest EXP call sites remain separate gates.
+Unrelated stat-dependent menus remain separate validation surfaces. Experimental battle
 presentation retains its PAL3-specific assets/rules; ordinary encounters and
 unsupported graphics remain gated for both titles.
+
+Both titles now use the registered SCE scheduler; the legacy procedure-stack
+path has been removed. PAL3A's original Call16 (`0x43f186`) creates a child
+through `0x43addc`, and its outer scheduler (`0x43b0cb`) snapshots the registry
+count before visiting instances in order; the per-instance tick is `0x43af1b`.
+PAL3's corresponding scheduler/tick are `0x4323c0`/`0x4322c0`. Children first
+tick next frame, and each instance owns its tasks, locals, condition state and
+run mode. PAL3A camera waits remain instance-owned: blocking tweens tick from
+the next frame; detached tweens can tick on their issue frame only if their
+issuing instance survives that frame. The registered decoder uses PAL3A's
+extra camera operand and its one-operand `AverageLv` (`145`, `0x440c3a`);
+PAL3 keeps the two-operand form. Historical milestone notes below that say the
+stack had not yet been replaced describe earlier implementation states.
 
 ### PAL3 / PAL3A ordinary movement and camera
 
@@ -5853,7 +5870,7 @@ include negative/zero/tiny durations, adjacent-f32 boundaries and nonbinary
 tracked parents remain blockers until actual task retirement and destruction.
 The host matches this Idle timing through `PAL3_SCRIPT_TASKS_ORACLE` and uses
 the same timing for PAL3A.
-The host's procedure stack is not yet replaced with native parallel instances.
+At this milestone the host's procedure stack had not yet been replaced with native parallel instances.
 Other task classes, cancellation, string-local ownership, script generations
 and mechanism bindings, and ordinary encounter admission, remain gated.
 
@@ -5877,8 +5894,8 @@ This prevents both local writes leaking into persistent globals and reference
 operands desynchronizing the following instruction. Both titles use this
 initialization, decoding and assignment behavior.
 `PAL3_SCRIPT_LOCALS_ORACLE` checks the owned defaults/assignment snapshots.
-Generic operand-reference support in other opcodes and native multi-instance
-scheduling remain separate prerequisites, not implied by this Let-specific port.
+Generic operand-reference support in other opcodes was a separate prerequisite;
+native multi-instance scheduling was not implied by this Let-specific port.
 
 Branch-condition ownership is independently verified by 144 interleaved
 two-context traces through actual FOP5 `436760`, EQ8 `4367e0`, accumulator
@@ -5896,8 +5913,8 @@ and NOT18 are implemented, and FOP0 no longer erases an existing result.
 PAL3A uses the same context-owned accumulator and reset behavior.
 `PAL3_SCRIPT_CONDITIONS_ORACLE` checks the owned accumulator traces. These
 controls use equality of literal 0/1 values, not ordered-comparison signedness
-or generic reference-operand parity; full native instance scheduling is still
-not enabled.
+or generic reference-operand parity; full native instance scheduling had not
+yet been enabled at this milestone.
 
 Module lifetime now has 36 complete original-file-loader controls through
 `4320a0/4344f0`, definition parsing `4348e0/433c50` and actual deep-clone lookup
@@ -5923,9 +5940,9 @@ replicating those leaks or claim complete scene-transition parity.
 The host already retains each frame's source file while changing future module
 lookup. Its current-procedure diagnostic now resolves against that retained owner,
 not the replacement header table, including when the same ID is renamed or absent.
-Regression coverage preserves old bytecode/locals and replacement lookup. Native
-parallel instance scheduling, per-instance task/run-mode integration and encounter
-wait bindings remain gated; this audit does not enable ordinary encounters.
+Regression coverage preserves old bytecode/locals and replacement lookup. At
+this milestone, native parallel instance scheduling and its task/run-mode and
+encounter-wait bindings were still separate; this audit did not enable ordinary encounters.
 
 Another 2,646 original comparison controls execute GT6 `436780`, LT7 `4367b0`,
 EQ8 `4367e0`, NEQ9 `436860`, GEQ10 `436890` and LEQ11 `4368e0` through the actual
@@ -5956,8 +5973,8 @@ alignment are checked; a variable reference occupies 16 bits, a literal 32.
 The host now owns PAL3 run mode per procedure, retains it across module
 replacement and supports that reference form. PAL3A uses the same context-owned
 byte mode and decoder. `PAL3_SCRIPT_RUNMODES_ORACLE` checks the owned mode/
-decoder snapshots; the global host task vector and stack-based Call have not
-yet been replaced with a registered-instance scheduler.
+decoder snapshots; the global host task vector and stack-based Call had not
+yet been replaced at this milestone.
 
 Fade waits demonstrate why task migration must distinguish ownership: 160 bounded
 original lifecycles execute all four SCE fade handlers, global controller
@@ -6012,9 +6029,8 @@ checks VM module identity as well as archive changes; PAL3A now does so too.
 
 The existing signed-curtain renderer is retained, including its approximate
 white-fade composition. Neither live checks nor controlled original draw leaves
-establish original GPU/color-byte parity. The host still uses stack-based Call
-and a global active-command vector; registered-instance scheduling and ordinary
-encounters remain gated.
+establish original GPU/color-byte parity. At this milestone the host still used
+stack-based Call and a global active-command vector; ordinary encounters remain gated.
 
 Sound ownership has separate local-original controls: real SCE79 decoding,
 handler `437650`, scheduler and destruction/reset execute for counts 0, 1, 3,
@@ -6096,7 +6112,8 @@ and resume through real entity updates.
 
 These controls do not establish original model-cycle/final-pose rendering,
 whole-frame component order, all party activation branches, scene-unload
-ownership, general movement/work states or registered-instance scheduling.
+ownership or general movement/work states; registered-instance scheduling was
+not established by these controls.
 Role movement, camera/UI ownership and instance/encounter wait integration
 remain prerequisites; ordinary encounter and unsupported graphics gates stay
 closed.

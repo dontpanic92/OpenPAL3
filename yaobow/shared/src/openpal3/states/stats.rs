@@ -118,23 +118,46 @@ pub struct CharacterStats {
 
 impl CharacterStats {
     fn new_for_game(game: crate::GameType, role: usize) -> Self {
-        let level = [1, 1, 14, 10, 13][role];
-        let grown = growth(role, level);
+        let pal3a = game == crate::GameType::PAL3A;
+        let (level, experience) = if pal3a {
+            [(1, 0), (1, 0), (6, 240), (30, 21150), (22, 7700)][role]
+        } else {
+            [(1, 0), (1, 0), (14, 5594), (10, 1943), (13, 4341)][role]
+        };
+        let grown = growth(role, level, pal3a);
         let base = Attributes {
             hp: grown[0],
             qi: grown[1],
             mp: grown[2],
             attack: grown[3],
             defense: grown[4],
-            speed: [3, 5, 4, 4, 3][role],
-            luck: [2, 4, 5, 1, 3][role],
-            elements: [
-                [3, 3, 6, 1, 2],
-                [2, 4, 2, 3, 5],
-                [4, 2, 3, 6, 5],
-                [6, 3, 4, 3, 2],
-                [1, 4, 3, 2, 2],
-            ][role],
+            speed: if pal3a {
+                [4, 3, 5, 4, 4][role]
+            } else {
+                [3, 5, 4, 4, 3][role]
+            },
+            luck: if pal3a {
+                [5, 2, 4, 4, 3][role]
+            } else {
+                [2, 4, 5, 1, 3][role]
+            },
+            elements: if pal3a {
+                [
+                    [1, 2, 3, 1, 3],
+                    [5, 4, 3, 4, 1],
+                    [2, 2, 6, 1, 2],
+                    [3, 4, 1, 2, 5],
+                    [3, 1, 2, 6, 3],
+                ][role]
+            } else {
+                [
+                    [3, 3, 6, 1, 2],
+                    [2, 4, 2, 3, 5],
+                    [4, 2, 3, 6, 5],
+                    [6, 3, 4, 3, 2],
+                    [1, 4, 3, 2, 2],
+                ][role]
+            },
         };
         let equipment = match game {
             // Native PAL3A PlayerMgr::Init (0x40aa83..0x40b245):
@@ -178,7 +201,7 @@ impl CharacterStats {
         };
         Self {
             level,
-            experience: [0, 0, 5594, 1943, 4341][role],
+            experience,
             base,
             current: base.resources(),
             equipment,
@@ -237,7 +260,7 @@ impl CharacterStats {
                     *value = value.wrapping_add(1);
                 }
             }
-            if slot == 5 && item.id == 6603 {
+            if data.game() == crate::GameType::PAL3 && slot == 5 && item.id == 6603 {
                 values[3] = values[3].wrapping_add(magic_sword.attack_bonus);
                 if let Some(&element) = [0, 1, 3, 2, 4].get(magic_sword.element as usize) {
                     values[7 + element] = values[7 + element].wrapping_add(1);
@@ -280,6 +303,8 @@ impl Default for MagicSwordStats {
 pub struct StatsState {
     characters: [CharacterStats; 5],
     magic_sword: MagicSwordStats,
+    #[serde(default)]
+    pal3a: bool,
 }
 
 impl Default for StatsState {
@@ -293,6 +318,7 @@ impl StatsState {
         Self {
             characters: std::array::from_fn(|role| CharacterStats::new_for_game(game, role)),
             magic_sword: MagicSwordStats::default(),
+            pal3a: game == crate::GameType::PAL3A,
         }
     }
     pub fn magic_sword_charge_config(&self) -> (u32, i32) {
@@ -447,9 +473,9 @@ impl StatsState {
     pub(crate) fn apply_item(&mut self, role: i32, item: &ItemDefinition, data: &StatsData) {
         if item.use_kind == 15 {
             let character = &mut self.characters[role as usize];
-            let old = growth(role as usize, character.level);
+            let old = growth(role as usize, character.level, self.pal3a);
             character.level = character.level.wrapping_add(1).min(99);
-            let new = growth(role as usize, character.level);
+            let new = growth(role as usize, character.level, self.pal3a);
             let mut base = character.base.values();
             for i in 0..5 {
                 base[i] = base[i].wrapping_sub(old[i]).wrapping_add(new[i]);
@@ -594,8 +620,8 @@ impl StatsState {
         if level < character.level {
             return None;
         }
-        let old = growth(role, character.level);
-        let new = growth(role, level);
+        let old = growth(role, character.level, self.pal3a);
+        let new = growth(role, level, self.pal3a);
         let delta = std::array::from_fn(|i| new[i].wrapping_sub(old[i]));
         let mut base = character.base.values();
         for i in 0..5 {
@@ -619,9 +645,9 @@ impl StatsState {
         if character.level >= 99 {
             return false;
         }
-        let old = growth(role, character.level);
+        let old = growth(role, character.level, self.pal3a);
         character.level += 1;
-        let new = growth(role, character.level);
+        let new = growth(role, character.level, self.pal3a);
         let mut base = character.base.values();
         // Ordinary level-up preserves permanent bonuses and does not refill pools.
         for i in 0..5 {
@@ -658,7 +684,7 @@ impl StatsState {
         let character = &mut self.characters[role];
         character.level = character.level.max((sum / count).wrapping_add(offset));
         character.experience = data.experience_threshold(character.level);
-        let new = growth(role, character.level);
+        let new = growth(role, character.level, self.pal3a);
         let mut base = character.base.values();
         base[..5].copy_from_slice(&new);
         character.base = Attributes::from_values(base);
@@ -667,9 +693,24 @@ impl StatsState {
     }
 }
 
-// Clean-room native growth: 0x408d10..0x408fb2, duplicated at 0x4fa210..0x4fa4c2.
-fn growth(role: usize, level: i32) -> [i32; 5] {
+// PAL3 0x408d10..0x408fb2; PAL3A 0x409e94..0x40a059.
+fn growth(role: usize, level: i32, pal3a: bool) -> [i32; 5] {
     let linear = |base: i32, rate: i32| base.wrapping_add(level.wrapping_mul(rate));
+    if pal3a {
+        let attack = if role == 1 {
+            5.5
+        } else {
+            [5., 0., 4.5, 6., 6.][role]
+        };
+        let defense = if matches!(role, 3 | 4) { 5. } else { 4. };
+        return [
+            linear([70, 80, 65, 85, 90][role], [8, 9, 7, 9, 9][role]),
+            linear([8, 12, 6, 16, 10][role], 1),
+            linear([20, 16, 40, 30, 24][role], [4, 3, 8, 6, 5][role]),
+            native_round([20., 25., 18., 30., 28.][role] + attack * level as f64),
+            native_round([18., 14., 16., 17., 20.][role] + defense * level as f64),
+        ];
+    }
     let l = f64::from(level as f32);
     let qi = if role == 4 {
         (l.sqrt() + 1.) * 9.
@@ -841,9 +882,38 @@ mod tests {
             assert_eq!(character.experience(), exp);
             assert_eq!(character.base().values()[..5], expected);
         }
-        assert_eq!(growth(0, 3)[3], 40);
-        assert_eq!(growth(0, 5)[4], 34);
-        assert_eq!(growth(0, 99), [872, 98, 421, 472, 344]);
+        assert_eq!(growth(0, 3, false)[3], 40);
+        assert_eq!(growth(0, 5, false)[4], 34);
+        assert_eq!(growth(0, 99, false), [872, 98, 421, 472, 344]);
+    }
+
+    #[test]
+    fn pal3a_native_initial_stats_and_growth_are_distinct_from_pal3() {
+        let stats = StatsState::new_for_game(crate::GameType::PAL3A);
+        for (role, level, exp, base) in [
+            (0, 1, 0, [78, 9, 24, 25, 22]),
+            (1, 1, 0, [89, 13, 19, 30, 18]),
+            (2, 6, 240, [107, 12, 88, 45, 40]),
+            (3, 30, 21150, [355, 46, 210, 210, 167]),
+            (4, 22, 7700, [288, 32, 134, 160, 130]),
+        ] {
+            let character = stats.character(role).unwrap();
+            assert_eq!(character.level(), level);
+            assert_eq!(character.experience(), exp);
+            assert_eq!(character.base().values()[..5], base);
+            assert_eq!(character.base().speed, [4, 3, 5, 4, 4][role as usize]);
+            assert_eq!(character.base().luck, [5, 2, 4, 4, 3][role as usize]);
+        }
+        assert_eq!(stats.character(0).unwrap().base().elements, [1, 2, 3, 1, 3]);
+        assert_eq!(stats.character(1).unwrap().base().elements, [5, 4, 3, 4, 1]);
+        assert_eq!(stats.character(2).unwrap().base().elements, [2, 2, 6, 1, 2]);
+        assert_eq!(stats.character(3).unwrap().base().elements, [3, 4, 1, 2, 5]);
+        assert_eq!(stats.character(4).unwrap().base().elements, [3, 1, 2, 6, 3]);
+        assert_eq!(growth(0, 99, true), [862, 107, 416, 515, 414]);
+        assert_eq!(growth(1, 3, true), [107, 15, 25, 42, 26]);
+        let restored: StatsState =
+            serde_json::from_str(&serde_json::to_string(&stats).unwrap()).unwrap();
+        assert_eq!(restored, stats);
     }
 
     #[test]

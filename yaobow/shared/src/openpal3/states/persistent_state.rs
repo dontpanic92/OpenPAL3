@@ -21,6 +21,7 @@ pub const PAL3_APP_NAME: &str = "OpenPAL3";
 
 /// Native PAL3 `0x410580` / `0x40c541..0x40c57c` exploration helper flags
 /// (`6402..=6406`) and their shared 60-second timer (`0xc10cd0`, limit `0x56a6e0`).
+/// PAL3A `0x40f1b9` / `0x40bf9a..0x40bfd9` uses the same flags and timer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct EncounterHelpers {
     /// Item `6402` (condition 27, `0xc04667`): disables monster sight acquisition (`0x4178a0`).
@@ -688,19 +689,15 @@ impl PersistentState {
         let Some(item) = data.item(id as u32) else {
             return 0;
         };
-        let is_pal3 = data.game() == crate::GameType::PAL3;
-        let is_pal3_spell_book = is_pal3 && spell_book_magic_id(item.use_kind).is_some();
-        let is_pal3_encounter_helper = is_pal3 && EncounterHelpers::is_helper_item(item.id);
+        let is_spell_book = spell_book_magic_id(item.use_kind).is_some();
+        let is_encounter_helper = EncounterHelpers::is_helper_item(item.id);
         if !matches!(item.category, 1 | 3)
             || item.use_context & 2 == 0
             || !matches!(item.use_scope, 1 | 2)
-            || (!matches!(item.use_kind, 0 | 12..=15)
-                && !is_pal3_spell_book
-                && !is_pal3_encounter_helper)
-            || (is_pal3_spell_book && item.use_scope != 1)
-            || (is_pal3_encounter_helper && item.use_scope != 2)
-            || (!is_pal3_encounter_helper
-                && item.conditions[27..].iter().any(|&effect| effect != 0))
+            || (!matches!(item.use_kind, 0 | 12..=15) && !is_spell_book && !is_encounter_helper)
+            || (is_spell_book && item.use_scope != 1)
+            || (is_encounter_helper && item.use_scope != 2)
+            || (!is_encounter_helper && item.conditions[27..].iter().any(|&effect| effect != 0))
         {
             return 0;
         }
@@ -715,24 +712,22 @@ impl PersistentState {
         let Some(item) = data.item(id as u32) else {
             return false;
         };
-        if data.game() == crate::GameType::PAL3 {
-            if EncounterHelpers::is_helper_item(item.id) {
-                return scope == 2 && role == -1;
+        if EncounterHelpers::is_helper_item(item.id) {
+            return scope == 2 && role == -1;
+        }
+        if let Some(spell_id) = spell_book_magic_id(item.use_kind) {
+            if scope != 1 || !self.party.contains(role) {
+                return false;
             }
-            if let Some(spell_id) = spell_book_magic_id(item.use_kind) {
-                if scope != 1 || !self.party.contains(role) {
-                    return false;
-                }
-                let Some(index) = usize::try_from(role).ok().filter(|&r| r < 5) else {
-                    return false;
-                };
-                let Some(def) = data.magic(spell_id) else {
-                    return false;
-                };
-                return matches!(def.kind, 0..=3)
-                    && def.usable_by[index]
-                    && self.magic.progress(role, spell_id).is_none();
-            }
+            let Some(index) = usize::try_from(role).ok().filter(|&r| r < 5) else {
+                return false;
+            };
+            let Some(def) = data.magic(spell_id) else {
+                return false;
+            };
+            return matches!(def.kind, 0..=3)
+                && def.usable_by[index]
+                && self.magic.progress(role, spell_id).is_none();
         }
         match scope {
             1 => self.party.contains(role) && self.stats.item_applies(role, item, data),
@@ -749,21 +744,19 @@ impl PersistentState {
             return false;
         }
         let item = data.item(id as u32).unwrap();
-        if data.game() == crate::GameType::PAL3 {
-            if EncounterHelpers::is_helper_item(item.id) {
-                if !self.encounter_helpers.activate(item.id) {
-                    return false;
-                }
-                self.inventory.remove_one(item.id);
-                return true;
+        if EncounterHelpers::is_helper_item(item.id) {
+            if !self.encounter_helpers.activate(item.id) {
+                return false;
             }
-            if let Some(spell_id) = spell_book_magic_id(item.use_kind) {
-                if !self.magic.learn(role, spell_id, data) {
-                    return false;
-                }
-                self.inventory.remove_one(item.id);
-                return true;
+            self.inventory.remove_one(item.id);
+            return true;
+        }
+        if let Some(spell_id) = spell_book_magic_id(item.use_kind) {
+            if !self.magic.learn(role, spell_id, data) {
+                return false;
             }
+            self.inventory.remove_one(item.id);
+            return true;
         }
         let cured_leader = (item.use_scope == 2 || role == self.role_controlled)
             && self.field_poison.as_ref().is_some_and(|poison| {
@@ -823,10 +816,8 @@ impl PersistentState {
             self.stats.set_jingtian_weapon(equipped, data);
         } else {
             self.inventory.add_stack(id, count);
-            if data.game() == crate::GameType::PAL3 {
-                for &linked in linked_items(id) {
-                    self.inventory.add_stack(linked, 1);
-                }
+            for &linked in linked_items(id, data.game()) {
+                self.inventory.add_stack(linked, 1);
             }
         }
         true
@@ -840,11 +831,11 @@ impl PersistentState {
         self.stats.remove_equipped_item(id, 0..6);
         self.inventory.remove_one(id);
         if data.game() == crate::GameType::PAL3 {
-            for &linked in linked_items(id) {
+            for &linked in linked_items(id, data.game()) {
                 self.inventory.remove_one(linked);
             }
             // The extra earth-pearl consumable (6427) is removed only from the bag.
-            for &linked in linked_items(id).iter().take(1) {
+            for &linked in linked_items(id, data.game()).iter().take(1) {
                 self.stats.remove_equipped_item(linked, 3..5);
             }
         }
@@ -1023,7 +1014,8 @@ impl PersistentState {
 }
 
 fn spell_book_magic_id(use_kind: u8) -> Option<u32> {
-    // Native PAL3 0x49cacd..0x49cd43 (CanUseItem) & 0x49d900..0x49de50 (UseItem):
+    // PAL3 0x49cacd..0x49cd43 / 0x49d900..0x49de50;
+    // PAL3A 0x496e7b..0x4971f0 / 0x4977f1..0x497b8d.
     // scroll actions 7..=11 teach the five starter elemental spells.
     match use_kind {
         7 => Some(306),  // water (6409)
@@ -1086,6 +1078,84 @@ mod gameplay_tests {
         // Reaching 60s clears all five helper flags.
         state.advance_encounter_helpers(35.0);
         assert!(!state.encounter_helpers().any_active());
+    }
+
+    #[test]
+    fn pal3a_native_linked_items_spell_books_and_encounter_helpers() {
+        let mut data = test_data();
+        data = data.with_game_for_test(crate::GameType::PAL3A);
+        let mut state = PersistentState::new("OpenPAL3A".into());
+        state.party_mut().set_in_team(1, true);
+        for (primary, linked) in [
+            (6119, 8152),
+            (6120, 8153),
+            (6121, 8154),
+            (6122, 8155),
+            (6123, 8156),
+            (6124, 8157),
+            (6646, 8158),
+        ] {
+            assert!(state.grant_world_item(primary, &data));
+            assert!(!state.inventory().contains(linked));
+            assert!(state.add_item(primary, 2, &data));
+            assert_eq!(state.inventory().quantity(primary as u32), 3);
+            assert_eq!(state.inventory().quantity(linked), 1);
+            assert!(state.remove_item(primary, &data));
+            assert_eq!(state.inventory().quantity(primary as u32), 2);
+            assert_eq!(state.inventory().quantity(linked), 1);
+        }
+        assert_eq!(state.inventory().quantity(6427), 1);
+        assert!(!state.inventory().contains(8146));
+
+        let mut items = Vec::new();
+        for (id, kind) in [
+            (6409, 7),
+            (6410, 8),
+            (6411, 9),
+            (6412, 10),
+            (6413, 11),
+            (6402, 0),
+            (6405, 4),
+        ] {
+            items.push(ItemDefinition {
+                id,
+                category: 3,
+                use_kind: kind,
+                use_scope: if matches!(id, 6402 | 6405) { 2 } else { 1 },
+                use_context: 2,
+                ..Default::default()
+            });
+        }
+        let spells = [306, 311, 301, 316, 321].map(|id| MagicDefinition {
+            id,
+            kind: 2,
+            usable_by: [true; 5],
+            ..Default::default()
+        });
+        let data =
+            crate::openpal3::loaders::stats::test_data_with_combat_items(&[], &spells, &items)
+                .with_game_for_test(crate::GameType::PAL3A);
+        for (id, spell) in [
+            (6409, 306),
+            (6410, 311),
+            (6411, 301),
+            (6412, 316),
+            (6413, 321),
+        ] {
+            state.inventory_mut().add_stack(id, 1);
+            assert_eq!(state.item_use_scope(id as i32, &data), 1);
+            assert!(state.use_item(1, id as i32, &data));
+            assert!(state.magic().progress(1, spell).is_some());
+            assert!(!state.inventory().contains(id));
+        }
+        for id in [6402, 6405] {
+            state.inventory_mut().add_stack(id, 1);
+            assert_eq!(state.item_use_scope(id as i32, &data), 2);
+            assert!(state.use_item(-1, id as i32, &data));
+            assert!(!state.inventory().contains(id));
+        }
+        assert!(state.encounter_helpers().stealth);
+        assert!(state.encounter_helpers().extreme_sight);
     }
 
     #[test]

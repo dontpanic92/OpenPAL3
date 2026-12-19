@@ -218,8 +218,8 @@ impl SceState {
 
         let mut context =
             SceExecutionContext::new(sce, sce_name, options, asset_mgr.game().is_pal3_family());
-        if asset_mgr.game() == crate::GameType::PAL3 {
-            context.enable_registered_instances();
+        if asset_mgr.game() == crate::GameType::PAL3A {
+            context.enable_pal3a();
         }
 
         Self {
@@ -435,10 +435,6 @@ impl SceState {
         &self.asset_mgr
     }
 
-    pub fn get_next_cmd(&mut self) -> Option<Box<dyn SceCommand>> {
-        self.context.get_next_cmd(&mut self.global_state)
-    }
-
     pub(super) fn get_next_cmd_for_instance(
         &mut self,
         id: vm::ScriptInstanceId,
@@ -561,10 +557,8 @@ impl SceState {
         let role_position = scene_manager
             .get_resolved_role(self, -1)
             .map(|role| role.transform().borrow().position());
-        let return_proc = crate::openpal3::menu_state::EARTH_PEARL_PROC;
-        let can_call_return = self.asset_mgr.game() == crate::GameType::PAL3
-            && !self.context.is_running()
-            && self.context.has_proc(return_proc);
+        let return_proc = crate::openpal3::menu_state::earth_pearl_proc(self.asset_mgr.game());
+        let can_call_return = !self.context.is_running() && self.context.has_proc(return_proc);
         if let Some(scene) = scene_manager.scn_scene() {
             let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
             menu.set_earth_pearl_context(scene.scene_type(), scene.name(), can_call_return);

@@ -246,6 +246,8 @@ class Pal3SaveSlots: IPal3SaveSlots {}
 [uuid(d153792a-889a-434e-a68a-aac20e8bdba0)]
 interface IPal3MenuState: IUnknown {
     bool available();
+    // PAL3A currently enables status, inventory and equipment only.
+    bool menu_page_available(int page);
     int controlled_role();
     int member_count();
     int member_role(int index);
@@ -307,8 +309,7 @@ interface IPal3MenuState: IUnknown {
 [uuid(367cc58a-61c5-447e-bd05-d855e637bfeb)]
 class Pal3MenuState: IPal3MenuState {}
 
-// Native PAL3/PAL3A HUD and in-game menu. PAL3A supplies an unavailable
-// gameplay-data service.
+// Native PAL3/PAL3A HUD and in-game menu.
 [uuid(7d4f0c2e-3b1a-4f5e-9c6d-2a8b1e74f9a0)]
 interface IPal3StatusRenderer: IUnknown {
     // Compose the top-right status panel (bk + hp/mp gauges + team-lead

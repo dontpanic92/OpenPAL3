@@ -2759,9 +2759,6 @@ impl ScnScene {
     }
 
     pub(crate) fn prepare_bee(&self) -> bool {
-        if self.asset_mgr.game() != crate::GameType::PAL3 {
-            return false;
-        }
         self.bee
             .get_or_init(|| {
                 let bee = super::bee::BeeGuide::load(&self.asset_mgr)?;

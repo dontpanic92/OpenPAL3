@@ -32,9 +32,15 @@ impl StatusHarness {
         let sprites = ComRc::<ISpriteService>::from_object(TestSprites);
         let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
         let renderer = Pal3StatusRenderer::create(sprites, atlas);
-        let state = Rc::new(RefCell::new(PersistentState::new(
-            "native-status-test".into(),
-        )));
+        let app = if data
+            .as_ref()
+            .is_some_and(|data| data.game() == crate::GameType::PAL3A)
+        {
+            "OpenPAL3A"
+        } else {
+            "native-status-test"
+        };
+        let state = Rc::new(RefCell::new(PersistentState::new(app.into())));
         if let Some(data) = &data {
             let mut s = state.borrow_mut();
             for role in 1..5 {
@@ -427,6 +433,32 @@ fn pal3a_unavailable_gameplay_keeps_native_menu_read_only() {
     }
     assert!(!native.game.available());
     assert!(native.renderer.is_menu_open());
+}
+
+#[test]
+fn pal3a_inventory_and_equipment_are_available_without_enabling_other_gameplay_tabs() {
+    let data = Rc::new(
+        menu_data_with_items(&[(7000, "PAL3A cloth", 7)])
+            .with_game_for_test(crate::GameType::PAL3A),
+    );
+    let native = StatusHarness::new(Some(data), &[7000]);
+    assert!(native.game.available());
+    assert!(native.game.menu_page_available(0));
+    assert!(native.game.menu_page_available(1));
+    assert!(native.game.menu_page_available(2));
+    for page in 3..=7 {
+        assert!(!native.game.menu_page_available(page));
+    }
+    native.recorder.set_display_size(800, 600);
+    native.renderer.set_menu_open(true);
+    native.frame(0., 0., false, 0);
+    for tab in 1..=2 {
+        let x = 93. + f64::from(tab) * 88.;
+        native.frame(x, 570., true, 200);
+        native.frame(x, 570., false, 220);
+    }
+    assert!(native.game.inventory_count() > 0);
+    assert_eq!(native.game.item_name(7000), "PAL3A cloth");
 }
 
 #[test]

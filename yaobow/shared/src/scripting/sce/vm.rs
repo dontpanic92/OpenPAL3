@@ -77,10 +77,6 @@ impl SceVm {
         self.state.context().tracked_instance_ids()
     }
 
-    pub fn uses_registered_instances(&self) -> bool {
-        self.state.context().uses_registered_instances()
-    }
-
     pub fn is_busy(&self) -> bool {
         self.state.global_state().story_battle().suspended()
             || !self.state.global_state().adv_input_enabled()
@@ -137,141 +133,86 @@ impl SceVm {
         }
 
         let ui = self.ui.ui();
-        if self.state.context().registered_instances_enabled() {
-            if !self.active_commands.is_empty() {
-                let state = &mut self.state;
-                self.active_commands.retain_mut(|cmd| {
-                    !cmd.update(self.scene_manager.clone(), ui, state, delta_sec)
-                });
-            }
-            if !self.state.context().is_running() {
-                if self.active_commands.is_empty() {
-                    self.state.global_state_mut().set_adv_input_enabled(true);
-                    self.state
-                        .render_status(delta_sec, self.scene_manager.clone());
-                }
-                return None;
-            }
-            // Native 4323c0 snapshots the active registry at frame entry so children
-            // spawned via Call16 first tick on the next frame in insertion order.
-            let snapshot = self.state.context().snapshot_instance_ids();
-            for id in snapshot {
-                let Some(mut tasks) = self.state.context_mut().take_instance_tasks(id) else {
-                    continue;
-                };
-                if !tasks.is_empty() {
-                    self.state.context_mut().set_active_instance(Some(id));
-                    if let Some(index) = tasks.iter().position(|cmd| cmd.blocks_script()) {
-                        if tasks[index].update(
-                            self.scene_manager.clone(),
-                            ui,
-                            &mut self.state,
-                            delta_sec,
-                        ) {
-                            tasks.remove(index);
-                        }
-                    } else {
-                        let state = &mut self.state;
-                        tasks.retain_mut(|cmd| {
-                            !cmd.update(self.scene_manager.clone(), ui, state, delta_sec)
-                        });
-                    }
-                    self.state.context_mut().set_active_instance(None);
-                    self.state
-                        .context_mut()
-                        .restore_instance_tasks(id, tasks);
-                    // Native 4322c0 resumes bytecode on the tick after the last task retires.
-                    continue;
-                }
-
-                self.state.context_mut().set_active_instance(Some(id));
-                tasks = issue_commands(|| {
-                    let mut cmd = self.state.get_next_cmd_for_instance(id)?;
-                    cmd.initialize(self.scene_manager.clone(), &mut self.state);
-                    let completed =
-                        cmd.update(self.scene_manager.clone(), ui, &mut self.state, delta_sec);
-                    Some((cmd, completed, self.state.run_mode()))
-                });
-                self.state.context_mut().set_active_instance(None);
-                self.state
-                    .context_mut()
-                    .restore_instance_tasks(id, tasks);
-            }
-
-            if !self.state.context().is_running() && self.active_commands.is_empty() {
-                self.state.global_state_mut().set_adv_input_enabled(true);
-                self.state
-                    .render_status(delta_sec, self.scene_manager.clone());
-            }
-            return None;
-        }
-
         let pal3a = self.state.asset_mgr().game() == crate::GameType::PAL3A;
         if pal3a {
             self.state
                 .context_mut()
                 .retain_pal3a_camera_scene(self.scene_manager.scn_scene().as_ref());
         }
-        let camera_blocked = pal3a && self.state.context().pal3a_camera_blocks_script();
-        if self.active_commands.is_empty() && !camera_blocked {
-            loop {
-                match self.state.get_next_cmd() {
-                    Some(mut cmd) => {
-                        cmd.initialize(self.scene_manager.clone(), &mut self.state);
-                        if !cmd.update(self.scene_manager.clone(), ui, &mut self.state, delta_sec) {
-                            let blocks_script = cmd.blocks_script();
-                            self.active_commands.push(cmd);
-                            if blocks_script {
-                                break;
-                            }
-                        }
+        if !self.active_commands.is_empty() {
+            let state = &mut self.state;
+            self.active_commands.retain_mut(|cmd| {
+                !cmd.update(self.scene_manager.clone(), ui, state, delta_sec)
+            });
+        }
+        if !self.state.context().is_running() {
+            if self.active_commands.is_empty() {
+                self.state.global_state_mut().set_adv_input_enabled(true);
+                self.state
+                    .render_status(delta_sec, self.scene_manager.clone());
+            }
+            return None;
+        }
+        // PAL3 4323c0 / PAL3A 43b0cb snapshot the registry at frame entry.
+        // Call16 children first tick next frame, in insertion order.
+        let snapshot = self.state.context().snapshot_instance_ids();
+        for id in snapshot {
+            let Some(mut tasks) = self.state.context_mut().take_instance_tasks(id) else {
+                continue;
+            };
+            let camera_blocked = pal3a && self.state.context().pal3a_camera_blocks_instance(id);
+            self.state.context_mut().set_active_instance(Some(id));
+            if !tasks.is_empty() {
+                if let Some(index) = tasks.iter().position(|cmd| cmd.blocks_script()) {
+                    if tasks[index].update(
+                        self.scene_manager.clone(),
+                        ui,
+                        &mut self.state,
+                        delta_sec,
+                    ) {
+                        tasks.remove(index);
                     }
-                    None => {
-                        self.state.global_state_mut().set_adv_input_enabled(true);
-                        self.state
-                            .render_status(delta_sec, self.scene_manager.clone());
+                } else {
+                    let state = &mut self.state;
+                    tasks.retain_mut(|cmd| {
+                        !cmd.update(self.scene_manager.clone(), ui, state, delta_sec)
+                    });
+                }
+                // PAL3 4322c0 resumes bytecode on the tick after the last task retires.
+            } else if !camera_blocked {
+                tasks = issue_commands(|| {
+                    let mut cmd = self.state.get_next_cmd_for_instance(id)?;
+                    cmd.initialize(self.scene_manager.clone(), &mut self.state);
+                    let completed =
+                        cmd.update(self.scene_manager.clone(), ui, &mut self.state, delta_sec);
+                    if pal3a && self.state.context().pal3a_camera_blocks_instance(id) {
                         return None;
                     }
-                };
-
-                if (pal3a && self.state.context().pal3a_camera_blocks_script())
-                    || (self.state.run_mode() == 1 && !self.active_commands.is_empty())
-                {
-                    break;
-                }
-            }
-        } else {
-            let state = &mut self.state;
-            if let Some(index) = self
-                .active_commands
-                .iter()
-                .position(|cmd| cmd.blocks_script())
-            {
-                if self.active_commands[index].update(
-                    self.scene_manager.clone(),
-                    ui,
-                    state,
-                    delta_sec,
-                ) {
-                    self.active_commands.remove(index);
-                }
-            } else {
-                self.active_commands.retain_mut(|cmd| {
-                    !cmd.update(self.scene_manager.clone(), ui, state, delta_sec)
+                    Some((cmd, completed, self.state.run_mode()))
                 });
+            }
+            self.state.context_mut().set_active_instance(None);
+            self.state.context_mut().restore_instance_tasks(id, tasks);
+            if pal3a {
+                let scene = self.scene_manager.scn_scene();
+                let delta = if self.state.fast_forward() {
+                    f32::INFINITY
+                } else {
+                    delta_sec
+                };
+                self.state.context_mut().tick_pal3a_camera_tasks(
+                    id,
+                    scene.as_ref(),
+                    camera_blocked,
+                    delta,
+                );
             }
         }
 
-        if pal3a {
-            let scene = self.scene_manager.scn_scene();
-            let delta = if self.state.fast_forward() {
-                f32::INFINITY
-            } else {
-                delta_sec
-            };
+        if !self.state.context().is_running() && self.active_commands.is_empty() {
+            self.state.global_state_mut().set_adv_input_enabled(true);
             self.state
-                .context_mut()
-                .tick_pal3a_camera_tasks(scene.as_ref(), camera_blocked, delta);
+                .render_status(delta_sec, self.scene_manager.clone());
         }
         None
     }
@@ -648,41 +589,44 @@ mod camera_tests {
         let owner = pal3_context(vec![]);
         let sce = owner.sce.clone();
         let mut context = SceExecutionContext::new(sce.clone(), "camera".into(), None, true);
-        context.proc_stack.push(owner);
+        context.enable_pal3a();
+        let owner = context.push_test_proc(owner);
 
         start();
         context.register_pal3a_camera_task(scene.clone(), true);
-        assert!(context.pal3a_camera_blocks_script());
-        context.tick_pal3a_camera_tasks(Some(&scene), false, 0.5);
-        context.tick_pal3a_camera_tasks(Some(&scene), true, 0.5);
-        assert!(context.pal3a_camera_blocks_script());
-        context.tick_pal3a_camera_tasks(Some(&scene), true, 0.5);
-        assert!(!context.pal3a_camera_blocks_script());
+        assert!(context.pal3a_camera_blocks_instance(owner));
+        let other = context.push_test_proc(SceProcContext::new_from_id(sce.clone(), 1602));
+        assert!(context.pal3a_camera_blocks_instance(owner));
+        assert!(!context.pal3a_camera_blocks_instance(other));
+        context.instances.pop();
+        context.tick_pal3a_camera_tasks(owner, Some(&scene), false, 0.5);
+        context.tick_pal3a_camera_tasks(owner, Some(&scene), true, 0.5);
+        assert!(context.pal3a_camera_blocks_instance(owner));
+        context.tick_pal3a_camera_tasks(owner, Some(&scene), true, 0.5);
+        assert!(!context.pal3a_camera_blocks_instance(owner));
 
         start();
         context.register_pal3a_camera_task(scene.clone(), false);
-        assert!(!context.pal3a_camera_blocks_script());
-        context
-            .proc_stack
-            .push(SceProcContext::new_from_id(sce.clone(), 1602));
+        assert!(!context.pal3a_camera_blocks_instance(owner));
+        let other = context.push_test_proc(SceProcContext::new_from_id(sce.clone(), 1602));
         context.clear_pal3a_detached_camera_tasks();
-        context.tick_pal3a_camera_tasks(Some(&scene), false, 0.5);
+        context.tick_pal3a_camera_tasks(other, Some(&scene), false, 0.5);
+        context.tick_pal3a_camera_tasks(owner, Some(&scene), false, 0.5);
         assert!(!camera.step_camera_tween(0.));
-        context.proc_stack.pop();
+        context.instances.pop();
 
         start();
         context.register_pal3a_camera_task(scene.clone(), false);
-        context.proc_stack.pop();
-        context.tick_pal3a_camera_tasks(Some(&scene), false, 0.5);
+        context.instances.pop();
+        context.tick_pal3a_camera_tasks(owner, Some(&scene), false, 0.5);
         assert!(camera.step_camera_tween(0.));
 
-        context
-            .proc_stack
-            .push(SceProcContext::new_from_id(sce, 1602));
+        let replacement_owner = context.push_test_proc(SceProcContext::new_from_id(sce, 1602));
         context.register_pal3a_camera_task(scene.clone(), true);
         let replacement = ComRc::from_object(encounter_owner_fixture(GameType::PAL3A).0);
-        context.tick_pal3a_camera_tasks(Some(&replacement), true, 0.5);
-        assert!(!context.pal3a_camera_blocks_script());
+        context.retain_pal3a_camera_scene(Some(&replacement));
+        context.tick_pal3a_camera_tasks(replacement_owner, Some(&replacement), true, 0.5);
+        assert!(!context.pal3a_camera_blocks_instance(replacement_owner));
         assert!(camera.step_camera_tween(0.));
     }
 
@@ -816,6 +760,7 @@ impl SceProcContext {
         self.proc_id
     }
 
+    #[cfg(test)]
     fn get_next_cmd(&mut self) -> Option<Box<dyn SceCommand>> {
         self.decode_next_cmd(false)
     }
@@ -1388,7 +1333,12 @@ impl SceProcContext {
             }
             145 => {
                 // AverageLv
-                command!(self, SceCommandAverageLv, role_id: i32, offset: i32)
+                if pal3a {
+                    // PAL3A 0x440c3a consumes only the role; the native offset is zero.
+                    Some(Box::new(SceCommandAverageLv::new_pal3a(data_read::i32(self))))
+                } else {
+                    command!(self, SceCommandAverageLv, role_id: i32, offset: i32)
+                }
             }
             147 => {
                 // Switch2Menu
@@ -2141,10 +2091,9 @@ pub struct SceExecutionContext {
     sce: Rc<SceFile>,
     init_sce: Rc<SceFile>,
     sce_name: String,
-    proc_stack: Vec<SceProcContext>,
     options: Option<SceExecutionOptions>,
     native_pal3: bool,
-    registered_instances_enabled: bool,
+    pal3a: bool,
     next_instance_id: u64,
     instances: Vec<SceInstance>,
     active_instance: Option<ScriptInstanceId>,
@@ -2165,22 +2114,30 @@ impl SceExecutionContext {
             init_sce: sce.clone(),
             sce,
             sce_name,
-            proc_stack: vec![],
             options,
             native_pal3,
-            registered_instances_enabled: false,
+            pal3a: false,
             next_instance_id: 1,
             instances: vec![],
             active_instance: None,
         }
     }
 
-    pub(crate) fn enable_registered_instances(&mut self) {
-        self.registered_instances_enabled = true;
+    pub(crate) fn enable_pal3a(&mut self) {
+        self.pal3a = true;
     }
 
-    pub(crate) fn registered_instances_enabled(&self) -> bool {
-        self.registered_instances_enabled
+    #[cfg(test)]
+    fn push_test_proc(&mut self, context: SceProcContext) -> ScriptInstanceId {
+        let id = ScriptInstanceId(self.next_instance_id);
+        self.next_instance_id += 1;
+        self.instances.push(SceInstance {
+            id,
+            context,
+            tasks: vec![],
+            tracked: true,
+        });
+        id
     }
 
     pub fn set_sce(&mut self, sce: Rc<SceFile>, sce_name: String) {
@@ -2253,11 +2210,7 @@ impl SceExecutionContext {
     }
 
     pub fn has_tracked_script(&self) -> bool {
-        if self.registered_instances_enabled {
-            self.instances.iter().any(|inst| inst.tracked)
-        } else {
-            !self.proc_stack.is_empty()
-        }
+        self.instances.iter().any(|inst| inst.tracked)
     }
 
     pub fn tracked_instance_ids(&self) -> Vec<ScriptInstanceId> {
@@ -2266,10 +2219,6 @@ impl SceExecutionContext {
             .filter(|inst| inst.tracked)
             .map(|inst| inst.id)
             .collect()
-    }
-
-    pub fn uses_registered_instances(&self) -> bool {
-        self.registered_instances_enabled
     }
 
     pub fn reset_instances(&mut self) {
@@ -2322,70 +2271,41 @@ impl SceExecutionContext {
             self.proc_end(proc_id, global_state);
             return None;
         }
-        self.instances[index].context.get_next_cmd()
+        self.instances[index].context.decode_next_cmd(self.pal3a)
     }
 
     fn active_proc_context(&self) -> Option<&SceProcContext> {
-        if self.registered_instances_enabled {
-            if let Some(id) = self.active_instance {
-                self.instances
-                    .iter()
-                    .find(|inst| inst.id == id)
-                    .map(|inst| &inst.context)
-            } else {
-                self.instances.last().map(|inst| &inst.context)
-            }
+        if let Some(id) = self.active_instance {
+            self.instances
+                .iter()
+                .find(|inst| inst.id == id)
+                .map(|inst| &inst.context)
         } else {
-            self.proc_stack.last()
+            self.instances.last().map(|inst| &inst.context)
         }
     }
 
     fn active_proc_context_mut(&mut self) -> Option<&mut SceProcContext> {
-        if self.registered_instances_enabled {
-            if let Some(id) = self.active_instance {
-                self.instances
-                    .iter_mut()
-                    .find(|inst| inst.id == id)
-                    .map(|inst| &mut inst.context)
-            } else {
-                self.instances.last_mut().map(|inst| &mut inst.context)
-            }
+        if let Some(id) = self.active_instance {
+            self.instances
+                .iter_mut()
+                .find(|inst| inst.id == id)
+                .map(|inst| &mut inst.context)
         } else {
-            self.proc_stack.last_mut()
+            self.instances.last_mut().map(|inst| &mut inst.context)
         }
     }
 
     pub fn call_proc(&mut self, proc_id: u32, global_state: &mut GlobalState) {
-        if self.registered_instances_enabled {
-            let tracked = self
-                .active_instance
-                .and_then(|id| self.instances.iter().find(|inst| inst.id == id))
-                .map_or(true, |parent| parent.tracked);
-            self.spawn_instance(proc_id, tracked, global_state);
-            return;
-        }
-        let sce = self.sce_for_proc(proc_id);
-        let mut context = SceProcContext::new_from_id(sce, proc_id);
-        if self.native_pal3 {
-            context.enable_native_pal3();
-        }
-        self.proc_stack.push(context);
-        self.proc_begin(proc_id, global_state);
+        let tracked = self
+            .active_instance
+            .and_then(|id| self.instances.iter().find(|inst| inst.id == id))
+            .map_or(true, |parent| parent.tracked);
+        self.spawn_instance(proc_id, tracked, global_state);
     }
 
     pub fn try_call_proc_by_name(&mut self, proc_name: &str, global_state: &mut GlobalState) {
-        if self.registered_instances_enabled {
-            self.spawn_instance_by_name(proc_name, true, global_state);
-            return;
-        }
-        let context = SceProcContext::new_from_name(self.sce.clone(), proc_name);
-        if let Some(mut c) = context {
-            if self.native_pal3 {
-                c.enable_native_pal3();
-            }
-            self.proc_begin(c.proc_id, global_state);
-            self.proc_stack.push(c);
-        }
+        self.spawn_instance_by_name(proc_name, true, global_state);
     }
 
     pub fn jump_to(&mut self, addr: u32) {
@@ -2426,15 +2346,10 @@ impl SceExecutionContext {
         self.active_proc_context_mut()
     }
 
-    /// Whether any SCE procedure is currently executing (the proc stack or
-    /// registered PAL3 instance list is non-empty). Read by the agent server
+    /// Whether any registered SCE procedure is currently executing. Read by the agent server
     /// for `/v1/state.script_running`.
     pub fn is_running(&self) -> bool {
-        if self.registered_instances_enabled {
-            !self.instances.is_empty()
-        } else {
-            !self.proc_stack.is_empty()
-        }
+        !self.instances.is_empty()
     }
 
     /// Canonical module for future calls (e.g. `"q01"`, `"init"`).
@@ -2443,7 +2358,7 @@ impl SceExecutionContext {
         &self.sce_name
     }
 
-    /// Numeric id of the proc on top of the call stack (or active PAL3 instance),
+    /// Numeric id of the active procedure instance,
     /// when one is running. Used by the agent server snapshot to surface the
     /// "currently executing script function" the same way PAL4's
     /// `current_script_fn` does for AngelScript.
@@ -2451,7 +2366,7 @@ impl SceExecutionContext {
         self.active_proc_context().map(|p| p.proc_id())
     }
 
-    /// Name of the proc on top of the call stack (or active PAL3 instance), when
+    /// Name of the active procedure instance, when
     /// one is running. Resolved against the procedure's retained `SceFile`, even
     /// after a reload.
     pub fn current_proc_name(&self) -> Option<String> {
@@ -2464,48 +2379,34 @@ impl SceExecutionContext {
             .map(|h| h.name.clone())
     }
 
-    pub fn get_next_cmd(&mut self, global_state: &mut GlobalState) -> Option<Box<dyn SceCommand>> {
-        while let Some(p) = self.proc_stack.last() {
-            if p.proc_completed() {
-                debug!("Sce proc {} completed", p.proc_id);
-                self.proc_end(p.proc_id, global_state);
-                self.proc_stack.pop();
-            } else {
-                break;
-            }
-        }
-
-        let pal3a = global_state.asset_mgr().game() == crate::GameType::PAL3A;
-        self.proc_stack
-            .last_mut()
-            .and_then(|p| p.decode_next_cmd(pal3a))
-    }
-
     pub(super) fn register_pal3a_camera_task(
         &mut self,
         scene: ComRc<IScnSceneComponent>,
         wait: bool,
     ) {
-        if let Some(proc) = self.proc_stack.last_mut() {
+        if let Some(proc) = self.active_proc_context_mut() {
             proc.pal3a_camera_tasks.push((scene, wait));
         }
     }
 
     pub(super) fn clear_pal3a_detached_camera_tasks(&mut self) {
-        if let Some(proc) = self.proc_stack.last_mut() {
+        if let Some(proc) = self.active_proc_context_mut() {
             proc.pal3a_camera_tasks.retain(|(_, wait)| *wait);
         }
     }
 
-    fn pal3a_camera_blocks_script(&self) -> bool {
-        self.proc_stack
+    fn pal3a_camera_blocks_instance(&self, id: ScriptInstanceId) -> bool {
+        self.instances
             .iter()
-            .any(|proc| proc.pal3a_camera_tasks.iter().any(|(_, wait)| *wait))
+            .find(|instance| instance.id == id)
+            .is_some_and(|instance| {
+                instance.context.pal3a_camera_tasks.iter().any(|(_, wait)| *wait)
+            })
     }
 
     fn retain_pal3a_camera_scene(&mut self, current: Option<&ComRc<IScnSceneComponent>>) {
-        for proc in &mut self.proc_stack {
-            proc.pal3a_camera_tasks.retain(|(scene, _)| {
+        for instance in &mut self.instances {
+            instance.context.pal3a_camera_tasks.retain(|(scene, _)| {
                 current.is_some_and(|current| std::ptr::eq(&**current, &**scene))
             });
         }
@@ -2513,22 +2414,22 @@ impl SceExecutionContext {
 
     fn tick_pal3a_camera_tasks(
         &mut self,
+        id: ScriptInstanceId,
         scene: Option<&ComRc<IScnSceneComponent>>,
         tick_blocking: bool,
         delta: f32,
     ) {
-        self.retain_pal3a_camera_scene(scene);
         let Some(scene) = scene else { return };
         let scene = scene.inner::<ScnScene>();
-        for proc in &mut self.proc_stack {
-            // PAL3A 43af1b visits blocking work first, then the detached list.
-            if tick_blocking {
-                proc.pal3a_camera_tasks
-                    .retain(|(_, wait)| !*wait || scene.step_camera_tween(delta));
-            }
-            proc.pal3a_camera_tasks
-                .retain(|(_, wait)| *wait || scene.step_camera_tween(delta));
+        let Some(instance) = self.instances.iter_mut().find(|instance| instance.id == id) else {
+            return;
+        };
+        let tasks = &mut instance.context.pal3a_camera_tasks;
+        // PAL3A 43af1b visits blocking work first, then the detached list.
+        if tick_blocking {
+            tasks.retain(|(_, wait)| !*wait || scene.step_camera_tween(delta));
         }
+        tasks.retain(|(_, wait)| *wait || scene.step_camera_tween(delta));
     }
 
     fn proc_begin(&self, proc_id: u32, global_state: &mut GlobalState) {
@@ -2645,20 +2546,16 @@ mod module_lifetime_tests {
     fn native_run_mode_follows_its_owner_and_truncates_to_a_byte() {
         let old = file(1701, "_a_1", 0);
         let mut context = SceExecutionContext::new(old.clone(), "a".into(), None, true);
-        context
-            .proc_stack
-            .push(SceProcContext::new_from_id(old.clone(), 1701));
+        context.push_test_proc(SceProcContext::new_from_id(old.clone(), 1701));
         context.set_run_mode(257);
         assert_eq!(context.run_mode(), 1);
         context.set_run_mode(256);
         assert_eq!(context.run_mode(), 0);
-        context
-            .proc_stack
-            .push(SceProcContext::new_from_id(old, 1701));
+        context.push_test_proc(SceProcContext::new_from_id(old, 1701));
         assert_eq!(context.run_mode(), 1);
         context.set_run_mode(-1);
         assert_eq!(context.run_mode(), 255);
-        context.proc_stack.pop();
+        context.instances.pop();
         assert_eq!(context.run_mode(), 0);
         context.set_sce(file(1701, "_b_1", 0), "b".into());
         assert_eq!(context.run_mode(), 0);
@@ -2713,33 +2610,29 @@ mod module_lifetime_tests {
                 "SceCommandScriptRunMode { mode: Literal(1) }"
             );
             assert!(first.proc_completed());
-            context.proc_stack.push(first);
+            context.push_test_proc(first);
             context.set_run_mode(case.value);
             assert_eq!(context.run_mode(), i32::from(case.mode));
-            context
-                .proc_stack
-                .push(SceProcContext::new_from_id(sce.clone(), 1701));
+            context.push_test_proc(SceProcContext::new_from_id(sce.clone(), 1701));
             assert_eq!(context.run_mode(), 1);
             assert_eq!(
                 context
-                    .proc_stack
+                    .instances
                     .iter()
-                    .map(|p| p.run_mode)
+                    .map(|p| p.context.run_mode)
                     .collect::<Vec<_>>(),
                 case.snapshots[0]
             );
             context.set_run_mode(case.value);
             assert_eq!(
                 context
-                    .proc_stack
+                    .instances
                     .iter()
-                    .map(|p| p.run_mode)
+                    .map(|p| p.context.run_mode)
                     .collect::<Vec<_>>(),
                 case.snapshots[1]
             );
-            context
-                .proc_stack
-                .push(SceProcContext::new_from_id(sce, 1701));
+            context.push_test_proc(SceProcContext::new_from_id(sce, 1701));
             assert_eq!(context.run_mode(), i32::from(case.fresh_mode));
         }
     }
@@ -2752,7 +2645,7 @@ mod module_lifetime_tests {
             let mut active = SceProcContext::new_from_id(old.clone(), 1701);
             active.enable_native_pal3();
             active.set_local(0, 27);
-            context.proc_stack.push(active);
+            context.push_test_proc(active);
             context.set_sce(file(replacement_id, "_b_1", 33), "b".into());
             drop(old);
 
@@ -2771,12 +2664,12 @@ mod module_lifetime_tests {
             let mut fresh = SceProcContext::new_from_name(context.sce.clone(), "_b_1").unwrap();
             fresh.enable_native_pal3();
             assert_eq!(fresh.get_local(0), Some(33));
-            context.proc_stack.push(fresh);
+            context.push_test_proc(fresh);
             assert_eq!(context.current_proc_name().as_deref(), Some("_b_1"));
-            context.proc_stack.pop();
+            context.instances.pop();
             assert_eq!(context.current_proc_name().as_deref(), Some("_a_1"));
             assert!(context.current_proc_context_mut().proc_completed());
-            context.proc_stack.pop();
+            context.instances.pop();
             assert_eq!(context.current_proc_name(), None);
         }
     }
@@ -2815,6 +2708,8 @@ mod module_lifetime_tests {
         // Parent (100) calls child A (200) and child B (201), then finishes on frame 1.
         let mut parent_inst = encode_call(200);
         parent_inst.extend_from_slice(&encode_call(201));
+        parent_inst.extend_from_slice(&[145, 0, 0, 0, 1, 0, 0, 0]);
+        parent_inst.extend_from_slice(&encode_run_mode(1));
         let sce = Rc::new(SceFile {
             proc_num: 3,
             proc_headers: vec![
@@ -2838,8 +2733,7 @@ mod module_lifetime_tests {
             }),
             true,
         );
-        context.enable_registered_instances();
-
+        context.enable_pal3a();
         struct TestAudio;
         struct TestSource;
         impl radiance::audio::AudioEngine for TestAudio {
@@ -2886,13 +2780,13 @@ mod module_lifetime_tests {
         let asset_mgr = Rc::new(AssetManager::new_for_game(
             Rc::new(crate::openpal3::scene::mechanism_tests::UnusedFactory),
             Rc::new(vfs),
-            crate::GameType::PAL3,
+            crate::GameType::PAL3A,
         ));
         let mut gs = GlobalState::new(
             asset_mgr,
             Rc::new(TestAudio),
             Rc::new(RefCell::new(
-                crate::openpal3::states::persistent_state::PersistentState::new("OpenPAL3".into()),
+                crate::openpal3::states::persistent_state::PersistentState::new("OpenPAL3A".into()),
             )),
         );
 
@@ -2914,6 +2808,14 @@ mod module_lifetime_tests {
         let cmd2 = context.get_next_cmd_for_instance(parent_id, &mut gs).unwrap();
         assert_eq!(cmd2.debug(), "SceCommandCall { proc_id: 201 }");
         context.call_proc(201, &mut gs);
+        assert_eq!(
+            context.get_next_cmd_for_instance(parent_id, &mut gs).unwrap().debug(),
+            "SceCommandAverageLv { role_id: 1, offset: 0 }"
+        );
+        assert_eq!(
+            context.get_next_cmd_for_instance(parent_id, &mut gs).unwrap().debug(),
+            "SceCommandScriptRunMode { mode: Literal(1) }"
+        );
         // Parent finishes on the same frame!
         assert!(context.get_next_cmd_for_instance(parent_id, &mut gs).is_none());
         context.set_active_instance(None);
@@ -2989,7 +2891,6 @@ mod module_lifetime_tests {
         });
 
         let mut ctx = SceExecutionContext::new(init_sce, "init".to_string(), None, true);
-        ctx.enable_registered_instances();
         ctx.set_sce(scene_sce, "q01".to_string());
         assert!(ctx.has_proc(99));
         assert!(ctx.has_proc(1001));
