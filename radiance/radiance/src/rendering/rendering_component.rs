@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use super::RenderObjectHandle;
 
 /// Per-entity collection of render objects, owned by an `IEntity` and
@@ -16,6 +18,7 @@ use super::RenderObjectHandle;
 ///   non-Vulkan backends and on the cfg path where vulkan isn't compiled.
 pub struct RenderingComponent {
     objects: Vec<RenderObjectHandle>,
+    transparent_order: RefCell<Vec<Option<(u8, u64)>>>,
     #[cfg(vulkan)]
     vulkan_objects: Vec<std::rc::Rc<super::vulkan::VulkanRenderObject>>,
     #[cfg(vitagl)]
@@ -26,6 +29,7 @@ impl RenderingComponent {
     pub fn new() -> Self {
         RenderingComponent {
             objects: vec![],
+            transparent_order: RefCell::new(vec![]),
             #[cfg(vulkan)]
             vulkan_objects: vec![],
             #[cfg(vitagl)]
@@ -47,6 +51,24 @@ impl RenderingComponent {
 
     pub fn render_objects(&self) -> &[RenderObjectHandle] {
         &self.objects
+    }
+
+    /// Orders participating transparent draws by pass and registration, not depth.
+    pub fn set_transparent_order(&self, index: usize, order: (u8, u64)) {
+        assert!(index < self.objects.len());
+        let mut orders = self.transparent_order.borrow_mut();
+        if index >= orders.len() {
+            orders.resize(index + 1, None);
+        }
+        orders[index] = Some(order);
+    }
+
+    pub fn transparent_order(&self, index: usize) -> Option<(u8, u64)> {
+        self.transparent_order
+            .borrow()
+            .get(index)
+            .copied()
+            .flatten()
     }
 
     /// Backend-typed view of the same render objects, populated for

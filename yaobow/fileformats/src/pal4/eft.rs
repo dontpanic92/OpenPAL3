@@ -158,6 +158,7 @@ pub struct EftCylinder {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct EftStrip {
+    pub render_last: bool,
     pub texture: String,
     pub position: [f32; 3],
     pub rotate: [f32; 3],
@@ -633,6 +634,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
                 .map(|child| Box::new(decode_effect_node(child))),
         }),
         "StripObject" => EftObjectKind::Strip(EftStrip {
+            render_last: prop_i32(node, "Attr_Render_Last", 1) > 0,
             texture: prop_str(node, "Attr_Strip_Texture"),
             position: prop_vec3(node, "Attr_Strip_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_Strip_Rotate", [0.0; 3]),
@@ -2456,6 +2458,27 @@ mod tests {
                 panic!("expected a SequenceAnim object");
             };
             assert_eq!(spec.fps, expected);
+        }
+    }
+
+    #[test]
+    fn strip_render_last_is_enabled_by_default_and_requires_a_positive_value() {
+        for (value, expected) in [
+            (None, true),
+            (Some(-1), false),
+            (Some(0), false),
+            (Some(2), true),
+        ] {
+            let properties = value
+                .into_iter()
+                .map(|value| integer("Attr_Render_Last", value))
+                .collect();
+            let EftObjectKind::Strip(spec) =
+                decode_oxn_object(&node("StripObject", properties, vec![])).kind
+            else {
+                panic!("expected a StripObject");
+            };
+            assert_eq!(spec.render_last, expected);
         }
     }
 

@@ -38,13 +38,44 @@ fn material_sort_key(obj: &VulkanRenderObject) -> (bool, u8, u8, u8, u8, usize) 
     )
 }
 
+struct TransparentDrawKey {
+    depth_writing: bool,
+    render_last: bool,
+    order: Option<(u8, u64)>,
+    distance_sq: f32,
+    entity: usize,
+    object: usize,
+}
+
+impl TransparentDrawKey {
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .depth_writing
+            .cmp(&self.depth_writing)
+            .then(self.render_last.cmp(&other.render_last))
+            .then(self.order.cmp(&other.order))
+            .then_with(|| {
+                if !self.depth_writing && self.order.is_none() && other.order.is_none() {
+                    other
+                        .distance_sq
+                        .partial_cmp(&self.distance_sq)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then(self.entity.cmp(&other.entity))
+            .then(self.object.cmp(&other.object))
+    }
+}
+
 /// Per-frame scratch storage hoisted onto `VulkanRenderingEngine` so each pass
 /// reuses the prior frame's capacity instead of allocating fresh `Vec`s every
 /// frame.
 pub(super) struct FrameScratch {
     pub(super) opaque: Vec<Rc<VulkanRenderObject>>,
     pub(super) cutout: Vec<Rc<VulkanRenderObject>>,
-    transparent: Vec<(f32, usize, usize, Rc<VulkanRenderObject>)>,
+    transparent: Vec<(TransparentDrawKey, Rc<VulkanRenderObject>)>,
     pub(super) transparent_ordered: Vec<Rc<VulkanRenderObject>>,
     pub(super) visible_for_prepare: Vec<(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)>,
     caster_candidates_opaque: Vec<CasterCandidate>,
@@ -249,16 +280,17 @@ impl FrameScratch {
                             self.primary_water_y = Some(wy);
                         }
                         self.visible_for_prepare.push((vro.clone(), instance));
-                        // Depth-writing leaf draws retain scene order instead of
-                        // swapping as their camera distances cross.
-                        let sort_distance = if material.key().depth == DepthMode::TestWriteLessEqual
-                        {
-                            0.0
-                        } else {
-                            dist_sq
-                        };
-                        self.transparent
-                            .push((sort_distance, entity_idx, ro_idx, vro.clone()));
+                        self.transparent.push((
+                            TransparentDrawKey {
+                                depth_writing: material.key().depth == DepthMode::TestWriteLessEqual,
+                                render_last: material.params().render_last,
+                                order: rendering.transparent_order(ro_idx),
+                                distance_sq: dist_sq,
+                                entity: entity_idx,
+                                object: ro_idx,
+                            },
+                            vro.clone(),
+                        ));
                     }
                 }
             }
@@ -285,23 +317,9 @@ impl FrameScratch {
         self.opaque.sort_unstable_by_key(|o| material_sort_key(o));
         self.cutout.sort_unstable_by_key(|o| material_sort_key(o));
 
-        self.transparent.sort_by(|a, b| {
-            let a_material = a.3.material();
-            let b_material = b.3.material();
-            (a_material.key().depth != DepthMode::TestWriteLessEqual)
-                .cmp(&(b_material.key().depth != DepthMode::TestWriteLessEqual))
-                .then_with(|| {
-                    a_material
-                        .params()
-                        .render_last
-                        .cmp(&b_material.params().render_last)
-                })
-                .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
-                .then(a.1.cmp(&b.1))
-                .then(a.2.cmp(&b.2))
-        });
+        self.transparent.sort_by(|a, b| a.0.compare(&b.0));
         self.transparent_ordered
-            .extend(self.transparent.iter().map(|(_, _, _, ro)| ro.clone()));
+            .extend(self.transparent.iter().map(|(_, ro)| ro.clone()));
     }
 
     /// Build the per-cascade shadow-caster draw lists by culling the candidate
@@ -474,6 +492,40 @@ fn wind_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparent_order_keeps_default_depth_sort_and_interleaves_registered_draws() {
+        let key = |entity, object, distance_sq, render_last, order| TransparentDrawKey {
+            depth_writing: false,
+            entity,
+            object,
+            distance_sq,
+            render_last,
+            order,
+        };
+        let mut draws = [
+            ("trail source", key(0, 0, 10.0, true, Some((255, 0)))),
+            ("slot 0", key(0, 1, 2.0, true, Some((255, 2)))),
+            ("slot 1", key(0, 2, 100.0, true, Some((255, 3)))),
+            ("unrelated source", key(1, 0, 50.0, true, Some((255, 1)))),
+            ("ordinary strip", key(2, 0, 1.0, true, Some((4, 4)))),
+            ("near scene", key(3, 0, 3.0, false, None)),
+            ("far scene", key(4, 0, 12.0, false, None)),
+        ];
+        draws.sort_by(|a, b| a.1.compare(&b.1));
+        assert_eq!(
+            draws.map(|draw| draw.0),
+            [
+                "far scene",
+                "near scene",
+                "ordinary strip",
+                "trail source",
+                "unrelated source",
+                "slot 0",
+                "slot 1"
+            ]
+        );
+    }
 
     #[test]
     fn projected_shadows_match_retail_opening_footprints() {

@@ -9809,9 +9809,9 @@ apart from the four-slot source pool. The shipped regression verifies
 world-fixed placement, independent tint, smooth-stop visibility,
 and slot reuse after release.
 
-Strip, billboard, and cylinder clones share their source's transparent
-batch in Yaobow; draw ordering and live visual comparison remain open
-for all clone types.
+Billboard and cylinder clones still share their source's transparent
+batch in Yaobow. Straight-strip copies have independent draws; live
+visual comparison remains open for all clone types.
 
 The original does not sort these copies by camera distance or age.
 The source is registered during effect-group preparation
@@ -9835,12 +9835,14 @@ An emulated append and draw pass substituted the allocator and draw
 callbacks. In both the ordinary Strip list and the shared final list,
 it produced `source → unrelated source → slot 0 → slot 1` for objects
 registered in that sequence, then confirmed the class-pass order
-above. The existing geometry batches preserve source-before-slots
-within an isolated trail, but cannot place another draw between them.
-Independent Clump entities still go through Vulkan's transparent
-distance sort. Matching the original requires separate draw ranges or
-objects and an EFT-specific pass/registration key, not reordering
-samples by age or changing the global transparent sort.
+above. Yaobow's Strip draws now use a Vulkan pass/registration key.
+The source receives its key during instance construction; the copies
+receive theirs at task Start and retain them as the samples recycle.
+A regression verifies that an unrelated Strip can draw between the
+source and its copies without changing the depth sort for ordinary
+scene transparency. Cross-class ordering and registration timing on
+nested group transitions remain open. Independent Clump entities
+still use Vulkan's transparent distance sort.
 
 ### EFT SequenceAnim atlas playback
 

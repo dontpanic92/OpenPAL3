@@ -635,6 +635,7 @@ struct EftUpdateOutputs<'a> {
     previous_camera: Option<EftCameraPose>,
     camera_writes: Vec<(u64, EftCameraWrite)>,
     next_camera_order: &'a mut u64,
+    next_draw_order: &'a mut u64,
     wobble_ticks: fn() -> u32,
     time_scale: &'a mut f32,
     pending_sounds: &'a mut Vec<String>,
@@ -770,6 +771,7 @@ pub struct EftCombatPlayer {
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     rump_clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
+    next_draw_order: u64,
     active: Vec<ActiveEftInstance>,
     active_trails: Vec<ActiveWeaponTrail>,
     task_random_seed: u32,
@@ -792,6 +794,7 @@ impl Default for EftCombatPlayer {
             hef_cache: HashMap::new(),
             clump_pool: HashMap::new(),
             rump_clump_pool: HashMap::new(),
+            next_draw_order: 0,
             active: Vec::new(),
             active_trails: Vec::new(),
             task_random_seed: 1,
@@ -1420,6 +1423,7 @@ impl EftCombatPlayer {
                         } else {
                             CullMode::None
                         },
+                        false,
                     );
                     (ent, cap)
                 }
@@ -1471,7 +1475,12 @@ impl EftCombatPlayer {
                             } else {
                                 CullMode::None
                             },
+                            straight,
                         );
+                        if let Some(rc) = entity.as_ref().and_then(|e| e.get_rendering_component())
+                        {
+                            register_strip_draws(&rc, s, 0..1, &mut self.next_draw_order);
+                        }
                         if straight && let Some(atlas) = &s.straight_atlas {
                             sequence = EftSequencePlayback::new(dims, atlas.cell_size);
                         }
@@ -1513,6 +1522,7 @@ impl EftCombatPlayer {
                         1,
                         false,
                         CullMode::None,
+                        false,
                     );
                     sequence =
                         EftSequencePlayback::new(dims, [sa.sub_tex_width, sa.sub_tex_height]);
@@ -1697,6 +1707,7 @@ impl EftCombatPlayer {
             previous_camera,
             camera_writes: Vec::new(),
             next_camera_order: &mut self.next_camera_order,
+            next_draw_order: &mut self.next_draw_order,
             wobble_ticks,
             time_scale: &mut self.time_scale,
             pending_sounds: &mut self.pending_sounds,
@@ -2078,13 +2089,19 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
             };
             if let Some(entity) = &obj.quad_entity
                 && let Some(rc) = entity.get_rendering_component()
-                && let Some(ro) = rc.render_objects().first()
             {
-                ro.as_dyn().update_vertices(&|mut vb| {
-                    for quad in first_clone..obj.quad_capacity {
-                        clear_quad_vertices(&mut vb, quad);
+                if matches!(def.kind, EftObjectKind::Strip(_)) {
+                    for copy in rc.render_objects().iter().skip(1) {
+                        copy.as_dyn()
+                            .update_vertices(&|mut vb| clear_quad_vertices(&mut vb, 0));
                     }
-                });
+                } else if let Some(ro) = rc.render_objects().first() {
+                    ro.as_dyn().update_vertices(&|mut vb| {
+                        for quad in first_clone..obj.quad_capacity {
+                            clear_quad_vertices(&mut vb, quad);
+                        }
+                    });
+                }
                 entity.set_visible(obj.visible);
             }
             obj.rump.reset();
@@ -3017,6 +3034,20 @@ fn update_instance(
                 {
                     if just_started || just_completed {
                         obj_rt.rump.reset();
+                        if just_started
+                            && let EftObjectKind::Strip(spec) = kind
+                            && let Some(rc) = obj_rt
+                                .quad_entity
+                                .as_ref()
+                                .and_then(|e| e.get_rendering_component())
+                        {
+                            register_strip_draws(
+                                &rc,
+                                spec,
+                                1..rc.render_objects().len(),
+                                out.next_draw_order,
+                            );
+                        }
                     } else if active_window {
                         let frame = || {
                             let local = match kind {
@@ -3561,10 +3592,12 @@ fn build_eft_quad_entity(
         quad_capacity,
         false,
         CullMode::None,
+        false,
     )
     .0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_eft_quad_entity_with_dims(
     loader: &AssetLoader,
     scene: &ComRc<IScene>,
@@ -3573,6 +3606,7 @@ fn build_eft_quad_entity_with_dims(
     quad_capacity: usize,
     reverse_winding: bool,
     cull: CullMode,
+    split_quads: bool,
 ) -> (Option<ComRc<IEntity>>, (u32, u32)) {
     #[cfg(vita)]
     {
@@ -3584,6 +3618,7 @@ fn build_eft_quad_entity_with_dims(
             quad_capacity,
             reverse_winding,
             cull,
+            split_quads,
         );
         return (None, (32, 32));
     }
@@ -3592,12 +3627,23 @@ fn build_eft_quad_entity_with_dims(
         let (tex, dims) = load_eft_texture_with_dims(loader, texture_rel);
         let material = eft_quad_material(tex, additive).with_cull(cull);
         let factory = loader.component_factory();
-        let rendering = eft_quad_rendering_with_winding(
-            factory.as_ref(),
-            &material,
-            quad_capacity,
-            reverse_winding,
-        );
+        let rendering = if split_quads && quad_capacity > 1 {
+            factory.create_rendering_component(
+                (0..quad_capacity)
+                    .map(|_| {
+                        let (vertices, indices) = eft_quad_geometry(1, reverse_winding);
+                        factory.create_render_object(vertices, indices, &material, true)
+                    })
+                    .collect(),
+            )
+        } else {
+            eft_quad_rendering_with_winding(
+                factory.as_ref(),
+                &material,
+                quad_capacity,
+                reverse_winding,
+            )
+        };
         (
             Some(add_eft_quad_entity(scene, texture_rel, rendering)),
             dims,
@@ -4306,6 +4352,24 @@ fn strip_cull_mode(spec: &EftStrip) -> CullMode {
     }
 }
 
+fn register_strip_draws(
+    rendering: &RenderingComponent,
+    spec: &EftStrip,
+    draws: std::ops::Range<usize>,
+    next_order: &mut u64,
+) {
+    const STRIP_PASS: u8 = 4;
+    let pass = if spec.render_last {
+        u8::MAX
+    } else {
+        STRIP_PASS
+    };
+    for index in draws {
+        rendering.set_transparent_order(index, (pass, *next_order));
+        *next_order += 1;
+    }
+}
+
 fn update_strip_quad_mesh(
     entity: &ComRc<IEntity>,
     visible: bool,
@@ -4329,30 +4393,29 @@ fn update_strip_quad_mesh(
         return;
     };
     let argb = pack_argb_f32(color_rgba);
-    ro.as_dyn().update_vertices(&|mut vb| {
-        if !spec.cylinder_creator {
-            if clones.is_empty() {
-                for quad in 1..capacity {
-                    clear_quad_vertices(&mut vb, quad);
-                }
-            }
-            let [u0, v0, u1, v1] = uv_rect;
-            let half_w = spec.width * 0.5;
-            let bottom = if spec.bottom_anchored {
-                0.0
-            } else {
-                -spec.height * 0.5
-            };
-            let top = bottom + spec.height;
-            let corners = [
-                (-half_w, top, u0, v0),
-                (half_w, top, u1, v0),
-                (-half_w, bottom, u0, v1),
-                (half_w, bottom, u1, v1),
-            ];
-            let mut write_quad = |quad, frame: &Mat44, argb| {
+    if !spec.cylinder_creator {
+        let [u0, v0, u1, v1] = uv_rect;
+        let half_w = spec.width * 0.5;
+        let bottom = if spec.bottom_anchored {
+            0.0
+        } else {
+            -spec.height * 0.5
+        };
+        let top = bottom + spec.height;
+        let corners = [
+            (-half_w, top, u0, v0),
+            (half_w, top, u1, v0),
+            (-half_w, bottom, u0, v1),
+            (half_w, bottom, u1, v1),
+        ];
+        let write = |draw: &radiance::rendering::RenderObjectHandle,
+                     geometry: Option<(&Mat44, u32)>| {
+            draw.as_dyn().update_vertices(&|mut vb| {
+                let Some((frame, argb)) = geometry else {
+                    clear_quad_vertices(&mut vb, 0);
+                    return;
+                };
                 for (index, (x, y, u, v)) in corners.into_iter().enumerate() {
-                    let index = quad * 4 + index;
                     vb.set_component(index, VertexComponents::POSITION, |p: &mut Vec3| {
                         *p = transform_particle_point(frame, Vec3::new(x, y, 0.0));
                     });
@@ -4367,17 +4430,17 @@ fn update_strip_quad_mesh(
                         };
                     });
                 }
-            };
-            if show_source {
-                write_quad(0, frame, argb);
-            }
-            for sample in clones.iter().filter(|sample| sample.slot + 1 < capacity) {
-                write_quad(sample.slot + 1, &sample.frame, sample.argb);
-            }
-            if !show_source {
-                clear_quad_vertices(&mut vb, 0);
-            }
-        } else {
+            });
+        };
+        write(ro, show_source.then_some((frame, argb)));
+        for (slot, draw) in rc.render_objects().iter().skip(1).enumerate() {
+            let sample = clones
+                .iter()
+                .find(|sample| sample.slot == slot && sample.argb >> 24 != 0);
+            write(draw, sample.map(|sample| (&sample.frame, sample.argb)));
+        }
+    } else {
+        ro.as_dyn().update_vertices(&|mut vb| {
             let borders = (spec.cylinder_border_count as usize).clamp(4, 24);
             let loops = (spec.cylinder_loop_count as usize).clamp(1, 3);
             let total = (borders * loops).min(capacity);
@@ -4430,8 +4493,8 @@ fn update_strip_quad_mesh(
                     });
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 #[derive(Default)]
@@ -9241,18 +9304,31 @@ mod tests {
     }
 
     fn capture_quad_mesh(entity: &ComRc<IEntity>, quads: usize) -> Rc<QuadMeshCapture> {
+        capture_quad_meshes(entity, [quads]).pop().unwrap()
+    }
+
+    fn capture_quad_meshes(
+        entity: &ComRc<IEntity>,
+        quads: impl IntoIterator<Item = usize>,
+    ) -> Vec<Rc<QuadMeshCapture>> {
         use radiance::rendering::{RenderObjectHandle, RenderingComponent};
 
-        let draw = Rc::new(QuadMeshCapture(RefCell::new(VertexBuffer::new(
-            VertexComponents::POSITION
-                | VertexComponents::DIFFUSE_ARGB
-                | VertexComponents::TEXCOORD,
-            quads * 4,
-        ))));
         let mut rendering = RenderingComponent::new();
-        rendering.push_render_object(RenderObjectHandle::from_dyn(draw.clone()));
+        let draws = quads
+            .into_iter()
+            .map(|quads| {
+                let draw = Rc::new(QuadMeshCapture(RefCell::new(VertexBuffer::new(
+                    VertexComponents::POSITION
+                        | VertexComponents::DIFFUSE_ARGB
+                        | VertexComponents::TEXCOORD,
+                    quads * 4,
+                ))));
+                rendering.push_render_object(RenderObjectHandle::from_dyn(draw.clone()));
+                draw
+            })
+            .collect();
         entity.set_rendering_component(Some(Rc::new(rendering)));
-        draw
+        draws
     }
 
     struct QuadMeshCapture(RefCell<VertexBuffer>);
@@ -10017,7 +10093,7 @@ mod tests {
         object.cur_color[3] = 100.0 / 255.0;
         object.visible = true;
         let entity = CoreEntity::create("strip-afterimages".into(), false);
-        let draw = capture_quad_mesh(&entity, 5);
+        let draws = capture_quad_meshes(&entity, [1; 5]);
         object.quad_entity = Some(entity.clone());
         object.quad_capacity = 5;
         player.active[0] = *instance;
@@ -10029,17 +10105,110 @@ mod tests {
         player.update(0.125);
         let samples = &player.active[0].objects[0].rump.samples;
         assert_eq!([samples[0].argb >> 24, samples[1].argb >> 24], [75, 37]);
-        {
-            let vertices = draw.0.borrow();
-            assert_eq!(vertices.position(0).unwrap().x, 20.0 - half_width);
-            assert_eq!(vertices.position(16).unwrap().x, 10.0 - half_width);
-            assert_eq!(vertices.position(12).unwrap().x, 20.0 - half_width);
-        }
+        let left = |index: usize| draws[index].0.borrow().position(0).unwrap().x;
+        assert_eq!(left(0), 20.0 - half_width);
+        assert_eq!(left(4), 10.0 - half_width);
+        assert_eq!(left(3), 20.0 - half_width);
         begin_instance_drain(&mut player.active[0]);
         assert!(entity.visible());
         assert!(player.active[0].objects[0].rump.samples.is_empty());
-        assert_eq!(draw.0.borrow().position(16).unwrap().x, 0.0);
-        assert_eq!(draw.0.borrow().position(0).unwrap().x, 20.0 - half_width);
+        assert_eq!(left(4), 0.0);
+        assert_eq!(left(0), 20.0 - half_width);
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn eft_strip_copies_register_after_unrelated_sources_and_keep_slot_order() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use fileformats::pal4::eft::{EftObject, EftTask};
+        use radiance::scene::CoreScene;
+
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let mut build = |trail| {
+            let effect = EftEffect {
+                camera_start: 1.0,
+                objects: vec![EftObject {
+                    label: "order-test".into(),
+                    kind: EftObjectKind::Strip(EftStrip {
+                        width: 2.0,
+                        height: 2.0,
+                        straight_creator: true,
+                        render_last: true,
+                        ..Default::default()
+                    }),
+                }],
+                tasks: if trail {
+                    vec![EftTask {
+                        object_index: 0,
+                        wait_mode: 2,
+                        wait_time: 0.0,
+                        expect_time: 2.0,
+                        kind: EftTaskKind::RumpShadow {
+                            life: 1.0,
+                            fps: 16.0,
+                            max_count: 2,
+                            check_change: false,
+                        },
+                    }]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            };
+            player.build_instance(
+                None,
+                Rc::new(effect),
+                origin,
+                origin,
+                0.0,
+                Vec3::new(1.0, 1.0, 1.0),
+                false,
+                false,
+                &scene,
+                &loader,
+                0,
+                false,
+            )
+        };
+        let trail = build(true);
+        let unrelated = build(false);
+        let rendering = |instance: &ActiveEftInstance| {
+            instance.objects[0]
+                .quad_entity
+                .as_ref()
+                .unwrap()
+                .get_rendering_component()
+                .unwrap()
+        };
+        let source_and_copies = rendering(&trail);
+        let other = rendering(&unrelated);
+        let order = || {
+            [
+                source_and_copies.transparent_order(0),
+                other.transparent_order(0),
+                source_and_copies.transparent_order(1),
+                source_and_copies.transparent_order(2),
+            ]
+        };
+        assert_eq!(order(), [Some((255, 0)), Some((255, 1)), None, None]);
+        player.active.extend([trail, unrelated]);
+        player.update(0.0);
+        let expected = [
+            Some((255, 0)),
+            Some((255, 1)),
+            Some((255, 2)),
+            Some((255, 3)),
+        ];
+        assert_eq!(order(), expected);
+        for _ in 0..3 {
+            player.update(0.125);
+        }
+        let samples = &player.active[0].objects[0].rump.samples;
+        assert_eq!([samples[0].slot, samples[1].slot], [1, 0]);
+        assert_eq!(order(), expected);
     }
 
     #[test]
