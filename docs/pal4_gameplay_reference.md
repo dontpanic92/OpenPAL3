@@ -10081,6 +10081,16 @@ call at `0x00631866` uses `+0xac` rather than either particle list.
 
 ### EFT Thunder geometry refresh
 
+The Thunder reader passes the resolved texture to `0x006495d0`;
+if both lookups fail, initialization exits before creating either
+frame. Native constructor/update emulation with frame operations
+substituted confirmed that a missing texture keeps elapsed time at
+zero, while a valid texture creates two frames and advances the clock.
+Combat does not allocate a fallback mesh, advance the clock or apply
+the smooth fade for a missing texture, so it cannot consume draw-phase
+CRT samples. All three texture references across the 47 shipped
+Thunder objects resolve in the extracted tree.
+
 The Thunder reader defaults `Attr_Thunder_Fps` to zero (`0x0061ad87`).
 Initialization (`0x006495e8`) stores `1/fps` for positive rates and
 zero otherwise. The timer adds the update delta to stored f32 elapsed

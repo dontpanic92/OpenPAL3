@@ -1543,10 +1543,7 @@ impl EftCombatPlayer {
                     (ent, cap)
                 }
                 EftObjectKind::DynamicStrip(ds) if dynamic_strip_has_dimensions(ds) => {
-                    let texture = try_load_eft_texture(loader, "/gamedata/effect/tex", &ds.texture)
-                        .or_else(|| {
-                            try_load_eft_texture(loader, "/gamedata/effect/Effect/tex", &ds.texture)
-                        });
+                    let texture = resolve_eft_texture(loader, &ds.texture);
                     let cap = if ds.sample_ends_only {
                         1
                     } else {
@@ -1576,10 +1573,7 @@ impl EftCombatPlayer {
                     }
                 }
                 EftObjectKind::SequenceAnim(sa) => {
-                    let atlas = try_load_eft_texture(loader, "/gamedata/effect/tex", &sa.texture)
-                        .or_else(|| {
-                            try_load_eft_texture(loader, "/gamedata/effect/Effect/tex", &sa.texture)
-                        });
+                    let atlas = resolve_eft_texture(loader, &sa.texture);
                     if let Some((texture, dims)) = atlas {
                         sequence =
                             EftSequencePlayback::new(dims, [sa.sub_tex_width, sa.sub_tex_height]);
@@ -1602,14 +1596,24 @@ impl EftCombatPlayer {
                     }
                 }
                 EftObjectKind::Thunder(th) => {
-                    let ent = build_eft_quad_entity(
-                        loader,
-                        scene,
-                        &th.texture,
-                        th.alpha_blend,
-                        THUNDER_SEGMENTS,
-                    );
-                    (ent, THUNDER_SEGMENTS)
+                    if let Some((texture, _)) = resolve_eft_texture(loader, &th.texture) {
+                        #[cfg(not(vita))]
+                        let entity = {
+                            let material = eft_quad_material(texture, th.alpha_blend);
+                            let factory = loader.component_factory();
+                            let rendering =
+                                eft_quad_rendering(factory.as_ref(), &material, THUNDER_SEGMENTS);
+                            Some(add_eft_quad_entity(scene, &th.texture, rendering))
+                        };
+                        #[cfg(vita)]
+                        let entity = {
+                            let _ = texture;
+                            None
+                        };
+                        (entity, THUNDER_SEGMENTS)
+                    } else {
+                        (None, 0)
+                    }
                 }
                 _ => (None, 0),
             };
@@ -2468,6 +2472,7 @@ fn update_instance(
             if uses_byte_fade(kind) {
                 if obj.visible
                     && !matches!(kind, EftObjectKind::SequenceAnim(spec) if !obj.sequence.enabled(spec.fps))
+                    && !matches!(kind, EftObjectKind::Thunder(_) if obj.quad_capacity == 0)
                 {
                     let alpha = f64::from((obj.cur_color[3] * 255.0).round());
                     obj.cur_color[3] = (alpha
@@ -3518,7 +3523,7 @@ fn update_instance(
                 );
             }
         } else if let EftObjectKind::Thunder(th) = &def.kind {
-            if obj_rt.visible {
+            if obj_rt.visible && obj_rt.quad_capacity != 0 {
                 advance_thunder_refresh(&mut obj_rt.thunder_timer, th.fps, dt);
             }
         } else if let Some(ref mut sub) = obj_rt.sub_instance {
@@ -3778,27 +3783,6 @@ fn unlocked_camera_pose(eye: Vec3, rotation: Vec3, parent: &Mat44, distance: f32
     }
 }
 
-/// Builds a depth-tested 3D textured quad-batch entity for an `.eft` particle emitter or billboard.
-fn build_eft_quad_entity(
-    loader: &AssetLoader,
-    scene: &ComRc<IScene>,
-    texture_rel: &str,
-    additive: bool,
-    quad_capacity: usize,
-) -> Option<ComRc<IEntity>> {
-    build_eft_quad_entity_with_dims(
-        loader,
-        scene,
-        texture_rel,
-        additive,
-        quad_capacity,
-        false,
-        CullMode::None,
-        false,
-    )
-    .0
-}
-
 #[allow(clippy::too_many_arguments)]
 fn build_eft_quad_entity_with_dims(
     loader: &AssetLoader,
@@ -3980,6 +3964,14 @@ fn try_load_eft_texture(
         }
     }
     None
+}
+
+fn resolve_eft_texture(
+    loader: &AssetLoader,
+    texture_rel: &str,
+) -> Option<(std::sync::Arc<radiance::rendering::TextureDef>, (u32, u32))> {
+    try_load_eft_texture(loader, "/gamedata/effect/tex", texture_rel)
+        .or_else(|| try_load_eft_texture(loader, "/gamedata/effect/Effect/tex", texture_rel))
 }
 
 fn load_eft_texture_with_dims(
@@ -8157,6 +8149,9 @@ mod tests {
         ] {
             let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
             let instance = &mut player.active[0];
+            if matches!(kind, EftObjectKind::Thunder(_)) {
+                instance.objects[0].quad_capacity = 1;
+            }
             Rc::make_mut(&mut instance.effect).objects[0].kind = kind;
             let object = &mut instance.objects[0];
             object.cur_color = rgba_u8_to_f32([24, 48, 96, 100]);
@@ -8245,10 +8240,9 @@ mod tests {
     #[test]
     #[cfg(not(vita))]
     fn thunder_draw_uses_final_camera_and_shared_crt_in_registration_order() {
-        use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance::scene::CoreScene;
 
-        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let loader = sequence_atlas_fixture_loader();
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
         let random = loader.crt_random();
@@ -8269,14 +8263,24 @@ mod tests {
             color_rgba: [255; 4],
             ..Default::default()
         };
-        for order in 0..2 {
+        for (order, texture) in [
+            "sequence-fixture.png",
+            "sequence-fixture.png",
+            "missing.png",
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let mut instance = player.build_instance(
                 None,
                 Rc::new(EftEffect {
                     distance_clip: 1.0,
                     objects: vec![EftObject {
                         label: "bolt".into(),
-                        kind: EftObjectKind::Thunder(spec.clone()),
+                        kind: EftObjectKind::Thunder(EftThunder {
+                            texture: texture.into(),
+                            ..spec.clone()
+                        }),
                     }],
                     ..Default::default()
                 }),
@@ -8292,13 +8296,18 @@ mod tests {
                 false,
             );
             let object = &mut instance.objects[0];
+            object.visible = true;
+            if order == 2 {
+                begin_instance_drain(&mut instance);
+                player.active.push(instance);
+                continue;
+            }
             let entity = object.quad_entity.as_ref().unwrap();
             let _capture = capture_quad_mesh(entity, object.quad_capacity);
             entity
                 .get_rendering_component()
                 .unwrap()
-                .set_transparent_order(0, (2, order));
-            object.visible = true;
+                .set_transparent_order(0, (2, order as u64));
             player.active.insert(0, instance);
         }
         *random.state() = 0x18d70e33;
@@ -8310,6 +8319,10 @@ mod tests {
         player.update(0.01);
         player.prepare_effect_draws(near);
         assert_eq!(*random.state(), 0x18d70e33);
+        let missing = &player.active[2].objects[0];
+        assert!(missing.quad_entity.is_none());
+        assert_eq!(missing.thunder_timer, 0.0);
+        assert_eq!(missing.cur_color[3], 1.0);
 
         player.update_with_camera(
             0.02,
@@ -8325,6 +8338,7 @@ mod tests {
         random.script_integer(0, 100);
         player.prepare_effect_draws(near);
         assert_eq!(*random.state(), 0xf406f662);
+        assert!(player.active[2].objects[0].thunder_points.is_empty());
         for (instance, row_y) in player.active.iter().zip([180.7889, 184.54665]) {
             let object = &instance.objects[0];
             assert!(object.quad_entity.as_ref().unwrap().visible());
@@ -11971,7 +11985,10 @@ mod tests {
                         ..Default::default()
                     }),
                     EftObjectKind::Billboard(EftBillboard::default()),
-                    EftObjectKind::Thunder(EftThunder::default()),
+                    EftObjectKind::Thunder(EftThunder {
+                        texture: "sequence-fixture.png".into(),
+                        ..Default::default()
+                    }),
                 ]
                 .into_iter()
                 .map(|kind| EftObject {
