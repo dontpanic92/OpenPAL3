@@ -549,6 +549,9 @@ All four wait for the issued role movements.
 `RoleScale` (206) now eases a role's uniform model scale over two seconds in
 both titles. `RoleOverlap` (205) stores the native collision flag; an explicit
 zero enables separation for that role, while a nonzero value suppresses it.
+`GiveCloth` (149) checks items 6308/6309/6310 in that order, removes the
+entire first matching stack, and writes its zero-based index to a variable
+operand. Both titles use the native `loseitem` notice and `wa007` sound.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

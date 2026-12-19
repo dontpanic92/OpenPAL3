@@ -305,3 +305,57 @@ impl SceCommand for SceCommandRemoveItem {
         true
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct SceCommandGiveCloth {
+    variable: Option<i16>,
+}
+
+impl SceCommandGiveCloth {
+    pub fn new(variable: i16) -> Self {
+        Self {
+            variable: Some(variable),
+        }
+    }
+
+    pub fn literal(_: i32) -> Self {
+        Self { variable: None }
+    }
+}
+
+impl SceCommand for SceCommandGiveCloth {
+    fn update(
+        &mut self,
+        _scene_manager: ComRc<ISceneManager>,
+        _ui: &Ui,
+        state: &mut SceState,
+        _delta_sec: f32,
+    ) -> bool {
+        if !state.asset_mgr().game().is_pal3_family() {
+            return true;
+        }
+        let data = state.asset_mgr().stats_data();
+        let Some((index, name)) = state
+            .global_state_mut()
+            .persistent_state_mut()
+            .give_cloth(&data)
+        else {
+            return true;
+        };
+        if let Some(variable) = self.variable {
+            if variable < 0 {
+                state
+                    .global_state_mut()
+                    .persistent_state_mut()
+                    .set_global(variable, index);
+            } else {
+                state.context_mut().set_local(variable, index);
+            }
+        }
+        state.show_mechanism_notice(format!("失去{name}"));
+        if let Err(error) = state.global_state_mut().play_sound_with_count("wa007", 1) {
+            log::warn!("GiveCloth: cannot play wa007: {error}");
+        }
+        true
+    }
+}

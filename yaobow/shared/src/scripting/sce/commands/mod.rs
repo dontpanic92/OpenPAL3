@@ -108,8 +108,8 @@ pub use fade_out_white::SceCommandFadeOutWhite;
 pub use fop::SceCommandFop;
 pub use gameplay::{
     SceCommandAddItem, SceCommandAddMoney, SceCommandAddSkill, SceCommandAverageLv,
-    SceCommandFavorAdd, SceCommandFullRoleAtt, SceCommandFullTeamAtt, SceCommandInTeam,
-    SceCommandRemoveItem,
+    SceCommandFavorAdd, SceCommandFullRoleAtt, SceCommandFullTeamAtt, SceCommandGiveCloth,
+    SceCommandInTeam, SceCommandRemoveItem,
 };
 pub use get_appr::{SceCommandApprEntry, SceCommandGetAppr};
 pub use get_combat::SceCommandGetCombat;

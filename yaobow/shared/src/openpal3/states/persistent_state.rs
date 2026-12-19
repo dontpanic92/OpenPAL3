@@ -847,6 +847,20 @@ impl PersistentState {
         true
     }
 
+    pub(crate) fn give_cloth(&mut self, data: &StatsData) -> Option<(i32, String)> {
+        for (index, id) in [6308, 6309, 6310].into_iter().enumerate() {
+            if self.inventory.contains(id) {
+                let Some(item) = data.item(id) else {
+                    log::warn!("GiveCloth: missing metadata for inventory item {id}");
+                    continue;
+                };
+                self.inventory.remove_stack(id);
+                return Some((index as i32, item.name.clone()));
+            }
+        }
+        None
+    }
+
     pub fn restore_attribute(&mut self, role_id: i32, selector: i32, data: &StatsData) -> bool {
         let Ok(resource) = Resource::try_from(selector) else {
             return false;
@@ -1053,6 +1067,30 @@ mod gameplay_tests {
         states::stats::{Attributes, Resources},
     };
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    fn give_cloth_consumes_the_first_authored_stack_and_preserves_priority_in_both_titles() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let items = [6308, 6309, 6310].map(|id| ItemDefinition {
+                id,
+                name: format!("cloth{id}"),
+                ..Default::default()
+            });
+            let data = test_data_with_combat_items(&[], &[], &items).with_game_for_test(game);
+            let mut state = PersistentState::new(game.app_name().into());
+            assert!(state.give_cloth(&data).is_none());
+            state.inventory.add_stack(6310, 4);
+            state.inventory.add_stack(6309, 3);
+            state.inventory.add_stack(6308, 2);
+            assert_eq!(state.give_cloth(&data), Some((0, "cloth6308".into())));
+            assert!(!state.inventory.contains(6308));
+            assert_eq!(state.inventory.quantity(6309), 3);
+            assert_eq!(state.give_cloth(&data), Some((1, "cloth6309".into())));
+            assert_eq!(state.give_cloth(&data), Some((2, "cloth6310".into())));
+            assert!(state.inventory.stacks().is_empty());
+            assert!(state.give_cloth(&data).is_none());
+        }
+    }
 
     #[test]
     fn pal3_encounter_helpers_activate_expire_and_persist() {
