@@ -10680,9 +10680,10 @@ and aging run normally. Zero and negative values do nothing.
 
 Combat applies the steps once at playback setup before task updates,
 using the placed emitter frame and the same CRT stream as regular
-particle simulation. Restarting a playback rearms warm-up (the native
-repeat paths at `0x630ec5` and `0x631119` call the same start loop);
-showing an emitter does not. The warm-up advances neither the effect clock
+particle simulation. Automatic looping replay warms on the prepare
+frame, before the new group's first task tick (native root calls
+`0x630ec5` and `0x631119`, nested call `0x60fd05`).
+Showing an emitter does not rearm it. Warm-up advances neither the effect clock
 nor visibility. An instruction probe executing both the original
 warm-up loop and particle aging produced f32 age bits `0x408ffffc`
 for a 4.5-second warm-up with one live 10-second particle; the probe

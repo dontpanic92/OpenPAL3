@@ -1646,6 +1646,8 @@ impl EftCombatPlayer {
                     if inst.looping {
                         restart_instance(inst);
                         prepare_playback(inst, out.task_random_seed, out.bias_random);
+                        let frame = root_effect_frame(inst);
+                        preroll_particles(inst, &frame, out.task_random_seed);
                     } else {
                         finished_indices.push(inst_idx);
                     }
@@ -2111,6 +2113,37 @@ fn has_persistent_position(kind: &EftObjectKind) -> bool {
     )
 }
 
+fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
+    if let Some(socket) = &inst.attachment_socket {
+        return attachment_world_frame(socket);
+    }
+    let mut frame = Transform::new();
+    frame
+        .translate(&inst.anchor_pos)
+        .rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad)
+        .scale_local(&inst.parent_scale);
+    *frame.matrix()
+}
+
+fn preroll_particles(inst: &mut ActiveEftInstance, world_frame: &Mat44, random_seed: &mut u32) {
+    if !std::mem::take(&mut inst.particle_preroll_pending) || inst.drain.is_some() {
+        return;
+    }
+    for (def, rt) in inst.effect.objects.iter().zip(&mut inst.objects) {
+        if let EftObjectKind::Particle(spec) = &def.kind
+            && spec.pre_render_time > 0.0
+        {
+            let local = particle_emitter_matrix(rt.cur_pos, rt.cur_rot, rt.cur_scale);
+            let frame = Mat44::multiplied(world_frame, &local);
+            let step = f64::from(spec.pre_render_time) * f64::from(0.002_f32);
+            rt.emit_accum = rt.particle_emission.next_gap();
+            for _ in 0..500 {
+                step_emitter(rt, spec, &frame, step, false, random_seed);
+            }
+        }
+    }
+}
+
 fn update_instance(
     inst: &mut ActiveEftInstance,
     dt: f32,
@@ -2125,37 +2158,10 @@ fn update_instance(
     if let Some(drain) = inst.drain.as_mut() {
         drain.elapsed += dt;
     }
-    let world_frame = parent_frame.map_or_else(
-        || {
-            if let Some(socket) = &inst.attachment_socket {
-                return attachment_world_frame(socket);
-            }
-            let mut frame = Transform::new();
-            frame
-                .translate(&inst.anchor_pos)
-                .rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad)
-                .scale_local(&inst.parent_scale);
-            *frame.matrix()
-        },
-        |(_, world)| *world,
-    );
+    let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
 
     // Native setup prerolls initialized emitters before the first task-group tick.
-    if std::mem::take(&mut inst.particle_preroll_pending) && !draining {
-        for (def, rt) in inst.effect.objects.iter().zip(&mut inst.objects) {
-            if let EftObjectKind::Particle(spec) = &def.kind
-                && spec.pre_render_time > 0.0
-            {
-                let local = particle_emitter_matrix(rt.cur_pos, rt.cur_rot, rt.cur_scale);
-                let frame = Mat44::multiplied(&world_frame, &local);
-                let step = f64::from(spec.pre_render_time) * f64::from(0.002_f32);
-                rt.emit_accum = rt.particle_emission.next_gap();
-                for _ in 0..500 {
-                    step_emitter(rt, spec, &frame, step, false, out.task_random_seed);
-                }
-            }
-        }
-    }
+    preroll_particles(inst, &world_frame, out.task_random_seed);
 
     // Reset legacy interpolated channels before applying active tasks, and age
     // any existing `RumpShahdowTask` afterimages on non-Particle objects before
@@ -3098,6 +3104,7 @@ fn update_instance(
                         restart_instance(sub);
                         prepare_playback(sub, out.task_random_seed, out.bias_random);
                         sub.camera_allowed = inst.camera_allowed;
+                        preroll_particles(sub, &object_frame, out.task_random_seed);
                     } else {
                         obj_rt.sub_playing = false;
                     }
@@ -7419,6 +7426,59 @@ mod tests {
         assert_eq!(*random.state(), 0x0029e2c0);
         player.stop_tag("loop");
         assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    fn eft_loop_prerolls_on_the_prepare_frame_for_roots_and_nested_effects() {
+        fn playback(root: &ActiveEftInstance, nested: bool) -> &ActiveEftInstance {
+            if nested {
+                root.objects[0].sub_instance.as_deref().unwrap()
+            } else {
+                root
+            }
+        }
+
+        for nested in [false, true] {
+            let mut player = nested_sub_effect_player();
+            let parent = &mut player.active[0];
+            let child = parent.objects[0].sub_instance.as_deref_mut().unwrap();
+            let definition = Rc::make_mut(&mut child.effect);
+            definition.tasks[0].expect_time = 0.0;
+            definition.objects[0].kind = EftObjectKind::Particle(EftParticle {
+                pre_render_time: 4.5,
+                emit_gap: 10.0,
+                prt_life: 10.0,
+                prt_emit: 1,
+                max_prt: 1,
+                ..Default::default()
+            });
+            if !nested {
+                player.active[0] = *parent.objects[0].sub_instance.take().unwrap();
+                player.active[0].looping = true;
+                player.active[0].tag = Some("target_pick".into());
+            }
+            for _ in 0..3 {
+                player.update(0.0625); // Start, finish, then detach the first task group.
+            }
+            assert!(!playback(&player.active[0], nested).prepared);
+
+            let seed = player.task_random_seed;
+            player.update_tag_anchor("target_pick", Vec3::new(20.0, 0.0, 0.0));
+            player.update(0.0625); // Prepare without ticking or publishing.
+            assert_ne!(player.task_random_seed, seed);
+            let warmed_seed = player.task_random_seed;
+            let replay = playback(&player.active[0], nested);
+            assert_eq!(replay.age, 0.0);
+            assert_eq!(replay.task_clocks[0].elapsed, None);
+            assert!(player.collect_sprites().is_empty());
+            let birth_x = if nested { 25.0 } else { 20.0 };
+            assert_eq!(replay.objects[0].particles[0].pos.x, birth_x);
+
+            player.update_tag_anchor("target_pick", Vec3::new(50.0, 0.0, 0.0));
+            player.update(0.0625);
+            assert_eq!(player.task_random_seed, warmed_seed);
+            assert_eq!(player.collect_sprites()[0].world_pos.x, birth_x);
+        }
     }
 
     #[test]
