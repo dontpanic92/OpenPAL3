@@ -557,25 +557,6 @@ fn prop_str(node: &Pal4Node, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn prop_vec3(node: &Pal4Node, prefix: &str, default: [f32; 3]) -> [f32; 3] {
-    let x = prop_f32(
-        node,
-        &format!("{prefix}_x"),
-        prop_f32(node, &format!("{prefix}_X"), default[0]),
-    );
-    let y = prop_f32(
-        node,
-        &format!("{prefix}_y"),
-        prop_f32(node, &format!("{prefix}_Y"), default[1]),
-    );
-    let z = prop_f32(
-        node,
-        &format!("{prefix}_z"),
-        prop_f32(node, &format!("{prefix}_Z"), default[2]),
-    );
-    [x, y, z]
-}
-
 fn prop_native_rgba_bytes(node: &Pal4Node, prefix: &str, default: u8) -> [u8; 4] {
     ["Red", "Green", "Blue", "Alpha"]
         .map(|channel| prop_native_i32(node, &format!("{prefix}_{channel}"), default as i32) as u8)
@@ -1020,7 +1001,7 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
                         .map(|n| n == "Attr_Task_Track_Position")
                         .unwrap_or(false)
                 })
-                .map(|c| prop_vec3(c, "Attr_Task_Track_Position", [0.0; 3]))
+                .map(|c| prop_native_vec3_lowercase(c, "Attr_Task_Track_Position", 0.0))
                 .collect();
             let track_type = prop_native_i32(node, "Attr_Task_Track_Type", 2);
             let sampled = prop_native_i32(node, "Attr_Task_Track_Sample", 1) > 0;
@@ -3129,6 +3110,34 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn track_task_reads_mixed_control_point_coordinates_in_child_order() {
+        let parameters = node(
+            "TrackTask",
+            vec![integer("Attr_Task_Track_Type", 1)],
+            vec![
+                node(
+                    "Attr_Task_Track_Position",
+                    vec![
+                        integer("Attr_Task_Track_Position_x", -3),
+                        float_prop("Attr_Task_Track_Position_y", 0.5),
+                        float_prop("Attr_Task_Track_Position_Z", 42.0),
+                    ],
+                    vec![],
+                ),
+                node(
+                    "Attr_Task_Track_Position",
+                    vec![integer("Attr_Task_Track_Position_z", 2)],
+                    vec![],
+                ),
+            ],
+        );
+        let EftTaskKind::Track { points, .. } = decode_task(0, &parameters).kind else {
+            panic!("expected a TrackTask");
+        };
+        assert_eq!(points, [[-3.0, 0.5, 0.0], [0.0, 0.0, 2.0]]);
     }
 
     #[test]

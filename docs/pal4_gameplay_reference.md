@@ -8043,6 +8043,12 @@ in eight EFTs explicitly set durations (0.2–20 seconds) and types
 spline, autoface, and runtime handling of short or nonpositive
 durations remain separate from decoding.
 
+Targeted emulation of the control-point reader (`0x00624662..0x006246f7`)
+substituted only property lookup on a supplied point child. The three
+coordinates accept signed integers and floats, default independently
+to zero, and use exact lowercase suffixes. The typed decoder now
+feeds those values to the existing spline and playback code.
+
 Track sampling defaults on and requires a positive integer
 `Attr_Task_Track_Sample`; `Attr_Task_Track_Min_Time` defaults to zero.
 Native Start (`0x00624a90`) transforms the task's point array by the
