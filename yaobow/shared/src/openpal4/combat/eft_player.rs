@@ -1467,17 +1467,21 @@ impl EftCombatPlayer {
                 }
                 EftObjectKind::Billboard(b) => {
                     let cap = 1 + rump_capacity();
-                    let ent = build_eft_quad_entity_with_fallback(
+                    #[cfg(not(vita))]
+                    let entity = Some(build_eft_quad_entity(
                         loader,
                         scene,
                         &b.texture,
+                        load_billboard_texture(loader, &b.texture),
                         b.alpha_blend,
                         cap,
                         false,
                         CullMode::None,
                         true,
-                    );
-                    (ent, cap)
+                    ));
+                    #[cfg(vita)]
+                    let entity = None;
+                    (entity, cap)
                 }
                 EftObjectKind::Cylinder(c) => {
                     let segments = cylinder_quad_count(c);
@@ -3986,6 +3990,22 @@ fn resolve_eft_texture(
 ) -> Option<(std::sync::Arc<radiance::rendering::TextureDef>, (u32, u32))> {
     try_load_eft_texture(loader, "/gamedata/effect/tex", texture_rel)
         .or_else(|| try_load_eft_texture(loader, "/gamedata/effect/Effect/tex", texture_rel))
+}
+
+#[cfg(not(vita))]
+fn load_billboard_texture(
+    loader: &AssetLoader,
+    texture_rel: &str,
+) -> std::sync::Arc<radiance::rendering::TextureDef> {
+    resolve_eft_texture(loader, texture_rel).map_or_else(
+        || {
+            // A white sample preserves vertex color like the native untextured material.
+            TextureStore::get_or_update_straight("pal4-combat:eft_billboard_untextured", || {
+                Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
+            })
+        },
+        |(texture, _)| texture,
+    )
 }
 
 fn load_eft_texture_with_dims(
@@ -10203,6 +10223,43 @@ mod tests {
         player.active[0].objects[0].base_rot = Vec3::new(0.0, 10.0, 0.0);
         player.active[0].objects[0].cur_rot = Vec3::new(0.0, 10.0, 0.0);
         player
+    }
+
+    #[cfg(not(vita))]
+    #[test]
+    #[ignore = "requires extracted original Billboard assets; set PAL4_ASSET_ROOT"]
+    fn eft_billboard_uses_shipped_texture_or_untextured_material() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        fn find_texture<'a>(effect: &'a EftEffect, needle: &str) -> Option<&'a str> {
+            effect.objects.iter().find_map(|object| match &object.kind {
+                EftObjectKind::Billboard(spec) if spec.texture.contains(needle) => {
+                    Some(spec.texture.as_str())
+                }
+                EftObjectKind::SubEffect(sub) => find_texture(sub.effect.as_ref()?, needle),
+                _ => None,
+            })
+        }
+
+        let dir =
+            Path::new(&std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&dir)),
+        );
+        let texture = load_billboard_texture(&loader, "missing-billboard.dds");
+        texture.with_image(|image| {
+            let image = image.unwrap();
+            assert_eq!(image.dimensions(), (1, 1));
+            assert_eq!(image.get_pixel(0, 0).0, [255; 4]);
+        });
+
+        let resolved = loader.load_effect_script("CA43").unwrap();
+        let texture = load_billboard_texture(
+            &loader,
+            find_texture(&resolved, "FlareBrightOrange2.1").unwrap(),
+        );
+        assert!(texture.name().ends_with("FlareBrightOrange2.1.dds"));
     }
 
     #[test]

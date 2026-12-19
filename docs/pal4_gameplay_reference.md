@@ -8399,6 +8399,19 @@ confirmed that RGBA defaults to white and keeps the low byte of each
 converted integer, and that additive blend and render-last default on and
 require a positive converted integer.
 
+The Billboard constructor tries two texture lookups (`0x00604e48` and
+`0x00604e6f`) and then builds its quad even if both return null. A
+native instruction probe through `0x006476b0` substituted material
+allocation and stopped at geometry allocation. Both branches requested
+four vertices and two triangles; only a resolved texture called the
+material texture setter. Combat now resolves Billboard textures in both
+effect texture directories and uses an opaque white sample when neither
+has the texture, preserving vertex color without an artificial glow.
+The local 499-EFT corpus has one unresolved distinct Billboard texture
+property across `H_B14_X02`, `H_XS011` and `H_XS018`. The regression checks
+a missing texture and the shipped `CA43` texture. This
+does not change the texture policy for other object classes.
+
 Billboards and SequenceAnim share this frame writer. It uses
 `inverse(object_world) * object_local` in native row-vector order to
 remove the parent frame from the facing directions, then normalizes
