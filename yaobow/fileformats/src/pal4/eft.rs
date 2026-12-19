@@ -779,15 +779,20 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             position: prop_vec3(node, "Attr_StripSystem_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_StripSystem_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_StripSystem_Scale", [1.0; 3]),
-            width: prop_f32(node, "Attr_StripSystem_Width", 10.0),
-            life: prop_f32(node, "Attr_StripSystem_Life", 0.0),
+            width: prop_native_f32(node, "Attr_StripSystem_Width", 0.0),
+            life: prop_native_f32(node, "Attr_StripSystem_Life", 0.0),
             sample_ends_only: prop_positive_flag(node, "Attr_StripSystem_Sample"),
             fps: node
                 .get_property_by_name("Attr_StripSystem_Fps")
                 .and_then(|p| p.i32().or_else(|| p.f32().map(|value| value as i32)))
                 .unwrap_or_default() as u32,
-            color_rgba: prop_rgba(node, "Attr_StripSystem_Color", [255, 255, 255, 255]),
-            alpha_blend: prop_i32(node, "Attr_StripSystem_AlphaBlend", 1) != 0,
+            color_rgba: [
+                prop_native_i32(node, "Attr_StripSystem_Color_Red", 255) as u8,
+                prop_native_i32(node, "Attr_StripSystem_Color_Green", 255) as u8,
+                prop_native_i32(node, "Attr_StripSystem_Color_Blue", 255) as u8,
+                prop_native_i32(node, "Attr_StripSystem_Color_Alpha", 255) as u8,
+            ],
+            alpha_blend: prop_positive_flag(node, "Attr_StripSystem_AlphaBlend"),
         }),
         "SequnceAnimObject" => EftObjectKind::SequenceAnim(EftSequenceAnim {
             texture: prop_str(node, "Attr_SequenceAnim_Texture"),
@@ -2561,6 +2566,42 @@ mod tests {
         // wait_mode == 1 waits 0.25s after predecessor (end=2.5) -> start=2.75
         assert!((sched[1].start_time - 2.75).abs() < 1e-5);
         assert!((sched[2].start_time - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn dynamic_strip_matches_native_dimension_color_and_blend_defaults() {
+        for (properties, dimensions, rgba, additive) in [
+            (vec![], [0.0, 0.0], [255; 4], false),
+            (
+                vec![
+                    integer("Attr_StripSystem_Width", 7),
+                    integer("Attr_StripSystem_Life", 2),
+                    integer("Attr_StripSystem_Color_Red", -1),
+                    integer("Attr_StripSystem_Color_Green", 257),
+                    integer("Attr_StripSystem_Color_Blue", 384),
+                    float_prop("Attr_StripSystem_Color_Alpha", 511.5),
+                    integer("Attr_StripSystem_AlphaBlend", -1),
+                ],
+                [7.0, 2.0],
+                [255, 1, 128, 255],
+                false,
+            ),
+            (
+                vec![float_prop("Attr_StripSystem_AlphaBlend", 1.9)],
+                [0.0, 0.0],
+                [255; 4],
+                true,
+            ),
+        ] {
+            let EftObjectKind::DynamicStrip(spec) =
+                decode_oxn_object(&node("DynamicStripObject", properties, vec![])).kind
+            else {
+                panic!("expected a DynamicStrip object");
+            };
+            assert_eq!([spec.width, spec.life], dimensions);
+            assert_eq!(spec.color_rgba, rgba);
+            assert_eq!(spec.alpha_blend, additive);
+        }
     }
 
     #[test]

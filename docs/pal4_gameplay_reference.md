@@ -9436,6 +9436,16 @@ advances the history for a missing texture. All 27 distinct texture
 references in the 476 shipped DynamicStrip objects resolve in the
 extracted texture tree. The separate weapon HEF path is unchanged.
 
+The standard reader defaults width and life to zero and accepts numeric
+integer properties for both (`0x0060de45..0x0060deaf`). Additive blending
+requires a positive integer conversion and defaults off (`0x0060de1c`).
+The four color channels default to 255 and keep the low byte of the
+converted value (`0x0060e053..0x0060e107`). An emulated reader with only
+property lookup substituted verified these defaults, integer dimensions,
+signed and fractional blend flags, and wrapped color bytes. All 476
+shipped records explicitly author these fields with values unchanged
+by the correction.
+
 The DynamicStrip
 frame adapter (`0x649450`) also saturates negative local scale axes
 to zero before X/Y/Z rotation and translation. An instruction probe
