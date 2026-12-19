@@ -932,15 +932,15 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             is_absolute_target: prop_i32(node, "Attr_Task_Position_Result", 0) > 0,
         },
         "RotateTask" => EftTaskKind::Rotate {
-            angle: prop_vec3(node, "Attr_Task_Rotate", [0.0; 3]),
-            add_velocity: prop_i32(node, "Attr_Add_Vel", 0) > 0,
-            end_velocity: prop_vec3(node, "Attr_Add_Vel", [0.0; 3]),
+            angle: prop_native_vec3_lowercase(node, "Attr_Task_Rotate", 0.0),
+            add_velocity: prop_positive_flag(node, "Attr_Add_Vel"),
+            end_velocity: prop_native_vec3_lowercase(node, "Attr_Add_Vel", 0.0),
             locked_look_at: prop_positive_flag(node, "Attr_Task_Rotate_LockedLookAt"),
-            rollback: prop_i32(node, "Attr_Task_Rotate_Rollback", 0) != 0,
-            time_bias: prop_f32(node, "Attr_Task_Rotate_Time_Bias", 0.0),
-            interval: prop_f32(node, "Attr_Time_Interval", 0.0),
-            interval2: prop_f32(node, "Attr_Time_Interval2", 0.0),
-            is_absolute_target: prop_i32(node, "Attr_Task_Rotate_Result", 0) > 0,
+            rollback: prop_positive_flag(node, "Attr_Task_Rotate_Rollback"),
+            time_bias: prop_native_f32(node, "Attr_Task_Rotate_Time_Bias", 0.0),
+            interval: prop_native_f32(node, "Attr_Time_Interval", 0.0),
+            interval2: prop_native_f32(node, "Attr_Time_Interval2", 0.0),
+            is_absolute_target: prop_positive_flag(node, "Attr_Task_Rotate_Result"),
         },
         "ScaleTask" => EftTaskKind::Scale {
             scale: prop_native_vec3_lowercase(node, "Attr_Task_Scale", 0.0),
@@ -2142,32 +2142,21 @@ mod tests {
     }
 
     #[test]
-    fn decode_preserves_rotation_acceleration_and_rollback_parameters() {
+    fn decode_rotate_reads_mixed_values_and_positive_converted_flags() {
         let parameters = node(
             "RotateTask",
             vec![
-                integer("Attr_Add_Vel", 1),
-                integer("Attr_Task_Rotate_Rollback", 1),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Task_Rotate_y".into(),
-                    value: 500.0,
-                }),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Add_Vel_y".into(),
-                    value: 1000.0,
-                }),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Task_Rotate_Time_Bias".into(),
-                    value: 0.25,
-                }),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Time_Interval".into(),
-                    value: 2.0,
-                }),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Time_Interval2".into(),
-                    value: 1.0,
-                }),
+                float_prop("Attr_Add_Vel", 1.75),
+                integer("Attr_Task_Rotate_Rollback", -1),
+                float_prop("Attr_Task_Rotate_Result", 1.75),
+                integer("Attr_Task_Rotate_y", 500),
+                float_prop("Attr_Task_Rotate_Z", 99.0),
+                integer("Attr_Add_Vel_x", -5),
+                float_prop("Attr_Add_Vel_y", 1000.25),
+                float_prop("Attr_Add_Vel_Z", 99.0),
+                integer("Attr_Task_Rotate_Time_Bias", -2),
+                float_prop("Attr_Time_Interval", 0.25),
+                integer("Attr_Time_Interval2", 3),
             ],
             vec![],
         );
@@ -2180,15 +2169,16 @@ mod tests {
             time_bias,
             interval,
             interval2,
+            is_absolute_target,
             ..
         } = decode_task(0, &parsed.root).kind
         else {
             panic!("expected rotation task");
         };
-        assert!(add_velocity && rollback);
+        assert!(add_velocity && !rollback && is_absolute_target);
         assert_eq!(angle, [0.0, 500.0, 0.0]);
-        assert_eq!(end_velocity, [0.0, 1000.0, 0.0]);
-        assert_eq!((time_bias, interval, interval2), (0.25, 2.0, 1.0));
+        assert_eq!(end_velocity, [-5.0, 1000.25, 0.0]);
+        assert_eq!((time_bias, interval, interval2), (-2.0, 0.25, 3.0));
     }
 
     #[test]

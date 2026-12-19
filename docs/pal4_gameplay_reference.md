@@ -8308,6 +8308,14 @@ Reader `0x00620710` maps `Attr_Add_Vel` to `+0x49` and its XYZ vector
 at `+0x50..+0x58`. Rollback, time bias and the two holds are stored at
 `+0x84`, `+0x90`, `+0x98` and `+0xa4`, respectively.
 
+Targeted emulation substituting property lookup confirmed the RotateTask
+reader accepts signed integers and floats for both vectors and timing
+fields, with zero defaults and exact lowercase axis suffixes.
+Result, Add_Vel, Rollback and LockedLookAt test positivity after integer
+conversion; the end-velocity vector is read even if Add_Vel is off.
+The typed decoder matches these reads without changing runtime adapters
+or shared predecessor timing.
+
 Start `0x00620a00` captures the current rotation at `+0xac..+0xb4`.
 Target mode computes `(primary_rotation - captured_rotation) / duration`;
 velocity mode starts with the primary vector as angular velocity.
