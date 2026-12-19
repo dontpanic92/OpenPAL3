@@ -53,7 +53,7 @@ impl RenderingComponent {
         &self.objects
     }
 
-    /// Orders participating transparent draws by pass and registration, not depth.
+    /// Places participating draws in the ordered effect pass, preserving their material.
     pub fn set_transparent_order(&self, index: usize, order: (u8, u64)) {
         assert!(index < self.objects.len());
         let mut orders = self.transparent_order.borrow_mut();

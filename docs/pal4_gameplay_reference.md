@@ -9834,15 +9834,14 @@ An emulated append and draw pass substituted the allocator and draw
 callbacks. In both the ordinary Strip list and the shared final list,
 it produced `source → unrelated source → slot 0 → slot 1` for objects
 registered in that sequence, then confirmed the class-pass order
-above. Yaobow's Billboard, SequenceAnim, Strip, and Cylinder draws use a Vulkan
-pass/registration key. The source receives its key during instance
+above. Yaobow's Clump, Billboard, SequenceAnim, Strip, and Cylinder
+draws use a Vulkan pass/registration key. The source receives its key during instance
 construction; the copies receive theirs at task Start and retain them
 as the samples recycle. Regressions verify that other classes can draw
 between a trail's source and copies in the shared final list without
 changing the depth sort for ordinary scene transparency.
 Ordering for the remaining classes and registration timing on nested
-group transitions remain open. Independent Clump entities still use
-Vulkan's transparent distance sort.
+group transitions remain open.
 
 Cylinder's constructor calls the common initializer, which clears
 the final-list byte at `+0x08` (`0x0060b1ef`, `0x0063cf30`). Its
@@ -9852,6 +9851,17 @@ manager `+0x8c` (`0x0062f7d8`) and is drawn immediately after Strip
 (`0x00631828..0x00631863`). Yaobow keeps each captured ring in that
 ordinary EFT pass, with a draw key assigned at task Start. The same
 fog-disabled material is used for the source ring and its copies.
+
+Clump also uses the common final-list getter and zero-initializing
+constructor (`0x0084b3a8`, `0x00608130`, `0x0063cf30`). The ordinary
+Clump list registers at manager `+0xa4` (`0x0062f744`) and is the
+first list drawn (`0x00631770`). Its virtual draw `0x00609df0` submits
+the model, not a single geometry subset. Yaobow assigns one
+registration to every draw of a model instance, preserving its
+material blend and depth state while moving even opaque or cutout
+subsets into the ordered, fog-disabled EFT pass. The shipped Clump
+test checks that pooled source and copy draws get fresh registrations
+when reused.
 
 ### EFT SequenceAnim atlas playback
 

@@ -3374,7 +3374,33 @@ fn check_actor_alpha(
     let mut component = RenderingComponent::new();
     component.push_render_object(RenderObjectHandle::from_vulkan(fading.clone()));
     component.push_render_object(RenderObjectHandle::from_vulkan(sibling.clone()));
+    if color_override && blend == BlendMode::AlphaTest {
+        component.set_transparent_order(0, (0, 0));
+    }
     entity.set_rendering_component(Some(Rc::new(component)));
+    if color_override && blend == BlendMode::AlphaTest {
+        use crate::{math::Transform, scene::Camera};
+
+        let mut camera = Camera::new();
+        camera.set_orthographic(2.0);
+        camera.set_clip_planes(0.1, 10.0);
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., -2.));
+        entity.update_world_transform(&Transform::new());
+        let mut scratch = super::super::culling::FrameScratch::new();
+        scratch.bucketize_visible(&[entity.clone()], &camera, None);
+        assert_eq!(scratch.cutout.len(), 1);
+        assert!(Rc::ptr_eq(&scratch.cutout[0], &sibling));
+        assert_eq!(scratch.transparent_ordered.len(), 1);
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 0.));
+        entity.update_world_transform(&Transform::new());
+    }
     let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
     per_frame.set_lighting([1.; 3], &[]);
     let ubo =

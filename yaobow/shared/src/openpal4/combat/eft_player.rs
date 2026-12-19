@@ -1572,6 +1572,9 @@ impl EftCombatPlayer {
                 model
             });
             let mut rump = EftRumpTrail::default();
+            if let Some(entity) = &entity {
+                set_clump_draw_order(entity, take_eft_draw_order(&mut self.next_draw_order));
+            }
             if let EftObjectKind::Clump(c) = &obj.kind
                 && clump_color.is_some()
             {
@@ -1913,6 +1916,8 @@ impl EftCombatPlayer {
         }
         let entity = loader.load_effect_clump_rel(file_name)?;
         entity.set_visible(false);
+        // Register model draws even if the scene defers adding the entity.
+        entity.load();
         scene.add_entity(entity.clone());
         let idx = pool.len();
         pool.push((entity.clone(), true));
@@ -3050,19 +3055,26 @@ fn update_instance(
                 {
                     if just_started || just_completed {
                         obj_rt.rump.reset();
-                        if just_started
-                            && let Some(pass) = eft_draw_pass(kind)
-                            && let Some(rc) = obj_rt
-                                .quad_entity
-                                .as_ref()
-                                .and_then(|e| e.get_rendering_component())
-                        {
-                            register_eft_draws(
-                                &rc,
-                                pass,
-                                1..rc.render_objects().len(),
-                                out.next_draw_order,
-                            );
+                        if just_started {
+                            if let Some(pass) = eft_draw_pass(kind)
+                                && let Some(rc) = obj_rt
+                                    .quad_entity
+                                    .as_ref()
+                                    .and_then(|e| e.get_rendering_component())
+                            {
+                                register_eft_draws(
+                                    &rc,
+                                    pass,
+                                    1..rc.render_objects().len(),
+                                    out.next_draw_order,
+                                );
+                            }
+                            for copy in &obj_rt.rump.clumps {
+                                set_clump_draw_order(
+                                    &copy.entity,
+                                    take_eft_draw_order(out.next_draw_order),
+                                );
+                            }
                         }
                     } else if active_window {
                         let frame = || {
@@ -4392,8 +4404,25 @@ fn register_eft_draws(
     next_order: &mut u64,
 ) {
     for index in draws {
-        rendering.set_transparent_order(index, (pass, *next_order));
-        *next_order += 1;
+        rendering.set_transparent_order(index, (pass, take_eft_draw_order(next_order)));
+    }
+}
+
+fn take_eft_draw_order(next_order: &mut u64) -> u64 {
+    let order = *next_order;
+    *next_order += 1;
+    order
+}
+
+fn set_clump_draw_order(entity: &ComRc<IEntity>, order: u64) {
+    const CLUMP_PASS: u8 = 0;
+    if let Some(rendering) = entity.get_rendering_component() {
+        for index in 0..rendering.render_objects().len() {
+            rendering.set_transparent_order(index, (CLUMP_PASS, order));
+        }
+    }
+    for child in entity.children() {
+        set_clump_draw_order(&child, order);
     }
 }
 
@@ -9511,6 +9540,13 @@ mod tests {
                 .or_else(|| entity.children().iter().find_map(mesh_tint))
         }
 
+        fn mesh_order(entity: &ComRc<IEntity>) -> Option<(u8, u64)> {
+            entity
+                .get_rendering_component()
+                .and_then(|c| c.transparent_order(0))
+                .or_else(|| entity.children().iter().find_map(mesh_order))
+        }
+
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect");
         let loader = eft_fixture_loader(
@@ -9557,8 +9593,12 @@ mod tests {
         assert_eq!(object.rump.clumps.len(), 8);
         let source = object.entity.as_ref().unwrap().clone();
         let copy = object.rump.clumps[7].entity.clone();
+        let source_order = mesh_order(&source).unwrap();
+        assert_eq!(mesh_order(&copy), None);
         player.active.push(instance);
         player.update(0.0);
+        let copy_order = mesh_order(&copy).unwrap();
+        assert_eq!(copy_order, (source_order.0, source_order.1 + 8));
         player.update(0.0625);
         assert!(copy.visible());
         assert_eq!(mesh_tint(&copy), Some([53, 73, 253, 87]));
@@ -9580,11 +9620,20 @@ mod tests {
         let retired = player.active.pop().unwrap();
         player.release_instance(retired);
         assert_eq!(mesh_tint(&copy), None);
-        let replay = player.build_instance(
+        let mut replay = player.build_instance(
             None, effect, anchor, anchor, 0.0, scale, false, false, &scene, &loader, 0, false,
         );
         assert_eq!(player.rump_clump_pool["HY\\SJ\\SJ"].len(), 8);
         assert!(!replay.objects[0].rump.clumps[7].entity.visible());
+        let replay_source_order = mesh_order(replay.objects[0].entity.as_ref().unwrap()).unwrap();
+        assert!(replay_source_order > copy_order);
+        replay.age = task.wait_time;
+        player.active.push(replay);
+        player.update(0.0);
+        assert_eq!(
+            mesh_order(&copy),
+            Some((replay_source_order.0, replay_source_order.1 + 8))
+        );
     }
 
     #[test]

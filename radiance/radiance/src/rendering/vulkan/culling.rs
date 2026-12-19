@@ -218,6 +218,23 @@ impl FrameScratch {
                 let instance = PerInstanceUniformBuffer::with_crown(&world, crown, tree_lod)
                     .with_tree_wind(wind);
                 let blend = material.key().blend;
+                let order = rendering.transparent_order(ro_idx);
+                if order.is_some() {
+                    if visible {
+                        self.visible_for_prepare.push((vro.clone(), instance));
+                        self.transparent.push((
+                            TransparentDrawKey {
+                                render_last: true,
+                                order,
+                                distance_sq: 0.0,
+                                entity: entity_idx,
+                                object: ro_idx,
+                            },
+                            vro.clone(),
+                        ));
+                    }
+                    continue;
+                }
                 if shadows_enabled {
                     let candidates = match blend {
                         BlendMode::Opaque => (!material.params().fog_exempt)
@@ -284,7 +301,7 @@ impl FrameScratch {
                             TransparentDrawKey {
                                 depth_writing: material.key().depth == DepthMode::TestWriteLessEqual,
                                 render_last: material.params().render_last,
-                                order: rendering.transparent_order(ro_idx),
+                                order: None,
                                 distance_sq: dist_sq,
                                 entity: entity_idx,
                                 object: ro_idx,
