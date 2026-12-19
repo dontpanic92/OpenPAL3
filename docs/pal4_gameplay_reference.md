@@ -9858,6 +9858,13 @@ the `Attr_Task_Position_Pos_Bias_{x,y,z}` and
 these values. Combat playback applies the sampled absolute destination
 and supports facing rotation on EffectObjects and Clumps.
 
+Targeted emulation of the reader substituted property lookup and returned
+zero from bias sampling while recording its inputs. This confirmed exact
+lowercase axis keys, zero defaults, signed integer/float conversion for
+the vectors and timing fields, and positivity after integer conversion
+for Result, Face_Target, Add_Vel and Rollback. The typed decoder now
+matches these reads; bias sampling and task phase behavior are unchanged.
+
 The reader samples position bias on X/Y/Z only in absolute mode and
 rotation bias on X/Y/Z regardless of mode or facing. It uses
 `0x0063c160` with bounds `[-bias, bias]`, even for zero-width axes.

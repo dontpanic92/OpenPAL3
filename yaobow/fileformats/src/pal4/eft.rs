@@ -916,20 +916,24 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         "ShowobjTask" => EftTaskKind::ShowObj,
         "HideobjTask" => EftTaskKind::HideObj,
         "PositionTask" => EftTaskKind::Position {
-            target: prop_vec3(node, "Attr_Task_Position", [0.0; 3]),
+            target: prop_native_vec3_lowercase(node, "Attr_Task_Position", 0.0),
             end_velocity: prop_positive_flag(node, "Attr_Add_Vel")
-                .then(|| prop_vec3(node, "Attr_Add_Vel", [0.0; 3])),
+                .then(|| prop_native_vec3_lowercase(node, "Attr_Add_Vel", 0.0)),
             modifiers: EftPositionModifiers {
                 face_target: prop_positive_flag(node, "Attr_Task_Position_Face_Target"),
-                fixed_rotation: prop_vec3(node, "Attr_Task_Position_Rot_Fixed", [0.0; 3]),
-                position_bias: prop_vec3(node, "Attr_Task_Position_Pos_Bias", [0.0; 3]),
-                rotation_bias: prop_vec3(node, "Attr_Task_Position_Rot_Bias", [0.0; 3]),
+                fixed_rotation: prop_native_vec3_lowercase(
+                    node,
+                    "Attr_Task_Position_Rot_Fixed",
+                    0.0,
+                ),
+                position_bias: prop_native_vec3_lowercase(node, "Attr_Task_Position_Pos_Bias", 0.0),
+                rotation_bias: prop_native_vec3_lowercase(node, "Attr_Task_Position_Rot_Bias", 0.0),
             },
             rollback: prop_positive_flag(node, "Attr_Task_Position_Rollback"),
-            time_bias: prop_f32(node, "Attr_Task_Position_Time_Bias", 0.0),
-            interval: prop_f32(node, "Attr_Time_Interval", 0.0),
-            interval2: prop_f32(node, "Attr_Time_Interval2", 0.0),
-            is_absolute_target: prop_i32(node, "Attr_Task_Position_Result", 0) > 0,
+            time_bias: prop_native_f32(node, "Attr_Task_Position_Time_Bias", 0.0),
+            interval: prop_native_f32(node, "Attr_Time_Interval", 0.0),
+            interval2: prop_native_f32(node, "Attr_Time_Interval2", 0.0),
+            is_absolute_target: prop_positive_flag(node, "Attr_Task_Position_Result"),
         },
         "RotateTask" => EftTaskKind::Rotate {
             angle: prop_native_vec3_lowercase(node, "Attr_Task_Rotate", 0.0),
@@ -3563,32 +3567,49 @@ mod tests {
     }
 
     #[test]
-    fn decodes_position_modifiers_and_disables_negative_flags() {
-        for (flag, enabled) in [(2, true), (-1, false)] {
+    fn decode_position_reads_mixed_values_and_positive_converted_flags() {
+        for (flag, enabled) in [(1.75, true), (0.75, false), (-1.0, false)] {
             let task = decode_task(
                 0,
                 &node(
                     "PositionTask",
                     vec![
-                        integer("Attr_Task_Position_Face_Target", flag),
-                        integer("Attr_Task_Position_Rollback", flag),
-                        float_prop("Attr_Task_Position_Rot_Fixed_x", 45.0),
-                        float_prop("Attr_Task_Position_Pos_Bias_y", -3.0),
+                        float_prop("Attr_Task_Position_Face_Target", flag),
+                        float_prop("Attr_Task_Position_Rollback", flag),
+                        float_prop("Attr_Task_Position_Result", flag),
+                        float_prop("Attr_Add_Vel", flag),
+                        integer("Attr_Task_Position_x", -5),
+                        float_prop("Attr_Task_Position_Y", 99.0),
+                        integer("Attr_Add_Vel_z", -8),
+                        integer("Attr_Task_Position_Rot_Fixed_x", 45),
+                        integer("Attr_Task_Position_Pos_Bias_y", -3),
                         float_prop("Attr_Task_Position_Rot_Bias_z", 12.0),
+                        integer("Attr_Task_Position_Time_Bias", -2),
+                        float_prop("Attr_Time_Interval", 0.25),
+                        integer("Attr_Time_Interval2", 3),
                     ],
                     vec![],
                 ),
             );
             let EftTaskKind::Position {
+                target,
+                end_velocity,
                 modifiers,
                 rollback,
-                ..
+                time_bias,
+                interval,
+                interval2,
+                is_absolute_target,
             } = task.kind
             else {
                 panic!("expected a Position task");
             };
             assert_eq!(modifiers.face_target, enabled);
             assert_eq!(rollback, enabled);
+            assert_eq!(is_absolute_target, enabled);
+            assert_eq!(target, [-5.0, 0.0, 0.0]);
+            assert_eq!(end_velocity, enabled.then_some([0.0, 0.0, -8.0]));
+            assert_eq!((time_bias, interval, interval2), (-2.0, 0.25, 3.0));
             assert_eq!(modifiers.fixed_rotation, [45.0, 0.0, 0.0]);
             assert_eq!(modifiers.position_bias, [0.0, -3.0, 0.0]);
             assert_eq!(modifiers.rotation_bias, [0.0, 0.0, 12.0]);
