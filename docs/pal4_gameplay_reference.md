@@ -10139,6 +10139,27 @@ probe with graphics allocation substituted captured the four
 vertices, two triangles, flipped UVs and cull-state values. Combat
 uses that winding and origin without clamping dimensions. The corpus
 has 100 bottom-anchored definitions, six flipped and 23 back-culled.
+
+The cylindrical Strip creator is separate from `CylinderObject`.
+Its centerline builder (`0x006482c0`) emits `borders * loops` points:
+the angle starts at zero for each turn and steps by `2*pi / borders`,
+while Y advances by `height / loops / borders` before each point, without
+resetting between turns. Radius interpolates from bottom to top at the
+current Y. The mesh writer (`0x00647ee0`) puts a pair of vertices at
+`Y +/- width/2` on each point and connects adjacent pairs only, with no
+extra endpoint or closing segment. UVs progress from 0 to 1 across the
+entire centerline and are transposed by `FlipUV`. The straight creator's
+center and cull controls do not apply. The cylindrical constructor caps
+the initial alpha byte at 254 (`0x00618805..0x0061881c`).
+
+Offline native execution with the graphics allocation substituted
+captured positions, UVs, and winding for a two-turn tapered ribbon.
+The writer rejected nonpositive width and fewer than two points.
+Combat matches the native geometry and rejects oversized ribbons rather
+than reducing their authored counts. All 1,442 shipped definitions
+explicitly disable the cylinder creator, so the regression uses native
+captures from synthetic inputs.
+
 The one authored straight-atlas strip (`H_B06_X02.1`) uses the same
 quad with a rotating UV rectangle. Its `renying.1.dds` is 256 by 256
 with 64-by-64 cells at 10 fps. Initialization (`0x0061860c`) starts

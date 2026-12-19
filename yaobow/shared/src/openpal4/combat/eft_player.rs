@@ -669,7 +669,9 @@ fn eft_initial_color(kind: &EftObjectKind) -> [f32; 4] {
         EftObjectKind::Thunder(th) => th.color_rgba,
         _ => [255; 4],
     };
-    if matches!(kind, EftObjectKind::Clump(_) | EftObjectKind::Cylinder(_)) {
+    if matches!(kind, EftObjectKind::Clump(_) | EftObjectKind::Cylinder(_))
+        || matches!(kind, EftObjectKind::Strip(s) if s.cylinder_creator)
+    {
         color[3] = color[3].min(254);
     }
     rgba_u8_to_f32(color)
@@ -4497,14 +4499,44 @@ fn update_cylinder_quad_mesh(
 
 fn strip_quad_count(spec: &EftStrip) -> usize {
     if spec.cylinder_creator {
-        let borders = (spec.cylinder_border_count as usize).clamp(4, 24);
-        let loops = (spec.cylinder_loop_count as usize).clamp(1, 3);
-        (borders * loops).min(48)
+        let points = i64::from(spec.cylinder_border_count) * i64::from(spec.cylinder_loop_count);
+        // Reject oversized geometry rather than changing the authored spiral.
+        if spec.width > 0.0
+            && spec.cylinder_border_count > 0
+            && spec.cylinder_loop_count > 0
+            && (2..=32_768).contains(&points)
+        {
+            points as usize - 1
+        } else {
+            0
+        }
     } else if !spec.straight_creator {
         0
     } else {
         1
     }
+}
+
+fn cylinder_strip_points(spec: &EftStrip, segments: usize) -> impl Iterator<Item = Vec3> {
+    let borders = spec.cylinder_border_count as usize;
+    let tau = f64::from(std::f32::consts::TAU);
+    let angular_step = (tau / borders as f64) as f32;
+    let vertical_step =
+        (f64::from(spec.height) / f64::from(spec.cylinder_loop_count) / borders as f64) as f32;
+    let slope = ((f64::from(spec.cylinder_top_radius) - f64::from(spec.cylinder_bottom_radius))
+        / f64::from(spec.height)) as f32;
+    let mut y = 0.0_f32;
+    (0..=segments).map(move |i| {
+        let angle = (f64::from(angular_step) * (i % borders) as f64) as f32;
+        let (sin, cos) = f64::from(angle).sin_cos();
+        y += vertical_step;
+        let radius = f64::from(spec.cylinder_bottom_radius) + f64::from(slope) * f64::from(y);
+        Vec3::new(
+            (radius * f64::from(cos as f32)) as f32,
+            y,
+            (radius * f64::from(sin as f32)) as f32,
+        )
+    })
 }
 
 const MAX_QUAD_RUMP_COPIES: usize = 128;
@@ -4774,7 +4806,15 @@ fn update_strip_quad_mesh(
     clones: &[EftRumpSample],
 ) {
     let show_source = visible;
-    if capacity == 0 || (!show_source && !clones.iter().any(|sample| sample.argb >> 24 != 0)) {
+    let spiral_segments = if spec.cylinder_creator {
+        strip_quad_count(spec)
+    } else {
+        0
+    };
+    if capacity == 0
+        || (spec.cylinder_creator && spiral_segments == 0)
+        || (!show_source && !clones.iter().any(|sample| sample.argb >> 24 != 0))
+    {
         entity.set_visible(false);
         return;
     }
@@ -4834,30 +4874,19 @@ fn update_strip_quad_mesh(
         }
     } else {
         ro.as_dyn().update_vertices(&|mut vb| {
-            let borders = (spec.cylinder_border_count as usize).clamp(4, 24);
-            let loops = (spec.cylinder_loop_count as usize).clamp(1, 3);
-            let total = (borders * loops).min(capacity);
-            let b_rad = spec.cylinder_bottom_radius.clamp(0.5, 220.0);
-            let t_rad = spec.cylinder_top_radius.clamp(0.5, 220.0);
-            let h = spec.height.clamp(1.0, 320.0);
-            let step = (std::f32::consts::TAU * loops as f32) / total.max(1) as f32;
-            for i in 0..capacity {
-                if i >= total {
-                    clear_quad_vertices(&mut vb, i);
-                    continue;
-                }
-                let t0 = i as f32 / total as f32;
-                let t1 = (i + 1) as f32 / total as f32;
-                let a0 = i as f32 * step;
-                let a1 = (i + 1) as f32 * step;
-                let (s0, c0) = a0.sin_cos();
-                let (s1, c1) = a1.sin_cos();
+            let half_width = spec.width * 0.5;
+            let mut points = cylinder_strip_points(spec, spiral_segments);
+            let mut start = points.next().unwrap();
+            for (i, end) in points.take(capacity).enumerate() {
+                let t0 = i as f32 / spiral_segments as f32;
+                let t1 = (i + 1) as f32 / spiral_segments as f32;
                 let local_corners = [
-                    Vec3::new(c0 * t_rad, h, s0 * t_rad),
-                    Vec3::new(c1 * t_rad, h, s1 * t_rad),
-                    Vec3::new(c0 * b_rad, 0.0, s0 * b_rad),
-                    Vec3::new(c1 * b_rad, 0.0, s1 * b_rad),
+                    Vec3::new(start.x, start.y + half_width, start.z),
+                    Vec3::new(end.x, end.y + half_width, end.z),
+                    Vec3::new(start.x, start.y - half_width, start.z),
+                    Vec3::new(end.x, end.y - half_width, end.z),
                 ];
+                start = end;
                 let uvs = if spec.flip_uv {
                     [
                         Vec2::new(0.0, t0),
@@ -12070,6 +12099,66 @@ mod tests {
     }
 
     #[test]
+    fn eft_cylindrical_strip_matches_native_spiral_ribbon() {
+        let entity = CoreEntity::create("spiral-strip".into(), false);
+        let mut spec = EftStrip {
+            cylinder_creator: true,
+            cylinder_border_count: 4,
+            cylinder_loop_count: 2,
+            cylinder_bottom_radius: 10.0,
+            cylinder_top_radius: 2.0,
+            width: 6.0,
+            height: 16.0,
+            color_rgba: [255; 4],
+            bottom_anchored: true,
+            ..Default::default()
+        };
+        let capacity = strip_quad_count(&spec);
+        assert_eq!(capacity, 7);
+        let draw = capture_quad_mesh(&entity, capacity);
+        for flip_uv in [false, true] {
+            spec.flip_uv = flip_uv;
+            let color = eft_initial_color(&EftObjectKind::Strip(spec.clone()));
+            assert_eq!(pack_argb_f32(color), 0xfeffffff);
+            update_strip_quad_mesh(
+                &entity,
+                true,
+                capacity,
+                &spec,
+                Transform::new().matrix(),
+                color,
+                [0.0, 0.0, 1.0, 1.0],
+                &[],
+            );
+            let vertices = draw.0.borrow();
+            for (vertex, expected, uv) in [
+                (0, [9.0, 5.0, 0.0], [0.0, 0.0]),
+                (2, [9.0, -1.0, 0.0], [0.0, 1.0]),
+                (1, [0.0, 7.0, 8.0], [1.0 / 7.0, 0.0]),
+                (13, [5.0, 13.0, 0.0], [4.0 / 7.0, 0.0]),
+                (27, [0.0, 13.0, -2.0], [1.0, 1.0]),
+            ] {
+                let p = vertices.position(vertex).unwrap();
+                for (actual, expected) in [p.x, p.y, p.z].into_iter().zip(expected) {
+                    assert!((actual - expected).abs() < 0.00001, "{p:?}");
+                }
+                let actual = vertices.tex_coord(vertex).unwrap();
+                assert_eq!(
+                    [actual.x, actual.y],
+                    if flip_uv { [uv[1], uv[0]] } else { uv }
+                );
+            }
+        }
+        spec.cylinder_border_count = 1;
+        assert_eq!(strip_quad_count(&spec), 1);
+        spec.cylinder_loop_count = 1;
+        assert_eq!(strip_quad_count(&spec), 0);
+        spec.cylinder_border_count = 4;
+        spec.width = 0.0;
+        assert_eq!(strip_quad_count(&spec), 0);
+    }
+
+    #[test]
     #[ignore = "requires extracted original H_168.eft; set PAL4_ASSET_ROOT"]
     fn eft_shipped_strip_afterimages_capture_frames_age_and_clear_on_stop() {
         use fileformats::pal4::eft::EftFile;
@@ -12175,6 +12264,8 @@ mod tests {
                                     width: 2.0,
                                     height: 2.0,
                                     cylinder_creator,
+                                    cylinder_border_count: 4,
+                                    cylinder_loop_count: 1,
                                     straight_creator: !cylinder_creator,
                                     straight_atlas: animated.then_some(EftStripAtlas {
                                         cell_size: [8.0, 8.0],
@@ -12821,6 +12912,7 @@ mod tests {
                 cylinder_loop_count: 1,
                 cylinder_top_radius: 5.0,
                 cylinder_bottom_radius: 5.0,
+                width: 8.0,
                 height: 6.0,
                 ..Default::default()
             }),
