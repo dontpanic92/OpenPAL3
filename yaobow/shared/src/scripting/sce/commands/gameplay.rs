@@ -3,6 +3,8 @@ use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
 
+use super::ScalarOperand;
+
 #[derive(Debug, Clone)]
 pub struct SceCommandAddSkill {
     role_id: i32,
@@ -106,6 +108,86 @@ impl SceCommand for SceCommandFavorAdd {
                 .global_state_mut()
                 .persistent_state_mut()
                 .add_favor(self.role_id, self.amount);
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SceCommandGetFavor {
+    variable: i16,
+    role: ScalarOperand,
+}
+
+impl SceCommandGetFavor {
+    pub(crate) fn new(variable: i16, role: ScalarOperand) -> Self {
+        Self { variable, role }
+    }
+}
+
+impl SceCommand for SceCommandGetFavor {
+    fn update(
+        &mut self,
+        _scene_manager: ComRc<ISceneManager>,
+        _ui: &Ui,
+        state: &mut SceState,
+        _delta_sec: f32,
+    ) -> bool {
+        let role = match self.role {
+            ScalarOperand::Literal(value) => value,
+            ScalarOperand::Variable(var) if var < 0 => state
+                .global_state()
+                .persistent_state()
+                .get_global(var)
+                .unwrap_or(0),
+            ScalarOperand::Variable(var) => state.context().get_local(var).unwrap_or(0),
+        };
+        if !(0..=5).contains(&role) {
+            log::warn!("GetFavor: invalid PAL3 favor index {role}");
+        }
+        let value = state.global_state().persistent_state().favor(role);
+        if self.variable < 0 {
+            state
+                .global_state_mut()
+                .persistent_state_mut()
+                .set_global(self.variable, value);
+        } else {
+            state.context_mut().set_local(self.variable, value);
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SceCommandGetFavorite {
+    variable: i16,
+}
+
+impl SceCommandGetFavorite {
+    pub fn new(variable: i16) -> Self {
+        Self { variable }
+    }
+}
+
+impl SceCommand for SceCommandGetFavorite {
+    fn update(
+        &mut self,
+        _scene_manager: ComRc<ISceneManager>,
+        _ui: &Ui,
+        state: &mut SceState,
+        _delta_sec: f32,
+    ) -> bool {
+        let value = state
+            .global_state()
+            .persistent_state()
+            .favorite(state.asset_mgr().game());
+        if self.variable < 0 {
+            state
+                .global_state_mut()
+                .persistent_state_mut()
+                .set_global(self.variable, value);
+        } else {
+            state.context_mut().set_local(self.variable, value);
         }
         true
     }

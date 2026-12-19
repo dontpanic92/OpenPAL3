@@ -552,6 +552,9 @@ zero enables separation for that role, while a nonzero value suppresses it.
 `GiveCloth` (149) checks items 6308/6309/6310 in that order, removes the
 entire first matching stack, and writes its zero-based index to a variable
 operand. Both titles use the native `loseitem` notice and `wa007` sound.
+`GetFavor` (50) and `GetFavorite` (52) now read the native favor slots.
+Favorite selection skips role 4 in PAL3 and role 2 in PAL3A, preserves the
+first tied candidate, and includes the extra index 5.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

@@ -1049,7 +1049,17 @@ impl SceProcContext {
             }
             50 => {
                 // GetFavor
-                nop_command!(self, GetFavor, i16, i32)
+                let (variable, role) = if access_local_var == 0 {
+                    (data_read::i32(self) as i16, data_read::i32(self))
+                } else {
+                    (data_read::i16(self), data_read::i32(self))
+                };
+                let role = if access_local_var & 2 != 0 || !(0..=5).contains(&role) {
+                    ScalarOperand::Variable(role as i16)
+                } else {
+                    ScalarOperand::Literal(role)
+                };
+                Some(Box::new(SceCommandGetFavor::new(variable, role)))
             }
             51 => {
                 // AddSkill
@@ -1057,7 +1067,12 @@ impl SceProcContext {
             }
             52 => {
                 // GetFavorite
-                nop_command!(self, GetFavorite, i16)
+                let variable = if access_local_var == 0 {
+                    data_read::i32(self) as i16
+                } else {
+                    data_read::i16(self)
+                };
+                Some(Box::new(SceCommandGetFavorite::new(variable)))
             }
             54 => {
                 // FullRoleAtt
@@ -1568,6 +1583,131 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn favor_queries_decode_native_operand_widths_for_both_titles() {
+        for pal3a in [false, true] {
+            for (opcode, flags, operands, expected) in [
+                (
+                    50,
+                    0,
+                    vec![3, 0, 0, 0, 2, 0, 0, 0],
+                    "SceCommandGetFavor { variable: 3, role: Literal(2) }",
+                ),
+                (
+                    50,
+                    1,
+                    vec![0, 0, 1, 0, 0, 0],
+                    "SceCommandGetFavor { variable: 0, role: Literal(1) }",
+                ),
+                (
+                    50,
+                    2,
+                    vec![0, 0, 67, 0, 0, 0],
+                    "SceCommandGetFavor { variable: 0, role: Variable(67) }",
+                ),
+                (
+                    52,
+                    0,
+                    vec![214, 0, 0, 0],
+                    "SceCommandGetFavorite { variable: 214 }",
+                ),
+                (52, 1, vec![0, 0], "SceCommandGetFavorite { variable: 0 }"),
+            ] {
+                let mut inst = vec![opcode, 0, flags, 0];
+                inst.extend(operands);
+                let sce = Rc::new(SceFile {
+                    proc_num: 1,
+                    proc_headers: vec![SceProcHeader {
+                        id: 1,
+                        offset: 0,
+                        name: "favor".into(),
+                    }],
+                    procs: HashMap::from([(
+                        1,
+                        SceProc {
+                            id: 1,
+                            name: "favor".into(),
+                            local_vars: vec![],
+                            inst,
+                        },
+                    )]),
+                });
+                let mut context = SceProcContext::new_from_id(sce, 1);
+                if !pal3a {
+                    context.enable_native_pal3();
+                }
+                assert_eq!(context.decode_next_cmd(pal3a).unwrap().debug(), expected);
+                assert!(context.proc_completed());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_favor_queries_decode_for_both_titles() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        for (variable, pal3a, path, proc, offset, opcode) in [
+            (
+                "PAL3_ASSET_PATH",
+                false,
+                "/scene/m22/m22.sce",
+                1001,
+                1552,
+                50,
+            ),
+            (
+                "PAL3_ASSET_PATH",
+                false,
+                "/scene/m22/m22.sce",
+                1001,
+                1696,
+                52,
+            ),
+            (
+                "PAL3A_ASSET_PATH",
+                true,
+                "/scene/sce/Sce/q10.sce",
+                2001,
+                288,
+                50,
+            ),
+            (
+                "PAL3A_ASSET_PATH",
+                true,
+                "/scene/sce/Sce/q10.sce",
+                2001,
+                3562,
+                52,
+            ),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+            let sce = Rc::new(sce_load_from_file(&vfs, path));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            context.program_counter = offset;
+            assert_eq!(
+                i16::from_le_bytes(
+                    context.sce.procs[&proc].inst[offset..offset + 2]
+                        .try_into()
+                        .unwrap(),
+                ),
+                opcode
+            );
+            let command = context.decode_next_cmd(pal3a).unwrap();
+            assert!(command.debug().starts_with(if opcode == 50 {
+                "SceCommandGetFavor"
+            } else {
+                "SceCommandGetFavorite"
+            }));
+            assert_eq!(
+                context.program_counter,
+                offset + if opcode == 50 { 10 } else { 6 }
+            );
+        }
+    }
 
     #[test]
     fn give_cloth_distinguishes_variable_and_literal_operands_for_both_titles() {

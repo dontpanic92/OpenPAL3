@@ -183,6 +183,8 @@ pub struct PersistentState {
     money: i32,
     #[serde(default)]
     favor: [i32; 5],
+    #[serde(default)]
+    favor_extra: i32,
     /// Native PAL3A `0x50e7c8` (`[0xc1c314..0xc1c328]`): Five-Spirit Wheel petal charges (`0..=9`)
     /// persisted across battles and save files.
     #[serde(default)]
@@ -259,6 +261,7 @@ impl PersistentState {
             party: PartyState::default(),
             money: 0,
             favor: [0; 5],
+            favor_extra: 0,
             five_wheel_charges: [0; 5],
             encounter_helpers: EncounterHelpers::default(),
             minigame_unlocks: [false; 3],
@@ -523,13 +526,44 @@ impl PersistentState {
     }
 
     pub fn add_favor(&mut self, role: i32, amount: i32) {
-        if let Some(value) = usize::try_from(role)
+        if role == 5 {
+            self.favor_extra = self.favor_extra.wrapping_add(amount);
+        } else if let Some(value) = usize::try_from(role)
             .ok()
             .and_then(|role| self.favor.get_mut(role))
         {
             // Original 0x40eb10 performs an unclamped signed addition.
             *value = value.wrapping_add(amount);
         }
+    }
+
+    pub fn favor(&self, role: i32) -> i32 {
+        if role == 5 {
+            self.favor_extra
+        } else {
+            usize::try_from(role)
+                .ok()
+                .and_then(|role| self.favor.get(role))
+                .copied()
+                .unwrap_or(0)
+        }
+    }
+
+    pub fn favorite(&self, game: crate::GameType) -> i32 {
+        let excluded = if game == crate::GameType::PAL3A { 2 } else { 4 };
+        let mut selected = 1;
+        let mut highest = -10_000;
+        for role in 1..=5 {
+            if role == excluded {
+                continue;
+            }
+            let value = self.favor(role);
+            if value > highest {
+                selected = role;
+                highest = value;
+            }
+        }
+        selected
     }
 
     pub fn stats(&self) -> &StatsState {
@@ -2021,5 +2055,26 @@ mod mechanism_tests {
         old.as_object_mut().unwrap().remove("favor");
         let restored: PersistentState = serde_json::from_value(old).unwrap();
         assert_eq!(restored.favor, [0; 5]);
+    }
+
+    #[test]
+    fn favorite_skips_the_native_role_and_keeps_the_extra_favor_slot() {
+        for (game, excluded) in [(crate::GameType::PAL3, 4), (crate::GameType::PAL3A, 2)] {
+            let mut state = PersistentState::new(game.app_name().into());
+            assert_eq!(state.favorite(game), 1);
+            state.add_favor(excluded, 100);
+            assert_eq!(state.favorite(game), 1);
+            state.add_favor(5, 20);
+            assert_eq!(state.favor(5), 20);
+            assert_eq!(state.favorite(game), 5);
+            state.add_favor(1, 20);
+            assert_eq!(state.favorite(game), 1);
+            state.add_favor(1, -20_000);
+            assert_eq!(state.favorite(game), 5);
+            let restored: PersistentState =
+                serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+            assert_eq!(restored.favor(5), 20);
+            assert_eq!(restored.favorite(game), 5);
+        }
     }
 }
