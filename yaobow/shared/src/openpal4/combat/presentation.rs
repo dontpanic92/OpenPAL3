@@ -619,6 +619,17 @@ impl CombatPresentation {
                 .look_at(&overview_target);
         }
 
+        let mut eft_player = EftCombatPlayer::new();
+        let sound_loader = loader.clone();
+        let sound_engine = audio_engine.clone();
+        eft_player.set_loop_sound_loader(move |wav| {
+            let stem = wav.trim().trim_end_matches(".wav").trim_end_matches(".WAV");
+            let data = sound_loader.load_sound(stem, "wav").ok()?;
+            let mut source = sound_engine.create_source();
+            source.set_data(data, Codec::Wav);
+            Some(source)
+        });
+
         let mut pres = Self {
             scene,
             loader,
@@ -633,7 +644,7 @@ impl CombatPresentation {
             highlighted_target: None,
             highlighted_eft_target: None,
             ui_control_actor: None,
-            eft_player: EftCombatPlayer::new(),
+            eft_player,
             next_eft_action_id: 0,
             actor_playback_rate: Rc::new(Cell::new(1.0)),
             overview_cam_pos: overview_pos,

@@ -806,7 +806,7 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         "StartCameraTask" => EftTaskKind::StartCamera,
         "StopCameraTask" => EftTaskKind::StopCamera,
         "PlaySound3DTask" => EftTaskKind::PlaySound3D {
-            looping: prop_i32(node, "Attr_Task_PlaySound3D_Loop", 0) != 0,
+            looping: prop_positive_flag(node, "Attr_Task_PlaySound3D_Loop"),
         },
         "PlayEffectTask" => EftTaskKind::PlayEffect {
             looping: prop_i32(node, "Attr_Task_PlayEffect_Loop", 0) != 0,

@@ -8020,6 +8020,18 @@ clears it. Yaobow preserves the latch across explicit stop/replay and
 clears it on parent restart. None of the 499 extracted scripts lists a
 Play after a smooth Stop on the same binding in the same task list.
 
+Combat EFT looping sounds now belong to their `Sound3DObject`.
+The reader (`0x0061f410`) enables looping only for a positive integer;
+the task (`0x0061f470`) passes a play count of zero for loop or one
+otherwise. The sound adapter (`0x00616d80`) rejects a second start
+while active; smooth stop dispatches the stop adapter immediately
+(`0x006164b0` → `0x00616eb0`), without waiting for the base object
+tail. Native dispatch and a single stop were verified with the audio
+calls substituted. Among the 499 extracted scripts, 9 of 686 authored
+PlaySound3D tasks request looping, including `H_094`. Yaobow retains a
+separate voice for each loop until drain or effect teardown. One-shot
+ownership and EFT positional audio are unchanged.
+
 An owned-asset scan found **301 smooth-stop tasks**, all targeting embedded
 `EffectObject`s, and no authored rewind tasks among the 499 EFT files.
 Regression tests cover cancellation of pending messages, retained/fading
