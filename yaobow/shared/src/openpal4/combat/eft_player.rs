@@ -1429,7 +1429,16 @@ impl EftCombatPlayer {
                 }
                 EftObjectKind::Billboard(b) => {
                     let cap = 1 + rump_capacity();
-                    let ent = build_eft_quad_entity(loader, scene, &b.texture, b.alpha_blend, cap);
+                    let (ent, _) = build_eft_quad_entity_with_dims(
+                        loader,
+                        scene,
+                        &b.texture,
+                        b.alpha_blend,
+                        cap,
+                        false,
+                        CullMode::None,
+                        true,
+                    );
                     (ent, cap)
                 }
                 EftObjectKind::Cylinder(c) => {
@@ -1477,10 +1486,6 @@ impl EftCombatPlayer {
                             },
                             straight,
                         );
-                        if let Some(rc) = entity.as_ref().and_then(|e| e.get_rendering_component())
-                        {
-                            register_strip_draws(&rc, s, 0..1, &mut self.next_draw_order);
-                        }
                         if straight && let Some(atlas) = &s.straight_atlas {
                             sequence = EftSequencePlayback::new(dims, atlas.cell_size);
                         }
@@ -1540,6 +1545,13 @@ impl EftCombatPlayer {
                 }
                 _ => (None, 0),
             };
+            if let Some(pass) = eft_draw_pass(&obj.kind)
+                && let Some(rc) = quad_entity
+                    .as_ref()
+                    .and_then(|e| e.get_rendering_component())
+            {
+                register_eft_draws(&rc, pass, 0..1, &mut self.next_draw_order);
+            }
             let base_color = eft_initial_color(&obj.kind);
             let clump_color = entity.as_ref().and_then(|entity| {
                 let model = ClumpColorModel::new_clump(entity).filter(|model| {
@@ -2090,7 +2102,10 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
             if let Some(entity) = &obj.quad_entity
                 && let Some(rc) = entity.get_rendering_component()
             {
-                if matches!(def.kind, EftObjectKind::Strip(_)) {
+                if matches!(
+                    def.kind,
+                    EftObjectKind::Strip(_) | EftObjectKind::Billboard(_)
+                ) {
                     for copy in rc.render_objects().iter().skip(1) {
                         copy.as_dyn()
                             .update_vertices(&|mut vb| clear_quad_vertices(&mut vb, 0));
@@ -3035,15 +3050,15 @@ fn update_instance(
                     if just_started || just_completed {
                         obj_rt.rump.reset();
                         if just_started
-                            && let EftObjectKind::Strip(spec) = kind
+                            && let Some(pass) = eft_draw_pass(kind)
                             && let Some(rc) = obj_rt
                                 .quad_entity
                                 .as_ref()
                                 .and_then(|e| e.get_rendering_component())
                         {
-                            register_strip_draws(
+                            register_eft_draws(
                                 &rc,
-                                spec,
+                                pass,
                                 1..rc.render_objects().len(),
                                 out.next_draw_order,
                             );
@@ -4020,54 +4035,59 @@ fn update_billboard_quad_mesh(
     let Some(rc) = entity.get_rendering_component() else {
         return;
     };
-    let Some(ro) = rc.render_objects().first() else {
+    let Some(source) = rc.render_objects().first() else {
         return;
     };
-    ro.as_dyn().update_vertices(&|mut vb| {
-        let mut write = |quad, frame: &Mat44, pos, roll, scale, argb| {
-            let (right, up) = parented_billboard_basis(frame, facing(pos), roll, scale);
-            write_quad_vertices(
-                &mut vb,
-                quad,
-                pos,
-                spec.width * 0.5,
-                spec.height * 0.5,
-                argb,
-                right,
-                up,
-            );
+    let write =
+        |draw: &radiance::rendering::RenderObjectHandle, frame: &Mat44, pos, roll, scale, argb| {
+            draw.as_dyn().update_vertices(&|mut vb| {
+                let (right, up) = parented_billboard_basis(frame, facing(pos), roll, scale);
+                write_quad_vertices(
+                    &mut vb,
+                    0,
+                    pos,
+                    spec.width * 0.5,
+                    spec.height * 0.5,
+                    argb,
+                    right,
+                    up,
+                );
+            });
         };
-        if show_source {
-            write(
-                0,
-                parent,
-                world_pos,
-                roll_deg,
-                scale,
-                pack_argb_f32(color_rgba),
-            );
-        }
-        let clone_scale = Vec3::new(spec.scale_width, spec.scale_height, 1.0);
-        for sample in clones.iter().filter(|sample| sample.slot + 1 < capacity) {
+    if show_source {
+        write(
+            source,
+            parent,
+            world_pos,
+            roll_deg,
+            scale,
+            pack_argb_f32(color_rgba),
+        );
+    } else {
+        source
+            .as_dyn()
+            .update_vertices(&|mut vb| clear_quad_vertices(&mut vb, 0));
+    }
+    let clone_scale = Vec3::new(spec.scale_width, spec.scale_height, 1.0);
+    for (slot, draw) in rc.render_objects().iter().skip(1).enumerate() {
+        if let Some(sample) = clones
+            .iter()
+            .find(|sample| sample.slot == slot && sample.argb >> 24 != 0)
+        {
             let pos = transform_particle_point(&sample.frame, Vec3::new(0.0, 0.0, 0.0));
             write(
-                sample.slot + 1,
+                draw,
                 &sample.frame,
                 pos,
                 spec.rotate[0],
                 clone_scale,
                 sample.argb,
             );
+        } else {
+            draw.as_dyn()
+                .update_vertices(&|mut vb| clear_quad_vertices(&mut vb, 0));
         }
-        if !show_source {
-            clear_quad_vertices(&mut vb, 0);
-        }
-        if clones.is_empty() {
-            for quad in 1..capacity {
-                clear_quad_vertices(&mut vb, quad);
-            }
-        }
-    });
+    }
 }
 
 fn billboard_basis(
@@ -4352,18 +4372,24 @@ fn strip_cull_mode(spec: &EftStrip) -> CullMode {
     }
 }
 
-fn register_strip_draws(
+fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
+    const BILLBOARD_PASS: u8 = 3;
+    const STRIP_PASS: u8 = 4;
+    const FINAL_PASS: u8 = u8::MAX;
+    let (ordinary, render_last) = match kind {
+        EftObjectKind::Billboard(spec) => (BILLBOARD_PASS, spec.render_last),
+        EftObjectKind::Strip(spec) => (STRIP_PASS, spec.render_last),
+        _ => return None,
+    };
+    Some(if render_last { FINAL_PASS } else { ordinary })
+}
+
+fn register_eft_draws(
     rendering: &RenderingComponent,
-    spec: &EftStrip,
+    pass: u8,
     draws: std::ops::Range<usize>,
     next_order: &mut u64,
 ) {
-    const STRIP_PASS: u8 = 4;
-    let pass = if spec.render_last {
-        u8::MAX
-    } else {
-        STRIP_PASS
-    };
     for index in draws {
         rendering.set_transparent_order(index, (pass, *next_order));
         *next_order += 1;
@@ -6228,7 +6254,7 @@ mod tests {
         });
 
         let entity = CoreEntity::create("billboard-afterimages".into(), false);
-        let draw = capture_quad_mesh(&entity, 7);
+        let draws = capture_quad_meshes(&entity, [1; 7]);
         let object = &mut player.active[0].objects[0];
         object.quad_entity = Some(entity.clone());
         object.quad_capacity = 7;
@@ -6240,8 +6266,8 @@ mod tests {
             })
         };
         let assert_corner = |expected: [f32; 3]| {
-            let vertices = draw.0.borrow();
-            let v = vertices.position(24).unwrap();
+            let vertices = draws[6].0.borrow();
+            let v = vertices.position(0).unwrap();
             for (actual, expected) in [v.x, v.y, v.z].into_iter().zip(expected) {
                 assert!(
                     (actual - expected).abs() < 0.00001,
@@ -10118,7 +10144,13 @@ mod tests {
 
     #[test]
     #[cfg(not(vita))]
-    fn eft_strip_copies_register_after_unrelated_sources_and_keep_slot_order() {
+    fn eft_billboard_and_strip_share_the_final_list_and_keep_slot_order() {
+        assert_final_list_order(true);
+        assert_final_list_order(false);
+    }
+
+    #[cfg(not(vita))]
+    fn assert_final_list_order(billboard_trail: bool) {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use fileformats::pal4::eft::{EftObject, EftTask};
         use radiance::scene::CoreScene;
@@ -10132,13 +10164,22 @@ mod tests {
                 camera_start: 1.0,
                 objects: vec![EftObject {
                     label: "order-test".into(),
-                    kind: EftObjectKind::Strip(EftStrip {
-                        width: 2.0,
-                        height: 2.0,
-                        straight_creator: true,
-                        render_last: true,
-                        ..Default::default()
-                    }),
+                    kind: if trail == billboard_trail {
+                        EftObjectKind::Billboard(EftBillboard {
+                            width: 2.0,
+                            height: 2.0,
+                            render_last: true,
+                            ..Default::default()
+                        })
+                    } else {
+                        EftObjectKind::Strip(EftStrip {
+                            width: 2.0,
+                            height: 2.0,
+                            straight_creator: true,
+                            render_last: true,
+                            ..Default::default()
+                        })
+                    },
                 }],
                 tasks: if trail {
                     vec![EftTask {

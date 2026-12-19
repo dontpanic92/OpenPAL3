@@ -9809,9 +9809,9 @@ apart from the four-slot source pool. The shipped regression verifies
 world-fixed placement, independent tint, smooth-stop visibility,
 and slot reuse after release.
 
-Billboard and cylinder clones still share their source's transparent
-batch in Yaobow. Straight-strip copies have independent draws; live
-visual comparison remains open for all clone types.
+Cylinder clones still share their source's transparent batch in
+Yaobow. Billboard and straight-strip copies have independent draws;
+live visual comparison remains open for all clone types.
 
 The original does not sort these copies by camera distance or age.
 The source is registered during effect-group preparation
@@ -9835,16 +9835,24 @@ An emulated append and draw pass substituted the allocator and draw
 callbacks. In both the ordinary Strip list and the shared final list,
 it produced `source → unrelated source → slot 0 → slot 1` for objects
 registered in that sequence, then confirmed the class-pass order
-above. Yaobow's Strip draws now use a Vulkan pass/registration key.
-The source receives its key during instance construction; the copies
-receive theirs at task Start and retain them as the samples recycle.
-A regression verifies that an unrelated Strip can draw between the
-source and its copies without changing the depth sort for ordinary
-scene transparency. Cross-class ordering and registration timing on
-nested group transitions remain open. Independent Clump entities
-still use Vulkan's transparent distance sort.
+above. Yaobow's Billboard and Strip draws use a Vulkan
+pass/registration key. The source receives its key during instance
+construction; the copies receive theirs at task Start and retain them
+as the samples recycle. Regressions verify that either class can draw
+between the other class's source and copies in the shared final list
+without changing the depth sort for ordinary scene transparency.
+Ordering for the remaining classes and registration timing on nested
+group transitions remain open. Independent Clump entities still use
+Vulkan's transparent distance sort.
 
 ### EFT SequenceAnim atlas playback
+
+`SequnceAnimObject` also reads `Attr_Render_Last`: the reader supplies
+1 (`0x00614df1`, `0x00614e6c`) and enables the flag only when the
+integer is positive (`0x00614e70..0x00614e92`). The ordinary pass
+registers at manager list `+0x80` (`0x0062f895`) and draws after
+Billboard but before Strip (`0x006317cb..0x00631843`). SequenceAnim's
+participation in the shared final list is not yet implemented.
 
 The native `SequnceAnimObject` reader uses the integer property accessor
 for FPS (default 60; floating values truncate) and defaults both cell

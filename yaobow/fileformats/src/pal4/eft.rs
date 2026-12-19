@@ -135,6 +135,7 @@ pub struct EftBillboard {
     pub axis_billboard: bool,
     pub color_rgba: [u8; 4],
     pub alpha_blend: bool,
+    pub render_last: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -589,6 +590,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             axis_billboard: prop_positive_flag(node, "Attr_BillBord_AxisBillbord"),
             color_rgba: prop_rgba(node, "Attr_BillBord_Color", [255, 255, 255, 255]),
             alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
+            render_last: prop_i32(node, "Attr_Render_Last", 1) > 0,
         }),
         "CylinderObject" => EftObjectKind::Cylinder(EftCylinder {
             texture: prop_str(node, "Attr_Cylinder_Texture"),
@@ -2462,23 +2464,31 @@ mod tests {
     }
 
     #[test]
-    fn strip_render_last_is_enabled_by_default_and_requires_a_positive_value() {
+    fn strip_and_billboard_render_last_default_on_and_require_a_positive_value() {
         for (value, expected) in [
             (None, true),
             (Some(-1), false),
             (Some(0), false),
             (Some(2), true),
         ] {
-            let properties = value
-                .into_iter()
-                .map(|value| integer("Attr_Render_Last", value))
-                .collect();
-            let EftObjectKind::Strip(spec) =
-                decode_oxn_object(&node("StripObject", properties, vec![])).kind
+            let properties = || {
+                value
+                    .into_iter()
+                    .map(|value| integer("Attr_Render_Last", value))
+                    .collect()
+            };
+            let EftObjectKind::Strip(strip) =
+                decode_oxn_object(&node("StripObject", properties(), vec![])).kind
             else {
                 panic!("expected a StripObject");
             };
-            assert_eq!(spec.render_last, expected);
+            let EftObjectKind::Billboard(billboard) =
+                decode_oxn_object(&node("BillBordObject", properties(), vec![])).kind
+            else {
+                panic!("expected a BillBordObject");
+            };
+            assert_eq!(strip.render_last, expected);
+            assert_eq!(billboard.render_last, expected);
         }
     }
 
