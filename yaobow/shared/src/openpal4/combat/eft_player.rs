@@ -3021,8 +3021,13 @@ fn update_instance(
                     eff_scale,
                     obj_rt.cur_rot.x,
                     obj_rt.cur_color,
-                    cam_right,
-                    cam_up,
+                    eye_facing_basis(
+                        b.axis_billboard,
+                        world_pos,
+                        out.previous_camera,
+                        cam_right,
+                        cam_up,
+                    ),
                 );
             }
         } else if let EftObjectKind::Cylinder(c) = &def.kind {
@@ -3086,7 +3091,7 @@ fn update_instance(
                     obj_rt.cur_scale,
                     obj_rt.cur_rot.x,
                     obj_rt.cur_color,
-                    sequence_anim_facing_basis(
+                    eye_facing_basis(
                         sa.axis_billboard,
                         world_pos,
                         out.previous_camera,
@@ -3782,8 +3787,7 @@ fn update_billboard_quad_mesh(
     scale: Vec3,
     roll_deg: f32,
     color_rgba: [f32; 4],
-    cam_right: Vec3,
-    cam_up: Vec3,
+    facing: (Vec3, Vec3),
 ) {
     if !visible || color_rgba[3] <= 0.005 {
         entity.set_visible(false);
@@ -3799,7 +3803,7 @@ fn update_billboard_quad_mesh(
     let [width, height] = size.map(|size| size.max(f32::EPSILON));
     let scale_x = (width * scale.x).clamp(4.0, 140.0) / width;
     let scale_y = (height * scale.y).clamp(4.0, 140.0) / height;
-    let (right, up) = billboard_basis(cam_right, cam_up, roll_deg, scale_x, scale_y);
+    let (right, up) = billboard_basis(facing.0, facing.1, roll_deg, scale_x, scale_y);
     let argb = pack_argb_f32(color_rgba);
     ro.as_dyn().update_vertices(&|mut vb| {
         write_quad_vertices(
@@ -4384,7 +4388,7 @@ fn sequence_anim_local_basis(parent: &Mat44, right: Vec3, up: Vec3) -> (Vec3, Ve
     (to_local(right), to_local(up))
 }
 
-fn sequence_anim_facing_basis(
+fn eye_facing_basis(
     axis_billboard: bool,
     world_pos: Vec3,
     camera: Option<EftCameraPose>,
@@ -9151,15 +9155,20 @@ mod tests {
     }
 
     #[test]
-    fn eft_sequence_faces_the_camera_eye_with_the_authored_up_axis() {
-        for (axis_billboard, expected_right, expected_up) in [
+    fn eft_billboard_and_sequence_face_the_eye_with_the_authored_up_axis() {
+        use fileformats::pal4::eft::EftBillboard;
+
+        for (sequence, (axis_billboard, expected_right, expected_up)) in [
             (
                 false,
                 [0.0, 0.832050, -0.554700],
                 [-0.923287, 0.213066, 0.319599],
             ),
             (true, [0.894427, 0.0, -0.447214], [0.0, 1.0, 0.0]),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|case| [(true, case), (false, case)])
+        {
             let mut player = nested_sub_effect_player();
             let instance = &mut player.active[0];
             instance.anchor_pos = Vec3::new(1.0, 2.0, 2.0);
@@ -9167,12 +9176,21 @@ mod tests {
             instance.parent_scale = Vec3::new(1.0, 1.0, 1.0);
             let effect = Rc::make_mut(&mut instance.effect);
             effect.tasks.clear();
-            effect.objects[0].kind = EftObjectKind::SequenceAnim(EftSequenceAnim {
-                sub_tex_width: 8.0,
-                sub_tex_height: 8.0,
-                axis_billboard,
-                ..Default::default()
-            });
+            effect.objects[0].kind = if sequence {
+                EftObjectKind::SequenceAnim(EftSequenceAnim {
+                    sub_tex_width: 8.0,
+                    sub_tex_height: 8.0,
+                    axis_billboard,
+                    ..Default::default()
+                })
+            } else {
+                EftObjectKind::Billboard(EftBillboard {
+                    width: 8.0,
+                    height: 8.0,
+                    axis_billboard,
+                    ..Default::default()
+                })
+            };
             instance.task_clocks.clear();
             let object = &mut instance.objects[0];
             object.visible = true;
@@ -9180,7 +9198,7 @@ mod tests {
             object.cur_pos = Vec3::new(0.0, 0.0, 0.0);
             object.cur_rot = Vec3::new(0.0, 0.0, 0.0);
             object.cur_scale = Vec3::new(1.0, 1.0, 1.0);
-            let entity = CoreEntity::create("sequence-facing".into(), false);
+            let entity = CoreEntity::create("eye-facing".into(), false);
             let draw = capture_quad_mesh(&entity, 1);
             object.quad_entity = Some(entity.clone());
 

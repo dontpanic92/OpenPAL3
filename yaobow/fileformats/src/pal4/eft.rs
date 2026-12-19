@@ -132,6 +132,7 @@ pub struct EftBillboard {
     pub height: f32,
     pub scale_width: f32,
     pub scale_height: f32,
+    pub axis_billboard: bool,
     pub color_rgba: [u8; 4],
     pub alpha_blend: bool,
 }
@@ -574,6 +575,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             height: prop_f32(node, "Attr_BillBord_Height", 16.0),
             scale_width: prop_f32(node, "Attr_BillBord_Scale_Width", 1.0),
             scale_height: prop_f32(node, "Attr_BillBord_Scale_Height", 1.0),
+            axis_billboard: prop_positive_flag(node, "Attr_BillBord_AxisBillbord"),
             color_rgba: prop_rgba(node, "Attr_BillBord_Color", [255, 255, 255, 255]),
             alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
         }),
@@ -2429,8 +2431,18 @@ mod tests {
     }
 
     #[test]
-    fn sequence_animation_axis_flag_requires_a_positive_integer() {
+    fn billboards_and_sequence_animation_axis_flags_require_a_positive_integer() {
         for (value, expected) in [(-1.0, false), (0.75, false), (1.75, true)] {
+            let EftObjectKind::Billboard(spec) = decode_oxn_object(&node(
+                "BillBordObject",
+                vec![float_prop("Attr_BillBord_AxisBillbord", value)],
+                vec![],
+            ))
+            .kind
+            else {
+                panic!("expected a BillBord object");
+            };
+            assert_eq!(spec.axis_billboard, expected);
             let EftObjectKind::SequenceAnim(spec) = decode_oxn_object(&node(
                 "SequnceAnimObject",
                 vec![float_prop("Attr_SequenceAnim_AxisBillbord", value)],

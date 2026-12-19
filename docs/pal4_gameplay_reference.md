@@ -8201,7 +8201,7 @@ flag, or `LockedLookAt` flag is nonzero.
 
 The billboard rotation getter `0x00605270` exposes its stored X angle
 and zero Y/Z, and its additive and absolute setter `0x00605340` changes
-only that X channel. The default draw path (`0x006422b8..0x006422e2`)
+only that X channel. The ordinary draw path (`0x006425e1..0x00642612`)
 uses the channel in degrees as a local Z roll, then applies XY scale
 and the camera-facing frame. Combat billboard quads now apply this
 order instead of staying upright; nonuniform scale is applied after
@@ -8209,7 +8209,19 @@ roll, not baked into corners before roll. Native execution verified
 both setters and nine angle cases with an oblique camera basis and
 nonuniform scale. Across 499 original EFTs, 91 Rotate tasks bind to a
 billboard and all have a nonzero primary X channel (e.g. CA43's `ggb3`).
-Alternate billboard alignment modes and a running-original visual
+
+`BillBordObject` reads `Attr_BillBord_AxisBillbord` as a strictly positive
+integer (`0x00604ce9..0x00604d1e`) and stores the flag at drawing-object
+`+0x0f` (`0x00641cd8`). The ordinary path (`0x006422e7`) faces from the
+object toward the camera eye and uses camera up as the reference to
+rebuild right and up. The axis path (`0x00642032`) instead keeps world
+Y up and uses the horizontal eye bearing for right. An oblique-eye
+native probe verified both basis branches with identity frame correction
+and substituted RenderWare lookup, normalization, and matrix helpers.
+Combat now uses these bases before applying local roll and XY scale.
+The 499-file corpus contains 708 zero and 286 positive flag occurrences;
+the positives appear in 143 files, including EFF20 through EFF24.
+Inherited nonuniform frame correction and running-original visual
 comparison remain open.
 
 Unlocked, non-inheriting cameras ignore the authored LookAt direction.
