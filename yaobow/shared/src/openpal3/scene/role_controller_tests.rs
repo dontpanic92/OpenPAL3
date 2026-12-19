@@ -960,6 +960,23 @@ pub(crate) fn fixture_for_game(
     (ComRc::from_object(role), mesh)
 }
 
+#[test]
+fn scripted_load_act_prepares_cached_clip_without_switching_playback_in_both_titles() {
+    use crate::scripting::sce::commands::SceCommandLoadAct;
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (controller, clip) = fixture_for_game(CoreEntity::create("load-act".into(), true), game);
+        let role = controller.inner::<RoleController>();
+        role.animations.insert("z04".into(), clip);
+        let playback = role.playback_id();
+        assert!(SceCommandLoadAct::prepare(role, "Z04"));
+        assert!(SceCommandLoadAct::prepare(role, "z04"));
+        assert_eq!(role.active_animation_name(), "attack");
+        assert_eq!(role.playback_id(), playback);
+        assert!(!SceCommandLoadAct::prepare(role, "missing"));
+    }
+}
+
 fn clock_clip(entity: ComRc<IEntity>) -> ComRc<IAnimatedMeshComponent> {
     let (_, clip) = fixture_for_entity(entity);
     clip.inner::<AnimatedMeshComponent>()

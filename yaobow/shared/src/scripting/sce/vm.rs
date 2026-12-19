@@ -1408,8 +1408,7 @@ impl SceProcContext {
                 }
             }
             150 => {
-                // LoadAct
-                nop_command!(self, LoadAct, i32, string)
+                command!(self, SceCommandLoadAct, role: i32, action: string)
             }
             152 => {
                 // WaterMagic
@@ -1622,6 +1621,56 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn load_act_decodes_action_before_role_and_preserves_the_next_command_for_both_titles() {
+        for pal3a in [false, true] {
+            let mut inst = vec![150, 0, 0, 0, 4, 0];
+            inst.extend_from_slice(b"z04\0");
+            inst.extend_from_slice(&2i32.to_le_bytes());
+            inst.extend_from_slice(&150u16.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            inst.extend_from_slice(&4u16.to_le_bytes());
+            inst.extend_from_slice(b"z05\0");
+            inst.extend_from_slice(&(-1i32).to_le_bytes());
+            inst.extend_from_slice(&25u16.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "load".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "load".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            for (role, action) in [(2, "z04"), (-1, "z05")] {
+                let command = context.decode_next_cmd(pal3a).unwrap();
+                assert_eq!(
+                    command.debug(),
+                    format!("SceCommandLoadAct {{ role: {role}, action: \"{action}\" }}")
+                );
+                assert!(!command.blocks_script());
+            }
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandTeam { open: true, advanced: false, waits: [], camera: None }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn init_flower_decodes_without_operands_for_both_titles() {
