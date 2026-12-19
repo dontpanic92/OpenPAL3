@@ -811,9 +811,14 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
                 .get_property_by_name("Attr_Center")
                 .and_then(|p| p.i32().or_else(|| p.f32().map(|value| value as i32)))
                 .is_some_and(|value| value <= 0),
-            color_rgba: prop_rgba(node, "Attr_SequenceAnim_Color", [255, 255, 255, 255]),
-            alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
-            render_last: prop_i32(node, "Attr_Render_Last", 1) > 0,
+            color_rgba: [
+                prop_native_i32(node, "Attr_SequenceAnim_Color_Red", 255) as u8,
+                prop_native_i32(node, "Attr_SequenceAnim_Color_Green", 255) as u8,
+                prop_native_i32(node, "Attr_SequenceAnim_Color_Blue", 255) as u8,
+                prop_native_i32(node, "Attr_SequenceAnim_Color_Alpha", 255) as u8,
+            ],
+            alpha_blend: prop_native_i32(node, "Attr_Auto_AlphaBlend", 1) > 0,
+            render_last: prop_native_i32(node, "Attr_Render_Last", 1) > 0,
         }),
         "ThunderObject" => EftObjectKind::Thunder(EftThunder {
             texture: prop_str(node, "Attr_Thunder_Texture"),
@@ -2891,6 +2896,44 @@ mod tests {
                 panic!("expected a Sound3D object");
             };
             assert_eq!(sound.positional, positional);
+        }
+    }
+
+    #[test]
+    fn sequence_animation_reads_low_color_bytes_and_signed_draw_flags() {
+        for (properties, rgba, additive, render_last) in [
+            (vec![], [255; 4], true, true),
+            (
+                vec![
+                    integer("Attr_SequenceAnim_Color_Red", -1),
+                    integer("Attr_SequenceAnim_Color_Green", 257),
+                    integer("Attr_SequenceAnim_Color_Blue", 384),
+                    float_prop("Attr_SequenceAnim_Color_Alpha", 511.5),
+                    integer("Attr_Auto_AlphaBlend", -1),
+                    float_prop("Attr_Render_Last", 0.9),
+                ],
+                [255, 1, 128, 255],
+                false,
+                false,
+            ),
+            (
+                vec![
+                    float_prop("Attr_Auto_AlphaBlend", 0.9),
+                    float_prop("Attr_Render_Last", 1.9),
+                ],
+                [255; 4],
+                false,
+                true,
+            ),
+        ] {
+            let EftObjectKind::SequenceAnim(spec) =
+                decode_oxn_object(&node("SequnceAnimObject", properties, vec![])).kind
+            else {
+                panic!("expected a SequenceAnim object");
+            };
+            assert_eq!(spec.color_rgba, rgba);
+            assert_eq!(spec.alpha_blend, additive);
+            assert_eq!(spec.render_last, render_last);
         }
     }
 

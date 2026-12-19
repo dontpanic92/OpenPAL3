@@ -10227,6 +10227,13 @@ Billboard but before Strip (`0x006317cb..0x00631843`). Yaobow uses this
 ordinary pass order independently of source registration order and
 includes SequenceAnim in the shared final list when the flag is on.
 
+`Attr_Auto_AlphaBlend` also defaults to 1 and enables additive
+blending only after positive integer conversion (`0x00614e05`).
+The color channels default to 255 and keep the low byte of the
+converted value (`0x0061500b..0x006150bc`). Native reader probes
+with property lookup substituted verified that fractional flags
+truncate before comparison and color channels wrap rather than clamp.
+
 The draw wrapper (`0x006155e0`, SequenceAnim vtable slot `0x0084b90c`)
 checks the group `DistanceClip` flag against the world origin of the
 sprite frame. Five original-binary emulation cases covered the
