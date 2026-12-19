@@ -4374,10 +4374,12 @@ fn strip_cull_mode(spec: &EftStrip) -> CullMode {
 
 fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
     const BILLBOARD_PASS: u8 = 3;
-    const STRIP_PASS: u8 = 4;
+    const SEQUENCE_ANIM_PASS: u8 = 4;
+    const STRIP_PASS: u8 = 5;
     const FINAL_PASS: u8 = u8::MAX;
     let (ordinary, render_last) = match kind {
         EftObjectKind::Billboard(spec) => (BILLBOARD_PASS, spec.render_last),
+        EftObjectKind::SequenceAnim(spec) => (SEQUENCE_ANIM_PASS, spec.render_last),
         EftObjectKind::Strip(spec) => (STRIP_PASS, spec.render_last),
         _ => return None,
     };
@@ -10159,10 +10161,10 @@ mod tests {
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
         let origin = Vec3::new(0.0, 0.0, 0.0);
-        let mut build = |trail| {
+        let mut build = |trail: bool| {
             let effect = EftEffect {
                 camera_start: 1.0,
-                objects: vec![EftObject {
+                objects: [EftObject {
                     label: "order-test".into(),
                     kind: if trail == billboard_trail {
                         EftObjectKind::Billboard(EftBillboard {
@@ -10180,7 +10182,16 @@ mod tests {
                             ..Default::default()
                         })
                     },
-                }],
+                }]
+                .into_iter()
+                .chain((!trail).then(|| EftObject {
+                    label: "sequence-between-source-and-copies".into(),
+                    kind: EftObjectKind::SequenceAnim(EftSequenceAnim {
+                        render_last: true,
+                        ..Default::default()
+                    }),
+                }))
+                .collect(),
                 tasks: if trail {
                     vec![EftTask {
                         object_index: 0,
@@ -10216,25 +10227,30 @@ mod tests {
         };
         let trail = build(true);
         let unrelated = build(false);
-        let rendering = |instance: &ActiveEftInstance| {
-            instance.objects[0]
+        let rendering = |instance: &ActiveEftInstance, index: usize| {
+            instance.objects[index]
                 .quad_entity
                 .as_ref()
                 .unwrap()
                 .get_rendering_component()
                 .unwrap()
         };
-        let source_and_copies = rendering(&trail);
-        let other = rendering(&unrelated);
+        let source_and_copies = rendering(&trail, 0);
+        let other = rendering(&unrelated, 0);
+        let sequence = rendering(&unrelated, 1);
         let order = || {
             [
                 source_and_copies.transparent_order(0),
                 other.transparent_order(0),
+                sequence.transparent_order(0),
                 source_and_copies.transparent_order(1),
                 source_and_copies.transparent_order(2),
             ]
         };
-        assert_eq!(order(), [Some((255, 0)), Some((255, 1)), None, None]);
+        assert_eq!(
+            order(),
+            [Some((255, 0)), Some((255, 1)), Some((255, 2)), None, None]
+        );
         player.active.extend([trail, unrelated]);
         player.update(0.0);
         let expected = [
@@ -10242,6 +10258,7 @@ mod tests {
             Some((255, 1)),
             Some((255, 2)),
             Some((255, 3)),
+            Some((255, 4)),
         ];
         assert_eq!(order(), expected);
         for _ in 0..3 {
@@ -10250,6 +10267,70 @@ mod tests {
         let samples = &player.active[0].objects[0].rump.samples;
         assert_eq!([samples[0].slot, samples[1].slot], [1, 0]);
         assert_eq!(order(), expected);
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn eft_ordinary_sequence_draws_after_billboard_and_before_strip() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let instance = player.build_instance(
+            None,
+            Rc::new(EftEffect {
+                objects: [
+                    EftObjectKind::Strip(EftStrip {
+                        straight_creator: true,
+                        ..Default::default()
+                    }),
+                    EftObjectKind::SequenceAnim(EftSequenceAnim::default()),
+                    EftObjectKind::Billboard(EftBillboard::default()),
+                ]
+                .into_iter()
+                .map(|kind| EftObject {
+                    label: String::new(),
+                    kind,
+                })
+                .collect(),
+                ..Default::default()
+            }),
+            origin,
+            origin,
+            0.0,
+            Vec3::new(1.0, 1.0, 1.0),
+            false,
+            false,
+            &scene,
+            &loader,
+            0,
+            false,
+        );
+        let mut order = instance
+            .objects
+            .iter()
+            .map(|object| {
+                object
+                    .quad_entity
+                    .as_ref()
+                    .unwrap()
+                    .get_rendering_component()
+                    .unwrap()
+                    .transparent_order(0)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        order.sort_unstable();
+        assert_eq!(
+            order
+                .into_iter()
+                .map(|(_, registration)| registration)
+                .collect::<Vec<_>>(),
+            [2, 1, 0]
+        );
     }
 
     #[test]

@@ -9835,12 +9835,12 @@ An emulated append and draw pass substituted the allocator and draw
 callbacks. In both the ordinary Strip list and the shared final list,
 it produced `source → unrelated source → slot 0 → slot 1` for objects
 registered in that sequence, then confirmed the class-pass order
-above. Yaobow's Billboard and Strip draws use a Vulkan
+above. Yaobow's Billboard, SequenceAnim, and Strip draws use a Vulkan
 pass/registration key. The source receives its key during instance
 construction; the copies receive theirs at task Start and retain them
-as the samples recycle. Regressions verify that either class can draw
-between the other class's source and copies in the shared final list
-without changing the depth sort for ordinary scene transparency.
+as the samples recycle. Regressions verify that other classes can draw
+between a trail's source and copies in the shared final list without
+changing the depth sort for ordinary scene transparency.
 Ordering for the remaining classes and registration timing on nested
 group transitions remain open. Independent Clump entities still use
 Vulkan's transparent distance sort.
@@ -9851,8 +9851,9 @@ Vulkan's transparent distance sort.
 1 (`0x00614df1`, `0x00614e6c`) and enables the flag only when the
 integer is positive (`0x00614e70..0x00614e92`). The ordinary pass
 registers at manager list `+0x80` (`0x0062f895`) and draws after
-Billboard but before Strip (`0x006317cb..0x00631843`). SequenceAnim's
-participation in the shared final list is not yet implemented.
+Billboard but before Strip (`0x006317cb..0x00631843`). Yaobow uses this
+ordinary pass order independently of source registration order and
+includes SequenceAnim in the shared final list when the flag is on.
 
 The native `SequnceAnimObject` reader uses the integer property accessor
 for FPS (default 60; floating values truncate) and defaults both cell

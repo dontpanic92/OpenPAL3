@@ -216,6 +216,7 @@ pub struct EftSequenceAnim {
     pub bottom_anchored: bool,
     pub color_rgba: [u8; 4],
     pub alpha_blend: bool,
+    pub render_last: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -699,6 +700,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
                 .is_some_and(|value| value <= 0),
             color_rgba: prop_rgba(node, "Attr_SequenceAnim_Color", [255, 255, 255, 255]),
             alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
+            render_last: prop_i32(node, "Attr_Render_Last", 1) > 0,
         }),
         "ThunderObject" => EftObjectKind::Thunder(EftThunder {
             texture: prop_str(node, "Attr_Thunder_Texture"),
@@ -2464,7 +2466,7 @@ mod tests {
     }
 
     #[test]
-    fn strip_and_billboard_render_last_default_on_and_require_a_positive_value() {
+    fn strip_billboard_and_sequence_render_last_default_on_and_require_a_positive_value() {
         for (value, expected) in [
             (None, true),
             (Some(-1), false),
@@ -2487,8 +2489,14 @@ mod tests {
             else {
                 panic!("expected a BillBordObject");
             };
+            let EftObjectKind::SequenceAnim(sequence) =
+                decode_oxn_object(&node("SequnceAnimObject", properties(), vec![])).kind
+            else {
+                panic!("expected a SequnceAnimObject");
+            };
             assert_eq!(strip.render_last, expected);
             assert_eq!(billboard.render_last, expected);
+            assert_eq!(sequence.render_last, expected);
         }
     }
 
