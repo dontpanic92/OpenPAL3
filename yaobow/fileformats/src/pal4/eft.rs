@@ -796,12 +796,20 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         }),
         "SequnceAnimObject" => EftObjectKind::SequenceAnim(EftSequenceAnim {
             texture: prop_str(node, "Attr_SequenceAnim_Texture"),
-            position: prop_vec3(node, "Attr_SequenceAnim_Position", [0.0; 3]),
-            rotate: [prop_f32(node, "Attr_SequenceAnim_Rotate_x", 0.0), 0.0, 0.0],
-            sub_tex_width: prop_f32(node, "Attr_SequenceAnim_SubTexWidth", 16.0).max(1.0),
-            sub_tex_height: prop_f32(node, "Attr_SequenceAnim_SubTexHeight", 16.0).max(1.0),
-            scale_width: prop_f32(node, "Attr_SequenceAnim_Scale_SubTexWidth", 1.0),
-            scale_height: prop_f32(node, "Attr_SequenceAnim_Scale_SubTexHeight", 1.0),
+            position: [
+                prop_native_f32(node, "Attr_SequenceAnim_Position_X", 0.0),
+                prop_native_f32(node, "Attr_SequenceAnim_Position_Y", 0.0),
+                prop_native_f32(node, "Attr_SequenceAnim_Position_Z", 0.0),
+            ],
+            rotate: [
+                prop_native_f32(node, "Attr_SequenceAnim_Rotate_x", 0.0),
+                0.0,
+                0.0,
+            ],
+            sub_tex_width: prop_native_f32(node, "Attr_SequenceAnim_SubTexWidth", 16.0).max(1.0),
+            sub_tex_height: prop_native_f32(node, "Attr_SequenceAnim_SubTexHeight", 16.0).max(1.0),
+            scale_width: prop_native_f32(node, "Attr_SequenceAnim_Scale_SubTexWidth", 1.0),
+            scale_height: prop_native_f32(node, "Attr_SequenceAnim_Scale_SubTexHeight", 1.0),
             fps: node
                 .get_property_by_name("Attr_SequenceAnim_FPS")
                 .and_then(|p| p.i32().or_else(|| p.f32().map(|value| value as i32)))
@@ -3112,11 +3120,19 @@ mod tests {
     }
 
     #[test]
-    fn sequence_animation_decodes_only_the_roll_channel() {
+    fn sequence_animation_reads_mixed_geometry_types_and_exact_axis_keys() {
         let EftObjectKind::SequenceAnim(spec) = decode_oxn_object(&node(
             "SequnceAnimObject",
             vec![
-                float_prop("Attr_SequenceAnim_Rotate_x", 30.0),
+                integer("Attr_SequenceAnim_SubTexWidth", 32),
+                float_prop("Attr_SequenceAnim_SubTexHeight", 64.5),
+                integer("Attr_SequenceAnim_Scale_SubTexWidth", 2),
+                float_prop("Attr_SequenceAnim_Scale_SubTexHeight", -0.75),
+                integer("Attr_SequenceAnim_Position_X", -12),
+                float_prop("Attr_SequenceAnim_Position_x", 99.0),
+                float_prop("Attr_SequenceAnim_Position_Y", 3.5),
+                float_prop("Attr_SequenceAnim_Position_z", 99.0),
+                integer("Attr_SequenceAnim_Rotate_x", -30),
                 float_prop("Attr_SequenceAnim_Rotate_y", 60.0),
                 float_prop("Attr_SequenceAnim_Rotate_z", 90.0),
             ],
@@ -3126,7 +3142,10 @@ mod tests {
         else {
             panic!("expected a SequenceAnim object");
         };
-        assert_eq!(spec.rotate, [30.0, 0.0, 0.0]);
+        assert_eq!(spec.position, [-12.0, 3.5, 0.0]);
+        assert_eq!(spec.rotate, [-30.0, 0.0, 0.0]);
+        assert_eq!([spec.sub_tex_width, spec.sub_tex_height], [32.0, 64.5]);
+        assert_eq!([spec.scale_width, spec.scale_height], [2.0, -0.75]);
     }
 
     #[test]

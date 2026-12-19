@@ -10234,6 +10234,15 @@ converted value (`0x0061500b..0x006150bc`). Native reader probes
 with property lookup substituted verified that fractional flags
 truncate before comparison and color channels wrap rather than clamp.
 
+The geometry reader (`0x00614e95..0x00615015`) accepts integer and float
+properties through `0x005f35b0`. It reads only uppercase `Position_X/Y/Z`
+suffixes and lowercase `Rotate_x`. A probe substituting only the property
+lookup confirmed exact keys, mixed numeric types, and defaults: 16 for
+cell dimensions, 1 for scale, and 0 for position and roll. The native
+reader also passes zero, negative, and subpixel dimensions through to
+atlas division; Yaobow retains its one-pixel minimum rather than
+reproducing out-of-range atlas arithmetic.
+
 The draw wrapper (`0x006155e0`, SequenceAnim vtable slot `0x0084b90c`)
 checks the group `DistanceClip` flag against the world origin of the
 sprite frame. Five original-binary emulation cases covered the
