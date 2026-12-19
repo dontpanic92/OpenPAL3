@@ -9787,9 +9787,19 @@ confirmed that it subtracts the captured position from the current
 eye. The combat regression moves the source and swings the camera
 without a new sample, checking that the old copy turns in place.
 
+Cylinder copies are constructed with the authored ring geometry
+(`0x0060cb30` → `0x0063d950`). The capture getter `0x0060bd20` returns
+the same frame that parents the cylinder's atomics. The registered
+object update `0x0060c5c0` does not rebuild that frame; a native probe
+left the sampled nonuniform basis and translation unchanged. All
+four shipped bindings target a ten-segment, non-star `yzt.3` cylinder
+in `H_B18_X02` or embedded `H_B18_X01_1`. The shipped regression
+compares the full ring and UVs, then moves the source and verifies
+that smooth stop clears the copy without clearing the source ring.
+
 Clones share the source's transparent batch in Yaobow; ordering
 against other translucent objects and live visual comparison remain
-open, as do the Cylinder and Clump afterimage paths.
+open, as does the Clump afterimage path.
 
 ### EFT SequenceAnim atlas playback
 

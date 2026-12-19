@@ -1427,7 +1427,7 @@ impl EftCombatPlayer {
                     (ent, cap)
                 }
                 EftObjectKind::Cylinder(c) => {
-                    let cap = cylinder_quad_count(c);
+                    let cap = cylinder_quad_count(c) * (1 + rump_capacity());
                     if cap == 0 {
                         (None, 0)
                     } else {
@@ -2031,12 +2031,16 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         duration = duration.max(tail);
         // Destroying the trail task removes its copies, independently of the source fade.
         if !obj.rump.samples.is_empty() {
+            let first_clone = match &def.kind {
+                EftObjectKind::Cylinder(cylinder) => cylinder_quad_count(cylinder),
+                _ => 1,
+            };
             if let Some(entity) = &obj.quad_entity
                 && let Some(rc) = entity.get_rendering_component()
                 && let Some(ro) = rc.render_objects().first()
             {
                 ro.as_dyn().update_vertices(&|mut vb| {
-                    for quad in 1..obj.quad_capacity {
+                    for quad in first_clone..obj.quad_capacity {
                         clear_quad_vertices(&mut vb, quad);
                     }
                 });
@@ -2963,8 +2967,10 @@ fn update_instance(
             } => {
                 let kind = &inst.effect.objects[task.object_index].kind;
                 if !check_change
-                    && (matches!(kind, EftObjectKind::Billboard(_))
-                        || matches!(kind, EftObjectKind::Strip(spec) if strip_supports_rump(spec)))
+                    && (matches!(
+                        kind,
+                        EftObjectKind::Billboard(_) | EftObjectKind::Cylinder(_)
+                    ) || matches!(kind, EftObjectKind::Strip(spec) if strip_supports_rump(spec)))
                 {
                     if just_started || just_completed {
                         obj_rt.rump = EftRumpTrail::default();
@@ -2973,6 +2979,11 @@ fn update_instance(
                             let local = match kind {
                                 EftObjectKind::Strip(spec) => strip_local_frame(
                                     spec,
+                                    obj_rt.cur_pos,
+                                    obj_rt.cur_rot,
+                                    obj_rt.cur_scale,
+                                ),
+                                EftObjectKind::Cylinder(_) => particle_emitter_matrix(
                                     obj_rt.cur_pos,
                                     obj_rt.cur_rot,
                                     obj_rt.cur_scale,
@@ -3135,6 +3146,7 @@ fn update_instance(
                     &object_frame,
                     c,
                     obj_rt.cur_color,
+                    &obj_rt.rump.samples,
                 );
             }
         } else if let EftObjectKind::Strip(s) = &def.kind {
@@ -3996,13 +4008,19 @@ fn cylinder_quad_count(cylinder: &EftCylinder) -> usize {
 fn update_cylinder_quad_mesh(
     entity: &ComRc<IEntity>,
     visible: bool,
-    segments: usize,
+    capacity: usize,
     texture_dims: (u32, u32),
     frame: &Mat44,
     cylinder: &EftCylinder,
     color_rgba: [f32; 4],
+    clones: &[EftRumpSample],
 ) {
-    if !visible || segments == 0 || color_rgba[3] <= 0.0 {
+    let segments = cylinder_quad_count(cylinder);
+    let show_source = visible && color_rgba[3] > 0.0;
+    if segments == 0
+        || capacity < segments
+        || (!show_source && !clones.iter().any(|sample| sample.argb >> 24 != 0))
+    {
         entity.set_visible(false);
         return;
     }
@@ -4052,10 +4070,6 @@ fn update_cylinder_quad_mesh(
                     y,
                     (f64::from(sin as f32) * radius) as f32,
                 );
-                let vi = i * 4 + corner;
-                vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
-                    *p = transform_particle_point(frame, pos);
-                });
                 let along = pair as f64 / arc_steps;
                 let across = if upper { 0.0 } else { 1.0 };
                 let uv = if cylinder.star && upper && !inset {
@@ -4066,10 +4080,35 @@ fn update_cylinder_quad_mesh(
                 } else {
                     Vec2::new((f64::from(half_u) + along) as f32, half_v + across)
                 };
-                vb.set_component(vi, VertexComponents::TEXCOORD, |out: &mut Vec2| *out = uv);
-                vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
-                    *col = argb;
-                });
+                let mut write = |start, frame, argb| {
+                    let vi = (start + i) * 4 + corner;
+                    vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
+                        *p = transform_particle_point(frame, pos);
+                    });
+                    vb.set_component(vi, VertexComponents::TEXCOORD, |out: &mut Vec2| *out = uv);
+                    vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
+                        *col = argb;
+                    });
+                };
+                if show_source {
+                    write(0, frame, argb);
+                }
+                for sample in clones {
+                    let start = (sample.slot + 1) * segments;
+                    if start + segments <= capacity {
+                        write(start, &sample.frame, sample.argb);
+                    }
+                }
+            }
+        }
+        if !show_source {
+            for quad in 0..segments {
+                clear_quad_vertices(&mut vb, quad);
+            }
+        }
+        if clones.is_empty() {
+            for quad in segments..capacity {
+                clear_quad_vertices(&mut vb, quad);
             }
         }
     });
@@ -9241,6 +9280,98 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires extracted original H_B18_X02.eft; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_cylinder_afterimage_keeps_the_sampled_ring_and_clears_on_stop() {
+        use fileformats::pal4::eft::EftFile;
+
+        let path = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/H_B18_X02.eft");
+        let mut effect = EftFile::read(&std::fs::read(path).unwrap())
+            .unwrap()
+            .decode();
+        let mut task = effect
+            .tasks
+            .into_iter()
+            .find(|task| {
+                matches!(task.kind, EftTaskKind::RumpShadow { .. })
+                    && matches!(
+                        effect.objects[task.object_index].kind,
+                        EftObjectKind::Cylinder(_)
+                    )
+            })
+            .unwrap();
+        let cylinder = effect.objects.swap_remove(task.object_index);
+        let EftObjectKind::Cylinder(spec) = &cylinder.kind else {
+            panic!("expected a CylinderObject")
+        };
+        let segments = cylinder_quad_count(spec);
+        let EftTaskKind::RumpShadow { max_count, .. } = task.kind else {
+            unreachable!()
+        };
+        let capacity = segments * (max_count + 1);
+        // The first copy recycles the last slot.
+        let copy_start = segments * max_count * 4;
+        let start_time = task.wait_time;
+        task.object_index = 0;
+        effect.objects = vec![cylinder];
+        effect.tasks = vec![task];
+
+        let mut player = nested_sub_effect_player();
+        let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
+        instance.effect = Rc::new(effect);
+        instance.task_clocks = vec![EftTaskClock::default()];
+        instance.duration = 0.0;
+        instance.age = start_time;
+        instance.anchor_pos = Vec3::new(10.0, 0.0, 0.0);
+        let object = &mut instance.objects[0];
+        object.cur_rot = Vec3::new(30.0, 0.0, 60.0);
+        object.cur_scale = Vec3::new(2.0, 3.0, 4.0);
+        object.cur_color[3] = 100.0 / 255.0;
+        object.visible = true;
+        let entity = CoreEntity::create("cylinder-afterimages".into(), false);
+        let draw = capture_quad_mesh(&entity, capacity);
+        object.quad_entity = Some(entity.clone());
+        object.quad_capacity = capacity;
+        player.active[0] = *instance;
+
+        player.update(0.0);
+        player.update(0.125);
+        assert_eq!(player.active[0].objects[0].rump.samples[0].argb >> 24, 75);
+        let xyz = |v: &Vec3| [v.x, v.y, v.z];
+        let first_position = {
+            let vertices = draw.0.borrow();
+            for i in 0..segments * 4 {
+                assert_eq!(
+                    vertices.position(i).map(xyz),
+                    vertices.position(copy_start + i).map(xyz)
+                );
+                let uv = |v: &Vec2| [v.x, v.y];
+                assert_eq!(
+                    vertices.tex_coord(i).map(uv),
+                    vertices.tex_coord(copy_start + i).map(uv)
+                );
+            }
+            xyz(vertices.position(0).unwrap())
+        };
+        player.active[0].anchor_pos.x = 20.0;
+        player.update(0.0);
+        let moved_source = xyz(draw.0.borrow().position(0).unwrap());
+        assert!((moved_source[0] - first_position[0] - 10.0).abs() < 0.00001);
+        assert_eq!(
+            xyz(draw.0.borrow().position(copy_start).unwrap()),
+            first_position
+        );
+
+        begin_instance_drain(&mut player.active[0]);
+        assert!(entity.visible());
+        let vertices = draw.0.borrow();
+        assert_eq!(xyz(vertices.position(0).unwrap()), moved_source);
+        for i in copy_start..capacity * 4 {
+            assert_eq!(xyz(vertices.position(i).unwrap()), [0.0; 3]);
+        }
+    }
+
+    #[test]
     fn eft_star_cylinder_repeats_arc_and_preserves_alternating_native_uvs() {
         let mut spec = EftCylinder {
             top_radius: 10.0,
@@ -9267,6 +9398,7 @@ mod tests {
                 &Mat44::new_identity(),
                 &spec,
                 [1.0; 4],
+                &[],
             );
             let vertices = draw.0.borrow();
             let upper_odd_uv = if flip {
@@ -9362,6 +9494,7 @@ mod tests {
                 &Mat44::new_identity(),
                 spec,
                 [1.0; 4],
+                &[],
             );
             let vertices = draw.0.borrow();
             let last = vertices.count() - 1;
