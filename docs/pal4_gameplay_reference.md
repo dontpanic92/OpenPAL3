@@ -10665,6 +10665,35 @@ the reversed side is rejected. This covers the three facing variants
 observed in the extracted corpus, not the unobserved strip/XZ
 combinations or live original-game visual acceptance.
 
+### Combat particle pre-render warm-up
+
+The particle reader stores `Attr_PreRender_Time` as an f32 on the
+wrapper at `+0x58` (`0x61300e..0x61303c`); `+0x5c` holds the
+child emitter. The start loop (`0x629880`, virtual call `0x6298b0`)
+invokes the particle's `0x610a00` adapter before enabling the task
+group. It tests successful emitter initialization (wrapper byte
+`+4`), not visibility (wrapper byte `+6`, checked by the normal
+update). A strictly positive duration runs 500 normal emitter steps,
+each a double product of the authored f32 duration and the native
+f32 `0.002` constant. It passes suppression flag zero, so births
+and aging run normally. Zero and negative values do nothing.
+
+Combat applies the steps once at playback setup before task updates,
+using the placed emitter frame and the same CRT stream as regular
+particle simulation. Restarting a playback rearms warm-up (the native
+repeat paths at `0x630ec5` and `0x631119` call the same start loop);
+showing an emitter does not. The warm-up advances neither the effect clock
+nor visibility. An instruction probe executing both the original
+warm-up loop and particle aging produced f32 age bits `0x408ffffc`
+for a 4.5-second warm-up with one live 10-second particle; the probe
+substituted only frame lookup and render-data publication for that
+fixture. The extracted 499 EFT files contain 461 positive authored
+values across 154 files, with a range of 1 to 25 seconds. Resolving
+object bindings (including repeated references and embedded effects)
+gives 548 task-bound occurrences. Exact interleaving with other
+effects created before the first update and
+live original-game comparison remain unverified.
+
 ### Combat MT and CRT are independent native random domains
 
 Tracing actual hit rolls (`0x57cc00`) and initial ATB

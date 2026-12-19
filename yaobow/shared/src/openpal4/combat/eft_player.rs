@@ -147,6 +147,7 @@ struct ActiveEftInstance {
     camera_target: Option<ComRc<IEntity>>,
     camera_allowed: bool,
     prepared: bool,
+    particle_preroll_pending: bool,
     yaw_rad: f32,
     parent_scale: Vec3,
     age: f32,
@@ -1559,6 +1560,7 @@ impl EftCombatPlayer {
             attachment_socket: None,
             camera_allowed,
             prepared: true,
+            particle_preroll_pending: true,
             yaw_rad,
             parent_scale,
             age: 0.0,
@@ -1855,6 +1857,7 @@ fn hide_instance(inst: &mut ActiveEftInstance) {
 fn restart_instance(inst: &mut ActiveEftInstance) {
     hide_instance(inst);
     inst.age = 0.0;
+    inst.particle_preroll_pending = true;
     inst.end_act_fired = false;
     inst.drain = None;
     for clock in &mut inst.task_clocks {
@@ -2136,6 +2139,23 @@ fn update_instance(
         },
         |(_, world)| *world,
     );
+
+    // Native setup prerolls initialized emitters before the first task-group tick.
+    if std::mem::take(&mut inst.particle_preroll_pending) && !draining {
+        for (def, rt) in inst.effect.objects.iter().zip(&mut inst.objects) {
+            if let EftObjectKind::Particle(spec) = &def.kind
+                && spec.pre_render_time > 0.0
+            {
+                let local = particle_emitter_matrix(rt.cur_pos, rt.cur_rot, rt.cur_scale);
+                let frame = Mat44::multiplied(&world_frame, &local);
+                let step = f64::from(spec.pre_render_time) * f64::from(0.002_f32);
+                rt.emit_accum = rt.particle_emission.next_gap();
+                for _ in 0..500 {
+                    step_emitter(rt, spec, &frame, step, false, out.task_random_seed);
+                }
+            }
+        }
+    }
 
     // Reset legacy interpolated channels before applying active tasks, and age
     // any existing `RumpShahdowTask` afterimages on non-Particle objects before
@@ -4525,13 +4545,22 @@ fn update_emitter(
     draining: bool,
     random_seed: &mut u32,
 ) {
-    if !rt.visible {
-        return;
+    if rt.visible {
+        step_emitter(rt, spec, frame, f64::from(dt), draining, random_seed);
     }
+}
 
+fn step_emitter(
+    rt: &mut EftObjectRuntime,
+    spec: &EftParticle,
+    frame: &Mat44,
+    dt: f64,
+    draining: bool,
+    random_seed: &mut u32,
+) {
     rt.particle_render_frame = spec.inherit_frame.then_some(*frame);
     if !draining && rt.particle_emission.is_emitting() {
-        let elapsed = rt.emit_accum as f64 + dt as f64;
+        let elapsed = rt.emit_accum as f64 + dt;
         rt.emit_accum = elapsed as f32;
         let gap = rt.particle_emission.next_gap();
         if elapsed >= gap as f64 {
@@ -4540,7 +4569,7 @@ fn update_emitter(
                 .sample_next_gap(spec.emit_gap, spec.emit_gap_bias, random_seed);
             let max_prt = rt
                 .particle_emission
-                .emission_limit(spec.max_prt.max(0) as usize, dt)
+                .emission_limit(spec.max_prt.max(0) as usize, dt as f32)
                 .min(spec.max_prt.max(0) as usize);
             let slots = if rt.particles.len() < max_prt {
                 let requested =
@@ -4653,11 +4682,11 @@ fn update_emitter(
         } else {
             transform_particle_point(frame, target)
         };
-        (target, spec.gravitate as f64 * dt as f64)
+        (target, spec.gravitate as f64 * dt)
     });
     // Native emits before aging, including the new particles in this full tick.
     rt.particles.retain_mut(|p| {
-        let age = p.age as f64 + dt as f64;
+        let age = p.age as f64 + dt;
         p.age = age as f32;
         if age >= p.life as f64 {
             return false;
@@ -4675,15 +4704,19 @@ fn update_emitter(
                 (p.start_rgba[i] as f64 + product) as f32
             }));
         }
-        p.rot2d = (p.rot2d as f64 + p.rot2d_rate as f64 * dt as f64) as f32;
-        let step = Vec3::new(p.vel.x * dt, p.vel.y * dt, p.vel.z * dt);
+        p.rot2d = (p.rot2d as f64 + p.rot2d_rate as f64 * dt) as f32;
+        let step = Vec3::new(
+            (p.vel.x as f64 * dt) as f32,
+            (p.vel.y as f64 * dt) as f32,
+            (p.vel.z as f64 * dt) as f32,
+        );
         let step = if spec.inherit_frame {
             step
         } else {
             transform_particle_vector(frame, step)
         };
         p.pos = Vec3::add(&p.pos, &step);
-        p.vel.y = (p.vel.y as f64 - spec.force[0] as f64 * dt as f64) as f32;
+        p.vel.y = (p.vel.y as f64 - spec.force[0] as f64 * dt) as f32;
         if let Some((target, distance)) = radial_motion {
             let dir = normalize_particle_direction(Vec3::sub(&target, &p.pos));
             // Native keeps X in x87 but stores the Y/Z displacement before adding it.
@@ -5204,6 +5237,7 @@ mod tests {
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
+            particle_preroll_pending: false,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5434,6 +5468,7 @@ mod tests {
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
+            particle_preroll_pending: false,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5534,6 +5569,7 @@ mod tests {
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
+            particle_preroll_pending: false,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5659,6 +5695,7 @@ mod tests {
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
+            particle_preroll_pending: false,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -5737,6 +5774,7 @@ mod tests {
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
+            particle_preroll_pending: false,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -6473,6 +6511,7 @@ mod tests {
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
+            particle_preroll_pending: false,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -6593,6 +6632,7 @@ mod tests {
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
+            particle_preroll_pending: false,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -6788,6 +6828,7 @@ mod tests {
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
+            particle_preroll_pending: false,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -6848,6 +6889,7 @@ mod tests {
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
+            particle_preroll_pending: false,
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
@@ -9616,6 +9658,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn eft_particle_preroll_runs_once_before_delayed_show_and_repeats_on_restart() {
+        for pre_render_time in [-1.0, 0.0, 4.5] {
+            let mut player = particle_color_task_player(false);
+            let instance = &mut player.active[0];
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.tasks[0].kind = EftTaskKind::ShowObj;
+            effect.tasks[0].wait_mode = 2;
+            effect.tasks[0].wait_time = 0.25;
+            let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                unreachable!()
+            };
+            spec.pre_render_time = pre_render_time;
+            spec.prt_life = 10.0;
+            spec.emit_gap = 10.0;
+
+            for _ in 0..2 {
+                restart_instance(&mut player.active[0]);
+                let initial_seed = player.task_random_seed;
+                player.update(0.0);
+                let instance = &player.active[0];
+                assert_eq!(instance.age, 0.0);
+                assert_eq!(instance.task_clocks[0].elapsed, None);
+                assert!(!instance.objects[0].visible);
+                assert!(player.collect_sprites().is_empty());
+                if pre_render_time > 0.0 {
+                    let [particle] = instance.objects[0].particles.as_slice() else {
+                        panic!("expected a single pre-aged particle");
+                    };
+                    assert_eq!(particle.age.to_bits(), 0x408ffffc);
+                    let warmed_seed = player.task_random_seed;
+                    assert_ne!(warmed_seed, initial_seed);
+                    player.update(0.25);
+                    assert_eq!(player.task_random_seed, warmed_seed);
+                    assert_eq!(
+                        player.active[0].objects[0].particles[0].age,
+                        f32::from_bits(0x408ffffc) + 0.25
+                    );
+                } else {
+                    assert_eq!(player.task_random_seed, initial_seed);
+                    assert!(instance.objects[0].particles.is_empty());
+                    player.update(0.25);
+                    assert_eq!(player.active[0].objects[0].particles[0].age, 0.25);
+                }
+                assert_eq!(player.collect_sprites().len(), 1);
+            }
+        }
+    }
     #[test]
     fn eft_particle_drain_preserves_visibility_and_only_advances_visible_tails() {
         for visible in [false, true] {

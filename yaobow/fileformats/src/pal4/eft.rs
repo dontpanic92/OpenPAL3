@@ -71,6 +71,7 @@ pub enum EftEmitterShape {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct EftParticle {
     pub texture: String,
+    pub pre_render_time: f32,
     pub position: [f32; 3],
     pub rotate: [f32; 3],
     pub scale: [f32; 3],
@@ -486,6 +487,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             color_rgba: prop_rgba_bytes(node, "Attr_Clump_Color", [255; 4]),
         }),
         "RtkPrtStdAtomicObject" => EftObjectKind::Particle(EftParticle {
+            pre_render_time: prop_f32(node, "Attr_PreRender_Time", 0.0),
             texture: prop_str(node, "Attr_Prt_Texture"),
             position: prop_vec3(node, "Attr_Prt_Atomic_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_Prt_Atomic_Rotate", [0.0; 3]),
@@ -1986,6 +1988,25 @@ mod tests {
     #[test]
     #[ignore = "requires extracted original Effect/script assets; set PAL4_ASSET_ROOT"]
     fn original_effect_corpus_and_h168_keep_complete_object_task_bindings() {
+        fn bound_preroll_count(effect: &EftEffect) -> usize {
+            effect
+                .objects
+                .iter()
+                .enumerate()
+                .map(|(index, object)| match &object.kind {
+                    EftObjectKind::Particle(spec) => usize::from(
+                        spec.pre_render_time > 0.0
+                            && effect.tasks.iter().any(|task| task.object_index == index),
+                    ),
+                    EftObjectKind::SubEffect(sub) => sub
+                        .effect
+                        .as_ref()
+                        .map_or(0, |effect| bound_preroll_count(effect)),
+                    _ => 0,
+                })
+                .sum()
+        }
+
         fn check_objects(
             node: &Pal4Node,
             point_modes: &mut std::collections::BTreeMap<(bool, bool, bool, bool), usize>,
@@ -2026,6 +2047,7 @@ mod tests {
             .join("script");
         let mut parsed = 0;
         let mut embedded = 0;
+        let mut bound_preroll = 0;
         let mut point_modes = std::collections::BTreeMap::new();
         let mut h168 = None;
         for entry in std::fs::read_dir(directory).unwrap() {
@@ -2040,6 +2062,7 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
             assert_eq!(effect.root.name, "Effect");
             let decoded = effect.decode();
+            bound_preroll += bound_preroll_count(&decoded);
             assert!(decoded.total_duration().is_finite());
             if path.file_stem().unwrap().eq_ignore_ascii_case("CA3") {
                 assert!(decoded.tasks.iter().any(|task| matches!(
@@ -2063,6 +2086,7 @@ mod tests {
         }
         assert!(parsed > 0);
         assert!(embedded > 0);
+        assert_eq!(bound_preroll, 548);
         assert_eq!(
             point_modes,
             [
@@ -2072,7 +2096,9 @@ mod tests {
             ]
             .into()
         );
-        eprintln!("Decoded {parsed} EFT files containing {embedded} embedded effect objects");
+        eprintln!(
+            "Decoded {parsed} EFT files containing {embedded} embedded effect objects and {bound_preroll} task-bound positive prerolls"
+        );
         let h168 = h168.unwrap();
         let effect = &h168.root;
         let ids = &effect.get_child_by_name("ObjectList").unwrap().children;
