@@ -7962,6 +7962,10 @@ the selected enemy. This does **not** establish original-game visual parity.
 
 Clean-room disassembly of the owned `pal4_dump.exe` establishes:
 
+- The EFT wrapper transform reader (`0x0060f6b3..0x0060f84d`) accepts
+  integer and float properties and reads only lowercase axis suffixes.
+  Native emulation with only property lookup substituted confirmed mixed
+  numbers, zero position and rotation defaults, and unit scale.
 - `PlayEffectTask::Start` (`0x0061f010`) queries the object's playback
   interface and invokes slot `+4`. `EffectObject::Play` (`0x0060fc90`)
   rejects an already-active object before changing its loop flag.

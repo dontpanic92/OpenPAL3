@@ -757,9 +757,9 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             position: prop_vec3(node, "Attr_Sound3D_SoundPos", [0.0; 3]),
         }),
         "EffectObject" => EftObjectKind::SubEffect(EftSubEffect {
-            position: prop_vec3(node, "Attr_EffectObject_Position", [0.0; 3]),
-            rotate: prop_vec3(node, "Attr_EffectObject_Rotate", [0.0; 3]),
-            scale: prop_vec3(node, "Attr_EffectObject_Scale", [1.0; 3]),
+            position: prop_native_vec3_lowercase(node, "Attr_EffectObject_Position", 0.0),
+            rotate: prop_native_vec3_lowercase(node, "Attr_EffectObject_Rotate", 0.0),
+            scale: prop_native_vec3_lowercase(node, "Attr_EffectObject_Scale", 1.0),
             effect: node
                 .get_child_by_name("Effect")
                 .map(|child| Box::new(decode_effect_node(child))),
@@ -1487,7 +1487,19 @@ mod tests {
                 "OxnList",
                 vec![],
                 vec![
-                    node("EffectObject", vec![], vec![inner_effect]),
+                    node(
+                        "EffectObject",
+                        vec![
+                            integer("Attr_EffectObject_Position_x", 3),
+                            float_prop("Attr_EffectObject_Position_y", -1.25),
+                            float_prop("Attr_EffectObject_Position_Z", 99.0),
+                            integer("Attr_EffectObject_Scale_y", 2),
+                            float_prop("Attr_EffectObject_Scale_z", 0.25),
+                            integer("Attr_EffectObject_Rotate_x", -30),
+                            float_prop("Attr_EffectObject_Rotate_y", 5.5),
+                        ],
+                        vec![inner_effect],
+                    ),
                     node("EffectObject", vec![], vec![]),
                 ],
             )],
@@ -1497,6 +1509,9 @@ mod tests {
         let EftObjectKind::SubEffect(outer) = &decoded.objects[0].kind else {
             panic!("expected embedded effect");
         };
+        assert_eq!(outer.position, [3.0, -1.25, 0.0]);
+        assert_eq!(outer.scale, [1.0, 2.0, 0.25]);
+        assert_eq!(outer.rotate, [-30.0, 5.5, 0.0]);
         let child = outer.effect.as_ref().unwrap();
         let EftObjectKind::SubEffect(inner) = &child.objects[0].kind else {
             panic!("expected second-level embedded effect");
