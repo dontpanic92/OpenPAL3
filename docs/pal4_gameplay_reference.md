@@ -9883,6 +9883,14 @@ manager `+0x8c` (`0x0062f7d8`) and is drawn immediately after Strip
 (`0x00631828..0x00631863`). Yaobow keeps each captured ring in that
 ordinary EFT pass, with a draw key assigned at task Start. The same
 fog-disabled material is used for the source ring and its copies.
+The Cylinder draw wrapper (`0x0060c690`) tests the world origin of
+the ring frame against the group's `DistanceClip` setting. The copy
+constructor forwards the source group and manager (`0x0060cb80..0x0060cb8c`),
+so source and copies test independently at their live or captured
+origins. An emulated constructor call and five paired draw cases
+confirmed the inherited group, inclusive cutoff, and independent
+admission. Combat clips those draws at submission without clearing
+the captured history or changing the draw keys.
 
 Clump also uses the common final-list getter and zero-initializing
 constructor (`0x0084b3a8`, `0x00608130`, `0x0063cf30`). The ordinary

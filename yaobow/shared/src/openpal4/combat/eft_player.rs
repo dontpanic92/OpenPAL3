@@ -5057,6 +5057,16 @@ fn prepare_instance_draws<'a>(
             {
                 entity.set_visible(false);
             }
+        } else if let EftObjectKind::Cylinder(spec) = &def.kind {
+            if clip {
+                clip_cylinder_draws(
+                    object,
+                    cylinder_quad_count(spec),
+                    transform_particle_point(parent, object.cur_pos),
+                    eye,
+                    clip_distance,
+                );
+            }
         } else if object.sub_playing
             && let Some(child) = object.sub_instance.as_deref_mut()
         {
@@ -5070,6 +5080,50 @@ fn prepare_instance_draws<'a>(
             );
         }
     }
+}
+
+fn clip_cylinder_draws(
+    object: &EftObjectRuntime,
+    segments: usize,
+    source: Vec3,
+    eye: Vec3,
+    distance: f32,
+) {
+    let Some(entity) = object
+        .quad_entity
+        .as_ref()
+        .filter(|entity| entity.visible())
+    else {
+        return;
+    };
+    let Some(rendering) = entity.get_rendering_component() else {
+        return;
+    };
+    let mut any_in_range = false;
+    for (index, draw) in rendering.render_objects().iter().enumerate() {
+        let origin = if index == 0 {
+            (object.visible && object.cur_color[3] > 0.0).then_some(source)
+        } else {
+            object
+                .rump
+                .samples
+                .iter()
+                .find(|sample| sample.slot == index - 1 && sample.argb >> 24 != 0)
+                .map(|sample| transform_particle_point(&sample.frame, Vec3::new_zeros()))
+        };
+        if let Some(origin) = origin {
+            if effect_within_clip(true, origin, eye, distance) {
+                any_in_range = true;
+            } else {
+                draw.as_dyn().update_vertices(&|mut vb| {
+                    for quad in 0..segments {
+                        clear_quad_vertices(&mut vb, quad);
+                    }
+                });
+            }
+        }
+    }
+    entity.set_visible(any_in_range);
 }
 
 fn effect_within_clip(enabled: bool, source: Vec3, eye: Vec3, distance: f32) -> bool {
@@ -9859,6 +9913,57 @@ mod tests {
                     "{actual} vs {expected}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn eft_nested_cylinder_clips_source_and_afterimage_at_their_own_origins() {
+        let mut player = nested_sub_effect_player();
+        let root = &mut player.active[0];
+        root.anchor_pos = Vec3::new(1196.0, 0.0, 0.0);
+        let child = root.objects[0].sub_instance.as_deref_mut().unwrap();
+        let effect = Rc::make_mut(&mut child.effect);
+        effect.distance_clip = 1.0;
+        effect.objects[0].kind = EftObjectKind::Cylinder(EftCylinder {
+            bottom_radius: 3.0,
+            top_radius: 2.0,
+            height: 5.0,
+            sides: 4,
+            angle: 180,
+            ..Default::default()
+        });
+        let mesh = &mut child.objects[0];
+        mesh.cur_pos = Vec3::new_zeros();
+        mesh.base_pos = mesh.cur_pos;
+        mesh.quad_capacity = 4;
+        let entity = CoreEntity::create("clipped-cylinder".into(), false);
+        let draws = capture_quad_meshes(&entity, [4, 4]);
+        mesh.quad_entity = Some(entity.clone());
+        player.update(0.0);
+
+        let first_x = |index: usize| draws[index].0.borrow().position(0).unwrap().x;
+        for (source_x, copy_y, eye_x, expected) in [
+            (1201.0, 0.0, 0.0, [0.0, 1202.0]),
+            (1200.0, 1.0, 0.0, [1203.0, 0.0]),
+            (1201.0, 1.0, 0.0, [0.0, 0.0]),
+            (1201.0, 1.0, 1.0, [1204.0, 1202.0]),
+        ] {
+            let root = &mut player.active[0];
+            root.anchor_pos.x = source_x - 5.0;
+            let child = root.objects[0].sub_instance.as_deref_mut().unwrap();
+            let mut frame = Transform::new();
+            frame.translate(&Vec3::new(1200.0, copy_y, 0.0));
+            child.objects[0].rump.samples = vec![EftRumpSample {
+                frame: frame.matrix().clone(),
+                slot: 0,
+                age: 0.0,
+                source_argb: u32::MAX,
+                argb: u32::MAX,
+            }];
+            player.update(0.0);
+            player.prepare_effect_draws(Vec3::new(eye_x, 0.0, 0.0), Vec3::EAST);
+            assert_eq!(entity.visible(), expected != [0.0; 2]);
+            assert_eq!([first_x(0), first_x(1)], expected);
         }
     }
 
