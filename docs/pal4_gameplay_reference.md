@@ -9715,6 +9715,19 @@ RenderWare frame setters and executes the original attachment,
 synchronization and scalar multiply. Cylinder tessellation, local
 dimension bounds, UVs and materials are outside this transform change.
 
+Combat `StripObject` now transforms its mesh through the complete parent
+frame. Its native straight-strip setters (`0x00647410`, `0x00647460`,
+`0x006474b0`) rebuild the local frame through `0x00647bb0`. The default
+order is scale, X/Y/Z rotation, then translation; positive `Attr_Strip_RS`
+rotates first, then scales and translates. A native instruction probe
+substituting the RenderWare frame calls verified both write orders.
+The combat regression checks the resulting corners under nonuniform
+local and inherited scales with a rotated and translated parent.
+Of 1,442 shipped strip definitions, 1,253 are embedded, 199 have a
+nonuniform authored ancestor, and 18 set `Attr_Strip_RS`, including
+both selected strips in H_168. Geometry, UV/cull behavior, and
+running-original visual comparison are separate from this transform change.
+
 ### EFT SequenceAnim atlas playback
 
 The native `SequnceAnimObject` reader uses the integer property accessor

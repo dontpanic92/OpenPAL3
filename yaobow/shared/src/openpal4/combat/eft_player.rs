@@ -2952,7 +2952,15 @@ fn update_instance(
                 }
             }
         }
-        let object_local = particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, scale);
+        let object_local = if matches!(&def.kind, EftObjectKind::Strip(s) if s.rotate_before_scale)
+        {
+            let zero = Vec3::new(0.0, 0.0, 0.0);
+            let translation_scale = particle_emitter_matrix(obj_rt.cur_pos, zero, scale);
+            let rotation = particle_emitter_matrix(zero, obj_rt.cur_rot, Vec3::new(1.0, 1.0, 1.0));
+            Mat44::multiplied(&translation_scale, &rotation)
+        } else {
+            particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, scale)
+        };
         let object_frame = Mat44::multiplied(&world_frame, &object_local);
         let world_pos = transform_particle_point(&object_frame, Vec3::new(0., 0., 0.));
         let eff_scale = Vec3::new(
@@ -3050,10 +3058,7 @@ fn update_instance(
                     obj_rt.visible,
                     obj_rt.quad_capacity,
                     s,
-                    world_pos,
-                    inst.yaw_rad,
-                    obj_rt.cur_rot,
-                    eff_scale,
+                    &object_frame,
                     obj_rt.cur_color,
                 );
             }
@@ -3930,30 +3935,12 @@ fn update_cylinder_quad_mesh(
     });
 }
 
-fn rotate_euler_xyz(v: Vec3, rot_deg: Vec3, extra_yaw_rad: f32) -> Vec3 {
-    let (sx, cx) = rot_deg.x.to_radians().sin_cos();
-    let (sy, cy) = (rot_deg.y.to_radians() + extra_yaw_rad).sin_cos();
-    let (sz, cz) = rot_deg.z.to_radians().sin_cos();
-    // Local Z -> X -> Y rotation
-    let x1 = v.x * cz - v.y * sz;
-    let y1 = v.x * sz + v.y * cz;
-    let z1 = v.z;
-    let y2 = y1 * cx - z1 * sx;
-    let z2 = y1 * sx + z1 * cx;
-    let x2 = x1;
-    Vec3::new(x2 * cy + z2 * sy, y2, -x2 * sy + z2 * cy)
-}
-
-#[allow(clippy::too_many_arguments)]
 fn update_strip_quad_mesh(
     entity: &ComRc<IEntity>,
     visible: bool,
     capacity: usize,
     spec: &EftStrip,
-    world_pos: Vec3,
-    yaw_rad: f32,
-    cur_rot: Vec3,
-    cur_scale: Vec3,
+    frame: &Mat44,
     color_rgba: [f32; 4],
 ) {
     if !visible || capacity == 0 || color_rgba[3] <= 0.005 {
@@ -3973,9 +3960,9 @@ fn update_strip_quad_mesh(
             let borders = (spec.cylinder_border_count as usize).clamp(4, 24);
             let loops = (spec.cylinder_loop_count as usize).clamp(1, 3);
             let total = (borders * loops).min(capacity);
-            let b_rad = (spec.cylinder_bottom_radius * cur_scale.x).clamp(0.5, 220.0);
-            let t_rad = (spec.cylinder_top_radius * cur_scale.x).clamp(0.5, 220.0);
-            let h = (spec.height * cur_scale.y).clamp(1.0, 320.0);
+            let b_rad = spec.cylinder_bottom_radius.clamp(0.5, 220.0);
+            let t_rad = spec.cylinder_top_radius.clamp(0.5, 220.0);
+            let h = spec.height.clamp(1.0, 320.0);
             let step = (std::f32::consts::TAU * loops as f32) / total.max(1) as f32;
             for i in 0..capacity {
                 if i >= total {
@@ -4010,10 +3997,9 @@ fn update_strip_quad_mesh(
                     ]
                 };
                 for c in 0..4 {
-                    let r = rotate_euler_xyz(local_corners[c], cur_rot, yaw_rad);
                     let vi = i * 4 + c;
                     vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
-                        *p = Vec3::new(world_pos.x + r.x, world_pos.y + r.y, world_pos.z + r.z);
+                        *p = transform_particle_point(frame, local_corners[c]);
                     });
                     vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
                         *col = argb;
@@ -4025,8 +4011,8 @@ fn update_strip_quad_mesh(
             }
         } else {
             let faces = (spec.straight_face_count as usize).clamp(1, capacity);
-            let half_w = (spec.width * 0.5 * cur_scale.x).clamp(1.0, 220.0);
-            let total_h = (spec.height * cur_scale.y).clamp(1.0, 320.0);
+            let half_w = (spec.width * 0.5).clamp(1.0, 220.0);
+            let total_h = spec.height.clamp(1.0, 320.0);
             let seg_h = total_h / faces as f32;
             for i in 0..capacity {
                 if i >= faces {
@@ -4059,10 +4045,9 @@ fn update_strip_quad_mesh(
                     ]
                 };
                 for c in 0..4 {
-                    let r = rotate_euler_xyz(local_corners[c], cur_rot, yaw_rad);
                     let vi = i * 4 + c;
                     vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
-                        *p = Vec3::new(world_pos.x + r.x, world_pos.y + r.y, world_pos.z + r.z);
+                        *p = transform_particle_point(frame, local_corners[c]);
                     });
                     vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
                         *col = argb;
@@ -9315,6 +9300,62 @@ mod tests {
                 for (actual, expected) in [actual.x, actual.y, actual.z].into_iter().zip(expected) {
                     assert!(
                         (actual - expected).abs() < 0.00001,
+                        "{actual} vs {expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eft_nested_static_strip_uses_the_authored_transform_order() {
+        for (rotate_before_scale, top_left, bottom_right) in [
+            (
+                false,
+                [-9.743782, 6.968006, 76.59679],
+                [-0.256218, 49.031994, 31.403214],
+            ),
+            (
+                true,
+                [-2.067906, 10.797395, 94.47166],
+                [-7.932094, 45.202606, 13.528346],
+            ),
+        ] {
+            let mut player = nested_sub_effect_player();
+            let root = &mut player.active[0];
+            root.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+            let parent = &mut root.objects[0];
+            parent.base_pos = Vec3::new(10.0, 20.0, 30.0);
+            parent.cur_pos = parent.base_pos;
+            parent.cur_rot = Vec3::new(0.0, 0.0, 90.0);
+            parent.cur_scale = Vec3::new(2.0, 3.0, 4.0);
+            let child = parent.sub_instance.as_deref_mut().unwrap();
+            Rc::make_mut(&mut child.effect).objects[0].kind = EftObjectKind::Strip(EftStrip {
+                width: 8.0,
+                height: 6.0,
+                rotate_before_scale,
+                straight_creator: true,
+                straight_face_count: 1,
+                ..Default::default()
+            });
+            let object = &mut child.objects[0];
+            object.base_pos = Vec3::new(4.0, 5.0, 6.0);
+            object.base_rot = Vec3::new(13.0, 29.0, 47.0);
+            object.base_scale = Vec3::new(2.0, 3.0, 4.0);
+            let entity = CoreEntity::create("nested-static-strip".into(), false);
+            let draw = capture_quad_mesh(&entity, 1);
+            object.quad_entity = Some(entity.clone());
+            object.quad_capacity = 1;
+
+            player.update(0.0);
+
+            assert!(entity.visible());
+            let vertices = draw.0.borrow();
+            for (index, expected) in [(0, top_left), (3, bottom_right)] {
+                let vertex = vertices.position(index).unwrap();
+                for (actual, expected) in [vertex.x, vertex.y, vertex.z].into_iter().zip(expected) {
+                    assert!(
+                        (actual - expected).abs() < 0.00003,
                         "{actual} vs {expected}"
                     );
                 }

@@ -167,6 +167,7 @@ pub struct EftStrip {
     pub color_rgba: [u8; 4],
     pub alpha_blend: bool,
     pub flip_uv: bool,
+    pub rotate_before_scale: bool,
     pub cylinder_creator: bool,
     pub cylinder_bottom_radius: f32,
     pub cylinder_top_radius: f32,
@@ -632,6 +633,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             color_rgba: prop_rgba(node, "Attr_Strip_Vertex_Col", [255, 255, 255, 255]),
             alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
             flip_uv: prop_i32(node, "Attr_Strip_FlipUV", 0) != 0,
+            rotate_before_scale: prop_positive_flag(node, "Attr_Strip_RS"),
             cylinder_creator: prop_i32(node, "Attr_Strip_Cylinder_Creator", 0) != 0,
             cylinder_bottom_radius: prop_f32(node, "Attr_Strip_Cylinder_BRadius", 10.0),
             cylinder_top_radius: prop_f32(node, "Attr_Strip_Cylinder_TRadius", 10.0),
@@ -2146,6 +2148,10 @@ mod tests {
 
         let decoded = h168.decode();
         assert_eq!(decoded.objects.len(), 2);
+        assert!(decoded.objects.iter().all(|object| matches!(
+            &object.kind,
+            EftObjectKind::Strip(strip) if strip.rotate_before_scale
+        )));
         assert_eq!(decoded.tasks.len(), 6);
         assert!(decoded.total_duration() >= 0.5);
     }
