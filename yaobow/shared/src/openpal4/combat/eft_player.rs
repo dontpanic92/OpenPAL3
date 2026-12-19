@@ -1871,11 +1871,11 @@ impl EftCombatPlayer {
         }
     }
 
-    pub(super) fn draw_thunder(&mut self, eye: Vec3, camera_right: Vec3) {
+    pub(super) fn prepare_effect_draws(&mut self, eye: Vec3, camera_right: Vec3) {
         let mut draws = Vec::new();
         for instance in &mut self.active {
             let frame = root_effect_frame(instance);
-            collect_thunder_draws(instance, &frame, &mut draws);
+            prepare_instance_draws(instance, &frame, eye, self.clip_distance, &mut draws);
         }
         if draws.is_empty() {
             return;
@@ -1888,7 +1888,7 @@ impl EftCombatPlayer {
         for draw in draws {
             let object = draw.object;
             let visible = object.visible
-                && thunder_within_clip(draw.clip, draw.source, eye, self.clip_distance);
+                && effect_within_clip(draw.clip, draw.source, eye, self.clip_distance);
             if visible && thunder_refresh_due(object.thunder_timer) {
                 rebuild_thunder_bolt_points(
                     &mut object.thunder_points,
@@ -5002,11 +5002,14 @@ fn resolve_thunder_end(spec: &EftThunder, targets: &[EftTarget], object_frame: &
         .map_or_else(Vec3::new_zeros, |target| vec3_from(target.position))
 }
 
-fn collect_thunder_draws<'a>(
+fn prepare_instance_draws<'a>(
     instance: &'a mut ActiveEftInstance,
     parent: &Mat44,
+    eye: Vec3,
+    clip_distance: f32,
     draws: &mut Vec<ThunderDraw<'a>>,
 ) {
+    let clip = instance.effect.distance_clip > 0.0;
     for (object, def) in instance.objects.iter_mut().zip(&instance.effect.objects) {
         if let EftObjectKind::Thunder(spec) = &def.kind {
             let Some(order) = object
@@ -5030,18 +5033,34 @@ fn collect_thunder_draws<'a>(
                 order,
                 source: transform_particle_point(&frame, Vec3::new_zeros()),
                 target: resolve_thunder_end(spec, &instance.effect.targets, &frame),
-                clip: instance.effect.distance_clip > 0.0,
+                clip,
             });
+        } else if matches!(&def.kind, EftObjectKind::DynamicStrip(_)) {
+            if let Some(entity) = &object.quad_entity {
+                let source = transform_particle_point(parent, object.cur_pos);
+                entity.set_visible(
+                    object.visible
+                        && object.quad_capacity > 0
+                        && object.trail.samples.len() >= 2
+                        && effect_within_clip(clip, source, eye, clip_distance),
+                );
+            }
         } else if object.sub_playing
             && let Some(child) = object.sub_instance.as_deref_mut()
         {
             let local = particle_emitter_matrix(object.cur_pos, object.cur_rot, object.cur_scale);
-            collect_thunder_draws(child, &Mat44::multiplied(parent, &local), draws);
+            prepare_instance_draws(
+                child,
+                &Mat44::multiplied(parent, &local),
+                eye,
+                clip_distance,
+                draws,
+            );
         }
     }
 }
 
-fn thunder_within_clip(enabled: bool, source: Vec3, eye: Vec3, distance: f32) -> bool {
+fn effect_within_clip(enabled: bool, source: Vec3, eye: Vec3, distance: f32) -> bool {
     let delta = |a: f32, b: f32| (f64::from(a) - f64::from(b)).powi(2);
     !enabled
         || delta(eye.x, source.x) + delta(eye.y, source.y) + delta(eye.z, source.z)
@@ -7474,11 +7493,11 @@ mod tests {
     fn thunder_distance_clip_uses_the_inclusive_3d_limit() {
         let start = Vec3::new(100.0, 0.0, 1400.0);
         let eye = Vec3::new(100.0, 0.0, 200.0);
-        assert!(thunder_within_clip(true, start, eye, 1200.0));
+        assert!(effect_within_clip(true, start, eye, 1200.0));
         let beyond = Vec3::new(100.0, 1.0, 1400.0);
-        assert!(!thunder_within_clip(true, beyond, eye, 1200.0));
-        assert!(thunder_within_clip(true, beyond, eye, 1800.0));
-        assert!(thunder_within_clip(false, beyond, eye, 1200.0));
+        assert!(!effect_within_clip(true, beyond, eye, 1200.0));
+        assert!(effect_within_clip(true, beyond, eye, 1800.0));
+        assert!(effect_within_clip(false, beyond, eye, 1200.0));
     }
 
     #[test]
@@ -7544,10 +7563,10 @@ mod tests {
         let far = Vec3::new(0.0, 150.0, 1500.0);
         let near = Vec3::new(0.0, 150.0, 100.0);
         player.update(0.025);
-        player.draw_thunder(far, Vec3::EAST);
+        player.prepare_effect_draws(far, Vec3::EAST);
         assert_eq!(*random.state(), 0x18d70e33);
         player.update(0.01);
-        player.draw_thunder(near, Vec3::EAST);
+        player.prepare_effect_draws(near, Vec3::EAST);
         assert_eq!(*random.state(), 0x18d70e33);
 
         player.update_with_camera(
@@ -7562,7 +7581,7 @@ mod tests {
         );
         assert_eq!(*random.state(), 0x18d70e33);
         random.script_integer(0, 100);
-        player.draw_thunder(near, Vec3::EAST);
+        player.prepare_effect_draws(near, Vec3::EAST);
         assert_eq!(*random.state(), 0xf406f662);
         for (instance, row_y) in player.active.iter().zip([180.7889, 184.54665]) {
             let object = &instance.objects[0];
@@ -11294,6 +11313,45 @@ mod tests {
             assert_eq!(samples.len(), usize::from(expected.is_some()));
             assert_eq!(samples.first().map(|(pair, _)| pair.map(|p| p.x)), expected);
         }
+    }
+
+    #[test]
+    fn eft_dynamic_strip_clips_the_emitter_without_pausing_trail_history() {
+        let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+        let entity = CoreEntity::create("distance-clipped-strip".into(), false);
+        let _capture = capture_quad_mesh(&entity, 4);
+        let instance = &mut player.active[0];
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.distance_clip = 1.0;
+        effect.tasks[0].kind = EftTaskKind::ShowObj;
+        effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip {
+            width: 2000.0,
+            life: 0.5,
+            ..Default::default()
+        });
+        let object = &mut instance.objects[0];
+        object.base_pos = Vec3::new_zeros();
+        object.cur_pos = object.base_pos;
+        object.cur_scale = Vec3::new(1.0, 1.0, 1.0);
+        object.sub_instance = None;
+        object.quad_entity = Some(entity.clone());
+        object.quad_capacity = 4;
+        object.visible = true;
+
+        for (source_x, expected_visible) in [(1201.0, false), (1202.0, false), (1200.0, true)] {
+            player.active[0].anchor_pos = Vec3::new(source_x, 0.0, 0.0);
+            player.update(0.125);
+            player.prepare_effect_draws(Vec3::new_zeros(), Vec3::EAST);
+            assert_eq!(entity.visible(), expected_visible);
+        }
+        let samples = &player.active[0].objects[0].trail.samples;
+        assert_eq!(
+            samples
+                .iter()
+                .map(|(pair, life)| (pair[0].x, *life))
+                .collect::<Vec<_>>(),
+            [(201.0, 0.125), (202.0, 0.375), (200.0, 0.5)]
+        );
     }
 
     #[test]

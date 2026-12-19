@@ -9278,6 +9278,11 @@ not change visibility. Emulating those wrappers confirmed that a
 visible strip still updates and draws during smooth stop, while a
 hidden one does neither. First-sample initialization precedes the
 emission-disable check. Yaobow preserves these distinctions.
+The draw wrapper also checks the group's `DistanceClip` flag
+(`0x0060e414..0x0060e472`) against the world origin of the emitter frame,
+which parents the two edge frames (`0x00648814..0x0064882e`). It does not
+test the endpoints or old samples. Yaobow applies the inclusive 1200/1800
+cutoff at battle submission; sampling and aging continue outside it.
 The separate attachment initializer at `0x00648860` is called by the
 weapon HEF wrapper, not the standard combat EFT constructor. A
 64-tick update probe retained all 64 samples with a two-second

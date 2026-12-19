@@ -78,9 +78,9 @@ pub struct Pal4BattleDirector {
 ComObject_Pal4BattleDirector!(super::Pal4BattleDirector);
 
 impl Pal4BattleDirector {
-    fn draw_thunder(&self) {
+    fn prepare_effect_draws(&self) {
         if let Some(presentation) = self.presentation.borrow_mut().as_mut() {
-            presentation.draw_thunder();
+            presentation.prepare_effect_draws();
         }
     }
 
@@ -760,7 +760,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                     let next_rem = (qc_rem - delta_sec).max(0.0);
                     self.quick_combat_overlay_timer.set(next_rem);
                     if next_rem > 0.0 {
-                        self.draw_thunder();
+                        self.prepare_effect_draws();
                         return None;
                     }
                 }
@@ -869,7 +869,7 @@ impl IDirectorImpl for Pal4BattleDirector {
             }
         };
         if next.is_none() {
-            self.draw_thunder();
+            self.prepare_effect_draws();
         }
         next
     }
