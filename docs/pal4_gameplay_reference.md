@@ -9413,6 +9413,12 @@ Yaobow now follows this timing for visible strips. All 301 authored `Attr_StripS
 properties across the 499 shipped EFTs were zero; weapon HEFs were
 excluded.
 
+The DynamicStrip EFT transform reader (`0x0060deb0..0x0060e061`) accepts
+integer and float position, rotation and scale values, using lowercase
+axis suffixes. A native fixture substituting only property lookup
+confirmed these keys, zero position and rotation defaults, and unit scale.
+This does not change the separate weapon HEF reader.
+
 The DynamicStrip combat wrapper dispatches update and draw separately
 (`0x0060e3d0` and `0x0060e400`). Hide (`0x0060e4a0`) disables both
 without clearing samples; Show (`0x0060e480`) re-enables both.

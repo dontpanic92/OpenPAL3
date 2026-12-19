@@ -813,9 +813,9 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         }),
         "DynamicStripObject" => EftObjectKind::DynamicStrip(EftDynamicStrip {
             texture: prop_str(node, "Attr_StripSystem_Texture"),
-            position: prop_vec3(node, "Attr_StripSystem_Position", [0.0; 3]),
-            rotate: prop_vec3(node, "Attr_StripSystem_Rotate", [0.0; 3]),
-            scale: prop_vec3(node, "Attr_StripSystem_Scale", [1.0; 3]),
+            position: prop_native_vec3_lowercase(node, "Attr_StripSystem_Position", 0.0),
+            rotate: prop_native_vec3_lowercase(node, "Attr_StripSystem_Rotate", 0.0),
+            scale: prop_native_vec3_lowercase(node, "Attr_StripSystem_Scale", 1.0),
             width: prop_native_f32(node, "Attr_StripSystem_Width", 0.0),
             life: prop_native_f32(node, "Attr_StripSystem_Life", 0.0),
             sample_ends_only: prop_positive_flag(node, "Attr_StripSystem_Sample"),
@@ -2694,6 +2694,31 @@ mod tests {
             assert_eq!(spec.color_rgba, rgba);
             assert_eq!(spec.alpha_blend, additive);
         }
+    }
+
+    #[test]
+    fn dynamic_strip_reads_mixed_transform_numbers_and_lowercase_axis_keys() {
+        let EftObjectKind::DynamicStrip(spec) = decode_oxn_object(&node(
+            "DynamicStripObject",
+            vec![
+                integer("Attr_StripSystem_Position_x", 3),
+                float_prop("Attr_StripSystem_Position_y", -1.25),
+                float_prop("Attr_StripSystem_Position_Z", 99.0),
+                integer("Attr_StripSystem_Scale_y", 2),
+                float_prop("Attr_StripSystem_Scale_z", 0.25),
+                integer("Attr_StripSystem_Rotate_x", -30),
+                float_prop("Attr_StripSystem_Rotate_y", 5.5),
+                float_prop("Attr_StripSystem_Rotate_Z", 14.0),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected a DynamicStripObject");
+        };
+        assert_eq!(spec.position, [3.0, -1.25, 0.0]);
+        assert_eq!(spec.scale, [1.0, 2.0, 0.25]);
+        assert_eq!(spec.rotate, [-30.0, 5.5, 0.0]);
     }
 
     #[test]
