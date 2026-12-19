@@ -707,9 +707,21 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         }),
         "CylinderObject" => EftObjectKind::Cylinder(EftCylinder {
             texture: prop_str(node, "Attr_Cylinder_Texture"),
-            position: prop_vec3(node, "Attr_Cylinder_Position", [0.0; 3]),
-            rotate: prop_vec3(node, "Attr_Cylinder_Rotate", [0.0; 3]),
-            scale: prop_vec3(node, "Attr_Cylinder_Scale", [1.0; 3]),
+            position: [
+                prop_native_f32(node, "Attr_Cylinder_Position_x", 0.0),
+                prop_native_f32(node, "Attr_Cylinder_Position_y", 0.0),
+                prop_native_f32(node, "Attr_Cylinder_Position_z", 0.0),
+            ],
+            rotate: [
+                prop_native_f32(node, "Attr_Cylinder_Rotate_x", 0.0),
+                prop_native_f32(node, "Attr_Cylinder_Rotate_y", 0.0),
+                prop_native_f32(node, "Attr_Cylinder_Rotate_z", 0.0),
+            ],
+            scale: [
+                prop_native_f32(node, "Attr_Cylinder_Scale_x", 1.0),
+                prop_native_f32(node, "Attr_Cylinder_Scale_y", 1.0),
+                prop_native_f32(node, "Attr_Cylinder_Scale_z", 1.0),
+            ],
             bottom_radius: prop_native_f32(node, "Attr_Cylinder_Bottom_Raidus", 6.0),
             top_radius: prop_native_f32(node, "Attr_Cylinder_Top_Raidus", 3.0),
             height: prop_native_f32(node, "Attr_Cylinder_Height", 5.0),
@@ -2742,6 +2754,31 @@ mod tests {
             };
             assert_eq!(scale_time, expected);
         }
+    }
+
+    #[test]
+    fn cylinder_reads_mixed_transform_numbers_and_lowercase_axis_keys() {
+        let EftObjectKind::Cylinder(spec) = decode_oxn_object(&node(
+            "CylinderObject",
+            vec![
+                integer("Attr_Cylinder_Rotate_x", -30),
+                float_prop("Attr_Cylinder_Rotate_y", 5.5),
+                float_prop("Attr_Cylinder_Rotate_Z", 14.0),
+                integer("Attr_Cylinder_Position_x", 3),
+                float_prop("Attr_Cylinder_Position_X", 99.0),
+                float_prop("Attr_Cylinder_Position_y", -1.25),
+                integer("Attr_Cylinder_Scale_y", 2),
+                float_prop("Attr_Cylinder_Scale_z", 0.25),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected a CylinderObject");
+        };
+        assert_eq!(spec.rotate, [-30.0, 5.5, 0.0]);
+        assert_eq!(spec.scale, [1.0, 2.0, 0.25]);
+        assert_eq!(spec.position, [3.0, -1.25, 0.0]);
     }
 
     #[test]

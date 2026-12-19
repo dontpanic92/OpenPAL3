@@ -10393,6 +10393,12 @@ local corpus, 975 cylinders set the flag to 1, 29 set it to 0, and
 material setup; the world effect still only admits its normal-alpha
 variant. The combat mesh is not forced into the late-strip pass.
 
+The transform reader (`0x0060c150..0x0060c2dc`) uses the numeric
+float accessor for position, rotation and scale, with lowercase axis
+suffixes. Native emulation with only property lookup substituted
+confirmed mixed integer and float inputs, ignored uppercase aliases,
+and defaults of zero for position and rotation and one for scale.
+
 The reader packs the four authored `Vertex_Col` values into bytes
 before calling `0x00642d70`. That setter caps alpha at 254 while
 preserving RGB, and is also used by reset (`0x0060c4c0`) and the
