@@ -584,11 +584,11 @@ impl Pal5ScriptContext {
             scene.update_grass(delta_sec, Vec3::new(x, y, z));
             scene.update_atmosphere(delta_sec, self.player_pos, self.cam_eye, self.cam_look);
         }
-        self.update_sprite_emitters(delta_sec);
         self.actdrop.update(self.ui.ui(), delta_sec);
         self.update_audio(delta_sec);
         self.update_video();
         let dialog_inset = self.update_wide_screen();
+        self.update_camera_effects(delta_sec);
         self.update_scene_title(delta_sec);
         self.update_dialog(dialog_inset);
         self.update_battle();
@@ -596,9 +596,9 @@ impl Pal5ScriptContext {
         self.update_pause_menu();
     }
 
-    pub(super) fn update_sprite_emitters(&mut self, delta_sec: f32) {
+    pub(super) fn update_camera_effects(&mut self, delta_sec: f32) {
         if let Some(scene) = self.scene.as_mut() {
-            scene.update_sprite_emitters(delta_sec);
+            scene.update_camera_effects(delta_sec, &mut *self.rendering_engine.borrow_mut());
         }
     }
 

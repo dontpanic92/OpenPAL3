@@ -1,6 +1,10 @@
+use std::{cell::Cell, rc::Rc};
+
 use super::{
-    BlendMode, CullMode, DepthMode, MaterialDef, ShaderProgram, VertexBuffer, VertexComponents,
+    BlendMode, CullMode, DepthMode, MaterialDef, ShaderProgram, TextureStore, VertexBuffer,
+    VertexComponents,
 };
+use crate::math::Vec3;
 
 /// Owned native quad/particle packet. The main scene pass draws in submission
 /// order, after scene transparency and before UI, without sorting or scene culling.
@@ -8,6 +12,7 @@ pub struct Pal3QuadDraw {
     pub(crate) vertices: VertexBuffer,
     pub(crate) material: MaterialDef,
     pub(crate) local_to_clip: [[f32; 4]; 4],
+    pub(crate) visibility: Option<Rc<Cell<Option<bool>>>>,
 }
 
 impl Pal3QuadDraw {
@@ -79,7 +84,62 @@ impl Pal3QuadDraw {
             vertices,
             material,
             local_to_clip,
+            visibility: None,
         })
+    }
+
+    /// A one-pixel depth test that leaves color and depth unchanged. All
+    /// coordinates use clip space with Y up and zero-to-one depth.
+    pub fn visibility_probe(
+        center: Vec3,
+        viewport: [f32; 2],
+        result: Rc<Cell<Option<bool>>>,
+    ) -> Option<Self> {
+        if !viewport.into_iter().all(|v| v.is_finite() && v >= 1.0)
+            || !(-1.0..1.0).contains(&center.x)
+            || !(-1.0..1.0).contains(&center.y)
+            || !(0.0..1.0).contains(&center.z)
+        {
+            return None;
+        }
+        let snap = |value: f32, extent: f32| {
+            (((value + 1.0) * 0.5 * extent).floor() + 0.5) * 2.0 / extent - 1.0
+        };
+        let x = snap(center.x, viewport[0]);
+        let y = -snap(-center.y, viewport[1]);
+        let (w, h) = (1.0 / viewport[0], 1.0 / viewport[1]);
+        let mut vertices = VertexBuffer::new(
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+            6,
+        );
+        for (i, (dx, dy)) in [(-w, -h), (w, -h), (w, h), (-w, -h), (w, h), (-w, h)]
+            .into_iter()
+            .enumerate()
+        {
+            vertices.set_component(i, VertexComponents::POSITION, |out: &mut Vec3| {
+                *out = Vec3::new(x + dx, y + dy, center.z);
+            });
+        }
+        let material = MaterialDef::builder(ShaderProgram::Pal3Quad)
+            .debug_name("depth visibility probe")
+            .textures(vec![TextureStore::get_or_update_straight(
+                "radiance::visibility_probe",
+                || Some(image::RgbaImage::new(1, 1)),
+            )])
+            .blend(BlendMode::Additive)
+            .depth(DepthMode::TestOnly)
+            .cull(CullMode::None)
+            .build();
+        let mut draw = Self::new(
+            vertices,
+            material,
+            *crate::math::Mat44::new_identity().floats(),
+        )
+        .ok()?;
+        draw.visibility = Some(result);
+        Some(draw)
     }
 }
 

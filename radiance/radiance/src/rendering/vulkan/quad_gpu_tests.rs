@@ -301,6 +301,36 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
         assert!(bounded.try_copy_memory_from(&[9u8; 17]).is_err());
         assert_eq!(bounded.read_into_vec(16), [7u8; 16]);
         if opacity.is_none() && authored.is_none() {
+            let mut frame = DrawFrame::new(&allocator, &descriptors, &manager);
+            let unchanged = target.render(&frame, 1.0);
+            let result = Rc::new(std::cell::Cell::new(None));
+            let probe = Pal3QuadDraw::visibility_probe(
+                crate::math::Vec3::new(0.13, -0.21, 0.5),
+                [extent.width as f32, extent.height as f32],
+                result.clone(),
+            )
+            .unwrap();
+            let material = Rc::new(VulkanMaterial::new(
+                probe.material(),
+                &device,
+                &allocator,
+                &runner,
+                &mut textures,
+                &shaders,
+                &descriptors,
+            ));
+            let probes = [(probe, material)];
+            for (scene_depth, visible) in [(0.8, true), (0.25, false), (0.8, true)] {
+                frame.prepare_with_quads(&[], &probes);
+                frame.prepare_visibility_query(&device);
+                runner
+                    .run_commands_one_shot(|_, cb| frame.reset_visibility_query(*cb))
+                    .unwrap();
+                assert_eq!(target.render(&frame, scene_depth), unchanged);
+                frame.mark_visibility_submitted();
+                frame.resolve_visibility_query();
+                assert_eq!(result.take(), Some(visible));
+            }
             check_particles(
                 &device,
                 &allocator,

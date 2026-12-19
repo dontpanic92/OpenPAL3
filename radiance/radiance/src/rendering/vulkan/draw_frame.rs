@@ -17,7 +17,7 @@ use ash::vk;
 use crosscom::ComRc;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,17 @@ struct FrameQuad {
     model_slot: usize,
 }
 
+struct VisibilityQuery {
+    device: Rc<super::device::Device>,
+    pool: vk::QueryPool,
+}
+
+impl Drop for VisibilityQuery {
+    fn drop(&mut self) {
+        unsafe { self.device.vk_device().destroy_query_pool(self.pool, None) };
+    }
+}
+
 impl Drop for FrameQuad {
     fn drop(&mut self) {
         self.descriptor_manager
@@ -74,6 +85,9 @@ pub(super) struct DrawFrame {
     materials: HashMap<usize, FrameMaterial>,
     quad_vertices: Option<Buffer>,
     quads: Vec<FrameQuad>,
+    visibility: Option<(usize, Rc<Cell<Option<bool>>>)>,
+    visibility_query: Option<VisibilityQuery>,
+    visibility_submitted: bool,
     allocator: Rc<vk_mem::Allocator>,
     descriptor_manager: Rc<DescriptorManager>,
     material_pool: Rc<DescriptorPool>,
@@ -114,6 +128,9 @@ impl DrawFrame {
             materials: HashMap::new(),
             quad_vertices: None,
             quads: Vec::new(),
+            visibility: None,
+            visibility_query: None,
+            visibility_submitted: false,
             used_objects: HashSet::new(),
             used_materials: HashSet::new(),
             instances: Vec::new(),
@@ -268,12 +285,14 @@ impl DrawFrame {
             .max()
             .unwrap_or(0);
         self.quads.clear();
+        self.visibility = None;
         self.ensure_model_capacity(required);
         let scene_instances = self.instances.len();
         if let Err(error) = self.try_prepare_quads(required, quads) {
             // Unlike the native per-draw skip, reject the whole quad batch
             // rather than publish a partially prepared ordering.
             self.quads.clear();
+            self.visibility = None;
             self.instances.truncate(scene_instances);
             log::warn!("Skipping native quad frame after preparation failure: {error}");
         }
@@ -314,6 +333,11 @@ impl DrawFrame {
         self.quads.try_reserve(quads.len())?;
         self.instances.try_reserve(quads.len())?;
         for (index, (draw, material)) in quads.iter().enumerate() {
+            if self.visibility.is_none() {
+                if let Some(result) = &draw.visibility {
+                    self.visibility = Some((index, result.clone()));
+                }
+            }
             let first_vertex = u32::try_from(bytes.len() / 24)?;
             bytes.extend_from_slice(draw.vertices.data());
             let mut matrix = Mat44::new_identity();
@@ -366,6 +390,64 @@ impl DrawFrame {
         Ok(())
     }
 
+    pub(super) fn prepare_visibility_query(&mut self, device: &Rc<super::device::Device>) {
+        if self.visibility.is_some() && self.visibility_query.is_none() {
+            let info = vk::QueryPoolCreateInfo::default()
+                .query_type(vk::QueryType::OCCLUSION)
+                .query_count(1);
+            match unsafe { device.vk_device().create_query_pool(&info, None) } {
+                Ok(pool) => {
+                    self.visibility_query = Some(VisibilityQuery {
+                        device: device.clone(),
+                        pool,
+                    })
+                }
+                Err(error) => {
+                    log::warn!("Could not allocate depth visibility query: {error}");
+                    if let Some((_, result)) = self.visibility.take() {
+                        result.set(Some(true));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn reset_visibility_query(&self, command_buffer: vk::CommandBuffer) {
+        if let (Some(_), Some(query)) = (&self.visibility, &self.visibility_query) {
+            unsafe {
+                query
+                    .device
+                    .vk_device()
+                    .cmd_reset_query_pool(command_buffer, query.pool, 0, 1)
+            };
+        }
+    }
+
+    /// Called only after this submission slot's fence has signaled.
+    pub(super) fn resolve_visibility_query(&mut self) {
+        if !std::mem::take(&mut self.visibility_submitted) {
+            return;
+        }
+        if let (Some((_, result)), Some(query)) = (self.visibility.take(), &self.visibility_query) {
+            let mut samples = [0u32];
+            let status = unsafe {
+                query.device.vk_device().get_query_pool_results(
+                    query.pool,
+                    0,
+                    &mut samples,
+                    vk::QueryResultFlags::empty(),
+                )
+            };
+            if status.is_ok() {
+                result.set(Some(samples[0] != 0));
+            }
+        }
+    }
+
+    pub(super) fn mark_visibility_submitted(&mut self) {
+        self.visibility_submitted = self.visibility.is_some() && self.visibility_query.is_some();
+    }
+
     #[cfg(test)]
     fn check_quad_failure(&mut self, stage: QuadPrepareFailure) -> Result<(), Box<dyn Error>> {
         if self.quad_failure == Some(stage) {
@@ -391,7 +473,7 @@ impl DrawFrame {
             return;
         };
         device.cmd_bind_vertex_buffers(command_buffer, 0, &[vertices.vk_buffer()], &[0]);
-        for quad in &self.quads {
+        for (index, quad) in self.quads.iter().enumerate() {
             let pipeline = pipelines.create_pipeline_if_not_exist(&quad.material);
             device.cmd_bind_pipeline(
                 command_buffer,
@@ -417,6 +499,19 @@ impl DrawFrame {
                 );
             }
             unsafe {
+                let query = self.visibility_query.as_ref().filter(|_| {
+                    self.visibility
+                        .as_ref()
+                        .is_some_and(|(slot, _)| *slot == index)
+                });
+                if let Some(query) = query {
+                    device.vk_device().cmd_begin_query(
+                        command_buffer,
+                        query.pool,
+                        0,
+                        vk::QueryControlFlags::empty(),
+                    );
+                }
                 device.vk_device().cmd_draw(
                     command_buffer,
                     quad.vertex_count,
@@ -424,6 +519,11 @@ impl DrawFrame {
                     quad.first_vertex,
                     0,
                 );
+                if let Some(query) = query {
+                    device
+                        .vk_device()
+                        .cmd_end_query(command_buffer, query.pool, 0);
+                }
             }
         }
     }

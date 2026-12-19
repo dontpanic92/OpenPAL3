@@ -4,6 +4,7 @@ pub mod comdef {
     include!(concat!(env!("OUT_DIR"), "/shared_openpal5_comdef.rs"));
 }
 pub mod grass;
+mod lens_flare;
 mod particles;
 pub mod scene;
 pub mod script;

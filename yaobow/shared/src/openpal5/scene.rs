@@ -4,6 +4,7 @@ use radiance::{comdef::IScene, math::Vec3, scene::CoreScene};
 
 use super::asset_loader::AssetLoader;
 use super::grass::GrassPatchFade;
+use super::lens_flare::LensFlare;
 use super::particles::{ParticleTemplates, SpriteEmitter};
 use super::weather::{Pal5SunBillboard, Pal5WeatherSystem, WeatherKind};
 use radiance::comdef::{IEntityExt, ISceneExt};
@@ -13,6 +14,7 @@ pub struct Pal5Scene {
     terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
     grass_fades: Vec<GrassPatchFade>,
     sun_billboard: Option<Pal5SunBillboard>,
+    lens_flare: Option<LensFlare>,
     weather: Option<Pal5WeatherSystem>,
     sprite_emitters: Vec<SpriteEmitter>,
 }
@@ -30,6 +32,7 @@ impl Pal5Scene {
             terrain_patches: Vec::new(),
             grass_fades: Vec::new(),
             sun_billboard: None,
+            lens_flare: None,
             weather: None,
             sprite_emitters: Vec::new(),
         }
@@ -60,6 +63,7 @@ impl Pal5Scene {
         // `.env` is missing, fall back to full ambient so geometry never
         // renders black.
         let mut sun_billboard = None;
+        let mut lens_flare = None;
         match asset_loader.load_map_env(scene_name) {
             Some(env) => {
                 let dir = map_lighting
@@ -174,6 +178,8 @@ impl Pal5Scene {
                         Vec3::new(dir[0], dir[1], dir[2]),
                     ) {
                         scene.add_entity(bb.entity());
+                        lens_flare =
+                            LensFlare::spawn(asset_loader, &scene, &env.lens_flares, bb.offset());
                         sun_billboard = Some(bb);
                     }
                 }
@@ -349,6 +355,7 @@ impl Pal5Scene {
             terrain_patches,
             grass_fades,
             sun_billboard,
+            lens_flare,
             weather: None,
             sprite_emitters,
         };
@@ -394,19 +401,23 @@ impl Pal5Scene {
     }
 
     pub fn update_atmosphere(&mut self, dt: f32, focus: Vec3, cam_eye: Vec3, cam_target: Vec3) {
-        if let Some(sun) = &self.sun_billboard {
-            sun.update(cam_eye);
-        }
         if let Some(weather) = &mut self.weather {
             weather.update(dt, focus, cam_eye, cam_target);
         }
     }
 
-    pub fn update_sprite_emitters(&mut self, dt: f32) {
-        if self.sprite_emitters.is_empty() {
-            return;
-        }
+    pub fn update_camera_effects(
+        &mut self,
+        dt: f32,
+        engine: &mut dyn radiance::rendering::RenderingEngine,
+    ) {
         let camera = self.scene.camera();
+        if let Some(sun) = &self.sun_billboard {
+            sun.update(camera.transform().position());
+        }
+        if let Some(flare) = &mut self.lens_flare {
+            flare.update(&camera, engine);
+        }
         let matrix = camera.transform().matrix();
         let axis = |column| Vec3::new(matrix[0][column], matrix[1][column], matrix[2][column]);
         let (right, up) = (axis(0), axis(1));

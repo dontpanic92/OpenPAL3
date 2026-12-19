@@ -110,9 +110,11 @@ pub struct EnvSun {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct EnvLensFlare {
     pub texture_id: u32,
+    /// Full edge length as a fraction of the viewport width.
     pub scale: f32,
-    pub color: [f32; 3],
+    /// Position along the center-to-sun line: 0 is center, 1 is the sun.
     pub ray_pos: f32,
+    pub color: [f32; 4],
 }
 
 /// Per-map animated water plane (`Shader/waterX2.vsh` + `waterX2.psh`)
@@ -306,8 +308,8 @@ impl EnvFile {
                     parsed_flares.push(EnvLensFlare {
                         texture_id,
                         scale: ff(0),
-                        color: [ff(1), ff(2), ff(3)],
-                        ray_pos: ff(5),
+                        ray_pos: ff(1),
+                        color: [ff(2), ff(3), ff(4), ff(5)],
                     });
                 }
                 off += bytes_needed;
@@ -619,7 +621,7 @@ mod tests {
         raw.push(1);
         raw.extend_from_slice(&1u32.to_le_bytes());
         raw.extend_from_slice(&10304u32.to_le_bytes());
-        for v in [0.1f32, 1.0, 0.7, 0.5, 0.0, 1.0] {
+        for v in [0.1f32, -1.3, 0.7, 0.5, 0.25, 0.8] {
             raw.extend_from_slice(&v.to_le_bytes());
         }
         // 2 water records: 1 valid + 1 malformed (id > 10_000)
@@ -654,8 +656,15 @@ mod tests {
         assert_eq!(sun.distance, 1000);
         assert!((sun.scale - 0.1).abs() < 1e-6);
         assert_eq!(env.lens_flares.len(), 1);
-        assert_eq!(env.lens_flares[0].texture_id, 10304);
-        assert!((env.lens_flares[0].ray_pos - 1.0).abs() < 1e-6);
+        assert_eq!(
+            env.lens_flares[0],
+            EnvLensFlare {
+                texture_id: 10304,
+                scale: 0.1,
+                ray_pos: -1.3,
+                color: [0.7, 0.5, 0.25, 0.8],
+            }
+        );
         assert_eq!(env.waters.len(), 1);
         let w = env.waters[0];
         assert_eq!(w.id, 0);

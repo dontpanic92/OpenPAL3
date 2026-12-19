@@ -412,6 +412,7 @@ impl SwapChain {
         )?;
         self.device
             .begin_command_buffer(command_buffer, &begin_info)?;
+        dub_manager.reset_visibility_query(command_buffer);
 
         let clear_values = [
             vk::ClearValue {

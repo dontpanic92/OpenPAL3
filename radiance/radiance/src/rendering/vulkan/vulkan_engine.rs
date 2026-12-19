@@ -804,6 +804,7 @@ impl VulkanRenderingEngine {
         let frame = self.current_frame;
         self.device
             .wait_for_fences(&[self.in_flight_fences[frame]], true, u64::MAX)?;
+        self.draw_frames[frame].resolve_visibility_query();
 
         // Shadows run only when the scene has a directional sun (and a camera
         // to derive the light frustum focus from).
@@ -878,6 +879,7 @@ impl VulkanRenderingEngine {
             )
         });
         crate::perf::gauge("vulkan.render.updated_vros", updated_vros);
+        self.draw_frames[frame].prepare_visibility_query(&self.device);
 
         let (image_index, _) = match swapchain!().acquire_next_image(
             u64::max_value(),
@@ -1018,6 +1020,7 @@ impl VulkanRenderingEngine {
             self.device.reset_fences(&[self.in_flight_fences[frame]])?;
             self.device
                 .queue_submit(self.queue, &[submit_info], self.in_flight_fences[frame])?;
+            self.draw_frames[frame].mark_visibility_submitted();
         }
 
         // Present

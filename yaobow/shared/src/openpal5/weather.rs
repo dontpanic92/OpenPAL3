@@ -423,12 +423,12 @@ impl Pal5SunBillboard {
         self.entity.clone()
     }
 
+    pub(super) fn offset(&self) -> Vec3 {
+        Vec3::scalar_mul(self.distance, &self.sun_dir)
+    }
+
     pub fn update(&self, cam_eye: Vec3) {
-        let center = Vec3::new(
-            cam_eye.x + self.sun_dir.x * self.distance,
-            cam_eye.y + self.sun_dir.y * self.distance,
-            cam_eye.z + self.sun_dir.z * self.distance,
-        );
+        let center = Vec3::add(&cam_eye, &self.offset());
         let mut right = Vec3::cross(&self.sun_dir, &Vec3::UP);
         if right.norm2() < 1e-6 {
             right = Vec3::new(1.0, 0.0, 0.0);
