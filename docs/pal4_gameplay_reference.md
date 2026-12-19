@@ -8035,7 +8035,21 @@ confirmed one-shots remain latched even after the audio handle expires.
 Failed starts leave the latch clear, and stop clears it whether or not
 the source is still playing. Combat one-shots therefore no longer go
 through the shared UI sound ring, which could evict them independently
-of their owner. EFT positional audio remains unchanged.
+of their owner.
+
+Despite its name, `Attr_Sound3D_2D` selects positional playback when
+its native integer conversion is positive (`0x00616761..0x00616771`).
+The native Play wrapper (`0x00616d80`) passes the current world-frame
+translation and distances 300/600 to the spatial backend
+(`0x00658330`). Zero selects the nonspatial backend (`0x00658160`).
+An emulated start/update for both flags, with the frame accessor and
+audio calls substituted, confirmed that the spatial branch snapshots
+the source position at Play. The flat branch attempts an update, but
+`0x00659570` rejects nonspatial voices. Combat uses the composed
+effect frame and Radiance's scene listener for the positional branch,
+and a listener-relative origin for flat audio. All 622 shipped sound
+objects in the 499 extracted scripts use zero. This does not establish
+that Radiance and the original audio backend attenuate identically.
 
 An owned-asset scan found **301 smooth-stop tasks**, all targeting embedded
 `EffectObject`s, and no authored rewind tasks among the 499 EFT files.

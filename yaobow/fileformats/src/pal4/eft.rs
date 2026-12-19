@@ -259,7 +259,7 @@ pub struct EftCamera {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct EftSound3D {
     pub sound_file: String,
-    pub is_2d: bool,
+    pub positional: bool,
     pub position: [f32; 3],
 }
 
@@ -633,7 +633,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         }),
         "Sound3DObject" => EftObjectKind::Sound3D(EftSound3D {
             sound_file: prop_str(node, "Attr_Sound3D_SoundFile"),
-            is_2d: prop_i32(node, "Attr_Sound3D_2D", 0) != 0,
+            positional: prop_positive_flag(node, "Attr_Sound3D_2D"),
             position: prop_vec3(node, "Attr_Sound3D_SoundPos", [0.0; 3]),
         }),
         "EffectObject" => EftObjectKind::SubEffect(EftSubEffect {
@@ -2537,6 +2537,22 @@ mod tests {
             };
             assert_eq!(spec.additive, additive);
             assert_eq!(spec.color_rgba, rgba);
+        }
+    }
+
+    #[test]
+    fn sound_object_dispatches_to_positional_audio_only_for_positive_flag() {
+        for (properties, positional) in [
+            (vec![], false),
+            (vec![integer("Attr_Sound3D_2D", -1)], false),
+            (vec![integer("Attr_Sound3D_2D", 1)], true),
+        ] {
+            let EftObjectKind::Sound3D(sound) =
+                decode_oxn_object(&node("Sound3DObject", properties, vec![])).kind
+            else {
+                panic!("expected a Sound3D object");
+            };
+            assert_eq!(sound.positional, positional);
         }
     }
 

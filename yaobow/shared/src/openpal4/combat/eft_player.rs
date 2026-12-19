@@ -2393,6 +2393,7 @@ fn has_persistent_position(kind: &EftObjectKind) -> bool {
             | EftObjectKind::Strip(_)
             | EftObjectKind::DynamicStrip(_)
             | EftObjectKind::Thunder(_)
+            | EftObjectKind::Sound3D(_)
     )
 }
 
@@ -2676,6 +2677,14 @@ fn update_instance(
                     }
                     if let Some(mut source) = out.load_sound.and_then(|load| load(&snd.sound_file))
                     {
+                        source.set_relative(!snd.positional);
+                        if snd.positional {
+                            // The spatial branch samples the frame at Play, not during audio updates.
+                            let pos = transform_particle_point(&world_frame, obj_rt.cur_pos);
+                            source.set_position([pos.x, pos.y, pos.z]);
+                            source.set_reference_distance(300.0);
+                            source.set_max_distance(600.0);
+                        }
                         source.play(*looping);
                         obj_rt.sound = Some(EftSound(source));
                     }
@@ -5954,7 +5963,7 @@ mod tests {
                     label: "sfx".into(),
                     kind: EftObjectKind::Sound3D(EftSound3D {
                         sound_file: "WE221.wav".into(),
-                        is_2d: true,
+                        positional: false,
                         position: [0.0; 3],
                     }),
                 },
@@ -8974,7 +8983,7 @@ mod tests {
     }
 
     #[test]
-    fn eft_sound_ownership_outlives_the_clip_and_stops_active_voices_at_drain() {
+    fn eft_sound_snapshots_spatial_pose_and_preserves_voice_ownership() {
         use fileformats::pal4::eft::EftSound3D;
         use radiance::audio::{AudioSource, AudioSourceState, Codec};
         use std::sync::{Arc, Mutex};
@@ -9005,13 +9014,36 @@ mod tests {
                     AudioSourceState::Stopped
                 }
             }
+            fn set_relative(&mut self, relative: bool) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .1
+                    .push(if relative { "flat" } else { "spatial" });
+            }
+            fn set_position(&mut self, position: [f32; 3]) {
+                assert_eq!(position, [15.0, 35.0, 30.0]);
+                self.0.lock().unwrap().1.push("position");
+            }
+            fn set_reference_distance(&mut self, distance: f32) {
+                assert_eq!(distance, 300.0);
+                self.0.lock().unwrap().1.push("near");
+            }
+            fn set_max_distance(&mut self, distance: f32) {
+                assert_eq!(distance, 600.0);
+                self.0.lock().unwrap().1.push("far");
+            }
         }
 
         impl AudioMemorySource for RecordingSound {
             fn set_data(&mut self, _: Vec<u8>, _: Codec) {}
         }
 
-        for (looping, finishes) in [(true, false), (false, false), (false, true)] {
+        for (looping, finishes, positional) in [
+            (true, false, true),
+            (false, false, false),
+            (false, true, true),
+        ] {
             let mut player = nested_sub_effect_player();
             let calls = Arc::new(Mutex::new((true, Vec::new())));
             let recorded = calls.clone();
@@ -9020,6 +9052,7 @@ mod tests {
                 Some(Box::new(RecordingSound(recorded.clone())))
             });
             let parent = &mut player.active[0];
+            parent.anchor_pos = Vec3::new(10.0, 20.0, 30.0);
             let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
             tasks.truncate(2);
             tasks[1].wait_time = 0.5;
@@ -9029,6 +9062,7 @@ mod tests {
             let effect = Rc::make_mut(&mut child.effect);
             effect.objects[0].kind = EftObjectKind::Sound3D(EftSound3D {
                 sound_file: "WE191.wav".into(),
+                positional,
                 ..Default::default()
             });
             effect.tasks[0].kind = EftTaskKind::PlaySound3D { looping };
@@ -9037,19 +9071,23 @@ mod tests {
             effect.tasks.push(duplicate);
             child.task_clocks.push(EftTaskClock::default());
 
-            let start = if looping { "loop" } else { "one-shot" };
-            player.update(0.125);
-            assert_eq!(calls.lock().unwrap().1, [start]);
-            calls.lock().unwrap().0 = !finishes;
-            player.update(0.125);
-            player.update(0.125);
-            assert_eq!(calls.lock().unwrap().1, [start]);
-            player.update(0.125);
-            let expected = if finishes {
-                &[start][..]
+            let mut expected = if positional {
+                vec!["spatial", "position", "near", "far"]
             } else {
-                &[start, "stop"]
+                vec!["flat"]
             };
+            expected.push(if looping { "loop" } else { "one-shot" });
+            player.update(0.125);
+            assert_eq!(calls.lock().unwrap().1, expected);
+            calls.lock().unwrap().0 = !finishes;
+            player.active[0].anchor_pos.x += 50.0;
+            player.update(0.125);
+            player.update(0.125);
+            assert_eq!(calls.lock().unwrap().1, expected);
+            player.update(0.125);
+            if !finishes {
+                expected.push("stop");
+            }
             assert_eq!(calls.lock().unwrap().1, expected);
         }
     }
