@@ -1911,11 +1911,19 @@ impl EftCombatPlayer {
         }
     }
 
-    /// Collects all live particles and visible billboards for 2D overlay rendering.
+    /// Collects all live particles and visible billboards, without camera clipping.
     pub fn collect_sprites(&self) -> Vec<EftParticleSprite> {
+        self.collect_sprites_with_view(None)
+    }
+
+    pub(super) fn collect_overlay_sprites(&self, eye: Vec3) -> Vec<EftParticleSprite> {
+        self.collect_sprites_with_view(Some((eye, self.clip_distance)))
+    }
+
+    fn collect_sprites_with_view(&self, view: Option<(Vec3, f32)>) -> Vec<EftParticleSprite> {
         let mut out = Vec::new();
         for inst in &self.active {
-            collect_instance_sprites(inst, &mut out);
+            collect_instance_sprites(inst, &root_effect_frame(inst), view, &mut out);
         }
         out
     }
@@ -2242,26 +2250,38 @@ fn instance_renders_3d_quads(inst: &ActiveEftInstance) -> bool {
     })
 }
 
-fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleSprite>) {
-    for (obj_idx, obj_rt) in inst.objects.iter().enumerate() {
-        let particles_visible = obj_rt.visible
-            || !matches!(
-                inst.effect.objects[obj_idx].kind,
-                EftObjectKind::Particle(_)
-            );
+fn collect_instance_sprites(
+    inst: &ActiveEftInstance,
+    parent: &Mat44,
+    view: Option<(Vec3, f32)>,
+    out: &mut Vec<EftParticleSprite>,
+) {
+    for (obj_rt, def) in inst.objects.iter().zip(&inst.effect.objects) {
+        let in_view = || {
+            view.is_none_or(|(eye, distance)| {
+                effect_within_clip(
+                    inst.effect.distance_clip > 0.0,
+                    transform_particle_point(parent, obj_rt.cur_pos),
+                    eye,
+                    distance,
+                )
+            })
+        };
+        let particles_visible =
+            !matches!(&def.kind, EftObjectKind::Particle(_)) || (obj_rt.visible && in_view());
         for p in obj_rt.particles.iter().filter(|_| particles_visible) {
             out.push(EftParticleSprite {
                 world_pos: particle_world_position(p, obj_rt.particle_render_frame.as_ref()),
                 size: particle_size(p),
                 rgba: particle_rgba(
                     p,
-                    matches!(&inst.effect.objects[obj_idx].kind, EftObjectKind::Particle(spec) if spec.alpha_auto_gradual),
+                    matches!(&def.kind, EftObjectKind::Particle(spec) if spec.alpha_auto_gradual),
                 ),
                 additive: p.additive,
             });
         }
-        if obj_rt.visible {
-            if let EftObjectKind::Billboard(b) = &inst.effect.objects[obj_idx].kind {
+        if let EftObjectKind::Billboard(b) = &def.kind {
+            if obj_rt.visible && in_view() {
                 let world_pos = transform_point(
                     inst.anchor_pos,
                     inst.yaw_rad,
@@ -2287,7 +2307,9 @@ fn collect_instance_sprites(inst: &ActiveEftInstance, out: &mut Vec<EftParticleS
         }
         if obj_rt.sub_playing {
             if let Some(ref sub) = obj_rt.sub_instance {
-                collect_instance_sprites(sub, out);
+                let local =
+                    particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, obj_rt.cur_scale);
+                collect_instance_sprites(sub, &Mat44::multiplied(parent, &local), view, out);
             }
         }
     }
@@ -5035,6 +5057,19 @@ fn prepare_instance_draws<'a>(
                 target: resolve_thunder_end(spec, &instance.effect.targets, &frame),
                 clip,
             });
+        } else if matches!(&def.kind, EftObjectKind::Particle(_)) {
+            if let Some(entity) = &object.quad_entity {
+                entity.set_visible(
+                    object.visible
+                        && !object.particles.is_empty()
+                        && effect_within_clip(
+                            clip,
+                            transform_particle_point(parent, object.cur_pos),
+                            eye,
+                            clip_distance,
+                        ),
+                );
+            }
         } else if matches!(&def.kind, EftObjectKind::DynamicStrip(_)) {
             if let Some(entity) = &object.quad_entity {
                 let source = transform_particle_point(parent, object.cur_pos);
@@ -11740,6 +11775,56 @@ mod tests {
         assert_eq!(object.particles[0].age, 0.5);
         assert_eq!(object.particles[0].cur_rgba, Some([0.0, 1.0, 0.0, 1.0]));
         assert_eq!(object.particle_emission.current_limit(16), 12);
+    }
+
+    #[test]
+    fn eft_particle_distance_clips_at_emitter_without_pausing_live_particles() {
+        for is_point in [false, true] {
+            let mut player = particle_color_task_player(false);
+            let instance = &mut player.active[0];
+            instance.anchor_pos = Vec3::new(1180.0, 0.0, 0.0);
+            instance.parent_scale = Vec3::new(2.0, 1.0, 1.0);
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.distance_clip = 1.0;
+            let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                unreachable!()
+            };
+            spec.is_point = is_point;
+            spec.inherit_frame = false;
+            let object = &mut instance.objects[0];
+            object.cur_pos = Vec3::new(10.0, 0.0, 0.0);
+            object.base_pos = object.cur_pos;
+            let quad = CoreEntity::create("distance-clipped-particles".into(), false);
+            let _draw = capture_quad_mesh(&quad, 16);
+            object.quad_entity = Some(quad.clone());
+            object.quad_capacity = 16;
+
+            let eye = Vec3::new_zeros();
+            player.update(0.25);
+            player.prepare_effect_draws(eye, Vec3::EAST);
+            assert!(quad.visible());
+            assert_eq!(player.collect_overlay_sprites(eye)[0].world_pos.x, 1200.0);
+
+            player.active[0].anchor_pos.x = 1181.0;
+            player.update(0.25);
+            player.prepare_effect_draws(eye, Vec3::EAST);
+            assert!(!quad.visible());
+            assert!(player.collect_overlay_sprites(eye).is_empty());
+            let sprites = player.collect_sprites();
+            assert_eq!(sprites.len(), 2);
+            assert_eq!(sprites[0].world_pos.x, 1200.0);
+            assert_eq!(player.active[0].objects[0].particles[0].age, 0.5);
+
+            let near_eye = Vec3::new(1.0, 0.0, 0.0);
+            player.prepare_effect_draws(near_eye, Vec3::EAST);
+            assert!(quad.visible());
+            assert_eq!(player.collect_overlay_sprites(near_eye).len(), 2);
+
+            Rc::make_mut(&mut player.active[0].effect).distance_clip = 0.0;
+            player.prepare_effect_draws(eye, Vec3::EAST);
+            assert!(quad.visible());
+            assert_eq!(player.collect_overlay_sprites(eye).len(), 2);
+        }
     }
 
     #[test]

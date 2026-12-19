@@ -3788,7 +3788,7 @@ fn render_settlement_overlay(
 fn render_vfx_bursts(ui: &ComRc<IUiHost>, pres: &CombatPresentation, w: f32, h: f32) {
     // 2D fallback only when 3D depth-tested textured EFT quads are unavailable (e.g. Vita).
     if !pres.eft_player.renders_3d_quads() {
-        for s in pres.eft_player.collect_sprites() {
+        for s in pres.collect_effect_overlay_sprites() {
             let alpha = s.rgba[3].clamp(0.0, 0.92);
             if alpha <= 0.02 {
                 continue;

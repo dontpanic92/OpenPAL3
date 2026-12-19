@@ -27,7 +27,8 @@ use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
     eft_player::{
-        EftActionId, EftCameraPose, EftCombatPlayer, EftRootPlacement, WeaponBladeSockets,
+        EftActionId, EftCameraPose, EftCombatPlayer, EftParticleSprite, EftRootPlacement,
+        WeaponBladeSockets,
     },
     state::{CombatEvent, CombatSide, Combatant, CombatantId, StatusKind},
 };
@@ -2456,6 +2457,10 @@ impl CombatPresentation {
         let right = Vec3::new(frame[0][0], frame[1][0], frame[2][0]);
         self.eft_player
             .prepare_effect_draws(transform.position(), right);
+    }
+
+    pub(super) fn collect_effect_overlay_sprites(&self) -> Vec<EftParticleSprite> {
+        self.eft_player.collect_overlay_sprites(self.cam_pos)
     }
 
     fn camera_axes(&self) -> (Vec3, Vec3, Vec3) {

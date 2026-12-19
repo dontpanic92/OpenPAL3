@@ -10923,7 +10923,16 @@ history across the change. Yaobow resets history when the weapon is
 hidden at the presentation tick. Same-tick visibility transitions and
 live-original render comparison are not verified.
 
-### Combat particle alpha publication
+### Combat particle drawing and alpha publication
+
+The particle draw wrapper (`0x00613550`) applies group `DistanceClip`
+to the emitter frame's world origin, not to individual particles.
+Both PTank and point-mode rendering dispatch after this gate
+(`0x006453a0`). The separate update wrapper (`0x00613520`) does not
+test the distance. Native emulation covered five cutoff cases in
+each mode and verified update admission in all ten. Combat applies
+the same check to the mesh and overlay fallback without stopping
+particle emission, movement or aging.
 
 Positive `Attr_Prt_Is_Point` selects emitter mode 1 (`0x6130a8..0x6130cd`,
 `0x6131f5..0x613200`), the per-particle geometry path, not hardware
