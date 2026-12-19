@@ -1428,8 +1428,7 @@ impl SceProcContext {
                 Some(Box::new(SceCommandCameraControl::Yaw(data_read::f32(self))))
             }
             156 => {
-                // XJ_Pic
-                nop_command!(self, XJ_Pic)
+                Some(Box::new(SceCommandXjPic))
             }
             158 => {
                 let id = if access_local_var & 1 != 0 {
@@ -1623,6 +1622,41 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn xj_pic_decodes_without_operands_for_both_titles() {
+        for pal3a in [false, true] {
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "picture".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "picture".into(),
+                        local_vars: vec![],
+                        inst: vec![156, 0, 0, 0, 25, 0, 0, 0],
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            let command = context.decode_next_cmd(pal3a).unwrap();
+            assert_eq!(command.debug(), "SceCommandXjPic");
+            assert!(!command.blocks_script());
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandTeam { open: true, advanced: false, waits: [], camera: None }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn caption_decodes_title_specific_wait_operand_and_preserves_alignment() {

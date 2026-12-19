@@ -603,6 +603,9 @@ role) and the existing model-scoped animation cache.
 caption texture as 42-pixel columns: two seconds per column, five seconds held,
 then a three-second fade. PAL3 waits for completion; PAL3A waits only when its
 extra operand is nonpositive.
+`XJ_Pic` (156) now runs the native four-second 256×256 overlay in both titles,
+with sine alpha peaking at 160/255. PAL3 ships `EffectScn/104s.dds`; PAL3A's
+archive lacks it, so its native wait still completes without drawing a sprite.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

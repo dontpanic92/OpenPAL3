@@ -30,6 +30,7 @@ use self::vm::{SceExecutionContext, SceExecutionOptions};
 pub mod commands;
 mod caption;
 mod emote;
+mod xj_pic;
 pub mod fade;
 pub mod vm;
 
@@ -142,6 +143,7 @@ pub struct SceState {
     pal3_effect_position: Vec3,
     pal3_objects_not_to_restore: Vec<i32>,
     caption: Option<caption::CaptionState>,
+    xj_pic: Option<xj_pic::XjPicState>,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -280,6 +282,7 @@ impl SceState {
             pal3_effect_position: Vec3::new_zeros(),
             pal3_objects_not_to_restore: Vec::new(),
             caption: None,
+            xj_pic: None,
             pending_hide_and_seek_entry: false,
             pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,
@@ -640,6 +643,14 @@ impl SceState {
             if let Some(caption) = &self.caption {
                 caption.render(ui_host);
             }
+            if let Some(picture) = &mut self.xj_pic
+                && !picture.advance(delta_sec, self.fast_forward)
+            {
+                self.xj_pic = None;
+            }
+            if let Some(picture) = &self.xj_pic {
+                picture.render(ui_host);
+            }
             renderer.render_status(
                 ui_host.clone(),
                 delta_sec,
@@ -743,6 +754,14 @@ impl SceState {
         if let Some(caption) = &self.caption {
             self.ui.with_ui_host(|ui| caption.render(ui));
         }
+        if let Some(picture) = &mut self.xj_pic
+            && !picture.advance(delta, self.fast_forward)
+        {
+            self.xj_pic = None;
+        }
+        if let Some(picture) = &self.xj_pic {
+            self.ui.with_ui_host(|ui| picture.render(ui));
+        }
         advance_notice(&mut self.mechanism_notice, delta);
     }
 
@@ -762,6 +781,18 @@ impl SceState {
 
     pub(crate) fn caption_active(&self) -> bool {
         self.caption.is_some()
+    }
+
+    pub(crate) fn start_xj_pic(&mut self) {
+        let sprite = self.status_renderer.xj_pic_sprite();
+        if sprite.is_none() {
+            log::warn!("PAL3 XJ_Pic texture unavailable");
+        }
+        self.xj_pic = Some(xj_pic::XjPicState::new(sprite));
+    }
+
+    pub(crate) fn xj_pic_active(&self) -> bool {
+        self.xj_pic.is_some()
     }
 
     pub fn show_mechanism_notice(&mut self, text: String) {

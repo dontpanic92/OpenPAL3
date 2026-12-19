@@ -286,6 +286,15 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         self.sprites
             .load_sprite(&format!("/basedata/basedata/caption/{name}.tga"))
     }
+
+    fn xj_pic_sprite(&self) -> Option<ComRc<ISprite>> {
+        self.sprites
+            .load_sprite("/basedata/basedata/EffectScn/104s.dds")
+            .or_else(|| {
+                self.sprites
+                    .load_sprite("/basedata/basedata/EffectScn/104s.tga")
+            })
+    }
 }
 
 fn units(text: &str) -> usize {

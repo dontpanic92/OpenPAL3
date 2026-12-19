@@ -83,6 +83,7 @@ mod switch_menu;
 mod team;
 mod testgoto;
 mod world_rotation;
+mod xj_pic;
 
 pub use _let::SceCommandLet;
 pub use between::SceCommandBetween;
@@ -97,6 +98,7 @@ pub(crate) use camera_tween::SceCommandCameraTween;
 pub(crate) use climb::SceCommandClimb;
 pub(crate) use object_move::SceCommandObjectMove;
 pub(crate) use world_rotation::SceCommandWorldRotation;
+pub(crate) use xj_pic::SceCommandXjPic;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ScalarOperand {
     Literal(i32),

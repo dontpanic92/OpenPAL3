@@ -342,6 +342,8 @@ interface IPal3StatusRenderer: IUnknown {
 
     // Native caption strip from basedata/caption/<name>.tga.
     ISprite? caption_sprite(&str name);
+    // Native XJ picture (EffectScn/104s.dds; the original requests .tga).
+    ISprite? xj_pic_sprite();
 }
 
 [uuid(8e5a1d3f-4c2b-4061-ad7e-3b9c2f85fab1)]

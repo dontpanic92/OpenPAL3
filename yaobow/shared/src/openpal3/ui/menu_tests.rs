@@ -51,6 +51,20 @@ fn shipped_caption_sprites_load_for_both_titles() {
     assert!(renderer.caption_sprite("../invalid").is_none());
 }
 
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_xj_picture_texture_is_present_only_in_pal3() {
+    use mini_fs::StoreExt;
+
+    for (variable, exists) in [("PAL3_ASSET_PATH", true), ("PAL3A_ASSET_PATH", false)] {
+        let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+        assert_eq!(
+            vfs.open("/basedata/basedata/EffectScn/104s.dds").is_ok(),
+            exists
+        );
+    }
+}
+
 impl StatusHarness {
     fn new(data: Option<Rc<StatsData>>, items: &[i32]) -> Self {
         let sprites = ComRc::<ISpriteService>::from_object(TestSprites);
