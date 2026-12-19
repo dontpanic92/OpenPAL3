@@ -27,7 +27,7 @@ use crate::openpal4::effect_cylinder::cylinder_material;
 use crate::openpal4::{
     asset_loader::AssetLoader,
     effect_particles::{
-        ParticleEmissionControl, next_effect_rand, normalize_particle_direction,
+        GRAVITATE_EPS, ParticleEmissionControl, next_effect_rand, normalize_particle_direction,
         particle_emitter_matrix, sample_particle_burst, sample_particle_position,
         sample_particle_ramp, sample_particle_rotation, sample_particle_scalar,
         transform_point as transform_particle_point, transform_vector as transform_particle_vector,
@@ -4431,6 +4431,15 @@ fn update_emitter(
         }
     }
 
+    let radial_motion = (spec.gravitate.abs() >= GRAVITATE_EPS).then(|| {
+        let target = vec3_from(spec.gravitate_pos);
+        let target = if spec.inherit_frame {
+            target
+        } else {
+            transform_particle_point(frame, target)
+        };
+        (target, spec.gravitate as f64 * dt as f64)
+    });
     // Native emits before aging, including the new particles in this full tick.
     rt.particles.retain_mut(|p| {
         let age = p.age as f64 + dt as f64;
@@ -4460,6 +4469,13 @@ fn update_emitter(
         };
         p.pos = Vec3::add(&p.pos, &step);
         p.vel.y = (p.vel.y as f64 - spec.force[0] as f64 * dt as f64) as f32;
+        if let Some((target, distance)) = radial_motion {
+            let dir = normalize_particle_direction(Vec3::sub(&target, &p.pos));
+            // Native keeps X in x87 but stores the Y/Z displacement before adding it.
+            p.pos.x = (p.pos.x as f64 + dir.x as f64 * distance) as f32;
+            p.pos.y += (dir.y as f64 * distance) as f32;
+            p.pos.z += (dir.z as f64 * distance) as f32;
+        }
         true
     });
 }
@@ -9635,6 +9651,62 @@ mod tests {
                     .into_iter()
                     .zip(rendered),
             ) {
+                assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn eft_particle_gravitate_moves_positions_after_velocity_in_their_storage_space() {
+        let mut player = particle_color_task_player(false);
+        let object = &mut player.active[0].objects[0];
+        let mut seed = 1;
+        let frame = particle_emitter_matrix(
+            Vec3::new(100., 200., 300.),
+            Vec3::new(0., 0., 90.),
+            Vec3::new(1., 2., -3.),
+        );
+        let mut spec = EftParticle {
+            prt_life: 4.,
+            prt_emit: 1,
+            max_prt: 1,
+            force: [4., 0., 0.],
+            gravitate_pos: [4., 3., -2.],
+            ..Default::default()
+        };
+        update_emitter(object, &spec, &frame, 0., false, &mut seed);
+        for (inherit_frame, strength, expected) in [
+            (false, 12., [94.828537, 201.72153, 291.70773]),
+            (false, -12., [95.17146, 200.77847, 285.79227]),
+            (true, 12., [2.5404022, 2.7346187, 1.0518866]),
+            (true, -12., [-0.040402085, 2.2653813, 6.4481134]),
+            (false, 1e-4, [95., 201.25, 288.75003]),
+            (false, -1e-4, [95., 201.25, 288.74997]),
+            (false, 0.00009999, [95., 201.25, 288.75]),
+            (false, -0.00009999, [95., 201.25, 288.75]),
+        ] {
+            spec.inherit_frame = inherit_frame;
+            spec.gravitate = strength;
+            let particle = &mut object.particles[0];
+            particle.pos = if inherit_frame {
+                Vec3::new(1., 2., 3.)
+            } else {
+                Vec3::new(96., 201., 291.)
+            };
+            particle.age = 0.;
+            particle.vel = Vec3::new(1., 2., 3.);
+            let seed_before = seed;
+            update_emitter(object, &spec, &frame, 0.25, true, &mut seed);
+            let particle = &object.particles[0];
+            assert_eq!(
+                [particle.vel.x, particle.vel.y, particle.vel.z],
+                [1., 1., 3.]
+            );
+            assert_eq!(seed, seed_before);
+            for (actual, expected) in [particle.pos.x, particle.pos.y, particle.pos.z]
+                .into_iter()
+                .zip(expected)
+            {
                 assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
             }
         }

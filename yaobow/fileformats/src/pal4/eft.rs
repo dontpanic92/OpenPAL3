@@ -101,6 +101,8 @@ pub struct EftParticle {
     pub init_dir_bias: [f32; 3],
     /// Authored channels; native uses only X as scalar downward-Y gravity.
     pub force: [f32; 3],
+    pub gravitate: f32,
+    pub gravitate_pos: [f32; 3],
     pub emit_gap: f32,
     pub emit_gap_bias: f32,
     pub prt_emit: i32,
@@ -535,6 +537,8 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             init_dir: prop_vec3(node, "Attr_Prt_InitDir", [0.0; 3]),
             init_dir_bias: prop_vec3(node, "Attr_Prt_InitDir_Bias", [0.0; 3]),
             force: prop_vec3(node, "Attr_Prt_Force", [0.0; 3]),
+            gravitate: prop_f32(node, "Attr_Prt_Gravitate", 0.0),
+            gravitate_pos: prop_vec3(node, "Attr_Prt_Gravitate_Pos", [0.0; 3]),
             emit_gap: prop_f32(node, "Attr_Prt_EmitGap", 0.0),
             emit_gap_bias: prop_f32(node, "Attr_Prt_EmitGap_Bias", 0.0),
             prt_emit: prop_i32(node, "Attr_Prt_PrtEmit", 0),
@@ -1508,6 +1512,33 @@ mod tests {
             };
             assert_eq!(particle.emit_gap, gap.unwrap_or(0.0));
         }
+    }
+
+    #[test]
+    fn decode_particle_gravitate_preserves_signed_strength_and_local_target() {
+        let properties = [
+            ("Attr_Prt_Gravitate", -12.5),
+            ("Attr_Prt_Gravitate_Pos_x", 4.),
+            ("Attr_Prt_Gravitate_Pos_y", 3.),
+            ("Attr_Prt_Gravitate_Pos_z", -2.),
+        ]
+        .map(|(name, value)| {
+            Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                name: name.into(),
+                value,
+            })
+        });
+        let EftObjectKind::Particle(particle) = decode_oxn_object(&node(
+            "RtkPrtStdAtomicObject",
+            Vec::from(properties),
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected particle");
+        };
+        assert_eq!(particle.gravitate, -12.5);
+        assert_eq!(particle.gravitate_pos, [4., 3., -2.]);
     }
 
     #[test]

@@ -10523,6 +10523,32 @@ both quad and overlay centers without changing draw counts or local
 gravity. Point-strip and explicit spawn-list branches, and live visual
 comparison, remain open.
 
+Combat also applies the separately authored radial `Gravitate` field
+and its `Gravitate_Pos` target (`0x61222f..0x612314`). After integrating
+ordinary motion and scalar downward-Y gravity, the original
+`0x645200..0x645245` calls `0x647220` at either signed threshold
+`abs(strength) >= 0.0001`. For ordinary emitters the target is taken
+in the same space as the stored particle: emitter-local in inherited
+mode, or transformed by the current world matrix otherwise.
+`Gravitate` moves the center directly by
+`normalize(target - position) * strength * dt`; it does not modify the
+velocity or consume random draws.
+
+Of the 499 shipped EFTs, 335 contain task-bound particles at or above
+the threshold: 893 world-space and 542 inherited-frame objects.
+`H_137` uses both modes; all five task-bound emitters in `CA43` use
+world-space radial motion.
+
+Native execution with synthesized normalization tables and substituted
+frame lookup/transform helpers verified attraction, repulsion and both
+threshold boundaries. With a `(100,200,300)` frame rotated 90 degrees
+around Z and scaled `(1,2,-3)`, authored target `(4,3,-2)`, local
+velocity `(1,2,3)` and a 0.25-second tick at strength 12, the world-space
+case moves `(96,201,291)` to approximately `(94.828537,201.721527,291.707733)`.
+The corresponding inherited case moves local `(1,2,3)` to
+`(2.540402,2.734619,1.051887)`. The combat regression also checks that
+the velocity still changes only through scalar gravity.
+
 ### Combat MT and CRT are independent native random domains
 
 Tracing actual hit rolls (`0x57cc00`) and initial ATB

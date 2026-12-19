@@ -17,7 +17,7 @@ use super::effect_tasks::{integer, number, property, text};
 const CUBOID_EMITTER_TYPE: &str = "长方体";
 const CYLINDER_EMITTER_TYPE: &str = "圆柱体";
 const MAX_PARTICLES_LIMIT: i32 = 4096;
-const GRAVITATE_EPS: f32 = 1e-4;
+pub(crate) const GRAVITATE_EPS: f32 = 1e-4;
 
 pub use fileformats::pal4::eft::EftEmitterShape as EmitterShape;
 
