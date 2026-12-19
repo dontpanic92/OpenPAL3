@@ -1475,15 +1475,16 @@ impl Pal4PersistentState {
                     ..Default::default()
                 });
         if recipe.kind == 1 {
-            random.reseed_from_seconds();
-            let roll = random.script_integer(0, 100);
-            entry.used_potential += recipe.need_potential;
-            let remaining = catalog.equipment[&item_id].forge_potential - entry.used_potential;
+            let used_potential = entry.used_potential + recipe.need_potential;
+            let remaining = catalog.equipment[&item_id].forge_potential - used_potential;
             let chance = match remaining {
                 0.. => 100,
                 -4..=-1 => 11 + remaining,
                 _ => 6,
             };
+            random.reseed_from_seconds();
+            let roll = random.script_integer(0, 100);
+            entry.used_potential = used_potential;
             if roll >= chance {
                 return false;
             }

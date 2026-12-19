@@ -11074,7 +11074,8 @@ the following CRT state for 10,000 cases, including f32 tick rounding,
 wraparound and equal endpoints. A regression uses the shipped M11/1
 `auto_weather` timer and checks the next script draw. Obstacle launch intervals
 at `0x005a4537` and `0x005a4c42` also use this helper (see the obstacle section).
-The separate `time(NULL)` reseed at `0x005905c3` remains unwired.
+Smithery uses the same CRT stream but reseeds from `time(NULL)` instead
+(`0x005905bd..0x005905cb`); see the Smithery discussion above.
 
 ### Ambient SOUND object replay reseeds
 
