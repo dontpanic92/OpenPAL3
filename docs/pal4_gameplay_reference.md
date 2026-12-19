@@ -9834,8 +9834,9 @@ An emulated append and draw pass substituted the allocator and draw
 callbacks. In both the ordinary Strip list and the shared final list,
 it produced `source → unrelated source → slot 0 → slot 1` for objects
 registered in that sequence, then confirmed the class-pass order
-above. Yaobow's Clump, Billboard, SequenceAnim, Strip, and Cylinder
-draws use a Vulkan pass/registration key. The source receives its key during instance
+above. Yaobow's Clump, Thunder, Billboard, SequenceAnim, Strip,
+Cylinder, and DynamicStrip draws use a Vulkan pass/registration key.
+The source receives its key during instance
 construction; the copies receive theirs at task Start and retain them
 as the samples recycle. Regressions verify that other classes can draw
 between a trail's source and copies in the shared final list without
@@ -9862,6 +9863,15 @@ material blend and depth state while moving even opaque or cutout
 subsets into the ordered, fog-disabled EFT pass. The shipped Clump
 test checks that pooled source and copy draws get fresh registrations
 when reused.
+
+Thunder and DynamicStrip use the common zero-initialized final-list
+flag (`0x00619d81`, `0x0060d380`) and neither reads `Attr_Render_Last`.
+The ordinary Thunder list registers at manager `+0x5c` and draws
+before Billboard (`0x0062f8ec`, `0x006317b0`); the DynamicStrip list
+registers at `+0x50` and draws after Cylinder and the specialized
+particle pass (`0x0062f8c3`, `0x00631866..0x00631886`). Yaobow
+preserves the DynamicStrip draw key when replacing its mesh during
+trail growth so the effect does not move in the draw list.
 
 ### EFT SequenceAnim atlas playback
 

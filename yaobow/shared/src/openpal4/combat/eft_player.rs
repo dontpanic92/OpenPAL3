@@ -4382,16 +4382,20 @@ fn strip_cull_mode(spec: &EftStrip) -> CullMode {
 }
 
 fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
+    const THUNDER_PASS: u8 = 2;
     const BILLBOARD_PASS: u8 = 3;
     const SEQUENCE_ANIM_PASS: u8 = 4;
     const STRIP_PASS: u8 = 5;
     const CYLINDER_PASS: u8 = 6;
+    const DYNAMIC_STRIP_PASS: u8 = 7;
     const FINAL_PASS: u8 = u8::MAX;
     let (ordinary, render_last) = match kind {
+        EftObjectKind::Thunder(_) => (THUNDER_PASS, false),
         EftObjectKind::Billboard(spec) => (BILLBOARD_PASS, spec.render_last),
         EftObjectKind::SequenceAnim(spec) => (SEQUENCE_ANIM_PASS, spec.render_last),
         EftObjectKind::Strip(spec) => (STRIP_PASS, spec.render_last),
         EftObjectKind::Cylinder(_) => (CYLINDER_PASS, false),
+        EftObjectKind::DynamicStrip(_) => (DYNAMIC_STRIP_PASS, false),
         _ => return None,
     };
     Some(if render_last { FINAL_PASS } else { ordinary })
@@ -4636,7 +4640,14 @@ impl EftDynamicStripTrail {
             && let Some(allocate) = &self.allocate_mesh
         {
             *capacity = needed.next_power_of_two();
-            entity.set_rendering_component(Some(Rc::new(allocate(*capacity))));
+            let rendering = allocate(*capacity);
+            if let Some(order) = entity
+                .get_rendering_component()
+                .and_then(|current| current.transparent_order(0))
+            {
+                rendering.set_transparent_order(0, order);
+            }
+            entity.set_rendering_component(Some(Rc::new(rendering)));
         }
     }
 }
@@ -10333,6 +10344,11 @@ mod tests {
             None,
             Rc::new(EftEffect {
                 objects: [
+                    EftObjectKind::DynamicStrip(EftDynamicStrip {
+                        width: 2.0,
+                        life: 1.0,
+                        ..Default::default()
+                    }),
                     EftObjectKind::Cylinder(EftCylinder {
                         sides: 5,
                         ..Default::default()
@@ -10343,6 +10359,7 @@ mod tests {
                     }),
                     EftObjectKind::SequenceAnim(EftSequenceAnim::default()),
                     EftObjectKind::Billboard(EftBillboard::default()),
+                    EftObjectKind::Thunder(EftThunder::default()),
                 ]
                 .into_iter()
                 .map(|kind| EftObject {
@@ -10383,7 +10400,7 @@ mod tests {
                 .into_iter()
                 .map(|(_, registration)| registration)
                 .collect::<Vec<_>>(),
-            [3, 2, 1, 0]
+            [5, 4, 3, 2, 1, 0]
         );
     }
 
@@ -10885,6 +10902,9 @@ mod tests {
             let entity = CoreEntity::create("dynamic-strip-growth".into(), false);
             let mut capacity = if sample_ends_only { 1 } else { 24 };
             let draw = capture_quad_mesh(&entity, capacity);
+            let initial_rendering = entity.get_rendering_component().unwrap();
+            let order = (7, 23);
+            initial_rendering.set_transparent_order(0, order);
             let current_draw = Rc::new(RefCell::new(draw));
             let mut trail = EftDynamicStripTrail::new((256, 128));
             let capture = current_draw.clone();
@@ -10909,6 +10929,9 @@ mod tests {
             }
             update_dynamic_strip_quad_mesh(&entity, &trail, capacity, &spec, [1.0; 4]);
 
+            let rendering = entity.get_rendering_component().unwrap();
+            assert_eq!(Rc::ptr_eq(&rendering, &initial_rendering), sample_ends_only);
+            assert_eq!(rendering.transparent_order(0), Some(order));
             assert_eq!(trail.samples.len(), 64);
             assert_eq!(trail.samples[0].1, 1.0);
             let draw = current_draw.borrow();
