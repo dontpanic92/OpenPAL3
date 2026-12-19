@@ -955,13 +955,13 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             is_absolute_target: prop_positive_flag(node, "Attr_Task_Scale_Result"),
         },
         "ChangeColorTask" => EftTaskKind::ChangeColor {
-            end_rgba: prop_rgba_bytes(node, "Attr_Task_ChangeColor_End", [0; 4]),
-            alpha_only: prop_i32(node, "Attr_Task_ChangeColor_Alpha", 0) > 0,
-            total: prop_i32(node, "Attr_Task_ChangeColor_Total", 0) > 0,
-            rollback: prop_i32(node, "Attr_Task_ChangeColor_Rollback", 0) > 0,
-            time_bias: prop_f32(node, "Attr_Task_ChangeColor_Time_Bias", 0.0),
-            interval: prop_f32(node, "Attr_Time_Interval", 0.0),
-            interval2: prop_f32(node, "Attr_Time_Interval2", 0.0),
+            end_rgba: prop_native_rgba_bytes(node, "Attr_Task_ChangeColor_End", 0),
+            alpha_only: prop_positive_flag(node, "Attr_Task_ChangeColor_Alpha"),
+            total: prop_positive_flag(node, "Attr_Task_ChangeColor_Total"),
+            rollback: prop_positive_flag(node, "Attr_Task_ChangeColor_Rollback"),
+            time_bias: prop_native_f32(node, "Attr_Task_ChangeColor_Time_Bias", 0.0),
+            interval: prop_native_f32(node, "Attr_Time_Interval", 0.0),
+            interval2: prop_native_f32(node, "Attr_Time_Interval2", 0.0),
         },
         "RevoluteTask" => EftTaskKind::Revolute {
             angle: prop_native_vec3_lowercase(node, "Attr_Task_Revolute_Angle", 0.0),
@@ -2222,28 +2222,20 @@ mod tests {
     }
 
     #[test]
-    fn decode_preserves_color_modes_timing_and_native_byte_wrapping() {
+    fn decode_color_reads_mixed_modes_timing_and_wrapped_bytes() {
         let parameters = node(
             "ChangeColorTask",
             vec![
-                integer("Attr_Task_ChangeColor_End_Red", -1),
+                float_prop("Attr_Task_ChangeColor_End_Red", -1.75),
+                float_prop("Attr_Task_ChangeColor_End_green", 99.0),
                 integer("Attr_Task_ChangeColor_End_Blue", 257),
-                integer("Attr_Task_ChangeColor_End_Alpha", -2),
-                integer("Attr_Task_ChangeColor_Alpha", 1),
-                integer("Attr_Task_ChangeColor_Total", 1),
-                integer("Attr_Task_ChangeColor_Rollback", 1),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Task_ChangeColor_Time_Bias".into(),
-                    value: 0.25,
-                }),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Time_Interval".into(),
-                    value: 0.5,
-                }),
-                Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                    name: "Attr_Time_Interval2".into(),
-                    value: 0.75,
-                }),
+                float_prop("Attr_Task_ChangeColor_End_Alpha", -2.75),
+                float_prop("Attr_Task_ChangeColor_Alpha", 1.75),
+                float_prop("Attr_Task_ChangeColor_Total", 1.75),
+                float_prop("Attr_Task_ChangeColor_Rollback", 1.75),
+                integer("Attr_Task_ChangeColor_Time_Bias", -2),
+                float_prop("Attr_Time_Interval", 0.5),
+                integer("Attr_Time_Interval2", 3),
             ],
             vec![],
         );
@@ -2262,12 +2254,12 @@ mod tests {
         };
         assert_eq!(end_rgba, [255, 0, 1, 254]);
         assert!(alpha_only && total && rollback);
-        assert_eq!((time_bias, interval, interval2), (0.25, 0.5, 0.75));
+        assert_eq!((time_bias, interval, interval2), (-2.0, 0.5, 3.0));
         let negative_flags = node(
             "ChangeColorTask",
             vec![
                 integer("Attr_Task_ChangeColor_Alpha", -1),
-                integer("Attr_Task_ChangeColor_Total", -1),
+                float_prop("Attr_Task_ChangeColor_Total", 0.75),
                 integer("Attr_Task_ChangeColor_Rollback", -1),
             ],
             vec![],

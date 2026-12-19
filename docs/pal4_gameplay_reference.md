@@ -9543,8 +9543,12 @@ performed for this slice.
 The owned original reader `0x0061c080` stores the Alpha-only and Total flags
 at `+0x88/+0x89`, the normalized target at `+0x58..+0x64`, rollback at
 `+0x90`, time bias at `+0x9c`, and the two holds at `+0xa4/+0xb0`.
-All three flags require a positive integer. Missing end channels default
-to zero; authored integers are masked to their low byte, not clamped.
+Targeted emulation substituting property lookup confirmed the flags test
+positivity after integer conversion. Missing end channels default to
+zero; integer and float inputs are truncated to integers and masked to
+their low byte, not clamped. The three timing fields accept signed
+integers and floats and default to zero. The combat decoder matches
+these reads without changing color adapters or predecessor timing.
 
 Start `0x0061c350` passes Total to the object's color interface and reads
 its current byte RGBA. It captures those bytes normalized by `1/255`.
