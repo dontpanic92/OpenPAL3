@@ -4205,7 +4205,7 @@ fn update_billboard_quad_mesh(
     clones: &[EftRumpSample],
     facing: impl Fn(Vec3) -> (Vec3, Vec3),
 ) {
-    let show_source = visible && color_rgba[3] > 0.005;
+    let show_source = visible;
     if capacity == 0 || (!show_source && !clones.iter().any(|sample| sample.argb >> 24 != 0)) {
         entity.set_visible(false);
         return;
@@ -5063,7 +5063,7 @@ fn update_sequence_anim_quad_mesh(
     color_rgba: [f32; 4],
     (right, up): (Vec3, Vec3),
 ) {
-    if !visible || color_rgba[3] <= 0.005 {
+    if !visible {
         entity.set_visible(false);
         return;
     }
@@ -5239,15 +5239,15 @@ fn prepare_instance_draws<'a>(
             EftObjectKind::Billboard(_) | EftObjectKind::Cylinder(_) | EftObjectKind::Strip(_)
         ) {
             if clip {
-                let min_alpha = if matches!(&def.kind, EftObjectKind::Cylinder(_)) {
-                    0.0
-                } else {
-                    0.005
-                };
+                let visible_source = object.visible
+                    && match &def.kind {
+                        EftObjectKind::Billboard(_) => true,
+                        EftObjectKind::Cylinder(_) => object.cur_color[3] > 0.0,
+                        _ => object.cur_color[3] > 0.005,
+                    };
                 clip_object_quad_draws(
                     object,
-                    (object.visible && object.cur_color[3] > min_alpha)
-                        .then(|| transform_particle_point(parent, object.cur_pos)),
+                    visible_source.then(|| transform_particle_point(parent, object.cur_pos)),
                     eye,
                     clip_distance,
                 );
@@ -12047,6 +12047,57 @@ mod tests {
                 assert!((v.y - y).abs() < 0.00001, "{index}: {}", v.y);
                 assert_eq!(v.z, 7.0);
             }
+        }
+    }
+
+    #[test]
+    fn eft_billboard_and_sequence_submit_visible_low_alpha_quads() {
+        for kind in [
+            EftObjectKind::Billboard(EftBillboard {
+                width: 8.0,
+                height: 6.0,
+                ..Default::default()
+            }),
+            EftObjectKind::SequenceAnim(EftSequenceAnim {
+                sub_tex_width: 8.0,
+                sub_tex_height: 6.0,
+                fps: 8.0,
+                ..Default::default()
+            }),
+        ] {
+            let mut player = nested_sub_effect_player();
+            let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
+            instance.duration = 0.0;
+            instance.anchor_pos = Vec3::new(1201.0, 0.0, 0.0);
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.tasks.clear();
+            effect.distance_clip = 1.0;
+            effect.objects[0].kind = kind;
+            instance.task_clocks.clear();
+            let entity = CoreEntity::create("low-alpha-quad".into(), false);
+            let draw = capture_quad_mesh(&entity, 1);
+            let object = &mut instance.objects[0];
+            object.quad_entity = Some(entity.clone());
+            object.quad_capacity = 1;
+            object.cur_pos = Vec3::new_zeros();
+            object.visible = true;
+            player.active[0] = *instance;
+
+            for alpha in [0_u8, 1] {
+                player.active[0].objects[0].cur_color[3] = f32::from(alpha) / 255.0;
+                player.update(0.0);
+                player.prepare_effect_draws(Vec3::new(1.0, 0.0, 0.0));
+                assert!(entity.visible());
+                let vertices = draw.0.borrow();
+                assert!(vertices.position(1).unwrap().x > vertices.position(0).unwrap().x);
+                drop(vertices);
+                player.prepare_effect_draws(Vec3::new_zeros());
+                assert!(!entity.visible());
+            }
+            player.active[0].objects[0].visible = false;
+            player.update(0.0);
+            player.prepare_effect_draws(Vec3::new(1.0, 0.0, 0.0));
+            assert!(!entity.visible());
         }
     }
 

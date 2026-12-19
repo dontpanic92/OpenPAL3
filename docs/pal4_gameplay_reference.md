@@ -10183,6 +10183,14 @@ inclusive Near/Far cutoff, off-axis distance, and the disabled flag.
 Combat applies the gate with the final battle camera; a clipped sprite
 continues to advance its atlas.
 
+Billboard (`0x00605150`) and SequenceAnim both submit through
+`0x00642c10` → `0x00647a50` without inspecting vertex alpha.
+Emulation at bytes 0, 1, and 255 reached the first graphics call for
+both visible, enabled quads. Hidden objects and disabled builders did
+not submit, and SequenceAnim still rejected a negative period. Combat
+therefore does not apply an alpha cutoff to either source quad;
+visibility, atlas admission, and distance clipping still apply.
+
 The native `SequnceAnimObject` reader uses the integer property accessor
 for FPS (default 60; floating values truncate) and defaults both cell
 dimensions to 16 pixels. Texture size divided by cell size is truncated
