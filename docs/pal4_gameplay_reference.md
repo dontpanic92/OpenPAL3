@@ -9799,7 +9799,11 @@ previous authored entry.
 The binder calls the inserted task's vtable `+0x2c` at `0x006292be`.
 `ChangeColorTask`, `DecressTask`, `PlayEffectTask`, `RevoluteTask`,
 `RotateTask`, `ScaleTask`, `TrackTask`, `PositionTask` and `WobbleTask`
-read a positive `Attr_Inherit_Pre_Task` into the flag at `+0x3d`.
+read `Attr_Inherit_Pre_Task` into the flag at `+0x3d`. Targeted
+emulation of all nine flag readers with property lookup substituted
+confirmed a zero default and a positivity check after integer
+conversion: `0.75` is off and `1.75` is on. The decoder uses the
+same conversion.
 The shared handler at `0x0063f170` then copies only wait mode, wait time
 and expectation (`+0x0c/+0x10/+0x14`) from the predecessor at `+0x30`.
 The first admitted task keeps its own timing; later tasks inherit the

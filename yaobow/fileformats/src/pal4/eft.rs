@@ -1124,7 +1124,7 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
             let mut task = decode_task(obj_idx, p_node);
             if !task.is_dummy_bound(&objects) {
                 if let Some(timing) = previous_timing
-                    && prop_i32(p_node, "Attr_Inherit_Pre_Task", 0) > 0
+                    && prop_positive_flag(p_node, "Attr_Inherit_Pre_Task")
                     && matches!(
                         &task.kind,
                         EftTaskKind::ChangeColor { .. }
@@ -3687,7 +3687,7 @@ mod tests {
     }
 
     #[test]
-    fn timing_inheritance_follows_admitted_tasks_and_leaves_motion_authored() {
+    fn timing_inheritance_converts_flags_and_follows_admitted_tasks() {
         let params = |class, flag, (mode, wait, expect)| {
             node(
                 class,
@@ -3695,7 +3695,7 @@ mod tests {
                     integer("Attr_Task_Wait_Mode", mode),
                     float_prop("Attr_Task_Wait_Time", wait),
                     float_prop("Attr_Task_Expect_Time", expect),
-                    integer("Attr_Inherit_Pre_Task", flag),
+                    float_prop("Attr_Inherit_Pre_Task", flag),
                     float_prop("Attr_Task_Position_y", 42.0),
                 ],
                 vec![],
@@ -3704,8 +3704,8 @@ mod tests {
         let inherited = (1, 0.25, 0.75);
         let authored = (2, 3.0, 4.0);
         let mut tasks = vec![
-            params("PositionTask", 1, inherited),
-            params("PositionTask", 0, (3, 2.0, 2.0)),
+            params("PositionTask", 1.75, inherited),
+            params("PositionTask", 0.0, (3, 2.0, 2.0)),
         ];
         tasks.extend(
             [
@@ -3719,10 +3719,10 @@ mod tests {
                 "TrackTask",
                 "WobbleTask",
             ]
-            .map(|class| params(class, 2, authored)),
+            .map(|class| params(class, 1.75, authored)),
         );
-        tasks.push(params("PositionTask", -1, authored));
-        tasks.push(params("ShowobjTask", 1, (3, 5.0, 6.0)));
+        tasks.push(params("PositionTask", 0.75, authored));
+        tasks.push(params("ShowobjTask", 1.75, (3, 5.0, 6.0)));
         let bindings = (0..tasks.len())
             .map(|i| node("Task", vec![integer("TaskId", i32::from(i == 1))], vec![]))
             .collect();
