@@ -9653,6 +9653,12 @@ object `+0x44..+0x47`. Set `0x0060a4a0` replaces those bytes, caps alpha
 at **254**, and calls the backing model's color setter through vtable
 offset `+0x18`.
 
+The Clump EFT transform reader (`0x00608f00..0x006090a8`) accepts
+integer and float properties using lowercase position, rotation and scale
+axis suffixes. A native fixture substituting only the property lookup
+confirmed mixed inputs, ignored uppercase aliases, zero position and
+rotation defaults, and unit scale.
+
 The property reader `0x00609098..0x0060913c` defaults authored
 `Attr_Clump_Color_*` channels to 255 and stores their low bytes, rather
 than saturating out-of-range integers. Initial loading also applies the

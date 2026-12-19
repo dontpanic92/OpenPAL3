@@ -597,9 +597,9 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
         "ClumpObject" => EftObjectKind::Clump(EftClump {
             dummy: prop_i32(node, "Attr_Dumy", 0) > 0,
             file_name: prop_str(node, "Attr_Clump_FileName"),
-            position: prop_vec3(node, "Attr_Clump_Position", [0.0; 3]),
-            rotate: prop_vec3(node, "Attr_Clump_Rotate", [0.0; 3]),
-            scale: prop_vec3(node, "Attr_Clump_Scale", [1.0; 3]),
+            position: prop_native_vec3_lowercase(node, "Attr_Clump_Position", 0.0),
+            rotate: prop_native_vec3_lowercase(node, "Attr_Clump_Rotate", 0.0),
+            scale: prop_native_vec3_lowercase(node, "Attr_Clump_Scale", 1.0),
             color_rgba: prop_rgba_bytes(node, "Attr_Clump_Color", [255; 4]),
         }),
         "RtkPrtStdAtomicObject" => EftObjectKind::Particle(EftParticle {
@@ -2259,6 +2259,30 @@ mod tests {
         };
         assert_eq!(defaults.color_rgba, [255; 4]);
         assert!(defaults.color_gradual && defaults.alpha_auto_gradual);
+    }
+
+    #[test]
+    fn clump_reads_mixed_transform_numbers_and_lowercase_axis_keys() {
+        let EftObjectKind::Clump(spec) = decode_oxn_object(&node(
+            "ClumpObject",
+            vec![
+                integer("Attr_Clump_Position_x", 3),
+                float_prop("Attr_Clump_Position_y", -1.25),
+                float_prop("Attr_Clump_Position_Z", 99.0),
+                integer("Attr_Clump_Scale_y", 2),
+                float_prop("Attr_Clump_Scale_z", 0.25),
+                integer("Attr_Clump_Rotate_x", -30),
+                float_prop("Attr_Clump_Rotate_y", 5.5),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected a ClumpObject");
+        };
+        assert_eq!(spec.position, [3.0, -1.25, 0.0]);
+        assert_eq!(spec.scale, [1.0, 2.0, 0.25]);
+        assert_eq!(spec.rotate, [-30.0, 5.5, 0.0]);
     }
 
     #[test]
