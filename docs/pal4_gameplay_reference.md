@@ -9936,6 +9936,17 @@ The locked last row skips center jitter and gradual range draws; non-gradual
 range still draws before that decision. Yaobow uses CRT arithmetic on a
 local seed until Thunder can draw at the native render-phase slot.
 
+Thunder also checks distance before generating ribbon geometry. The group
+reader enables `DistanceClip` for positive integers and defaults it on
+(`0x00628cd5..0x00628d54`). The effect manager enables the test at boot
+(`0x005b538f`, `0x00635964`) and uses the same Near/Far setting as scene
+clipping: 1200 or 1800 (`0x005cc2f0`). `0x0061b6c0` tests the source
+origin against the eye at draw time. `0x0063c180` admits the inclusive
+3D squared-distance boundary; the object timer runs independently.
+Yaobow skips mesh rebuilds while clipped and leaves the timer running.
+Current combat playback evaluates this against the camera sampled at EFT
+update; moving the check to the actual draw phase remains open.
+
 All 47 shipped records set `Attr_Thunder_Local_Model`. In that mode
 `0x00649b90..0x00649c41` reads the source from the RenderWare world matrix
 and transforms the authored `Attr_Thunder_Target_{x,y,z}` through that

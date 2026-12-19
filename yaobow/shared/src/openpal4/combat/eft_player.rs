@@ -631,6 +631,7 @@ enum EftCameraWrite {
 struct EftUpdateOutputs<'a> {
     active_camera: &'a mut Option<EftCameraPose>,
     previous_camera: Option<EftCameraPose>,
+    clip_distance: f32,
     camera_writes: Vec<(u64, EftCameraWrite)>,
     next_camera_order: &'a mut u64,
     next_draw_order: &'a mut u64,
@@ -770,6 +771,7 @@ pub struct EftCombatPlayer {
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     rump_clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     next_draw_order: u64,
+    clip_distance: f32,
     active: Vec<ActiveEftInstance>,
     active_trails: Vec<ActiveWeaponTrail>,
     task_random_seed: u32,
@@ -793,6 +795,7 @@ impl Default for EftCombatPlayer {
             clump_pool: HashMap::new(),
             rump_clump_pool: HashMap::new(),
             next_draw_order: 0,
+            clip_distance: 1200.0,
             active: Vec::new(),
             active_trails: Vec::new(),
             task_random_seed: 1,
@@ -1694,6 +1697,10 @@ impl EftCombatPlayer {
         }
     }
 
+    pub(super) fn set_clip_distance(&mut self, distance: f32) {
+        self.clip_distance = distance;
+    }
+
     pub fn update(&mut self, dt: f32) {
         self.update_with_camera(dt, Vec3::EAST, Vec3::UP, self.active_camera);
     }
@@ -1725,6 +1732,7 @@ impl EftCombatPlayer {
         let mut out = EftUpdateOutputs {
             active_camera: &mut self.active_camera,
             previous_camera,
+            clip_distance: self.clip_distance,
             camera_writes: Vec::new(),
             next_camera_order: &mut self.next_camera_order,
             next_draw_order: &mut self.next_draw_order,
@@ -3305,14 +3313,22 @@ fn update_instance(
             }
         } else if let EftObjectKind::Thunder(th) = &def.kind {
             let end_world = resolve_thunder_end(th, &inst.effect.targets, &object_frame);
+            let eye = out.previous_camera.map(|camera| camera.eye);
+            let within_clip = thunder_within_clip(
+                inst.effect.distance_clip > 0.0,
+                world_pos,
+                eye,
+                out.clip_distance,
+            );
             update_thunder_bolt_points(
                 &mut obj_rt.thunder_points,
                 &mut obj_rt.thunder_timer,
                 &mut obj_rt.emit_seed,
                 obj_rt.visible,
+                within_clip,
                 world_pos,
                 end_world,
-                out.previous_camera.map(|camera| camera.eye),
+                eye,
                 cam_right,
                 th,
                 obj_rt.quad_capacity,
@@ -3321,7 +3337,7 @@ fn update_instance(
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_thunder_quad_mesh(
                     qe,
-                    obj_rt.visible,
+                    obj_rt.visible && within_clip,
                     &obj_rt.thunder_points,
                     obj_rt.quad_capacity,
                     obj_rt.cur_color,
@@ -4970,12 +4986,22 @@ fn resolve_thunder_end(spec: &EftThunder, targets: &[EftTarget], object_frame: &
         .map_or_else(Vec3::new_zeros, |target| vec3_from(target.position))
 }
 
+fn thunder_within_clip(enabled: bool, source: Vec3, eye: Option<Vec3>, distance: f32) -> bool {
+    !enabled
+        || eye.is_none_or(|eye| {
+            let delta = |a: f32, b: f32| (f64::from(a) - f64::from(b)).powi(2);
+            delta(eye.x, source.x) + delta(eye.y, source.y) + delta(eye.z, source.z)
+                <= f64::from(distance * distance)
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_thunder_bolt_points(
     points: &mut Vec<[Vec3; 2]>,
     timer: &mut f32,
     seed: &mut u32,
     visible: bool,
+    within_clip: bool,
     start_world: Vec3,
     end_world: Vec3,
     eye: Option<Vec3>,
@@ -4988,7 +5014,7 @@ fn update_thunder_bolt_points(
         points.clear();
         return;
     }
-    if !advance_thunder_refresh(timer, spec.fps, dt) {
+    if !advance_thunder_refresh(timer, spec.fps, dt) || !within_clip {
         return;
     }
 
@@ -7442,6 +7468,7 @@ mod tests {
                 &mut timer,
                 &mut seed,
                 true,
+                true,
                 Vec3::new(0.0, 200.0, 0.0),
                 end,
                 None,
@@ -7454,6 +7481,52 @@ mod tests {
         }
         assert!((pts[0][0].y - 200.0).abs() < 1e-3);
         assert!(pts[7][0].y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn thunder_distance_clip_skips_draws_without_stopping_the_timer() {
+        let start = Vec3::new(100.0, 0.0, 1400.0);
+        let eye = Some(Vec3::new(100.0, 0.0, 200.0));
+        assert!(thunder_within_clip(true, start, eye, 1200.0));
+        let beyond = Vec3::new(100.0, 1.0, 1400.0);
+        assert!(!thunder_within_clip(true, beyond, eye, 1200.0));
+        assert!(thunder_within_clip(true, beyond, eye, 1800.0));
+        assert!(thunder_within_clip(false, beyond, eye, 1200.0));
+
+        let spec = EftThunder {
+            fps: 40.0,
+            size_gradual: true,
+            section_min_width: 0.05,
+            section_max_width: 0.1,
+            section_min_height: 0.1,
+            section_max_height: 0.2,
+            ..Default::default()
+        };
+        let mut points = Vec::new();
+        let mut timer = 0.0;
+        let mut seed = 42;
+        for (distance, dt) in [(1200.0, 0.025), (1800.0, 0.01), (1800.0, 0.02)] {
+            update_thunder_bolt_points(
+                &mut points,
+                &mut timer,
+                &mut seed,
+                true,
+                thunder_within_clip(true, beyond, eye, distance),
+                beyond,
+                Vec3::new(100.0, -99.0, 1400.0),
+                eye,
+                Vec3::EAST,
+                &spec,
+                12,
+                dt,
+            );
+            if dt != 0.02 {
+                assert!(points.is_empty());
+                assert_eq!(seed, 42);
+            }
+        }
+        assert_eq!(points.len(), 8);
+        assert_eq!(seed, 0x97cb95a6);
     }
 
     #[test]

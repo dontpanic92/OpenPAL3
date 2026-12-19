@@ -738,6 +738,8 @@ impl IDirectorImpl for Pal4BattleDirector {
                 }
             };
             pres.sync_ui_control_camera(waiting_ui_actor);
+            pres.eft_player
+                .set_clip_distance(self.session.borrow().state().camera_clip_distance());
             pres.update(delta_sec, ending, &self.sim.borrow())
         } else {
             1.0

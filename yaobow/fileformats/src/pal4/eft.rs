@@ -916,7 +916,7 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
     } else {
         camera_start
     };
-    let distance_clip = prop_f32(root, "DistanceClip", 0.0);
+    let distance_clip = prop_native_i32(root, "DistanceClip", 1) as f32;
 
     let oxn_objects: Vec<EftObject> = root
         .get_child_by_name("OxnList")
@@ -1336,6 +1336,21 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn decode_effect_distance_clip_defaults_on_and_reads_integer_flags() {
+        for (properties, expected) in [
+            (vec![], 1.0),
+            (vec![integer("DistanceClip", 0)], 0.0),
+            (vec![integer("DistanceClip", 1)], 1.0),
+            (vec![integer("DistanceClip", -1)], -1.0),
+        ] {
+            assert_eq!(
+                decode_effect_node(&node("Effect", properties, vec![])).distance_clip,
+                expected
+            );
+        }
     }
 
     #[test]
