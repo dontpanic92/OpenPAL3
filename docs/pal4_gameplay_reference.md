@@ -9827,7 +9827,14 @@ world-fixed placement, independent tint, smooth-stop visibility,
 and slot reuse after release.
 
 Billboard, straight-strip, and Cylinder copies have independent draws
-in Yaobow. Live visual comparison remains open for all clone types.
+in Yaobow. The Billboard (`0x00605150`) and Strip (`0x00618e00`) draw
+wrappers check group `DistanceClip` against the world origin of their
+live or captured draw frame. Both Strip draw branches apply the gate.
+The copy constructors forward the original group and manager
+(`0x00605790..0x0060579c`, `0x006193f6..0x00619402`), as confirmed by
+emulation up to the factory call. Combat tests each source and copy
+independently without discarding capture history. Live visual
+comparison remains open for all clone types.
 
 The original does not sort these copies by camera distance or age.
 The source is registered during effect-group preparation
@@ -9990,10 +9997,10 @@ Billboard but before Strip (`0x006317cb..0x00631843`). Yaobow uses this
 ordinary pass order independently of source registration order and
 includes SequenceAnim in the shared final list when the flag is on.
 
-The draw wrapper (`0x00618e00`) checks the group `DistanceClip` flag
-against the world origin of the sprite frame before either draw branch.
-Ten original-binary emulation cases covered the inclusive Near/Far
-cutoff, off-axis distance, and the disabled flag in both branches.
+The draw wrapper (`0x006155e0`, SequenceAnim vtable slot `0x0084b90c`)
+checks the group `DistanceClip` flag against the world origin of the
+sprite frame. Five original-binary emulation cases covered the
+inclusive Near/Far cutoff, off-axis distance, and the disabled flag.
 Combat applies the gate with the final battle camera; a clipped sprite
 continues to advance its atlas.
 

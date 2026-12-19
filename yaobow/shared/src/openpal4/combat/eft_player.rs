@@ -5057,12 +5057,20 @@ fn prepare_instance_draws<'a>(
             {
                 entity.set_visible(false);
             }
-        } else if let EftObjectKind::Cylinder(spec) = &def.kind {
+        } else if matches!(
+            &def.kind,
+            EftObjectKind::Billboard(_) | EftObjectKind::Cylinder(_) | EftObjectKind::Strip(_)
+        ) {
             if clip {
-                clip_cylinder_draws(
+                let min_alpha = if matches!(&def.kind, EftObjectKind::Cylinder(_)) {
+                    0.0
+                } else {
+                    0.005
+                };
+                clip_object_quad_draws(
                     object,
-                    cylinder_quad_count(spec),
-                    transform_particle_point(parent, object.cur_pos),
+                    (object.visible && object.cur_color[3] > min_alpha)
+                        .then(|| transform_particle_point(parent, object.cur_pos)),
                     eye,
                     clip_distance,
                 );
@@ -5082,10 +5090,9 @@ fn prepare_instance_draws<'a>(
     }
 }
 
-fn clip_cylinder_draws(
+fn clip_object_quad_draws(
     object: &EftObjectRuntime,
-    segments: usize,
-    source: Vec3,
+    source: Option<Vec3>,
     eye: Vec3,
     distance: f32,
 ) {
@@ -5102,7 +5109,7 @@ fn clip_cylinder_draws(
     let mut any_in_range = false;
     for (index, draw) in rendering.render_objects().iter().enumerate() {
         let origin = if index == 0 {
-            (object.visible && object.cur_color[3] > 0.0).then_some(source)
+            source
         } else {
             object
                 .rump
@@ -5116,7 +5123,7 @@ fn clip_cylinder_draws(
                 any_in_range = true;
             } else {
                 draw.as_dyn().update_vertices(&|mut vb| {
-                    for quad in 0..segments {
+                    for quad in 0..vb.count() / 4 {
                         clear_quad_vertices(&mut vb, quad);
                     }
                 });
@@ -9917,53 +9924,84 @@ mod tests {
     }
 
     #[test]
-    fn eft_nested_cylinder_clips_source_and_afterimage_at_their_own_origins() {
-        let mut player = nested_sub_effect_player();
-        let root = &mut player.active[0];
-        root.anchor_pos = Vec3::new(1196.0, 0.0, 0.0);
-        let child = root.objects[0].sub_instance.as_deref_mut().unwrap();
-        let effect = Rc::make_mut(&mut child.effect);
-        effect.distance_clip = 1.0;
-        effect.objects[0].kind = EftObjectKind::Cylinder(EftCylinder {
-            bottom_radius: 3.0,
-            top_radius: 2.0,
-            height: 5.0,
-            sides: 4,
-            angle: 180,
-            ..Default::default()
-        });
-        let mesh = &mut child.objects[0];
-        mesh.cur_pos = Vec3::new_zeros();
-        mesh.base_pos = mesh.cur_pos;
-        mesh.quad_capacity = 4;
-        let entity = CoreEntity::create("clipped-cylinder".into(), false);
-        let draws = capture_quad_meshes(&entity, [4, 4]);
-        mesh.quad_entity = Some(entity.clone());
-        player.update(0.0);
-
-        let first_x = |index: usize| draws[index].0.borrow().position(0).unwrap().x;
-        for (source_x, copy_y, eye_x, expected) in [
-            (1201.0, 0.0, 0.0, [0.0, 1202.0]),
-            (1200.0, 1.0, 0.0, [1203.0, 0.0]),
-            (1201.0, 1.0, 0.0, [0.0, 0.0]),
-            (1201.0, 1.0, 1.0, [1204.0, 1202.0]),
+    fn eft_nested_quads_clip_source_and_afterimage_at_their_own_origins() {
+        for (kind, quads) in [
+            (
+                EftObjectKind::Cylinder(EftCylinder {
+                    bottom_radius: 3.0,
+                    top_radius: 2.0,
+                    height: 5.0,
+                    sides: 4,
+                    angle: 180,
+                    ..Default::default()
+                }),
+                4,
+            ),
+            (
+                EftObjectKind::Billboard(EftBillboard {
+                    width: 12.0,
+                    height: 4.0,
+                    ..Default::default()
+                }),
+                1,
+            ),
+            (
+                EftObjectKind::Strip(EftStrip {
+                    width: 12.0,
+                    height: 4.0,
+                    straight_creator: true,
+                    ..Default::default()
+                }),
+                1,
+            ),
         ] {
+            let mut player = nested_sub_effect_player();
             let root = &mut player.active[0];
-            root.anchor_pos.x = source_x - 5.0;
             let child = root.objects[0].sub_instance.as_deref_mut().unwrap();
-            let mut frame = Transform::new();
-            frame.translate(&Vec3::new(1200.0, copy_y, 0.0));
-            child.objects[0].rump.samples = vec![EftRumpSample {
-                frame: frame.matrix().clone(),
-                slot: 0,
-                age: 0.0,
-                source_argb: u32::MAX,
-                argb: u32::MAX,
-            }];
+            Rc::make_mut(&mut child.effect).objects[0].kind = kind;
+            let mesh = &mut child.objects[0];
+            mesh.cur_pos = Vec3::new_zeros();
+            mesh.base_pos = mesh.cur_pos;
+            mesh.quad_capacity = quads;
+            let entity = CoreEntity::create("clipped-quad".into(), false);
+            let draws = capture_quad_meshes(&entity, [quads; 2]);
+            mesh.quad_entity = Some(entity.clone());
             player.update(0.0);
-            player.prepare_effect_draws(Vec3::new(eye_x, 0.0, 0.0), Vec3::EAST);
-            assert_eq!(entity.visible(), expected != [0.0; 2]);
-            assert_eq!([first_x(0), first_x(1)], expected);
+
+            let first_x = |index: usize| draws[index].0.borrow().position(0).unwrap().x;
+            for (clip, source_x, copy_y, eye_x, expected) in [
+                (1.0, 1201.0, 0.0, 0.0, [false, true]),
+                (1.0, 1200.0, 1.0, 0.0, [true, false]),
+                (1.0, 1201.0, 1.0, 0.0, [false, false]),
+                (1.0, 1201.0, 1.0, 1.0, [true, true]),
+                (0.0, 1201.0, 1.0, 0.0, [true, true]),
+            ] {
+                let root = &mut player.active[0];
+                root.anchor_pos.x = source_x - 5.0;
+                let child = root.objects[0].sub_instance.as_deref_mut().unwrap();
+                Rc::make_mut(&mut child.effect).distance_clip = clip;
+                let mut frame = Transform::new();
+                frame.translate(&Vec3::new(1200.0, copy_y, 0.0));
+                child.objects[0].rump.samples = vec![EftRumpSample {
+                    frame: frame.matrix().clone(),
+                    slot: 0,
+                    age: 0.0,
+                    source_argb: u32::MAX,
+                    argb: u32::MAX,
+                }];
+                player.update(0.0);
+                let xs = [first_x(0), first_x(1)];
+                assert!(xs.into_iter().all(|x| x.abs() > 1000.0));
+                player.prepare_effect_draws(Vec3::new(eye_x, 0.0, 0.0), Vec3::EAST);
+                assert_eq!(
+                    entity.visible(),
+                    expected.into_iter().any(|visible| visible)
+                );
+                assert_eq!(
+                    [first_x(0), first_x(1)],
+                    std::array::from_fn(|i| if expected[i] { xs[i] } else { 0.0 })
+                );
+            }
         }
     }
 
