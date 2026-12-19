@@ -573,6 +573,11 @@ task does not. The native PAL3/PAL3A render stack applies X, Y and Z in that
 order; the camera's inverse transform preserves the authored gameplay pose.
 GBENGINE's `gbMatrixStack::Rotate` converts degrees to radians internally
 and left-multiplies each axis, so the inverse camera applies Z, Y and X.
+`Dist` (130) now writes the absolute 32-bit signed difference of two
+scalar operands to the destination variable in both titles. Operand flags
+select variables or 32-bit literals independently; a literal destination
+does not write state. Subtraction and negation wrap like the native x86
+instructions (including `i32::MIN` remaining negative).
 
 ### PAL3 / PAL3A ordinary movement and camera
 

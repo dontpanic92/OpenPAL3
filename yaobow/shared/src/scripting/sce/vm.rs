@@ -1314,8 +1314,17 @@ impl SceProcContext {
                 command!(self, SceCommandSkeeEntry, after_proc_id: i32)
             }
             130 => {
-                // Dist
-                nop_command!(self, Dist, i16, i16)
+                let rhs = if access_local_var & 2 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                let lhs = if access_local_var & 1 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                Some(Box::new(SceCommandDist::new(lhs, rhs)))
             }
             131 => Some(Box::new(SceCommandCombatSetting::not_game_over())),
             132 => {
@@ -1609,6 +1618,87 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn dist_decodes_native_variable_flags_and_literal_widths_for_both_titles() {
+        for pal3a in [false, true] {
+            let mut inst = vec![];
+            for (flags, rhs, lhs) in [
+                (3u16, 1i32, 0i32),
+                (1, 123456, 2),
+                (2, 3, -123456),
+                (0, 123456, -123456),
+            ] {
+                inst.extend_from_slice(&130u16.to_le_bytes());
+                inst.extend_from_slice(&flags.to_le_bytes());
+                if flags & 2 != 0 {
+                    inst.extend_from_slice(&(rhs as i16).to_le_bytes());
+                } else {
+                    inst.extend_from_slice(&rhs.to_le_bytes());
+                }
+                if flags & 1 != 0 {
+                    inst.extend_from_slice(&(lhs as i16).to_le_bytes());
+                } else {
+                    inst.extend_from_slice(&lhs.to_le_bytes());
+                }
+            }
+            inst.extend_from_slice(&25u16.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "dist".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "dist".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            for (lhs, rhs) in [
+                ("Variable(0)", "Variable(1)"),
+                ("Variable(2)", "Literal(123456)"),
+                ("Literal(-123456)", "Variable(3)"),
+                ("Literal(-123456)", "Literal(123456)"),
+            ] {
+                assert_eq!(
+                    context.decode_next_cmd(pal3a).unwrap().debug(),
+                    format!("SceCommandDist {{ lhs: {lhs}, rhs: {rhs} }}")
+                );
+            }
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandTeam { open: true, advanced: false, waits: [], camera: None }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_dist_decodes_two_variable_operands() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/m24/m24.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 1004);
+        context.enable_native_pal3();
+        context.program_counter = 6424;
+        assert_eq!(
+            context.decode_next_cmd(false).unwrap().debug(),
+            "SceCommandDist { lhs: Variable(0), rhs: Variable(1) }"
+        );
+        assert_eq!(context.program_counter, 6432);
+    }
 
     #[test]
     fn world_rotation_decodes_native_operand_order_and_title_specific_duration() {
