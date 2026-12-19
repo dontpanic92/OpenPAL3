@@ -981,12 +981,12 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         "PauseEffectTask" => EftTaskKind::PauseEffect,
         "RewindEffectTask" => EftTaskKind::RewindEffect,
         "DecressTask" => {
-            let decress = prop_i32(node, "Attr_Task_Decress_Decress", 0) > 0;
+            let decress = prop_positive_flag(node, "Attr_Task_Decress_Decress");
             EftTaskKind::Decress {
                 decress,
-                incress: decress && prop_i32(node, "Attr_Task_Decress_Incress", 0) > 0,
+                incress: decress && prop_positive_flag(node, "Attr_Task_Decress_Incress"),
                 time: if decress {
-                    prop_f32(node, "Attr_Task_Decress_Time", 1.0)
+                    prop_native_f32(node, "Attr_Task_Decress_Time", 1.0)
                 } else {
                     0.0
                 },
@@ -2248,6 +2248,34 @@ mod tests {
                 incress,
                 time,
             } = decode_task(0, &parsed.root).kind
+            else {
+                panic!("expected decrease task");
+            };
+            assert_eq!((decress, incress, time), expected);
+        }
+    }
+
+    #[test]
+    fn decode_decress_coerces_flags_and_signed_integer_duration() {
+        for (decrease, increase, expected) in [
+            (0.9, 1.9, (false, false, 0.0)),
+            (1.9, 0.9, (true, false, -2.0)),
+            (2.25, 1.9, (true, true, -2.0)),
+        ] {
+            let task = node(
+                "DecressTask",
+                vec![
+                    float_prop("Attr_Task_Decress_Decress", decrease),
+                    float_prop("Attr_Task_Decress_Incress", increase),
+                    integer("Attr_Task_Decress_Time", -2),
+                ],
+                vec![],
+            );
+            let EftTaskKind::Decress {
+                decress,
+                incress,
+                time,
+            } = decode_task(0, &task).kind
             else {
                 panic!("expected decrease task");
             };

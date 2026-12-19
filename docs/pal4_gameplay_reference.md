@@ -10451,7 +10451,10 @@ Clean-room inspection of the owned `pal4_dump.exe` establishes that
   values as enabled. Missing/nonpositive values force decrease false,
   increase false and time zero, ignoring the other authored properties.
   When enabled, increase also requires a positive value, and missing time
-  defaults to 1.0; zero and negative times are not clamped.
+  defaults to 1.0; zero and negative times are not clamped. Native
+  emulation with property lookup substituted confirmed that fractional
+  flags truncate before comparison and integer durations retain their
+  sign when converted to float.
 - Startup `0x61d070` queries the target's `DecressTask` interface and
   invokes its stop-emission or timed-control method once. Task completion
   `0x61d0b0` clears the interface pointer without undoing emitter state.
