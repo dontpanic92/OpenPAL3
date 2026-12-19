@@ -9261,7 +9261,9 @@ intermediate U of `0.501953125` in ordinary mode.
 
 The native update (`0x006489e0`) inserts the first pair before aging
 live samples. It subtracts the tick delta from each sample's remaining
-life, stores the result as a float and removes samples at zero or below.
+life, stores the result as a float, then compares the still-unrounded
+x87 result to zero (`0x00648a92..0x00648aa7`). Yaobow likewise removes
+samples whose wide subtraction yields zero or less.
 Pairs admitted later in the same tick start at full life. With a
 0.5-second lifetime and a 0.125-second first tick, the emulated first pair
 had 0.375 seconds left. At nonzero authored FPS the cadence gate opens at
@@ -9979,6 +9981,13 @@ registers at manager list `+0x80` (`0x0062f895`) and draws after
 Billboard but before Strip (`0x006317cb..0x00631843`). Yaobow uses this
 ordinary pass order independently of source registration order and
 includes SequenceAnim in the shared final list when the flag is on.
+
+The draw wrapper (`0x00618e00`) checks the group `DistanceClip` flag
+against the world origin of the sprite frame before either draw branch.
+Ten original-binary emulation cases covered the inclusive Near/Far
+cutoff, off-axis distance, and the disabled flag in both branches.
+Combat applies the gate with the final battle camera; a clipped sprite
+continues to advance its atlas.
 
 The native `SequnceAnimObject` reader uses the integer property accessor
 for FPS (default 60; floating values truncate) and defaults both cell

@@ -5045,6 +5045,18 @@ fn prepare_instance_draws<'a>(
                         && effect_within_clip(clip, source, eye, clip_distance),
                 );
             }
+        } else if matches!(&def.kind, EftObjectKind::SequenceAnim(_)) {
+            if let Some(entity) = &object.quad_entity
+                && entity.visible()
+                && !effect_within_clip(
+                    clip,
+                    transform_particle_point(parent, object.cur_pos),
+                    eye,
+                    clip_distance,
+                )
+            {
+                entity.set_visible(false);
+            }
         } else if object.sub_playing
             && let Some(child) = object.sub_instance.as_deref_mut()
         {
@@ -11013,6 +11025,19 @@ mod tests {
         let tl = vertices.tex_coord(0).unwrap();
         let br = vertices.tex_coord(3).unwrap();
         assert_eq!([tl.x, tl.y, br.x, br.y], first);
+        drop(vertices);
+
+        let clip_fixture = &mut player.active[0];
+        clip_fixture.anchor_pos = Vec3::new(1201.0, 0.0, 0.0);
+        clip_fixture.objects[0].cur_pos = Vec3::new_zeros();
+        Rc::make_mut(&mut clip_fixture.effect).distance_clip = 1.0;
+        player.update(0.125);
+        player.prepare_effect_draws(Vec3::new_zeros(), Vec3::EAST);
+        assert!(!entity.visible());
+        player.update(0.125);
+        player.prepare_effect_draws(Vec3::new(1.0, 0.0, 0.0), Vec3::EAST);
+        assert!(entity.visible());
+        assert_eq!(player.active[0].objects[0].sequence.uv_rect(), third);
     }
 
     #[test]
