@@ -1031,7 +1031,8 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
             EftTaskKind::RumpShadow {
                 fps: if fps <= 0.0 { 24.0 } else { fps },
                 life: if life < 0.0 { 0.5 } else { life },
-                max_count: prop_i32(node, "Attr_Task_RumpShadow_MaxCount", 5).max(0) as usize,
+                max_count: prop_native_i32(node, "Attr_Task_RumpShadow_MaxCount", 5).max(0)
+                    as usize,
                 check_change: prop_positive_flag(node, "Attr_Task_RumpShadow_CheckChange"),
             }
         }
@@ -3453,7 +3454,7 @@ mod tests {
                 vec![
                     float_prop("Attr_Task_RumpShadow_Fps", 100.0),
                     float_prop("Attr_Task_RumpShadow_Life", 10.0),
-                    integer("Attr_Task_RumpShadow_MaxCount", 40),
+                    float_prop("Attr_Task_RumpShadow_MaxCount", 40.75),
                     integer("Attr_Task_RumpShadow_CheckChange", 1),
                 ],
                 (100.0, 10.0, 40, true),
@@ -3466,6 +3467,10 @@ mod tests {
                     integer("Attr_Task_RumpShadow_CheckChange", -1),
                 ],
                 (24.0, 0.0, 0, false),
+            ),
+            (
+                vec![float_prop("Attr_Task_RumpShadow_MaxCount", 0.75)],
+                (24.0, 0.5, 0, false),
             ),
         ] {
             let EftTaskKind::RumpShadow {

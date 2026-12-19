@@ -10017,8 +10017,10 @@ Combat `RumpShahdowTask` now loads the original defaults (0.5 seconds,
 24 FPS, five copies) and preserves authored positive values without the
 old upper clamps. A native reader probe (`0x006213a0`) confirmed that
 negative life falls back, zero life is preserved, nonpositive FPS falls
-back, and negative count becomes zero. The combat fallback now samples
-at most once after the strict interval has elapsed (`0x00621910`) and
+back, and negative count becomes zero. The reader converts float counts
+to integers before clamping (`40.75` gives 40; `0.75` gives zero), as
+verified by emulation substituting property lookup. The combat fallback
+samples at most once after the strict interval has elapsed (`0x00621910`) and
 discards overshoot. A task-binding audit found 409 shipped afterimage
 tasks, of which 390 target StripObject, 12 Billboard, four Cylinder,
 and three Clump. None enables CheckChange. The shaped clone renderer,
