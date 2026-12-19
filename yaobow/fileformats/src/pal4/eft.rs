@@ -741,14 +741,18 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             }),
         }),
         "CameraObject" => EftObjectKind::Camera(EftCamera {
-            position: prop_vec3(node, "Attr_Camera_Position", [0.0, 30.0, 80.0]),
-            look_at: prop_vec3(node, "Attr_Camera_LookAt", [0.0, 20.0, 0.0]),
+            position: [
+                prop_native_f32(node, "Attr_Camera_Position_X", 0.0),
+                prop_native_f32(node, "Attr_Camera_Position_Y", 0.0),
+                prop_native_f32(node, "Attr_Camera_Position_Z", 0.0),
+            ],
+            look_at: prop_native_vec3_lowercase(node, "Attr_Camera_LookAt", 0.0),
             lock_look_at: prop_positive_flag(node, "Attr_Camera_Lock_LookAt"),
-            pitch: prop_f32(node, "Attr_Camera_Pitch", 0.0),
-            yaw: prop_f32(node, "Attr_Camera_Yaw", 0.0),
-            roll: prop_f32(node, "Attr_Camera_Roll", 0.0),
+            pitch: prop_native_f32(node, "Attr_Camera_Pitch", 0.0),
+            yaw: prop_native_f32(node, "Attr_Camera_Yaw", 0.0),
+            roll: prop_native_f32(node, "Attr_Camera_Roll", 0.0),
             inherit_current: prop_positive_flag(node, "Attr_Camera_Inherit_Current"),
-            target_mode: prop_i32(node, "Attr_Camera_Target_Mode", 0),
+            target_mode: i32::from(prop_positive_flag(node, "Attr_Camera_Target_Mode")),
             target_name: prop_str(node, "Attr_Camera_Target_Name"),
         }),
         "Sound3DObject" => EftObjectKind::Sound3D(EftSound3D {
@@ -1524,6 +1528,48 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn camera_reads_native_geometry_and_target_mode() {
+        for (properties, position, look_at, angles, target_mode) in [
+            (vec![], [0.0; 3], [0.0; 3], [0.0; 3], 0),
+            (
+                vec![
+                    integer("Attr_Camera_Position_X", 3),
+                    float_prop("Attr_Camera_Position_Y", -1.25),
+                    float_prop("Attr_Camera_Position_z", 99.0),
+                    integer("Attr_Camera_LookAt_y", 2),
+                    float_prop("Attr_Camera_LookAt_z", 0.25),
+                    float_prop("Attr_Camera_LookAt_X", 99.0),
+                    integer("Attr_Camera_Pitch", -30),
+                    float_prop("Attr_Camera_Yaw", 5.5),
+                    integer("Attr_Camera_Roll", 14),
+                    float_prop("Attr_Camera_Target_Mode", 1.9),
+                ],
+                [3.0, -1.25, 0.0],
+                [0.0, 2.0, 0.25],
+                [-30.0, 5.5, 14.0],
+                1,
+            ),
+            (
+                vec![integer("Attr_Camera_Target_Mode", -3)],
+                [0.0; 3],
+                [0.0; 3],
+                [0.0; 3],
+                0,
+            ),
+        ] {
+            let EftObjectKind::Camera(spec) =
+                decode_oxn_object(&node("CameraObject", properties, vec![])).kind
+            else {
+                panic!("expected a CameraObject");
+            };
+            assert_eq!(spec.position, position);
+            assert_eq!(spec.look_at, look_at);
+            assert_eq!([spec.pitch, spec.yaw, spec.roll], angles);
+            assert_eq!(spec.target_mode, target_mode);
+        }
     }
 
     #[test]

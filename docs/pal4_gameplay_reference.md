@@ -8383,6 +8383,13 @@ Of 996 authored billboard nodes, 784 sit inside embedded effects,
 including 144 with a nonuniform authored ancestor scale. All 996 use
 centered geometry. Running-original visual comparison remains open.
 
+The CameraObject reader (`0x00606b32..0x00606e27`) accepts integers and
+floats for position, LookAt, and Euler angles, all defaulting to zero.
+Position uses uppercase axis suffixes; LookAt uses lowercase. Target
+mode is enabled only after positive integer conversion. Native probes
+confirmed these results with property lookup substituted, including
+the iterator searches for Y position and yaw.
+
 Unlocked, non-inheriting cameras ignore the authored LookAt direction.
 The native frame update (`0x00607e82..0x00607ed6`) replaces rotation
 with pitch about X, then concatenates yaw about Y and roll about Z
