@@ -3016,9 +3016,10 @@ fn update_instance(
                 update_billboard_quad_mesh(
                     qe,
                     obj_rt.visible,
+                    &world_frame,
                     world_pos,
                     [b.width, b.height],
-                    eff_scale,
+                    obj_rt.cur_scale,
                     obj_rt.cur_rot.x,
                     obj_rt.cur_color,
                     eye_facing_basis(
@@ -3782,8 +3783,9 @@ fn update_particle_quad_mesh(
 fn update_billboard_quad_mesh(
     entity: &ComRc<IEntity>,
     visible: bool,
+    parent: &Mat44,
     world_pos: Vec3,
-    size: [f32; 2],
+    [width, height]: [f32; 2],
     scale: Vec3,
     roll_deg: f32,
     color_rgba: [f32; 4],
@@ -3800,10 +3802,7 @@ fn update_billboard_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let [width, height] = size.map(|size| size.max(f32::EPSILON));
-    let scale_x = (width * scale.x).clamp(4.0, 140.0) / width;
-    let scale_y = (height * scale.y).clamp(4.0, 140.0) / height;
-    let (right, up) = billboard_basis(facing.0, facing.1, roll_deg, scale_x, scale_y);
+    let (right, up) = parented_billboard_basis(parent, facing, roll_deg, scale);
     let argb = pack_argb_f32(color_rgba);
     ro.as_dyn().update_vertices(&|mut vb| {
         write_quad_vertices(
@@ -4341,10 +4340,7 @@ fn update_sequence_anim_quad_mesh(
     };
     let half_w = spec.sub_tex_width.max(f32::EPSILON) * 0.5;
     let half_h = spec.sub_tex_height.max(f32::EPSILON) * 0.5;
-    let (right, up) = sequence_anim_local_basis(parent, right, up);
-    let (right, up) = billboard_basis(right, up, roll_deg, cur_scale.x, cur_scale.y);
-    let right = transform_particle_vector(parent, right);
-    let up = transform_particle_vector(parent, up);
+    let (right, up) = parented_billboard_basis(parent, (right, up), roll_deg, cur_scale);
     let center = if spec.bottom_anchored {
         Vec3::add(&world_pos, &Vec3::scalar_mul(half_h, &up))
     } else {
@@ -4367,7 +4363,12 @@ fn update_sequence_anim_quad_mesh(
     });
 }
 
-fn sequence_anim_local_basis(parent: &Mat44, right: Vec3, up: Vec3) -> (Vec3, Vec3) {
+fn parented_billboard_basis(
+    parent: &Mat44,
+    (right, up): (Vec3, Vec3),
+    roll_deg: f32,
+    scale: Vec3,
+) -> (Vec3, Vec3) {
     // Mat44::inversed only handles rigid frames. Use the linear inverse here,
     // since a nested effect can contain anisotropic scale and shear.
     let [x, y, z] = [Vec3::EAST, Vec3::UP, Vec3::new(0.0, 0.0, 1.0)]
@@ -4378,14 +4379,20 @@ fn sequence_anim_local_basis(parent: &Mat44, right: Vec3, up: Vec3) -> (Vec3, Ve
         Vec3::cross(&x, &y),
     ];
     let determinant = Vec3::dot(&x, &rows[0]);
-    if determinant == 0.0 {
-        return (right, up);
-    }
     let to_local = |axis| {
         let [x, y, z] = rows.map(|row| Vec3::dot(&row, &axis) / determinant);
         Vec3::normalized(&Vec3::new(x, y, z))
     };
-    (to_local(right), to_local(up))
+    let (right, up) = if determinant == 0.0 {
+        (right, up)
+    } else {
+        (to_local(right), to_local(up))
+    };
+    let (right, up) = billboard_basis(right, up, roll_deg, scale.x, scale.y);
+    (
+        transform_particle_vector(parent, right),
+        transform_particle_vector(parent, up),
+    )
 }
 
 fn eye_facing_basis(
@@ -9232,15 +9239,20 @@ mod tests {
     }
 
     #[test]
-    fn eft_nested_sequence_normalizes_facing_in_the_scaled_parent_frame() {
-        for (axis_billboard, expected_right, expected_up) in [
+    fn eft_nested_billboards_and_sequences_normalize_facing_in_the_scaled_parent_frame() {
+        use fileformats::pal4::eft::EftBillboard;
+
+        for (sequence, (axis_billboard, expected_right, expected_up)) in [
             (
                 false,
                 [0.0, 3.794733, -2.529822],
                 [-8.259931, 1.906138, 2.859207],
             ),
             (true, [5.617975, 0.0, -2.808987], [0.0, 6.0, 0.0]),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|case| [(true, case), (false, case)])
+        {
             let mut player = nested_sub_effect_player();
             let root = &mut player.active[0];
             root.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
@@ -9250,17 +9262,26 @@ mod tests {
             parent.cur_rot = Vec3::new(0.0, 0.0, 90.0);
             parent.cur_scale = Vec3::new(2.0, 3.0, 4.0);
             let child = parent.sub_instance.as_deref_mut().unwrap();
-            Rc::make_mut(&mut child.effect).objects[0].kind =
+            let [width, height] = if sequence { [8.0, 8.0] } else { [1.0, 64.0] };
+            Rc::make_mut(&mut child.effect).objects[0].kind = if sequence {
                 EftObjectKind::SequenceAnim(EftSequenceAnim {
-                    sub_tex_width: 8.0,
-                    sub_tex_height: 8.0,
+                    sub_tex_width: width,
+                    sub_tex_height: height,
                     axis_billboard,
                     ..Default::default()
-                });
+                })
+            } else {
+                EftObjectKind::Billboard(EftBillboard {
+                    width,
+                    height,
+                    axis_billboard,
+                    ..Default::default()
+                })
+            };
             let object = &mut child.objects[0];
             object.base_pos = Vec3::new(1.0, 0.0, 1.0);
             object.base_scale = Vec3::new(2.0, 3.0, 1.0);
-            let entity = CoreEntity::create("nested-sequence-facing".into(), false);
+            let entity = CoreEntity::create("nested-eye-facing".into(), false);
             let draw = capture_quad_mesh(&entity, 1);
             object.quad_entity = Some(entity.clone());
 
@@ -9283,10 +9304,13 @@ mod tests {
             for (actual, expected) in [
                 (Vec3::scalar_mul(0.5, &Vec3::add(&tl, &br)), [1.0, 4.0, 6.0]),
                 (
-                    Vec3::scalar_mul(0.125, &Vec3::sub(&tr, &tl)),
+                    Vec3::scalar_mul(width.recip(), &Vec3::sub(&tr, &tl)),
                     expected_right,
                 ),
-                (Vec3::scalar_mul(0.125, &Vec3::sub(&tl, &bl)), expected_up),
+                (
+                    Vec3::scalar_mul(height.recip(), &Vec3::sub(&tl, &bl)),
+                    expected_up,
+                ),
             ] {
                 for (actual, expected) in [actual.x, actual.y, actual.z].into_iter().zip(expected) {
                     assert!(

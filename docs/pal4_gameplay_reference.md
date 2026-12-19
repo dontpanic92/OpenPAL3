@@ -8221,8 +8221,22 @@ and substituted RenderWare lookup, normalization, and matrix helpers.
 Combat now uses these bases before applying local roll and XY scale.
 The 499-file corpus contains 708 zero and 286 positive flag occurrences;
 the positives appear in 143 files, including EFF20 through EFF24.
-Inherited nonuniform frame correction and running-original visual
-comparison remain open.
+
+Billboards and SequenceAnim share this frame writer. It uses
+`inverse(object_world) * object_local` in native row-vector order to
+remove the parent frame from the facing directions, then normalizes
+them in parent-local space. Local roll and XY scale are applied before
+composing the axes back through the parent. A probe executing the
+original world lookup and general inverse (`0x0069b370`) with parent
+roll 90 degrees and scale `(2, 3, 4)` confirmed the axes in both modes;
+the normalizer and vector/matrix products were substituted. The mesh
+regression checks the center and edges of both object types with that
+parent. The billboard scale setter (`0x006052d0`) and quad constructor
+(`0x006476b0`) do not clamp the resulting width or height, and the
+regression uses billboard edges outside the former 4–140 range.
+Of 996 authored billboard nodes, 784 sit inside embedded effects,
+including 144 with a nonuniform authored ancestor scale. All 996 use
+centered geometry. Running-original visual comparison remains open.
 
 Unlocked, non-inheriting cameras ignore the authored LookAt direction.
 The native frame update (`0x00607e82..0x00607ed6`) replaces rotation
