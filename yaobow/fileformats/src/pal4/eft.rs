@@ -603,7 +603,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             color_rgba: prop_rgba_bytes(node, "Attr_Clump_Color", [255; 4]),
         }),
         "RtkPrtStdAtomicObject" => EftObjectKind::Particle(EftParticle {
-            pre_render_time: prop_f32(node, "Attr_PreRender_Time", 0.0),
+            pre_render_time: prop_native_f32(node, "Attr_PreRender_Time", 0.0),
             texture: prop_str(node, "Attr_Prt_Texture"),
             position: prop_vec3(node, "Attr_Prt_Atomic_Position", [0.0; 3]),
             rotate: prop_vec3(node, "Attr_Prt_Atomic_Rotate", [0.0; 3]),
@@ -653,8 +653,8 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             start_rot2d_bias: prop_native_f32(node, "Attr_Prt_Start2DRotateBias", 0.0),
             end_rot2d_bias: prop_native_f32(node, "Attr_Prt_End2DRotateBias", 0.0),
             color_rgba: prop_rgba_bytes(node, "Attr_Prt_Color", [255; 4]),
-            color_gradual: prop_i32(node, "Attr_Prt_ColorGradual", 1) > 0,
-            alpha_auto_gradual: prop_i32(node, "Attr_Prt_Alpha_AutoGradual", 1) > 0,
+            color_gradual: prop_native_i32(node, "Attr_Prt_ColorGradual", 1) > 0,
+            alpha_auto_gradual: prop_native_i32(node, "Attr_Prt_Alpha_AutoGradual", 1) > 0,
             init_vel: prop_native_f32(node, "Attr_Prt_InitVel", 0.0),
             init_vel_bias: prop_native_f32(node, "Attr_Prt_initVel_Bias", 0.0),
             init_dir: prop_native_vec3_lowercase(node, "Attr_Prt_InitDir", 0.0),
@@ -2309,8 +2309,8 @@ mod tests {
                 integer("Attr_Prt_Color_Blue", 257),
                 integer("Attr_Prt_StartCol_Red", 256),
                 integer("Attr_Prt_EndCol_Alpha", -1),
-                integer("Attr_Prt_ColorGradual", 0),
-                integer("Attr_Prt_Alpha_AutoGradual", -1),
+                float_prop("Attr_Prt_ColorGradual", 0.75),
+                float_prop("Attr_Prt_Alpha_AutoGradual", 1.75),
             ],
             vec![],
         );
@@ -2320,7 +2320,7 @@ mod tests {
         assert_eq!(particle.color_rgba, [255, 255, 1, 255]);
         assert_eq!(particle.start_color, [0; 4]);
         assert_eq!(particle.end_color, [0, 0, 0, 255]);
-        assert!(!particle.color_gradual && !particle.alpha_auto_gradual);
+        assert!(!particle.color_gradual && particle.alpha_auto_gradual);
         let EftObjectKind::Particle(defaults) =
             decode_oxn_object(&node("RtkPrtStdAtomicObject", vec![], vec![])).kind
         else {
@@ -2328,6 +2328,23 @@ mod tests {
         };
         assert_eq!(defaults.color_rgba, [255; 4]);
         assert!(defaults.color_gradual && defaults.alpha_auto_gradual);
+    }
+
+    #[test]
+    fn decode_particle_pre_render_time_accepts_integer_and_float_values() {
+        for (properties, expected) in [
+            (vec![], 0.0),
+            (vec![integer("Attr_PreRender_Time", -3)], -3.0),
+            (vec![integer("Attr_PreRender_Time", 3)], 3.0),
+            (vec![float_prop("Attr_PreRender_Time", 4.5)], 4.5),
+        ] {
+            let EftObjectKind::Particle(particle) =
+                decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
+            else {
+                panic!("expected particle");
+            };
+            assert_eq!(particle.pre_render_time, expected);
+        }
     }
 
     #[test]

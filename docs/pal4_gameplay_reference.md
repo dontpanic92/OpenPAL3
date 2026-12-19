@@ -9612,7 +9612,12 @@ survive subsequent task updates and completion.
 The original loader reads independent `Attr_Prt_Color_*`,
 `Attr_Prt_ColorGradual` and `Attr_Prt_Alpha_AutoGradual` properties.
 Constant RGBA defaults to white; missing ramp channels default to zero.
-Both gradual flags default to one and require a positive integer.
+Both gradual flags default to one and test positivity after integer
+conversion. Targeted emulation substituting property lookup confirmed
+that `0.75` disables a flag and `1.75` enables it. The same probe verified
+that the pre-render reader (`0x00613011..0x0061303f`) accepts signed
+integers and floats and defaults to zero; only its decoded input changes,
+not the existing warmup scheduler.
 The loader's constant color normalization is at
 `0x006121aa..0x00612226`, color-gradual selection at
 `0x00612390..0x006123d2`, and automatic-alpha selection at
