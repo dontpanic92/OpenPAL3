@@ -69,6 +69,7 @@ mod show_chat_rest;
 mod skee_entry;
 mod start_hidefight;
 mod stop_music;
+mod team;
 mod testgoto;
 
 pub use _let::SceCommandLet;
@@ -156,6 +157,7 @@ pub use show_chat_rest::SceCommandShowChatRest;
 pub use skee_entry::SceCommandSkeeEntry;
 pub use start_hidefight::{SceCommandEntryHideAndSeek, SceCommandStartHideFight};
 pub use stop_music::SceCommandStopMusic;
+pub use team::SceCommandTeam;
 pub use testgoto::SceCommandTestGoto;
 
 use radiance::math::Vec3;

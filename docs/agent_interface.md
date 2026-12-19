@@ -538,6 +538,10 @@ issuing instance survives that frame. The registered decoder uses PAL3A's
 extra camera operand and its one-operand `AverageLv` (`145`, `0x440c3a`);
 PAL3 keeps the two-operand form. Historical milestone notes below that say the
 stack had not yet been replaced describe earlier implementation states.
+`TeamOpen` / `TeamClose` (SCE 25/26) now use shared party movement in both
+titles: open activates party members and moves them from behind the leader
+into the native title-specific formation offsets; close moves active members
+back to the leader. Both wait for the issued role movements.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

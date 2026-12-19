@@ -1686,6 +1686,39 @@ fn follow_requires_bound_pose_and_navigation_without_installing_empty_work() {
 }
 
 #[test]
+fn team_movement_requests_owned_straight_work_for_both_titles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let entity = CoreEntity::create("team-movement".into(), true);
+        let (controller, _) = fixture_for_game(entity.clone(), game);
+        let role = controller.inner::<RoleController>();
+        role.set_script_pose(ScriptMotionPose {
+            physical: Vec3::new(0., 0., 0.),
+            ground: Vec3::new(0., 0., 0.),
+            logical: Vec3::new(0., 1., 0.),
+            previous: Vec3::new(0., 0., 0.),
+        });
+        assert!(role.start_team_movement(Vec3::new(80., 0., 0.)).is_ok());
+        assert!(role.script_task_active());
+        let target = role
+            .script_movement
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .final_target()
+            .unwrap();
+        assert_eq!((target.x, target.y, target.z), (80., 0., 0.));
+        role.fast_forward_script_movement();
+        assert!(!role.script_task_active());
+        let position = entity.transform().borrow().position();
+        assert_eq!((position.x, position.y, position.z), (80., 0., 0.));
+        assert!(
+            role.start_team_movement(Vec3::new(f32::NAN, 0., 0.))
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn unloading_releases_follow_navigation_and_invalidates_retained_role_for_both_titles() {
     use super::super::script_movement::TestFollowPlanner;
     use crate::openpal3::combat::lifecycle::BattleReturn;

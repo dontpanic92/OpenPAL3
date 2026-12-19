@@ -915,11 +915,11 @@ impl SceProcContext {
             }
             25 => {
                 // TeamOpen
-                nop_command!(self, TeamOpen)
+                Some(Box::new(SceCommandTeam::new(true)))
             }
             26 => {
                 // TeamClose
-                nop_command!(self, TeamClose)
+                Some(Box::new(SceCommandTeam::new(false)))
             }
             27 => {
                 // RoleInput
@@ -1564,6 +1564,45 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_team_commands_decode_for_both_titles() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        for (variable, pal3a, path, proc, opcode) in [
+            ("PAL3_ASSET_PATH", false, "/scene/m22/m22.sce", 1001, 25),
+            ("PAL3_ASSET_PATH", false, "/scene/m22/m22.sce", 1001, 26),
+            ("PAL3A_ASSET_PATH", true, "/scene/sce/Sce/m12.sce", 2001, 25),
+            ("PAL3A_ASSET_PATH", true, "/scene/sce/Sce/m10.sce", 2001, 26),
+        ] {
+            let root = std::env::var(variable).unwrap();
+            let vfs = packfs::init_virtual_fs(&root, None);
+            let sce = Rc::new(sce_load_from_file(&vfs, path));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            let mut found = false;
+            while !context.proc_completed() {
+                let pc = context.program_counter;
+                let current = i16::from_le_bytes(
+                    context.sce.procs[&proc].inst[pc..pc + 2]
+                        .try_into()
+                        .unwrap(),
+                );
+                let command = context.decode_next_cmd(pal3a).unwrap();
+                if current == opcode {
+                    assert_eq!(
+                        command.debug(),
+                        format!("SceCommandTeam {{ open: {}, waits: [] }}", opcode == 25)
+                    );
+                    found = true;
+                    break;
+                }
+            }
+            assert!(found, "{path} proc {proc} opcode {opcode}");
+        }
+    }
 
     #[test]
     fn scripted_climb_decodes_in_stack_order_and_blocks_following_commands() {

@@ -732,6 +732,27 @@ impl RoleController {
         }
     }
 
+    pub(crate) fn start_team_movement(&self, target: Vec3) -> anyhow::Result<()> {
+        let logical = self.entity.transform().borrow().position();
+        let position = self.script_pose.get().map_or(logical, |pose| {
+            Vec3::new(logical.x, pose.physical.y, logical.z)
+        });
+        let (speed, force) = self.script_speed_force(1);
+        let mut movement = self.script_movement.borrow_mut();
+        let motion = movement.get_or_insert_with(|| {
+            ScriptStraightMotion::new(ScriptVelocity {
+                current: Vec3::new_zeros(),
+                desired: Vec3::new_zeros(),
+                acceleration: Vec3::new_zeros(),
+            })
+        });
+        motion.request(position, target, speed, force)?;
+        if motion.active() {
+            self.apply_script_locomotion_mode(1, Some(target));
+        }
+        Ok(())
+    }
+
     /// Installs ordinary work2; path requests and monster replanning are external.
     pub fn start_script_route(&self, route: ScriptRoute, speed: f32, force: f32) {
         self.script_facing_reversed.set(None);
