@@ -855,11 +855,11 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
                 .collect();
             EftTaskKind::Track {
                 points,
-                track_time: prop_f32(node, "Attr_Task_Track_Time", expect_time.max(0.1)).max(0.01),
-                looping: prop_i32(node, "Attr_Task_Track_Loop", 0) != 0,
-                result_relative: prop_i32(node, "Attr_Task_Track_Result", 0) != 0,
-                track_type: prop_i32(node, "Attr_Task_Track_Type", 1),
-                autoface: prop_i32(node, "Attr_Task_Track_Autoface", 0) != 0,
+                track_time: prop_native_f32(node, "Attr_Task_Track_Time", 5.0),
+                looping: prop_positive_flag(node, "Attr_Task_Track_Loop"),
+                result_relative: prop_positive_flag(node, "Attr_Task_Track_Result"),
+                track_type: prop_native_i32(node, "Attr_Task_Track_Type", 2),
+                autoface: prop_positive_flag(node, "Attr_Task_Track_Autoface"),
             }
         }
         "RumpShahdowTask" => {
@@ -2537,6 +2537,51 @@ mod tests {
             };
             assert_eq!(spec.additive, additive);
             assert_eq!(spec.color_rgba, rgba);
+        }
+    }
+
+    #[test]
+    fn track_task_decodes_duration_independently_of_the_task_clock() {
+        for (properties, expected) in [
+            (
+                vec![float_prop("Attr_Task_Expect_Time", 1.5)],
+                (5.0, 2, false, false, false),
+            ),
+            (
+                vec![
+                    float_prop("Attr_Task_Track_Time", -0.125),
+                    float_prop("Attr_Task_Track_Type", 1.75),
+                    integer("Attr_Task_Track_Loop", -1),
+                    float_prop("Attr_Task_Track_Result", 0.75),
+                    float_prop("Attr_Task_Track_Autoface", 1.75),
+                ],
+                (-0.125, 1, false, false, true),
+            ),
+            (
+                vec![
+                    integer("Attr_Task_Track_Time", 0),
+                    integer("Attr_Task_Track_Loop", 1),
+                    integer("Attr_Task_Track_Result", 1),
+                ],
+                (0.0, 2, true, true, false),
+            ),
+        ] {
+            let task = decode_task(0, &node("TrackTask", properties, vec![]));
+            let EftTaskKind::Track {
+                track_time,
+                track_type,
+                looping,
+                result_relative,
+                autoface,
+                ..
+            } = task.kind
+            else {
+                panic!("expected a TrackTask");
+            };
+            assert_eq!(
+                (track_time, track_type, looping, result_relative, autoface),
+                expected
+            );
         }
     }
 

@@ -8028,6 +8028,17 @@ fractional values in emulation, with only property lookup substituted.
 The decoder now follows that rule. All 1,426 Play flags and 580 Stop flags
 in the extracted scripts are integer zero or one.
 
+`TrackTask` reads its own duration independently of the task clock.
+The original reader defaults to 5 seconds and track type 2, preserves
+zero and negative authored durations, and uses positive integer
+conversion for Loop, Result and Autoface. The relevant reader paths
+(`0x0062475c`, `0x0062484c`, `0x00624a29`) were exercised in emulation,
+substituting property lookup where applicable. The 32 shipped tracks
+in eight EFTs explicitly set durations (0.2–20 seconds) and types
+(30 type 2, two type 1). Rust now matches the reader; the native sampled
+spline, autoface, and runtime handling of short or nonpositive
+durations remain separate from decoding.
+
 Combat EFT looping sounds now belong to their `Sound3DObject`.
 The reader (`0x0061f410`) enables looping only for a positive integer;
 the task (`0x0061f470`) passes a play count of zero for loop or one
