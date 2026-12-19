@@ -28,7 +28,7 @@ use crate::{
         fade::FadeController,
         vm::{SceExecutionOptions, SceVm},
     },
-    utils::{get_camera_rotation, get_moving_direction},
+    utils::{get_camera_rotation, get_moving_direction, get_moving_direction_with_basis},
 };
 
 use crosscom::ComRc;
@@ -37,7 +37,7 @@ use radiance::{
     audio::AudioEngine,
     comdef::{IDirector, IDirectorImpl, IEntity, IEntityExt, IScene, ISceneExt, ISceneManager},
     input::{Axis, InputEngine, Key},
-    math::Vec3,
+    math::{Mat44, Vec3},
     radiance::UiManager,
 };
 
@@ -73,7 +73,7 @@ fn pal3_arrow_motion(
 
 fn pal3_keyboard_motion(
     input: &dyn InputEngine,
-    scene: &ComRc<IScene>,
+    camera_basis: &Mat44,
     was_running: bool,
 ) -> Option<(Vec3, bool)> {
     let arrows = [Key::Left, Key::Right, Key::Up, Key::Down].map(|key| {
@@ -96,12 +96,10 @@ fn pal3_keyboard_motion(
         return None;
     }
 
-    let camera = scene.camera();
-    let matrix = camera.transform().matrix();
     pal3_arrow_motion(
         arrows,
-        Vec3::new(matrix[0][0], matrix[1][0], matrix[2][0]),
-        Vec3::new(-matrix[0][2], -matrix[1][2], -matrix[2][2]),
+        Vec3::new(camera_basis[0][0], camera_basis[1][0], camera_basis[2][0]),
+        Vec3::new(-camera_basis[0][2], -camera_basis[1][2], -camera_basis[2][2]),
         was_running,
     )
 }
@@ -1675,13 +1673,18 @@ impl AdventureDirectorProps {
         let scn = scene_manager.scn_scene().unwrap();
         let scn = scn.inner::<crate::openpal3::scene::ScnScene>();
         let game = self.sce_vm.state().asset_mgr().game();
-        let keyboard = if game.is_pal3_family() {
+        let camera_basis = if game.is_pal3_family() {
             if !scn.treasure_mouse_active() {
                 scn.initialize_player_camera(position);
             }
+            scn.camera_movement_basis()
+        } else {
+            None
+        };
+        let keyboard = if game.is_pal3_family() {
             pal3_keyboard_motion(
                 &*self.input_engine.borrow(),
-                &scene,
+                &camera_basis.unwrap_or_else(|| scene.camera().transform().matrix().clone()),
                 controller.state() == RoleState::Running,
             )
         } else {
@@ -1689,7 +1692,11 @@ impl AdventureDirectorProps {
         };
         let (moving_direction, walking) = keyboard.unwrap_or_else(|| {
             (
-                get_moving_direction(self.input_engine.clone(), scene),
+                if let Some(basis) = camera_basis {
+                    get_moving_direction_with_basis(self.input_engine.clone(), &basis)
+                } else {
+                    get_moving_direction(self.input_engine.clone(), scene)
+                },
                 false,
             )
         });

@@ -1241,9 +1241,27 @@ impl SceProcContext {
                 // SetRoleTexture
                 command!(self, SceCommandSetRoleTexture, role: i32, texture: string)
             }
+            117 if pal3a => {
+                let easing = data_read::i32(self);
+                let duration = data_read::i32(self);
+                let z = data_read::i32(self);
+                let y = data_read::i32(self);
+                let x = data_read::i32(self);
+                Some(Box::new(SceCommandWorldRotation::rotate(
+                    Vec3::new(x as f32, y as f32, z as f32),
+                    duration as f32,
+                    easing,
+                )))
+            }
             117 => {
-                // Rotate
-                nop_command!(self, Rotate, i32, i32, i32)
+                let z = data_read::i32(self);
+                let y = data_read::i32(self);
+                let x = data_read::i32(self);
+                Some(Box::new(SceCommandWorldRotation::rotate(
+                    Vec3::new(x as f32, y as f32, z as f32),
+                    5.,
+                    0,
+                )))
             }
             118 if self.native_pal3 => {
                 let amplitude = data_read::f32(self);
@@ -1284,7 +1302,12 @@ impl SceProcContext {
                 command!(self, SceCommandEntryRow, id: i32, proc_id: i32)
             }
             128 => {
-                nop_command!(self, RotateInv, i32, i32, i32)
+                let z = data_read::i32(self);
+                let y = data_read::i32(self);
+                let x = data_read::i32(self);
+                Some(Box::new(SceCommandWorldRotation::inverse(Vec3::new(
+                    x as f32, y as f32, z as f32,
+                ))))
             }
             129 => {
                 // SKEE_Entry alias (`0x436f40` registered at both 107 and 129)
@@ -1586,6 +1609,116 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn world_rotation_decodes_native_operand_order_and_title_specific_duration() {
+        for pal3a in [false, true] {
+            let mut inst = Vec::new();
+            if pal3a {
+                inst.extend_from_slice(&[117, 0, 0, 0]);
+                for value in [1i32, 7, 3, -2, 1] {
+                    inst.extend_from_slice(&value.to_le_bytes());
+                }
+            } else {
+                inst.extend_from_slice(&[117, 0, 0, 0]);
+                for value in [3i32, -2, 1] {
+                    inst.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            inst.extend_from_slice(&[128, 0, 0, 0]);
+            for value in [6i32, 5, -4] {
+                inst.extend_from_slice(&value.to_le_bytes());
+            }
+            inst.extend_from_slice(&[25, 0, 0, 0]);
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "rotation".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "rotation".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                format!(
+                    "SceCommandWorldRotation {{ target: Vec3 {{ x: 1.0, y: -2.0, z: 3.0 }}, duration: {}.0, easing: {}, inverse: false, elapsed: None, finished: false }}",
+                    if pal3a { 7 } else { 5 },
+                    if pal3a { 1 } else { 0 },
+                )
+            );
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandWorldRotation { target: Vec3 { x: -4.0, y: 5.0, z: 6.0 }, duration: 5.0, easing: 1, inverse: true, elapsed: None, finished: false }"
+            );
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandTeam { open: true, advanced: false, waits: [], camera: None }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_world_rotation_decodes_for_both_titles() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        for (variable, pal3a, path, proc, offset, expected) in [
+            (
+                "PAL3_ASSET_PATH",
+                false,
+                "/scene/m15/m15.sce",
+                117,
+                20,
+                "SceCommandWorldRotation { target: Vec3 { x: 0.0, y: 0.0, z: -40.0 }, duration: 5.0, easing: 1, inverse: true, elapsed: None, finished: false }",
+            ),
+            (
+                "PAL3_ASSET_PATH",
+                false,
+                "/scene/m15/m15.sce",
+                117,
+                155,
+                "SceCommandWorldRotation { target: Vec3 { x: 0.0, y: 0.0, z: 40.0 }, duration: 5.0, easing: 0, inverse: false, elapsed: None, finished: false }",
+            ),
+            (
+                "PAL3A_ASSET_PATH",
+                true,
+                "/scene/sce/Sce/m13.sce",
+                1001,
+                24,
+                "SceCommandWorldRotation { target: Vec3 { x: 0.0, y: 0.0, z: -40.0 }, duration: 4.0, easing: 1, inverse: false, elapsed: None, finished: false }",
+            ),
+            (
+                "PAL3A_ASSET_PATH",
+                true,
+                "/scene/sce/Sce/m13.sce",
+                1001,
+                130,
+                "SceCommandWorldRotation { target: Vec3 { x: 0.0, y: 0.0, z: 40.0 }, duration: 4.0, easing: 0, inverse: false, elapsed: None, finished: false }",
+            ),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+            let sce = Rc::new(sce_load_from_file(&vfs, path));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            context.program_counter = offset;
+            assert_eq!(context.decode_next_cmd(pal3a).unwrap().debug(), expected);
+        }
+    }
 
     #[test]
     fn set_role_texture_decodes_string_before_role_for_both_titles() {

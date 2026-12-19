@@ -67,6 +67,13 @@ pub fn play_movie(
 }
 
 pub fn get_moving_direction(input: Rc<RefCell<dyn InputEngine>>, scene: ComRc<IScene>) -> Vec3 {
+    get_moving_direction_with_basis(input, scene.camera().transform().matrix())
+}
+
+pub fn get_moving_direction_with_basis(
+    input: Rc<RefCell<dyn InputEngine>>,
+    camera_mat: &Mat44,
+) -> Vec3 {
     let input = input.borrow_mut();
     let mut local_direction = Vec3::new(0., 0., 0.);
 
@@ -102,13 +109,11 @@ pub fn get_moving_direction(input: Rc<RefCell<dyn InputEngine>>, scene: ComRc<IS
     local_direction = Vec3::add(&local_direction, &Vec3::new(left_x, 0., 0.));
     local_direction.normalize();
 
-    let camera_mat = scene.camera().transform().matrix().clone();
-
     let mut world_direction_mat = Mat44::new_zero();
     world_direction_mat[0][3] = local_direction.x;
     world_direction_mat[1][3] = local_direction.y;
     world_direction_mat[2][3] = local_direction.z;
-    let world_direction_mat = Mat44::multiplied(&camera_mat, &world_direction_mat);
+    let world_direction_mat = Mat44::multiplied(camera_mat, &world_direction_mat);
 
     let world_direction = Vec3::new(world_direction_mat[0][3], 0., world_direction_mat[2][3]);
     Vec3::normalized(&world_direction)

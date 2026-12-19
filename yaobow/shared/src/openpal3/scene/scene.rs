@@ -2929,6 +2929,21 @@ impl ScnScene {
         }
     }
 
+    pub(crate) fn set_world_rotation(&self, player: Vec3, rotation: Vec3) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.set_world_rotation(rotation);
+            camera.apply(&mut self.scene.camera_mut());
+        }
+    }
+
+    pub(crate) fn camera_movement_basis(&self) -> Option<radiance::math::Mat44> {
+        self.adventure_camera
+            .borrow()
+            .as_ref()
+            .map(super::adventure_camera::AdventureCamera::movement_basis)
+    }
+
     pub(crate) fn team_ground_height(&self, layer: usize, position: Vec3) -> f32 {
         self.nav.role_ground_height(layer, &position)
     }

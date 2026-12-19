@@ -1,7 +1,7 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::{IEntity, IEntityExt},
-    math::Vec3,
+    math::{Mat44, Vec3},
     scene::Camera,
 };
 
@@ -23,6 +23,7 @@ pub(super) struct AdventureCamera {
     yaw_remaining: f32,
     town: bool,
     following: bool,
+    world_rotation: Vec3,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +74,7 @@ impl AdventureCamera {
             yaw_remaining: 0.,
             town,
             following: true,
+            world_rotation: Vec3::new_zeros(),
         }
     }
 
@@ -91,6 +93,20 @@ impl AdventureCamera {
     pub(super) fn set_yaw(&mut self, yaw: f32) {
         self.pose.yaw = yaw;
         self.yaw_remaining = 0.;
+    }
+
+    pub(super) fn set_world_rotation(&mut self, rotation: Vec3) {
+        self.world_rotation = Vec3::new(
+            rotation.x.to_radians(),
+            rotation.y.to_radians(),
+            rotation.z.to_radians(),
+        );
+    }
+
+    pub(super) fn movement_basis(&self) -> Mat44 {
+        let mut camera = Camera::new();
+        self.pose.apply(&mut camera);
+        camera.transform().matrix().clone()
     }
 
     pub(super) fn is_following(&self) -> bool {
@@ -285,6 +301,15 @@ impl AdventureCamera {
 
     pub(super) fn apply(&self, camera: &mut Camera) {
         self.pose.apply(camera);
+        // The native scene-graph stack left-multiplies X, Y, Z rotations
+        // around the world origin. Moving the camera by their inverse keeps
+        // gameplay positions and the authored camera pose unmodified.
+        let rotation = self.world_rotation;
+        camera
+            .transform_mut()
+            .rotate_axis_angle(&Vec3::BACK, -rotation.z)
+            .rotate_axis_angle(&Vec3::UP, -rotation.y)
+            .rotate_axis_angle(&Vec3::EAST, -rotation.x);
     }
 }
 
@@ -377,6 +402,48 @@ mod tests {
         assert_eq!(camera.pose().target.x, initial.target.x);
         assert_eq!(camera.pose().target.y, initial.target.y);
         assert_eq!(camera.pose().target.z, initial.target.z);
+    }
+
+    #[test]
+    fn world_rotation_moves_the_camera_around_the_origin_without_changing_the_pose() {
+        let mut camera = AdventureCamera::new(Vec3::new(10., 20., 30.), false);
+        let mut rendered = Camera::new();
+        camera.apply(&mut rendered);
+        let base = rendered.transform().clone();
+        let movement = camera.movement_basis();
+        let pose = camera.pose();
+        camera.set_world_rotation(Vec3::new(1., -2., 3.));
+        camera.apply(&mut rendered);
+        for row in 0..4 {
+            for column in 0..4 {
+                assert_eq!(camera.movement_basis()[row][column], movement[row][column]);
+            }
+        }
+        let mut expected = base.clone();
+        expected
+            .rotate_axis_angle(&Vec3::BACK, -3_f32.to_radians())
+            .rotate_axis_angle(&Vec3::UP, 2_f32.to_radians())
+            .rotate_axis_angle(&Vec3::EAST, -1_f32.to_radians());
+        for row in 0..4 {
+            for column in 0..4 {
+                assert!(
+                    (rendered.transform().matrix()[row][column] - expected.matrix()[row][column])
+                        .abs()
+                        < 1e-5
+                );
+            }
+        }
+        assert!((base.position().z - rendered.transform().position().z).abs() > 1.);
+        assert_eq!(Vec3::sub(&camera.pose().target, &pose.target).norm(), 0.);
+        assert_eq!(camera.pose().yaw, pose.yaw);
+        assert_eq!(camera.pose().pitch, pose.pitch);
+        assert_eq!(camera.pose().distance, pose.distance);
+        camera.set_world_rotation(Vec3::new_zeros());
+        camera.apply(&mut rendered);
+        assert_eq!(
+            Vec3::sub(&rendered.transform().position(), &base.position()).norm(),
+            0.
+        );
     }
     use radiance::scene::CoreEntity;
 

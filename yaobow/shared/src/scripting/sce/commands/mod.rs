@@ -74,6 +74,7 @@ mod start_hidefight;
 mod stop_music;
 mod team;
 mod testgoto;
+mod world_rotation;
 
 pub use _let::SceCommandLet;
 pub use between::SceCommandBetween;
@@ -86,6 +87,7 @@ pub use camera_set::SceCommandCameraSet;
 pub(crate) use camera_tween::SceCommandCameraTween;
 pub(crate) use climb::SceCommandClimb;
 pub(crate) use object_move::SceCommandObjectMove;
+pub(crate) use world_rotation::SceCommandWorldRotation;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ScalarOperand {
     Literal(i32),

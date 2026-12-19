@@ -563,6 +563,16 @@ effect runtime in both titles. Role anchors add the native two-unit height
 offset; loading does not spawn a group.
 `SetRoleTexture` (116) now resolves `role/<model>/<name>.tga` and applies the
 texture to cached and subsequently played role animations in both titles.
+`Rotate` (117) and `RotateInv` (128) now rotate the adventure scene-graph
+view about the world origin in degrees. PAL3 `Rotate` decays the supplied
+vector to zero over five seconds; PAL3A additionally reads duration and easing
+operands (0 decays, 1 grows, other values retain the vector). Both titles'
+`RotateInv` grow from zero to the supplied vector over five seconds and retain
+the endpoint. The forward task clears its vector when retired; the inverse
+task does not. The native PAL3/PAL3A render stack applies X, Y and Z in that
+order; the camera's inverse transform preserves the authored gameplay pose.
+GBENGINE's `gbMatrixStack::Rotate` converts degrees to radians internally
+and left-multiplies each axis, so the inverse camera applies Z, Y and X.
 
 ### PAL3 / PAL3A ordinary movement and camera
 
