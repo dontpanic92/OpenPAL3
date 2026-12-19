@@ -10091,6 +10091,15 @@ the smooth fade for a missing texture, so it cannot consume draw-phase
 CRT samples. All three texture references across the 47 shipped
 Thunder objects resolve in the extracted tree.
 
+Thunder's color reader defaults to `[255, 255, 255, 180]` and stores
+the low byte of each integer result (`0x0061b08f..0x0061b147`).
+`Attr_Thunder_AlphaBlend` defaults to zero; only a positive integer
+result selects additive blending (`0x0061abbf..0x0061abfa`,
+`0x00649a04..0x00649a36`). Probes using the native accessor with
+property lookup substituted confirmed the defaults, signed blend
+gate after float truncation, and color-byte wrapping. All 47 shipped
+records explicitly author alpha and set the blend flag to 0 or 1.
+
 The Thunder reader defaults `Attr_Thunder_Fps` to zero (`0x0061ad87`).
 Initialization (`0x006495e8`) stores `1/fps` for positive rates and
 zero otherwise. The timer adds the update delta to stored f32 elapsed

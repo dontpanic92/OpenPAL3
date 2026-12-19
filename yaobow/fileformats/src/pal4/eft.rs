@@ -828,8 +828,13 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             section_max_width: prop_f32(node, "Attr_Thunder_Section_Max_Width", 0.0),
             section_min_height: prop_f32(node, "Attr_Thunder_Section_Min_Height", 0.0),
             section_max_height: prop_f32(node, "Attr_Thunder_Section_Max_Height", 0.0),
-            color_rgba: prop_rgba(node, "Attr_Thunder_Color", [255, 255, 255, 255]),
-            alpha_blend: prop_i32(node, "Attr_Thunder_AlphaBlend", 1) != 0,
+            color_rgba: [
+                prop_native_i32(node, "Attr_Thunder_Color_Red", 255) as u8,
+                prop_native_i32(node, "Attr_Thunder_Color_Green", 255) as u8,
+                prop_native_i32(node, "Attr_Thunder_Color_Blue", 255) as u8,
+                prop_native_i32(node, "Attr_Thunder_Color_Alpha", 180) as u8,
+            ],
+            alpha_blend: prop_positive_flag(node, "Attr_Thunder_AlphaBlend"),
         }),
         _ => EftObjectKind::Other {
             class_name,
@@ -1484,6 +1489,42 @@ mod tests {
                 panic!("expected a Thunder object");
             };
             assert_eq!(thunder.fps, expected);
+        }
+    }
+
+    #[test]
+    fn decode_thunder_uses_native_color_bytes_and_blend_gate() {
+        for (properties, rgba, additive) in [
+            (vec![], [255, 255, 255, 180], false),
+            (
+                vec![
+                    integer("Attr_Thunder_Color_Red", -1),
+                    integer("Attr_Thunder_Color_Green", 257),
+                    integer("Attr_Thunder_Color_Blue", 384),
+                    float_prop("Attr_Thunder_Color_Alpha", 511.5),
+                    integer("Attr_Thunder_AlphaBlend", -1),
+                ],
+                [255, 1, 128, 255],
+                false,
+            ),
+            (
+                vec![float_prop("Attr_Thunder_AlphaBlend", 0.9)],
+                [255, 255, 255, 180],
+                false,
+            ),
+            (
+                vec![float_prop("Attr_Thunder_AlphaBlend", 1.9)],
+                [255, 255, 255, 180],
+                true,
+            ),
+        ] {
+            let EftObjectKind::Thunder(thunder) =
+                decode_oxn_object(&node("ThunderObject", properties, vec![])).kind
+            else {
+                panic!("expected a Thunder object");
+            };
+            assert_eq!(thunder.color_rgba, rgba);
+            assert_eq!(thunder.alpha_blend, additive);
         }
     }
 
