@@ -662,11 +662,11 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             force: prop_vec3(node, "Attr_Prt_Force", [0.0; 3]),
             gravitate: prop_f32(node, "Attr_Prt_Gravitate", 0.0),
             gravitate_pos: prop_vec3(node, "Attr_Prt_Gravitate_Pos", [0.0; 3]),
-            emit_gap: prop_f32(node, "Attr_Prt_EmitGap", 0.0),
-            emit_gap_bias: prop_f32(node, "Attr_Prt_EmitGap_Bias", 0.0),
-            prt_emit: prop_i32(node, "Attr_Prt_PrtEmit", 0),
-            prt_emit_bias: prop_i32(node, "Attr_Prt_PrtEmit_Bias", 0),
-            max_prt: prop_i32(node, "Attr_Prt_MaxPrt", 100),
+            emit_gap: prop_native_f32(node, "Attr_Prt_EmitGap", 0.0),
+            emit_gap_bias: prop_native_f32(node, "Attr_Prt_EmitGap_Bias", 0.0),
+            prt_emit: prop_native_i32(node, "Attr_Prt_PrtEmit", 0),
+            prt_emit_bias: prop_native_i32(node, "Attr_Prt_PrtEmit_Bias", 0),
+            max_prt: prop_native_i32(node, "Attr_Prt_MaxPrt", 100),
             prt_life: prop_f32(node, "Attr_Prt_PrtLife", 0.0),
             prt_life_bias: prop_f32(node, "Attr_Prt_PrtLife_Bias", 0.0),
             inherit_frame: prop_i32(node, "Attr_prt_Inherit_Frame", 0) > 0,
@@ -1918,6 +1918,30 @@ mod tests {
             };
             assert_eq!(particle.emit_gap, gap.unwrap_or(0.0));
         }
+    }
+
+    #[test]
+    fn particle_emission_reads_mixed_count_and_interval_types() {
+        let EftObjectKind::Particle(spec) = decode_oxn_object(&node(
+            "RtkPrtStdAtomicObject",
+            vec![
+                float_prop("Attr_Prt_MaxPrt", 32.75),
+                float_prop("Attr_Prt_PrtEmit", -3.75),
+                float_prop("Attr_Prt_PrtEmit_Bias", 5.9),
+                integer("Attr_Prt_EmitGap", -2),
+                integer("Attr_Prt_EmitGap_Bias", 1),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected particle");
+        };
+        assert_eq!(
+            [spec.max_prt, spec.prt_emit, spec.prt_emit_bias],
+            [32, -3, 5]
+        );
+        assert_eq!([spec.emit_gap, spec.emit_gap_bias], [-2.0, 1.0]);
     }
 
     #[test]

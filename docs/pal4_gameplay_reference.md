@@ -10748,6 +10748,12 @@ The owned reader `0x611d61..0x611de2` defaults `Attr_Prt_EmitGap` and
 `+0x10c` / `+0x110`. Neither reader nor standard emission imposes a
 positive interval floor.
 
+Native emulation of the count and interval reader (`0x00611ccf..0x00611de8`)
+with only property lookup substituted confirmed that integer intervals
+and biases convert to float, and float capacity, burst and burst bias
+truncate toward zero, preserving the sign. Defaults remain 100 for
+capacity and zero for burst, interval and their biases.
+
 Both standard emission paths (`0x645e58..0x645ed0`,
 `0x646208..0x646280`) compare the accumulated elapsed time against the
 retained next interval. When due, they reset elapsed to zero, draw one
