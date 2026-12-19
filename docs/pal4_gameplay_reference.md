@@ -10875,7 +10875,7 @@ No parity todo is closed.
 
 ### Particle velocity biases and lookup normalization
 
-The owned binary's velocity reader at `0x611f38..0x6120f0` defaults
+The owned binary's velocity reader at `0x611f38..0x6120f8` defaults
 speed, direction and every bias channel to zero. The speed-bias property
 is spelled `Attr_Prt_initVel_Bias` (lowercase initial `i`); direction
 biases are `Attr_Prt_InitDir_Bias_x/y/z`. Spawn code
@@ -10884,6 +10884,12 @@ normalizes the direction through `0x694260`, and multiplies by speed.
 The preceding lifetime draw and these four velocity draws occur even
 when their biases are zero. Negative sampled speed reverses direction;
 zero direction stays zero rather than acquiring an upward fallback.
+
+Emulation substituting property lookup confirmed the native float accessor
+accepts both integers and floats for all eight fields. It preserves signs,
+and wrong-case keys such as `Attr_Prt_InitVel_Bias` and `Attr_Prt_InitDir_Z`
+are not requested. The typed decoder now follows these reads without
+changing spawn normalization or RNG consumption.
 
 The normalizer is not exact Euclidean normalization. It stores squared
 length as an f32, adds `0x800` to its bits, selects a 12-bit index

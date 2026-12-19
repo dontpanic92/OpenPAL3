@@ -655,10 +655,10 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             color_rgba: prop_rgba_bytes(node, "Attr_Prt_Color", [255; 4]),
             color_gradual: prop_i32(node, "Attr_Prt_ColorGradual", 1) > 0,
             alpha_auto_gradual: prop_i32(node, "Attr_Prt_Alpha_AutoGradual", 1) > 0,
-            init_vel: prop_f32(node, "Attr_Prt_InitVel", 0.0),
-            init_vel_bias: prop_f32(node, "Attr_Prt_initVel_Bias", 0.0),
-            init_dir: prop_vec3(node, "Attr_Prt_InitDir", [0.0; 3]),
-            init_dir_bias: prop_vec3(node, "Attr_Prt_InitDir_Bias", [0.0; 3]),
+            init_vel: prop_native_f32(node, "Attr_Prt_InitVel", 0.0),
+            init_vel_bias: prop_native_f32(node, "Attr_Prt_initVel_Bias", 0.0),
+            init_dir: prop_native_vec3_lowercase(node, "Attr_Prt_InitDir", 0.0),
+            init_dir_bias: prop_native_vec3_lowercase(node, "Attr_Prt_InitDir_Bias", 0.0),
             force: prop_native_vec3_lowercase(node, "Attr_Prt_Force", 0.0),
             gravitate: prop_native_f32(node, "Attr_Prt_Gravitate", 0.0),
             gravitate_pos: prop_native_vec3_lowercase(node, "Attr_Prt_Gravitate_Pos", 0.0),
@@ -1827,23 +1827,16 @@ mod tests {
         assert_eq!(defaults.init_dir, [0.0; 3]);
         assert_eq!(defaults.init_dir_bias, [0.0; 3]);
         assert_eq!(defaults.init_vel_bias, 0.0);
-        let properties = [
-            ("Attr_Prt_InitVel", -10.0),
-            ("Attr_Prt_initVel_Bias", 1.5),
-            ("Attr_Prt_InitDir_x", 3.0),
-            ("Attr_Prt_InitDir_y", 4.0),
-            ("Attr_Prt_InitDir_Bias_x", 0.25),
-            ("Attr_Prt_InitDir_Bias_y", -0.5),
-            ("Attr_Prt_InitDir_Bias_z", 2.0),
-        ]
-        .into_iter()
-        .map(|(name, value)| {
-            Pal4NodeProperty::Float(Pal4NodePropertyValue {
-                name: name.into(),
-                value,
-            })
-        })
-        .collect();
+        let properties = vec![
+            integer("Attr_Prt_InitVel", -10),
+            float_prop("Attr_Prt_initVel_Bias", 1.5),
+            integer("Attr_Prt_InitDir_x", 3),
+            float_prop("Attr_Prt_InitDir_y", -4.25),
+            integer("Attr_Prt_InitDir_Z", 50),
+            float_prop("Attr_Prt_InitDir_Bias_x", 0.25),
+            integer("Attr_Prt_InitDir_Bias_y", -1),
+            integer("Attr_Prt_InitDir_Bias_z", 2),
+        ];
         let EftObjectKind::Particle(particle) =
             decode_oxn_object(&node("RtkPrtStdAtomicObject", properties, vec![])).kind
         else {
@@ -1851,8 +1844,8 @@ mod tests {
         };
         assert_eq!(particle.init_vel, -10.0);
         assert_eq!(particle.init_vel_bias, 1.5);
-        assert_eq!(particle.init_dir, [3.0, 4.0, 0.0]);
-        assert_eq!(particle.init_dir_bias, [0.25, -0.5, 2.0]);
+        assert_eq!(particle.init_dir, [3.0, -4.25, 0.0]);
+        assert_eq!(particle.init_dir_bias, [0.25, -1.0, 2.0]);
     }
 
     #[test]
