@@ -10634,9 +10634,24 @@ otherwise. The `Axis_FacePoint` setter (`0x647370` → `0x641c10`)
 changes both the quad's transform sequence and its native cull mode.
 Native instruction tracing with substituted RenderWare helpers
 confirmed a -90-degree X rotation in both adapters when the flag is
-set, but the concatenation order differs. The decoder and original
-corpus regression are in place; combat still renders its previous
-quads until the full basis and frame composition are matched.
+set, but the concatenation order differs.
+
+Combat now uses these two non-strip `Axis_FacePoint` paths for its
+3D quads. With `Is_Billboard` set, `0x642630` builds its basis from
+the particle towards the emitter frame's world origin, scales the
+unit quad, spins it in degrees around Z, and rotates it -90 degrees
+around X before applying that basis. With `Is_Billboard` clear,
+`0x641fe0` builds the basis towards the camera eye and applies the
+X rotation before the Z spin and scale. The nonuniform scale makes
+the two transform orders visibly different. The regression compares
+all four mesh corners for each branch against native adapter probes
+with frame and matrix helpers substituted, and the sign of both
+rotation matrices was checked separately in the original builder
+at `0x69af10`. This covers both orientations used by the 247
+face-point nodes. The four point nodes without `Axis_FacePoint`
+still use the previous quads; their orientation and back-face
+culling, the unobserved strip/XZ combinations, and live Windows
+comparison remain open.
 
 ### Combat MT and CRT are independent native random domains
 

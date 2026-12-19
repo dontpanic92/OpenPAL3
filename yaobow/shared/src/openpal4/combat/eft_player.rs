@@ -2935,6 +2935,7 @@ fn update_instance(
                     obj_rt.quad_capacity,
                     cam_right,
                     cam_up,
+                    PointParticleFacing::from_emitter(p, world_pos, out.previous_camera),
                     p.alpha_auto_gradual,
                     obj_rt.particle_render_frame.as_ref(),
                 );
@@ -3532,12 +3533,75 @@ fn clear_quad_vertices(vb: &mut VertexBuffer, quad_idx: usize) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PointParticleFacing {
+    Emitter(Vec3),
+    Camera(Vec3),
+}
+
+impl PointParticleFacing {
+    fn from_emitter(
+        spec: &EftParticle,
+        origin: Vec3,
+        camera: Option<EftCameraPose>,
+    ) -> Option<Self> {
+        if !spec.is_point || !spec.axis_face_point || spec.axis_xz || spec.is_strip {
+            return None;
+        }
+        if spec.is_billboard {
+            Some(Self::Emitter(origin))
+        } else {
+            camera.map(|camera| Self::Camera(camera.eye))
+        }
+    }
+
+    fn axes(self, center: Vec3, size: [f32; 2], spin: f32) -> (Vec3, Vec3) {
+        let target = match self {
+            Self::Emitter(pos) | Self::Camera(pos) => pos,
+        };
+        let forward = Vec3::normalized(&Vec3::sub(&target, &center));
+        let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
+        let (sin, cos) = spin.to_radians().sin_cos();
+        match self {
+            // 0x642630: scale, spin around Z, then lay the quad into the XZ plane.
+            Self::Emitter(_) => (
+                Vec3::scalar_mul(
+                    size[0],
+                    &Vec3::sub(
+                        &Vec3::scalar_mul(cos, &right),
+                        &Vec3::scalar_mul(sin, &forward),
+                    ),
+                ),
+                Vec3::scalar_mul(
+                    -size[1],
+                    &Vec3::add(
+                        &Vec3::scalar_mul(sin, &right),
+                        &Vec3::scalar_mul(cos, &forward),
+                    ),
+                ),
+            ),
+            // 0x641fe0: lay the quad into XZ before spinning and scaling.
+            Self::Camera(_) => {
+                let up = Vec3::normalized(&Vec3::cross(&forward, &right));
+                (
+                    Vec3::add(
+                        &Vec3::scalar_mul(cos * size[0], &right),
+                        &Vec3::scalar_mul(sin * size[1], &up),
+                    ),
+                    Vec3::scalar_mul(-1.0, &forward),
+                )
+            }
+        }
+    }
+}
+
 fn update_particle_quad_mesh(
     entity: &ComRc<IEntity>,
     particles: &[LiveParticle],
     capacity: usize,
     cam_right: Vec3,
     cam_up: Vec3,
+    facing: Option<PointParticleFacing>,
     alpha_auto_gradual: bool,
     render_frame: Option<&Mat44>,
 ) {
@@ -3557,23 +3621,32 @@ fn update_particle_quad_mesh(
         for (i, p) in particles.iter().take(n).enumerate() {
             let size = particle_size(p);
             let rgba = particle_rgba(p, alpha_auto_gradual);
-            let (sin, cos) = p.rot2d.sin_cos();
-            let right = Vec3::new(
-                cam_right.x * cos + cam_up.x * sin,
-                cam_right.y * cos + cam_up.y * sin,
-                cam_right.z * cos + cam_up.z * sin,
-            );
-            let up = Vec3::new(
-                cam_up.x * cos - cam_right.x * sin,
-                cam_up.y * cos - cam_right.y * sin,
-                cam_up.z * cos - cam_right.z * sin,
-            );
+            let center = particle_world_position(p, render_frame);
+            let (right, up, [half_w, half_h]) = if let Some(facing) = facing {
+                let (right, up) = facing.axes(center, size, p.rot2d);
+                (right, up, [0.5, 0.5])
+            } else {
+                let (sin, cos) = p.rot2d.sin_cos();
+                (
+                    Vec3::new(
+                        cam_right.x * cos + cam_up.x * sin,
+                        cam_right.y * cos + cam_up.y * sin,
+                        cam_right.z * cos + cam_up.z * sin,
+                    ),
+                    Vec3::new(
+                        cam_up.x * cos - cam_right.x * sin,
+                        cam_up.y * cos - cam_right.y * sin,
+                        cam_up.z * cos - cam_right.z * sin,
+                    ),
+                    size.map(|side| side * 0.5),
+                )
+            };
             write_quad_vertices(
                 &mut vb,
                 i,
-                particle_world_position(p, render_frame),
-                size[0] * 0.5,
-                size[1] * 0.5,
+                center,
+                half_w,
+                half_h,
                 pack_argb_f32(rgba),
                 right,
                 up,
@@ -10196,6 +10269,7 @@ mod tests {
                     1,
                     Vec3::new(1., 0., 0.),
                     Vec3::new(0., 1., 0.),
+                    None,
                     false,
                     None,
                 );
@@ -10213,6 +10287,7 @@ mod tests {
                     1,
                     Vec3::new(1., 0., 0.),
                     Vec3::new(0., 1., 0.),
+                    None,
                     false,
                     None,
                 );
@@ -10224,6 +10299,77 @@ mod tests {
                 assert!((right.y - left.y - expected[0]).abs() < 1e-4);
                 assert!((left.x - bottom.x + expected[1]).abs() < 1e-4);
                 player.active[0].objects[0].particles[0].rot2d = 0.;
+            }
+        }
+    }
+
+    #[test]
+    fn eft_point_face_particles_publish_distinct_native_corner_transforms() {
+        let center = Vec3::new(2.0, 1.0, 0.0);
+        for (billboard, offsets) in [
+            (
+                false,
+                [
+                    [-1.632017, -0.620784, -0.671676],
+                    [1.820161, 0.338567, -0.269045],
+                    [-1.820161, -0.338567, 0.269045],
+                    [1.632017, 0.620784, 0.671676],
+                ],
+            ),
+            (
+                true,
+                [
+                    [-0.908887, 0.089316, 2.041065],
+                    [-0.693027, -1.244017, -1.723988],
+                    [0.693027, 1.244017, 1.723988],
+                    [0.908887, -0.089316, -2.041065],
+                ],
+            ),
+        ] {
+            let mut player = particle_color_task_player(false);
+            player.update(0.25);
+            let instance = &mut player.active[0];
+            instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+            instance.yaw_rad = 0.0;
+            instance.parent_scale = Vec3::new(1.0, 1.0, 1.0);
+            let EftObjectKind::Particle(spec) =
+                &mut Rc::make_mut(&mut instance.effect).objects[0].kind
+            else {
+                unreachable!()
+            };
+            spec.is_point = true;
+            spec.axis_face_point = true;
+            spec.is_billboard = billboard;
+            let object = &mut instance.objects[0];
+            object.cur_pos = Vec3::new(6.0, 5.0, 2.0);
+            object.base_pos = object.cur_pos;
+            let particle = &mut object.particles[0];
+            particle.pos = center;
+            particle.start_size = [4.0, 2.0];
+            particle.rot2d = 30.0;
+            let quad = CoreEntity::create("point-face-particle".into(), false);
+            let draw = capture_quad_mesh(&quad, 1);
+            object.quad_entity = Some(quad);
+            object.quad_capacity = 1;
+
+            player.update_with_camera(
+                0.0,
+                Vec3::EAST,
+                Vec3::UP,
+                Some(EftCameraPose {
+                    eye: Vec3::new(0.0, 4.0, 10.0),
+                    look_at: center,
+                    up: None,
+                }),
+            );
+            let vertices = draw.0.borrow();
+            for (index, offset) in offsets.into_iter().enumerate() {
+                let expected = Vec3::add(&center, &vec3_from(offset));
+                let actual = vertices.position(index).unwrap();
+                assert!(
+                    Vec3::sub(actual, &expected).norm2() < 1e-9,
+                    "billboard={billboard} corner {index}: {actual:?} != {expected:?}"
+                );
             }
         }
     }
