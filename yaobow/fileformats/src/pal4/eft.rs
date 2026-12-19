@@ -572,15 +572,6 @@ fn prop_vec3(node: &Pal4Node, prefix: &str, default: [f32; 3]) -> [f32; 3] {
     [x, y, z]
 }
 
-fn prop_rgba(node: &Pal4Node, prefix: &str, default: [u8; 4]) -> [u8; 4] {
-    [
-        prop_i32(node, &format!("{prefix}_Red"), default[0] as i32).clamp(0, 255) as u8,
-        prop_i32(node, &format!("{prefix}_Green"), default[1] as i32).clamp(0, 255) as u8,
-        prop_i32(node, &format!("{prefix}_Blue"), default[2] as i32).clamp(0, 255) as u8,
-        prop_i32(node, &format!("{prefix}_Alpha"), default[3] as i32).clamp(0, 255) as u8,
-    ]
-}
-
 fn prop_rgba_bytes(node: &Pal4Node, prefix: &str, default: [u8; 4]) -> [u8; 4] {
     let channels = ["Red", "Green", "Blue", "Alpha"];
     std::array::from_fn(|i| {
@@ -758,26 +749,43 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
                 .map(|child| Box::new(decode_effect_node(child))),
         }),
         "StripObject" => EftObjectKind::Strip(EftStrip {
-            render_last: prop_i32(node, "Attr_Render_Last", 1) > 0,
+            render_last: prop_native_i32(node, "Attr_Render_Last", 1) > 0,
             texture: prop_str(node, "Attr_Strip_Texture"),
-            position: prop_vec3(node, "Attr_Strip_Position", [0.0; 3]),
-            rotate: prop_vec3(node, "Attr_Strip_Rotate", [0.0; 3]),
-            scale: prop_vec3(node, "Attr_Strip_Scale", [1.0; 3]),
-            width: prop_f32(node, "Attr_Strip_Wdith", 0.0),
-            height: prop_f32(node, "Attr_Strip_Height", 0.0),
-            color_rgba: prop_rgba(node, "Attr_Strip_Vertex_Col", [255, 255, 255, 255]),
-            alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
+            position: [
+                prop_native_f32(node, "Attr_Strip_Position_x", 0.0),
+                prop_native_f32(node, "Attr_Strip_Position_y", 0.0),
+                prop_native_f32(node, "Attr_Strip_Position_z", 0.0),
+            ],
+            rotate: [
+                prop_native_f32(node, "Attr_Strip_Rotate_x", 0.0),
+                prop_native_f32(node, "Attr_Strip_Rotate_y", 0.0),
+                prop_native_f32(node, "Attr_Strip_Rotate_z", 0.0),
+            ],
+            scale: [
+                prop_native_f32(node, "Attr_Strip_Scale_x", 0.0),
+                prop_native_f32(node, "Attr_Strip_Scale_y", 0.0),
+                prop_native_f32(node, "Attr_Strip_Scale_z", 0.0),
+            ],
+            width: prop_native_f32(node, "Attr_Strip_Wdith", 0.0),
+            height: prop_native_f32(node, "Attr_Strip_Height", 0.0),
+            color_rgba: [
+                prop_native_i32(node, "Attr_Strip_Vertex_Col_Red", 0) as u8,
+                prop_native_i32(node, "Attr_Strip_Vertex_Col_Green", 0) as u8,
+                prop_native_i32(node, "Attr_Strip_Vertex_Col_Blue", 0) as u8,
+                prop_native_i32(node, "Attr_Strip_Vertex_Col_Alpha", 0) as u8,
+            ],
+            alpha_blend: prop_native_i32(node, "Attr_Auto_AlphaBlend", 1) > 0,
             flip_uv: prop_positive_flag(node, "Attr_Strip_FlipUV"),
             rotate_before_scale: prop_positive_flag(node, "Attr_Strip_RS"),
-            bottom_anchored: prop_i32(node, "Attr_Center", 1) <= 0,
-            cull_mode: prop_i32(node, "Attr_Strip_Cullmode", 0),
-            cylinder_creator: prop_i32(node, "Attr_Strip_Cylinder_Creator", 0) != 0,
-            cylinder_bottom_radius: prop_f32(node, "Attr_Strip_Cylinder_BRadius", 10.0),
-            cylinder_top_radius: prop_f32(node, "Attr_Strip_Cylinder_TRadius", 10.0),
-            cylinder_border_count: prop_i32(node, "Attr_Strip_Cylinder_Border_Numb", 10),
-            cylinder_loop_count: prop_i32(node, "Attr_Strip_Cylinder_Loop_Numb", 1),
+            bottom_anchored: prop_native_i32(node, "Attr_Center", 1) <= 0,
+            cull_mode: prop_native_i32(node, "Attr_Strip_Cullmode", 0),
+            cylinder_creator: prop_native_i32(node, "Attr_Strip_Cylinder_Creator", 1) > 0,
+            cylinder_bottom_radius: prop_native_f32(node, "Attr_Strip_Cylinder_BRadius", 10.0),
+            cylinder_top_radius: prop_native_f32(node, "Attr_Strip_Cylinder_TRadius", 5.0),
+            cylinder_border_count: prop_native_i32(node, "Attr_Strip_Cylinder_Border_Numb", 10),
+            cylinder_loop_count: prop_native_i32(node, "Attr_Strip_Cylinder_Loop_Numb", 1),
             straight_creator: prop_positive_flag(node, "Attr_Strip_Straight_Creator"),
-            straight_face_count: prop_i32(node, "Attr_Strip_Straight_Face_Numb", 1),
+            straight_face_count: prop_native_i32(node, "Attr_Strip_Straight_Face_Numb", 1),
             straight_atlas: (prop_native_f32(node, "Attr_Strip_Straight_Sequence", 0.0) > 0.0)
                 .then(|| EftStripAtlas {
                     cell_size: [
@@ -3127,6 +3135,60 @@ mod tests {
             };
             assert_eq!((fps, life, max_count, check_change), expected);
         }
+    }
+
+    #[test]
+    fn strip_reads_original_defaults_for_omitted_geometry_and_color() {
+        let EftObjectKind::Strip(spec) =
+            decode_oxn_object(&node("StripObject", vec![], vec![])).kind
+        else {
+            panic!("expected a StripObject");
+        };
+        assert_eq!(spec.scale, [0.0; 3]);
+        assert_eq!(spec.color_rgba, [0; 4]);
+        assert!(spec.cylinder_creator && !spec.straight_creator);
+        assert_eq!(spec.cylinder_top_radius, 5.0);
+    }
+
+    #[test]
+    fn strip_accepts_mixed_numbers_and_keeps_color_low_bytes() {
+        let EftObjectKind::Strip(spec) = decode_oxn_object(&node(
+            "StripObject",
+            vec![
+                integer("Attr_Strip_Wdith", 24),
+                float_prop("Attr_Strip_Height", 7.5),
+                integer("Attr_Strip_Position_x", -12),
+                float_prop("Attr_Strip_Position_Y", 99.0),
+                integer("Attr_Strip_Rotate_z", -30),
+                integer("Attr_Strip_Scale_y", 2),
+                integer("Attr_Strip_Vertex_Col_Red", -1),
+                integer("Attr_Strip_Vertex_Col_Green", 257),
+                integer("Attr_Strip_Vertex_Col_Blue", 384),
+                float_prop("Attr_Strip_Vertex_Col_Alpha", 258.5),
+                integer("Attr_Auto_AlphaBlend", -1),
+                float_prop("Attr_Render_Last", 0.9),
+                float_prop("Attr_Strip_Cylinder_Creator", 0.9),
+                float_prop("Attr_Strip_Straight_Creator", 1.9),
+                integer("Attr_Strip_Cylinder_BRadius", 9),
+                float_prop("Attr_Strip_Cylinder_Loop_Numb", 3.9),
+            ],
+            vec![],
+        ))
+        .kind
+        else {
+            panic!("expected a StripObject");
+        };
+        assert_eq!([spec.width, spec.height], [24.0, 7.5]);
+        assert_eq!(spec.position, [-12.0, 0.0, 0.0]);
+        assert_eq!(spec.rotate, [0.0, 0.0, -30.0]);
+        assert_eq!(spec.scale, [0.0, 2.0, 0.0]);
+        assert_eq!(spec.color_rgba, [255, 1, 128, 2]);
+        assert!(!spec.alpha_blend && !spec.render_last);
+        assert!(!spec.cylinder_creator && spec.straight_creator);
+        assert_eq!(
+            (spec.cylinder_bottom_radius, spec.cylinder_loop_count),
+            (9.0, 3)
+        );
     }
 
     #[test]

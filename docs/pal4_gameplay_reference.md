@@ -9896,6 +9896,15 @@ Of 1,442 shipped strip definitions, 1,253 are embedded, 199 have a
 nonuniform authored ancestor, and 18 set `Attr_Strip_RS`, including
 both selected strips in H_168.
 
+The Strip reader (`0x00617e47..0x00618368`) accepts integer and float
+dimensions, transforms and radii, and reads lowercase transform suffixes.
+With only property lookup substituted, native probes confirmed zero
+defaults for size, scale and RGBA, low-byte color storage, and cylinder
+defaults of enabled, bottom radius 10 and top radius 5. The creator and
+additive flags, and render-last (`0x006184c6`), require a positive
+converted integer. This describes decoding; the later native alpha cap
+at mesh initialization is separate.
+
 The static straight branch calls the common quad constructor at
 `0x006188ae` and does not use `Straight_Face_Numb` for subdivision.
 The native constructor writes one XY quad at the authored dimensions;
