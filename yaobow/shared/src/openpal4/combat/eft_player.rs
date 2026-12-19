@@ -1449,7 +1449,7 @@ impl EftCombatPlayer {
                 EftObjectKind::Particle(p) => {
                     let cap = p.max_prt.max(0) as usize;
                     let emitter_plane = PointParticleFacing::uses_emitter_plane(p);
-                    let (ent, _) = build_eft_quad_entity_with_dims(
+                    let ent = build_eft_quad_entity_with_fallback(
                         loader,
                         scene,
                         &p.texture,
@@ -1467,7 +1467,7 @@ impl EftCombatPlayer {
                 }
                 EftObjectKind::Billboard(b) => {
                     let cap = 1 + rump_capacity();
-                    let (ent, _) = build_eft_quad_entity_with_dims(
+                    let ent = build_eft_quad_entity_with_fallback(
                         loader,
                         scene,
                         &b.texture,
@@ -1517,14 +1517,16 @@ impl EftCombatPlayer {
                         } else {
                             0
                         };
-                    let ent = if cap == 0 {
-                        None
-                    } else {
+                    #[cfg(not(vita))]
+                    let result = if cap != 0
+                        && let Some((texture, dims)) = resolve_eft_texture(loader, &s.texture)
+                    {
                         let straight = !s.cylinder_creator;
-                        let (entity, dims) = build_eft_quad_entity_with_dims(
+                        let entity = build_eft_quad_entity(
                             loader,
                             scene,
                             &s.texture,
+                            texture,
                             s.alpha_blend,
                             cap,
                             straight,
@@ -1538,9 +1540,13 @@ impl EftCombatPlayer {
                         if straight && let Some(atlas) = &s.straight_atlas {
                             sequence = EftSequencePlayback::new(dims, atlas.cell_size);
                         }
-                        entity
+                        (Some(entity), cap)
+                    } else {
+                        (None, 0)
                     };
-                    (ent, cap)
+                    #[cfg(vita)]
+                    let result = (None, cap);
+                    result
                 }
                 EftObjectKind::DynamicStrip(ds) if dynamic_strip_has_dimensions(ds) => {
                     let texture = resolve_eft_texture(loader, &ds.texture);
@@ -3251,7 +3257,8 @@ fn update_instance(
                         EftObjectKind::Billboard(_) | EftObjectKind::Cylinder(_)
                     ) || (matches!(kind, EftObjectKind::Clump(_))
                         && !obj_rt.rump.clumps.is_empty())
-                        || matches!(kind, EftObjectKind::Strip(spec) if strip_supports_rump(spec)))
+                        || matches!(kind, EftObjectKind::Strip(spec)
+                            if obj_rt.quad_entity.is_some() && strip_supports_rump(spec)))
                 {
                     if just_started {
                         stop_rump_trail(kind, obj_rt);
@@ -3460,6 +3467,7 @@ fn update_instance(
             }
         } else if let EftObjectKind::Strip(s) = &def.kind {
             if obj_rt.visible
+                && obj_rt.quad_entity.is_some()
                 && !s.cylinder_creator
                 && let Some(atlas) = &s.straight_atlas
             {
@@ -3784,7 +3792,7 @@ fn unlocked_camera_pose(eye: Vec3, rotation: Vec3, parent: &Mat44, distance: f32
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_eft_quad_entity_with_dims(
+fn build_eft_quad_entity_with_fallback(
     loader: &AssetLoader,
     scene: &ComRc<IScene>,
     texture_rel: &str,
@@ -3793,7 +3801,7 @@ fn build_eft_quad_entity_with_dims(
     reverse_winding: bool,
     cull: CullMode,
     split_quads: bool,
-) -> (Option<ComRc<IEntity>>, (u32, u32)) {
+) -> Option<ComRc<IEntity>> {
     #[cfg(vita)]
     {
         let _ = (
@@ -3806,35 +3814,53 @@ fn build_eft_quad_entity_with_dims(
             cull,
             split_quads,
         );
-        return (None, (32, 32));
+        return None;
     }
     #[cfg(not(vita))]
     {
-        let (tex, dims) = load_eft_texture_with_dims(loader, texture_rel);
-        let material = eft_quad_material(tex, additive).with_cull(cull);
-        let factory = loader.component_factory();
-        let rendering = if split_quads && quad_capacity > 1 {
-            factory.create_rendering_component(
-                (0..quad_capacity)
-                    .map(|_| {
-                        let (vertices, indices) = eft_quad_geometry(1, reverse_winding);
-                        factory.create_render_object(vertices, indices, &material, true)
-                    })
-                    .collect(),
-            )
-        } else {
-            eft_quad_rendering_with_winding(
-                factory.as_ref(),
-                &material,
-                quad_capacity,
-                reverse_winding,
-            )
-        };
-        (
-            Some(add_eft_quad_entity(scene, texture_rel, rendering)),
-            dims,
-        )
+        let (texture, _) = load_eft_texture_with_dims(loader, texture_rel);
+        Some(build_eft_quad_entity(
+            loader,
+            scene,
+            texture_rel,
+            texture,
+            additive,
+            quad_capacity,
+            reverse_winding,
+            cull,
+            split_quads,
+        ))
     }
+}
+
+#[cfg(not(vita))]
+#[allow(clippy::too_many_arguments)]
+fn build_eft_quad_entity(
+    loader: &AssetLoader,
+    scene: &ComRc<IScene>,
+    texture_rel: &str,
+    texture: std::sync::Arc<radiance::rendering::TextureDef>,
+    additive: bool,
+    quad_capacity: usize,
+    reverse_winding: bool,
+    cull: CullMode,
+    split_quads: bool,
+) -> ComRc<IEntity> {
+    let material = eft_quad_material(texture, additive).with_cull(cull);
+    let factory = loader.component_factory();
+    let rendering = if split_quads && quad_capacity > 1 {
+        factory.create_rendering_component(
+            (0..quad_capacity)
+                .map(|_| {
+                    let (vertices, indices) = eft_quad_geometry(1, reverse_winding);
+                    factory.create_render_object(vertices, indices, &material, true)
+                })
+                .collect(),
+        )
+    } else {
+        eft_quad_rendering_with_winding(factory.as_ref(), &material, quad_capacity, reverse_winding)
+    };
+    add_eft_quad_entity(scene, texture_rel, rendering)
 }
 
 #[cfg(not(vita))]
@@ -11602,6 +11628,71 @@ mod tests {
 
     #[test]
     #[cfg(not(vita))]
+    fn eft_strip_requires_a_resolved_texture_before_creating_geometry() {
+        use fileformats::pal4::eft::EftStripAtlas;
+        use radiance::scene::CoreScene;
+
+        let loader = sequence_atlas_fixture_loader();
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        let mut player = EftCombatPlayer::new();
+        let mut instance = player.build_instance(
+            None,
+            Rc::new(EftEffect {
+                objects: ["missing.png", "sequence-fixture.png"]
+                    .into_iter()
+                    .flat_map(|texture| {
+                        [(false, false), (false, true), (true, false)].map(
+                            |(cylinder_creator, animated)| EftObject {
+                                label: String::new(),
+                                kind: EftObjectKind::Strip(EftStrip {
+                                    texture: texture.into(),
+                                    width: 2.0,
+                                    height: 2.0,
+                                    cylinder_creator,
+                                    straight_creator: !cylinder_creator,
+                                    straight_atlas: animated.then_some(EftStripAtlas {
+                                        cell_size: [8.0, 8.0],
+                                        fps: 8.0,
+                                    }),
+                                    ..Default::default()
+                                }),
+                            },
+                        )
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            origin,
+            origin,
+            0.0,
+            Vec3::new(1.0, 1.0, 1.0),
+            false,
+            true,
+            &scene,
+            &loader,
+            0,
+            false,
+        );
+        for object in &mut instance.objects {
+            object.visible = true;
+        }
+        player.active.push(instance);
+        player.update(0.125);
+
+        let (missing, loaded) = player.active[0].objects.split_at(3);
+        for object in missing {
+            assert!(object.quad_entity.is_none());
+            assert_eq!(object.sequence.elapsed, 0.0);
+        }
+        for object in loaded {
+            assert!(object.quad_entity.as_ref().unwrap().visible());
+        }
+        assert_eq!(loaded[1].sequence.uv_rect(), [0.25, 0.75, 0.5, 1.0]);
+    }
+
+    #[test]
+    #[cfg(not(vita))]
     fn eft_dynamic_strip_only_samples_with_a_resolved_texture() {
         use radiance::scene::CoreScene;
 
@@ -11737,6 +11828,7 @@ mod tests {
                         })
                     } else {
                         EftObjectKind::Strip(EftStrip {
+                            texture: "sequence-fixture.png".into(),
                             width: 2.0,
                             height: 2.0,
                             straight_creator: true,
@@ -11972,6 +12064,7 @@ mod tests {
                         ..Default::default()
                     }),
                     EftObjectKind::Strip(EftStrip {
+                        texture: "sequence-fixture.png".into(),
                         straight_creator: true,
                         ..Default::default()
                     }),

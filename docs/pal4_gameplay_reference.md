@@ -9905,6 +9905,13 @@ additive flags, and render-last (`0x006184c6`), require a positive
 converted integer. This describes decoding; the later native alpha cap
 at mesh initialization is separate.
 
+The constructor checks its resolved texture at `0x006185d7..0x006185eb`
+before initializing the atlas or entering either mesh branch. A native
+probe with preloaded texture and creator locals confirmed that a null
+texture exits for either creator, and that cylinder geometry takes
+precedence when both creators are enabled without an atlas. Combat Strip
+no longer substitutes a glow texture or advances an unresolved atlas.
+
 The static straight branch calls the common quad constructor at
 `0x006188ae` and does not use `Straight_Face_Numb` for subdivision.
 The native constructor writes one XY quad at the authored dimensions;
