@@ -287,7 +287,11 @@ impl GlobalState {
     }
 
     pub fn role_controlled(&self) -> i32 {
-        self.role_controlled
+        if self.asset_mgr.game().is_pal3_family() {
+            self.persistent_state.borrow().role_controlled()
+        } else {
+            self.role_controlled
+        }
     }
 
     pub fn set_role_controlled(&mut self, role_controlled: i32) {
@@ -679,6 +683,70 @@ fn parse_music_section(mapping: &str, section: &str) -> HashMap<String, String> 
 mod tests {
     use super::*;
     use serde::Deserialize;
+
+    #[test]
+    fn adventure_control_reads_menu_leader_changes_for_both_titles() {
+        use crate::openpal3::{menu_state::Pal3MenuState, scene::mechanism_tests::UnusedFactory};
+        use radiance::audio::{AudioCustomDecoderSource, AudioEngine};
+
+        struct SilentAudio;
+        struct SilentSource;
+        impl AudioEngine for SilentAudio {
+            fn create_source(&self) -> Box<dyn AudioMemorySource> {
+                Box::new(SilentSource)
+            }
+            fn create_custom_decoder_source(&self) -> Box<dyn AudioCustomDecoderSource> {
+                unreachable!()
+            }
+        }
+        impl AudioSource for SilentSource {
+            fn update(&mut self) {}
+            fn play(&mut self, _: bool) {}
+            fn restart(&mut self) {}
+            fn pause(&mut self) {}
+            fn resume(&mut self) {}
+            fn stop(&mut self) {}
+            fn state(&self) -> AudioSourceState {
+                AudioSourceState::Stopped
+            }
+        }
+        impl AudioMemorySource for SilentSource {
+            fn set_data(&mut self, _: Vec<u8>, _: AudioCodec) {}
+        }
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("music.txt"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let fixture = Fixture(
+            std::env::temp_dir().join(format!("yaobow-menu-leader-{}", std::process::id())),
+        );
+        std::fs::create_dir(&fixture.0).unwrap();
+        std::fs::write(fixture.0.join("music.txt"), "").unwrap();
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let vfs = mini_fs::MiniFs::new(true).mount(
+                "/basedata/basedata/datascript",
+                mini_fs::LocalFs::new(&fixture.0),
+            );
+            let assets = Rc::new(AssetManager::new_for_game(
+                Rc::new(UnusedFactory),
+                Rc::new(vfs),
+                game,
+            ));
+            let persistent = Rc::new(RefCell::new(PersistentState::new(game.app_name().into())));
+            persistent.borrow_mut().party_mut().set_in_team(1, true);
+            let mut global = GlobalState::new(assets, Rc::new(SilentAudio), persistent.clone());
+            let menu = Pal3MenuState::create(persistent, None);
+            assert_eq!(global.role_controlled(), 0);
+            assert!(menu.set_controlled_role(1));
+            assert_eq!(global.role_controlled(), 1);
+            global.set_role_controlled(0);
+            assert_eq!(menu.controlled_role(), 0);
+        }
+    }
 
     #[test]
     fn parse_music_section_reads_scene_and_combat_tables() {

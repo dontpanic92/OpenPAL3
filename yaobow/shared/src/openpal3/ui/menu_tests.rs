@@ -465,6 +465,81 @@ fn pal3a_native_tabs_exclude_pal3_sword_and_handbook() {
 }
 
 #[test]
+fn formation_mouse_and_keyboard_actions_work_in_both_titles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let data = Rc::new(menu_data().with_game_for_test(game));
+        let native = StatusHarness::new(Some(data), &[]);
+        native.recorder.set_display_size(800, 600);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+        let mut menu = Menu {
+            tab: 4,
+            ..Menu::default()
+        };
+        let idle = Pointer {
+            x: 0.,
+            y: 0.,
+            down: false,
+            press: false,
+            release: false,
+        };
+        let click = |menu: &mut Menu, x, y| {
+            menu.paint(
+                &c,
+                &native.game,
+                Pointer {
+                    x,
+                    y,
+                    down: true,
+                    press: true,
+                    release: false,
+                },
+            );
+            menu.paint(
+                &c,
+                &native.game,
+                Pointer {
+                    x,
+                    y,
+                    down: false,
+                    press: false,
+                    release: true,
+                },
+            );
+            menu.paint(&c, &native.game, idle);
+        };
+        menu.on_open(&native.game);
+        menu.paint(&c, &native.game, idle);
+        assert_eq!(native.game.controlled_role(), 0);
+        assert_eq!(native.game.formation_slot(0), 3);
+        click(&mut menu, 156. + 70. * 5. + 10., 460.);
+        assert_eq!(native.game.formation_slot(0), 6);
+        let (portrait_x, portrait_y) = if game == crate::GameType::PAL3A {
+            (267., 275.)
+        } else {
+            (146., 35.)
+        };
+        click(&mut menu, portrait_x, portrait_y);
+        assert_eq!(menu.role, 1);
+        click(&mut menu, 170., 505.);
+        assert_eq!(native.game.controlled_role(), 1);
+        assert_eq!(native.state.borrow().role_controlled(), 1);
+        menu.keys.right = true;
+        menu.paint(&c, &native.game, idle);
+        assert_eq!(native.game.formation_slot(1), 2);
+        menu.keys.left = true;
+        menu.paint(&c, &native.game, idle);
+        assert_eq!(native.game.formation_slot(1), 1);
+        menu.keys.down = true;
+        menu.paint(&c, &native.game, idle);
+        assert_eq!(menu.role, 2);
+        menu.keys.confirm = true;
+        menu.paint(&c, &native.game, idle);
+        assert_eq!(native.game.controlled_role(), 2);
+    }
+}
+
+#[test]
 fn native_status_hud_opening_and_populated_magic_across_clock_wrap() {
     let data = menu_data_with_magic();
     for (w, h) in [(800, 600), (1600, 600), (333, 777)] {

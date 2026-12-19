@@ -209,6 +209,25 @@ impl Menu {
             }
             return false;
         }
+        if self.tab == 4 {
+            if keys.up || keys.down {
+                self.cycle_role(game, keys.up);
+                return true;
+            }
+            if keys.left || keys.right {
+                let slot = game.formation_slot(self.role);
+                let step = if keys.left { -1 } else { 1 };
+                game.set_formation_slot(self.role, (slot + step).clamp(1, 6));
+                self.held = -1;
+                return true;
+            }
+            if keys.confirm {
+                game.set_controlled_role(self.role);
+                self.held = -1;
+                return true;
+            }
+            return false;
+        }
         if !matches!(self.tab, 1..=3) {
             return false;
         }
@@ -1270,7 +1289,8 @@ impl Menu {
     }
 
     fn paint_formation(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
-        if game.is_pal3a() {
+        let pal3a = game.is_pal3a();
+        if pal3a {
             c.blit(
                 &format!("{ROOT}Lineup/RoleFrame.tga"),
                 157.,
@@ -1281,9 +1301,15 @@ impl Menu {
         } else {
             c.blit(&format!("{ROOT}Lineup/RoleFrame.tga"), 0., 0., 488., 110.);
         }
-        for (i, x) in [50., 136., 216., 296., 376.].iter().enumerate() {
+        let positions = if pal3a {
+            [177., 257., 337., 417., 497.]
+        } else {
+            [50., 136., 216., 296., 376.]
+        };
+        let y = if pal3a { 265. } else { 24. };
+        for (i, x) in positions.iter().enumerate() {
             let role = game.member_role(i as i32);
-            let over = role >= 0 && p.over(*x, 24., 55., 57.);
+            let over = role >= 0 && p.over(*x, y, 55., 57.);
             let art = if role < 0 {
                 "NoBody".into()
             } else {
@@ -1298,15 +1324,15 @@ impl Menu {
                     }
                 )
             };
-            c.blit(&format!("{ROOT}Lineup/{art}.tga"), *x, 24., 55., 57.);
+            c.blit(&format!("{ROOT}Lineup/{art}.tga"), *x, y, 55., 57.);
             if role >= 0 {
-                c.small_text(*x, 84., &format!("阵位 {}", game.formation_slot(role)));
+                c.small_text(*x, y + 60., &format!("阵位 {}", game.formation_slot(role)));
             }
             if self.button(420 + i as i32, over, p) {
                 self.role = role;
             }
         }
-        if game.is_pal3a() {
+        if pal3a {
             c.blit(&format!("{ROOT}Lineup/zhenlie.tga"), 0., 99., 81., 440.);
         } else {
             c.blit(&format!("{ROOT}Lineup/zhenlie.tga"), 100., 95., 42., 223.);
@@ -1323,8 +1349,31 @@ impl Menu {
             if game.controlled_role() == self.role {
                 c.menu_text(646., 140., "领队", true);
             }
+            let slot = game.formation_slot(self.role);
+            for target in 1..=6 {
+                let x = 156. + f64::from(target - 1) * 70.;
+                let over = p.over(x, 446., 62., 30.);
+                c.menu_text(x, 452., &format!("阵位 {target}"), slot == target || over);
+                if self.button(480 + target, over, p) {
+                    game.set_formation_slot(self.role, target);
+                }
+            }
+            let leader = game.controlled_role() == self.role;
+            let over = p.over(156., 492., 126., 30.);
+            c.menu_text(
+                156.,
+                498.,
+                if leader {
+                    "当前领队"
+                } else {
+                    "设为领队"
+                },
+                leader || over,
+            );
+            if !leader && self.button(490, over, p) {
+                game.set_controlled_role(self.role);
+            }
         }
-        c.menu_text(156., 494., "阵位与领队调整尚未接入", true);
     }
 
     fn paint_sword(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {

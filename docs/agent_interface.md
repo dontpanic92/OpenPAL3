@@ -510,7 +510,7 @@ inventory/equipment menu actions are implemented separately. PAL3A inventory
 uses `PAL3A_Softstar.gdb`, not the PAL3 database also present in its archive;
 PAL3's special sword grants do not apply; PAL3A has its own linked story items
 (`6119..=6124` → `8152..=8157`, `6123` also grants `6427`, `6646` → `8158`).
-PAL3A currently enables only Status, Inventory and Equipment menu tabs.
+PAL3A enables Status, Inventory, Equipment, Magic, Formation, RWTS and System.
 PAL3-only map exceptions (M09 group2 and M22/3 footprints) remain
 title-specific; M15/2 gate footprints are shared, and PAL3A M09/2 platforms
 have their own sizing.
@@ -518,9 +518,11 @@ PAL3A stat formulas, `AverageLv`, `FullRoleAtt`, `FullTeamAtt` and new-game
 resource filling now use its native role model. Hazard damage uses the shared
 path (the shipped PAL3A SCN archive contains no kind-28 hazards). PAL3A chests
 use native role/color outcomes and percentage EXP rewards. Its in-game tabs
-are Status, Inventory, Equipment, Magic (read-only), Formation (read-only),
-RWTS (read-only), and System; PAL3's Sword/Handbook toolbar entries are not
-PAL3A tabs. Experimental battle
+are Status, Inventory, Equipment, Magic (read-only), Formation, RWTS
+(read-only), and System; PAL3's Sword/Handbook toolbar entries are not
+PAL3A tabs. Formation now lets both titles select a leader and assign
+adventure formation slots 1–6, swapping occupied slots with another present
+member. The live adventure control follows the selected leader. Experimental battle
 presentation retains its PAL3-specific assets/rules; ordinary encounters and
 unsupported graphics remain gated for both titles.
 

@@ -253,6 +253,9 @@ interface IPal3MenuState: IUnknown {
     int member_count();
     int member_role(int index);
     int formation_slot(int role);
+    // 1..=6; swaps with another present member occupying the destination.
+    bool set_formation_slot(int role, int slot);
+    bool set_controlled_role(int role);
     int money();
     int play_seconds();
     // 0 level, 1 EXP, 2 EXP remaining; 3..5 current HP/Qi/MP;

@@ -699,6 +699,22 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             .map_or(0, i32::from)
     }
 
+    fn set_formation_slot(&self, role: i32, slot: i32) -> bool {
+        self.state
+            .borrow_mut()
+            .party_mut()
+            .set_formation_slot(role, slot)
+    }
+
+    fn set_controlled_role(&self, role: i32) -> bool {
+        let mut state = self.state.borrow_mut();
+        if !state.party().contains(role) {
+            return false;
+        }
+        state.set_role_controlled(role);
+        true
+    }
+
     fn money(&self) -> i32 {
         self.state.borrow().money()
     }
@@ -1464,6 +1480,35 @@ mod tests {
         assert_eq!(ui.inventory_item(1), 6008);
         assert_eq!(ui.inventory_quantity(1), 0);
         assert_eq!(serde_json::to_string(&*state.borrow()).unwrap(), before);
+    }
+
+    #[test]
+    fn formation_and_leader_actions_are_explicit_and_shared_by_both_titles() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let data = Rc::new(test_data().with_game_for_test(game));
+            let state = Rc::new(RefCell::new(PersistentState::new(game.app_name().into())));
+            state.borrow_mut().party_mut().set_in_team(1, true);
+            let ui = Pal3MenuState::create(state.clone(), Some(data));
+            assert_eq!(ui.controlled_role(), 0);
+            assert_eq!(ui.formation_slot(0), 3);
+            assert_eq!(ui.formation_slot(1), 1);
+            assert!(!ui.set_formation_slot(2, 6));
+            assert!(!ui.set_formation_slot(0, 7));
+            assert!(!ui.set_controlled_role(2));
+            assert!(ui.set_formation_slot(0, 1));
+            assert_eq!(ui.formation_slot(0), 1);
+            assert_eq!(ui.formation_slot(1), 3);
+            assert!(ui.set_controlled_role(1));
+            assert_eq!(ui.controlled_role(), 1);
+            assert_eq!(state.borrow().role_controlled(), 1);
+            assert!(ui.set_controlled_role(1));
+            assert!(!ui.set_controlled_role(-1));
+            let restored: PersistentState =
+                serde_json::from_value(serde_json::to_value(&*state.borrow()).unwrap()).unwrap();
+            assert_eq!(restored.role_controlled(), 1);
+            assert_eq!(restored.party().formation_slot(0), Some(1));
+            assert_eq!(restored.party().formation_slot(1), Some(3));
+        }
     }
 
     #[test]

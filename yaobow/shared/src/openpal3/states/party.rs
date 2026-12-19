@@ -34,6 +34,29 @@ impl PartyState {
         self.formation_slots.get(role_id as usize).copied()
     }
 
+    pub fn set_formation_slot(&mut self, role_id: i32, slot: i32) -> bool {
+        if !self.contains(role_id) || !(1..=6).contains(&slot) {
+            return false;
+        }
+        let role = role_id as usize;
+        let slot = slot as u8;
+        if self.formation_slots[role] == slot {
+            return true;
+        }
+        if let Some(other) = self
+            .members
+            .iter()
+            .enumerate()
+            .find_map(|(other, &member)| {
+                (member && self.formation_slots[other] == slot).then_some(other)
+            })
+        {
+            self.formation_slots[other] = self.formation_slots[role];
+        }
+        self.formation_slots[role] = slot;
+        true
+    }
+
     pub fn set_in_team(&mut self, role_id: i32, joined: bool) -> bool {
         let role = role_id as usize;
         if role >= ROLE_COUNT {
@@ -106,5 +129,29 @@ mod tests {
         }
         assert_eq!(party.members().collect::<Vec<_>>(), vec![0]);
         assert_eq!(party.formation_slots, [3, 5, 1, 2, 4]);
+    }
+
+    #[test]
+    fn explicit_formation_swaps_present_members_and_leaves_absent_slots_untouched() {
+        let mut party = PartyState::default();
+        for role in 1..5 {
+            party.set_in_team(role, true);
+        }
+        assert_eq!(party.formation_slots, [3, 1, 2, 4, 5]);
+        assert!(!party.set_formation_slot(0, 0));
+        assert!(!party.set_formation_slot(0, 7));
+        assert!(!party.set_formation_slot(-1, 1));
+        assert!(!party.set_formation_slot(5, 1));
+        assert!(party.set_formation_slot(0, 3));
+        assert!(party.set_formation_slot(0, 1));
+        assert_eq!(party.formation_slots, [1, 3, 2, 4, 5]);
+        assert!(party.set_formation_slot(2, 6));
+        assert_eq!(party.formation_slots, [1, 3, 6, 4, 5]);
+        assert!(party.set_formation_slot(4, 6));
+        assert_eq!(party.formation_slots, [1, 3, 5, 4, 6]);
+        party.set_in_team(1, false);
+        assert!(party.set_formation_slot(0, 3));
+        assert_eq!(party.formation_slots, [3, 3, 5, 4, 6]);
+        assert!(!party.set_formation_slot(1, 1));
     }
 }
