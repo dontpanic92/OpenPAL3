@@ -712,7 +712,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             target: prop_vec3(node, "Attr_Thunder_Target", [0.0, -100.0, 0.0]),
             target_name: prop_str(node, "Attr_Thunder_Target_Name"),
             lock_target: prop_i32(node, "Attr_Thunder_Lock_Target", 0) != 0,
-            fps: prop_f32(node, "Attr_Thunder_Fps", 20.0).max(1.0),
+            fps: prop_f32(node, "Attr_Thunder_Fps", 0.0),
             range: prop_f32(node, "Attr_Thunder_Range", 0.08).abs(),
             section_min_width: prop_f32(node, "Attr_Thunder_Section_Min_Width", 0.05).max(0.005),
             section_max_width: prop_f32(node, "Attr_Thunder_Section_Max_Width", 0.1).max(0.005),
@@ -1324,6 +1324,27 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+    }
+
+    #[test]
+    fn decode_thunder_fps_defaults_to_zero_and_keeps_subunit_rates() {
+        for (authored, expected) in [(None, 0.0), (Some(0.5), 0.5)] {
+            let properties = authored
+                .map(|value| {
+                    Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                        name: "Attr_Thunder_Fps".into(),
+                        value,
+                    })
+                })
+                .into_iter()
+                .collect();
+            let EftObjectKind::Thunder(thunder) =
+                decode_oxn_object(&node("ThunderObject", properties, vec![])).kind
+            else {
+                panic!("expected a Thunder object");
+            };
+            assert_eq!(thunder.fps, expected);
+        }
     }
 
     #[test]

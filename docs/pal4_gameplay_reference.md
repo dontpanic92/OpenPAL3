@@ -9907,6 +9907,29 @@ shared final list (`0x0062f776`, `0x00631886..0x006318e8`). This routing
 is independent of point-versus-PTank geometry. The manager's separate
 call at `0x00631866` uses `+0xac` rather than either particle list.
 
+### EFT Thunder geometry refresh
+
+The Thunder reader defaults `Attr_Thunder_Fps` to zero (`0x0061ad87`).
+Initialization (`0x006495e8`) stores `1/fps` for positive rates and
+zero otherwise. The timer adds the update delta to stored f32 elapsed
+in wider precision and compares the sum to that interval before rounding.
+At or above the interval it resets to zero, discarding overshoot
+(`0x00649760`). The draw regenerates bolt geometry only when the stored
+timer is strictly between `-0.0001f32` and `0.0001f32` (`0x00649790`).
+An empty bolt does not bypass this gate. Native emulation exercised
+30/40 FPS, sub-unit and zero rates, long frames, and the epsilon boundary,
+stopping before geometry on either branch.
+
+The rebuild (`0x00649e80`) consumes process-wide CRT draws according to
+authored section dimensions, gradual flags, and endpoint lock; equal bounds
+can still consume draws. The shipped corpus has 47 Thunder records in 15
+assets, all at 30 or 40 FPS with size gradual enabled; none enables
+sampling. `Attr_Thunder_MinRange` and `Attr_Thunder_MaxRange`, not the
+legacy `Attr_Thunder_Range` property, feed this routine. Yaobow now follows
+the timer gate but still uses its local geometry approximation and local
+jitter stream. Native geometry, render-phase CRT ordering, and original-game
+visual comparison remain open.
+
 ### EFT SequenceAnim atlas playback
 
 `SequnceAnimObject` also reads `Attr_Render_Last`: the reader supplies

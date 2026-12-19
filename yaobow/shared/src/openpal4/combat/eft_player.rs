@@ -5007,12 +5007,9 @@ fn update_thunder_bolt_points(
         points.clear();
         return;
     }
-    let step_interval = 1.0 / spec.fps.max(1.0);
-    *timer += dt;
-    if !points.is_empty() && *timer < step_interval {
+    if !advance_thunder_refresh(timer, spec.fps, dt) {
         return;
     }
-    *timer = (*timer - step_interval).max(0.0);
 
     let dx = end_world.x - start_world.x;
     let dy = end_world.y - start_world.y;
@@ -5036,6 +5033,18 @@ fn update_thunder_bolt_points(
             ));
         }
     }
+}
+
+fn advance_thunder_refresh(elapsed: &mut f32, fps: f32, dt: f32) -> bool {
+    const REFRESH_EPSILON: f32 = 0.0001;
+    let interval = if fps > 0.0 { fps.recip() } else { 0.0 };
+    let total = f64::from(*elapsed) + f64::from(dt);
+    *elapsed = if total >= f64::from(interval) {
+        0.0
+    } else {
+        total as f32
+    };
+    elapsed.abs() < REFRESH_EPSILON
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7350,6 +7359,35 @@ mod tests {
     }
 
     #[test]
+    fn thunder_refresh_waits_for_the_native_gate_and_drops_overshoot() {
+        for (fps, frames) in [
+            (
+                40.0,
+                &[
+                    (0.1, true),
+                    (0.01, false),
+                    (0.015, false),
+                    (0.00009, true),
+                    (0.00001, true),
+                ][..],
+            ),
+            (40.0, &[(0.0, true), (0.00005, true), (0.00005, false)]),
+            (0.0, &[(0.0, true), (0.01, true), (0.01, true)]),
+            (0.5, &[(1.0, false), (0.99, false), (0.1, true)]),
+            (30.0, &[(0.016, false), (0.016, false), (0.016, true)]),
+        ] {
+            let mut elapsed = 0.0;
+            for &(dt, refresh) in frames {
+                assert_eq!(
+                    advance_thunder_refresh(&mut elapsed, fps, dt),
+                    refresh,
+                    "fps={fps}, dt={dt}, elapsed={elapsed}",
+                );
+            }
+        }
+    }
+
+    #[test]
     fn eft_player_evaluates_thunder_objects() {
         let th = EftThunder {
             position: [0.0, 200.0, 0.0],
@@ -7371,18 +7409,20 @@ mod tests {
         let mut pts = Vec::new();
         let mut timer = 0.0;
         let mut seed = 42;
-        update_thunder_bolt_points(
-            &mut pts,
-            &mut timer,
-            &mut seed,
-            true,
-            Vec3::new(0.0, 200.0, 0.0),
-            end,
-            &th,
-            12,
-            0.1,
-        );
-        assert_eq!(pts.len(), 13);
+        for (dt, expected_points) in [(0.025, 0), (0.025, 13)] {
+            update_thunder_bolt_points(
+                &mut pts,
+                &mut timer,
+                &mut seed,
+                true,
+                Vec3::new(0.0, 200.0, 0.0),
+                end,
+                &th,
+                12,
+                dt,
+            );
+            assert_eq!(pts.len(), expected_points);
+        }
         assert!((pts[0].y - 200.0).abs() < 1e-3);
         assert!(pts[12].y.abs() < 1e-3);
     }
