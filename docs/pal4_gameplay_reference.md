@@ -10616,6 +10616,28 @@ the product too early. Combat quad and overlay publication now share
 those rounding boundaries. Mode 1's separate geometry and facing
 adapters remain open.
 
+### Shipped point-mode particle orientation flags
+
+The particle decoder retains `Is_Point`, `Is_Billboard`, `Axis_XZ`,
+`Axis_FacePoint`, and `Strip` from the `Attr_Prt_` fields, testing
+the integer readout for `> 0` (`0x613070..0x613200`). The native reader
+truncates float properties before testing the sign (`0x5f3510`).
+Of the 251 point-mode nodes in 499 extracted EFTs, 192 enable
+both `Is_Billboard` and `Axis_FacePoint`, 55 enable only `Axis_FacePoint`,
+and 4 enable only `Is_Billboard`. None enable `Axis_XZ` or `Strip`.
+
+The billboard flag is inverted when passed to the emitter constructor
+(`0x613239..0x61324b`); it is not a direct switch for ordinary
+camera-plane billboarding. With `Strip` clear, `0x641e90` selects
+`0x641fe0` when the authored billboard flag is clear and `0x642630`
+otherwise. The `Axis_FacePoint` setter (`0x647370` → `0x641c10`)
+changes both the quad's transform sequence and its native cull mode.
+Native instruction tracing with substituted RenderWare helpers
+confirmed a -90-degree X rotation in both adapters when the flag is
+set, but the concatenation order differs. The decoder and original
+corpus regression are in place; combat still renders its previous
+quads until the full basis and frame composition are matched.
+
 ### Combat MT and CRT are independent native random domains
 
 Tracing actual hit rolls (`0x57cc00`) and initial ATB

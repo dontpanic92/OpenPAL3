@@ -112,6 +112,11 @@ pub struct EftParticle {
     pub prt_life_bias: f32,
     pub inherit_frame: bool,
     pub is_billboard: bool,
+    /// Selects the per-particle geometry path instead of RenderWare PTank.
+    pub is_point: bool,
+    pub axis_xz: bool,
+    pub axis_face_point: bool,
+    pub is_strip: bool,
     pub alpha_blend: bool,
     /// Native `0x644330`: `Attr_Prt_AlphaBlend_off <= 0` → Additive, `> 0` → AlphaBlend.
     pub additive: bool,
@@ -547,7 +552,11 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             prt_life: prop_f32(node, "Attr_Prt_PrtLife", 0.0),
             prt_life_bias: prop_f32(node, "Attr_Prt_PrtLife_Bias", 0.0),
             inherit_frame: prop_i32(node, "Attr_prt_Inherit_Frame", 0) > 0,
-            is_billboard: prop_i32(node, "Attr_Prt_Is_Billboard", 1) != 0,
+            is_billboard: prop_positive_flag(node, "Attr_Prt_Is_Billboard"),
+            is_point: prop_positive_flag(node, "Attr_Prt_Is_Point"),
+            axis_xz: prop_positive_flag(node, "Attr_Prt_Axis_XZ"),
+            axis_face_point: prop_positive_flag(node, "Attr_Prt_Axis_FacePoint"),
+            is_strip: prop_positive_flag(node, "Attr_Prt_Strip"),
             alpha_blend: prop_i32(node, "Attr_Prt_Use_AlphaBlend", 1) != 0,
             additive: prop_f32(
                 node,
@@ -1926,9 +1935,61 @@ mod tests {
     }
 
     #[test]
+    fn particle_geometry_flags_require_positive_native_integer_values() {
+        let names = [
+            "Attr_Prt_Is_Billboard",
+            "Attr_Prt_Is_Point",
+            "Attr_Prt_Axis_XZ",
+            "Attr_Prt_Axis_FacePoint",
+            "Attr_Prt_Strip",
+        ];
+        for (properties, expected) in [
+            (vec![], [false; 5]),
+            (
+                vec![
+                    integer(names[0], -1),
+                    float_prop(names[1], 1.75),
+                    float_prop(names[2], 0.75),
+                    integer(names[3], 1),
+                    integer(names[4], 0),
+                ],
+                [false, true, false, true, false],
+            ),
+            (
+                vec![
+                    integer(names[0], 1),
+                    integer(names[1], 0),
+                    integer(names[2], 2),
+                    float_prop(names[3], -1.75),
+                    integer(names[4], 1),
+                ],
+                [true, false, true, false, true],
+            ),
+        ] {
+            let emitter = node("RtkPrtStdAtomicObject", properties, vec![]);
+            let EftObjectKind::Particle(spec) = decode_oxn_object(&emitter).kind else {
+                panic!("expected a particle emitter");
+            };
+            assert_eq!(
+                [
+                    spec.is_billboard,
+                    spec.is_point,
+                    spec.axis_xz,
+                    spec.axis_face_point,
+                    spec.is_strip,
+                ],
+                expected
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "requires extracted original Effect/script assets; set PAL4_ASSET_ROOT"]
     fn original_effect_corpus_and_h168_keep_complete_object_task_bindings() {
-        fn check_embedded_effects(node: &Pal4Node) -> usize {
+        fn check_objects(
+            node: &Pal4Node,
+            point_modes: &mut std::collections::BTreeMap<(bool, bool, bool, bool), usize>,
+        ) -> usize {
             let mut count = 0;
             if node.name == "EffectObject" {
                 let EftObjectKind::SubEffect(sub) = decode_oxn_object(node).kind else {
@@ -1937,11 +1998,24 @@ mod tests {
                 assert!(sub.effect.is_some());
                 count += 1;
             }
+            if node.name == "RtkPrtStdAtomicObject"
+                && let EftObjectKind::Particle(spec) = decode_oxn_object(node).kind
+                && spec.is_point
+            {
+                *point_modes
+                    .entry((
+                        spec.is_billboard,
+                        spec.axis_xz,
+                        spec.axis_face_point,
+                        spec.is_strip,
+                    ))
+                    .or_default() += 1;
+            }
             count
                 + node
                     .children
                     .iter()
-                    .map(|child| check_embedded_effects(child))
+                    .map(|child| check_objects(child, point_modes))
                     .sum::<usize>()
         }
 
@@ -1952,6 +2026,7 @@ mod tests {
             .join("script");
         let mut parsed = 0;
         let mut embedded = 0;
+        let mut point_modes = std::collections::BTreeMap::new();
         let mut h168 = None;
         for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
@@ -1980,7 +2055,7 @@ mod tests {
                     }
                 )));
             }
-            embedded += check_embedded_effects(&effect.root);
+            embedded += check_objects(&effect.root, &mut point_modes);
             if path.file_stem().unwrap().eq_ignore_ascii_case("H_168") {
                 h168 = Some(effect);
             }
@@ -1988,6 +2063,15 @@ mod tests {
         }
         assert!(parsed > 0);
         assert!(embedded > 0);
+        assert_eq!(
+            point_modes,
+            [
+                ((false, false, true, false), 55),
+                ((true, false, false, false), 4),
+                ((true, false, true, false), 192),
+            ]
+            .into()
+        );
         eprintln!("Decoded {parsed} EFT files containing {embedded} embedded effect objects");
         let h168 = h168.unwrap();
         let effect = &h168.root;
