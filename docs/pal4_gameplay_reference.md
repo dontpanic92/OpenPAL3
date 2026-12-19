@@ -8446,6 +8446,13 @@ regression checks the center and edges of both object types with that
 parent. The billboard scale setter (`0x006052d0`) and quad constructor
 (`0x006476b0`) do not clamp the resulting width or height, and the
 regression uses billboard edges outside the former 4–140 range.
+Construction (`0x00604f08..0x00604f19`) also stores authored X and
+Y scale directly. Emulation confirmed it preserves `(0.01, 0.01)`
+and `(-0.125, 0)`. Combat no longer applies a `0.1` floor at creation
+or restart. Eight shipped Billboards use `0.01` on both axes, across
+`H_TH04.1`, `H_437_X01.2`, and `H_TL05`. The `H_437_X01.2` `ggb`
+regression checks that its 64-by-64 quad starts and restarts at
+0.64-by-0.64, not 6.4-by-6.4.
 Of 996 authored billboard nodes, 784 sit inside embedded effects,
 including 144 with a nonuniform authored ancestor scale. All 996 use
 centered geometry. Running-original visual comparison remains open.

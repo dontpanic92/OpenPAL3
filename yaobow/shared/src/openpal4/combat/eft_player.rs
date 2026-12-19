@@ -1381,7 +1381,7 @@ impl EftCombatPlayer {
                     EftObjectKind::Billboard(b) => (
                         vec3_from(b.position),
                         Vec3::new(b.rotate[0], 0.0, 0.0),
-                        Vec3::new(b.scale_width.max(0.1), b.scale_height.max(0.1), 1.0),
+                        Vec3::new(b.scale_width, b.scale_height, 1.0),
                         None,
                         None,
                         Vec3::new(0.0, 0.0, 0.0),
@@ -10574,6 +10574,73 @@ mod tests {
                     .ends_with(&format!("{}.dds", name.to_ascii_lowercase()))
             );
         }
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    #[ignore = "requires extracted original Billboard assets; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_billboard_keeps_its_tiny_scale_at_creation_and_restart() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        fn find_billboard(effect: &EftEffect) -> Option<&EftObject> {
+            effect.objects.iter().find_map(|object| match &object.kind {
+                EftObjectKind::Billboard(spec)
+                    if object.label == "ggb" && spec.texture.contains("64.1") =>
+                {
+                    Some(object)
+                }
+                EftObjectKind::SubEffect(sub) => find_billboard(sub.effect.as_ref()?),
+                _ => None,
+            })
+        }
+
+        let dir =
+            Path::new(&std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&dir)),
+        );
+        let original = loader.load_effect_script("H_437_X01.2").unwrap();
+        let object = find_billboard(&original).unwrap().clone();
+        let origin = Vec3::new_zeros();
+        let mut player = EftCombatPlayer::new();
+        let instance = player.build_instance(
+            None,
+            Rc::new(EftEffect {
+                objects: vec![object],
+                ..Default::default()
+            }),
+            origin,
+            origin,
+            0.0,
+            Vec3::new(1.0, 1.0, 1.0),
+            false,
+            false,
+            &CoreScene::create(),
+            &loader,
+            0,
+            false,
+        );
+        let draw = capture_quad_mesh(instance.objects[0].quad_entity.as_ref().unwrap(), 1);
+        player.active.push(instance);
+        let check_dimensions = || {
+            let vertices = draw.0.borrow();
+            let first = vertices.position(0).unwrap();
+            for adjacent in [1, 2] {
+                let length = Vec3::sub(vertices.position(adjacent).unwrap(), first).norm();
+                assert!((length - 0.64).abs() < 0.0001, "{length}");
+            }
+        };
+
+        player.active[0].objects[0].visible = true;
+        player.update(0.0);
+        check_dimensions();
+        player.active[0].objects[0].cur_scale = Vec3::new(1.0, 1.0, 1.0);
+        restart_instance(&mut player.active[0]);
+        player.active[0].objects[0].visible = true;
+        player.update(0.0);
+        check_dimensions();
     }
 
     #[test]
