@@ -4107,6 +4107,10 @@ Clean-room native evidence from the original local executable:
   carries the rider before returning to the name-ordered GOB registry.
   OpenPAL4 runs supported authored floating motion and carry together at
   the platform's GOB slot, rather than on opposite sides of the world pass.
+  The carry snapshot is taken at that slot, not at frame start:
+  `giGOBMovment` updates through the script task manager (`0x007dcb03`)
+  before the GOB pass and uses the FLOAT position setter (`0x00665800`),
+  so that translation is already in the baseline and does not carry the rider.
   A loaded M17/2 `trans01` fixture observes both poses immediately before
   and after that slot and verifies the rider is not carried again afterward.
 

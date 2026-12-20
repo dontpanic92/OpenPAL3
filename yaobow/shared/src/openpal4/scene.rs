@@ -2847,6 +2847,23 @@ mod tests {
             Rc::default(),
         );
         let mut vm = create_script_vm(ctx);
+        let mounted = leader.transform().borrow().position();
+        let scripted_target = Vec3::add(&home, &Vec3::new(5., 0., 0.));
+        let scripted = vm
+            .vm_context()
+            .move_script_object("trans01", 0.1, scripted_target)
+            .unwrap();
+        vm.update_world(0.1, 0.1, false);
+        assert!(scripted.get());
+        let (before_deck, _) = before.get().unwrap();
+        let (after_deck, after_rider) = after.get().unwrap();
+        assert!(Vec3::sub(&before_deck, &scripted_target).norm() < 0.001);
+        assert!(Vec3::sub(&after_deck, &before_deck).norm() < 0.001);
+        assert!(
+            Vec3::sub(&after_rider, &mounted).norm() < 0.001,
+            "a scripted pose change before the platform's slot must not carry the rider"
+        );
+
         for _ in 0..100 {
             let prior = (
                 deck.transform().borrow().position(),

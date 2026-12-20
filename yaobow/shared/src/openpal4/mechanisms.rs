@@ -2176,15 +2176,10 @@ impl ScriptVm<Pal4VmContext> {
                 && let Some(motion) = component.ordered_float_motion()
             {
                 let app = self.vm_context_mut();
+                let has_rider = app.scene.borrow().snapshot_platform_rider_pose(&entity);
                 app.tick_authored_object_motion(&entity, motion, delta_sec);
-                let scene = app.scene.borrow();
-                if scene
-                    .platform_rider
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|ride| ride.platform().ptr_value() == entity.ptr_value())
-                {
-                    scene.carry_platform_rider();
+                if has_rider {
+                    app.scene.borrow().carry_platform_rider();
                 }
             }
             if entity.enabled() {

@@ -631,6 +631,19 @@ impl Pal4Scene {
 }
 
 impl Pal4Scene {
+    pub(super) fn snapshot_platform_rider_pose(&self, platform: &ComRc<IEntity>) -> bool {
+        let mut ride = self.platform_rider.borrow_mut();
+        let Some(ride) = ride
+            .as_mut()
+            .filter(|ride| ride.platform.ptr_value() == platform.ptr_value())
+        else {
+            return false;
+        };
+        ride.position = platform.transform().borrow().position();
+        ride.yaw = yaw(platform);
+        true
+    }
+
     pub(crate) fn carry_platform_rider(&self) {
         let mut ride = self.platform_rider.borrow_mut();
         let Some(ride) = ride.as_mut() else { return };
