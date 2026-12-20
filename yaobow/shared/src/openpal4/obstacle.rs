@@ -229,7 +229,7 @@ pub(crate) struct ObjectObstacle {
     compound_scan: Option<CompoundScan>,
     touching: bool,
     active_thrust: f32,
-    thrust_dir: Vec3,
+    thrust_basis: Vec3,
 }
 
 impl ObjectObstacle {
@@ -447,7 +447,7 @@ impl ObjectObstacle {
             compound_scan,
             touching: false,
             active_thrust: 0.0,
-            thrust_dir: Vec3::new(0.0, 0.0, 0.0),
+            thrust_basis: Vec3::new(0.0, 0.0, 0.0),
         }))
     }
 
@@ -1012,15 +1012,8 @@ impl ObjectObstacle {
             if self.thrust > 0.0 {
                 if !was_touching {
                     self.active_thrust = self.thrust;
-                    self.thrust_dir = if self.apply_direct {
-                        let mut fwd = entity_forward(entity);
-                        fwd.y = 0.0;
-                        let len = fwd.x.hypot(fwd.z);
-                        if len > 1e-4 {
-                            Vec3::new(fwd.x / len, 0.0, fwd.z / len)
-                        } else {
-                            Vec3::new(0.0, 0.0, 1.0)
-                        }
+                    self.thrust_basis = if self.apply_direct {
+                        Vec3::scalar_mul(dist, &entity_forward(entity))
                     } else if dist > 1e-4 {
                         Vec3::new(-dx / dist, 0.0, -dz / dist)
                     } else {
@@ -1030,7 +1023,7 @@ impl ObjectObstacle {
                 if self.active_thrust > 0.0 {
                     impact.submissions[1] = Some(Vec3::scalar_mul(
                         self.active_thrust * delta_sec,
-                        &self.thrust_dir,
+                        &self.thrust_basis,
                     ));
                 }
             }
@@ -1040,7 +1033,7 @@ impl ObjectObstacle {
                 if self.active_thrust > 0.0 {
                     impact.submissions[1] = Some(Vec3::scalar_mul(
                         self.active_thrust * delta_sec,
-                        &self.thrust_dir,
+                        &self.thrust_basis,
                     ));
                 }
             }
@@ -1537,13 +1530,44 @@ mod tests {
             obs.apply_player_interaction(&entity, Vec3::new(10.0, 0.0, 30.0), 10.0, 50.0, 0.5);
         assert!(hit.triggered_effect.is_some());
         assert!(hit.submissions[0].is_none());
-        assert!((hit.submissions[1].unwrap().z - 15.0).abs() < 1e-3);
+        assert!((hit.submissions[1].unwrap().z - 150.0).abs() < 1e-3);
 
         let decay =
             obs.apply_player_interaction(&entity, Vec3::new(500.0, 0.0, 500.0), 10.0, 50.0, 0.5);
         assert!(decay.triggered_effect.is_none());
         assert!(decay.submissions[0].is_none());
-        assert!((decay.submissions[1].unwrap().z - 14.625).abs() < 1e-3);
+        assert!((decay.submissions[1].unwrap().z - 146.25).abs() < 1e-3);
+    }
+
+    #[test]
+    fn direct_thrust_latches_the_full_forward_basis_times_contact_distance() {
+        let entry = sample_obstacle_entry(vec![
+            prop_f32(Obstacle::THRUST, 2.0),
+            prop_i32(Obstacle::APPLY_DIRECT, 1),
+        ]);
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        let transform = entity.transform();
+        let mut matrix = *transform.borrow().matrix();
+        matrix[1][2] = -0.5;
+        matrix[2][2] = 2.0;
+        transform.borrow_mut().set_matrix(matrix);
+
+        let mut scan = |z, delta| {
+            let step = obstacle
+                .apply_player_interaction(&entity, Vec3::new(0., 0., z), 10., 50., delta)
+                .submissions[1]
+                .unwrap();
+            (step.x, step.y, step.z)
+        };
+        assert_eq!(scan(6., 0.25), (0., -1.5, 6.));
+
+        transform
+            .borrow_mut()
+            .set_matrix(*Transform::new().matrix());
+        assert_eq!(scan(1., 0.5), (0., -3., 12.));
     }
 
     #[test]
@@ -1611,6 +1635,7 @@ mod tests {
         ];
         let mut total = 0usize;
         let mut launch_effects = 0;
+        let mut saw_direct_thrust = false;
         let mut motion_effects = 0;
         let mut single_projectiles = 0;
         let mut compound_by_block = [0; 2];
@@ -1632,6 +1657,7 @@ mod tests {
                 let mut obstacle = ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE)
                     .unwrap_or_else(|| panic!("failed to parse OBSTACLE {scene}/{block}/{name}"))
                     .into_inner();
+                saw_direct_thrust |= obstacle.apply_direct && obstacle.thrust > 0.0;
                 if !obstacle.launch_name.is_empty() && !obstacle.launch_eff.is_empty() {
                     assert_eq!(obstacle.launch_eff, "H_167");
                     launch_effects += 1;
@@ -1694,6 +1720,7 @@ mod tests {
         }
         assert_eq!(total, 237);
         assert_eq!(launch_effects, 20);
+        assert!(saw_direct_thrust);
         assert_eq!(motion_effects, 20);
         assert_eq!(single_projectiles, 20);
         assert_eq!(compound_by_block, [33, 18]);

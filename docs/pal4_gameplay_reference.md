@@ -8727,6 +8727,11 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   or 3 (stun/slow).
   Damage removes `max(1, (int)(max_hp * 0.01 * effHurt))` and clamps leader HP
   to `>= 1` (obstacles never kill the leader).
+  Direct thrust captures the frame's complete forward basis, including its
+  Y component and scale, multiplied by horizontal distance at first contact
+  (`0x005a414a`–`0x005a4189`). The latched vector is used even if distance or
+  orientation changes before release; it is not a normalized horizontal
+  direction. A retail probe verified the resulting three-component submission.
   Out of range, `0x005a4232`–`0x005a4253` subtracts a fixed `0.75`
   from the latched thrust per scan, then scales any positive remainder by
   delta for submission. It does not multiply the stored thrust by `0.75`
