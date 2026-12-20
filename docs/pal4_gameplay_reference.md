@@ -8691,6 +8691,13 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   including a repeat after settlement, samples again. Native execution
   verified busy/exhausted rejection and the strict expiry boundary. Yaobow
   still approximates full obstacle task-group frame scheduling.
+  The 20 M17 single-task projectiles are the bounded exception: their only
+  task is `22`, with mode 1 and zero wait. Activation puts it in Waiting
+  (`0x005a1481` → `0x005ec080`); the first scan captures the pose and starts
+  the trail without consuming motion time (`0x005ec132`–`0x005ec154`).
+  Finishing travel drains the effect but leaves the group busy until a later
+  scan counts the already-finished task (`0x005ec0f2`, `0x005ec175`).
+  The 17 compound `16,22,6` launchers still use the existing scheduler.
 - **Proximity physics & damage (`0x005a3fd0`, `0x00426500`):** Horizontal range
   `<= trigger_distance` and vertical `|player.y - obj.y| <= player_height`
   applies `suction` pull (stopping within `0.8 * combined_radius`), `thrust`

@@ -23,7 +23,7 @@ use radiance::{
     scene::IEntityExt,
 };
 
-use super::random::Pal4CrtRandom;
+use super::{mechanisms::TaskPhase, random::Pal4CrtRandom};
 
 const SELF_ROT_EPS: f32 = 1e-4;
 const THRUST_DECAY: f32 = 0.75;
@@ -191,6 +191,7 @@ pub(crate) struct ObjectObstacle {
     launch_countdown: Option<f32>,
     motion_effect: Option<String>,
     motion_effect_changed: bool,
+    projectile_task_phase: Option<TaskPhase>,
     touching: bool,
     active_thrust: f32,
     thrust_dir: Vec3,
@@ -245,6 +246,7 @@ impl ObjectObstacle {
         };
 
         let mut tasks = Vec::new();
+        let mut single_projectile_task = false;
         for property in &entry.parameters {
             let GobProperty::GobPropertyObjectArray(array) = property else {
                 continue;
@@ -307,6 +309,12 @@ impl ObjectObstacle {
                         }
                     }
                     22 => {
+                        single_projectile_task = tasks.is_empty()
+                            && ti(Task::WAIT_MODE, 0) == 1
+                            && task
+                                .get_property(Task::WAIT_TIME)
+                                .and_then(GobProperty::value_f32)
+                                == Some(0.0);
                         let duration = tf(Task::EXPT_TIME, 0.0).max(0.0);
                         let effect = task
                             .get_property(Task::MOVE_SELF_ROT_EFFECT_NAME)
@@ -346,6 +354,10 @@ impl ObjectObstacle {
                     .or_else(|| property.value_f32().map(|value| value as i32))
             })
             .unwrap_or(1);
+
+        let projectile_task_phase = (single_projectile_task
+            && matches!(tasks.as_slice(), [ObstacleTask::MoveAndSelfRot { .. }]))
+        .then_some(TaskPhase::Waiting);
 
         Some(RefCell::new(Self {
             self_visible,
@@ -387,6 +399,7 @@ impl ObjectObstacle {
             launch_countdown: None,
             motion_effect: None,
             motion_effect_changed: false,
+            projectile_task_phase,
             touching: false,
             active_thrust: 0.0,
             thrust_dir: Vec3::new(0.0, 0.0, 0.0),
@@ -422,7 +435,11 @@ impl ObjectObstacle {
         self.rolling_back = false;
         self.task_index = 0;
         self.saved_starts.clear();
-        self.begin_current_task(entity);
+        if let Some(phase) = &mut self.projectile_task_phase {
+            *phase = TaskPhase::Waiting;
+        } else {
+            self.begin_current_task(entity);
+        }
         true
     }
 
@@ -589,6 +606,19 @@ impl ObjectObstacle {
             return linked_touches;
         }
 
+        match self.projectile_task_phase {
+            Some(TaskPhase::Waiting) => {
+                self.projectile_task_phase = Some(TaskPhase::Running);
+                self.begin_current_task(entity);
+                return linked_touches;
+            }
+            Some(TaskPhase::Finished) => {
+                self.finish_group();
+                return linked_touches;
+            }
+            Some(TaskPhase::Running) | None => {}
+        }
+
         if self.rolling_back {
             self.advance_rollback(entity, delta_sec);
             return linked_touches;
@@ -676,6 +706,11 @@ impl ObjectObstacle {
                         apply_self_rotation(&mut transform, speed_deg, step);
                     }
                     if finished {
+                        if let Some(phase) = &mut self.projectile_task_phase {
+                            *phase = TaskPhase::Finished;
+                            self.set_motion_effect(None);
+                            break;
+                        }
                         self.advance_to_next_task(entity);
                     } else {
                         break;
@@ -1021,6 +1056,54 @@ mod tests {
     }
 
     #[test]
+    fn authored_projectile_starts_and_settles_on_separate_scans() {
+        let task = GobObject {
+            name: "PAL4-GOMTask-[ 0 ]".to_owned(),
+            prop_count: 8,
+            properties: vec![
+                prop_i32(Task::TYPE, 22),
+                prop_i32(Task::WAIT_MODE, 1),
+                prop_f32(Task::WAIT_TIME, 0.0),
+                prop_i32(Task::MOVE_SELF_ROT_DIRECT, 1),
+                prop_f32(Task::MOVE_SELF_ROT_DIRECT_DIST, 100.0),
+                prop_f32(Task::EXPT_TIME, 1.0),
+                prop_str(Task::MOVE_SELF_ROT_EFFECT_NAME, "H_168"),
+                prop_i32(Task::MOVE_SELF_ROT_EFFECT_TIME, -1),
+            ],
+        };
+        let entry = sample_obstacle_entry(vec![GobProperty::GobPropertyObjectArray(
+            GobPropertyObjectArray(vec![task]),
+        )]);
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        obstacle.research_remaining = 2;
+        let entity = CoreEntity::create("proj".to_owned(), true);
+        let random = Pal4CrtRandom::new();
+        assert!(obstacle.start(&entity, &random));
+        assert_eq!(obstacle.motion_effect(), (false, None));
+
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0.0, 0.0, 10.0));
+        obstacle.advance_tasks(&entity, 2.0, &random);
+        assert_eq!(entity.transform().borrow().position().z, 10.0);
+        assert_eq!(obstacle.motion_effect(), (true, Some("H_168")));
+
+        obstacle.advance_tasks(&entity, 0.5, &random);
+        assert_eq!(entity.transform().borrow().position().z, 60.0);
+        obstacle.advance_tasks(&entity, 0.5, &random);
+        assert_eq!(entity.transform().borrow().position().z, 110.0);
+        assert_eq!(obstacle.motion_effect(), (true, None));
+        assert!(!obstacle.start(&entity, &random));
+
+        obstacle.advance_tasks(&entity, 0.5, &random);
+        assert!(obstacle.start(&entity, &random));
+        assert_eq!(obstacle.motion_effect(), (false, None));
+    }
+
+    #[test]
     fn task22_can_reach_its_endpoint_before_the_unrounded_clock_finishes() {
         let entry = sample_obstacle_entry(vec![]);
         let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
@@ -1203,6 +1286,7 @@ mod tests {
         let mut total = 0usize;
         let mut launch_effects = 0;
         let mut motion_effects = 0;
+        let mut single_projectiles = 0;
         let mut saw_cookie_launcher = false;
         let mut saw_wait = false;
         let random = Pal4CrtRandom::new();
@@ -1229,6 +1313,10 @@ mod tests {
                     if let ObstacleTask::MoveAndSelfRot { effect: Some(effect), .. } = task {
                         assert_eq!(effect, "H_168");
                         motion_effects += 1;
+                    }
+                    if obstacle.projectile_task_phase.is_some() {
+                        assert!(matches!(scene, "M17"), "{scene}/{block}/{name}");
+                        single_projectiles += 1;
                     }
                 }
                 *random.state() = 0x1234_5678;
@@ -1268,6 +1356,7 @@ mod tests {
         assert_eq!(total, 237);
         assert_eq!(launch_effects, 20);
         assert_eq!(motion_effects, 20);
+        assert_eq!(single_projectiles, 20);
         assert!(saw_cookie_launcher);
         assert!(saw_wait);
     }
