@@ -8830,6 +8830,9 @@ AMF prefix (`0x005574ec..0x00557518`). Its presentation cue uses the
 matching animation owner, not another attack's marker. A timer remains
 as a fallback for missing or interrupted playback; simulation damage
 is still resolved before the presentation cue.
+The primary physical knockout follows that same cue: it starts the
+defeat pose and final-hit effect after the hit reaction, while simulation
+and reserve entry still run once, synchronously.
 `EndAttack` schedules the counter through the physical attack pipeline
 (`0x005643e6..0x00564591`). The counter summary adds the counter label;
 it does not restart that attack's animation or queue a second impact.

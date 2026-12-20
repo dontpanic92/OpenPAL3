@@ -949,6 +949,8 @@ pub enum CombatEvent {
     CombatantDefeated {
         id: CombatantId,
         by: Option<CombatantId>,
+        /// The primary physical hit is presented by the following `AttackPerformed`.
+        attack_impact: bool,
     },
     MidBattleDialogue {
         speaker: String,

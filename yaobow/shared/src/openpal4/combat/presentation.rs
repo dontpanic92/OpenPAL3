@@ -1266,6 +1266,7 @@ impl CombatPresentation {
         let mut last_offensive_item_target_ef: Option<(&'static str, &'static str)> = None;
         let mut last_offensive_item_hit_targets: Vec<CombatantId> = Vec::new();
         let mut attack_hp_target = None;
+        let mut attack_knockout = None;
         let mut impact_span = None;
         for (index, ev) in events.iter().enumerate() {
             let impact_target = impact_span
@@ -1437,6 +1438,15 @@ impl CombatPresentation {
                             authored_eft,
                             screen_flash,
                             sfx_candidates: sfx,
+                            ..Default::default()
+                        });
+                    }
+                    if attack_knockout.take() == Some(effective_target) {
+                        self.pending_hit_cues.push(PendingHitCue {
+                            delay_sec: hit_delay,
+                            attack_impact: Some(owner.slots),
+                            target_id: effective_target,
+                            knockout: true,
                             ..Default::default()
                         });
                     }
@@ -2100,7 +2110,9 @@ impl CombatPresentation {
                         self.play_sfx_first(&["WA06"]);
                     }
                 }
-                CombatEvent::CombatantDefeated { id, .. } => {
+                CombatEvent::CombatantDefeated {
+                    id, attack_impact, ..
+                } => {
                     self.pending_hit_cues
                         .retain(|cue| cue.target_id != *id || cue.status_change.is_none());
                     if cast_impact.is_some() {
@@ -2111,6 +2123,8 @@ impl CombatPresentation {
                             knockout: true,
                             ..Default::default()
                         });
+                    } else if *attack_impact {
+                        attack_knockout = Some(*id);
                     } else {
                         self.present_knockout(*id, sim);
                     }
@@ -6491,6 +6505,74 @@ mod tests {
         publish(10.0);
         pres.update(0.0, false, &sim);
         assert_eq!(pres.popups.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn lethal_physical_marker_starts_final_hit_without_reentering_reserve() {
+        use super::super::{
+            catalog::MonsterDefinition,
+            state::{BattlePhase, CombatCommand},
+        };
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            id: 101,
+            model: "101".into(),
+            eff_final_hit: "CA43".into(),
+            ..Default::default()
+        };
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(def.id, def.clone());
+        let catalog = Rc::new(catalog);
+        let mut attacker = Combatant::from_monster(0, 0, &def, 0.0);
+        attacker.side = CombatSide::Player;
+        attacker.hp = 100;
+        attacker.stats.max_hp = 100;
+        attacker.stats.physical = 500;
+        attacker.stats.additional_hitting = 10.0;
+        let mut target = Combatant::from_monster(1, 0, &def, 0.0);
+        target.hp = 1;
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            catalog.clone(),
+            vec![attacker, target],
+            Default::default(),
+        );
+        sim.reserve_enemies.push_back(def.id);
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        pres.actors.get_mut(&0).unwrap().ranged_weapon = true;
+
+        let events = sim
+            .submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        assert!(sim.combatant(1).is_none());
+        assert!(sim.combatant(2).is_some());
+        pres.on_events(&events, &sim, &catalog);
+        assert!(pres.actors.contains_key(&2));
+
+        let marker = pres.amf_atk_tick(0, "Z03").unwrap();
+        let model = pres.actors[&0].entity.clone();
+        let publish = |dt| {
+            model
+                .inner::<CoreEntity>()
+                .publish_animation_before_scene(dt)
+        };
+        publish(marker * 0.5);
+        pres.update(0.0, false, &sim);
+        assert!(!pres.actors[&1].dead);
+        assert!(pres.actors[&1].entity.visible());
+        assert!(pres.actors[&1].final_hit.is_none());
+
+        publish(marker * 0.6);
+        pres.update(0.0, false, &sim);
+        assert!(pres.actors[&1].dead);
+        assert!(pres.actors[&1].final_hit.is_some());
+        assert!(pres.actors.contains_key(&2));
+        assert_eq!(sim.defeated_monsters.len(), 1);
     }
 
     #[test]

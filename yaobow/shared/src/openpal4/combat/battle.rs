@@ -2504,6 +2504,7 @@ impl BattleSimulation {
             events.push(CombatEvent::CombatantDefeated {
                 id: target_id,
                 by: attacker_id,
+                attack_impact,
             });
             if side == CombatSide::Enemy {
                 // The knockout subscriber enters the reserve before returning
@@ -3313,7 +3314,11 @@ mod tests {
                     skill_id: 20,
                     ..
                 },
-                CombatEvent::CombatantDefeated { id: 0, by: None },
+                CombatEvent::CombatantDefeated {
+                    id: 0,
+                    by: None,
+                    attack_impact: false,
+                },
             ]
         ));
         let c = sim.combatant_mut(0).unwrap();
@@ -3781,11 +3786,14 @@ mod tests {
         let events = sim.run_quick_combat(2);
         assert_eq!(sim.outcome(), BattleOutcome::Victory);
         assert_eq!(sim.combatant(1).unwrap().hp, 0);
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 1, by: Some(0) }))
-        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CombatEvent::CombatantDefeated {
+                id: 1,
+                by: Some(0),
+                ..
+            }
+        )));
         assert!(events.iter().any(|e| matches!(
             e,
             CombatEvent::BattleEnded {
@@ -6257,7 +6265,7 @@ mod tests {
         let defeat = events.iter().position(|event| {
             matches!(
                 event,
-                CombatEvent::CombatantDefeated { id, .. } if *id == slot2_enemy_id
+                CombatEvent::CombatantDefeated { id, attack_impact: true, .. } if *id == slot2_enemy_id
             )
         });
         let entry = events.iter().position(|event| matches!(
