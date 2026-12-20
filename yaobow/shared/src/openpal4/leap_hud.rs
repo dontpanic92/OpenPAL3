@@ -100,6 +100,14 @@ fn charge_cover(mut rect: Rect, charge: f32) -> Rect {
 }
 
 pub(super) fn project_hint(camera: &Camera, point: Vec3) -> Option<[f32; 2]> {
+    let screen = project_field_point(camera, point)?;
+    screen
+        .iter()
+        .all(|v| (0. ..=1.).contains(v))
+        .then_some(screen)
+}
+
+pub(super) fn project_field_point(camera: &Camera, point: Vec3) -> Option<[f32; 2]> {
     let view = Mat44::inversed(camera.transform().matrix());
     let point = Vec3::crossed_mat(&point, &view);
     let projection = camera.projection_matrix();
@@ -111,15 +119,20 @@ pub(super) fn project_hint(camera: &Camera, point: Vec3) -> Option<[f32; 2]> {
         return None;
     }
     let screen = [0.5 + 0.5 * clip(0) / w, 0.5 - 0.5 * clip(1) / w];
-    screen
-        .iter()
-        .all(|v| (0. ..=1.).contains(v))
-        .then_some(screen)
+    screen.iter().all(|v| v.is_finite()).then_some(screen)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_labels_can_project_just_outside_the_viewport() {
+        let camera = Camera::new();
+        let point = Vec3::new(100., 0., -100.);
+        assert!(project_field_point(&camera, point).unwrap()[0] > 1.);
+        assert!(project_hint(&camera, point).is_none());
+    }
 
     #[test]
     fn hint_follows_camera_projection_without_mirroring_points_behind_it() {

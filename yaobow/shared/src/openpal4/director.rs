@@ -1256,6 +1256,9 @@ impl IUiLayerImpl for OpenPAL4Director {
         {
             let vm = self.vm.borrow();
             let session = vm.vm_context.session();
+            if session.menu_tab().is_none() {
+                vm.vm_context.draw_obstacle_damage_labels(&ui);
+            }
             if session.world_map_open() {
                 self.rendered_clean_frame.set(false);
                 super::native_dialog::draw_world_map(

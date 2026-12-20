@@ -255,8 +255,8 @@ impl CombatPopup {
 }
 
 #[derive(Debug, Clone)]
-struct NumberPulse {
-    scale: f32,
+pub(in crate::openpal4) struct NumberPulse {
+    pub(in crate::openpal4) scale: f32,
     phase: f32,
 }
 
@@ -270,7 +270,7 @@ impl Default for NumberPulse {
 }
 
 impl NumberPulse {
-    fn advance(&mut self, dt: f32) {
+    pub(in crate::openpal4) fn advance(&mut self, dt: f32) {
         if self.phase >= 0.0 {
             let elapsed = self.phase as f64 + dt as f64;
             self.scale = dt.mul_add(5.0, self.scale);

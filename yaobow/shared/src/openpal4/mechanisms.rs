@@ -2292,11 +2292,14 @@ impl ScriptVm<Pal4VmContext> {
                         game.apply_obstacle_slow(effect.eff_time);
                     }
                 } else {
-                    let session_handle = app.session_handle();
-                    let mut session = session_handle.borrow_mut();
-                    let player = session.state_mut().player_mut(leader);
-                    app.obstacle_damage
-                        .trigger(effect, &mut player.hp, player.max_hp);
+                    let damage = {
+                        let session_handle = app.session_handle();
+                        let mut session = session_handle.borrow_mut();
+                        let player = session.state_mut().player_mut(leader);
+                        app.obstacle_damage
+                            .trigger(effect, &mut player.hp, player.max_hp)
+                    };
+                    app.record_obstacle_damage_label(leader, damage);
                 }
             }
             if let (Some(game), Some(step)) = (game, thrust) {
@@ -2331,12 +2334,20 @@ impl ScriptVm<Pal4VmContext> {
         });
 
         let app = self.vm_context_mut();
+        // The party updates labels after the GOBs but before the controller's DoT scan.
+        if valid_world_delta && sound_delta_sec.is_finite() && sound_delta_sec >= 0. {
+            app.obstacle_damage_labels
+                .retain_mut(|label| label.advance(sound_delta_sec));
+        }
         if valid_world_delta && !app.player_controller_inactive() {
-            let session_handle = app.session_handle();
-            let mut session = session_handle.borrow_mut();
-            let player = session.state_mut().player_mut(leader);
-            app.obstacle_damage
-                .advance(delta_sec, &mut player.hp, player.max_hp);
+            let damage = {
+                let session_handle = app.session_handle();
+                let mut session = session_handle.borrow_mut();
+                let player = session.state_mut().player_mut(leader);
+                app.obstacle_damage
+                    .advance(delta_sec, &mut player.hp, player.max_hp)
+            };
+            app.record_obstacle_damage_label(leader, damage);
         }
     }
 }

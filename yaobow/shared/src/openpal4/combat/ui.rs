@@ -215,6 +215,26 @@ impl Drop for CombatChromeAtlas {
 }
 
 impl CombatChromeAtlas {
+    pub(in crate::openpal4) fn load_role_damage_font(
+        vfs: &MiniFs,
+        cache: &Rc<RefCell<ImguiTextureCache>>,
+    ) -> Option<Self> {
+        Self::load_path(vfs, cache, "/gamedata/ui/fonts/RoleHpDec.imageset")
+    }
+
+    pub(in crate::openpal4) fn draw_role_damage_number(
+        &self,
+        ui: &ComRc<IUiHost>,
+        damage: i32,
+        center: (f32, f32),
+        viewport: (f32, f32),
+        scale: f32,
+    ) {
+        let digits = (-damage).to_string();
+        let cell = centered_number_cell(&digits, center, viewport, scale);
+        self.draw_bitmap_digits(ui, &digits, cell, cell.w, 1.);
+    }
+
     fn load(vfs: &MiniFs, cache: &Rc<RefCell<ImguiTextureCache>>) -> Option<Self> {
         Self::load_path(vfs, cache, "/gamedata/ui/imagesets/duihuakuang_0.imageset")
     }
@@ -548,7 +568,7 @@ impl CombatHudState {
         }
         if self.role_hp_dec.is_none() {
             self.role_hp_dec =
-                CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/fonts/RoleHpDec.imageset");
+                CombatChromeAtlas::load_role_damage_font(vfs, cache);
         }
         if self.hp_inc.is_none() {
             self.hp_inc =

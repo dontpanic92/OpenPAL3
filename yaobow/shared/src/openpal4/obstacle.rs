@@ -120,7 +120,7 @@ struct ObstacleDot {
 }
 
 impl ObstacleDamageState {
-    /// Applies a newly triggered obstacle effect and returns any immediate HP loss.
+    /// Applies a newly triggered obstacle effect and returns the displayed damage.
     pub(crate) fn trigger(&mut self, spec: ObstacleEffectSpec, hp: &mut i32, max_hp: i32) -> i32 {
         match spec.eff_type {
             1 => apply_obstacle_damage(hp, max_hp, spec.eff_hurt),
@@ -141,7 +141,7 @@ impl ObstacleDamageState {
         }
     }
 
-    /// Advances active DoT and returns any HP loss this tick.
+    /// Advances active DoT and returns the displayed damage for this tick.
     pub(crate) fn advance(&mut self, delta_sec: f32, hp: &mut i32, max_hp: i32) -> i32 {
         if !delta_sec.is_finite() || delta_sec < 0.0 {
             return 0;
@@ -184,9 +184,42 @@ pub(crate) fn apply_obstacle_damage(hp: &mut i32, max_hp: i32, hurt_pct: f32) ->
         0
     };
     let dmg = raw.max(1);
-    let before = *hp;
     *hp = (*hp - dmg).max(1);
-    before - *hp
+    dmg
+}
+
+pub(super) struct ObstacleDamageLabel {
+    pub(super) damage: i32,
+    pub(super) anchor: [f32; 2],
+    pub(super) rise: f32,
+    elapsed: f32,
+    pulse: super::combat::presentation::NumberPulse,
+}
+
+impl ObstacleDamageLabel {
+    pub(super) fn new(damage: i32, anchor: [f32; 2]) -> Self {
+        Self {
+            damage,
+            anchor,
+            rise: 0.,
+            elapsed: 0.,
+            pulse: Default::default(),
+        }
+    }
+
+    pub(super) fn scale(&self) -> f32 {
+        self.pulse.scale
+    }
+
+    pub(super) fn advance(&mut self, dt: f32) -> bool {
+        self.elapsed += dt;
+        if self.elapsed >= 0.5 {
+            return false;
+        }
+        self.rise = dt.mul_add(80., self.rise);
+        self.pulse.advance(dt);
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -1201,11 +1234,27 @@ mod tests {
         assert_eq!(hp, 80);
 
         let mut low_hp = 5;
-        assert_eq!(apply_obstacle_damage(&mut low_hp, 200, 10.0), 4);
+        assert_eq!(apply_obstacle_damage(&mut low_hp, 200, 10.0), 19);
         assert_eq!(low_hp, 1, "obstacle damage never kills leader");
 
         assert_eq!(apply_obstacle_damage(&mut low_hp, 200, 10.0), 0);
         assert_eq!(low_hp, 1);
+    }
+
+    #[test]
+    fn obstacle_damage_label_rises_from_impact_and_retires_at_half_a_second() {
+        let mut label = ObstacleDamageLabel::new(19, [0.25, 0.5]);
+        for frame in 1..8 {
+            assert!(label.advance(1. / 16.));
+            assert_eq!(label.anchor, [0.25, 0.5]);
+            assert_eq!(label.rise, frame as f32 * 5.);
+            if frame == 2 {
+                assert_eq!(label.scale(), 1.625);
+            } else if frame >= 4 {
+                assert_eq!(label.scale(), 1.);
+            }
+        }
+        assert!(!label.advance(1. / 16.));
     }
 
     #[test]

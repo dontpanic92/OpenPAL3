@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, Ref, RefCell, RefMut},
+    cell::{Cell, OnceCell, Ref, RefCell, RefMut},
     collections::HashMap,
     rc::Rc,
 };
@@ -205,6 +205,8 @@ pub struct Pal4VmContext {
     player_blends: HashMap<usize, PlayerBlend>,
     pub(super) object_blends: Vec<super::object_blend::ObjectBlend>,
     pub(super) obstacle_damage: super::obstacle::ObstacleDamageState,
+    pub(super) obstacle_damage_labels: Vec<super::obstacle::ObstacleDamageLabel>,
+    obstacle_damage_font: OnceCell<Option<super::combat::ui::CombatChromeAtlas>>,
 }
 
 struct PlayerBlend {
@@ -396,6 +398,8 @@ impl Pal4VmContext {
             player_blends: HashMap::new(),
             object_blends: vec![],
             obstacle_damage: super::obstacle::ObstacleDamageState::default(),
+            obstacle_damage_labels: Vec::new(),
+            obstacle_damage_font: OnceCell::new(),
         }
     }
 
@@ -1262,22 +1266,62 @@ impl Pal4VmContext {
         let leader = self.map_player(-1);
         let (grounded, charge) = game.leaps[leader].borrow().hud_preview();
         let hint = if grounded && game.leap_zone_contact(leader) {
-            let player = scene.get_player(leader);
-            let metadata = scene.get_player_metadata(leader);
-            self.loader
-                .actor_local_bounds(metadata.actor_name())
-                .and_then(|(_, max)| {
-                    let anchor = Vec3::new(
-                        player.position_x(),
-                        player.position_y() + max.y + 20.,
-                        player.position_z(),
-                    );
-                    super::leap_hud::project_hint(&scene.scene.camera(), anchor)
-                })
+            self.player_head_anchor(&scene, leader)
+                .and_then(|anchor| super::leap_hud::project_hint(&scene.scene.camera(), anchor))
         } else {
             None
         };
         super::leap_hud::LeapHudState { hint, charge }
+    }
+
+    fn player_head_anchor(&self, scene: &Pal4Scene, player_id: usize) -> Option<Vec3> {
+        let metadata = scene.get_player_metadata(player_id);
+        let (_, max) = self.loader.actor_local_bounds(metadata.actor_name())?;
+        let player = scene.get_player(player_id);
+        Some(Vec3::new(
+            player.position_x(),
+            player.position_y() + max.y + 20.,
+            player.position_z(),
+        ))
+    }
+
+    pub(super) fn record_obstacle_damage_label(&mut self, leader: usize, damage: i32) {
+        if damage <= 0 {
+            return;
+        }
+        let scene = self.scene.borrow();
+        if let Some(anchor) = self
+            .player_head_anchor(&scene, leader)
+            .and_then(|point| super::leap_hud::project_field_point(&scene.scene.camera(), point))
+        {
+            self.obstacle_damage_labels
+                .push(super::obstacle::ObstacleDamageLabel::new(damage, anchor));
+        }
+    }
+
+    pub(super) fn draw_obstacle_damage_labels(&self, ui: &ComRc<radiance::comdef::IUiHost>) {
+        if self.obstacle_damage_labels.is_empty() {
+            return;
+        }
+        let Some(cache) = self.session.borrow().texture_cache() else {
+            return;
+        };
+        let Some(font) = self.obstacle_damage_font.get_or_init(|| {
+            super::combat::ui::CombatChromeAtlas::load_role_damage_font(self.loader.vfs(), &cache)
+        }) else {
+            return;
+        };
+        let viewport = (ui.display_size_x() as f32, ui.display_size_y() as f32);
+        if viewport.0 <= 0. || viewport.1 <= 0. {
+            return;
+        }
+        for label in &self.obstacle_damage_labels {
+            let center = (
+                label.anchor[0] * viewport.0,
+                (label.anchor[1] - label.rise / 600.) * viewport.1,
+            );
+            font.draw_role_damage_number(ui, label.damage, center, viewport, label.scale());
+        }
     }
 
     pub(super) fn reset_leap(&mut self) {
@@ -1782,6 +1826,7 @@ impl Pal4VmContext {
 
     fn clear_obstacle_status(&mut self) {
         self.obstacle_damage.clear();
+        self.obstacle_damage_labels.clear();
         if let Some(game) = self.scene.borrow().game_context.as_ref() {
             game.inner::<super::game_context::Pal4GameContext>()
                 .clear_obstacle_slow();
@@ -3592,6 +3637,11 @@ mod tests {
                 name: Obstacle::EFF_TYPE.into(),
                 value: 1,
             }),
+            GobProperty::GobPropertyF32(GobPropertyF32 {
+                ty: 2,
+                name: Obstacle::EFF_HURT.into(),
+                value: 10.,
+            }),
         ];
 
         let entity = CoreEntity::create("obstacle".into(), true);
@@ -3613,6 +3663,16 @@ mod tests {
         let mut platform = Platform::new();
         let input = CoreInputEngine::new(&mut platform);
         let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
+        let metadata = scene.get_player_metadata(0);
+        loader
+            .load_actor("leader", metadata.actor_name(), None)
+            .unwrap();
+        let (_, bounds) = loader.actor_local_bounds(metadata.actor_name()).unwrap();
+        scene
+            .scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(10., 79.999 + bounds.y + 20., 100.));
         let session = Rc::new(RefCell::new(Pal4Session::new()));
         let mut observed_hp = Vec::new();
         for name in ["a-probe", "z-probe"] {
@@ -3654,7 +3714,7 @@ mod tests {
             state.set_player_locked(false);
             let leader = state.player_mut(0);
             leader.hp = 10;
-            leader.max_hp = 10;
+            leader.max_hp = 200;
         }
         let camera_input = Rc::new(Cell::new(false));
         session.borrow().bind_camera_input(&camera_input);
@@ -3662,7 +3722,7 @@ mod tests {
             (80., false, 10),
             (-80., false, 10),
             (79.999, true, 10),
-            (79.999, false, 9),
+            (79.999, false, 1),
         ] {
             camera_input.set(camera_owned);
             player
@@ -3677,7 +3737,24 @@ mod tests {
                 expected_hp,
                 "damage is visible at the next GOB"
             );
+            let labels = &vm.vm_context().obstacle_damage_labels;
+            if expected_hp == 1 {
+                assert_eq!(labels.len(), 1);
+                assert_eq!(labels[0].damage, 19);
+                assert_eq!(labels[0].anchor, [0.5, 0.5]);
+            } else {
+                assert!(labels.is_empty());
+            }
         }
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 0.));
+        vm.tick_world_gobs(0., 0.125, 0., false);
+        let labels = &vm.vm_context().obstacle_damage_labels;
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].anchor, [0.5, 0.5]);
+        assert_eq!(labels[0].rise, 10.);
     }
 
     #[test]
