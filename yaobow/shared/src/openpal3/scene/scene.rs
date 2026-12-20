@@ -2820,7 +2820,6 @@ impl ScnScene {
         &self.scn_name
     }
 
-    #[cfg(test)]
     pub(crate) fn scn_roles(&self) -> &[crate::openpal3::loaders::scn_loader::ScnRole] {
         &self.scn_file.roles
     }

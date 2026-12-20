@@ -771,6 +771,8 @@ impl IDirectorImpl for AdventureDirector {
             match action {
                 0 => props.sce_vm.state_mut().enter_hockshop_sale(),
                 1 => props.sce_vm.state_mut().enter_hockshop_buy(),
+                2 => props.sce_vm.state_mut().enter_hockshop_melon(),
+                3 => props.sce_vm.state_mut().enter_hockshop_dealin(),
                 4 => { props.sce_vm.state_mut().enter_hockshop_investment(); }
                 100..=107 => props.sce_vm.state_mut().select_hockshop_list(action - 100),
                 200 => { props.sce_vm.state_mut().sell_hockshop_item(); }
@@ -778,6 +780,7 @@ impl IDirectorImpl for AdventureDirector {
                 303 => { props.sce_vm.state_mut().confirm_hockshop_investment(); }
                 304 => props.sce_vm.state_mut().cancel_hockshop_investment(),
                 400 => { props.sce_vm.state_mut().buy_hockshop_item(); }
+                500..=503 => props.sce_vm.state_mut().select_hockshop_strategy(action - 500),
                 _ => {}
             }
             if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {
@@ -893,6 +896,13 @@ impl AdventureDirectorProps {
                 if proc > 0 { self.sce_vm.call_proc(proc as u32); }
             }
             Err(error) => log::warn!("PAL3 Row stage update failed: {error:#}"),
+        }
+        if self.row.is_none() { return true; }
+        if let Some((count, palette, owner)) = self.row.as_mut().unwrap().poll_encounter() {
+            match self.sce_vm.global_state_mut().request_ordinary_encounter(count, palette, crate::openpal3::combat::encounters::EncounterApproach::Normal, owner) {
+                Ok(_) => { self.update_combat_trial(0.); }
+                Err(error) => log::warn!("PAL3 Row encounter failed: {error:?}"),
+            }
         }
         self.sce_vm.state().render_row_hp(self.row.as_ref().unwrap().hp());
         true
@@ -1955,6 +1965,7 @@ impl AdventureDirectorProps {
     }
 
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        if self.row.is_some() && self.update_combat_trial(delta_sec) { return None; }
         if self.update_row(delta_sec) {
             self.sce_vm.update(delta_sec);
             return None;

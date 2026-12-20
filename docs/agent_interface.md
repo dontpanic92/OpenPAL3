@@ -714,6 +714,9 @@ and derives the native E/D/C/B/A grade thresholds. The dividend formula is
 also implemented. Buy now unlocks at D and above, samples unique native item
 categories with level/strategy weights and the shipped `source.txt`
 exclusions, applies `BuyDiscount`, and purchases selected items for money.
+DealIn now selects the four shipped HSL strategies and regenerates Buy stock
+when changed; MelonCutting previews the native dividend formula and profit
+without claiming an unverified payout cadence.
 The parent children and dedicated opcode 103 operand/gameplay are not wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait on their corresponding visual entry
@@ -795,7 +798,9 @@ M04/M05 stage scenes and NAV grids, advances on grid flag 3, and exits on flag
 5. Its native NAV clearance and four ship corners gate collision, with signed
 recovery. Row now applies native 83–116 collision damage, 2-second cooldown,
 1000 HP, and retry at the entry stage; the host HUD shows the native `hp/1000`
-format. Remaining local screen work is bounded: PAL3 Row's obstacles, HockShop
+format. Row obstacle roles now trigger native ordinary encounters from their
+shipped palettes and captured role ownership. Remaining local screen work is
+bounded: HockShop
 Buy/MelonCutting/DealIn/Rest/Exhibit, PAL3A handbook
 record data, and Encampment's exact wheel/confirmation geometry. The combat
 ledger also retains the unverified scripted phase-4 handoff and unsupported

@@ -7,7 +7,12 @@ use radiance::{
     math::Vec3,
 };
 
-use super::{asset_manager::AssetManager, loaders::nav_loader::NavMap};
+use super::{
+    asset_manager::AssetManager,
+    comdef::IScnSceneComponent,
+    loaders::nav_loader::NavMap,
+    scene::{EncounterRoleOwner, RoleController, ScnScene},
+};
 
 pub(crate) struct RowArena {
     scene: ComRc<IScene>,
@@ -21,6 +26,7 @@ pub(crate) struct RowArena {
     collision: f32,
     health: RowHealth,
     entry_stage: i32,
+    contacted: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -188,6 +194,10 @@ fn recover_collision(collision: &mut f32, position: &mut Vec3, dt: f32) {
     }
 }
 
+fn row_role_contact(ship: &Vec3, half_z: f32, role: &Vec3, radius: f32) -> bool {
+    ((ship.x - role.x).hypot(ship.z - role.z) - half_z).abs() < radius
+}
+
 fn load_stage(assets: &Rc<AssetManager>, stage: i32) -> anyhow::Result<(ComRc<IScene>, NavMap)> {
     let (cpk, name) = stage_assets(stage);
     let grid = assets
@@ -196,7 +206,7 @@ fn load_stage(assets: &Rc<AssetManager>, stage: i32) -> anyhow::Result<(ComRc<IS
         .into_iter()
         .next()
         .ok_or_else(|| anyhow::anyhow!("Row {cpk}/{name} has no navigation grid"))?;
-    let scene = assets.load_scn_deferred(cpk, name);
+    let scene = assets.load_scn(cpk, name);
     Ok((scene, grid))
 }
 
@@ -255,11 +265,61 @@ impl RowArena {
             collision: 0.,
             health: RowHealth::default(),
             entry_stage: stage,
+            contacted: None,
         })
     }
 
     pub(crate) fn hp(&self) -> i32 {
         self.health.hp
+    }
+
+    pub(crate) fn poll_encounter(&mut self) -> Option<(u8, [u32; 3], EncounterRoleOwner)> {
+        if self.health.hp == 0 {
+            return None;
+        }
+        let component = self
+            .scene
+            .get_component(IScnSceneComponent::uuid())?
+            .query_interface::<IScnSceneComponent>()?;
+        let scn = component.inner::<ScnScene>();
+        for (ordinal, role) in scn.scn_roles().iter().enumerate() {
+            if role.b1 != 2 {
+                continue;
+            }
+            let count = (role.path_mode & 0xff) as u8;
+            let palette = [role.dw74, role.dw78, role.dw7c];
+            if count == 0 || palette == [0; 3] {
+                continue;
+            }
+            let Some(entity) = scn.get_role_entity(i32::from(role.index)) else {
+                continue;
+            };
+            let Some(controller) = RoleController::get_role_controller(entity.clone()) else {
+                continue;
+            };
+            let controller = controller.inner::<RoleController>();
+            if !controller.is_active() {
+                continue;
+            }
+            let position = entity.transform().borrow().position();
+            if !row_role_contact(
+                &self.motion.position,
+                self.half_size.1,
+                &position,
+                controller.encounter_radius(),
+            ) {
+                continue;
+            }
+            if self.contacted == Some(ordinal) {
+                return None;
+            }
+            let owner = scn.capture_encounter_owner(ordinal)?;
+            controller.idle();
+            self.contacted = Some(ordinal);
+            return Some((count, palette, owner));
+        }
+        self.contacted = None;
+        None
     }
 
     pub(crate) fn retry(
@@ -295,6 +355,7 @@ impl RowArena {
             .look_at(&self.motion.position);
         self.collision = 0.;
         self.health = RowHealth::default();
+        self.contacted = None;
         Ok(())
     }
 
@@ -326,6 +387,7 @@ impl RowArena {
                 recover_collision(&mut self.collision, &mut self.motion.position, dt);
             } else {
                 self.collision = 0.;
+                self.contacted = None;
             }
         }
         self.health.update(
@@ -505,6 +567,23 @@ mod tests {
     }
 
     #[test]
+    fn native_row_role_contact_uses_ship_half_extent() {
+        let ship = Vec3::new(100., 0., 200.);
+        assert!(row_role_contact(
+            &ship,
+            20.,
+            &Vec3::new(100., 0., 220.),
+            12.
+        ));
+        assert!(!row_role_contact(
+            &ship,
+            20.,
+            &Vec3::new(100., 0., 232.),
+            12.
+        ));
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_row_enters_and_restores_adventure() {
         let assets = Rc::new(AssetManager::new_for_game(
@@ -540,6 +619,20 @@ mod tests {
             Some(false)
         );
         assert!(arena.half_size.0 > 0. && arena.half_size.1 > 0.);
+        assert!(arena.poll_encounter().is_none());
+        let component = arena
+            .scene
+            .get_component(IScnSceneComponent::uuid())
+            .unwrap()
+            .query_interface::<IScnSceneComponent>()
+            .unwrap();
+        let scn = component.inner::<ScnScene>();
+        let role = &scn.scn_roles()[0];
+        arena.motion.position = Vec3::new(role.position_x, 0., role.position_z + arena.half_size.1);
+        let trigger = arena.poll_encounter().unwrap();
+        assert_eq!(trigger.0, 5);
+        assert_eq!(trigger.1, [7314, 7315, 0]);
+        assert!(arena.poll_encounter().is_none());
         arena.motion.position = position_for_flag(&arena.grid, 3);
         assert!(!arena.update(&assets, &scenes, 0., false, false).unwrap());
         assert_eq!(arena.stage, 2);
