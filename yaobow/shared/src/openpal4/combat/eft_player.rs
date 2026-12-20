@@ -13379,12 +13379,14 @@ mod tests {
         enum ScriptState {
             Missing,
             Malformed,
+            WrongRoot,
             Valid,
         }
 
         struct GatedEftStore {
             state: Rc<Cell<ScriptState>>,
             malformed: RamFs,
+            wrong_root: RamFs,
             valid: RamFs,
         }
 
@@ -13395,6 +13397,7 @@ mod tests {
                 match self.state.get() {
                     ScriptState::Missing => Err(std::io::ErrorKind::NotFound.into()),
                     ScriptState::Malformed => self.malformed.open_path(path),
+                    ScriptState::WrongRoot => self.wrong_root.open_path(path),
                     ScriptState::Valid => self.valid.open_path(path),
                 }
             }
@@ -13406,7 +13409,14 @@ mod tests {
 
         let script = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect/script/TX2.eft");
-        let bytes = std::fs::read(script).unwrap();
+        let mut bytes = std::fs::read(script).unwrap();
+        assert_eq!(&bytes[12..18], b"Effect");
+        let mut wrong_bytes = bytes.clone();
+        wrong_bytes[12..18].copy_from_slice(b"Object");
+        let mut wrong_root = RamFs::new();
+        wrong_root.touch("TX2.eft", wrong_bytes);
+        wrong_root.touch("tx2.eft", bytes.clone());
+        bytes[12..18].copy_from_slice(b"eFfEcT");
         let mut valid = RamFs::new();
         valid.touch("TX2.eft", bytes.clone());
         let mut malformed = RamFs::new();
@@ -13418,13 +13428,18 @@ mod tests {
             GatedEftStore {
                 state: state.clone(),
                 malformed,
+                wrong_root,
                 valid,
             },
         ));
         let scene = CoreScene::create();
         let origin = Vec3::new_zeros();
         let mut player = EftCombatPlayer::new();
-        for unavailable in [ScriptState::Missing, ScriptState::Malformed] {
+        for unavailable in [
+            ScriptState::Missing,
+            ScriptState::Malformed,
+            ScriptState::WrongRoot,
+        ] {
             state.set(unavailable);
             assert!(!player.play_non_blocking("TX2", origin, origin, &scene, &loader));
             assert_eq!(player.active_count(), 0);

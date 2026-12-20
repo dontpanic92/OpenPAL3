@@ -1205,7 +1205,7 @@ impl AssetLoader {
             return Ok(source);
         }
         let path = format!("/gamedata/effect/script/{name}.eft");
-        let source = Rc::new(EftFile::read(&self.vfs.read_to_end(&path)?)?);
+        let source = Rc::new(Self::parse_effect_source(&self.vfs.read_to_end(&path)?)?);
         self.field_effect_sources
             .borrow_mut()
             .insert(name.to_owned(), source.clone());
@@ -1243,13 +1243,28 @@ impl AssetLoader {
             log::warn!("Failed to read PAL4 effect {effect_name:?}: {err}");
             return None;
         }
-        match EftFile::read(&bytes) {
+        match Self::parse_effect_source(&bytes) {
             Ok(eft) => Some(eft),
             Err(err) => {
                 log::warn!("Failed to parse PAL4 effect {effect_name:?}: {err}");
                 None
             }
         }
+    }
+
+    fn parse_effect_source(bytes: &[u8]) -> anyhow::Result<EftFile> {
+        let eft = EftFile::read(bytes)?;
+        anyhow::ensure!(
+            eft.root
+                .name
+                .data()
+                .split(|&byte| byte == 0)
+                .next()
+                .is_some_and(|tag| tag.eq_ignore_ascii_case(b"Effect")),
+            "expected Effect root, got {:?}",
+            eft.root.name
+        );
+        Ok(eft)
     }
 
     /// Try to load the optional `<block>_ltMap.cfg` — a 16-byte

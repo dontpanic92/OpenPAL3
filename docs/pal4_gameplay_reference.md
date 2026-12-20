@@ -11474,6 +11474,11 @@ lookup no longer poisons subsequent explicit starts of that name.
 Case variants are filesystem lookup fallbacks only. Once a file has
 opened, a read or parse failure stops that start; it does not switch
 to another variant.
+Both original builds also reject a named script whose root tag is not
+`Effect` (case-insensitive comparison at `0x006288d4..0x006288f1`).
+Combat checks that tag before caching the definition. A wrong-tag
+script does not register an active root or fall through to a casing
+alias; a later start can still load a corrected script.
 This does not add retries to existing status/attachment owners.
 
 Native effect-group teardown (`0x0062f260` → `0x00630920`) returns
