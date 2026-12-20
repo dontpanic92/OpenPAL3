@@ -7790,7 +7790,9 @@ and `gamedata/ui/minimapIcon/actor.png` establish the native minimap projection:
 `MiniMap.df` is a 32-byte binary header+layer0 (`count: i32`, `scale: i32`,
 `max_x, max_y, max_z, min_x, min_y, min_z: [f32; 6]`). World position projects
 to texture pixel coordinates `px = (world_x - min_x) / scale`,
-`py = (world_z - min_z) / scale` (no Y-flip). The HUD crops a centered 1:1
+`py = (world_z - min_z) / scale` (no Y-flip). The manager rejects positions
+outside the half-open texture bounds before truncating both coordinates
+toward zero (`0x0040de9d`–`0x0040df4b`, `0x0067441c`). The HUD crops a centered 1:1
 `176×176` viewport (`view_x = px - 88`, `view_y = py - 88`) with out-of-bounds
 margins left transparent and draws the `16×16` golden player arrow
 (`gamedata/ui/minimapIcon/actor.png`) centered in `ImgMinimap`.
@@ -7803,6 +7805,20 @@ destination/UV rects (`compute_minimap_viewport`), and exposes
 and `game_menu.p7` renders the cropped `ImgMinimap` viewport plus the centered
 `16×16` `actor.png` arrow (falling back to the full texture if `MiniMap.df` is
 absent).
+
+Minimap exploration is separate from the floor processor's RGB attribute
+table. On an in-bounds refresh the manager calls the reveal brush only in
+exploration mode 2 (`0x0040df5e`–`0x0040df75`); its constructor defaults to
+that mode (`0x0040d97e`). `giSetMinimapExpmode(0)` selects mode 2 and
+`giSetMinimapExpmode(1)` selects mode 1; other arguments leave it unchanged
+(`0x005d3120`). The brush at `0x0040be50` preserves the authored
+RGB bytes and only raises alpha. It writes 254 to the center, reaches 253
+through radius 20, and fades to zero at radius 30. A controlled retail
+raster run retained RGB `(17, 37, 77)` and produced alpha
+`254, 253, 253, 227, 126, 25, 0` at distances `0, 1, 20, 21, 25, 29, 30`.
+Updates accumulate by maximum alpha, clip to the image, and reject a
+center at the exact width or height. OpenPAL4 still uses its static map
+presentation; this trace does not implement mode switching or exploration.
 
 Validation: 135/135 `shared --features pal4 openpal4::` tests (including
 `parse_minimap_df_and_compute_centered_and_clamped_viewports`), 3/3 real-asset

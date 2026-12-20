@@ -107,11 +107,11 @@ pub fn compute_minimap_viewport(
     let h = tex_h as f32;
     let px = (world_x - def.min_x) / def.scale;
     let py = (world_z - def.min_z) / def.scale;
-    if !px.is_finite() || !py.is_finite() || px < 0.0 || py < 0.0 || px > w || py > h {
+    if !(0.0..w).contains(&px) || !(0.0..h).contains(&py) {
         return [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
     }
-    let vx0 = px - view_w * 0.5;
-    let vy0 = py - view_h * 0.5;
+    let vx0 = px.trunc() - view_w * 0.5;
+    let vy0 = py.trunc() - view_h * 0.5;
     let sx0 = vx0.clamp(0.0, w);
     let sy0 = vy0.clamp(0.0, h);
     let sx1 = (vx0 + view_w).clamp(0.0, w);
@@ -1632,8 +1632,8 @@ mod tests {
         assert!((vp[1] - 0.0).abs() < 1e-5 && (vp[3] - 1.0).abs() < 1e-5);
         let center_u = (vp[4] + vp[6]) * 0.5 * 1317.0;
         let center_v = (vp[5] + vp[7]) * 0.5 * 399.0;
-        assert!((center_u - 715.395).abs() < 0.1);
-        assert!((center_v - 267.114).abs() < 0.1);
+        assert!((center_u - 715.0).abs() < 1e-4);
+        assert!((center_v - 267.0).abs() < 1e-4);
 
         // Near top-left corner (px = 20, py = 20): left/top margin is transparent, player stays centered.
         let near_edge = compute_minimap_viewport(
@@ -1655,6 +1655,19 @@ mod tests {
         // Missing MiniMap.df falls back to full texture with no actor arrow.
         let fallback = compute_minimap_viewport(None, 1317, 399, 0.0, 0.0, 176.0, 176.0);
         assert_eq!(fallback, [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
+
+        let unit_def = MiniMapDef {
+            scale: 1.0,
+            min_x: 0.0,
+            min_z: 0.0,
+            ..def
+        };
+        let viewport = |x, z| compute_minimap_viewport(Some(&unit_def), 32, 32, x, z, 16.0, 16.0);
+        assert_eq!(viewport(31.99, 31.99), viewport(31.0, 31.0));
+        assert_eq!(viewport(31.99, 31.99)[8], 1.0);
+        assert_eq!(viewport(32.0, 31.99), fallback);
+        assert_eq!(viewport(31.99, 32.0), fallback);
+        assert_eq!(viewport(-0.01, 0.0), fallback);
     }
 
     #[test]

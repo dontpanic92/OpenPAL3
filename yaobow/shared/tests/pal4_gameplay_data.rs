@@ -54,6 +54,13 @@ fn original_database_initializes_and_persists_gameplay() {
         .expect("decode Q01 MiniMap_0.png")
         .to_rgba8();
     assert!(minimap_rgba.width() > 0 && minimap_rgba.height() > 0);
+    assert!(minimap_rgba.pixels().all(|pixel| pixel[3] == 0));
+    assert!(
+        minimap_rgba
+            .pixels()
+            .any(|pixel| pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0),
+        "the unrevealed map still contains its authored RGB"
+    );
     let minimap_df =
         common::store_ext::StoreExt2::read_to_end(&vfs, "/gamedata/scenedata/Q01/Q01/MiniMap.df")
             .expect("Q01 MiniMap.df in scenedata.cpk");
