@@ -8024,8 +8024,14 @@ deleting existing tails.
 The combat player now cancels nested task evaluation on smooth stop, freezes
 task-driven transforms, fades quad-based geometry and retains existing
 particle/trail tails without new emissions. A parent's estimated duration
-cannot truncate a draining descendant. `RewindEffectTask` is decoded and
-does not restart or resurrect an embedded child.
+does not truncate a draining descendant, but actual completion of its
+local task group does: the group poll (`0x00629c50`) checks only its own
+task-runtime completion byte before tearing down the group. Running
+the native poll confirmed an already completed local task triggers
+teardown, whereas an empty task list does not. A three-level regression
+covers ancestor completion while the grandchild is still draining.
+`RewindEffectTask` is decoded and does not restart or resurrect an
+embedded child.
 
 Smooth stop sets the wrapper's `+0xb` latch (`0x0060f650`). Its update
 (`0x0060fab0`) skips child task polling while the latch is set; separate

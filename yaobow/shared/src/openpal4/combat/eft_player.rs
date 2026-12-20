@@ -2381,7 +2381,6 @@ fn task_group_finished(inst: &ActiveEftInstance) -> bool {
     inst.task_clocks
         .iter()
         .all(|clock| clock.finished_at.is_some())
-        && !has_draining_children(inst)
 }
 
 fn complete_task_group(inst: &mut ActiveEftInstance, camera: &mut Option<EftCameraPose>) {
@@ -10016,6 +10015,35 @@ mod tests {
         restart_instance(&mut player.active[0]);
         player.update(0.25);
         assert_eq!(player.collect_sprites().len(), 1);
+    }
+
+    #[test]
+    fn eft_completed_parent_tears_down_a_descendant_still_draining() {
+        let mut child = nested_sub_effect_player().active.pop().unwrap();
+        let tasks = &mut Rc::make_mut(&mut child.effect).tasks;
+        tasks.truncate(2);
+        tasks[1].kind = EftTaskKind::StopEffect { smooth: true };
+        child.task_clocks.truncate(2);
+
+        let mut player = nested_sub_effect_player();
+        let root = &mut player.active[0];
+        let tasks = &mut Rc::make_mut(&mut root.effect).tasks;
+        tasks.truncate(2);
+        tasks[1].kind = EftTaskKind::PauseEffect;
+        root.task_clocks.truncate(2);
+        root.objects[0].sub_instance = Some(Box::new(child));
+
+        player.update(0.25);
+        player.update(0.25);
+        player.update(0.0);
+        assert!(has_draining_children(&player.active[0]));
+        assert!(!player.collect_sprites().is_empty());
+
+        player.update(0.0);
+        assert!(!player.active[0].prepared);
+        assert!(player.collect_sprites().is_empty());
+        player.update(0.0);
+        assert_eq!(player.active_count(), 0);
     }
 
     #[test]
