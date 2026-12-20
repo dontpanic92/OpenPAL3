@@ -8796,6 +8796,10 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   (temporary slow). Suction without positive thrust still submits its pull,
   but neither dispatches the effect nor sets the latch
   (`0x005a4105`–`0x005a4133`).
+  The contact callback at `0x005a412e` dispatches instant damage, starts
+  DoT, or starts slowdown synchronously (`0x005a4550`–`0x005a45ad`),
+  so later GOBs observe the new status in the same pass. The periodic DoT
+  scan is separate and runs after GOB dispatch.
   An isolated retail probe confirmed that the exact horizontal boundary is
   inside, while the exact vertical boundary is outside above and below the
   obstacle (`0x005a4044`–`0x005a407c`). The height getter is the same one

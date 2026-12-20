@@ -2164,7 +2164,6 @@ impl ScriptVm<Pal4VmContext> {
         let leader = app.session_handle().borrow().state().leader();
 
         let random = app.loader.crt_random();
-        let mut triggered_effects = Vec::new();
 
         visit_world_gobs(objects, sound_delta_sec, |entity| {
             let Some(component) = object_component(&entity) else {
@@ -2280,14 +2279,25 @@ impl ScriptVm<Pal4VmContext> {
                 diameter,
                 delta_sec,
             );
-            if let Some(game) = game {
+            if let Some(game) = &game {
                 let game = game.inner::<super::game_context::Pal4GameContext>();
                 for step in impact.submissions.into_iter().flatten() {
                     game.submit_obstacle_force(leader, &player, step, delta_sec);
                 }
             }
             if let Some(effect) = impact.triggered_effect {
-                triggered_effects.push(effect);
+                if effect.eff_type == 3 {
+                    if let Some(game) = &game {
+                        game.inner::<super::game_context::Pal4GameContext>()
+                            .apply_obstacle_slow(effect.eff_time);
+                    }
+                } else {
+                    let session_handle = app.session_handle();
+                    let mut session = session_handle.borrow_mut();
+                    let player = session.state_mut().player_mut(leader);
+                    app.obstacle_damage
+                        .trigger(effect, &mut player.hp, player.max_hp);
+                }
             }
             let launch = obstacle
                 .borrow_mut()
@@ -2318,31 +2328,12 @@ impl ScriptVm<Pal4VmContext> {
         });
 
         let app = self.vm_context_mut();
-        let controller_active = !app.player_controller_inactive();
-        if valid_world_delta && (controller_active || !triggered_effects.is_empty()) {
+        if valid_world_delta && !app.player_controller_inactive() {
             let session_handle = app.session_handle();
             let mut session = session_handle.borrow_mut();
-            let player_state = session.state_mut().player_mut(leader);
-            let max_hp = player_state.max_hp;
-            let scene = app.scene.borrow();
-            let game = scene
-                .game_context
-                .as_ref()
-                .map(|g| g.inner::<super::game_context::Pal4GameContext>());
-            for effect in triggered_effects {
-                if effect.eff_type == 3 {
-                    if let Some(game) = game {
-                        game.apply_obstacle_slow(effect.eff_time);
-                    }
-                } else {
-                    app.obstacle_damage
-                        .trigger(effect, &mut player_state.hp, max_hp);
-                }
-            }
-            if controller_active {
-                app.obstacle_damage
-                    .advance(delta_sec, &mut player_state.hp, max_hp);
-            }
+            let player = session.state_mut().player_mut(leader);
+            app.obstacle_damage
+                .advance(delta_sec, &mut player.hp, player.max_hp);
         }
     }
 }

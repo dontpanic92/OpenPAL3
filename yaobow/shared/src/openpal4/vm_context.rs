@@ -3559,7 +3559,10 @@ mod tests {
             },
         };
         use radiance::{
-            application::Platform, audio::SoftwareAudioEngine, comdef::IComponent,
+            application::Platform,
+            audio::{Codec, SoftwareAudioEngine},
+            comdef::IComponent,
+            components::audio::{AudioNodeConfig, AudioSourceComponent},
             input::CoreInputEngine,
             scene::{CoreEntity, DefaultSceneManager},
         };
@@ -3611,6 +3614,27 @@ mod tests {
         let input = CoreInputEngine::new(&mut platform);
         let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
         let session = Rc::new(RefCell::new(Pal4Session::new()));
+        let mut observed_hp = Vec::new();
+        for name in ["a-probe", "z-probe"] {
+            let value = Rc::new(Cell::new(0));
+            let (output, session) = (value.clone(), session.clone());
+            let observer = CoreEntity::create(name.into(), true);
+            let sound = AudioSourceComponent::create_scheduled(
+                observer.clone(),
+                audio.clone(),
+                None,
+                Codec::Wav,
+                AudioNodeConfig::default(),
+                move |_, _, _| {
+                    output.set(session.borrow().state().player(0).unwrap().hp);
+                    None
+                },
+            );
+            scene
+                .world_gobs
+                .insert((name.as_bytes().to_vec(), 0), WorldGob::Sound(observer, sound));
+            observed_hp.push(value);
+        }
         let ctx = Pal4VmContext::new(
             factory,
             loader,
@@ -3647,6 +3671,12 @@ mod tests {
                 .set_position(&Vec3::new(10., height, 0.));
             vm.tick_world_gobs(0., 0., 0., false);
             assert_eq!(session.borrow().state().player(0).unwrap().hp, expected_hp);
+            assert_eq!(observed_hp[0].get(), 10);
+            assert_eq!(
+                observed_hp[1].get(),
+                expected_hp,
+                "damage is visible at the next GOB"
+            );
         }
     }
 
