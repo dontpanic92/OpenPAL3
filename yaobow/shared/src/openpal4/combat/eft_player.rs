@@ -13382,46 +13382,69 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn missing_named_effect_can_be_retried_after_the_asset_appears() {
+    fn named_effect_cache_retries_failures_and_reuses_decoded_scripts() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use mini_fs::{Entries, RamFile, RamFs, Store};
         use radiance::scene::CoreScene;
 
-        struct GatedEftStore(Rc<Cell<bool>>, RamFs);
+        #[derive(Clone, Copy)]
+        enum ScriptState {
+            Missing,
+            Malformed,
+            Valid,
+        }
+
+        struct GatedEftStore {
+            state: Rc<Cell<ScriptState>>,
+            malformed: RamFs,
+            valid: RamFs,
+        }
 
         impl Store for GatedEftStore {
             type File = RamFile;
 
             fn open_path(&self, path: &Path) -> std::io::Result<Self::File> {
-                if self.0.get() {
-                    self.1.open_path(path)
-                } else {
-                    Err(std::io::ErrorKind::NotFound.into())
+                match self.state.get() {
+                    ScriptState::Missing => Err(std::io::ErrorKind::NotFound.into()),
+                    ScriptState::Malformed => self.malformed.open_path(path),
+                    ScriptState::Valid => self.valid.open_path(path),
                 }
             }
 
             fn entries_path(&self, path: &Path) -> std::io::Result<Entries<'_>> {
-                self.1.entries_path(path)
+                self.valid.entries_path(path)
             }
         }
 
         let script = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect/script/TX2.eft");
-        let mut files = RamFs::new();
-        files.touch("TX2.eft", std::fs::read(script).unwrap());
-        let available = Rc::new(Cell::new(false));
+        let mut valid = RamFs::new();
+        valid.touch("TX2.eft", std::fs::read(script).unwrap());
+        let mut malformed = RamFs::new();
+        malformed.touch("TX2.eft", vec![0]);
+        let state = Rc::new(Cell::new(ScriptState::Missing));
         let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
             "/gamedata/effect/Effect/script",
-            GatedEftStore(available.clone(), files),
+            GatedEftStore {
+                state: state.clone(),
+                malformed,
+                valid,
+            },
         ));
         let scene = CoreScene::create();
         let origin = Vec3::new_zeros();
         let mut player = EftCombatPlayer::new();
-        assert!(!player.play_non_blocking("TX2", origin, origin, &scene, &loader));
-        assert_eq!(player.active_count(), 0);
-        available.set(true);
+        for unavailable in [ScriptState::Missing, ScriptState::Malformed] {
+            state.set(unavailable);
+            assert!(!player.play_non_blocking("TX2", origin, origin, &scene, &loader));
+            assert_eq!(player.active_count(), 0);
+        }
+        state.set(ScriptState::Valid);
         assert!(player.play_non_blocking("TX2", origin, origin, &scene, &loader));
         assert_eq!(player.active_count(), 1);
+        state.set(ScriptState::Missing);
+        assert!(player.play_non_blocking("TX2", origin, origin, &scene, &loader));
+        assert_eq!(player.active_count(), 2);
     }
 
     #[test]
