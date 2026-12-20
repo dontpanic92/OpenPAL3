@@ -13611,8 +13611,11 @@ history, allowing native nonpositive-burst reuse after restart.
 Released combat roots also restore this history when reacquired by combat:
 the shipped `H_077` emitter `lz` resumes immediately due at its retained
 gap, with no live particles, and a zero-count burst revives a retained
-slot only on a cache hit. The field/combat cache handoff still shares
-root availability rather than emitter history.
+slot only on a cache hit. The supported `H_077` and `H_187` field hosts
+store the same history in ObjectList order, including on group teardown.
+The `H_077` round trip from field to combat and back retains its gap
+and inactive slots without retaining live particles or reusing stale
+state from the receiving scene's idle draws.
 Burst sampling `0x645f07..0x645f45` uses a signed inclusive range,
 accepts either bias sign, and skips its random draw when endpoints
 match. Full emitters skip burst/birth draws but still sample next gap;

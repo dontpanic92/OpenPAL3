@@ -782,6 +782,17 @@ impl ParticleRuntime {
         self.emit_accum = self.emit_next;
     }
 
+    pub(super) fn take_released_emission(&mut self) -> ParticleEmissionControl {
+        let mut emission = std::mem::take(&mut self.emission);
+        emission.reset();
+        emission
+    }
+
+    pub(super) fn restore_released_emission(&mut self, emission: ParticleEmissionControl) {
+        self.emission = emission;
+        self.reset();
+    }
+
     pub fn update(&mut self, dt: f32, owner_world: &Mat44) {
         let random = self.shared_random.clone();
         let mut shared_state = random.as_ref().map(|rng| rng.state());

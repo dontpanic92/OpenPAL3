@@ -29,7 +29,7 @@ use radiance::{
 
 use super::{
     asset_loader::AssetLoader,
-    effect_cache::ReleasedEffectRoots,
+    effect_cache::{ReleasedEffectObject, ReleasedEffectRoot, ReleasedEffectRoots},
     effect_cylinder::CylinderDefinition,
     effect_dust_tasks::{DustTaskObjects, DustTaskPlan, DustTaskRuntime},
     effect_particles::{ParticleDefinition, ParticleRuntime},
@@ -633,6 +633,32 @@ struct ParticleSlot {
     runtime: ParticleRuntime,
 }
 
+fn release_particles(roots: &mut ReleasedEffectRoots, key: &str, slots: &mut [ParticleSlot]) {
+    let objects = slots
+        .iter_mut()
+        .map(|slot| ReleasedEffectObject::Particle(slot.runtime.take_released_emission()))
+        .collect();
+    roots.release_root(key.into(), ReleasedEffectRoot { objects });
+}
+
+fn restore_particles(key: &str, root: Option<ReleasedEffectRoot>, slots: &mut [ParticleSlot]) {
+    let Some(root) = root else { return };
+    if root.objects.len() != slots.len()
+        || !root
+            .objects
+            .iter()
+            .all(|obj| matches!(obj, ReleasedEffectObject::Particle(_)))
+    {
+        log::warn!("EFT {key}: cached objects do not match the field particle slots");
+        return;
+    }
+    for (slot, object) in slots.iter_mut().zip(root.objects) {
+        if let ReleasedEffectObject::Particle(emission) = object {
+            slot.runtime.restore_released_emission(emission);
+        }
+    }
+}
+
 impl ParticleSlot {
     fn new(
         name: String,
@@ -941,8 +967,12 @@ impl Drop for DustHost {
 }
 
 impl DustHost {
-    fn release(&mut self, instance: DustInstance, roots: &RefCell<ReleasedEffectRoots>) {
-        roots.borrow_mut().release("H_077".into());
+    fn release(&mut self, mut instance: DustInstance, roots: &RefCell<ReleasedEffectRoots>) {
+        release_particles(
+            &mut roots.borrow_mut(),
+            "H_077",
+            &mut instance.objects.particles,
+        );
         self.idle.push(instance);
     }
 
@@ -981,7 +1011,8 @@ impl DustHost {
             }
         }
         if active {
-            let reuse_emitters = roots.borrow_mut().take("H_077");
+            let released = roots.borrow_mut().take_root("H_077");
+            let reuse_emitters = released.is_some();
             if !reuse_emitters && !self.idle.is_empty() {
                 // A local draw can survive eviction or reuse by another owner.
                 for _ in &self.definition.particles {
@@ -1000,6 +1031,7 @@ impl DustHost {
                 )
             });
             instance.restart(frame);
+            restore_particles("H_077", released, &mut instance.objects.particles);
             self.active = Some(instance);
         }
     }
@@ -1286,8 +1318,8 @@ impl Drop for WallHost {
 }
 
 impl WallHost {
-    fn release(&mut self, instance: WallInstance, roots: &RefCell<ReleasedEffectRoots>) {
-        roots.borrow_mut().release("H_187".into());
+    fn release(&mut self, mut instance: WallInstance, roots: &RefCell<ReleasedEffectRoots>) {
+        release_particles(&mut roots.borrow_mut(), "H_187", &mut instance.particles);
         self.idle.push(instance);
     }
 
@@ -1317,7 +1349,8 @@ impl WallHost {
             }
         }
         if active {
-            let reuse_emitters = roots.borrow_mut().take("H_187");
+            let released = roots.borrow_mut().take_root("H_187");
+            let reuse_emitters = released.is_some();
             if !reuse_emitters && !self.idle.is_empty() {
                 for _ in &self.definition.particles {
                     self.random.construct_emitter();
@@ -1335,6 +1368,7 @@ impl WallHost {
                 )
             });
             instance.restart();
+            restore_particles("H_187", released, &mut instance.particles);
             self.active = Some(instance);
         }
     }
@@ -1420,24 +1454,32 @@ pub(crate) fn advance_scene_effects<'a>(
 }
 
 impl ObjectEffect {
-    pub(super) fn release_group(self) {
-        let (key, remaining) = match &self.kind {
-            EffectKind::Strip(host) => (
-                "H_168",
-                usize::from(host.active.is_some()) + host.retiring.len(),
-            ),
-            EffectKind::Dust(host) => (
-                "H_077",
-                usize::from(host.active.is_some()) + host.draining.len(),
-            ),
-            EffectKind::Wall(host) => (
-                "H_187",
-                usize::from(host.active.is_some()) + host.draining.len(),
-            ),
-        };
+    pub(super) fn release_group(mut self) {
         let mut roots = self.released_roots.borrow_mut();
-        for _ in 0..remaining {
-            roots.release(key.into());
+        match &mut self.kind {
+            EffectKind::Strip(host) => {
+                for _ in 0..(usize::from(host.active.is_some()) + host.retiring.len()) {
+                    roots.release("H_168".into());
+                }
+            }
+            EffectKind::Dust(host) => {
+                for instance in host
+                    .active
+                    .iter_mut()
+                    .chain(host.draining.iter_mut().map(|d| &mut d.instance))
+                {
+                    release_particles(&mut roots, "H_077", &mut instance.objects.particles);
+                }
+            }
+            EffectKind::Wall(host) => {
+                for instance in host
+                    .active
+                    .iter_mut()
+                    .chain(host.draining.iter_mut().map(|(instance, _, _)| instance))
+                {
+                    release_particles(&mut roots, "H_187", &mut instance.particles);
+                }
+            }
         }
     }
 
@@ -2265,6 +2307,21 @@ pub(super) mod tests {
         *random.state() = 99;
         field.set_active(&field_scene, &owner, true);
         assert_eq!(*random.state(), 41);
+        let index = definition
+            .particles
+            .iter()
+            .position(|p| p.label == "lz")
+            .unwrap();
+        fn active_emitter(field: &mut ObjectEffect, index: usize) -> &mut ParticleRuntime {
+            let EffectKind::Dust(host) = &mut field.kind else {
+                unreachable!();
+            };
+            &mut host.active.as_mut().unwrap().objects.particles[index].runtime
+        }
+        let runtime = active_emitter(&mut field, index);
+        runtime.show();
+        runtime.update(0.0, &Mat44::new_identity());
+        assert!(!runtime.particles().is_empty());
         field.set_active(&field_scene, &owner, false);
         field.advance(10.0, &owner);
         field.advance(0.0, &owner);
@@ -2284,6 +2341,15 @@ pub(super) mod tests {
         assert_eq!(*random.state(), 99, "combat can reuse a drained GOB root");
         field.set_active(&field_scene, &owner, true);
         assert_eq!(*random.state(), 41, "idle draws do not imply a cached root");
+        let cold_runtime = active_emitter(&mut field, index);
+        let mut cold_history = cold_runtime.take_released_emission();
+        assert_eq!(cold_history.next_gap(), 0.0);
+        assert!(
+            cold_history
+                .allocate_slots(0, std::iter::empty())
+                .is_empty()
+        );
+        cold_runtime.restore_released_emission(cold_history);
         player.stop_tag("dust");
 
         *random.state() = 99;
@@ -2291,6 +2357,12 @@ pub(super) mod tests {
         let mut another_field = make_field();
         another_field.set_active(&field_scene, &another_owner, true);
         assert_eq!(*random.state(), 99, "the GOB can reuse the combat root");
+        let runtime = active_emitter(&mut another_field, index);
+        assert!(runtime.particles().is_empty());
+        let mut history = runtime.take_released_emission();
+        assert_eq!(history.next_gap(), definition.particles[index].emit_gap);
+        assert_eq!(history.allocate_slots(0, std::iter::empty()), [0]);
+        runtime.restore_released_emission(history);
 
         another_field.set_active(&field_scene, &another_owner, false);
         field.release_group();
