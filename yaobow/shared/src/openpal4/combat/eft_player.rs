@@ -4214,14 +4214,23 @@ fn collect_instance_camera_writes(
         let pose = if !object.camera.locked.unwrap_or(camera.lock_look_at) {
             unlocked_camera_pose(eye, object.cur_rot, &world_frame, distance)
         } else if distance > 0.0 {
+            let roll = if camera.lock_look_at {
+                camera.roll
+            } else {
+                0.0
+            };
             EftCameraPose {
                 eye,
                 look_at,
-                up: parent_frame.map(|_| {
+                up: (parent_frame.is_some() || roll != 0.0).then(|| {
                     let forward =
                         Vec3::normalized(&Vec3::sub(&object.cam_cur_look_at, &object.cam_cur_pos));
                     let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
-                    transform_particle_vector(&world_frame, Vec3::cross(&forward, &right))
+                    let up = Vec3::cross(&forward, &right);
+                    let (sin, cos) = roll.to_radians().sin_cos();
+                    let rolled_up =
+                        Vec3::sub(&Vec3::scalar_mul(cos, &up), &Vec3::scalar_mul(sin, &right));
+                    transform_particle_vector(&world_frame, rolled_up)
                 }),
             }
         } else {
@@ -8605,6 +8614,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires extracted original camera EFT assets; set PAL4_ASSET_ROOT"]
+    fn shipped_locked_ground_cameras_publish_their_authored_roll() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let dir =
+            Path::new(&std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&dir)),
+        );
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        for name in ["CA12", "CA13", "CA14"] {
+            let mut player = EftCombatPlayer::new();
+            assert!(
+                player.play_owner_managed_tagged("ground", name, origin, origin, &scene, &loader)
+            );
+            player.update(0.0);
+            let pose = player.active_camera.expect(name);
+            assert!(pose.up.expect("authored half-turn roll").y < -0.5, "{name}");
+        }
+    }
+
+    #[test]
     fn rotate_unlocks_from_the_look_at_frame_then_applies_the_task_stop_lock() {
         for (locked_look_at, is_absolute_target) in
             [(false, false), (true, false), (false, true), (true, true)]
@@ -8640,13 +8674,13 @@ mod tests {
                 }],
             );
             player.update(0.0);
-            assert!(player.active_camera.unwrap().up.is_none());
+            assert!(player.active_camera.unwrap().up.unwrap().x < -0.1);
             player.update(1.0);
             let pose = player.active_camera.unwrap();
             let forward = Vec3::normalized(&Vec3::sub(&pose.look_at, &pose.eye));
             assert!(forward.y > 0.1 && pose.up.unwrap().x < -0.1);
             player.update(1.0);
-            assert_eq!(player.active_camera.unwrap().up.is_none(), locked_look_at);
+            assert!(player.active_camera.unwrap().up.unwrap().x < -0.1);
             assert_eq!(
                 player.active[0].objects[0].cur_rot.z,
                 if locked_look_at {

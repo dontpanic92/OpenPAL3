@@ -10166,6 +10166,14 @@ update in both builds assembled the same basis at separations of
 publishes all three and still skips coincident eye and target points,
 where there is no usable look direction.
 
+After constructing a locked frame, native CameraObject rotates it about
+its forward axis by `Attr_Camera_Roll` (`0x00606d2f..0x00606d5a`,
+`0x00607e20..0x00607e57`). Pitch and yaw do not replace the target
+direction in this branch. For cameras authored locked, combat publishes
+the rolled up vector along with the unchanged eye and target.
+The original ground cameras `CA12`–`CA14` exercise the authored
+180-degree roll.
+
 Inherited cameras save the live view at Start (`0x006070a0`) without
 applying the authored Euler frame. Update (`0x00607020`) translates that
 view in world space, consuming the current position write and resetting
