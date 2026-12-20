@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     rc::{Rc, Weak},
 };
@@ -389,6 +389,7 @@ struct ActorLunge {
     hold_duration: f32,
 }
 
+#[derive(Default)]
 struct PendingHitCue {
     /// Fallback countdown (seconds) before firing.
     delay_sec: f32,
@@ -402,6 +403,15 @@ struct PendingHitCue {
     authored_eft: Option<(String, String, CombatantId)>,
     screen_flash: Option<([f32; 4], f32)>,
     sfx_candidates: Vec<String>,
+    status_change: Option<(i32, StatusEffectChange)>,
+}
+
+enum StatusEffectChange {
+    Apply {
+        kind: StatusKind,
+        effect: Option<(String, String)>,
+    },
+    Remove,
 }
 
 struct ActiveCast {
@@ -1305,6 +1315,7 @@ impl CombatPresentation {
                             authored_eft: None,
                             screen_flash: None,
                             sfx_candidates: sfx,
+                            status_change: None,
                         });
                     } else {
                         if let Some(w) = self.resolve_wounded_sfx(effective_target, sim, catalog) {
@@ -1348,6 +1359,7 @@ impl CombatPresentation {
                             authored_eft,
                             screen_flash,
                             sfx_candidates: sfx,
+                            status_change: None,
                         });
                     }
                 }
@@ -1399,6 +1411,7 @@ impl CombatPresentation {
                         authored_eft: None,
                         screen_flash: Some(([1.0, 0.75, 0.25, 0.25], 0.2)),
                         sfx_candidates: sfx,
+                        status_change: None,
                     });
                 }
                 CombatEvent::CounterAttack {
@@ -1432,6 +1445,7 @@ impl CombatPresentation {
                         authored_eft: None,
                         screen_flash: None,
                         sfx_candidates: sfx,
+                        status_change: None,
                     });
                 }
                 CombatEvent::MagicCast {
@@ -1532,6 +1546,7 @@ impl CombatPresentation {
                         authored_eft: None,
                         screen_flash: None,
                         sfx_candidates: Vec::new(),
+                        status_change: None,
                     });
                 }
                 CombatEvent::StuntUsed {
@@ -1787,6 +1802,7 @@ impl CombatPresentation {
                                 authored_eft: None,
                                 screen_flash: None,
                                 sfx_candidates: sfx,
+                                status_change: None,
                             });
                         } else {
                             let hurt_clip = self.hurt_clip_for(*target);
@@ -1825,6 +1841,25 @@ impl CombatPresentation {
                     kind,
                     ..
                 } => {
+                    if let Some(action) = last_eft_action {
+                        self.pending_hit_cues.push(PendingHitCue {
+                            delay_sec: last_action_hit_delay,
+                            eft_action: Some(action),
+                            target_id: *target,
+                            status_change: Some((
+                                *skill_id,
+                                StatusEffectChange::Apply {
+                                    kind: *kind,
+                                    effect: catalog.skill_vfx.get(skill_id).map(|vfx| {
+                                        (vfx.ef.trim().to_owned(), vfx.bind.trim().to_owned())
+                                    }),
+                                },
+                            )),
+                            ..Default::default()
+                        });
+                        continue;
+                    }
+                    self.discard_pending_status(*target, *skill_id);
                     self.stop_status_effect(*target, *skill_id);
                     if let Some(vfx) = catalog.skill_vfx.get(skill_id) {
                         self.start_status_effect(
@@ -1849,24 +1884,24 @@ impl CombatPresentation {
                             );
                         }
                     }
-                    self.play_sfx_first(&["WA13", "WA06"]);
-                    self.push_vfx(
-                        *target,
-                        VfxKind::StatusPulse,
-                        [0.82, 0.46, 1.0, 0.85],
-                        0.55,
-                        sim,
-                    );
-                    self.push_popup(
-                        *target,
-                        status_label(*kind).to_string(),
-                        PopupKind::Status,
-                        sim,
-                    );
+                    self.show_status_applied(*target, *kind, sim);
                 }
                 CombatEvent::StatusExpired {
                     target, skill_id, ..
-                } => self.stop_status_effect(*target, *skill_id),
+                } => {
+                    if let Some(action) = last_eft_action {
+                        self.pending_hit_cues.push(PendingHitCue {
+                            delay_sec: last_action_hit_delay,
+                            eft_action: Some(action),
+                            target_id: *target,
+                            status_change: Some((*skill_id, StatusEffectChange::Remove)),
+                            ..Default::default()
+                        });
+                    } else {
+                        self.discard_pending_status(*target, *skill_id);
+                        self.stop_status_effect(*target, *skill_id);
+                    }
+                }
                 CombatEvent::ImmunityTriggered { target } => {
                     // Native `ae_immunity_state_a/b` (`pal4_dump.exe` `0x53f89f`): `zi0/mianyi`.
                     self.push_popup(*target, "免疫".to_string(), PopupKind::Immune, sim);
@@ -2018,7 +2053,9 @@ impl CombatPresentation {
                     }
                 }
                 CombatEvent::CombatantDefeated { id, .. } => {
-                    // Exact row removals arrived above; full removal sweeps residual handles.
+                    self.pending_hit_cues
+                        .retain(|cue| cue.target_id != *id || cue.status_change.is_none());
+                    // Sweep residual handles even when the cast's removals have not fired.
                     self.active_status_efts.retain(|&(actor_id, skill_id), _| {
                         if actor_id != *id {
                             return true;
@@ -2096,6 +2133,13 @@ impl CombatPresentation {
                 }
             }
             active
+        });
+        self.pending_hit_cues.retain(|cue| {
+            cue.status_change.is_none()
+                || self
+                    .actors
+                    .get(&cue.target_id)
+                    .is_some_and(|actor| !actor.dead && !actor.fled)
         });
         self.sync_status_effects(sim, catalog);
         self.sync_boss_auras(sim);
@@ -2500,6 +2544,7 @@ impl CombatPresentation {
                     authored_eft: cue.authored_eft.take(),
                     screen_flash: cue.screen_flash.take(),
                     sfx_candidates: std::mem::take(&mut cue.sfx_candidates),
+                    status_change: cue.status_change.take(),
                 });
                 false
             } else {
@@ -3105,8 +3150,18 @@ impl CombatPresentation {
     /// and `onRemoveState`/`removeStateEffect` `0x52c320 -> 0x52e5f0`).
     fn sync_status_effects(&mut self, sim: &BattleSimulation, catalog: &CombatCatalog) {
         let desired = desired_status_efts(sim, catalog);
+        // The simulation snapshot is already post-impact, but these keys are not.
+        let pending: BTreeSet<_> = self
+            .pending_hit_cues
+            .iter()
+            .filter_map(|cue| {
+                cue.status_change
+                    .as_ref()
+                    .map(|(skill, _)| (cue.target_id, *skill))
+            })
+            .collect();
         self.active_status_efts.retain(|&key, _| {
-            if desired.iter().any(|&(wanted, _)| wanted == key) {
+            if pending.contains(&key) || desired.iter().any(|&(wanted, _)| wanted == key) {
                 return true;
             }
             self.eft_player.stop_tag(&status_eft_tag(key.0, key.1));
@@ -3114,7 +3169,9 @@ impl CombatPresentation {
         });
 
         for ((actor_id, skill_id), (ef, bind)) in desired {
-            if !self.active_status_efts.contains_key(&(actor_id, skill_id)) {
+            if !pending.contains(&(actor_id, skill_id))
+                && !self.active_status_efts.contains_key(&(actor_id, skill_id))
+            {
                 self.start_status_effect(actor_id, skill_id, ef, bind);
             }
         }
@@ -3161,6 +3218,35 @@ impl CombatPresentation {
             self.eft_player
                 .stop_tag(&status_eft_tag(actor_id, skill_id));
         }
+    }
+
+    fn discard_pending_status(&mut self, target: CombatantId, skill_id: i32) {
+        self.pending_hit_cues.retain(|cue| {
+            cue.target_id != target
+                || !matches!(&cue.status_change, Some((id, _)) if *id == skill_id)
+        });
+    }
+
+    fn show_status_applied(
+        &mut self,
+        target: CombatantId,
+        kind: StatusKind,
+        sim: &BattleSimulation,
+    ) {
+        self.play_sfx_first(&["WA13", "WA06"]);
+        self.push_vfx(
+            target,
+            VfxKind::StatusPulse,
+            [0.82, 0.46, 1.0, 0.85],
+            0.55,
+            sim,
+        );
+        self.push_popup(
+            target,
+            status_label(kind).to_string(),
+            PopupKind::Status,
+            sim,
+        );
     }
 
     /// Bone hooks follow the actor; ground binds snapshot the root at registration.
@@ -3301,6 +3387,7 @@ impl CombatPresentation {
             authored_eft: None,
             screen_flash: None,
             sfx_candidates: Vec::new(),
+            status_change: None,
         };
         if action.is_some() {
             self.pending_hit_cues.push(cue);
@@ -3310,6 +3397,20 @@ impl CombatPresentation {
     }
 
     fn fire_hit_cue(&mut self, cue: PendingHitCue, sim: &BattleSimulation) {
+        if let Some((skill, change)) = cue.status_change {
+            self.stop_status_effect(cue.target_id, skill);
+            if let StatusEffectChange::Apply { kind, effect } = change
+                && self
+                    .actors
+                    .get(&cue.target_id)
+                    .is_some_and(|actor| !actor.dead && !actor.fled)
+            {
+                if let Some((ef, bind)) = effect {
+                    self.start_status_effect(cue.target_id, skill, &ef, &bind);
+                }
+                self.show_status_applied(cue.target_id, kind, sim);
+            }
+        }
         for sfx in &cue.sfx_candidates {
             self.play_sfx_first(&[sfx.as_str()]);
         }
@@ -6364,6 +6465,7 @@ mod tests {
                 authored_eft: None,
                 screen_flash: None,
                 sfx_candidates: Vec::new(),
+                status_change: None,
             });
         }
 
@@ -6945,6 +7047,123 @@ mod tests {
                 "group teardown returns exactly one active and one detached root"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn cast_status_replacements_wait_for_their_target_impact() {
+        use super::super::{catalog::CombatSkillVfx, state::ActiveStatus};
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let mut catalog = CombatCatalog::default();
+        for (id, ef) in [(7445, "H_TM05.3"), (7447, "OM03")] {
+            catalog.skill_vfx.insert(
+                id,
+                CombatSkillVfx {
+                    id,
+                    ef: ef.into(),
+                    bind: "hook_ef_pos".into(),
+                    ef1: String::new(),
+                    bind1: String::new(),
+                },
+            );
+        }
+        let catalog = Rc::new(catalog);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            catalog.clone(),
+            (0..=2)
+                .map(|id| {
+                    let mut actor =
+                        Combatant::from_monster(id, id as usize, &Default::default(), 0.);
+                    actor.side = CombatSide::Player;
+                    actor.role_slot = Some(id as usize);
+                    actor.model = "101".into();
+                    actor.hp = 100;
+                    actor.stats.max_hp = 100;
+                    if id != 0 {
+                        actor.statuses.push(ActiveStatus {
+                            skill_id: 7445,
+                            ..Default::default()
+                        });
+                    }
+                    actor
+                })
+                .collect(),
+            Default::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.sync_status_effects(&sim, &catalog);
+        let refresh = status_eft_tag(1, 7445);
+        let old = status_eft_tag(2, 7445);
+        let new = status_eft_tag(2, 7447);
+        let before = pres.eft_player.tag_root_frame(&refresh).unwrap();
+        pres.actors[&1]
+            .entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(10.0, 0.0, 30.0));
+        sim.combatant_mut(2).unwrap().statuses[0].skill_id = 7447;
+        let expired = |target, skill_id| CombatEvent::StatusExpired {
+            target,
+            skill_id,
+            kind: StatusKind::Sleep,
+        };
+        let applied = |target, skill_id| CombatEvent::StatusApplied {
+            target,
+            skill_id,
+            kind: StatusKind::Sleep,
+            duration: 2,
+        };
+        pres.on_events(
+            &[
+                CombatEvent::MagicCast {
+                    caster: 0,
+                    magic_id: 1,
+                    mp_cost: 0,
+                    targets: vec![1, 2],
+                },
+                expired(1, 7445),
+                applied(1, 7445),
+                expired(2, 7445),
+                applied(2, 7447),
+            ],
+            &sim,
+            &catalog,
+        );
+        let action = pres.active_casts[0].id;
+        assert!(pres.popups.is_empty());
+        assert!(pres.eft_player.has_tag(&old));
+        assert!(!pres.eft_player.has_tag(&new));
+
+        let impact = |pres: &mut CombatPresentation, target| {
+            pres.eft_player.pending_messages.push((
+                "ATK".into(),
+                Some(EftActionOwner::Cast(action, Some(target))),
+            ));
+            pres.update(0.0, false, &sim);
+        };
+        impact(&mut pres, 1);
+        assert_eq!(pres.popups.len(), 1);
+        let after = pres.eft_player.tag_root_frame(&refresh).unwrap();
+        assert_ne!(
+            after.floats(),
+            before.floats(),
+            "refresh must replace the root"
+        );
+        assert!(pres.eft_player.has_tag(&old));
+        assert!(!pres.eft_player.has_tag(&new));
+        impact(&mut pres, 2);
+        assert_eq!(pres.popups.len(), 2);
+        assert!(!pres.eft_player.has_tag(&old));
+        assert!(pres.eft_player.has_tag(&new));
+        impact(&mut pres, 2);
+        assert_eq!(pres.popups.len(), 2);
+
+        sim.combatant_mut(2).unwrap().statuses.clear();
+        pres.on_events(&[expired(2, 7447)], &sim, &catalog);
+        assert!(!pres.eft_player.has_tag(&new));
     }
 
     #[test]

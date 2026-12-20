@@ -8696,8 +8696,14 @@ the resulting resource notifications drive both recovery numbers through
 HP recovery effects with the same action/target cue used for damage.
 Area cues release all queued recovery for that cast; a per-target cue
 releases only its target's. Item and other non-cast recovery remains
-immediate. Repeat gameplay resolution, revival state, and status
-presentation timing remain open.
+immediate. Status changes resulting from a cast likewise wait for its
+impact. Native `onAddState` and `onRemoveState` start/stop the matching
+attachment before posting the state notification (`0x0052c2e3`,
+`0x0052c333`). Yaobow preserves the simulation's remove-before-add order
+and excludes pending attachment keys from snapshot reconciliation until
+delivery. Knockout and actor removal still clear residual attachments.
+Repeat gameplay resolution, revival state, and the native live target
+iterator remain open.
 
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
