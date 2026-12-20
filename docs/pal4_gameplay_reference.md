@@ -9517,7 +9517,7 @@ interleaved sequence. Until it can be matched against the port, both
   stop the other launcher's `H_167` when the projectile is hidden.
   This does not verify native initial rendered-frame timing or reproduce
   the full GOM task scheduler.
-- **Task 0 lava EFT (not implemented):** M14/1 `lava01` and `lava02`
+- **Task 0 lava EFT:** M14/1 `lava01` and `lava02`
   each have two 2-second `Move` tasks that author `H_187` with repeat
   `-1`. Unlike task 22, Move Start registers at the owner's position
   (`0x00595280`–`0x005952bf`) and holds a translation-only binding via
@@ -9533,6 +9533,16 @@ interleaved sequence. Until it can be matched against the port, both
   before either is retired by group cleanup. It would be incorrect to
   reuse task 22's single current-effect slot or its stop-at-motion-end
   behavior for these lava moves.
+  The obstacle tick services the forward list at `0x0059f104` and
+  switches to the rollback list at `0x0059f058` after the forward list
+  settles. Yaobow appends independent roots under the current move
+  group's tag, drains that group before rollback starts, and retains
+  rollback roots until rollback settlement. The root pass samples the
+  owner's position after EFT tasks and before the object pass, without
+  inheriting owner rotation or scale. The stock `lava01` regression
+  verifies two simultaneous roots in each direction and checks that
+  all four starts use the authored repeat `-1`. This uses the existing
+  obstacle motion scheduler; frame-for-frame task timing is not claimed.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored

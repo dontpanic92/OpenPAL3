@@ -309,6 +309,10 @@ pub(super) enum EftRootPlacement {
         entity: ComRc<IEntity>,
         distance_clip: bool,
     },
+    GobPosition {
+        entity: ComRc<IEntity>,
+        distance_clip: bool,
+    },
     ActorHook(ComRc<IEntity>),
 }
 
@@ -332,6 +336,7 @@ enum EftRootOrientation {
     Fixed(Mat44),
     Camera(Rc<Cell<Mat44>>),
     GobFrame(ComRc<IEntity>),
+    GobPosition(ComRc<IEntity>),
     ActorHook(ComRc<IEntity>),
 }
 
@@ -1538,6 +1543,15 @@ impl EftCombatPlayer {
     }
 
     #[cfg(test)]
+    pub(in crate::openpal4) fn tag_root_frames(&self, tag: &str) -> Vec<Mat44> {
+        self.active
+            .iter()
+            .filter(|inst| inst.tag.as_deref() == Some(tag))
+            .map(root_effect_frame)
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(in crate::openpal4) fn effect_root_frame(&self, key: &str) -> Option<Mat44> {
         self.active
             .iter()
@@ -1735,6 +1749,33 @@ impl EftCombatPlayer {
         )
     }
 
+    pub(in crate::openpal4) fn play_position_bound_gob_effect(
+        &mut self,
+        tag: &str,
+        name: &str,
+        repeats: i32,
+        distance_clip: bool,
+        owner: &ComRc<IEntity>,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        let position = owner.transform().borrow().position();
+        self.play_internal(
+            Some(tag),
+            name,
+            position,
+            position,
+            true,
+            EftLifetime::Script(repeats),
+            EftRootPlacement::GobPosition {
+                entity: owner.clone(),
+                distance_clip,
+            },
+            scene,
+            loader,
+        )
+    }
+
     fn play_internal(
         &mut self,
         tag: Option<&str>,
@@ -1753,7 +1794,8 @@ impl EftCombatPlayer {
             return false;
         };
         let clip_override = match &placement {
-            EftRootPlacement::GobFrame { distance_clip, .. } => Some(*distance_clip),
+            EftRootPlacement::GobFrame { distance_clip, .. }
+            | EftRootPlacement::GobPosition { distance_clip, .. } => Some(*distance_clip),
             EftRootPlacement::ActorHook(_) => Some(false),
             _ => None,
         };
@@ -1818,6 +1860,9 @@ impl EftCombatPlayer {
             }
             EftRootPlacement::GobFrame { entity, .. } => {
                 instance.root_orientation = Some(EftRootOrientation::GobFrame(entity));
+            }
+            EftRootPlacement::GobPosition { entity, .. } => {
+                instance.root_orientation = Some(EftRootOrientation::GobPosition(entity));
             }
             EftRootPlacement::ActorHook(hook) => {
                 instance.root_orientation = Some(EftRootOrientation::ActorHook(hook));
@@ -3266,7 +3311,11 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
     inst.attachment_socket = None;
     if matches!(
         inst.root_orientation,
-        Some(EftRootOrientation::GobFrame(_) | EftRootOrientation::ActorHook(_))
+        Some(
+            EftRootOrientation::GobFrame(_)
+                | EftRootOrientation::GobPosition(_)
+                | EftRootOrientation::ActorHook(_)
+        )
     ) {
         inst.root_orientation = None;
     }
@@ -3466,7 +3515,7 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
                 .translate_local(&GOB_EFFECT_LOCAL_OFFSET)
                 .matrix();
         }
-        None => {
+        Some(EftRootOrientation::GobPosition(_)) | None => {
             let mut frame = Transform::new();
             frame.rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad);
             frame
@@ -3570,9 +3619,15 @@ fn poll_attached_root(
     }
     match update_instance_tasks(inst, dt, out, None, yield_messages.then_some(first_task)) {
         Some((next_task, cue)) => RootTaskPoll::Message(next_task, cue),
-        None => RootTaskPoll::Objects {
-            check_estimated_end: !use_task_completion,
-        },
+        None => {
+            // The position-only binding publishes after the root's task pass.
+            if let Some(EftRootOrientation::GobPosition(owner)) = &inst.root_orientation {
+                inst.anchor_pos = owner.transform().borrow().position();
+            }
+            RootTaskPoll::Objects {
+                check_estimated_end: !use_task_completion,
+            }
+        }
     }
 }
 
