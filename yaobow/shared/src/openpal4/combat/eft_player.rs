@@ -1093,6 +1093,45 @@ impl EftCombatPlayer {
         )
     }
 
+    pub(in crate::openpal4) fn play_field_launch_effect(
+        &mut self,
+        tag: &str,
+        effect_name: &str,
+        frame: &Transform,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        let origin = frame.position();
+        self.play_internal(
+            Some(tag),
+            effect_name,
+            origin,
+            origin,
+            true,
+            EftLifetime::Once,
+            EftRootPlacement::Orientation(*frame.matrix()),
+            scene,
+            loader,
+        )
+    }
+
+    pub(in crate::openpal4) fn update_field_launch_effect(
+        &mut self,
+        tag: &str,
+        frame: &Transform,
+    ) -> bool {
+        let Some(instance) = self
+            .active
+            .iter_mut()
+            .find(|inst| inst.tag.as_deref() == Some(tag))
+        else {
+            return false;
+        };
+        instance.anchor_pos = frame.position();
+        instance.root_orientation = Some(*frame.matrix());
+        true
+    }
+
     /// Replaces the tagged camera; owner-managed shots hold until explicitly stopped.
     pub(crate) fn play_camera(
         &mut self,

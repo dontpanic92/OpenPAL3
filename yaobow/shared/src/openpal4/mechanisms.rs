@@ -2271,9 +2271,24 @@ impl ScriptVm<Pal4VmContext> {
                     triggered_effects.push(effect);
                 }
             }
-            let Some((launch_name, pos)) = obstacle.borrow_mut().advance_launch(&entity, delta_sec)
-            else {
-                return;
+            use super::obstacle::ObstacleLaunch;
+            let tag = (!obstacle.borrow().launch_eff.is_empty())
+                .then(|| format!("obstacle-launch:{}", entity.name()));
+            let effect_active = tag
+                .as_deref()
+                .is_some_and(|tag| app.obstacle_launch_effect_active(tag, &entity));
+            let launch = obstacle
+                .borrow_mut()
+                .advance_launch(&entity, delta_sec, effect_active);
+            let (launch_name, pos) = match launch {
+                Some(ObstacleLaunch::Effect(name)) => {
+                    if let Some(tag) = tag {
+                        app.play_obstacle_launch_effect(&tag, &name, &entity);
+                    }
+                    return;
+                }
+                Some(ObstacleLaunch::Projectile(name, pos)) => (name, pos),
+                None => return,
             };
             let proj = app.scene.borrow().get_object(&launch_name);
             if let Some(proj) = proj {

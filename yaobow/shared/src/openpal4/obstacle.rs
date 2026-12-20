@@ -147,6 +147,12 @@ pub(crate) fn apply_obstacle_damage(hp: &mut i32, max_hp: i32, hurt_pct: f32) ->
     before - *hp
 }
 
+#[derive(Debug)]
+pub(crate) enum ObstacleLaunch {
+    Effect(String),
+    Projectile(String, Vec3),
+}
+
 pub(crate) struct ObjectObstacle {
     pub(crate) self_visible: bool,
     pub(crate) suction: f32,
@@ -156,7 +162,6 @@ pub(crate) struct ObjectObstacle {
     pub(crate) launch_name: String,
     pub(crate) launch_t_min: f32,
     pub(crate) launch_t_max: f32,
-    #[allow(dead_code)]
     pub(crate) launch_eff: String,
     pub(crate) touch_radius: f32,
     pub(crate) repeat: bool,
@@ -513,17 +518,28 @@ impl ObjectObstacle {
         &mut self,
         entity: &ComRc<IEntity>,
         delta_sec: f32,
-    ) -> Option<(String, Vec3)> {
+        effect_active: bool,
+    ) -> Option<ObstacleLaunch> {
         let countdown = self.launch_countdown.as_mut()?;
-        if self.launch_name.is_empty() || *countdown <= 0.0 {
+        if self.launch_name.is_empty() || effect_active {
             return None;
         }
-        *countdown -= delta_sec;
         if *countdown > 0.0 {
+            *countdown -= delta_sec;
+            if *countdown > 0.0 {
+                return None;
+            }
+            if !self.launch_eff.is_empty() {
+                *countdown = 0.0;
+                return Some(ObstacleLaunch::Effect(self.launch_eff.clone()));
+            }
+        } else if self.launch_eff.is_empty() {
             return None;
         }
-        self.launch_countdown = None;
-        Some((
+        if self.launch_eff.is_empty() {
+            self.launch_countdown = None;
+        }
+        Some(ObstacleLaunch::Projectile(
             self.launch_name.clone(),
             entity.transform().borrow().position(),
         ))
@@ -1014,17 +1030,21 @@ mod tests {
             .borrow_mut()
             .set_position(&Vec3::new(10.0, 0.0, 20.0));
 
-        assert!(obs.advance_launch(&entity, 1.0).is_none());
-        let fired = obs.advance_launch(&entity, 1.0).unwrap();
-        assert_eq!(fired.0, "cookie01_2");
-        assert!((fired.1.x - 10.0).abs() < 1e-3 && (fired.1.z - 20.0).abs() < 1e-3);
+        assert!(obs.advance_launch(&entity, 1.0, false).is_none());
+        let Some(ObstacleLaunch::Projectile(name, position)) =
+            obs.advance_launch(&entity, 1.0, false)
+        else {
+            panic!("direct launcher did not fire");
+        };
+        assert_eq!(name, "cookie01_2");
+        assert!((position.x - 10.0).abs() < 1e-3 && (position.z - 20.0).abs() < 1e-3);
         assert_eq!(random.script_integer(0, 100), 67);
         obs.set_active(false);
         obs.set_active(true);
-        assert!(obs.advance_launch(&entity, 2.0).is_none());
+        assert!(obs.advance_launch(&entity, 2.0, false).is_none());
         obs.sample_launch_interval(&random);
         assert_eq!(random.script_integer(0, 100), 67);
-        assert!(obs.advance_launch(&entity, 2.0).is_some());
+        assert!(obs.advance_launch(&entity, 2.0, false).is_some());
 
         let hit =
             obs.apply_player_interaction(&entity, Vec3::new(10.0, 0.0, 30.0), 10.0, 50.0, 0.5);
@@ -1076,6 +1096,7 @@ mod tests {
             ("Q06", "Q06QY"),
         ];
         let mut total = 0usize;
+        let mut launch_effects = 0;
         let mut saw_cookie_launcher = false;
         let mut saw_wait = false;
         let random = Pal4CrtRandom::new();
@@ -1094,6 +1115,10 @@ mod tests {
                 let mut obstacle = ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE)
                     .unwrap_or_else(|| panic!("failed to parse OBSTACLE {scene}/{block}/{name}"))
                     .into_inner();
+                if !obstacle.launch_name.is_empty() && !obstacle.launch_eff.is_empty() {
+                    assert_eq!(obstacle.launch_eff, "H_167");
+                    launch_effects += 1;
+                }
                 *random.state() = 0x1234_5678;
                 obstacle.sample_launch_interval(&random);
                 assert_eq!(*random.state(), 0x0029_e2c0, "{scene}/{block}/{name}");
@@ -1115,15 +1140,21 @@ mod tests {
                     let entity = CoreEntity::create(name, true);
                     let duration = obstacle.launch_countdown.unwrap();
                     assert!(duration > 0.0);
-                    assert_eq!(
-                        obstacle.advance_launch(&entity, duration).unwrap().0,
-                        "cookie01_2"
-                    );
+                    assert!(matches!(
+                        obstacle.advance_launch(&entity, duration, false),
+                        Some(ObstacleLaunch::Effect(name)) if name == "H_167"
+                    ));
+                    assert!(obstacle.advance_launch(&entity, duration, true).is_none());
+                    assert!(matches!(
+                        obstacle.advance_launch(&entity, duration, false),
+                        Some(ObstacleLaunch::Projectile(name, _)) if name == "cookie01_2"
+                    ));
                 }
                 total += 1;
             }
         }
         assert_eq!(total, 237);
+        assert_eq!(launch_effects, 20);
         assert!(saw_cookie_launcher);
         assert!(saw_wait);
     }

@@ -2032,7 +2032,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn original_foot_effects_render_and_release_their_transient_quads() {
+    fn original_transient_field_effects_render_and_release_their_quads() {
         use crate::openpal4::combat::eft_player::EftCombatPlayer;
         use radiance::{
             audio::SoftwareAudioEngine,
@@ -2079,6 +2079,22 @@ mod tests {
                 "{name} leaked scene quads"
             );
         }
+        let tag = "obstacle-launch:cookie01_1";
+        assert!(player.play_field_launch_effect(tag, "H_167", &pose, &scene, &loader));
+        assert!(!player.has_blocking_effect());
+        let mut shown = false;
+        for _ in 0..36 {
+            assert!(player.update_field_launch_effect(tag, &pose));
+            player.update(1. / 60.);
+            shown |= scene.root_entities().iter().any(|quad| quad.visible());
+        }
+        assert!(shown, "H_167 did not show any quads");
+        assert!(player.has_tag(tag));
+        for _ in 0..144 {
+            player.update(1. / 60.);
+        }
+        assert!(!player.update_field_launch_effect(tag, &pose));
+        assert!(scene.root_entities().is_empty(), "H_167 leaked scene quads");
     }
 
     #[test]

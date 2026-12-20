@@ -8664,7 +8664,14 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   also calls the projectile's virtual `ReadProperties` before repositioning,
   activation and touch (`0x005a44aa` onward). For an obstacle projectile,
   that contributes a property-read draw before its waits and the launcher's
-  resample. The launch-effect callback path remains a separate gap.
+  resample. The 20 `H_167` launchers in M17/1 and M17/3 take the other
+  branch: on countdown expiry `0x005a4343` zeroes the timer and starts a
+  one-shot effect attached to the launcher. Each subsequent scan checks
+  the handle (`0x005a42ee`); only after it clears does `0x005a43aa` resolve
+  and release the projectile, then resample. A missing projectile leaves
+  the effect path ready to retry lookup without replaying the effect.
+  OpenPAL4 uses the tagged field EFT lifetime for this gate, not a fixed
+  guessed duration.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored

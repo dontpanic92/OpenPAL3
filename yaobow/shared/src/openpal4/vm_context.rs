@@ -155,7 +155,7 @@ pub struct Pal4VmContext {
     camera_run_generation: u64,
     object_camera: Option<ObjectCameraTask>,
     traversal_controller: Option<TraversalRun>,
-    field_foot_effects: Option<EftCombatPlayer>,
+    field_effects: Option<EftCombatPlayer>,
     field_foot_visuals_enabled: bool,
     pending_task_scripts: Vec<String>,
 
@@ -379,7 +379,7 @@ impl Pal4VmContext {
             camera_run_generation: 0,
             object_camera: None,
             traversal_controller: None,
-            field_foot_effects: None,
+            field_effects: None,
             field_foot_visuals_enabled: true,
             pending_task_scripts: Vec::new(),
             scene,
@@ -487,20 +487,15 @@ impl Pal4VmContext {
             camera_up,
         );
         let scene = self.scene.borrow();
-        let Some(game) = scene.game_context.as_ref() else {
-            return;
-        };
-        let requests = game
-            .inner::<super::game_context::Pal4GameContext>()
-            .foot_visuals
-            .borrow_mut()
-            .take_pending();
-        if !self.component_factory.supports_pal4_effects() {
-            return;
-        }
-        if !requests.is_empty() {
+        let requests = scene.game_context.as_ref().map_or_else(Vec::new, |game| {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .foot_visuals
+                .borrow_mut()
+                .take_pending()
+        });
+        if self.component_factory.supports_pal4_effects() && !requests.is_empty() {
             let effects = self
-                .field_foot_effects
+                .field_effects
                 .get_or_insert_with(|| EftCombatPlayer::new_field(scene.scene.clone()));
             for request in requests {
                 if !effects.play_field_foot_effect(
@@ -514,7 +509,7 @@ impl Pal4VmContext {
                 }
             }
         }
-        if let Some(effects) = &mut self.field_foot_effects {
+        if let Some(effects) = &mut self.field_effects {
             effects.update_with_camera(
                 delta_sec,
                 camera_right,
@@ -526,6 +521,40 @@ impl Pal4VmContext {
                 }),
             );
         }
+    }
+
+    pub(super) fn play_obstacle_launch_effect(
+        &mut self,
+        tag: &str,
+        name: &str,
+        entity: &ComRc<IEntity>,
+    ) {
+        let scene = self.scene.borrow().scene.clone();
+        let effects = self
+            .field_effects
+            .get_or_insert_with(|| EftCombatPlayer::new_field(scene.clone()));
+        if !effects.play_field_launch_effect(
+            tag,
+            name,
+            &entity.transform().borrow(),
+            &scene,
+            &self.loader,
+        ) {
+            log::warn!(
+                "PAL4 obstacle '{}' could not load launch effect '{name}'",
+                entity.name()
+            );
+        }
+    }
+
+    pub(super) fn obstacle_launch_effect_active(
+        &mut self,
+        tag: &str,
+        entity: &ComRc<IEntity>,
+    ) -> bool {
+        self.field_effects.as_mut().is_some_and(|effects| {
+            effects.update_field_launch_effect(tag, &entity.transform().borrow())
+        })
     }
 
     pub fn player_rotate_to(&mut self, player: i32, target_deg: f32) {
@@ -1727,7 +1756,7 @@ impl Pal4VmContext {
     /// alone so the upcoming re-evaluation can keep it seamless when it
     /// resolves to the same track.
     pub fn note_block_loaded(&mut self, scene_name: &str) {
-        if let Some(mut effects) = self.field_foot_effects.take() {
+        if let Some(mut effects) = self.field_effects.take() {
             effects.release_group();
         }
         {
