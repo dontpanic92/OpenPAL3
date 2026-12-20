@@ -15,7 +15,8 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use common::store_ext::StoreExt2;
 use packfs::init_virtual_fs;
-use shared::scripting::angelscript::{ScriptModule, disasm};
+use shared::openpal4::scripting::create_context;
+use shared::scripting::angelscript::{AsInst, ScriptModule, disasm};
 
 #[derive(Parser)]
 #[command(about = "Diagnose PAL4 .csb parse failures")]
@@ -55,6 +56,10 @@ struct Cli {
     #[arg(long)]
     disasm: Option<String>,
 
+    /// Find calls to a registered PAL4 system function in all selected modules.
+    #[arg(long)]
+    callsys: Option<String>,
+
     /// List functions in each --file module by their module-index
     /// (the integer `Call { function: N }` refers to). Useful when
     /// reading a disassembly's `Call`/`CallBnd` to figure out which
@@ -83,6 +88,17 @@ const KNOWN_FAILING: &[&str] = &["M02", "M07", "M09", "M16", "Q04", "Q05", "Q11"
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let callsys_index = cli
+        .callsys
+        .as_ref()
+        .map(|name| {
+            create_context()
+                .functions()
+                .iter()
+                .position(|function| &function.name == name)
+                .with_context(|| format!("unknown PAL4 system function {name:?}"))
+        })
+        .transpose()?;
     let root = cli
         .root
         .canonicalize()
@@ -177,6 +193,7 @@ fn main() -> Result<()> {
     stems.dedup();
 
     let mut failures = 0usize;
+    let mut calls = 0usize;
     for stem in &stems {
         let vfs_path = format!("/gamedata/script/{}.csb", stem);
         eprintln!("\n=== {} ===", vfs_path);
@@ -224,6 +241,24 @@ fn main() -> Result<()> {
                 if let Some(target_fn) = &cli.disasm {
                     print_disasm(&module, target_fn);
                 }
+                if let Some(index) = callsys_index {
+                    for function in [&module.module_loading, &module.module_unloading]
+                        .into_iter()
+                        .chain(module.functions.iter().map(|f| f.as_ref()))
+                        .chain(&module.astruct_vec2)
+                    {
+                        for inst in disasm(function) {
+                            if matches!(inst.inst, AsInst::CallSys { function_index } if function_index == !(index as i32))
+                            {
+                                eprintln!(
+                                    "  CALLSYS {index}: {stem}::{} at {:04x}",
+                                    function.name, inst.addr
+                                );
+                                calls += 1;
+                            }
+                        }
+                    }
+                }
             }
             Err(e) => {
                 failures += 1;
@@ -243,6 +278,9 @@ fn main() -> Result<()> {
         failures,
         stems.len()
     );
+    if let Some(name) = &cli.callsys {
+        eprintln!("--- {name}: {calls} call sites ---");
+    }
     if failures > 0 {
         std::process::exit(1);
     }

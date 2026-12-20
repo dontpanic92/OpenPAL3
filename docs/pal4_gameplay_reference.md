@@ -14206,7 +14206,29 @@ particle fields without a tag and are not equipment strip references.
 Among the 499 shipped EFTs, 251 particle nodes enable point rendering
 but none also enable `Attr_Prt_Strip`; the point-strip matrix branches
 are not part of the observed standard EFT corpus. Point geometry
-itself and other callers of the `.hef` particle path remain open.
+itself and stock use of the `.hef` particle path remain open.
+
+Both original executables register a field-object adapter,
+`giEffectPlayWithOBJ` (`0x005d4d80`). It resolves the object, stops any
+valid EFT handle at object `+0x1cc`, then stops any valid HEF handle at
+`+0x1d4`. It attempts model-hook HEF registration with the object's
+model (`+0x14`) first. Only if the returned HEF handle is invalid does it
+register an immediate EFT (`0x0062fcf0`) with the authored name, object
+translation (`+0xac`), and the caller's repeat argument. The fallback
+receives a position rather than a live model binding.
+
+`giEffectStopWithOBJ` (`0x005d4e70`) checks the same two handles in the
+same order. The EFT goes through smooth stop (`0x00639b60`); the HEF
+stop (`0x0063a210`) moves the object to its manager's timed retirement
+list, removes its keyed registration, and invalidates the handle.
+Missing objects are a no-op. Neither script function has a `CALLSYS`
+site in the 37 local PAL4 script modules. This was checked by decoding
+instructions, not searching literals; the same scan found 793 calls to
+`giArenaLoad`. To reproduce, run `cargo run -p csb_inspect -- --root
+"$HOME/data/PAL4" --callsys giEffectPlayWithOBJ` (or
+`--callsys giEffectStopWithOBJ`). This does not rule out other script
+builds or native callers. Yaobow's field-object script handlers remain
+unimplemented; this is not evidence of a shipped combat regression.
 
 Yaobow's strip reader now requires the native tag and a positive authored
 lifetime, preserves native low-byte colors, and selects additive blending
