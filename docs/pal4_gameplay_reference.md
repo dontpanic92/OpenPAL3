@@ -8666,9 +8666,15 @@ and impacts only that actor (`0x0055942a..0x00559454`,
 
 Yaobow queues the root candidates on cast entry and starts them from
 the live AMF cue or the owning numbered attachment's `ATK`. A replaced
-clip cannot deliver its queued animation cue. If no root starts, the
-matching pending hits are released at that cue. The host currently
-consumes the launch once and keeps its timeout for missing impact cues.
+clip cannot deliver its queued animation cue. Both original marker
+handlers invoke attach-cast on every match, and attach-cast clears the
+latch before registering fresh roots. The area path uses a local
+handle, not a numbered slot, so the new roots don't replace the
+previous ones (`0x00558ba6..0x00558ca7`, `0x0055b636..0x0055b73b`).
+Yaobow retains the authored launch for repeated cues on the same
+live action. Its unauthored fallback is still one-shot. If no root
+starts, matching pending hits are released at that cue; the host keeps
+its timeout for missing impact cues.
 
 The shipped primary cast inputs are `TARGET_EF` and `TARGET_BIND`,
 not `EFFECT`: the native magic launch reads the pair at `+0x78/+0x88`
@@ -8683,8 +8689,8 @@ root releases only its target's. A magic miss no longer starts a
 physical lunge that would interrupt the cast. The simulation still
 resolves gameplay synchronously; the presentation uses a snapshot of
 the launch roster rather than re-running the native live iterator.
-Repeat launch and callback timing for healing and status presentation
-remain open.
+Repeat damage resolution and callback timing for healing and status
+presentation remain open.
 
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
@@ -8693,8 +8699,8 @@ vtable slot `+0x1c0` (`0x0052e0b6`): monsters return the fixed
 `(8, 0, 156)` (`0x00537ab0`). Neither uses the target's own slot
 or current position. `hook_ef_pos` instead copies live target X/Z,
 writes Y=2 (`0x0052e116`), and copies the target's Euler rotation
-(`0x0052e1bd..0x0052e1c7`). Yaobow now uses both position paths and
-copies yaw for `hook_ef_pos`; full pitch and roll remain open.
+(`0x0052e1bd..0x0052e1c7`). Yaobow uses both position paths and
+snapshots the full rotation for `hook_ef_pos`.
 
 The stunt vtable also uses `0x00558a40` for completion. Basic attack,
 magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared

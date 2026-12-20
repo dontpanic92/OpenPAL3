@@ -2635,20 +2635,20 @@ impl CombatPresentation {
         };
         let mut failed = false;
         let mut live_targets = Vec::new();
-        let area_live = if let Some((effect, bind)) = launch.authored {
-            if bind.eq_ignore_ascii_case("hook_area") {
+        let area_live = if let Some((effect, bind)) = &launch.authored {
+            let area_live = if bind.eq_ignore_ascii_case("hook_area") {
                 self.play_bound_eft(
-                    &effect,
-                    &bind,
+                    effect,
+                    bind,
                     caster,
                     launch.targets.first().copied(),
                     Some(EftActionOwner::Cast(id, None)),
                 )
             } else {
-                for target in launch.targets {
+                for &target in &launch.targets {
                     if self.play_bound_eft(
-                        &effect,
-                        &bind,
+                        effect,
+                        bind,
                         caster,
                         Some(target),
                         Some(EftActionOwner::Cast(id, Some(target))),
@@ -2659,7 +2659,9 @@ impl CombatPresentation {
                     }
                 }
                 false
-            }
+            };
+            self.active_casts[index].launch = Some(launch);
+            area_live
         } else {
             launch.fallback.into_iter().any(|(effect, bind)| {
                 self.play_bound_eft(
@@ -6474,6 +6476,18 @@ mod tests {
             } else {
                 assert_eq!(translations, [[70.0, 2.0, -99.0], [-44.0, 2.0, -70.0]]);
             }
+            let first_frames = pres.eft_player.cast_root_frames(id);
+            pres.active_casts[0].latched = true;
+            pres.eft_player
+                .pending_messages
+                .push(("ATK".into(), Some(EftActionOwner::Attachment(id))));
+            pres.update(0.0, false, &sim);
+            assert!(!pres.active_casts[0].latched);
+            let frames = pres.eft_player.cast_root_frames(id);
+            assert_eq!(frames.len(), 2 * first_frames.len());
+            for (frame, first) in frames.iter().zip(first_frames.iter().cycle()) {
+                assert_eq!(frame.floats(), first.floats());
+            }
             pres.eft_player.update(0.2);
             let messages = std::mem::take(&mut pres.eft_player.pending_messages);
             assert_eq!(
@@ -6486,7 +6500,7 @@ mod tests {
                         _ => None,
                     })
                     .collect::<Vec<_>>(),
-                expected
+                expected.repeat(2)
             );
 
             pres.pending_hit_cues.push(PendingHitCue {
