@@ -846,7 +846,12 @@ failures.
 Original Windows GPU/audio and extended story playthrough checks are separate
 in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
 `XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional
-no-ops/fallbacks, not missing implementations.
+no-ops/fallbacks, not missing implementations. The menu Formation panel now
+supports leader/slot editing in both titles; Magic remains browse-only.
+PAL3 Sword purification/Five-Spirit cultivation is still unimplemented: its
+native UI controls and artwork are referenced, but its gameplay progression
+rules have not been traced. This is separate from the completed SwordSkill
+entry/page gating and from PAL3A's intentional absence of that tab.
 
 ### PAL3 / PAL3A ordinary movement and camera
 
