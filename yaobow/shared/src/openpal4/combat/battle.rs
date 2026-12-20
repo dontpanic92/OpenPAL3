@@ -147,6 +147,19 @@ enum AutomaticAttack {
     },
 }
 
+enum AutomaticCastStage {
+    Magic(i32, CombatTarget),
+    Stunt(i32, CombatTarget),
+    Retiring,
+    Continue,
+}
+
+struct AutomaticCast {
+    caster: CombatantId,
+    side: CombatSide,
+    stage: AutomaticCastStage,
+}
+
 struct AutomaticKnockout {
     target: CombatantId,
     attacker: Option<CombatantId>,
@@ -194,6 +207,7 @@ pub struct BattleSimulation {
     pending_cast: Option<CastImpact>,
     pending_physical: Option<PendingPhysical>,
     pending_automatic_attack: Option<AutomaticAttack>,
+    pending_automatic_cast: Option<AutomaticCast>,
     pending_automatic_knockouts: VecDeque<AutomaticKnockout>,
     automatic_round_start_actor: Option<CombatantId>,
     automatic_hit_trigger_actors: Option<(CombatantId, CombatantId)>,
@@ -482,6 +496,7 @@ impl BattleSimulation {
             pending_cast: None,
             pending_physical: None,
             pending_automatic_attack: None,
+            pending_automatic_cast: None,
             pending_automatic_knockouts: VecDeque::new(),
             automatic_round_start_actor: None,
             automatic_hit_trigger_actors: None,
@@ -615,6 +630,7 @@ impl BattleSimulation {
             pending_cast: None,
             pending_physical: None,
             pending_automatic_attack: None,
+            pending_automatic_cast: None,
             pending_automatic_knockouts: VecDeque::new(),
             automatic_round_start_actor: None,
             automatic_hit_trigger_actors: None,
@@ -825,6 +841,40 @@ impl BattleSimulation {
             }
             None => {}
         }
+        if let Some(mut action) = self.pending_automatic_cast.take() {
+            let result = match action.stage {
+                AutomaticCastStage::Magic(magic, target) => {
+                    Some(self.resolve_magic(action.caster, magic, target, &mut events))
+                }
+                AutomaticCastStage::Stunt(stunt, target) => {
+                    Some(self.resolve_stunt(action.caster, stunt, target, &mut events))
+                }
+                AutomaticCastStage::Retiring => {
+                    action.stage = AutomaticCastStage::Continue;
+                    self.pending_automatic_cast = Some(action);
+                    return events;
+                }
+                AutomaticCastStage::Continue => {
+                    self.finish_turn(action.caster, action.side, &mut events);
+                    if self.phase != BattlePhase::AtbRunning {
+                        return events;
+                    }
+                    None
+                }
+            };
+            if let Some(result) = result {
+                if let Err(err) = result {
+                    log::warn!(
+                        "PAL4 Automatic Battle cast failed for {}: {err:#}",
+                        action.caster
+                    );
+                }
+                action.stage = AutomaticCastStage::Retiring;
+                self.pending_automatic_cast = Some(action);
+                return events;
+            }
+        }
+
         let automatic_rail = self.config.automatic_entry && !self.config.quick_combat;
         if self.has_pending_action() || (!automatic_rail && delta_ms <= 0.0) {
             return events;
@@ -1001,7 +1051,8 @@ impl BattleSimulation {
                 // Native readiness consumes the selected gauge after dispatch, before
                 // QuickAttack's child scan, even if Protect substituted the strike source.
                 if automatic_rail
-                    && self.pending_automatic_attack.is_some()
+                    && (self.pending_automatic_attack.is_some()
+                        || self.pending_automatic_cast.is_some())
                     && let Some(actor) = self.combatant_mut(actor_id)
                 {
                     actor.atb_progress = 0.0;
@@ -1259,6 +1310,7 @@ impl BattleSimulation {
             return events;
         }
         self.pending_automatic_attack = None;
+        self.pending_automatic_cast = None;
         // The native timeout samples once, then takes the first joined role.
         if self.rng.next_u32() % 1000 >= 500
             && let Some(actor) = self
@@ -1360,6 +1412,7 @@ impl BattleSimulation {
             .combatant(actor_id)
             .map(|c| c.side)
             .ok_or_else(|| anyhow::anyhow!("unknown combatant {actor_id}"))?;
+        let automatic = self.config.automatic_entry && !self.config.quick_combat;
 
         if let Some(c) = self.combatant_mut(actor_id) {
             c.acted_count += 1;
@@ -1384,7 +1437,7 @@ impl BattleSimulation {
 
         match command {
             CombatCommand::Attack { target } => {
-                if self.config.automatic_entry && !self.config.quick_combat {
+                if automatic {
                     let side = self.combatant(target).map(|c| c.side).ok_or_else(|| {
                         anyhow::anyhow!("missing Automatic Battle recipient {target}")
                     })?;
@@ -1421,14 +1474,30 @@ impl BattleSimulation {
                     !self.is_skill_forbidden(actor_id, magic_id),
                     "magic {magic_id} is forbidden for combatant {actor_id}"
                 );
-                self.resolve_magic(actor_id, magic_id, target, &mut events)?;
+                if automatic {
+                    self.pending_automatic_cast = Some(AutomaticCast {
+                        caster: actor_id,
+                        side: actor_side,
+                        stage: AutomaticCastStage::Magic(magic_id, target),
+                    });
+                } else {
+                    self.resolve_magic(actor_id, magic_id, target, &mut events)?;
+                }
             }
             CombatCommand::Stunt { stunt_id, target } => {
                 ensure!(
                     !self.is_skill_forbidden(actor_id, stunt_id),
                     "stunt {stunt_id} is forbidden for combatant {actor_id}"
                 );
-                self.resolve_stunt(actor_id, stunt_id, target, &mut events)?;
+                if automatic {
+                    self.pending_automatic_cast = Some(AutomaticCast {
+                        caster: actor_id,
+                        side: actor_side,
+                        stage: AutomaticCastStage::Stunt(stunt_id, target),
+                    });
+                } else {
+                    self.resolve_stunt(actor_id, stunt_id, target, &mut events)?;
+                }
             }
             CombatCommand::Item { item_id, target } => {
                 self.resolve_item(actor_id, item_id, target, &mut events)?;
@@ -3022,6 +3091,7 @@ impl BattleSimulation {
         self.pending_cast.is_some()
             || self.pending_physical.is_some()
             || self.pending_automatic_attack.is_some()
+            || self.pending_automatic_cast.is_some()
             || !self.pending_automatic_knockouts.is_empty()
             || self.pending_item.is_some()
     }
@@ -3031,7 +3101,7 @@ impl BattleSimulation {
     }
 
     fn start_cast(&mut self, cast: CastImpact, events: &mut Vec<CombatEvent>) {
-        if self.timed_actions && !self.config.quick_combat {
+        if self.timed_actions && !self.config.quick_combat && !self.config.automatic_entry {
             self.pending_cast = Some(cast);
         } else {
             self.apply_cast_impacts(cast, None, false, events);
@@ -5696,6 +5766,116 @@ mod tests {
         sim.execute_command(0, CombatCommand::Attack { target: 1 })
             .unwrap();
         sim
+    }
+
+    #[test]
+    fn automatic_magic_and_stunts_apply_cost_and_impact_on_the_child_scan() {
+        use crate::openpal4::combat::catalog::CombatStuntMeta;
+        use crate::openpal4::gameplay::{MagicDefinition, StuntDefinition};
+
+        let mut gameplay = GameplayCatalog::default();
+        gameplay.skills.insert(
+            8001,
+            make_skill(
+                super::super::skills::ESTT_USE,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -50.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        gameplay.magics.insert(
+            901,
+            MagicDefinition {
+                id: 901,
+                name: String::new(),
+                description: String::new(),
+                prop: String::new(),
+                element: 1,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 8001,
+                consumed_mp: 10,
+                target: 2,
+                ai_cmd_type: 0,
+            },
+        );
+        gameplay.stunts.insert(
+            951,
+            StuntDefinition {
+                id: 951,
+                name: String::new(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [0; 4],
+                consumed_rage: 10,
+                ai_cmd_type: 0,
+                target: 2,
+            },
+        );
+        let mut catalog = CombatCatalog::default();
+        catalog.stunt_meta.insert(
+            951,
+            CombatStuntMeta {
+                attached_skill: 8001,
+                ..Default::default()
+            },
+        );
+        let gameplay = Rc::new(gameplay);
+        let catalog = Rc::new(catalog);
+        for (command, remaining) in [
+            (
+                CombatCommand::Magic {
+                    magic_id: 901,
+                    target: CombatTarget::Single(1),
+                },
+                (20, 30),
+            ),
+            (
+                CombatCommand::Stunt {
+                    stunt_id: 951,
+                    target: CombatTarget::Single(1),
+                },
+                (30, 20),
+            ),
+        ] {
+            let mut caster = make_combatant(0, CombatSide::Player, 50, 500, 20);
+            caster.stats.additional_hitting = 10.0;
+            caster.mp = 30;
+            caster.rage = 30;
+            let target = make_combatant(1, CombatSide::Enemy, 20, 500, 20);
+            let mut sim = BattleSimulation::from_combatants(
+                gameplay.clone(),
+                catalog.clone(),
+                vec![caster, target],
+                BattleConfig {
+                    automatic_entry: true,
+                    ..Default::default()
+                },
+            );
+            sim.enable_timed_actions();
+            assert!(sim.execute_command(0, command).unwrap().is_empty());
+            assert!(sim.has_pending_action());
+            assert_eq!(sim.combatant(1).unwrap().hp, 500);
+            let caster = sim.combatant(0).unwrap();
+            assert_eq!((caster.mp, caster.rage), (30, 30));
+
+            let impact = sim.tick(0.0);
+            assert!(
+                impact
+                    .iter()
+                    .any(|e| matches!(e, CombatEvent::CastTargetImpact { target: 1, .. }))
+            );
+            assert_eq!(sim.combatant(1).unwrap().hp, 450);
+            let caster = sim.combatant(0).unwrap();
+            assert_eq!((caster.mp, caster.rage), remaining);
+            assert!(sim.pending_cast_caster().is_none());
+            assert!(sim.tick(0.0).is_empty());
+            assert!(sim.has_pending_action());
+            sim.tick(0.0);
+            assert!(!sim.has_pending_action());
+        }
     }
 
     #[test]

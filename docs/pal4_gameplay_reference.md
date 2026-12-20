@@ -11692,6 +11692,18 @@ the actor's fill duration). Only equal rates keep the first entry.
 Yaobow jumps to the first such quantum using the combatant list as
 rail order; the 20-second timeout still uses frame time.
 
+Automatic magic and stunts have their own action factories (`QuickCastMagic`
+at `0x00565e05`, `QuickStunt` at `0x00566155`). Their start hooks queue a
+single bare effect child (`0x005652a0`, `0x00569810`). That child pays the
+cost and applies the impact (`0x005583d0` → `0x005583f0`/`0x00558420`,
+`0x0055b010` → `0x0055b030`/`0x0055b070`). Yaobow runs those impacts
+on the next action scan without entering the arena animation/EFT
+pipeline. The child retires before the action releases the rail.
+The native continuation's death publication is separate from the
+impact. `QuickUseProperty` also uses a separate child and polls an EFT
+handle for completion (`0x0055c580`, `0x0055c590`); it does not share the
+magic/stunt retirement rule.
+
 The `quick_end` event is wired to `0x0057aa30`
 (`0x005798e8..0x00579909`), which clears the action pipeline and defeats
 remaining enemies while in active phases. Thus automatic entry uses the
