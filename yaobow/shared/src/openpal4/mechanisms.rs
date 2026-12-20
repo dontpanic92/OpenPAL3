@@ -189,7 +189,7 @@ impl MotionTaskClock {
             None => self.clock >= wait,
             Some(previous) => {
                 previous.phase == TaskPhase::Finished
-                    && f64::from(self.clock) - f64::from(previous.finished_at) > f64::from(wait)
+                    && predecessor_delay_ready(self.clock, previous.finished_at, wait)
             }
         }
     }
@@ -244,6 +244,10 @@ impl MotionTaskClock {
         }
         None
     }
+}
+
+fn predecessor_delay_ready(clock: f32, finished_at: f32, wait: f32) -> bool {
+    f64::from(clock) - f64::from(finished_at) > f64::from(wait)
 }
 
 #[derive(Clone, Copy)]
@@ -1307,8 +1311,8 @@ impl Drop for ObjectMotion {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SwitchPhase {
     Idle,
-    Animation,
-    Delay(f32),
+    Animation(f32),
+    Delay { clock: f32, finished_at: f32 },
     Target,
 }
 
@@ -2038,7 +2042,7 @@ impl ObjectSwitch {
             return None;
         }
         self.remaining -= 1;
-        self.phase = SwitchPhase::Animation;
+        self.phase = SwitchPhase::Animation(0.);
         Some(self.script.clone())
     }
 
@@ -2047,11 +2051,18 @@ impl ObjectSwitch {
             return false;
         }
         match &mut self.phase {
-            SwitchPhase::Animation if !animation_running => self.phase = SwitchPhase::Delay(0.),
-            SwitchPhase::Delay(elapsed) => {
-                *elapsed += delta_sec;
-                // Mode 1's predecessor-relative delay is strictly greater than the authored time.
-                if *elapsed > self.delay {
+            SwitchPhase::Animation(clock) => {
+                *clock += delta_sec;
+                if !animation_running {
+                    self.phase = SwitchPhase::Delay {
+                        clock: *clock,
+                        finished_at: *clock,
+                    };
+                }
+            }
+            SwitchPhase::Delay { clock, finished_at } => {
+                *clock += delta_sec;
+                if predecessor_delay_ready(*clock, *finished_at, self.delay) {
                     self.phase = if self.wait_target {
                         SwitchPhase::Target
                     } else {

@@ -1439,13 +1439,14 @@ fn switch(wait_target: bool) -> ObjectSwitch {
 fn linked_switch_orders_animation_delay_and_optional_target_wait() {
     for wait in [false, true] {
         let mut switch = switch(wait);
+        switch.delay = 0.25;
         assert_eq!(switch.start().as_deref(), Some("callback"));
         assert!(switch.start().is_none());
         assert!(!switch.advance(10., true, false));
         assert!(!switch.advance(0.1, false, false));
         assert!(!switch.advance(f32::NAN, false, false));
         assert!(!switch.advance(-1., false, false));
-        assert!(!switch.advance(0.3, false, false));
+        assert!(!switch.advance(0.25, false, false));
         assert!(switch.advance(0.01, false, false));
         assert!(!switch.advance(1., false, true));
         assert_eq!(
@@ -1460,6 +1461,17 @@ fn linked_switch_orders_animation_delay_and_optional_target_wait() {
         assert_eq!(switch.phase, SwitchPhase::Idle);
         assert!(switch.start().is_none());
     }
+}
+
+#[test]
+fn linked_switch_measures_authored_delay_from_group_clock() {
+    let mut switch = switch(false);
+    assert!(switch.start().is_some());
+    assert!(!switch.advance(3.75, true, false));
+    assert!(!switch.advance(0.25, false, false));
+    // At group time 4.3, the stored clock minus 4.0 exceeds the authored float.
+    assert!(switch.advance(0.3, false, false));
+    assert!(!switch.advance(0.3, false, false));
 }
 
 #[test]

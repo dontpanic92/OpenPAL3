@@ -3928,6 +3928,9 @@ Read-only native evidence:
   elapsed time minus predecessor finish time with the authored wait.
   This dependency-relative comparison is strict (`>`), not `>=`.
   The selected keys delay task 17 by 0.3 seconds after the handle animation.
+  The link uses the running group clock, not a new accumulator started at
+  animation completion. In the native predicate, a stored clock of `4.3f32`
+  and finish time of `4.0f32` already pass the authored `0.3f32` wait.
 - `0x00598adf` activates the named target through vtable slot `0x50`,
   passing the source object's position. Offset `0x50` in the task latches
   that activation. `0x00598af7` implements the optional completion wait;
