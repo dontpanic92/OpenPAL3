@@ -2381,6 +2381,80 @@ pub(super) mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_h187_teardown_preserves_each_emitter_through_combat() {
+        use crate::openpal4::{
+            combat::eft_player::EftCombatPlayer, object_blend::tests::eft_fixture_loader,
+        };
+        use mini_fs::{LocalFs, MiniFs};
+
+        let path = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", LocalFs::new(&path))
+                .mount("/gamedata/effect", LocalFs::new(&path)),
+        );
+        let definition = Rc::new(WallDefinition::load(&loader).unwrap());
+        let make_field = || ObjectEffect {
+            playback_order: 0,
+            released_roots: loader.released_effect_roots.clone(),
+            kind: EffectKind::Wall(Box::new(WallHost {
+                random: loader.crt_random(),
+                definition: definition.clone(),
+                factory: loader.component_factory(),
+                active: None,
+                draining: Vec::new(),
+                idle: Vec::new(),
+                serial: 0,
+            })),
+        };
+        fn active_particles(effect: &mut ObjectEffect) -> &mut [ParticleSlot] {
+            let EffectKind::Wall(host) = &mut effect.kind else {
+                unreachable!();
+            };
+            &mut host.active.as_mut().unwrap().particles
+        }
+
+        let scene = CoreScene::create();
+        let owner = CoreEntity::create("wallA".into(), true);
+        let mut field = make_field();
+        field.set_active(&scene, &owner, true);
+        // Distinct history makes a reordered slot transfer observable, even though
+        // all three shipped emitters use a zero gap.
+        let mut seed = 41;
+        for (i, slot) in active_particles(&mut field).iter_mut().enumerate() {
+            let mut saved = slot.runtime.take_released_emission();
+            saved.sample_next_gap((i + 1) as f32, 0.0, &mut seed);
+            saved.allocate_slots((i + 2) as i32, std::iter::empty());
+            slot.runtime.restore_released_emission(saved);
+        }
+        field.release_group();
+
+        let combat_scene = CoreScene::create();
+        let mut player = EftCombatPlayer::default();
+        let origin = Vec3::new_zeros();
+        assert!(player.play_looping_tagged(
+            "wall",
+            "H_187",
+            origin,
+            origin,
+            &combat_scene,
+            &loader
+        ));
+        player.stop_tag("wall");
+
+        let mut field = make_field();
+        field.set_active(&scene, &owner, true);
+        for (i, slot) in active_particles(&mut field).iter_mut().enumerate() {
+            let mut saved = slot.runtime.take_released_emission();
+            assert_eq!(saved.next_gap(), (i + 1) as f32);
+            assert_eq!(saved.allocate_slots(0, 0..i + 1), [i + 1]);
+            assert!(slot.runtime.particles().is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_h077_m07_dust_host_plays_finitely_retires_reuses_draws_and_is_nonstored() {
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);

@@ -13615,7 +13615,9 @@ slot only on a cache hit. The supported `H_077` and `H_187` field hosts
 store the same history in ObjectList order, including on group teardown.
 The `H_077` round trip from field to combat and back retains its gap
 and inactive slots without retaining live particles or reusing stale
-state from the receiving scene's idle draws.
+state from the receiving scene's idle draws. A separate `H_187`
+teardown fixture seeds distinct histories into its three emitters and
+verifies that each returns to the matching field slot after combat.
 Burst sampling `0x645f07..0x645f45` uses a signed inclusive range,
 accepts either bias sign, and skips its random draw when endpoints
 match. Full emitters skip burst/birth draws but still sample next gap;
