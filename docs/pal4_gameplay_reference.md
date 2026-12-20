@@ -9769,6 +9769,15 @@ does not write a new position. The fallback path sampler likewise
 publishes the final update but must not keep moving the receiver while
 other tasks keep its group alive.
 
+The raw-point reader (`0x0062495b..0x006249c7`) copies authored points
+when sampling is off. Type 2 appends the first point even if Loop is
+off; other types do not. Execution in both originals with vector
+insertion substituted confirmed the point lists for types 1–3.
+Supported receivers use the native point stepper for these tracks,
+including the type-2 closing segment in the distance calculation.
+Only the two type-1 DynamicStrip bindings below use raw points in
+the scanned stock corpus.
+
 The DynamicStrip Track adapter (`0x0060e7f0`) replaces the emitter
 translation and rebuilds its modeling frame (`0x00649450`). Combat uses
 native stepping in effect-local coordinates for unsampled type-1

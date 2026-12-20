@@ -4428,14 +4428,14 @@ fn update_instance_tasks(
                         | EftObjectKind::SubEffect(_)
                         | EftObjectKind::Thunder(_)
                 );
-                let native_points = sampled_points.as_deref().or_else(|| {
-                    (!sampled && *track_type == 1 && matches!(kind, EftObjectKind::DynamicStrip(_)))
-                        .then_some(points.as_slice())
-                });
                 let camera = match kind {
                     EftObjectKind::Camera(camera) => Some(camera),
                     _ => None,
                 };
+                let raw_points = !sampled && (ignores_facing || camera.is_some());
+                let native_points = sampled_points
+                    .as_deref()
+                    .or_else(|| raw_points.then_some(points.as_slice()));
                 let mut facing = None;
                 let position = if let Some(points) = native_points
                     && min_time.is_finite()
@@ -4445,15 +4445,24 @@ fn update_instance_tasks(
                     && points.len() >= 2
                 {
                     let position = if just_started {
-                        clock.modeled_track_points = track_modeling.map(|matrix| {
-                            points
-                                .iter()
-                                .map(|&point| {
-                                    let p = transform_particle_point(matrix, vec3_from(point));
-                                    [p.x, p.y, p.z]
-                                })
-                                .collect()
-                        });
+                        // The unsampled type-2 reader appends the first point even without Loop.
+                        let close_raw_path = raw_points && *track_type == 2;
+                        if track_modeling.is_some() || close_raw_path {
+                            clock.modeled_track_points = Some(
+                                points
+                                    .iter()
+                                    .copied()
+                                    .chain(close_raw_path.then_some(points[0]))
+                                    .map(|point| {
+                                        track_modeling.map_or(point, |matrix| {
+                                            let p =
+                                                transform_particle_point(matrix, vec3_from(point));
+                                            [p.x, p.y, p.z]
+                                        })
+                                    })
+                                    .collect(),
+                            );
+                        }
                         let points = clock.modeled_track_points.as_deref().unwrap_or(points);
                         clock.linear_track = Some(EftLinearTrack::new(
                             points,
@@ -8581,6 +8590,39 @@ mod tests {
     }
 
     #[test]
+    fn eft_unsampled_track_uses_raw_points_and_closes_only_type_two() {
+        for (track_type, first_step) in [(1, 10.0), (2, 15.0), (3, 10.0)] {
+            let mut player = nested_sub_effect_player();
+            let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+            let effect = Rc::make_mut(&mut root.effect);
+            effect.objects[0].kind = EftObjectKind::Billboard(EftBillboard::default());
+            effect.tasks[0] = EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 10.0,
+                kind: EftTaskKind::Track {
+                    points: vec![[5.0, 0.0, 0.0], [35.0, 0.0, 0.0], [105.0, 0.0, 0.0]],
+                    track_time: 10.0,
+                    looping: false,
+                    result_relative: true,
+                    track_type,
+                    autoface: false,
+                    sampled: false,
+                    sampled_points: None,
+                    min_time: 0.0,
+                },
+            };
+            root.objects[0].base_pos = Vec3::new(200.0, 0.0, 0.0);
+            player.active[0] = root;
+            player.update(0.0);
+            assert_eq!(player.active[0].objects[0].cur_pos.x, 5.0);
+            player.update(0.5);
+            assert_eq!(player.active[0].objects[0].cur_pos.x, first_step);
+        }
+    }
+
+    #[test]
     fn eft_track_only_publishes_to_an_active_camera() {
         let mut player = nested_sub_effect_player();
         let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
@@ -9115,7 +9157,7 @@ mod tests {
                 looping: false,
                 result_relative: false,
                 track_type: 1,
-                sampled: false,
+                sampled: true,
                 sampled_points: None,
                 min_time: 0.0,
                 autoface: false,
