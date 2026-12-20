@@ -11793,7 +11793,8 @@ hooks would change both the effect sample and the next script sample.
 The hooks exercised the real CRT routines with synthetic consumers, not
 all the original task implementations. The scene's skip flag bypassed
 both native passes; the mapping of that flag to all adventure modes has
-not been established. Yaobow preserves its existing menu behavior.
+not been established. The standalone field save state has a separate
+callback that does not enter the scene update, as described below.
 
 Within the EFT manager, `0x0062f451` advances root task groups before
 `0x0062f484` enters the object-class traversal. Preparing a root registers
@@ -14362,6 +14363,13 @@ but enters from the field, not from Property. It displays the standalone
 State exit (`0x0058f110`, dispatched via `0x005b5b15`) restores party HP
 and MP and plays `H_XS027` once at the leader. The GOB's looping marker and
 the one-shot recovery EFT have independent lifetimes.
+
+The standalone field save state's tick (`0x0058f0d0`, vtable slot
+`0x00849650` in both local builds) polls the window and returns to
+adventure on close without calling the scene or field EFT update.
+Yaobow likewise leaves active and detached field effects at their
+current playback positions while that window is open. It does not
+apply that gate to the portable item's Property underlay.
 
 The local corpus has 72 saver entries, including M01/1 `save1` (`H_065`,
 radius 60, height-limited). The field trigger uses the GOB's active state

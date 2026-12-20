@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, RefCell, RefMut},
     collections::{BTreeMap, HashMap},
     rc::Rc,
 };
@@ -39,6 +39,7 @@ use super::{
     object_component::Pal4ObjectComponent,
     party_controller::Pal4PartyController,
     random::Pal4CrtRandom,
+    session::Pal4Session,
     uv_anim::attach_uv_anim,
 };
 
@@ -306,7 +307,7 @@ pub struct Pal4Scene {
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
     field_effects: RefCell<Option<Rc<FieldEffects>>>,
-    pub(super) effect_playback_seq: Rc<Cell<u64>>,
+    effect_playback_seq: Rc<Cell<u64>>,
     applied_clip_distance: Cell<f32>,
 }
 
@@ -1763,7 +1764,33 @@ impl Pal4Scene {
         }
     }
 
-    pub(super) fn tick_field_effects(
+    pub(super) fn advance_field_effects(&self, dt: f32, session: &Pal4Session) {
+        // PALIV_GAME_SAVE has a separate tick that does not update the scene group.
+        if session.field_save_active() {
+            return;
+        }
+        let objects: Vec<_> = self
+            .object_entities()
+            .into_iter()
+            .filter_map(|entity| {
+                let component = object_component(&entity)?;
+                Some((entity, component))
+            })
+            .collect();
+        super::world_effect::advance_scene_effects(
+            objects.iter().filter_map(|(entity, component)| {
+                let effect = component.inner::<Pal4ObjectComponent>().effect.borrow_mut();
+                RefMut::filter_map(effect, Option::as_mut)
+                    .ok()
+                    .map(|effect| (entity, effect))
+            }),
+            dt,
+            &self.effect_playback_seq,
+            |advance_objects| self.tick_field_effects(dt, advance_objects),
+        );
+    }
+
+    fn tick_field_effects(
         &self,
         dt: f32,
         advance_bounded_objects: &mut dyn FnMut(super::world_effect::FieldEffectPass),
@@ -3800,6 +3827,26 @@ mod tests {
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
+    fn field_save_pauses_effect_completion_until_adventure_resumes() {
+        let loader = field_script_effect_fixture("H_190");
+        let scene = Pal4Scene::new_empty();
+        let mut session = Pal4Session::new();
+        session.set_menu_host_available(true);
+        session.state_mut().set_player_locked(false);
+        scene.play_script_effect(&loader, "H_190", 0, Vec3::new_zeros());
+        assert!(session.request_field_save());
+        let before = *loader.crt_random().state();
+        scene.advance_field_effects(1.0, &session);
+        assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+        assert_eq!(*loader.crt_random().state(), before);
+
+        session.close_menu();
+        scene.advance_field_effects(0.0, &session);
+        assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
     }
 
     #[test]
