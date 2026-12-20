@@ -564,6 +564,18 @@ fn prop_str(node: &Pal4Node, name: &str) -> String {
         .unwrap_or_default()
 }
 
+fn object_label_bytes<'a>(node: &'a Pal4Node, property: &str) -> &'a [u8] {
+    let Some(Pal4NodeProperty::String(label)) = node.get_property_by_name(property) else {
+        return &[];
+    };
+    label
+        .value
+        .data()
+        .split(|&byte| byte == 0)
+        .next()
+        .unwrap_or_default()
+}
+
 fn prop_native_rgba_bytes(node: &Pal4Node, prefix: &str, default: u8) -> [u8; 4] {
     ["Red", "Green", "Blue", "Alpha"]
         .map(|channel| prop_native_i32(node, &format!("{prefix}_{channel}"), default as i32) as u8)
@@ -1078,10 +1090,18 @@ fn validate_playback_node(root: &Pal4Node) -> Result<()> {
         "expected Effect root, got {:?}",
         root.name
     );
-    ensure!(
-        root.get_child_by_name("OxnList").is_some(),
-        "missing OxnList in PAL4 effect"
-    );
+    let list = root
+        .get_child_by_name("OxnList")
+        .context("missing OxnList in PAL4 effect")?;
+    let mut labels = std::collections::HashSet::with_capacity(list.children.len());
+    for object in &list.children {
+        let label = object_label_bytes(object, "Attr_Label");
+        ensure!(
+            labels.insert(label),
+            "duplicate PAL4 effect object label {:?}",
+            String::from_utf8_lossy(label)
+        );
+    }
     Ok(())
 }
 
@@ -1094,9 +1114,9 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
     };
     let distance_clip = prop_native_i32(root, "DistanceClip", 1) as f32;
 
-    let oxn_objects: Vec<EftObject> = root
+    let oxn_objects = root
         .get_child_by_name("OxnList")
-        .map(|list| list.children.iter().map(|n| decode_oxn_object(n)).collect())
+        .map(|list| list.children.as_slice())
         .unwrap_or_default();
 
     // ObjectId binds by exact Attr_Label, not OxnList position.
@@ -1106,19 +1126,19 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
             .iter()
             .filter(|entry| entry.name == "Object")
             .map(|entry| {
-                let obj_id = prop_str(entry, "ObjectId");
+                let obj_id = object_label_bytes(entry, "ObjectId");
                 oxn_objects
                     .iter()
-                    .find(|o| o.label == obj_id)
-                    .cloned()
-                    .unwrap_or(EftObject {
-                        label: obj_id,
+                    .find(|o| object_label_bytes(o, "Attr_Label") == obj_id)
+                    .map(|o| decode_oxn_object(o))
+                    .unwrap_or_else(|| EftObject {
+                        label: String::from_utf8_lossy(obj_id).into_owned(),
                         kind: EftObjectKind::MissingBinding,
                     })
             })
             .collect()
     } else {
-        oxn_objects
+        oxn_objects.iter().map(|o| decode_oxn_object(o)).collect()
     };
 
     let mut tasks = Vec::new();
@@ -2654,6 +2674,9 @@ mod tests {
             let effect = EftFile::read(&std::fs::read(&path).unwrap())
                 .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
             assert_eq!(effect.root.name, "Effect");
+            effect
+                .validate_playback_root()
+                .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
             let decoded = effect.decode();
             bound_preroll += bound_preroll_count(&decoded);
             assert!(decoded.total_duration().is_finite());
@@ -2889,6 +2912,57 @@ mod tests {
         let eft = EftFile::read(&wrong_case).unwrap().decode();
         assert!(matches!(eft.objects[0].kind, EftObjectKind::MissingBinding));
         assert!(matches!(eft.objects[1].kind, EftObjectKind::Clump(_)));
+    }
+
+    #[test]
+    fn playback_object_labels_preserve_source_bytes_and_reject_duplicates() {
+        let label = |name: &str, value: &[u8]| {
+            Pal4NodeProperty::String(Pal4NodePropertyValue {
+                name: name.into(),
+                value: SizedString::from_bytes(value.to_vec()),
+            })
+        };
+        let effect = |second_label: &[u8]| EftFile {
+            root: node(
+                "Effect",
+                vec![],
+                vec![
+                    node(
+                        "ObjectList",
+                        vec![],
+                        vec![node(
+                            "Object",
+                            vec![label("ObjectId", &[0xb2, 0xfd])],
+                            vec![],
+                        )],
+                    ),
+                    node(
+                        "OxnList",
+                        vec![],
+                        vec![
+                            node(
+                                "ClumpObject",
+                                vec![label("Attr_Label", &[0xb2, 0xfe])],
+                                vec![],
+                            ),
+                            node(
+                                "CameraObject",
+                                vec![label("Attr_Label", second_label)],
+                                vec![],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        };
+        let distinct = effect(&[0xb2, 0xfd, 0]);
+        distinct.validate_playback_root().unwrap();
+        assert!(matches!(
+            distinct.decode().objects[0].kind,
+            EftObjectKind::Camera(_)
+        ));
+        let duplicate = effect(&[0xb2, 0xfe, 0]);
+        assert!(duplicate.validate_playback_root().is_err());
     }
 
     #[test]

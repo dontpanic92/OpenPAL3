@@ -11484,6 +11484,10 @@ The label comparison is case-sensitive (`0x0040947a`); a miss supplies a
 null definition to the object factory and aborts preparation. Yaobow
 keeps the unresolved slot for task indexing but fails preparation there,
 without substituting the same-position definition or publishing drawables.
+The map uses the original null-terminated label bytes, not lossy UTF-8
+display strings. Inserting a duplicate label fails root parsing
+(`0x0063ed13..0x0063ed1a` → `0x0063eefa`); the exact encoded labels of
+all 499 shipped scripts pass this check at the top level.
 The native parser enumerates only `Object` children of `ObjectList` and
 only `TASK` children of `TaskList` (first match at `0x005f5060`, subsequent
 same-tag sibling at `0x005f5110`). Other nodes do not allocate object
