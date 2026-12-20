@@ -174,6 +174,14 @@ pub(crate) fn normalize_eft_direction(direction: Vec3) -> Vec3 {
     )
 }
 
+pub(crate) fn apply_particle_gravitate(pos: &mut Vec3, target: Vec3, distance: f64) {
+    let dir = normalize_eft_direction(Vec3::sub(&target, pos));
+    // Native keeps X wide but rounds the Y/Z displacements before adding them.
+    pos.x = (f64::from(pos.x) + f64::from(dir.x) * distance) as f32;
+    pos.y += (f64::from(dir.y) * distance) as f32;
+    pos.z += (f64::from(dir.z) * distance) as f32;
+}
+
 #[derive(Default)]
 pub(crate) struct ParticleEmissionControl {
     stopped: bool,
@@ -842,12 +850,12 @@ impl ParticleRuntime {
         }
         let ltm = Mat44::multiplied(owner_world, &self.definition.local_matrix());
         let gravitate = self.definition.gravitate;
-        let has_gravitate = gravitate.abs() >= GRAVITATE_EPS;
-        let grav_world = if has_gravitate {
-            transform_point(&ltm, self.definition.gravitate_pos)
-        } else {
-            Vec3::new(0., 0., 0.)
-        };
+        let radial_motion = (gravitate.abs() >= GRAVITATE_EPS).then(|| {
+            (
+                transform_point(&ltm, self.definition.gravitate_pos),
+                f64::from(gravitate) * f64::from(dt),
+            )
+        });
 
         if self.emission.is_emitting() {
             let elapsed = self.emit_accum as f64 + dt as f64;
@@ -901,16 +909,8 @@ impl ParticleRuntime {
                 particle.vel.y =
                     (particle.vel.y as f64 - self.definition.gravity as f64 * dt as f64) as f32;
             }
-            if has_gravitate {
-                let delta = Vec3::sub(&grav_world, &particle.pos);
-                let len_sq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
-                if len_sq > 0. {
-                    let inv = 1. / len_sq.sqrt();
-                    let mag = gravitate * dt;
-                    particle.pos.x += delta.x * inv * mag;
-                    particle.pos.y += delta.y * inv * mag;
-                    particle.pos.z += delta.z * inv * mag;
-                }
+            if let Some((target, distance)) = radial_motion {
+                apply_particle_gravitate(&mut particle.pos, target, distance);
             }
             particle.rot2d =
                 (particle.rot2d as f64 + particle.rot2d_rate as f64 * dt as f64) as f32;
@@ -1893,6 +1893,30 @@ mod tests {
         let p3 = vb.position(3).unwrap();
         assert!((p0.x + 2.).abs() < 1e-5 && (p0.y - 3.).abs() < 1e-5);
         assert!((p3.x - 2.).abs() < 1e-5 && (p3.y + 3.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn bounded_particle_radial_motion_matches_native_repulsion() {
+        let mut definition = ParticleDefinition::from_node(&fixture()).unwrap();
+        definition.gravitate = -12.;
+        definition.gravitate_pos = Vec3::new(3.126, 5.234, 8.678);
+        let mut runtime = ParticleRuntime::new(definition, 42);
+        let frame = Mat44::new_identity();
+        runtime.show();
+        runtime.update(0., &frame);
+        runtime.stop_emitting();
+
+        let particle = &mut runtime.particles[0];
+        particle.pos = Vec3::new(2., -3., 5.);
+        particle.vel = Vec3::new(0., 0., 0.);
+        particle.life = 2.;
+        runtime.update(0.25, &frame);
+
+        let pos = runtime.particles()[0].pos;
+        assert_eq!(
+            [pos.x, pos.y, pos.z].map(f32::to_bits),
+            [0x3fd06c51, 0xc0b6fa52, 0x40724bf5]
+        );
     }
 
     #[test]

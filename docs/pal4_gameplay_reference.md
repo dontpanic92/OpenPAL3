@@ -14549,6 +14549,12 @@ The corresponding inherited case moves local `(1,2,3)` to
 `(2.540402,2.734619,1.051887)`. The combat regression also checks that
 the velocity still changes only through scalar gravity.
 
+Bounded field emitters now share combat's radial update: lookup-table
+normalization (`0x694260`), then a wide X displacement and rounded Y/Z
+displacements (`0x647324..0x647363`). A repulsion fixture checks exact
+position bits from both original builds with the normalization tables
+reconstructed and the target supplied in the particle's coordinate space.
+
 ### Model-hook HEF emitters and weapon strip admission
 
 The explicit spawn-list branch (`0x646951..0x646a5e`) belongs to the

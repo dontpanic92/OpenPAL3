@@ -32,9 +32,9 @@ use crate::openpal4::{
     asset_loader::AssetLoader,
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot},
     effect_particles::{
-        GRAVITATE_EPS, ParticleEmissionControl, native_ftol_i32, next_effect_rand,
-        normalize_eft_direction, particle_emitter_matrix, particle_ramp_color, particle_ramp_size,
-        sample_particle_burst, sample_particle_position, sample_particle_ramp,
+        GRAVITATE_EPS, ParticleEmissionControl, apply_particle_gravitate, native_ftol_i32,
+        next_effect_rand, normalize_eft_direction, particle_emitter_matrix, particle_ramp_color,
+        particle_ramp_size, sample_particle_burst, sample_particle_position, sample_particle_ramp,
         sample_particle_rotation, sample_particle_scalar,
         transform_point as transform_particle_point, transform_vector as transform_particle_vector,
     },
@@ -7081,11 +7081,7 @@ fn step_emitter(
         p.pos = Vec3::add(&p.pos, &step);
         p.vel.y = (p.vel.y as f64 - spec.force[0] as f64 * dt) as f32;
         if let Some((target, distance)) = radial_motion {
-            let dir = normalize_eft_direction(Vec3::sub(&target, &p.pos));
-            // Native keeps X in x87 but stores the Y/Z displacement before adding it.
-            p.pos.x = (p.pos.x as f64 + dir.x as f64 * distance) as f32;
-            p.pos.y += (dir.y as f64 * distance) as f32;
-            p.pos.z += (dir.z as f64 * distance) as f32;
+            apply_particle_gravitate(&mut p.pos, target, distance);
         }
         true
     });
