@@ -903,11 +903,10 @@ fn desired_status_efts<'a>(
             continue;
         }
         for s in &c.statuses {
-            if let Some(vfx) = catalog.skill_vfx.get(&s.skill_id) {
-                let ef = vfx.ef.trim();
-                if !ef.is_empty() {
-                    out.push(((c.id, s.skill_id), (ef, vfx.bind.trim())));
-                }
+            if let Some(vfx) = catalog.skill_vfx.get(&s.skill_id)
+                && !vfx.ef.is_empty()
+            {
+                out.push(((c.id, s.skill_id), (vfx.ef.as_str(), vfx.bind.trim())));
             }
         }
     }
@@ -2108,9 +2107,10 @@ impl CombatPresentation {
                                 *skill_id,
                                 StatusEffectChange::Apply {
                                     kind: *kind,
-                                    effect: catalog.skill_vfx.get(skill_id).map(|vfx| {
-                                        (vfx.ef.trim().to_owned(), vfx.bind.trim().to_owned())
-                                    }),
+                                    effect: catalog
+                                        .skill_vfx
+                                        .get(skill_id)
+                                        .map(|vfx| (vfx.ef.clone(), vfx.bind.trim().to_owned())),
                                 },
                             )),
                             ..Default::default()
@@ -2120,12 +2120,7 @@ impl CombatPresentation {
                     self.discard_pending_status(*target, *skill_id);
                     self.stop_status_effect(*target, *skill_id);
                     if let Some(vfx) = catalog.skill_vfx.get(skill_id) {
-                        self.start_status_effect(
-                            *target,
-                            *skill_id,
-                            vfx.ef.trim(),
-                            vfx.bind.trim(),
-                        );
+                        self.start_status_effect(*target, *skill_id, &vfx.ef, vfx.bind.trim());
                     }
                     if let (Some(caster), Some((item_ef, item_bind))) =
                         (last_offensive_item_caster, last_offensive_item_target_ef)
@@ -10477,7 +10472,7 @@ mod tests {
             skill_id,
             CombatSkillVfx {
                 id: skill_id,
-                ef: "H_TY05_3".into(),
+                ef: " OM03".into(),
                 bind: "hook_ef_bottom".into(),
                 ef1: String::new(),
                 bind1: String::new(),
@@ -10502,7 +10497,57 @@ mod tests {
         pres.scene.update(0.0);
         let tag = status_eft_tag(0, skill_id);
         pres.sync_status_effects(&sim, &catalog);
-        assert!(!pres.eft_player.has_tag(&tag));
+        assert_eq!(pres.status_eft_attempts.get(&(0, skill_id)), Some(&false));
+        assert!(
+            !pres.eft_player.has_tag(&tag),
+            "sync must not trim Skill.EF"
+        );
+
+        let applied = CombatEvent::StatusApplied {
+            target: 0,
+            skill_id,
+            kind: StatusKind::Sleep,
+            duration: 2,
+        };
+        pres.on_events(std::slice::from_ref(&applied), &sim, &catalog);
+        assert!(
+            !pres.eft_player.has_tag(&tag),
+            "explicit applications must not trim Skill.EF"
+        );
+
+        pres.on_events(
+            &[
+                CombatEvent::MagicCast {
+                    caster: 0,
+                    magic_id: 1,
+                    mp_cost: 0,
+                    target: CombatTarget::Single(0),
+                    targets: vec![0],
+                },
+                CombatEvent::CastTargetImpact {
+                    target: 0,
+                    event_count: 1,
+                },
+                applied.clone(),
+            ],
+            &sim,
+            &catalog,
+        );
+        let action = pres.active_casts.last().unwrap().id;
+        assert_eq!(pres.pending_hit_cues.len(), 1);
+        pres.eft_player
+            .pending_notifications
+            .push(EftNotification::Message(
+                "ATK".into(),
+                Some(EftActionOwner::Cast(action, Some(0))),
+            ));
+        pres.update(0.0, false, &sim);
+        assert!(pres.pending_hit_cues.is_empty());
+        assert_eq!(pres.status_eft_attempts.get(&(0, skill_id)), Some(&false));
+        assert!(
+            !pres.eft_player.has_tag(&tag),
+            "deferred applications must not trim Skill.EF"
+        );
 
         catalog.skill_vfx.get_mut(&skill_id).unwrap().ef = "OM03".into();
         pres.sync_status_effects(&sim, &catalog);
@@ -10511,16 +10556,7 @@ mod tests {
             "snapshot sync must not retry a failed application"
         );
 
-        pres.on_events(
-            &[CombatEvent::StatusApplied {
-                target: 0,
-                skill_id,
-                kind: StatusKind::Sleep,
-                duration: 2,
-            }],
-            &sim,
-            &catalog,
-        );
+        pres.on_events(&[applied], &sim, &catalog);
         assert!(
             pres.eft_player.has_tag(&tag),
             "a new application may register an effect"

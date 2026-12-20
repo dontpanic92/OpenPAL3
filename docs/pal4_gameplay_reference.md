@@ -11253,6 +11253,10 @@ attachment keyed by status ID, then calls actor slot `+0x180`; removal
 hard-stops the stored handle with argument 0 (`0x0052e64b`). A native
 call-site probe with context and map lookup stubbed confirmed replacement
 before registration, repeat 1 and flag 0, and a hard stop on removal.
+Both local builds pass `Skill+0x44` unchanged through that actor slot
+to the manager (`0x0052e484..0x0052e48f`, `0x0052e031..0x0052e05d`).
+Combat preserves whitespace in status effect names on snapshot sync,
+immediate application, and application deferred to a cast impact.
 In the owned database, the three resolved status EFTs (`H_B19_X03.1`,
 `H_TM03.2`, and `H_TM05.3`) all have an indefinite root task. `H_TM05.3`
 also plays the entry cue `WE160.wav`. Yaobow now leaves these roots with
