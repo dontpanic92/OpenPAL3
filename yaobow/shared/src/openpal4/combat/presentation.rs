@@ -3763,6 +3763,29 @@ impl CombatPresentation {
     }
 
     fn poll_cast_completion(&mut self) {
+        if let Some(playback) = self.timed_cast.as_ref()
+            && playback.launched
+            && matches!(
+                playback.item_clock,
+                Some(ItemClock::Cast { .. } | ItemClock::Throw { .. })
+            )
+            && let Some(index) = self.active_casts.iter().position(|cast| {
+                cast.id == playback.action && cast.effects_finished(&self.eft_player)
+            })
+        {
+            // Offensive item Stop unregisters the AMF listener and hard-stops its
+            // numbered slots; neither the clip nor those slots gate task completion.
+            self.active_casts.remove(index);
+            for index in 0..5 {
+                self.eft_player.stop_tag(
+                    &AmfEftSlot {
+                        action: playback.action,
+                        index,
+                    }
+                    .tag(),
+                );
+            }
+        }
         self.active_casts
             .retain(|cast| !cast.finished(self.actors.get(&cast.caster), &self.eft_player));
     }
@@ -8776,6 +8799,24 @@ mod tests {
             assert!(pres.active_casts[0].latched);
             assert!(!pres.active_casts[0].effects_finished(&pres.eft_player));
             assert!(sim.has_pending_action());
+            if thrown && !group {
+                // Stand in for natural retirement of the remaining EFF14 handle.
+                pres.eft_player.release_group();
+                let slot = AmfEftSlot { action, index: 0 };
+                assert!(pres.dispatch_amf_eft(
+                    slot,
+                    AmfEftCue::Play {
+                        effect_name: "EFF13".into(),
+                        bind: "hook_ef_pos".into(),
+                        caster: 0,
+                        action: Some(action),
+                    },
+                ));
+                assert!(pres.actors[&0].amf_animation_playing());
+                pres.update_live(0.0, false, &mut sim);
+                assert!(!pres.eft_player.has_tag(&slot.tag()));
+                assert!(!sim.has_pending_action());
+            }
             for _ in 0..80 {
                 let (_, events) = pres.update_live(0.0625, false, &mut sim);
                 assert!(

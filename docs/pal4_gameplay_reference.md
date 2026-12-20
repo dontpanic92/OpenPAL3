@@ -8850,6 +8850,12 @@ overwrites that field on each cross-side target
 participates in this second gate. `ENDACT` can release the selected
 target's callback latch, but cannot release the nested gate while
 its exact registration still exists.
+The throw and offensive cast predicates (`0x0055dac0`, `0x0055e3c0`)
+do not wait for the clip or the five numbered attachments once the
+item has been applied and both effect gates clear. Their Stop virtuals
+(`0x0055cdf0`, `0x0055e430`) remove listeners and hard-stop those slots
+through `0x005566a0`. Yaobow releases the action on that boundary
+without treating ordinary clip replacement as destruction.
 
 Offensive throws start `EFF13` and a single projectile on the first
 owned `Z09 atk*` (`0x0055d990..0x0055da31`). The model and texture come
