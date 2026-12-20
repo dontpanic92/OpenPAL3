@@ -5062,6 +5062,50 @@ fn update_dynamic_strip_quad_mesh(
     );
 }
 
+fn ribbon_alpha(life: f32, alpha: u8) -> impl Fn(f32) -> u8 {
+    fn significand_and_exponent(value: f32) -> (u128, i32) {
+        let bits = value.to_bits();
+        let fraction = bits & 0x7f_ffff;
+        let exponent = ((bits >> 23) & 0xff) as i32;
+        if exponent == 0 {
+            (fraction.into(), -149)
+        } else {
+            ((fraction | 0x80_0000).into(), exponent - 150)
+        }
+    }
+
+    // 0x648ea5 uses a 64-bit x87 significand for 1/life and for the
+    // final multiply. Even a full-life sample can truncate to alpha - 1.
+    let (reciprocal, scale) = if life.is_finite() && life > 0.0 {
+        let (denominator, exponent) = significand_and_exponent(life);
+        let shift = 64 + denominator.ilog2();
+        let numerator = 1u128 << shift;
+        let quotient = numerator / denominator;
+        let remainder = numerator % denominator;
+        let reciprocal = quotient
+            + u128::from(
+                2 * remainder > denominator || (2 * remainder == denominator && quotient & 1 != 0),
+            );
+        (reciprocal, shift as i32 + exponent)
+    } else {
+        (0, 0)
+    };
+
+    move |remaining| {
+        let (significand, remaining_exponent) = significand_and_exponent(remaining);
+        let product = u128::from(alpha) * significand * reciprocal;
+        let discard = 64u32.saturating_sub(product.leading_zeros());
+        let rounded = if discard == 0 {
+            product
+        } else {
+            let halfway = 1u128 << (discard - 1);
+            (product + halfway - 1 + ((product >> discard) & 1)) >> discard
+        };
+        let shift = scale - remaining_exponent - discard as i32;
+        rounded.checked_shr(shift as u32).unwrap_or(0) as u8
+    }
+}
+
 fn update_strip_history_mesh(
     entity: &ComRc<IEntity>,
     trail: &EftDynamicStripTrail,
@@ -5088,13 +5132,9 @@ fn update_strip_history_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let inv_life = 1.0 / f64::from(life);
-    let alpha = f64::from(argb >> 24);
+    let alpha = ribbon_alpha(life, (argb >> 24) as u8);
     let rgb = argb & 0x00ff_ffff;
-    let color = |remaining: f32| {
-        let a = (alpha * f64::from(remaining) * inv_life) as u32;
-        rgb | (a << 24)
-    };
+    let color = |remaining| rgb | (u32::from(alpha(remaining)) << 24);
     let [u_inset, v_inset] = trail.uv_inset;
     let step = f64::from(1.0_f32 / seg_count as f32);
     let u = |i| (f64::from(u_inset) + i as f64 * step).min(1.0) as f32;
@@ -13807,6 +13847,26 @@ mod tests {
                     assert_eq!(*argb, u32::from_be_bytes([alpha, 11, 22, 33]));
                 });
             }
+        }
+    }
+
+    #[test]
+    fn eft_strip_vertex_alpha_preserves_native_reciprocal_rounding() {
+        let mut trail = EftDynamicStripTrail::new((256, 128));
+        let older = Vec3::new_zeros();
+        let newer = Vec3::new(0.0, 0.0, 1.0);
+        let life = 0.03;
+        trail.samples = vec![([older; 2], life / 2.0), ([newer; 2], life)];
+        let entity = CoreEntity::create("strip-native-alpha".into(), false);
+        let draw = capture_quad_mesh(&entity, 1);
+
+        update_strip_history_mesh(&entity, &trail, 1, false, life, 0x8011_2233);
+
+        let mut vertices = draw.0.borrow_mut();
+        for (index, alpha) in [127, 63, 127, 127].into_iter().enumerate() {
+            vertices.set_component(index, VertexComponents::DIFFUSE_ARGB, |argb: &mut u32| {
+                assert_eq!(*argb, u32::from_be_bytes([alpha, 0x11, 0x22, 0x33]));
+            });
         }
     }
 

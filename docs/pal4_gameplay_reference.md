@@ -11586,7 +11586,14 @@ sample aging, stationary expiry, and movement after expiry. Yaobow now
 samples the published armature/socket transforms and renders adjacent
 world-space samples instead of a target-directed swing arc. The original
 renderer (`0x648d20`) walks newest to oldest, uses half-texel offsets and
-authored alpha scaled by remaining sample life.
+authored alpha scaled by remaining sample life. Normal DynamicStrip
+calls the same writer (`0x60e472`). At `0x648ea5..0x648ed0`, the writer
+rounds `1 / life` to an x87 64-bit significand, multiplies it by the
+remaining time times the authored alpha byte, then truncates the result.
+Execution of both alpha writes with life `0.03` and authored alpha 128
+produced 127 for a fresh sample and 63 at half life; binary64 instead
+gives 128 and 64. Combat now reproduces the native roundings without
+requiring an x87 host.
 
 The original weapon visibility toggle (`0x529fe0`) releases the equipped
 handles on hide and rebuilds them on show; it does not preserve stale
