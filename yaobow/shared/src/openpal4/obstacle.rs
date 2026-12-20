@@ -494,7 +494,7 @@ impl ObjectObstacle {
                 } => {
                     self.rollback_start_pos = entity.transform().borrow().position();
                     self.rollback_target_pos = saved;
-                    self.rollback_speed_deg = *speed_deg;
+                    self.rollback_speed_deg = Vec3::new(-speed_deg.x, -speed_deg.y, -speed_deg.z);
                     self.rollback_duration = *duration;
                     self.rollback_elapsed = 0.0;
                     return;
@@ -622,9 +622,13 @@ impl ObjectObstacle {
                     ..
                 } => {
                     let left = (self.task_duration - self.task_elapsed).max(0.0);
-                    let used = remaining.min(left);
-                    self.task_elapsed += used;
-                    remaining -= used;
+                    let step = remaining;
+                    let finished = advance_move_and_spin_clock(
+                        &mut self.task_elapsed,
+                        self.task_duration,
+                        step,
+                    );
+                    remaining -= step.min(left);
                     let t = if self.task_duration > 0.0 {
                         (self.task_elapsed / self.task_duration).clamp(0.0, 1.0)
                     } else {
@@ -644,9 +648,9 @@ impl ObjectObstacle {
                         let tf = entity.transform();
                         let mut transform = tf.borrow_mut();
                         transform.set_position(&pos);
-                        apply_self_rotation(&mut transform, speed_deg, used);
+                        apply_self_rotation(&mut transform, speed_deg, step);
                     }
-                    if self.task_elapsed >= self.task_duration {
+                    if finished {
                         self.advance_to_next_task(entity);
                     } else {
                         break;
@@ -672,7 +676,19 @@ impl ObjectObstacle {
             }
             return;
         }
-        self.rollback_elapsed = (self.rollback_elapsed + delta_sec).min(self.rollback_duration);
+        let finished = if matches!(
+            self.tasks[self.rollback_index],
+            ObstacleTask::MoveAndSelfRot { .. }
+        ) {
+            advance_move_and_spin_clock(
+                &mut self.rollback_elapsed,
+                self.rollback_duration,
+                delta_sec,
+            )
+        } else {
+            self.rollback_elapsed = (self.rollback_elapsed + delta_sec).min(self.rollback_duration);
+            self.rollback_elapsed >= self.rollback_duration
+        };
         let t = if self.rollback_duration > 0.0 {
             (self.rollback_elapsed / self.rollback_duration).clamp(0.0, 1.0)
         } else {
@@ -685,7 +701,7 @@ impl ObjectObstacle {
             transform.set_position(&pos);
             apply_self_rotation(&mut transform, self.rollback_speed_deg, delta_sec);
         }
-        if self.rollback_elapsed >= self.rollback_duration {
+        if finished {
             self.begin_next_rollback_step(entity);
         }
     }
@@ -801,6 +817,12 @@ fn apply_pose(entity: &ComRc<IEntity>, pos: Vec3, rot_deg: Vec3) {
     entity.transform().borrow_mut().set_matrix(*pose.matrix());
 }
 
+fn advance_move_and_spin_clock(elapsed: &mut f32, duration: f32, delta: f32) -> bool {
+    let updated = f64::from(*elapsed) + f64::from(delta);
+    *elapsed = (updated as f32).min(duration);
+    updated >= f64::from(duration)
+}
+
 fn apply_self_rotation(transform: &mut Transform, speed_deg: Vec3, delta_sec: f32) {
     if speed_deg.x.abs() > SELF_ROT_EPS {
         transform.rotate_axis_angle_local(&Vec3::EAST, (speed_deg.x * delta_sec).to_radians());
@@ -911,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn task22_direct_and_target_modes_translate_and_spin() {
+    fn task22_clamps_travel_but_spins_for_the_whole_final_scan_and_reverses_on_rollback() {
         let direct_task = GobObject {
             name: "PAL4-GOMTask-[ 0 ]".to_owned(),
             prop_count: 5,
@@ -919,12 +941,17 @@ mod tests {
                 prop_i32(Task::TYPE, 22),
                 prop_i32(Task::MOVE_SELF_ROT_DIRECT, 1),
                 prop_f32(Task::MOVE_SELF_ROT_DIRECT_DIST, 100.0),
-                prop_f32(Task::MOVE_SELF_ROT_SPEED_Z, 90.0),
+                prop_f32(Task::MOVE_SELF_ROT_SPEED_Z, 80.0),
                 prop_f32(Task::EXPT_TIME, 1.0),
             ],
         };
+        let rollback = GobObject {
+            name: "PAL4-GOMTask-[ 0 ]".to_owned(),
+            prop_count: 1,
+            properties: vec![prop_i32(Task::TYPE, 6)],
+        };
         let entry = sample_obstacle_entry(vec![GobProperty::GobPropertyObjectArray(
-            GobPropertyObjectArray(vec![direct_task]),
+            GobPropertyObjectArray(vec![direct_task, rollback]),
         )]);
         let mut obs = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
             .unwrap()
@@ -932,13 +959,46 @@ mod tests {
         let entity = CoreEntity::create("proj".to_owned(), true);
         let random = Pal4CrtRandom::new();
         assert!(obs.start(&entity, &random));
+        let assert_pose = |z: f32, spin_deg: f32| {
+            let transform = entity.transform();
+            let transform = transform.borrow();
+            assert!((transform.position().z - z).abs() < 1e-3);
+            assert!((transform.matrix()[0][0] - spin_deg.to_radians().cos()).abs() < 1e-4);
+        };
+        obs.advance_tasks(&entity, 0.75, &random);
+        assert_pose(75.0, 60.0);
         obs.advance_tasks(&entity, 0.5, &random);
-        let pos = entity.transform().borrow().position();
-        assert!((pos.z - 50.0).abs() < 1e-3, "direct mode moves along +Z");
+        assert_pose(100.0, 100.0);
         obs.advance_tasks(&entity, 0.5, &random);
-        let pos = entity.transform().borrow().position();
-        assert!((pos.z - 100.0).abs() < 1e-3);
+        assert_pose(50.0, 60.0);
+        obs.advance_tasks(&entity, 0.75, &random);
+        assert_pose(0.0, 0.0);
         assert!(!obs.running());
+    }
+
+    #[test]
+    fn task22_can_reach_its_endpoint_before_the_unrounded_clock_finishes() {
+        let entry = sample_obstacle_entry(vec![]);
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        obstacle.tasks.push(ObstacleTask::MoveAndSelfRot {
+            target: Vec3::new(0.0, 0.0, 100.0),
+            speed_deg: Vec3::new(0.0, 0.0, 0.0),
+            direct: false,
+            direct_dist: 0.0,
+            duration: 1.0,
+        });
+        let entity = CoreEntity::create("proj".to_owned(), true);
+        let random = Pal4CrtRandom::new();
+        assert!(obstacle.start(&entity, &random));
+        obstacle.advance_tasks(&entity, 1.0_f32.next_down(), &random);
+        let rounded_endpoint_step = 3.0 * 2.0_f32.powi(-26);
+        obstacle.advance_tasks(&entity, rounded_endpoint_step, &random);
+        assert_eq!(entity.transform().borrow().position().z, 100.0);
+        assert!(obstacle.running());
+        obstacle.advance_tasks(&entity, rounded_endpoint_step, &random);
+        assert!(!obstacle.running());
     }
 
     #[test]

@@ -8651,7 +8651,11 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
 - **Task 22 (`moveAndSelfRot`):** `direct=0` lerps `start_pos -> target_pos`
   over `expt_time`; `direct=1` translates along the object's local +Z forward
   axis by `directDist * t`; non-zero `speed_X/Y/Z` rotates around local axes
-  by `speed * dt` degrees per tick.
+  by `speed * dt` degrees per tick. The update at `0x00595d8d` compares
+  the unrounded elapsed sum to the duration even though the displayed
+  position uses the stored float. The final update clamps translation but
+  still multiplies the angular speed by the full update delta at `0x00595ecc`.
+  The rollback constructor at `0x00595f58` negates all three angular speeds.
 - **Launcher RNG:** `ReadProperties` samples `[launch_tMin, launch_tMax]`
   (defaults `0, 1`) via the shared CRT at `0x005a4c42`, even without a launch
   name. For the direct launch path (`0x005a4454`), a positive countdown can
