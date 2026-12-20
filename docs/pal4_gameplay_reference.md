@@ -8759,6 +8759,12 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   resumes the reduced thrust in its latched direction without retriggering
   the contact effect (`0x005a4126`). A retail routine probe confirmed this
   sequence at varying frame deltas.
+  An enabled obstacle receives a real zero-delta world scan
+  (`0x005a6498`–`0x005a64a8`). Its proximity update still latches first
+  contact, dispatches effects, and decays latched thrust out of range; force
+  callbacks receive zero displacement. This does not apply when the world
+  scan is skipped. OpenPAL4's separate launcher update still requires
+  positive delta.
 
 #### Combat EFT Embedded Effects (Partial Implementation)
 

@@ -2152,7 +2152,8 @@ impl ScriptVm<Pal4VmContext> {
         task_delta_sec: f32,
         script_present: bool,
     ) {
-        let advance_obstacles = delta_sec.is_finite() && delta_sec > 0.0;
+        let scan_obstacle_contacts = delta_sec.is_finite() && delta_sec >= 0.0;
+        let advance_obstacle_launches = scan_obstacle_contacts && delta_sec > 0.0;
         let app = self.vm_context();
         let (objects, module) = {
             let scene = app.scene.borrow();
@@ -2223,19 +2224,20 @@ impl ScriptVm<Pal4VmContext> {
                     app.sync_obstacle_motion_effect(&entity, &mut obstacle);
                     return;
                 }
-                if !obstacle.should_scan_tasks(delta_sec) {
+                if !scan_obstacle_contacts {
                     return;
                 }
-                app.sync_obstacle_motion_effect(&entity, &mut obstacle);
-                let linked_touches = obstacle.advance_tasks(&entity, delta_sec, &random);
-                app.sync_obstacle_motion_effect(&entity, &mut obstacle);
-                linked_touches
+                if obstacle.should_scan_tasks(delta_sec) {
+                    app.sync_obstacle_motion_effect(&entity, &mut obstacle);
+                    let linked_touches = obstacle.advance_tasks(&entity, delta_sec, &random);
+                    app.sync_obstacle_motion_effect(&entity, &mut obstacle);
+                    linked_touches
+                } else {
+                    Vec::new()
+                }
             };
             for target in linked_touches {
                 app.touch_object_motion(&target);
-            }
-            if !advance_obstacles {
-                return;
             }
             if !player_locked {
                 let (player, diameter, game) = {
@@ -2259,6 +2261,9 @@ impl ScriptVm<Pal4VmContext> {
                     for step in impact.submissions.into_iter().flatten() {
                         game.submit_obstacle_force(leader, &player, step, delta_sec);
                     }
+                }
+                if !advance_obstacle_launches {
+                    return;
                 }
                 if let Some(effect) = impact.triggered_effect {
                     triggered_effects.push(effect);
@@ -2297,7 +2302,7 @@ impl ScriptVm<Pal4VmContext> {
             }
         });
 
-        if advance_obstacles && !player_locked {
+        if scan_obstacle_contacts && !player_locked {
             let app = self.vm_context_mut();
             let session_handle = app.session_handle();
             let mut session = session_handle.borrow_mut();

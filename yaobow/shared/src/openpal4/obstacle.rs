@@ -994,7 +994,7 @@ impl ObjectObstacle {
         delta_sec: f32,
     ) -> ObstaclePlayerImpact {
         let mut impact = ObstaclePlayerImpact::default();
-        if !delta_sec.is_finite() || delta_sec <= 0.0 {
+        if !delta_sec.is_finite() || delta_sec < 0.0 {
             return impact;
         }
         let obj_pos = entity.transform().borrow().position();
@@ -1646,6 +1646,32 @@ mod tests {
             .borrow_mut()
             .set_matrix(*Transform::new().matrix());
         assert_eq!(scan(1., 0.5), (0., -3., 12.));
+    }
+
+    #[test]
+    fn zero_delta_contact_dispatches_and_decay_still_consumes_a_scan() {
+        let entry = sample_obstacle_entry(vec![
+            prop_f32(Obstacle::SUCTION, 2.0),
+            prop_f32(Obstacle::THRUST, 2.0),
+            prop_i32(Obstacle::EFF_TYPE, 1),
+        ]);
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        let mut scan = |z, delta| {
+            let hit =
+                obstacle.apply_player_interaction(&entity, Vec3::new(0., 0., z), 10., 50., delta);
+            (
+                hit.submissions.map(|step| step.map(|step| step.z)),
+                hit.triggered_effect.is_some(),
+            )
+        };
+        assert_eq!(scan(30., 0.), ([Some(0.), Some(0.)], true));
+        assert_eq!(scan(100., 0.), ([None, Some(0.)], false));
+        assert_eq!(scan(100., 0.5), ([None, Some(0.25)], false));
+        assert_eq!(scan(100., 0.), ([None, None], false));
+        assert_eq!(scan(30., 0.), ([Some(0.), Some(0.)], true));
     }
 
     #[test]
