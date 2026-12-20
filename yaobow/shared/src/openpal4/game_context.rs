@@ -30,12 +30,17 @@ pub struct Pal4GameContext {
     scene: ComRc<IScene>,
     player_diameters: Cell<[f32; 4]>,
     platform_rider: Rc<RefCell<Option<PlatformRide>>>,
-    wall_bypass: RefCell<RayCaster>,
-    wall_bypass_contacts: RefCell<Vec<bool>>,
+    wall_bypass: RefCell<Vec<WallBypass>>,
     ignore_static_walls: Cell<bool>,
     camera_collision: RefCell<CameraCollision>,
     follow_camera_collision: RefCell<FollowCameraCollision>,
     camera_tick_delta: Cell<Option<f32>>,
+}
+
+struct WallBypass {
+    id: usize,
+    geometry: RayCaster,
+    contacting: bool,
 }
 
 ComObject_Pal4GameContext!(super::Pal4GameContext);
@@ -48,8 +53,7 @@ impl Pal4GameContext {
             scene,
             player_diameters: Cell::new([0.; 4]),
             platform_rider: Rc::new(RefCell::new(None)),
-            wall_bypass: RefCell::new(RayCaster::new()),
-            wall_bypass_contacts: RefCell::new(Vec::new()),
+            wall_bypass: RefCell::new(Vec::new()),
             ignore_static_walls: Cell::new(false),
             camera_collision: RefCell::new(CameraCollision::default()),
             follow_camera_collision: RefCell::new(FollowCameraCollision::default()),
@@ -59,6 +63,12 @@ impl Pal4GameContext {
 
     pub(super) fn set_camera_collision(&self, collision: CameraCollision) {
         self.camera_collision.replace(collision);
+    }
+
+    pub(super) fn set_camera_occluder_enabled(&self, id: usize, enabled: bool) {
+        self.camera_collision
+            .borrow_mut()
+            .set_occluder_enabled(id, enabled);
     }
 
     pub(super) fn set_camera_tick_delta(&self, dt: f32) {
@@ -102,7 +112,13 @@ impl Pal4GameContext {
         self.platform_rider.clone()
     }
 
-    pub(super) fn attach_wall_bypass(&self, vertices: Vec<Vec3>) {
+    pub(super) fn detach_wall_bypass(&self, id: usize) {
+        self.wall_bypass
+            .borrow_mut()
+            .retain(|region| region.id != id);
+    }
+
+    pub(super) fn attach_wall_bypass(&self, id: usize, vertices: Vec<Vec3>) {
         if vertices.len() < 3 {
             log::warn!("PAL4 wall-bypass EVF polygon has fewer than three vertices");
             return;
@@ -118,31 +134,34 @@ impl Pal4GameContext {
                 high -= 1;
             }
         }
-        self.wall_bypass.borrow_mut().add_mesh(vertices, indices);
-        self.wall_bypass_contacts.borrow_mut().push(false);
+        let mut geometry = RayCaster::new();
+        geometry.add_mesh(vertices, indices);
+        self.wall_bypass.borrow_mut().push(WallBypass {
+            id,
+            geometry,
+            contacting: false,
+        });
     }
 
     fn update_wall_bypass(&self, from: Vec3, step: Vec3, diameter: f32) {
         let centers = movement_probe_centers(from, diameter);
         let feet_ray = Vec3::new(0., -2.5 * MOVEMENT_PROBE_RADIUS, 0.);
         let ends = centers.map(|center| Vec3::add(&center, &step));
-        for (region, was_contacting) in self
-            .wall_bypass
-            .borrow()
-            .meshes()
-            .zip(self.wall_bypass_contacts.borrow_mut().iter_mut())
-        {
-            let contacting = ends
-                .iter()
-                .any(|end| region.sphere_contact(end, MOVEMENT_PROBE_RADIUS).is_some())
-                || region
-                    .cast_ray(&centers[0], &feet_ray)
-                    .is_some_and(|t| t <= 1.);
+        for region in self.wall_bypass.borrow_mut().iter_mut() {
+            let contacting = ends.iter().any(|end| {
+                region
+                    .geometry
+                    .meshes()
+                    .any(|mesh| mesh.sphere_contact(end, MOVEMENT_PROBE_RADIUS).is_some())
+            }) || region
+                .geometry
+                .cast_ray(&centers[0], &feet_ray)
+                .is_some_and(|t| t <= 1.);
             // All class-3 callbacks write the same flag, in registration order.
-            if contacting || *was_contacting {
+            if contacting || region.contacting {
                 self.ignore_static_walls.set(contacting);
             }
-            *was_contacting = contacting;
+            region.contacting = contacting;
         }
     }
 
@@ -512,12 +531,15 @@ mod tests {
             .borrow_mut()
             .scale_local(&Vec3::new(1., 30., 20.));
         world.attach_collider(&wall);
-        game.attach_wall_bypass(vec![
-            Vec3::new(-40., 0.1, -3.),
-            Vec3::new(40., 0.1, -3.),
-            Vec3::new(40., 0.1, 3.),
-            Vec3::new(-40., 0.1, 3.),
-        ]);
+        game.attach_wall_bypass(
+            0,
+            vec![
+                Vec3::new(-40., 0.1, -3.),
+                Vec3::new(40., 0.1, -3.),
+                Vec3::new(40., 0.1, 3.),
+                Vec3::new(-40., 0.1, 3.),
+            ],
+        );
         let from = Vec3::new(-30., 0., 0.);
         let cross = Vec3::new(60., 0., 0.);
         let leave = Vec3::new(0., 0., 25.);
@@ -533,6 +555,12 @@ mod tests {
         assert_eq!(game.resolve_movement_step(0, from, leave).z, leave.z);
         assert_eq!(game.resolve_movement_step(0, outside, cross).x, cross.x);
         assert_eq!(game.resolve_movement_step(0, from, cross).norm2(), 0.);
+
+        game.resolve_movement_step(0, from, leave);
+        assert!(game.ignore_static_walls.get());
+        game.detach_wall_bypass(0);
+        game.resolve_movement_step(0, outside, leave);
+        assert!(game.ignore_static_walls.get());
     }
 
     #[test]

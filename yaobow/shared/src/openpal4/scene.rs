@@ -560,6 +560,17 @@ pub struct StageProgress {
     pub done: Option<anyhow::Result<Pal4Scene>>,
 }
 
+fn evf_vertices(event: &EvfEvent) -> Vec<Vec3> {
+    event
+        .vertices
+        .iter()
+        .map(|trigger| {
+            let center = &trigger.center;
+            Vec3::new(center.x, center.y, center.z)
+        })
+        .collect()
+}
+
 impl Pal4SceneLoader {
     pub fn new(
         asset_loader: Rc<asset_loader::AssetLoader>,
@@ -887,7 +898,7 @@ impl Pal4SceneLoader {
         for (i, event) in events.events.iter().enumerate() {
             if self.actor_controller_factory.is_some() {
                 let result = event.camera_occluder().and_then(|mesh| {
-                    mesh.map_or(Ok(()), |mesh| self.camera_collision.add_occluder(mesh))
+                    mesh.map_or(Ok(()), |mesh| self.camera_collision.add_occluder(i, mesh))
                 });
                 if let Err(error) = result {
                     log::warn!(
@@ -898,17 +909,7 @@ impl Pal4SceneLoader {
                     );
                 }
             }
-            let trigger = event
-                .vertices
-                .iter()
-                .map(|trigger| {
-                    Vec3::new(
-                        trigger.center.x as f32,
-                        trigger.center.y as f32,
-                        trigger.center.z as f32,
-                    )
-                })
-                .collect::<Vec<_>>();
+            let trigger = evf_vertices(event);
 
             if SHOW_TRIGGER_POINT {
                 for point in &trigger {
@@ -920,7 +921,7 @@ impl Pal4SceneLoader {
             }
 
             if event.ignores_static_walls() {
-                game.attach_wall_bypass(trigger);
+                game.attach_wall_bypass(i, trigger);
             } else if event.is_script_segment_trigger() {
                 world.attach_segment_trigger(trigger, i as i64, String::new());
             }
@@ -2059,6 +2060,40 @@ impl Pal4Scene {
         self.events.get(event_index)
     }
 
+    pub(crate) fn set_event_volume_visible(&self, name: &str, visible: bool) {
+        let Some((id, event)) = self
+            .events
+            .iter()
+            .enumerate()
+            .find(|(_, event)| event.name.to_string().is_ok_and(|value| value == name))
+        else {
+            return;
+        };
+        // The native true branch also removes first, putting the registration at the tail.
+        if let Some(game) = self
+            .game_context
+            .as_ref()
+            .map(|g| g.inner::<Pal4GameContext>())
+        {
+            if event.event_class == 4 {
+                game.set_camera_occluder_enabled(id, visible);
+            } else if event.ignores_static_walls() {
+                game.detach_wall_bypass(id);
+                if visible {
+                    game.attach_wall_bypass(id, evf_vertices(event));
+                }
+            }
+        }
+        if event.is_script_segment_trigger() {
+            let world = self.scene.collision_world();
+            let world = world.inner::<CollisionWorldComponent>();
+            world.detach_segment_trigger(id as i64);
+            if visible {
+                world.attach_segment_trigger(evf_vertices(event), id as i64, String::new());
+            }
+        }
+    }
+
     pub(crate) fn test_interaction(
         &self,
         input: Rc<RefCell<dyn InputEngine>>,
@@ -3112,6 +3147,54 @@ mod tests {
         assert!(!s.set_object_position_and_yaw("nope", 0.0, 0.0, 0.0, 0.0));
         assert!(!s.set_object_scale_xy("nope", 1.0, 1.0));
         assert!(!s.reset_object("nope"));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn named_event_visibility_removes_pending_hit_and_reorders_registration() {
+        use common::store_ext::StoreExt2;
+        use fileformats::binrw::BinRead;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let bytes = packfs::init_virtual_fs(&root, None)
+            .read_to_end("/gamedata/scenedata/Q05/N06/N06.evf")
+            .unwrap();
+        let mut scene = Pal4Scene::new_empty();
+        scene.events = EvfFile::read(&mut std::io::Cursor::new(bytes))
+            .unwrap()
+            .events;
+        let world = scene.scene.collision_world();
+        let world = world.inner::<CollisionWorldComponent>();
+        let corners = [
+            Vec3::new(0., -5., -5.),
+            Vec3::new(0., 5., -5.),
+            Vec3::new(0., 5., 5.),
+            Vec3::new(0., -5., 5.),
+        ];
+        for event in &mut scene.events {
+            for (vertex, corner) in event.vertices.iter_mut().zip(corners) {
+                vertex.center.x = corner.x;
+                vertex.center.y = corner.y;
+                vertex.center.z = corner.z;
+            }
+        }
+        for event in &scene.events {
+            scene.set_event_volume_visible(&event.name.to_string().unwrap(), true);
+        }
+        let cross = || {
+            world.evaluate_segment_triggers(&Vec3::new(-1., 0., 0.), &Vec3::new(1., 0., 0.));
+            world.fired_segment_trigger()
+        };
+        let first = scene.events[0].name.to_string().unwrap();
+        assert_eq!(cross(), Some(0));
+        scene.set_event_volume_visible(&first.to_ascii_uppercase(), false);
+        assert_eq!(cross(), Some(0));
+        scene.set_event_volume_visible(&first, true);
+        assert_eq!(world.fired_segment_trigger(), None);
+        assert_eq!(cross(), Some(1));
+        scene.set_event_volume_visible(&first, false);
+        scene.set_event_volume_visible(&scene.events[1].name.to_string().unwrap(), false);
+        assert_eq!(cross(), None);
     }
 
     #[test]

@@ -301,7 +301,13 @@ pub(super) fn monster_set_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> 
 }
 
 pub(super) fn event_volume_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_event_file_str:i32,_visible_event:i32);
+    as_params!(vm, event_name: i32, visible: i32);
+    if let Some(name) = get_str(vm, event_name as usize) {
+        vm.vm_context
+            .scene
+            .borrow()
+            .set_event_volume_visible(&name, visible as u8 != 0);
+    }
     Pal4FunctionState::Completed
 }
 

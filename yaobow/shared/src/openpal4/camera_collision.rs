@@ -19,6 +19,7 @@ struct CameraMesh {
     vertices: Vec<Vec3>,
     indices: Vec<[u16; 3]>,
     front_only: bool,
+    evf: Option<(usize, bool)>,
 }
 
 impl CameraCollision {
@@ -40,12 +41,13 @@ impl CameraCollision {
                         .collect(),
                     triangles,
                     true,
+                    None,
                 )
             }
         }
     }
 
-    pub fn add_occluder(&mut self, mesh: EvfCameraOccluder) -> anyhow::Result<()> {
+    pub fn add_occluder(&mut self, id: usize, mesh: EvfCameraOccluder) -> anyhow::Result<()> {
         let mut matrix = Mat44::new_identity();
         let mut frame_index = mesh.frame;
         for _ in 0..mesh.frames.len() {
@@ -68,6 +70,7 @@ impl CameraCollision {
                         .collect(),
                     mesh.geometry.triangles.iter().map(|t| t.index).collect(),
                     false,
+                    Some((id, true)),
                 );
             }
             frame_index = usize::try_from(frame.parent).context("invalid EVF frame parent")?;
@@ -80,6 +83,7 @@ impl CameraCollision {
         vertices: Vec<Vec3>,
         indices: Vec<[u16; 3]>,
         front_only: bool,
+        evf: Option<(usize, bool)>,
     ) -> anyhow::Result<()> {
         if indices.is_empty() {
             return Ok(());
@@ -107,13 +111,29 @@ impl CameraCollision {
             vertices,
             indices,
             front_only,
+            evf,
         });
         Ok(())
+    }
+
+    pub fn set_occluder_enabled(&mut self, id: usize, enabled: bool) {
+        if let Some(index) = self
+            .meshes
+            .iter()
+            .position(|mesh| mesh.evf.is_some_and(|(key, _)| key == id))
+        {
+            let mut mesh = self.meshes.remove(index);
+            mesh.evf = Some((id, enabled));
+            self.meshes.push(mesh);
+        }
     }
 
     fn cast(&self, origin: Vec3, away: Vec3, limit: f32) -> Option<f32> {
         let mut nearest = None;
         for sector in &self.meshes {
+            if matches!(sector.evf, Some((_, false))) {
+                continue;
+            }
             let bound = nearest.unwrap_or(limit);
             if sector.intersects(origin, away, bound)
                 && let Some(hit) = sector.cast(origin, away, limit, bound)
@@ -300,9 +320,9 @@ mod tests {
             .unwrap();
         let events = EvfFile::read(&mut Cursor::new(bytes)).unwrap();
         let mut occluders = CameraCollision::default();
-        for event in events.events {
+        for (index, event) in events.events.into_iter().enumerate() {
             if let Some(mesh) = event.camera_occluder().unwrap() {
-                occluders.add_occluder(mesh).unwrap();
+                occluders.add_occluder(index, mesh).unwrap();
             }
         }
         assert_eq!(occluders.meshes.len(), 10);
@@ -311,6 +331,17 @@ mod tests {
         let center = Vec3::scalar_mul(1. / 3., &Vec3::add(&Vec3::add(&a, &b), &c));
         let normal = Vec3::normalized(&Vec3::cross(&Vec3::sub(&b, &a), &Vec3::sub(&c, &a)));
         let origin = Vec3::sub(&center, &Vec3::scalar_mul(10., &normal));
+        assert!((occluders.cast(origin, normal, 20.).unwrap() - 10.).abs() < 0.01);
+        let event_ids: Vec<_> = occluders
+            .meshes
+            .iter()
+            .filter_map(|m| m.evf.map(|e| e.0))
+            .collect();
+        for id in &event_ids {
+            occluders.set_occluder_enabled(*id, false);
+        }
+        assert!(occluders.cast(origin, normal, 20.).is_none());
+        occluders.set_occluder_enabled(event_ids[0], true);
         assert!((occluders.cast(origin, normal, 20.).unwrap() - 10.).abs() < 0.01);
     }
 
@@ -336,6 +367,7 @@ mod tests {
                     .to_vec(),
                 vec![[0, 1, 2], [0, 2, 3]],
                 false,
+                None,
             )
             .unwrap();
         world

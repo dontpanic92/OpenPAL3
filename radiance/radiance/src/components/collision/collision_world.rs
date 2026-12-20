@@ -150,6 +150,15 @@ impl CollisionWorldComponent {
         }
     }
 
+    pub fn detach_segment_trigger(&self, id: i64) {
+        self.segment_triggers
+            .borrow_mut()
+            .retain(|volume| volume.inner::<TriggerVolumeComponent>().id() != id);
+        if self.fired_segment.get() == Some(id) {
+            self.clear_fired_segment_trigger();
+        }
+    }
+
     /// Register a proximity interaction probe on `entity`. The XZ
     /// rectangle is derived from the entity's mesh extent (falling back
     /// to its anchor), with `radius` slack; the volume tracks the

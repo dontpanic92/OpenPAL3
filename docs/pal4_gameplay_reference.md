@@ -4763,6 +4763,15 @@ are omitted. The surveyed loose retail set contains 287 EVFs with 16, 24,
 28, or 44 omitted bytes per clump. Assuming 44 bytes for every record
 misaligned later events and dropped the entire volume list in Q05/N06,
 Q03/SN07, Q02/N08a, and Q13/N041.
+
+`giEventVolumeVisible` (`0x005d57c0`) looks up the current event by exact,
+case-sensitive name. False removes its collision registration; true removes
+and re-adds it at the tail. OpenPAL4 applies that to the supported movement
+triggers and class-3 bypass volumes, and toggles class-4 collision on the
+camera-only path. Class 5 does not enter any of those registries. Removing a
+class-3 volume does not dispatch its exit callback or clear the shared bypass
+flag; the original collision list removal simply unlinks the registration
+(`0x005fee40`).
 With planar geometry results supplied to the original x86 routine, direct
 crossing and the follow-up hit both cancel the step, while a glancing
 `(12, 0, 20)` step resolves to `(6, 0, 20)` from 24 units off the wall.
