@@ -4424,18 +4424,16 @@ fn update_instance_tasks(
                 if !active_window {
                     continue;
                 }
+                let dynamic_strip = matches!(
+                    inst.effect.objects[task.object_index].kind,
+                    EftObjectKind::DynamicStrip(_)
+                );
                 let native_points = sampled_points.as_deref().or_else(|| {
-                    (!sampled
-                        && *track_type == 1
-                        && matches!(
-                            inst.effect.objects[task.object_index].kind,
-                            EftObjectKind::DynamicStrip(_)
-                        ))
-                    .then_some(points.as_slice())
+                    (!sampled && *track_type == 1 && dynamic_strip).then_some(points.as_slice())
                 });
                 let position = if let Some(points) = native_points
                     && min_time.is_finite()
-                    && !autoface
+                    && (!autoface || dynamic_strip)
                     && track_time.is_finite()
                     && *track_time > 0.0
                     && points.len() >= 2
@@ -8485,10 +8483,11 @@ mod tests {
     }
 
     #[test]
-    fn eft_track_minimum_time_uses_native_acceleration_and_absolute_points() {
-        for (result, expected) in [
-            (false, [5.0, 15.0, 35.0, 65.0, 105.0, 105.0, 105.0]),
-            (true, [5.0, 11.5, 21.0, 33.5, 35.0, 53.5, 75.0]),
+    fn eft_dynamic_strip_track_keeps_acceleration_and_ignores_autoface() {
+        for (result, autoface, expected) in [
+            (false, false, [5.0, 15.0, 35.0, 65.0, 105.0, 105.0, 105.0]),
+            (true, false, [5.0, 11.5, 21.0, 33.5, 35.0, 53.5, 75.0]),
+            (true, true, [5.0, 11.5, 21.0, 33.5, 35.0, 53.5, 75.0]),
         ] {
             let mut player = nested_sub_effect_player();
             let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
@@ -8505,17 +8504,25 @@ mod tests {
                     looping: false,
                     result_relative: result,
                     track_type: 1,
-                    autoface: false,
+                    autoface,
                     sampled: false,
                     sampled_points: None,
                     min_time: 2.0,
                 },
             };
             root.objects[0].base_pos = Vec3::new(200.0, 0.0, 0.0);
+            let rotation = Vec3::new(10.0, 20.0, 30.0);
+            root.objects[0].base_rot = rotation;
+            root.objects[0].cur_rot = rotation;
             player.active[0] = root;
             for (index, x) in expected.into_iter().enumerate() {
                 player.update(if index == 0 { 0.0 } else { 0.5 });
-                assert_eq!(player.active[0].objects[0].cur_pos.x, x, "Result={result}");
+                let object = &player.active[0].objects[0];
+                assert_eq!(object.cur_pos.x, x, "Result={result}, Autoface={autoface}");
+                assert_eq!(
+                    [object.cur_rot.x, object.cur_rot.y, object.cur_rot.z],
+                    [10.0, 20.0, 30.0]
+                );
             }
         }
     }

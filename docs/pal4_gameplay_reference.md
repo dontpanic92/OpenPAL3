@@ -9772,7 +9772,11 @@ other tasks keep its group alive.
 The DynamicStrip Track adapter (`0x0060e7f0`) replaces the emitter
 translation and rebuilds its modeling frame (`0x00649450`). Combat uses
 native stepping in effect-local coordinates for unsampled type-1
-DynamicStrip tracks without Autoface. The asset regression exercises
+DynamicStrip tracks. Autoface calls the receiver with the next path
+point, but DynamicStrip's facing slot (`0x004b1e50`) is a no-op.
+Executing that slot through Track Start and Update in both originals
+produced the same translation sequence with and without Autoface.
+The stock bindings do not enable Autoface. The asset regression exercises
 both nested strip bindings in `H_B12_X01_2.1`, including restart.
 
 Positive minimum time selects an acceleration at Start
