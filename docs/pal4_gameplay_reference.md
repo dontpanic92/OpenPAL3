@@ -10563,9 +10563,11 @@ conditional scene update (`0x0058e13f`). `TimeScript` accumulates time
 before its dispatch checks, and resets elapsed time when due even if
 the subsequent busy check prevents dispatch (`0x005ffd86..0x005ffdbb`).
 That check rejects only when `palActorController` has mode zero
-(script-locked) **and** the script manager still holds a current context.
-Unlocked periodic callbacks may preempt older scripts. A context that
-just returned is still present until the next manager tick.
+**and** the script manager still holds a current context. Script lock and
+standalone Task 11 camera ownership both set mode zero; neither blocks
+dispatch into an idle VM. Active-controller callbacks may preempt older
+scripts. A context that just returned is still present until the next
+manager tick.
 `giTimeScript` passes the authored seconds through unchanged to the
 period field (`0x005d7970` -> `0x005ffce0`).
 The accumulator is stored as f32, but the due comparison still uses
@@ -10625,8 +10627,10 @@ Yaobow applies the periodic dispatch gate and keeps `TimeScript` and
 `palGameOMTask_script` as separate queue identities even when they name
 the same function. The native GOB task 2 startup uses the same mode gate
 (`0x00597e41..0x00597e6c`); Yaobow applies it to boarding, timer, and
-item-activation tasks. These task groups settle independently of
-their queued callbacks because the native status poll uses the bare key.
+item-activation tasks. Like obstacle contact, this gate sees Task 11
+ownership at the object's own position in the GOB pass. These task groups
+settle independently of their queued callbacks because the native status poll
+uses the bare key.
 
 Yaobow advances scene effects after these GOB callbacks and timer
 resampling. In a native scene-dispatch probe, an initial script drew 41

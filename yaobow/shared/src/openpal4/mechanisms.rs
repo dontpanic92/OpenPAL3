@@ -2249,7 +2249,7 @@ impl ScriptVm<Pal4VmContext> {
             let effect_active = tag
                 .as_deref()
                 .is_some_and(|tag| app.update_obstacle_effect(tag, &entity));
-            if app.is_player_locked() || app.session().camera_input_blocked() {
+            if app.player_controller_inactive() {
                 return;
             }
 
@@ -2307,7 +2307,7 @@ impl ScriptVm<Pal4VmContext> {
         });
 
         let app = self.vm_context_mut();
-        let controller_active = !app.is_player_locked() && !app.session().camera_input_blocked();
+        let controller_active = !app.player_controller_inactive();
         if valid_world_delta && (controller_active || !triggered_effects.is_empty()) {
             let session_handle = app.session_handle();
             let mut session = session_handle.borrow_mut();

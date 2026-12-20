@@ -244,15 +244,15 @@ struct TimeScript {
     elapsed_sec: f32,
 }
 
-fn world_script_dispatch_allowed(player_locked: bool, script_present: bool) -> bool {
-    !player_locked || !script_present
+fn world_script_dispatch_allowed(controller_inactive: bool, script_present: bool) -> bool {
+    !controller_inactive || !script_present
 }
 
 impl TimeScript {
     fn advance(
         &mut self,
         delta_sec: f32,
-        player_locked: bool,
+        controller_inactive: bool,
         script_present: bool,
     ) -> Option<String> {
         // Native stores the rounded accumulator but compares the unrounded sum.
@@ -260,7 +260,7 @@ impl TimeScript {
         self.elapsed_sec = elapsed as f32;
         if elapsed >= f64::from(self.period_sec) {
             self.elapsed_sec = 0.;
-            world_script_dispatch_allowed(player_locked, script_present)
+            world_script_dispatch_allowed(controller_inactive, script_present)
                 .then(|| self.function.clone())
         } else {
             None
@@ -326,7 +326,7 @@ impl ScriptVm<Pal4VmContext> {
         script_present: bool,
     ) -> bool {
         if !world_script_dispatch_allowed(
-            self.vm_context().is_player_locked(),
+            self.vm_context().player_controller_inactive(),
             script_present || !self.is_idle(),
         ) {
             // A denied task completes without launching its callback.
@@ -711,10 +711,10 @@ impl Pal4VmContext {
         delta_sec: f32,
         script_present: bool,
     ) -> Option<String> {
-        let player_locked = self.is_player_locked();
+        let controller_inactive = self.player_controller_inactive();
         self.time_script
             .as_mut()?
-            .advance(delta_sec, player_locked, script_present)
+            .advance(delta_sec, controller_inactive, script_present)
     }
 
     pub fn set_actdrop(&mut self, darkness: InterpValue<f32>) {
@@ -1236,6 +1236,11 @@ impl Pal4VmContext {
     /// resumes with the same controllability.
     pub fn is_player_locked(&self) -> bool {
         self.session.borrow().state().player_locked()
+    }
+
+    pub(crate) fn player_controller_inactive(&self) -> bool {
+        let session = self.session.borrow();
+        session.state().player_locked() || session.camera_input_blocked()
     }
 
     pub(super) fn set_leap_override(&self, enabled: bool) {
@@ -4083,11 +4088,35 @@ mod tests {
         assert!(ctx.start_object_camera(&controller));
         ctx = scan(ctx, 0.);
         assert_eq!(ctx.persistent_state().player(0).unwrap().hp, 8);
+        assert!(!ctx.is_player_locked());
+        ctx.time_script = Some(TimeScript {
+            function: "periodic".into(),
+            period_sec: 0.25,
+            elapsed_sec: 0.,
+        });
+        assert!(ctx.poll_time_script(0.25, true).is_none());
+        assert!(ctx.poll_time_script(0., false).is_none());
+        assert_eq!(ctx.poll_time_script(0.25, false).as_deref(), Some("periodic"));
+
+        let module = ctx.loader.load_script_module("script").unwrap();
+        let function = module.borrow().functions[0].name.clone();
+        let mut vm = create_script_vm(ctx);
+        assert!(vm.start_gob_task_script(module.clone(), &function, true));
+        assert!(!vm.task_script_running(&module, &function));
+        assert!(vm.start_gob_task_script(module.clone(), &function, false));
+        assert!(vm.task_script_running(&module, &function));
+        ctx = vm.vm_context;
+
         ctx = scan(ctx, 10.);
         assert_eq!(ctx.persistent_state().player(0).unwrap().hp, 8);
         ctx = scan(ctx, 0.);
         assert!(!ctx.object_camera_running());
         assert_eq!(ctx.persistent_state().player(0).unwrap().hp, 4);
+        assert_eq!(ctx.poll_time_script(0.25, true).as_deref(), Some("periodic"));
+        let mut vm = create_script_vm(ctx);
+        assert!(vm.start_gob_task_script(module.clone(), &function, true));
+        assert!(vm.task_script_running(&module, &function));
+        ctx = vm.vm_context;
         {
             let mut scene = ctx.scene.borrow_mut();
             for name in [early, late] {
