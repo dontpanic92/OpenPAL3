@@ -8847,6 +8847,12 @@ on arrival and is released on action cleanup (`0x0055d3cb`,
 not prevent the flight clock or impact from running. Headless and
 Quick Combat still resolve throws synchronously.
 
+The caster effects do not own the impact, but their placement still
+uses `playEffectAtBind`: `EFF13` snapshots `hook_ef_pos` on the caster
+(`0x0055d4a8..0x0055d4c4`), and `EFF15` uses the caster-side
+`hook_area` (`0x0055e2b6..0x0055e2d2`). The same bind placement is
+applied regardless of whether a root has a gameplay callback owner.
+
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
 vtable slot `+0x1c0` (`0x0052e0b6`): monsters return the fixed

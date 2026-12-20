@@ -3849,13 +3849,11 @@ impl CombatPresentation {
         target: Option<CombatantId>,
         action: Option<EftActionOwner>,
     ) -> bool {
-        let cast_bind = if action.is_some() && !bind.trim().is_empty() {
-            let actor = self.actors.get(&target.unwrap_or(caster));
-            actor.and_then(|actor| cast_root_placement(actor, bind))
-        } else {
-            None
-        };
-        let (anchor_pos, target_pos, placement) = if let Some(placement) = cast_bind {
+        let root_bind = self
+            .actors
+            .get(&target.unwrap_or(caster))
+            .and_then(|actor| cast_root_placement(actor, bind));
+        let (anchor_pos, target_pos, placement) = if let Some(placement) = root_bind {
             placement
         } else if let Some(t) = target {
             if !bind.trim().is_empty() {
@@ -3892,10 +3890,11 @@ impl CombatPresentation {
                 &self.loader,
             )
         } else {
-            self.eft_player.play(
+            self.eft_player.play_placed(
                 effect_name,
                 anchor_pos,
                 target_pos,
+                placement,
                 &self.scene,
                 &self.loader,
             )
@@ -8575,12 +8574,16 @@ mod tests {
                 continue;
             }
             let source = Vec3::new(0.0, 0.0, 75.0);
+            let mut throw_frame = Transform::new();
+            throw_frame
+                .rotate_axis_angle_local(&Vec3::EAST, 0.3)
+                .set_position(&source);
             if thrown {
                 pres.actors[&0]
                     .entity
                     .transform()
                     .borrow_mut()
-                    .set_position(&source);
+                    .set_matrix(*throw_frame.matrix());
                 pres.actors[&1]
                     .entity
                     .transform()
@@ -8595,7 +8598,23 @@ mod tests {
                 .publish_animation_before_scene(marker);
             assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
             assert!(pres.eft_player.active_count() >= 1);
+            let action = pres.timed_cast.as_ref().unwrap().action;
+            assert!(pres.eft_player.cast_root_frames(action).is_empty());
             let projectile = if thrown {
+                let frame = pres.eft_player.effect_root_frame("EFF13").unwrap();
+                assert!(
+                    Vec3::sub(
+                        &Transform::from_matrix(frame).position(),
+                        &Vec3::new(0.0, 2.0, 75.0)
+                    )
+                    .norm()
+                        < 1e-5
+                );
+                for row in 0..3 {
+                    for col in 0..3 {
+                        assert!((frame[row][col] - throw_frame.matrix()[row][col]).abs() < 1e-5);
+                    }
+                }
                 let Some(ItemClock::Throw {
                     flight: Some(flight),
                     ..
@@ -8611,6 +8630,11 @@ mod tests {
                 );
                 Some((name.clone(), model.clone()))
             } else {
+                let frame = pres.eft_player.effect_root_frame("EFF15").unwrap();
+                assert!(
+                    Vec3::sub(&Transform::from_matrix(frame).position(), &PARTY_SLOTS[1]).norm()
+                        < 1e-5
+                );
                 None
             };
             let step = 0.0625;
