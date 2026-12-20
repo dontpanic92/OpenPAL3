@@ -3360,8 +3360,19 @@ fn render_settlement_overlay(
         let bh = 465.0 * scale;
         let bx0 = (w - bw) * 0.5;
         let by0 = (h - bh) * 0.5 - 12.0;
-        let drew_banner = defeat_banner
-            .is_some_and(|db| db.draw(ui, "zhangdoushibai", bx0, by0, bx0 + bw, by0 + bh));
+        let alpha =
+            ((super::director::DEFEAT_BANNER_DURATION - ending_elapsed) / 2.0).clamp(0.0, 1.0);
+        let drew_banner = defeat_banner.is_some_and(|db| {
+            db.draw_tinted(
+                ui,
+                "zhangdoushibai",
+                bx0,
+                by0,
+                bx0 + bw,
+                by0 + bh,
+                [1.0, 1.0, 1.0, alpha],
+            )
+        });
         if !drew_banner {
             ui.text_at_size(
                 w * 0.5 - 56.0,
@@ -3370,25 +3381,11 @@ fn render_settlement_overlay(
                 0.95,
                 0.35,
                 0.30,
-                1.0,
+                alpha,
                 "战斗失败",
             );
         }
-        let hint = if sim.config.allow_defeat_continue {
-            "虽败犹荣 · 按 [Space] 或点击继续剧情"
-        } else {
-            "按 [Space] 或点击返回标题画面"
-        };
-        ui.text_at_small(
-            w * 0.5 - 92.0,
-            (by0 + bh + 16.0).min(h - 32.0),
-            0.90,
-            0.86,
-            0.72,
-            1.0,
-            hint,
-        );
-        return clicked;
+        return false;
     }
 
     let pw = 420.0_f32.min(w - 40.0);

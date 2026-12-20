@@ -117,6 +117,7 @@ impl BattleDirectorPhase {
 }
 
 const QUICK_COMBAT_OVERLAY_DURATION: f32 = 0.85;
+pub(super) const DEFEAT_BANNER_DURATION: f32 = 4.0;
 /// Native `CombatOver` state (`pal4_dump.exe` `0x58a4df`: `mov eax, 0x40a00000` = `5.0f`).
 const GAME_OVER_SCREEN_DURATION: f32 = 5.0;
 
@@ -322,25 +323,36 @@ impl Pal4BattleDirector {
         }
     }
 
-    pub fn dismiss_ending(&self) {
+    pub fn dismiss_ending(&self) -> bool {
         match self.phase.get() {
-            BattleDirectorPhase::Ending => {
-                let is_game_over = {
-                    let sim = self.sim.borrow();
-                    sim.outcome() == BattleOutcome::Defeat && !sim.config.allow_defeat_continue
-                };
-                if is_game_over {
-                    self.game_over_timer.set(GAME_OVER_SCREEN_DURATION);
-                    self.phase.set(BattleDirectorPhase::GameOverScreen);
-                } else {
-                    self.phase.set(BattleDirectorPhase::Done);
-                }
+            BattleDirectorPhase::Ending if !self.has_timed_defeat_banner() => {
+                self.finish_ending();
+                true
             }
             BattleDirectorPhase::GameOverScreen => {
                 self.phase.set(BattleDirectorPhase::Done);
+                true
             }
-            _ => {}
+            _ => false,
         }
+    }
+
+    fn finish_ending(&self) {
+        let sim = self.sim.borrow();
+        if sim.outcome() == BattleOutcome::Defeat && !sim.config.allow_defeat_continue {
+            if let Some(presentation) = self.presentation.borrow_mut().as_mut() {
+                presentation.eft_player.release_group();
+            }
+            self.game_over_timer.set(GAME_OVER_SCREEN_DURATION);
+            self.phase.set(BattleDirectorPhase::GameOverScreen);
+        } else {
+            self.phase.set(BattleDirectorPhase::Done);
+        }
+    }
+
+    fn has_timed_defeat_banner(&self) -> bool {
+        self.entry.get() == BattleEntry::Manual
+            && self.sim.borrow().outcome() == BattleOutcome::Defeat
     }
 
     fn push_events(&self, events: Vec<CombatEvent>) {
@@ -932,6 +944,17 @@ impl IDirectorImpl for Pal4BattleDirector {
         }
         self.handle_keyboard();
 
+        if self.phase.get() == BattleDirectorPhase::Ending {
+            let elapsed = self.ending_timer.get() + delta_sec.max(0.0);
+            self.ending_timer.set(elapsed);
+            // The stage timer dispatches the defeat close before the EFT update.
+            if self.has_timed_defeat_banner() && elapsed >= DEFEAT_BANNER_DURATION {
+                self.finish_ending();
+                if self.phase.get() == BattleDirectorPhase::GameOverScreen {
+                    return None;
+                }
+            }
+        }
         let phase = self.phase.get();
         let ending = phase == BattleDirectorPhase::Ending;
         let (time_scale, impact_events) =
@@ -1032,15 +1055,14 @@ impl IDirectorImpl for Pal4BattleDirector {
                             && outcome == BattleOutcome::Defeat
                         {
                             // Automatic non-victory bypasses the normal settlement panel.
-                            self.dismiss_ending();
+                            self.finish_ending();
                         }
                     }
                 }
                 None
             }
             BattleDirectorPhase::Ending => {
-                let elapsed = self.ending_timer.get() + delta_sec.max(0.0);
-                self.ending_timer.set(elapsed);
+                let elapsed = self.ending_timer.get();
                 // Staged native `CombatEndingWindow` SFX sequence (`pal4_dump.exe` `0x00547b32`..`0x005488d8`):
                 // WA46 (score/panel) -> WA44 (grade stamp) -> WA45 (prize/loot) -> WA47 (level-up hint).
                 if let Some(sett) = self.settlement.borrow().as_ref() {
@@ -1078,7 +1100,8 @@ impl IDirectorImpl for Pal4BattleDirector {
                 // auto-battles don't stall waiting for a keypress.
                 let auto_close = {
                     let sim = self.sim.borrow();
-                    sim.config.auto_fight || sim.config.quick_combat
+                    sim.outcome() == BattleOutcome::Victory
+                        && (sim.config.auto_fight || sim.config.quick_combat)
                 };
                 if auto_close && elapsed >= 2.5 {
                     self.dismiss_ending();
@@ -1158,7 +1181,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
                     if self.phase.get() == BattleDirectorPhase::GameOverScreen
                         || self.ending_timer.get() >= 0.75 =>
                 {
-                    self.dismiss_ending()
+                    self.dismiss_ending();
                 }
                 _ => {}
             }
@@ -1555,7 +1578,11 @@ mod tests {
     #[ignore = "requires original PAL4 database and H_190.eft; set PAL4_ASSET_ROOT"]
     fn closing_settlement_releases_the_group_before_adventure_return() {
         let loader = battle_entry_fixture_loader();
-        for outcome in [BattleOutcome::Victory, BattleOutcome::Defeat] {
+        for (outcome, allow_defeat_continue) in [
+            (BattleOutcome::Victory, false),
+            (BattleOutcome::Defeat, false),
+            (BattleOutcome::Defeat, true),
+        ] {
             let session = Rc::new(RefCell::new(Pal4Session::new()));
             let battle = Pal4BattleDirector::new(
                 loader.clone(),
@@ -1571,7 +1598,12 @@ mod tests {
                     seed: Some(1),
                 },
             );
-            battle.sim.borrow_mut().phase = BattlePhase::Ended(outcome);
+            {
+                let mut sim = battle.sim.borrow_mut();
+                sim.phase = BattlePhase::Ended(outcome);
+                sim.config.allow_defeat_continue = allow_defeat_continue;
+                sim.config.auto_fight = true;
+            }
             battle.phase.set(BattleDirectorPhase::Ending);
             let pres = CombatPresentation::build(
                 &battle.sim.borrow(),
@@ -1594,24 +1626,39 @@ mod tests {
             };
             let returned_root = || loader.released_effect_roots.borrow_mut().take("H_190");
             play();
-            assert!(battle.update(0.1).is_none());
+            assert!(battle.update(0.125).is_none());
             assert!(returned_root(), "settlement still ticks battle EFT");
 
-            play();
-            battle.dismiss_ending();
             if outcome == BattleOutcome::Defeat {
-                assert_eq!(battle.phase(), BattleDirectorPhase::GameOverScreen);
-                for _ in 0..2 {
-                    assert!(battle.update(0.1).is_none());
-                    assert!(!returned_root(), "CombatOver must not tick battle EFT");
+                assert!(battle.update(2.375).is_none());
+                assert_eq!(battle.phase(), BattleDirectorPhase::Ending);
+                assert!(!battle.dismiss_ending());
+                assert!(battle.update(1.375).is_none());
+                assert_eq!(battle.phase(), BattleDirectorPhase::Ending);
+                assert!(!battle.dismiss_ending());
+                play();
+                assert_eq!(session.borrow().combat_generation(), 0);
+                let next = battle.update(0.125);
+                assert!(returned_root(), "defeat expiry releases battle EFT");
+                if allow_defeat_continue {
+                    assert!(next.is_some());
+                } else {
+                    assert!(next.is_none());
+                    assert_eq!(battle.phase(), BattleDirectorPhase::GameOverScreen);
+                    assert_eq!(battle.game_over_timer.get(), GAME_OVER_SCREEN_DURATION);
+                    assert_eq!(session.borrow().combat_generation(), 0);
+                    assert!(battle.update(GAME_OVER_SCREEN_DURATION).is_none());
+                    assert!(battle.update(0.0).is_some());
                 }
-                battle.dismiss_ending();
+            } else {
+                play();
+                assert!(battle.dismiss_ending());
+                assert!(!returned_root(), "dismissal does not release the group");
+                assert_eq!(session.borrow().combat_generation(), 0);
+                assert!(battle.update(0.1).is_some());
+                assert!(returned_root(), "the close frame releases the battle group");
             }
-            assert!(!returned_root(), "dismissal does not release the group");
-            assert_eq!(session.borrow().combat_generation(), 0);
-            assert!(battle.update(0.1).is_some());
             assert_eq!(session.borrow().combat_generation(), 1);
-            assert!(returned_root(), "the close frame releases the battle group");
             assert!(battle.presentation.borrow().is_none());
             assert!(battle.update(0.1).is_some());
             assert_eq!(session.borrow().combat_generation(), 1);

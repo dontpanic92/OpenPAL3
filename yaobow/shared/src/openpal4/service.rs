@@ -226,9 +226,18 @@ impl Pal4Service {
         let scenes = engine.scene_manager().clone();
         let input = engine.input_engine();
         drop(engine);
-        super::game_menu::Pal4NativeFactory::create(load, Rc::new(move |path| {
-            Pal4StartMenuDirector::create(service.clone(), app.clone(), scenes.clone(), input.clone(), path)
-        }))
+        super::game_menu::Pal4NativeFactory::create(
+            load,
+            Rc::new(move |path| {
+                Pal4StartMenuDirector::create(
+                    service.clone(),
+                    app.clone(),
+                    scenes.clone(),
+                    input.clone(),
+                    path,
+                )
+            }),
+        )
     }
 
     /// App-lifetime, idempotent: build the loading overlay (one
@@ -670,8 +679,11 @@ impl Pal4Service {
                         AgentResponse::Ok
                     }
                     "dismiss" => {
-                        battle.dismiss_ending();
-                        AgentResponse::Ok
+                        if battle.dismiss_ending() {
+                            AgentResponse::Ok
+                        } else {
+                            AgentResponse::err(AgentError::conflict("no dismissible combat ending"))
+                        }
                     }
                     "quick_combat" => {
                         if !battle.sim().can_quick_combat() {

@@ -11746,11 +11746,25 @@ enters phase 6 and takes a distinct result-1 settlement branch; other
 results schedule `0x005756b0` (`0x00579ddd..0x00579e4a`). That callback
 restores roster state, sets phase 7 and the result (`0x00574920`),
 runs cleanup, and emits `close_system`.
-The result-1 branch builds settlement data and calls `0x00575970`
-(`0x00579c34..0x00579d25`). Both local dumps redirect its body outside
-the dumped sections, so this call does not establish a distinct
-layout. Yaobow keeps the frozen field backdrop and Fourth-grade
-settlement until confirmation before closing and publishing the result.
+Both result-1 branches build the settlement packet and call `0x00575970`
+(Automatic `0x00579c34..0x00579d25`, ordinary `0x00579e54..0x00579f52`).
+The wrapper forwards the stage and packet to `0x00575990`, which jumps
+outside the usable sections in both dumps. This proves a shared entry
+point, not matching layout or confirmation policy. Yaobow keeps the
+frozen field backdrop and Fourth-grade settlement until confirmation.
+
+Ordinary result 0 creates the `zi0` / `zhangdoushibai` defeat banner
+(`0x00579fc8..0x0057a13a`) and schedules the common close callback at
+four seconds (`0x0057a12b..0x0057a135`). The banner holds full opacity
+for two seconds, then fades linearly to zero at expiry (`0x004c2370`,
+`0x004c2390`). The stage dispatches the timer before its group update
+(`0x0057538c`); expiry includes equality (`0x005ec548..0x005ec570`).
+Yaobow does not accept confirmation or the victory auto-dismiss policy
+for this banner and closes the battle EFT group without another live
+tick at expiry. Automatic non-victory bypasses this banner. The separate
+five-second `CombatOver` state (`0x0058a4d0`) is not part of this timer;
+Yaobow retains its existing result publication at director return for
+Game Over pending verification of the native state handoff.
 
 Yaobow applies the setting at story-to-battle handoff. Ask leaves the
 field scene active before either choice starts combat; an explicit
