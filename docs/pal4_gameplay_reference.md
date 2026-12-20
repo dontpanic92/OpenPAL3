@@ -8658,6 +8658,10 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   the unrounded elapsed sum to the duration even though the displayed
   position uses the stored float. The final update clamps translation but
   still multiplies the angular speed by the full update delta at `0x00595ecc`.
+  The spin guard tests for exact zero (`0x00595e8f`–`0x00595eca`); a retail
+  routine probe confirmed it forwards even speeds below `0.0001` degrees
+  per second. The combined-axis transform convention is not established by
+  this probe.
   The rollback constructor at `0x00595f58` negates all three angular speeds.
   The 20 moving M17 projectiles also author `H_168` with effect count `-1`.
   Task startup attaches and plays it (`0x00595cd3`–`0x00595d3b`), while a

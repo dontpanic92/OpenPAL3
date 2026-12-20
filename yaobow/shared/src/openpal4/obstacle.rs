@@ -28,7 +28,6 @@ use super::{
     random::Pal4CrtRandom,
 };
 
-const SELF_ROT_EPS: f32 = 1e-4;
 const THRUST_DECAY_PER_SCAN: f32 = 0.75;
 const SUCTION_STOP_RATIO: f32 = 0.8;
 
@@ -1077,13 +1076,13 @@ fn advance_move_and_spin_clock(elapsed: &mut f32, duration: f32, delta: f32) -> 
 }
 
 fn apply_self_rotation(transform: &mut Transform, speed_deg: Vec3, delta_sec: f32) {
-    if speed_deg.x.abs() > SELF_ROT_EPS {
+    if speed_deg.x != 0.0 {
         transform.rotate_axis_angle_local(&Vec3::EAST, (speed_deg.x * delta_sec).to_radians());
     }
-    if speed_deg.y.abs() > SELF_ROT_EPS {
+    if speed_deg.y != 0.0 {
         transform.rotate_axis_angle_local(&Vec3::UP, (speed_deg.y * delta_sec).to_radians());
     }
-    if speed_deg.z.abs() > SELF_ROT_EPS {
+    if speed_deg.z != 0.0 {
         transform.rotate_axis_angle_local(&Vec3::BACK, (speed_deg.z * delta_sec).to_radians());
     }
 }
@@ -1228,6 +1227,18 @@ mod tests {
         assert_eq!(state.advance((interval - below) * 0.75, &mut hp, 100), 0);
         assert_eq!(state.advance(0.0, &mut hp, 100), 9);
         assert_eq!(state.advance(0.0, &mut hp, 100), 0);
+    }
+
+    #[test]
+    fn task22_applies_small_nonzero_spin_and_its_reverse() {
+        let mut transform = Transform::new();
+        let speed = 1.0 / 32768.0_f32;
+        let delta = 2.0;
+        let expected = (speed * delta).to_radians().sin();
+        apply_self_rotation(&mut transform, Vec3::new(0.0, 0.0, speed), delta);
+        assert!((transform.matrix()[1][0].abs() - expected).abs() < 1e-9);
+        apply_self_rotation(&mut transform, Vec3::new(0.0, 0.0, -speed), delta);
+        assert!(transform.matrix()[1][0].abs() < 1e-9);
     }
 
     #[test]
