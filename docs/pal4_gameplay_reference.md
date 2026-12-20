@@ -10649,7 +10649,11 @@ stops it at about 1.828s. Yaobow suppresses the estimated cutoff only
 while the current clip can still deliver that slot's stop; finite
 groups can still retire naturally. The authored stop keeps its smooth
 tail. Clip interruption or a missing stop leaves the host fallback in
-place. Smooth stop removes the registered handle (`0x00639c02..0x00639c2b`)
+place unless the action has an independent slot cleanup path. Live
+offensive items keep indefinite numbered slots registered until their
+verified task Stop, which hard-stops all five slots without waiting for
+them; finite groups still retire naturally. Smooth stop removes the
+registered handle (`0x00639c02..0x00639c2b`)
 and transfers the effect to the detached countdown queue. Expiry there
 does not dispatch PlayEnd (`0x006312bd..0x006312fc`), unlike retirement
 in the attached pass. The native base-action destructor (`0x00556030`)

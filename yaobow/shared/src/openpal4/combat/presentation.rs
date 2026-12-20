@@ -455,6 +455,15 @@ struct TimedCastPlayback {
     item_effect: Option<EftActionId>,
 }
 
+impl TimedCastPlayback {
+    fn hard_stops_numbered_slots(&self) -> bool {
+        matches!(
+            self.item_clock,
+            Some(ItemClock::Cast { .. } | ItemClock::Throw { .. })
+        )
+    }
+}
+
 enum ItemClock {
     Marker,
     Cast {
@@ -3775,10 +3784,7 @@ impl CombatPresentation {
     fn poll_cast_completion(&mut self) {
         if let Some(playback) = self.timed_cast.as_ref()
             && playback.launched
-            && matches!(
-                playback.item_clock,
-                Some(ItemClock::Cast { .. } | ItemClock::Throw { .. })
-            )
+            && playback.hard_stops_numbered_slots()
             && let Some(index) = self.active_casts.iter().position(|cast| {
                 cast.id == playback.action && cast.effects_finished(&self.eft_player)
             })
@@ -3827,9 +3833,13 @@ impl CombatPresentation {
                     )
                 };
                 drop(transform);
+                let owner_stops = self.timed_cast.as_ref().is_some_and(|playback| {
+                    playback.action == slot.action && playback.hard_stops_numbered_slots()
+                });
                 self.eft_player.play_amf_attachment(
                     &tag,
                     action,
+                    owner_stops,
                     &effect_name,
                     anchor,
                     facing,
@@ -8827,15 +8837,21 @@ mod tests {
                 assert!(pres.dispatch_amf_eft(
                     slot,
                     AmfEftCue::Play {
-                        effect_name: "EFF13".into(),
+                        effect_name: "H_TH01".into(),
                         bind: "hook_ef_pos".into(),
                         caster: 0,
                         action: Some(action),
                     },
                 ));
                 assert!(pres.actors[&0].amf_animation_playing());
+                pres.eft_player.update(2.0);
+                assert!(
+                    pres.eft_player.has_tag(&slot.tag()),
+                    "the item owns the indefinite numbered slot until task Stop"
+                );
                 pres.update_live(0.0, false, &mut sim);
                 assert!(!pres.eft_player.has_tag(&slot.tag()));
+                assert!(pres.eft_player.effect_root_frame("H_TH01").is_none());
                 assert!(!sim.has_pending_action());
             }
             for _ in 0..80 {

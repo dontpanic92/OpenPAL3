@@ -1496,6 +1496,7 @@ impl EftCombatPlayer {
         &mut self,
         tag: &str,
         action: Option<EftActionId>,
+        owner_stops: bool,
         effect_name: &str,
         anchor: Vec3,
         facing: Vec3,
@@ -1509,7 +1510,11 @@ impl EftCombatPlayer {
             anchor,
             facing,
             false,
-            EftLifetime::Once,
+            if owner_stops {
+                EftLifetime::Owned
+            } else {
+                EftLifetime::Once
+            },
             placement,
             scene,
             loader,
@@ -10511,6 +10516,7 @@ mod tests {
             assert!(player.play_amf_attachment(
                 "slot",
                 Some(id),
+                true,
                 name,
                 origin,
                 origin,
