@@ -8859,6 +8859,14 @@ uses `playEffectAtBind`: `EFF13` snapshots `hook_ef_pos` on the caster
 `hook_area` (`0x0055e2b6..0x0055e2d2`). The same bind placement is
 applied regardless of whether a root has a gameplay callback owner.
 
+`EFF14` uses the named-frame branch of `playEffectAtBind`
+(`0x0055c6ff` → `0x0052e1d1`). It sets local X rotation to 90 degrees
+and parents the effect frame to the target's live chest socket
+(`0x0052e1df..0x0052e1fc`, `0x0052e2b6..0x0052e2cb`,
+`0x00662e6e..0x00662e8d`). The root keeps its reset local offset
+`(0, 1, 1)`; if the named frame is absent, the root stays unparented.
+The bind does not change which registration owns item completion.
+
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
 vtable slot `+0x1c0` (`0x0052e0b6`): monsters return the fixed

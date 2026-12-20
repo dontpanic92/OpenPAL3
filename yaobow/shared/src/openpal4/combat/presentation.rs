@@ -619,6 +619,7 @@ fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
 }
 
 fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame> {
+    let bind = bind.trim();
     if bind.eq_ignore_ascii_case("hook_area") {
         let anchor = cast_area_anchor(actor.side);
         Some((anchor, anchor, EftRootPlacement::Facing))
@@ -634,6 +635,16 @@ fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame>
             anchor,
             facing,
             EftRootPlacement::Orientation(effect_rotation_snapshot(frame)),
+        ))
+    } else if !bind.is_empty() {
+        let socket = find_named_child(actor.active_model().0, bind);
+        let anchor = socket.as_ref().map_or_else(Vec3::new_zeros, |socket| {
+            socket.world_transform().position()
+        });
+        Some((
+            anchor,
+            anchor,
+            EftRootPlacement::Socket(socket, Vec3::new(0.0, 1.0, 1.0)),
         ))
     } else {
         None
@@ -3802,8 +3813,7 @@ impl CombatPresentation {
         }
     }
 
-    /// Resolves a native PAL4 bind hook (`cbActor::playEffectAtBind`, `0x52dff0..0x52e2d7`)
-    /// on `id` into a 3D world position.
+    /// Snapshots an attachment anchor for status and aura placement.
     fn resolve_bind_pos(&self, id: CombatantId, bind: &str) -> Option<Vec3> {
         let actor = self.actors.get(&id)?;
         match resolve_bind_kind(bind) {
@@ -3891,17 +3901,13 @@ impl CombatPresentation {
             placement
         } else if let Some(t) = target {
             if !bind.trim().is_empty() {
-                let Some(bind_pos) = self.resolve_bind_pos(t, bind) else {
-                    return false;
-                };
-                (bind_pos, bind_pos, EftRootPlacement::Facing)
-            } else {
-                let Some(c_pos) = self.actors.get(&caster).map(|a| a.home_pos) else {
-                    return false;
-                };
-                let t_pos = self.actors.get(&t).map(|a| a.home_pos).unwrap_or(c_pos);
-                (c_pos, t_pos, EftRootPlacement::Facing)
+                return false;
             }
+            let Some(c_pos) = self.actors.get(&caster).map(|a| a.home_pos) else {
+                return false;
+            };
+            let t_pos = self.actors.get(&t).map(|a| a.home_pos).unwrap_or(c_pos);
+            (c_pos, t_pos, EftRootPlacement::Facing)
         } else {
             let Some(c_pos) = self.resolve_bind_pos(caster, bind) else {
                 return false;
@@ -8719,6 +8725,28 @@ mod tests {
                 assert_eq!(effect, nested_effect);
             }
             assert!(pres.eft_player.has_cast_registration(nested_effect));
+            let [frame] = pres.eft_player.cast_root_frames(effect).try_into().unwrap();
+            let model = &pres.actors[&1].entity;
+            let socket = find_named_child(model, "hook_ef_chest").expect("shipped chest socket");
+            let assert_socket_frame = |actual: Mat44| {
+                let mut expected = socket.world_transform();
+                expected.translate_local(&Vec3::new(0.0, 1.0, 1.0));
+                expected.rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2);
+                for row in 0..3 {
+                    for col in 0..4 {
+                        assert!((actual[row][col] - expected.matrix()[row][col]).abs() < 1e-5);
+                    }
+                }
+            };
+            assert_socket_frame(frame);
+            let displacement = Vec3::new(11.0, 13.0, 17.0);
+            model.transform().borrow_mut().translate(&displacement);
+            model
+                .inner::<CoreEntity>()
+                .publish_animation_before_scene(0.0);
+            let [moved] = pres.eft_player.cast_root_frames(effect).try_into().unwrap();
+            assert_socket_frame(moved);
+            assert!(moved[0][3] - frame[0][3] > 10.0);
             let unrelated = pres.allocate_eft_action_id();
             pres.eft_player
                 .pending_notifications
