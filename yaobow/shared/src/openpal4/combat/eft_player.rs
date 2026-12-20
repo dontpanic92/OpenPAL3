@@ -16657,6 +16657,22 @@ mod tests {
                 "camera-relative sample missing at {expected:?}"
             );
         }
+        for _ in 0..50 {
+            player.update_with_camera(0.1, Vec3::EAST, Vec3::UP, Some(moved));
+        }
+        assert_eq!(
+            player.active_count(),
+            0,
+            "the camera must not own the root's lifetime"
+        );
+        assert!(player.collect_sprites().is_empty());
+        assert!(
+            loader
+                .released_effect_roots
+                .borrow_mut()
+                .take_root("JDG")
+                .is_some()
+        );
     }
 
     #[test]
