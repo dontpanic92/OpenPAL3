@@ -5748,9 +5748,13 @@ not claimed as native parity.
 At `0x005920e2`–`0x00592101`, retail stores the rounded float elapsed time
 but compares the still-unrounded x87 sum to the duration. Thus a shot can
 publish its endpoint without finishing in that scan. The next scan can
-finish it even with zero delta, using the stored elapsed; zero delta does
-not otherwise advance playback. Invalid deltas are ignored and completion
-clamps at the authored duration. No extra input lock is introduced here.
+finish it even with zero delta, using the stored elapsed. The running
+camera scheduler calls the timed update without testing delta for zero
+(`0x005ec0f8`–`0x005ec10d`). When a scan runs with zero delta, a scripted
+orbit reapplies its current sample (including live roll) without advancing
+the shot clock. This does not turn an agent-paused frame into a camera scan.
+Invalid deltas are ignored and completion clamps at the authored duration.
+No extra input lock is introduced here.
 
 Five focused regressions pass: named-property decoding and malformed/unsupported
 admission, moving look-at and authored distance, shortest-arc yaw and target

@@ -2798,7 +2798,11 @@ impl CameraRun {
         // Retail compares the x87 sum before rounding it into the elapsed field.
         let elapsed = f64::from(self.elapsed) + f64::from(delta_sec);
         let finished = elapsed >= f64::from(self.duration);
-        if delta_sec == 0. && !finished {
+        let scripted_orbit = self
+            .orbit
+            .as_ref()
+            .is_some_and(|orbit| orbit.scripted_roll.is_some());
+        if delta_sec == 0. && !finished && !scripted_orbit {
             return None;
         }
         self.elapsed = if finished {
@@ -3701,6 +3705,12 @@ mod tests {
                 vm.stack_push(10_f32);
                 (ctrl_ypr.func)("giCameraCtrlYPR", &mut vm);
                 assert!((vm.vm_context.camera_euler_deg().z - 25.).abs() < 0.001);
+                vm.vm_context.tick_camera_run(0.);
+                assert!(Vec3::sub(&vm.vm_context.camera_position(), &eye).norm() < 0.01);
+                let expected_angles = Vec3::new(angles.x, angles.y, 25.);
+                assert!(
+                    Vec3::sub(&vm.vm_context.camera_euler_deg(), &expected_angles).norm() < 0.02
+                );
                 assert_eq!(vm.vm_context.camera_run.as_ref().unwrap().elapsed, elapsed);
             }
         }
