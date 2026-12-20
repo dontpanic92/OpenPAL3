@@ -790,8 +790,9 @@ PAL3 Row entry/exit and continuation, and the title-specific `SwitchRS`
 factory modes above. Row now also advances its native ship velocity and
 left/right steering with the Q17 model and follow camera, loads the native
 M04/M05 stage scenes and NAV grids, advances on grid flag 3, and exits on flag
-5. Remaining local screen work is bounded: PAL3 Row's HUD/HP, collision
-recovery and obstacles, HockShop
+5. Its native NAV clearance and four ship corners gate collision, with signed
+recovery. Remaining local screen work is bounded: PAL3 Row's HUD/HP and
+obstacles, HockShop
 Buy/MelonCutting/DealIn/Rest/Exhibit, PAL3A handbook
 record data, and Encampment's exact wheel/confirmation geometry. The combat
 ledger also retains the unverified scripted phase-4 handoff and unsupported

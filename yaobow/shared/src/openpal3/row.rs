@@ -3,6 +3,7 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt, ISceneManager},
+    components::collision::entity_world_xz_aabb,
     math::Vec3,
 };
 
@@ -16,6 +17,8 @@ pub(crate) struct RowArena {
     motion: RowMotion,
     grid: NavMap,
     stage: i32,
+    half_size: (f32, f32),
+    collision: f32,
 }
 
 #[derive(Debug)]
@@ -128,6 +131,33 @@ fn grid_point(grid: &NavMap, position: &Vec3) -> Option<super::loaders::nav_load
     Some(grid.map[z as usize][x as usize])
 }
 
+fn blocked_corner(grid: &NavMap, position: &Vec3, half_size: (f32, f32)) -> Option<bool> {
+    for (index, (x, z)) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)]
+        .into_iter()
+        .enumerate()
+    {
+        let corner = Vec3::new(
+            position.x + x * half_size.0,
+            position.y,
+            position.z + z * half_size.1,
+        );
+        if grid_point(grid, &corner).is_none_or(|point| point.distance_to_border as u8 <= 1) {
+            return Some(index == 1 || index == 2);
+        }
+    }
+    None
+}
+
+fn recover_collision(collision: &mut f32, position: &mut Vec3, dt: f32) {
+    if *collision > 0. {
+        position.x += dt * f32::from_bits(0x3fca3d71);
+        *collision = (*collision - dt * f32::from_bits(0x3f2e147b)).max(0.);
+    } else if *collision < 0. {
+        position.x -= dt * f32::from_bits(0x3fca3d71);
+        *collision = (*collision + dt * f32::from_bits(0x3f2e147b)).min(0.);
+    }
+}
+
 fn load_stage(assets: &Rc<AssetManager>, stage: i32) -> anyhow::Result<(ComRc<IScene>, NavMap)> {
     let (cpk, name) = stage_assets(stage);
     let grid = assets
@@ -176,6 +206,12 @@ impl RowArena {
         let adventure_active = adventure.is_active();
         adventure.set_active(false);
         scenes.push_scene(scene.clone());
+        let half_size = entity_world_xz_aabb(&model)
+            .map(|(min_x, max_x, min_z, max_z)| ((max_x - min_x) * 0.5, (max_z - min_z) * 0.5))
+            .unwrap_or_else(|| {
+                log::warn!("PAL3 Row ship has no mesh bounds; using center-cell collision");
+                (0., 0.)
+            });
         log::debug!("PAL3 Row stage {stage}");
         Ok(Self {
             scene,
@@ -185,6 +221,8 @@ impl RowArena {
             motion,
             grid,
             stage,
+            half_size,
+            collision: 0.,
         })
     }
 
@@ -196,7 +234,23 @@ impl RowArena {
         left: bool,
         right: bool,
     ) -> anyhow::Result<bool> {
+        let previous = self.motion.position;
         self.motion.step(dt, left, right);
+        if dt > 0. {
+            if let Some(direction) =
+                blocked_corner(&self.grid, &self.motion.position, self.half_size)
+            {
+                self.motion.position = previous;
+                if direction {
+                    self.collision -= dt * f32::from_bits(0x3f147ae1);
+                } else {
+                    self.collision += dt * f32::from_bits(0x3f147ae1);
+                }
+                recover_collision(&mut self.collision, &mut self.motion.position, dt);
+            } else {
+                self.collision = 0.;
+            }
+        }
         if let Some(point) = grid_point(&self.grid, &self.motion.position) {
             self.motion.ground(point.height, dt);
         }
@@ -234,6 +288,7 @@ impl RowArena {
                 self.grid = grid;
                 self.stage = next;
                 self.motion.reset();
+                self.collision = 0.;
                 if let Some(point) = grid_point(&self.grid, &self.motion.position) {
                     self.motion.ground(point.height, 0.);
                 }
@@ -339,6 +394,19 @@ mod tests {
     }
 
     #[test]
+    fn native_row_collision_recovery() {
+        let mut collision = 0.58;
+        let mut position = Vec3::new(100., 0., 500.);
+        recover_collision(&mut collision, &mut position, 1.);
+        assert_eq!(collision, 0.);
+        assert!(position.x > 100.);
+        collision = -0.58;
+        recover_collision(&mut collision, &mut position, 1.);
+        assert_eq!(collision, 0.);
+        assert!((position.x - 100.).abs() < 0.001);
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_row_enters_and_restores_adventure() {
         let assets = Rc::new(AssetManager::new_for_game(
@@ -369,6 +437,11 @@ mod tests {
             .flatten()
             .any(|p| (p.distance_to_border >> 8) as u8 == 4));
         assert!(grid_flag(&arena.grid, &Vec3::new(-10000., 0., -10000.)).is_none());
+        assert_eq!(
+            blocked_corner(&arena.grid, &Vec3::new(-10000., 0., -10000.), (0., 0.)),
+            Some(false)
+        );
+        assert!(arena.half_size.0 > 0. && arena.half_size.1 > 0.);
         arena.motion.position = position_for_flag(&arena.grid, 3);
         assert!(!arena.update(&assets, &scenes, 0., false, false).unwrap());
         assert_eq!(arena.stage, 2);
