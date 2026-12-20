@@ -820,7 +820,7 @@ struct EftUpdateOutputs<'a> {
     active_camera: &'a mut Option<EftCameraPose>,
     previous_camera: Option<EftCameraPose>,
     next_camera_order: &'a mut u64,
-    next_draw_order: &'a mut u64,
+    next_draw_order: &'a Cell<u64>,
     next_particle_order: &'a Cell<u64>,
     wobble_ticks: fn() -> u32,
     battle_time_scale: Option<&'a mut f32>,
@@ -980,7 +980,7 @@ pub struct EftCombatPlayer {
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     rump_clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
-    next_draw_order: u64,
+    next_draw_order: Rc<Cell<u64>>,
     transient_quads: Option<(ComRc<IScene>, u64)>,
     next_particle_order: Rc<Cell<u64>>,
     clip_distance: f32,
@@ -1011,7 +1011,7 @@ impl Default for EftCombatPlayer {
             hef_cache: HashMap::new(),
             clump_pool: HashMap::new(),
             rump_clump_pool: HashMap::new(),
-            next_draw_order: 0,
+            next_draw_order: Rc::new(Cell::new(0)),
             transient_quads: None,
             next_particle_order: Rc::new(Cell::new(0)),
             clip_distance: 1200.0,
@@ -2219,7 +2219,7 @@ impl EftCombatPlayer {
                 &obj.kind,
                 quad_entity.as_ref(),
                 entity.as_ref(),
-                &mut self.next_draw_order,
+                &self.next_draw_order,
                 &self.next_particle_order,
             );
             let base_color = eft_initial_color(&obj.kind);
@@ -2444,6 +2444,7 @@ impl EftCombatPlayer {
     }
 
     pub(in crate::openpal4) fn use_field_registration_sequence(&mut self, sequence: Rc<Cell<u64>>) {
+        self.next_draw_order = sequence.clone();
         self.next_particle_order = sequence;
     }
 
@@ -2480,7 +2481,7 @@ impl EftCombatPlayer {
             active_camera: &mut self.active_camera,
             previous_camera,
             next_camera_order: &mut self.next_camera_order,
-            next_draw_order: &mut self.next_draw_order,
+            next_draw_order: &self.next_draw_order,
             next_particle_order: &self.next_particle_order,
             wobble_ticks,
             battle_time_scale: battle_clock.then_some(&mut self.time_scale),
@@ -5820,6 +5821,8 @@ fn strip_cull_mode(spec: &EftStrip) -> CullMode {
 }
 
 pub(in crate::openpal4) const PARTICLE_PASS: u8 = 9;
+pub(in crate::openpal4) const CYLINDER_PASS: u8 = 7;
+pub(in crate::openpal4) const FINAL_PASS: u8 = u8::MAX;
 
 fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
     const THUNDER_PASS: u8 = 2;
@@ -5827,9 +5830,7 @@ fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
     const SEQUENCE_ANIM_PASS: u8 = 4;
     const PARTICLE_BEFORE_CLUMP_PASS: u8 = 5;
     const STRIP_PASS: u8 = 6;
-    const CYLINDER_PASS: u8 = 7;
     const DYNAMIC_STRIP_PASS: u8 = 8;
-    const FINAL_PASS: u8 = u8::MAX;
     let (ordinary, render_last) = match kind {
         EftObjectKind::Thunder(_) => (THUNDER_PASS, false),
         EftObjectKind::Billboard(spec) => (BILLBOARD_PASS, spec.render_last),
@@ -5850,20 +5851,20 @@ fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
     Some(if render_last { FINAL_PASS } else { ordinary })
 }
 
-fn register_eft_draws(
+pub(in crate::openpal4) fn register_eft_draws(
     rendering: &RenderingComponent,
     pass: u8,
     draws: std::ops::Range<usize>,
-    next_order: &mut u64,
+    next_order: &Cell<u64>,
 ) {
     for index in draws {
         rendering.set_transparent_order(index, (pass, take_eft_draw_order(next_order)));
     }
 }
 
-fn take_eft_draw_order(next_order: &mut u64) -> u64 {
-    let order = *next_order;
-    *next_order += 1;
+fn take_eft_draw_order(next_order: &Cell<u64>) -> u64 {
+    let order = next_order.get();
+    next_order.set(order + 1);
     order
 }
 
@@ -5917,7 +5918,7 @@ fn stop_rump_trail(kind: &EftObjectKind, obj: &mut EftObjectRuntime) {
 
 fn register_instance_sources(
     inst: &mut ActiveEftInstance,
-    next_draw_order: &mut u64,
+    next_draw_order: &Cell<u64>,
     next_particle_order: &Cell<u64>,
 ) {
     for (def, object) in inst.effect.objects.iter().zip(&mut inst.objects) {
@@ -5938,7 +5939,7 @@ fn register_source(
     kind: &EftObjectKind,
     quad: Option<&ComRc<IEntity>>,
     clump: Option<&ComRc<IEntity>>,
-    next_draw_order: &mut u64,
+    next_draw_order: &Cell<u64>,
     next_particle_order: &Cell<u64>,
 ) -> u64 {
     let particle_order = if matches!(kind, EftObjectKind::Particle(_)) {
@@ -12768,12 +12769,12 @@ mod tests {
         Rc::make_mut(&mut later.effect).objects[0].kind = particle;
         register_instance_sources(
             &mut player.active[0],
-            &mut player.next_draw_order,
+            &player.next_draw_order,
             &player.next_particle_order,
         );
         register_instance_sources(
             &mut later,
-            &mut player.next_draw_order,
+            &player.next_draw_order,
             &player.next_particle_order,
         );
         player.active.push(later);
@@ -13026,11 +13027,11 @@ mod tests {
         let sequence = Rc::new(Cell::new(0));
         player.use_field_registration_sequence(sequence.clone());
         let mut first = emitter();
-        register_instance_sources(&mut first, &mut player.next_draw_order, &sequence);
+        register_instance_sources(&mut first, &player.next_draw_order, &sequence);
         let bounded_order = sequence.get();
         sequence.set(bounded_order + 1);
         let mut last = emitter();
-        register_instance_sources(&mut last, &mut player.next_draw_order, &sequence);
+        register_instance_sources(&mut last, &player.next_draw_order, &sequence);
         // The visitation order need not match source registration.
         player.active.extend([last, first]);
         let mut scale = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);

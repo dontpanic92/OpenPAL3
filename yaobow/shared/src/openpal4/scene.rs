@@ -306,7 +306,7 @@ pub struct Pal4Scene {
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
     field_effects: RefCell<Option<Rc<FieldEffects>>>,
-    effect_playback_seq: Rc<Cell<u64>>,
+    pub(super) effect_playback_seq: Rc<Cell<u64>>,
     applied_clip_distance: Cell<f32>,
 }
 
@@ -3981,6 +3981,7 @@ mod tests {
                     .iter()
                     .map(|(owner, effect)| (owner, effect.borrow_mut())),
                 0.05,
+                &scene.effect_playback_seq,
                 |run| {
                     scene.tick_field_effects(0.05, &mut |pass| {
                         if let FieldEffectPass::RootTasksBefore(before) = pass

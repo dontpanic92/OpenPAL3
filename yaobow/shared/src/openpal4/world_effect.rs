@@ -26,7 +26,9 @@ use radiance::{
 
 use super::{
     asset_loader::AssetLoader,
-    combat::eft_player::{PARTICLE_PASS, effect_within_clip},
+    combat::eft_player::{
+        CYLINDER_PASS, FINAL_PASS, PARTICLE_PASS, effect_within_clip, register_eft_draws,
+    },
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot, ReleasedEffectRoots},
     effect_cylinder::CylinderDefinition,
     effect_dust_tasks::{DustTaskObjects, DustTaskPlan, DustTaskRuntime},
@@ -332,6 +334,12 @@ struct Primitive {
     color: [u8; 4],
 }
 
+fn register_draw(entity: &ComRc<IEntity>, pass: u8, sequence: &Cell<u64>) {
+    if let Some(rendering) = entity.get_rendering_component() {
+        register_eft_draws(&rendering, pass, 0..1, sequence);
+    }
+}
+
 impl Primitive {
     fn new(
         name: String,
@@ -484,17 +492,27 @@ impl Instance {
         }
     }
 
-    fn advance(&mut self, delta: f32, owner: Mat44) {
+    fn advance(&mut self, delta: f32, owner: Mat44, sequence: Option<&Cell<u64>>) {
         self.objects.attach(owner);
+        let started = self.tasks.started();
         self.tasks.advance(delta, &mut self.objects);
-        for (index, ghost) in self.ghosts.iter_mut().enumerate() {
-            if let Some(sample) = self.tasks.trails().get(index) {
-                ghost.pose(sample.frame);
-                ghost.color(sample.color);
-                ghost.show(sample.color[3] != 0);
-            } else {
-                ghost.show(false);
+        if !started
+            && self.tasks.started()
+            && let Some(sequence) = sequence
+        {
+            for ghost in &self.ghosts {
+                register_draw(&ghost.entity, FINAL_PASS, sequence);
             }
+        }
+        let samples = self.tasks.trails();
+        for ghost in &self.ghosts[..self.ghosts.len() - samples.len()] {
+            ghost.show(false);
+        }
+        for sample in samples {
+            let ghost = &mut self.ghosts[sample.slot];
+            ghost.pose(sample.frame);
+            ghost.color(sample.color);
+            ghost.show(sample.color[3] != 0);
         }
     }
 
@@ -663,11 +681,7 @@ fn restore_particles(key: &str, root: Option<ReleasedEffectRoot>, slots: &mut [P
 impl ParticleSlot {
     fn register_draws(slots: &[Self], sequence: &Cell<u64>) {
         for slot in slots {
-            let order = sequence.get();
-            sequence.set(order + 1);
-            if let Some(rendering) = slot.entity.get_rendering_component() {
-                rendering.set_transparent_order(0, (PARTICLE_PASS, order));
-            }
+            register_draw(&slot.entity, PARTICLE_PASS, sequence);
         }
     }
 
@@ -1483,6 +1497,7 @@ impl FieldEffectView {
 pub(super) fn advance_scene_effects<'a>(
     effects: impl Iterator<Item = (&'a ComRc<IEntity>, RefMut<'a, ObjectEffect>)>,
     delta: f32,
+    sequence: &Cell<u64>,
     tick_shared: impl FnOnce(&mut dyn FnMut(FieldEffectPass)) -> FieldEffectView,
 ) {
     let mut effects: Vec<_> = effects
@@ -1496,7 +1511,7 @@ pub(super) fn advance_scene_effects<'a>(
             while let Some((entity, effect)) = effects.get_mut(next_root)
                 && effect.playback_order < before
             {
-                effect.advance_tasks(delta, entity);
+                effect.advance_tasks(delta, entity, Some(sequence));
                 next_root += 1;
             }
         }
@@ -1693,6 +1708,7 @@ impl ObjectEffect {
                 EffectKind::Dust(host) => {
                     if let Some(instance) = &host.active {
                         ParticleSlot::register_draws(&instance.objects.particles, sequence);
+                        register_draw(&instance.objects.cylinder.entity, CYLINDER_PASS, sequence);
                     }
                 }
                 EffectKind::Wall(host) => {
@@ -1700,7 +1716,14 @@ impl ObjectEffect {
                         ParticleSlot::register_draws(&instance.particles, sequence);
                     }
                 }
-                EffectKind::Strip(_) | EffectKind::Generic(_) => {}
+                EffectKind::Strip(host) => {
+                    if let Some(instance) = &host.active {
+                        for source in &instance.objects.sources {
+                            register_draw(&source.entity, FINAL_PASS, sequence);
+                        }
+                    }
+                }
+                EffectKind::Generic(_) => {}
             }
         }
     }
@@ -1778,7 +1801,7 @@ impl ObjectEffect {
         camera_right: Vec3,
         camera_up: Vec3,
     ) {
-        self.advance_tasks(delta, owner);
+        self.advance_tasks(delta, owner, None);
         self.poll_detached(delta);
         self.advance_objects(delta, owner);
         if delta.is_finite() && delta >= 0. {
@@ -1789,14 +1812,14 @@ impl ObjectEffect {
         }
     }
 
-    fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>) {
+    fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>, sequence: Option<&Cell<u64>>) {
         if !delta.is_finite() || delta < 0. {
             return;
         }
         match &mut self.kind {
             EffectKind::Strip(host) => {
                 if let Some(instance) = &mut host.active {
-                    instance.advance(delta, gob_effect_frame(owner));
+                    instance.advance(delta, gob_effect_frame(owner), sequence);
                 }
             }
             EffectKind::Dust(host) => host.advance_tasks(delta, owner, &self.released_roots),
@@ -2131,6 +2154,74 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn strip_afterimages_register_at_task_start_and_keep_order_when_recycled() {
+        let (effect, scene, owner, _) = fixture();
+        let (other, _, other_owner, _) = fixture();
+        let effect = RefCell::new(effect);
+        let other = RefCell::new(other);
+        let sequence = Cell::new(0);
+        for (root, owner) in [(&effect, &owner), (&other, &other_owner)] {
+            root.borrow_mut()
+                .set_scene_active(&scene, owner, true, &sequence);
+        }
+        let order = |primitive: &Primitive| {
+            primitive
+                .entity
+                .get_rendering_component()
+                .unwrap()
+                .transparent_order(0)
+        };
+        let check = |source, ghosts: Vec<_>| {
+            let effect = effect.borrow();
+            let slot = effect.strip().active.as_ref().unwrap();
+            assert_eq!(order(&slot.objects.sources[0]), source);
+            assert_eq!(slot.ghosts.iter().map(order).collect::<Vec<_>>(), ghosts);
+        };
+        check(Some((FINAL_PASS, 1)), vec![None; 4]);
+        assert_eq!(
+            order(
+                &other
+                    .borrow()
+                    .strip()
+                    .active
+                    .as_ref()
+                    .unwrap()
+                    .objects
+                    .sources[0]
+            ),
+            Some((FINAL_PASS, 4))
+        );
+        let tick = || {
+            advance_scene_effects(
+                [
+                    (&owner, effect.borrow_mut()),
+                    (&other_owner, other.borrow_mut()),
+                ]
+                .into_iter(),
+                0.1,
+                &sequence,
+                |run| {
+                    run(FieldEffectPass::RootTasksBefore(u64::MAX));
+                    run(FieldEffectPass::PollDetached);
+                    run(FieldEffectPass::ObjectsBefore(u64::MAX));
+                    FieldEffectView::unclipped(Vec3::EAST, Vec3::UP)
+                },
+            )
+        };
+        tick();
+        let ghost_orders = || (6..10).map(|key| Some((FINAL_PASS, key))).collect();
+        check(Some((FINAL_PASS, 1)), ghost_orders());
+        for expected in [3, 2, 1, 0, 3] {
+            tick();
+            let effect = effect.borrow();
+            let root = effect.strip().active.as_ref().unwrap();
+            assert_eq!(root.tasks.trails()[0].slot, expected);
+            assert!(root.ghosts[expected].entity.visible());
+        }
+        check(Some((FINAL_PASS, 1)), ghost_orders());
+    }
+
+    #[test]
     fn stop_removes_trails_and_fades_detached_quantized_sources_while_owner_is_disabled() {
         let (mut effect, scene, owner, factory) = fixture();
         effect.set_active(&scene, &owner, true);
@@ -2143,11 +2234,25 @@ pub(super) mod tests {
         assert_eq!([position.x, position.y, position.z], [0.0, 1.0, 1.0]);
         effect.advance(0.1, &owner);
         assert!(
-            effect.strip().active.as_ref().unwrap().ghosts[0]
+            effect
+                .strip()
+                .active
+                .as_ref()
+                .unwrap()
+                .ghosts
+                .last()
+                .unwrap()
                 .entity
                 .visible()
         );
-        let trail_frame = *effect.strip().active.as_ref().unwrap().ghosts[0]
+        let trail_frame = *effect
+            .strip()
+            .active
+            .as_ref()
+            .unwrap()
+            .ghosts
+            .last()
+            .unwrap()
             .entity
             .transform()
             .borrow()
@@ -2158,7 +2263,14 @@ pub(super) mod tests {
             .set_position(&Vec3::new(100., 20., 30.));
         effect.advance(0., &owner);
         same_frame(
-            effect.strip().active.as_ref().unwrap().ghosts[0]
+            effect
+                .strip()
+                .active
+                .as_ref()
+                .unwrap()
+                .ghosts
+                .last()
+                .unwrap()
                 .entity
                 .transform()
                 .borrow()
@@ -2271,7 +2383,14 @@ pub(super) mod tests {
         effect.advance(0.1, &owner);
         effect.advance(0.1, &owner);
         assert!(
-            effect.strip().active.as_ref().unwrap().ghosts[0]
+            effect
+                .strip()
+                .active
+                .as_ref()
+                .unwrap()
+                .ghosts
+                .last()
+                .unwrap()
                 .entity
                 .visible()
         );
@@ -2764,7 +2883,7 @@ pub(super) mod tests {
         let mut saw_completion = false;
         for _ in 0..80 {
             let before = *random.state();
-            effect.advance_tasks(0.05, &owner);
+            effect.advance_tasks(0.05, &owner, None);
             if saw_completion {
                 assert!(effect.dust().active.is_none());
                 assert_eq!(effect.dust().idle.len(), 1);
@@ -2857,6 +2976,7 @@ pub(super) mod tests {
                 advance_scene_effects(
                     [(&owner, a.borrow_mut()), (&other_owner, b.borrow_mut())].into_iter(),
                     0.05,
+                    &sequence,
                     |advance_objects| {
                         advance_objects(FieldEffectPass::RootTasksBefore(u64::MAX));
                         advance_objects(FieldEffectPass::PollDetached);
@@ -2879,16 +2999,36 @@ pub(super) mod tests {
 
         activate(&a, &owner, true);
         activate(&b, &other_owner, true);
+        let cylinder_key = |effect: &RefCell<ObjectEffect>| {
+            effect
+                .borrow()
+                .dust()
+                .active
+                .as_ref()
+                .unwrap()
+                .objects
+                .cylinder
+                .entity
+                .get_rendering_component()
+                .unwrap()
+                .transparent_order(0)
+                .unwrap()
+        };
+        assert_eq!(cylinder_key(&a).0, CYLINDER_PASS);
+        assert_eq!(cylinder_key(&b).0, CYLINDER_PASS);
+        assert!(cylinder_key(&a) < cylinder_key(&b));
         let (a_samples, b_samples, script) = run(None);
         assert!(a_samples == first && b_samples == second);
         assert_eq!(script, next_script);
 
         activate(&a, &owner, true);
+        let cutoff = sequence.get();
         activate(&b, &other_owner, true);
-        let (a_samples, b_samples, script) = run(Some(sequence.get() - 1));
+        let (a_samples, b_samples, script) = run(Some(cutoff));
         activate(&b, &other_owner, true);
+        let cutoff = sequence.get();
         activate(&a, &owner, true);
-        let (reversed_a, reversed_b, reversed_script) = run(Some(sequence.get() - 1));
+        let (reversed_a, reversed_b, reversed_script) = run(Some(cutoff));
         assert!(a_samples == reversed_b && b_samples == reversed_a);
         assert_eq!(script, reversed_script);
         assert_ne!((&a_samples, &b_samples), (&first, &second));
@@ -3065,6 +3205,7 @@ pub(super) mod tests {
         advance_scene_effects(
             std::iter::once((&owner, effect_cell.borrow_mut())),
             0.05,
+            &sequence,
             |advance_objects| {
                 advance_objects(FieldEffectPass::RootTasksBefore(u64::MAX));
                 advance_objects(FieldEffectPass::PollDetached);
@@ -3177,6 +3318,7 @@ pub(super) mod tests {
         advance_scene_effects(
             std::iter::once((&owner, effect_cell.borrow_mut())),
             0.05,
+            &sequence,
             |run| {
                 run(FieldEffectPass::RootTasksBefore(u64::MAX));
                 run(FieldEffectPass::PollDetached);
@@ -3227,6 +3369,7 @@ pub(super) mod tests {
         advance_scene_effects(
             std::iter::once((&owner, effect_cell.borrow_mut())),
             0.05,
+            &sequence,
             |run| {
                 run(FieldEffectPass::RootTasksBefore(u64::MAX));
                 assert_eq!(cache.borrow().available("H_187"), 0);

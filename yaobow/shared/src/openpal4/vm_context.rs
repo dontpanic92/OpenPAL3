@@ -487,6 +487,7 @@ impl Pal4VmContext {
                     .map(|effect| (entity, effect))
             }),
             delta_sec,
+            &scene.effect_playback_seq,
             |advance_objects| {
                 let requests = scene.game_context.as_ref().map_or_else(Vec::new, |game| {
                     game.inner::<super::game_context::Pal4GameContext>()

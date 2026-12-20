@@ -12920,6 +12920,11 @@ registered in that sequence, then confirmed the class-pass order
 above. Yaobow's Clump, Thunder, Billboard, SequenceAnim, Strip,
 Cylinder, DynamicStrip, and particle draws use a Vulkan
 pass/registration key.
+Bounded field strips and dust cylinders share the field player's
+registration sequence. H_168 sources enter the final pass at activation;
+afterimage slots append in slot order when the task starts. A recycled
+sample changes fade rank without changing its slot's draw key. The H_077
+dust cylinder uses the ordinary Cylinder pass, before regular particles.
 The source receives its key during instance
 construction; the copies receive theirs at task Start and retain them
 as the samples recycle. Regressions verify that other classes can draw

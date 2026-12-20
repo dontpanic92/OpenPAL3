@@ -344,6 +344,7 @@ pub trait EffectTaskObjects {
 pub struct EffectTrailSample {
     pub frame: Mat44,
     pub color: [u8; 4],
+    pub(super) slot: usize,
     age: f32,
     alpha: u8,
 }
@@ -438,14 +439,17 @@ impl EffectTaskRuntime {
         if clock > self.plan.trail.interval as f64 {
             self.sample_clock = 0.;
             let color = objects.color(0);
-            if self.trails.len() == self.plan.trail.count {
-                self.trails.pop();
-            }
+            let slot = if self.trails.len() == self.plan.trail.count {
+                self.trails.pop().unwrap().slot
+            } else {
+                self.plan.trail.count - 1 - self.trails.len()
+            };
             self.trails.insert(
                 0,
                 EffectTrailSample {
                     frame: objects.world_frame(0),
                     color,
+                    slot,
                     age: 0.,
                     alpha: color[3],
                 },
@@ -463,6 +467,10 @@ impl EffectTaskRuntime {
 
     pub fn trails(&self) -> &[EffectTrailSample] {
         &self.trails
+    }
+
+    pub(super) fn started(&self) -> bool {
+        self.colors.is_some()
     }
 
     pub fn stop(&mut self) {
