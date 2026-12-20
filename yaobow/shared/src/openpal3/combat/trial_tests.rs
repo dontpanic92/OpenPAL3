@@ -17,6 +17,26 @@ use std::cell::RefCell;
 struct SilentAudio;
 struct SilentSource;
 
+fn adventure_pose(
+    entity: &ComRc<radiance::comdef::IEntity>,
+) -> (
+    crate::openpal3::scene::SavedSceneRole,
+    [[f32; 4]; 4],
+    String,
+    u64,
+) {
+    use radiance::comdef::IEntityExt;
+
+    let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+    let role = controller.inner::<RoleController>();
+    (
+        role.capture_native_role_state(),
+        *entity.transform().borrow().matrix().floats(),
+        role.active_animation_name(),
+        role.playback_id(),
+    )
+}
+
 impl AudioEngine for SilentAudio {
     fn create_source(&self) -> Box<dyn AudioMemorySource> {
         Box::new(SilentSource)
@@ -1157,6 +1177,8 @@ fn run_shipped_ordinary_world_encounter_trial(
     let trigger = scn
         .poll_world_encounter(&player, state.role_input_counter(), 0)
         .expect("walking into a shipped monster must trigger a world encounter");
+    let player_pose = adventure_pose(&player);
+    let other_pose = other_monster.as_ref().map(adventure_pose);
     assert!(monster_entity.visible());
     assert_ne!(trigger.palette, [0, 0, 0]);
     assert!(trigger.count > 0);
@@ -1256,6 +1278,11 @@ fn run_shipped_ordinary_world_encounter_trial(
     assert!(driver.active.is_none());
     assert!(adventure.is_active());
     assert_eq!(
+        adventure_pose(&player),
+        player_pose,
+        "{game_name} battle must not change the adventure player's full pose or playback"
+    );
+    assert_eq!(
         state.current_bgm(),
         expected_scene_bgm.as_deref(),
         "{game_name} adventure BGM must be restored after battle settlement"
@@ -1265,6 +1292,11 @@ fn run_shipped_ordinary_world_encounter_trial(
         "{game_name} defeated world monster must be retired after battle settlement"
     );
     if let Some(other) = other_monster {
+        assert_eq!(
+            adventure_pose(&other),
+            other_pose.unwrap(),
+            "{game_name} battle must not change an uninvolved monster's full pose or playback"
+        );
         assert!(
             other.visible(),
             "{game_name} other uninvolved monsters must remain active"

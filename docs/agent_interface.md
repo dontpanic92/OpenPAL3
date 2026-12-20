@@ -523,8 +523,11 @@ are Status, Inventory, Equipment, Magic (read-only), Formation, RWTS
 PAL3A tabs. Formation now lets both titles select a leader and assign
 adventure formation slots 1–6, swapping occupied slots with another present
 member. The live adventure control follows the selected leader. Experimental battle
-presentation retains its PAL3-specific assets/rules; ordinary encounters and
-unsupported graphics remain gated for both titles.
+presentation includes ordinary world encounters in both titles and title-specific
+PAL3A combat artwork. Shipped CPU round trips verify encounter polling, battle
+completion and adventure scene/BGM restoration; full role pose and playback
+are preserved across those round trips. Unsupported effects still stop or skip
+explicitly according to their existing contracts, rather than being fabricated.
 
 Both titles now use the registered SCE scheduler; the legacy procedure-stack
 path has been removed. Native opcode decoding, local defaults, condition state,
@@ -2528,8 +2531,10 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x4fe70a..0x4fe75c`,
   (`Phase::FaceTarget`, `0x50e160`), plays `"z01"` (`0x50e550`, skipping primary
   marker and firing `hit_divisor` hits + `"wd024"` on secondary marker), and
   restores `rest_yaw` + idle `"z04"` without blinking or touching model alpha.
-- Long Kui scythe (`weapon_subtype == 7`) remains gated on weapon/combat-group
-  alpha bindings (`MeleePresentation::clips`).
+- Long Kui scythe (`weapon_subtype == 7`) uses `z02` and the blink/standard
+  approach plus blink return. The public melee path also admits fallback
+  weapons with `z01`; the shipped body/paired-weapon fixture completes
+  scythe attack and return. Native rendered weapon appearance remains unverified.
 
 **Physical on-hit status procs (`battle.rs`, `setup.rs`, `ai.rs`).**
 Clean-room disassembly of `PAL3unpacked.exe` (`0x4f0e3f -> 0x4f1cc0`,

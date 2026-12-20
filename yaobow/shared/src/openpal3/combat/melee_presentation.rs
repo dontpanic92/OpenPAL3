@@ -262,9 +262,11 @@ impl MeleePresentation {
                 clips.pre_attack,
             ),
             2 if actor.weapon_subtype == 5 => (clips.attack1, clips.attack_move, clips.pre_attack),
-            2 if actor.weapon_subtype == 7 && !actor.unsupported_turn_effects => {
-                (clips.attack2, clips.attack_move, clips.pre_attack)
-            }
+            2 => (
+                party_attack_clip_for_game(game, source, actor.weapon_subtype),
+                clips.attack_move,
+                clips.pre_attack,
+            ),
             5..=10 if actor.role_id.is_some() => ("g", "z3", "z1"),
             _ => bail!("Unsupported melee presentation actor {source}"),
         })
@@ -1277,15 +1279,10 @@ mod tests {
             .queue_attack_with_markers(source, 5, AttackMarkers::NATIVE)
             .unwrap();
         commands.advance_to(0.).unwrap();
-        // Exercise the staged body/queue binding below the unchanged public
-        // admission gate, without inventing a Long Kui model or weapon.
-        let melee = MeleePresentation::prepare_motion(
-            &commands,
+        let melee = MeleePresentation::start_with_tasks(
+            &mut commands,
             id,
-            id.task_owner(),
             entity.clone(),
-            source,
-            5,
             Vec3::new(100., 0., 0.),
             Vec3::new(0., 0., 0.),
             37.,
@@ -1305,6 +1302,7 @@ mod tests {
         use crate::openpal3::{
             asset_manager::AssetManager,
             scene::{alpha_test_factory, create_mv3_entity},
+            states::persistent_state::PersistentState,
         };
         let assets = Rc::new(AssetManager::new(
             alpha_test_factory(),
@@ -1313,6 +1311,24 @@ mod tests {
                 None,
             )),
         ));
+        let data = assets.stats_data();
+        let mut persistent = PersistentState::new("OpenPAL3".into());
+        persistent.party_mut().set_in_team(2, true);
+        persistent.stats_mut().set_equipment(2, 5, None, &data);
+        let fallback = super::super::setup::BattleSetup::new(
+            persistent.party(),
+            persistent.stats(),
+            persistent.magic(),
+            &data,
+            [None; 6],
+            super::super::timeline::Opening::Normal,
+            super::super::CombatRng::new(1),
+            persistent.money(),
+        )
+        .unwrap();
+        let fallback_actor = fallback.battle.actor(2).unwrap();
+        assert_eq!(fallback_actor.weapon_subtype, data.item(6603).unwrap().subtype);
+        assert!(MeleePresentation::clips(2, fallback_actor).is_ok());
         let model = super::super::arena::party_battle_model(2).unwrap();
         let clip = fileformats::mv3::read_mv3(
             &mut assets.vfs().open(assets.mv3_path(model, "z02")).unwrap(),
@@ -1929,7 +1945,7 @@ mod tests {
     }
 
     #[test]
-    fn attack_cues_follow_weapon_and_markers_without_changing_party_admission() {
+    fn attack_cues_follow_weapon_and_markers_and_admit_long_kui_fallback() {
         let markers = AttackMarkers::NATIVE;
         assert_eq!(party_attack_clip(2, 7), "z02");
         assert_eq!(party_attack_clip(2, 5), "z01");
@@ -1951,11 +1967,19 @@ mod tests {
         );
         assert_eq!(party_attack_sound(1, 0, false, 0, markers), None);
         let mut actor = PhysicalActor::new(1, Default::default(), Default::default());
-        assert!(MeleePresentation::clips(2, &actor).is_err());
+        assert_eq!(
+            MeleePresentation::clips(2, &actor).unwrap(),
+            ("z01", "z03", "z04")
+        );
         actor.weapon_subtype = 7;
         assert_eq!(
             MeleePresentation::clips(2, &actor).unwrap(),
             ("z02", "z03", "z04")
+        );
+        actor.weapon_subtype = 5;
+        assert_eq!(
+            MeleePresentation::clips(2, &actor).unwrap(),
+            ("z01", "z03", "z04")
         );
         actor.weapon_subtype = 0;
         assert_eq!(
