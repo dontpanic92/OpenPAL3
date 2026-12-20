@@ -716,7 +716,9 @@ categories with level/strategy weights and the shipped `source.txt`
 exclusions, applies `BuyDiscount`, and purchases selected items for money.
 DealIn now selects the four shipped HSL strategies and regenerates Buy stock
 when changed; MelonCutting previews the native dividend formula and profit
-without claiming an unverified payout cadence.
+without claiming an unverified payout cadence. Exhibit displays a native
+per-grade random subset of the Buy stock; Rest has its B/A gate and child
+entry, but no native rest effect is asserted.
 The parent children and dedicated opcode 103 operand/gameplay are not wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait on their corresponding visual entry
@@ -800,8 +802,7 @@ recovery. Row now applies native 83–116 collision damage, 2-second cooldown,
 1000 HP, and retry at the entry stage; the host HUD shows the native `hp/1000`
 format. Row obstacle roles now trigger native ordinary encounters from their
 shipped palettes and captured role ownership. Remaining local screen work is
-bounded: HockShop
-Buy/MelonCutting/DealIn/Rest/Exhibit, PAL3A handbook
+bounded: HockShop MelonCutting payout cadence and Rest effect, PAL3A handbook
 record data, and Encampment's exact wheel/confirmation geometry. The combat
 ledger also retains the unverified scripted phase-4 handoff and unsupported
 synthetic resource/status profiles; the shipped action audit has no failures.

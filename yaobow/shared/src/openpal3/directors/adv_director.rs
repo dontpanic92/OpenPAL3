@@ -774,6 +774,8 @@ impl IDirectorImpl for AdventureDirector {
                 2 => props.sce_vm.state_mut().enter_hockshop_melon(),
                 3 => props.sce_vm.state_mut().enter_hockshop_dealin(),
                 4 => { props.sce_vm.state_mut().enter_hockshop_investment(); }
+                5 => props.sce_vm.state_mut().enter_hockshop_rest(),
+                6 => props.sce_vm.state_mut().enter_hockshop_exhibit(),
                 100..=107 => props.sce_vm.state_mut().select_hockshop_list(action - 100),
                 200 => { props.sce_vm.state_mut().sell_hockshop_item(); }
                 300..=302 | 305 => props.sce_vm.state_mut().select_hockshop_investment(action),

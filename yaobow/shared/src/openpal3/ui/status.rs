@@ -133,15 +133,17 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 if over && ui.mouse_clicked(0) { return 300 + index as i32; }
             }
         }
-        if sale == 1 || sale == 2 || sale == 3 {
-            for (index, item) in items.lines().take(8).enumerate() {
-                let y = 320. + index as f64 * 22.;
+        if sale == 1 || sale == 2 || sale == 3 || sale == 5 {
+            let count = items.lines().count();
+            let step = if count > 8 { 18. } else { 22. };
+            for (index, item) in items.lines().take(10).enumerate() {
+                let y = 320. + index as f64 * step;
                 let over = (250. .. 550.).contains(&mx) && (y .. y + 20.).contains(&my);
                 c.fill([250., y, 550., y + 20.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
                 c.text(260., y + 2., 15., [1., 1., 1., 1.], item);
-                if over && ui.mouse_clicked(0) { return if sale == 3 { 500 + index as i32 } else { 100 + index as i32 }; }
+                if over && ui.mouse_clicked(0) && sale != 5 { return if sale == 3 { 500 + index as i32 } else { 100 + index as i32 }; }
             }
-            if sale != 3 {
+            if sale == 1 || sale == 2 {
                 let over = (250. .. 340.).contains(&mx) && (510. .. 535.).contains(&my);
                 c.fill([250., 510., 340., 535.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
                 c.text(265., 513., 15., [1., 1., 1., 1.], if sale == 2 { "Buy" } else { "Sell" });
@@ -149,6 +151,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             }
         }
         if sale == 4 { c.text(265., 320., 15., [1., 1., 1., 1.], items); }
+        if sale == 6 { c.text(265., 320., 15., [1., 1., 1., 1.], "Rest"); }
         -1
     }
 

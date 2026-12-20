@@ -45,6 +45,14 @@ impl HockShopLevels {
         Some((price as f32 * discount) as i32)
     }
 
+    pub fn display_count(&self, level: usize, rng: &mut impl Rng) -> usize {
+        let Some(level) = self.0.get(level) else { return 0; };
+        if level.display_max <= 0 { return 0; }
+        let min = level.display_min.max(0);
+        let max = level.display_max.max(min);
+        rng.gen_range(min..=max) as usize
+    }
+
     pub fn buy_items(&self, level: usize, strategy: usize, items: &[&ItemDefinition], rng: &mut impl Rng) -> Vec<u32> {
         let Some(level) = self.0.get(level) else { return vec![]; };
         if level.flags & (1 << 1) == 0 { return vec![]; }
@@ -186,6 +194,7 @@ mod tests {
         assert_eq!(levels.buy_price(1, 100), Some(70));
         assert_eq!(levels.buy_price(1, -1), None);
         assert_eq!(levels.buy_price(0, 100), Some(100));
+        assert_eq!(levels.display_count(0, &mut rand::rngs::mock::StepRng::new(0, 1)), 0);
         let make = |id, category| ItemDefinition { id, category, price: 100, ..ItemDefinition::default() };
         let items = [make(6119, 3), make(6409, 4), make(1, 1), make(2, 1), make(3, 1), make(4, 1)];
         let items = items.iter().collect::<Vec<_>>();
@@ -209,6 +218,8 @@ mod tests {
         assert_eq!(levels.0[4].display_max, 10);
         assert_eq!(levels.0[4].item_weights[0][0], 0.92);
         assert_eq!(levels.0[4].dividend[0][8], -0.25);
+        assert_eq!(levels.display_count(1, &mut rand::rngs::mock::StepRng::new(0, 1)), 2);
+        assert_eq!(levels.display_count(4, &mut rand::rngs::mock::StepRng::new(0, 1)), 6);
         assert_eq!(levels.dividend(1, 0, 0, 0, 0, 100), Some(140));
         assert_eq!(levels.dividend(1, 0, 0, 0, 2, 100), Some(120));
         assert_eq!(levels.dividend(4, 0, 0, 0, 0, 100), Some(175));

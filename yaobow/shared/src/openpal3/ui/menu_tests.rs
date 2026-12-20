@@ -128,6 +128,8 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 3, "strategy", 0, 0, 0), 500);
     native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 4, "Dividend: 20", 0, 0, 0);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Dividend: 20")));
+    native.renderer.render_hockshop(native.ui.clone(), 0x6f, 0, 6, "", 0, 0, 0);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Rest")));
 }
 
 #[test]
