@@ -25,6 +25,7 @@ enum SwitchAction {
     WorldMap,
     Loading,
     NoScreen,
+    Combat,
     Unsupported,
 }
 
@@ -51,6 +52,8 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::Loading
     } else if game == GameType::PAL3 && mode == 1 {
         SwitchAction::NoScreen
+    } else if game == GameType::PAL3 && mode == 6 {
+        SwitchAction::Combat
     } else {
         SwitchAction::Unsupported
     }
@@ -85,7 +88,7 @@ impl SceCommandSwitchRs {
                 renderer.set_game_over(true);
                 true
             }
-            SwitchAction::NoScreen => true,
+            SwitchAction::NoScreen | SwitchAction::Combat => true,
             SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Loading | SwitchAction::Unsupported => false,
         }
     }
@@ -114,6 +117,10 @@ impl SceCommand for SceCommandSwitchRs {
             return true;
         }
         state.set_switch_loading(false);
+        if action(game, mode) == SwitchAction::Combat {
+            state.close_world_map();
+            return true;
+        }
         if action(game, mode) == SwitchAction::WorldMap {
             state.open_world_map();
             return true;
@@ -169,6 +176,8 @@ mod tests {
         assert_eq!(action(GameType::PAL3A, 14), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3, 1), SwitchAction::NoScreen);
         assert_eq!(action(GameType::PAL3A, 1), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3, 6), SwitchAction::Combat);
+        assert_eq!(action(GameType::PAL3A, 6), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3, 15), SwitchAction::GameOver);
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);
