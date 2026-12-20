@@ -10639,7 +10639,10 @@ Their Update virtuals check clip and numbered-slot readiness separately
 `0x005566d0..0x00556700`). Once that check passes, the caster can return
 to idle even though the flight or cast delay still owns the item action,
 or an impact registration still holds it. Recovery does not apply the
-item or release its effect gates.
+item or release its effect gates. Both Update virtuals pass the
+position-reset flag to actor recovery. The role and monster adapters
+restore the caster's own formation slot (`0x00538f7e..0x00538f98`,
+`0x005314fe..0x00531518`; slot getters `0x00537a90`, `0x00530d40`).
 
 When a turned-back role recovers, the ally scan only restores actors
 playing the default `z01` clip (`0x00539045..0x005390dc`;

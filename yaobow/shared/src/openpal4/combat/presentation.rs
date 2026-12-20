@@ -2679,9 +2679,9 @@ impl CombatPresentation {
 
             if actor.action_recover_timer > 0.0 {
                 let owner = actor.amf_efts.as_ref().map(|playback| playback.owner);
-                if let Some(owner) =
-                    owner.filter(|owner| offensive_item.is_some() && owner.cast == offensive_item)
-                {
+                let offensive_owner =
+                    owner.filter(|owner| offensive_item.is_some() && owner.cast == offensive_item);
+                if let Some(owner) = offensive_owner {
                     // Z09 recovers from clip/slot readiness independently of item impact.
                     actor.action_recover_timer = if actor.amf_animation_playing()
                         || AmfEftSlot::any_registered(owner.slots, &self.eft_player)
@@ -2705,6 +2705,13 @@ impl CombatPresentation {
                 }
                 if actor.action_recover_timer <= 0.0 && !actor.dead && !actor.fled {
                     actor.restore_base_model();
+                    if offensive_owner.is_some() {
+                        actor
+                            .entity
+                            .transform()
+                            .borrow_mut()
+                            .set_position(&actor.home_pos);
+                    }
                     if actor.turned_back {
                         actor.turned_back = false;
                         cleared_turned_back_side = Some(actor.side);
@@ -9274,6 +9281,11 @@ mod tests {
                         .set_position(&destination);
                     target.restore_base_model();
                 }
+                let coordinates = |v: Vec3| [v.x, v.y, v.z];
+                let actor_position = |p: &CombatPresentation| {
+                    coordinates(p.actors[&0].entity.transform().borrow().position())
+                };
+                assert_ne!(actor_position(&pres), coordinates(pres.actors[&0].home_pos));
                 let slot = AmfEftSlot { action, index: 0 };
                 assert!(pres.dispatch_amf_eft(
                     slot,
@@ -9293,10 +9305,12 @@ mod tests {
                 assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
                 assert_eq!(pres.actors[&0].last_clip, "Z09");
                 assert!(pres.eft_player.has_tag(&slot.tag()));
+                assert_eq!(actor_position(&pres), coordinates(source));
 
                 pres.eft_player.stop_tag(&slot.tag());
                 assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
                 assert_eq!(pres.actors[&0].last_clip, "Z01");
+                assert_eq!(actor_position(&pres), coordinates(pres.actors[&0].home_pos));
                 assert!(sim.has_pending_action());
                 assert_eq!(sim.live_item_count(2, item), 2);
             }
