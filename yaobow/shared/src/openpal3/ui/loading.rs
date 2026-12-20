@@ -33,17 +33,23 @@ impl LoadingScreen {
         let Some(c) = Canvas::fitted(ui, None) else {
             return true;
         };
+        let idle = progress < 0.;
         let target = f64::from(progress).clamp(0., 1.);
         let step = f64::from(dt).max(0.);
-        if target == 0. {
+        if target == 0. && !idle {
             self.width = 0.;
             self.pixels = 0;
             self.elapsed = 0.;
             self.fairy = 0;
         } else {
-            self.width += 216. * step;
-            if self.width > 354. * target {
-                self.width = 354. * target;
+            if idle {
+                self.width = 0.;
+                self.pixels = 0;
+            } else {
+                self.width += 216. * step;
+                if self.width > 354. * target {
+                    self.width = 354. * target;
+                }
             }
             if self.elapsed >= 0.3 {
                 self.elapsed = 0.;

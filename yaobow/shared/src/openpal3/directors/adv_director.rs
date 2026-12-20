@@ -736,6 +736,9 @@ impl IDirectorImpl for AdventureDirector {
             .state_mut()
             .advance_emotes(&scenes, effective_dt);
         let next = props.do_update(effective_dt);
+        if props.sce_vm.state().switch_loading() {
+            props.sce_vm.state().render_loading(-1., effective_dt);
+        }
         if props.ghost_hunt.is_none() && !was_loading && !props.sce_vm.is_loading() {
             props.sce_vm.state_mut().draw_emotes(&scenes);
             #[cfg(not(vita))]

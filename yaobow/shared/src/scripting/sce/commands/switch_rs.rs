@@ -23,6 +23,7 @@ enum SwitchAction {
     Encampment,
     GameOver,
     WorldMap,
+    Loading,
     Unsupported,
 }
 
@@ -45,6 +46,8 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::GameOver
     } else if game.is_pal3_family() && mode == 13 {
         SwitchAction::WorldMap
+    } else if game == GameType::PAL3 && mode == 14 {
+        SwitchAction::Loading
     } else {
         SwitchAction::Unsupported
     }
@@ -79,7 +82,7 @@ impl SceCommandSwitchRs {
                 renderer.set_game_over(true);
                 true
             }
-            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Unsupported => false,
+            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Loading | SwitchAction::Unsupported => false,
         }
     }
 }
@@ -99,6 +102,14 @@ impl SceCommand for SceCommandSwitchRs {
                 .unwrap_or(0),
             ScalarOperand::Variable(var) => state.context().get_local(var).unwrap_or(0),
         };
+        if action(game, mode) == SwitchAction::Loading {
+            if !state.switch_loading() {
+                state.render_loading(0., 0.);
+            }
+            state.set_switch_loading(true);
+            return true;
+        }
+        state.set_switch_loading(false);
         if action(game, mode) == SwitchAction::WorldMap {
             state.open_world_map();
             return true;
@@ -150,6 +161,8 @@ mod tests {
         assert_eq!(action(GameType::PAL3, 11), SwitchAction::Skiing);
         assert_eq!(action(GameType::PAL3, 10), SwitchAction::Encampment);
         assert_eq!(action(GameType::PAL3A, 10), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3, 14), SwitchAction::Loading);
+        assert_eq!(action(GameType::PAL3A, 14), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3, 15), SwitchAction::GameOver);
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);

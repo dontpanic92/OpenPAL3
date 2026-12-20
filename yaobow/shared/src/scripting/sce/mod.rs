@@ -193,6 +193,7 @@ pub struct SceState {
     composition_prompt: Option<String>,
     pending_encampment: Option<i32>,
     encampment_active: bool,
+    switch_loading: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -305,8 +306,12 @@ impl SceState {
             composition_prompt: None,
             pending_encampment: None,
             encampment_active: false,
+            switch_loading: false,
         }
     }
+
+    pub(crate) fn set_switch_loading(&mut self, active: bool) { self.switch_loading = active; }
+    pub(crate) fn switch_loading(&self) -> bool { self.switch_loading }
 
     pub fn request_hide_and_seek_entry(&mut self) {
         self.pending_hide_and_seek_entry = true;

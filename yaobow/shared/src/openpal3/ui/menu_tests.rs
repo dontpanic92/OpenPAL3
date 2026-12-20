@@ -1258,6 +1258,29 @@ fn native_loading_screen_crops_progress_animates_and_resets_on_letterboxed_canva
 }
 
 #[test]
+fn switch_rs_loading_keeps_zero_progress_while_animating_native_fairy() {
+    let (recorder, ui) = RecordingUiHost::create();
+    let renderer = Pal3StatusRenderer::create(
+        ComRc::from_object(TestSprites),
+        ComRc::from_object(TestAtlas),
+    );
+    recorder.set_display_size(800, 600);
+    renderer.render_loading(ui.clone(), 0., 0.);
+    let mut alternate = false;
+    for _ in 0..8 {
+        recorder.calls.borrow_mut().clear();
+        assert!(renderer.render_loading(ui.clone(), -1., 0.1));
+        assert!(!recorder.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("/basedata/basedata/ui/Loading/loading_2.tga"))));
+        alternate |= recorder.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("/basedata/basedata/ui/Loading/loading_5.tga")));
+    }
+    assert!(alternate);
+}
+
+#[test]
 fn native_pickup_notice_centers_stacked_text_and_fades_without_a_panel() {
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);
