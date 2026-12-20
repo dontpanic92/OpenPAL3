@@ -571,13 +571,29 @@ fn evf_vertices(event: &EvfEvent) -> Vec<Vec3> {
         .collect()
 }
 
-fn register_movement_evf(game: &Pal4GameContext, id: usize, event: &EvfEvent) {
+fn register_movement_evf(
+    game: &Pal4GameContext,
+    id: usize,
+    event: &EvfEvent,
+    module: Option<&ScriptModule>,
+) {
     if event.ignores_static_walls() {
         game.attach_wall_bypass(id, evf_vertices(event));
         return;
     }
 
-    let result = event.movement_mesh().and_then(|mesh| {
+    let result = (|| {
+        if event.is_script_trigger() {
+            let function = event.function.function.to_string()?;
+            anyhow::ensure!(
+                !function.is_empty()
+                    && module.is_some_and(|module| {
+                        module.functions.iter().any(|f| f.name == function)
+                    }),
+                "missing scene callback {function:?}"
+            );
+        }
+        let mesh = event.movement_mesh()?;
         let Some(mesh) = mesh else {
             return Ok(());
         };
@@ -608,7 +624,7 @@ fn register_movement_evf(game: &Pal4GameContext, id: usize, event: &EvfEvent) {
         };
         game.attach_movement_evf(id, kind, vertices, indices);
         Ok(())
-    });
+    })();
     if let Err(error) = result {
         log::warn!("PAL4 movement EVF {:?} (#{id}): {error:#}", event.name);
     }
@@ -933,7 +949,6 @@ impl Pal4SceneLoader {
         };
 
         let game_context = Pal4GameContext::create(scene.clone());
-        let game = game_context.inner::<Pal4GameContext>();
         for (i, event) in events.events.iter().enumerate() {
             if self.actor_controller_factory.is_some() {
                 let result = event.camera_occluder().and_then(|mesh| {
@@ -956,10 +971,9 @@ impl Pal4SceneLoader {
                     scene.add_entity(entity);
                 }
             }
-
-            register_movement_evf(game, i, event);
         }
 
+        let game = game_context.inner::<Pal4GameContext>();
         let diameters = ["101", "103", "106", "105"]
             .map(|actor| self.asset_loader.actor_interaction_diameter(actor));
         if diameters
@@ -1459,6 +1473,13 @@ impl Pal4SceneLoader {
             .take()
             .expect("stage_players_events_controller must run first");
         let module = self.module.take().expect("just populated above");
+        {
+            let game = game_context.inner::<Pal4GameContext>();
+            let module = module.borrow();
+            for (id, event) in self.events.iter().enumerate() {
+                register_movement_evf(game, id, event, Some(&module));
+            }
+        }
 
         // Register a proximity interaction trigger with the scene
         // collision world for each interactable GOB (non-empty
@@ -2113,7 +2134,8 @@ impl Pal4Scene {
             } else {
                 game.detach_movement_evf(id);
                 if visible {
-                    register_movement_evf(game, id, event);
+                    let module = self.module.as_ref().map(|module| module.borrow());
+                    register_movement_evf(game, id, event, module.as_deref());
                 }
             }
         }
@@ -3196,7 +3218,7 @@ mod tests {
         let context = Pal4GameContext::create(CoreScene::create());
         let game = context.inner::<Pal4GameContext>();
         game.set_player_diameters([80.; 4]);
-        register_movement_evf(game, 0, wall);
+        register_movement_evf(game, 0, wall, None);
         let from = Vec3::new(0., 160., 2715.);
         let step = Vec3::new(45., 0., 0.);
         assert_eq!(game.resolve_movement_step(0, from, step).norm2(), 0.);
@@ -3212,10 +3234,15 @@ mod tests {
         use fileformats::binrw::BinRead;
 
         let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
-        let bytes = packfs::init_virtual_fs(&root, None)
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let bytes = vfs
             .read_to_end("/gamedata/scenedata/Q05/N06/N06.evf")
             .unwrap();
         let mut scene = Pal4Scene::new_empty();
+        let script = vfs.read_to_end("/gamedata/script/Q05.csb").unwrap();
+        scene.module = Some(Rc::new(RefCell::new(
+            ScriptModule::read_from_buffer(&script).unwrap(),
+        )));
         scene.events = EvfFile::read(&mut std::io::Cursor::new(bytes))
             .unwrap()
             .events;
@@ -3240,6 +3267,20 @@ mod tests {
                 .map(|event| event.function.function.to_string().unwrap())
         };
         let first = scene.events[0].name.to_string().unwrap();
+        // An overlapping volume whose function is absent must not suppress the real entry.
+        game.detach_movement_evf(0);
+        {
+            let mut module = scene.module.as_ref().unwrap().borrow_mut();
+            let index = module
+                .functions
+                .iter()
+                .position(|f| f.name == "func1022")
+                .unwrap();
+            let function = module.functions.remove(index);
+            register_movement_evf(game, scene.events.len(), &scene.events[0], Some(&module));
+            module.functions.insert(index, function);
+        }
+        scene.set_event_volume_visible(&first, true);
         contact();
         scene.set_event_volume_visible(&first.to_ascii_uppercase(), false);
         assert_eq!(fired().as_deref(), Some("func1022"));

@@ -4777,16 +4777,40 @@ The retail factory table (`0x005b63f0`) distinguishes ordinary EVFs:
   controller's `+0x70` field is clear, contact also projects an
   actor-relative point through the active camera and sends
   `show_jump_hint(true, point)` to the UI frame manager. Exit hides the
-  hint. Shipped examples include M03/1's `leaping_area0`. It is not a
-  script trigger; the leap controller and its hint are not yet modeled.
+  hint. The actor dispatcher (`0x00424b41`–`0x00424b65`) calls the
+  leap controller's `0x00422f70` query and attempts its update only when
+  the query returns zero. Controlled execution confirms that contact
+  admits the attempt, and that either `+0x78` or `+0x84` also admits it
+  after leaving the zone. Admission does not launch a jump: the controller
+  has a separate input/preview branch and tests landing ground with
+  100-unit rise/drop bounds at `0x004225eb` before the takeoff branch
+  records its origin. The airborne fall branch prepares the current
+  scene's `danger` script (`0x00422bd2`–`0x00422c73`), which M03,
+  M10, and M14 ship. M03/1's `leaping_area0` is a fixture. The volume
+  itself is not a script trigger; the leap controller and hint are not
+  yet modeled.
 
-OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1
-instead of a vertex-count filter and a segment at a fixed height. They scan
-in registration order with class 3. Class 1 queues its entry for the field
-director and stops the scan at that entry; retail attempts script startup
-inside the callback, so VM startup failure and timing aren't exact yet.
-The Q05/N06 fixture checks contact before crossing the authored plane, no
-repeat while touching it, re-entry, and visibility reset.
+OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1.
+They scan in registration order with class 3. In retail, the class-1
+callback checks the active registry for a duplicate current-scene key
+(`0x007dc8f0`). It prepares a script context (`0x007dc602`–`0x007dc680`)
+and registers it (`0x007dc8ce`–`0x007dc8e4`) without executing the
+callback's bytecode on the collision stack. A missing function or failed
+prepare does not stop the movement scan.
+
+The normal retail field update calls the executor at `0x0058e0e4` before
+the field manager at `0x0058e13f`. That manager calls `palPlayerManager`
+at `0x0051993a`–`0x00519941`, which updates its actors at `0x00440d33`.
+A callback prepared by that movement pass cannot run in the field's
+already completed executor tick; it becomes eligible on the next one.
+
+OpenPAL4 queues valid entries for the field director and excludes missing
+scene callbacks from passive registration so they cannot suppress later
+collision responses. Its normal idle path likewise runs the entry on the
+next director tick. It does not yet match retail's active-key lookup or
+stack scheduling while another script is active. The Q05/N06 fixture
+checks pre-crossing contact, no repeat while touching, re-entry, visibility
+reset, and an overlapping entry with a missing callback.
 
 EVF clump boundaries are now computed from the nested RenderWare chunk
 headers. Atomic plugin headers are serialized, but their declared payloads
@@ -5433,6 +5457,16 @@ following. In a live OpenPAL4 replay, the Q05P entrance selected a 249.6-unit
 orbit whose target moved with the leader inside N06. The N06 exit returned
 to Q05P with a mode-0 orbit still following the leader. This checks
 ownership, not the native mode-0 player-frame yaw adjustment.
+
+M07/6's `ev_M07_6_3` starts `func7005`, which calls `func1023` at `0x038e`.
+This is an authored fixed-view transition rather than an indoor orbit preset.
+`func1023` loads M07/7 at `0x00de`, locks the player, disables
+following at `0x0130`, and runs the shipped instant `viewLadder_out.cam`
+at `0x0240`.
+The script commands player movement under the shot at `0x039e` and restores
+mode 5 with following enabled at `0x0656`, before unlocking at `0x0690`.
+This is a fixed shot during scripted traversal, not evidence of an
+unlocked, persistently fixed subscene camera.
 
 ### Native preset geometry and durable gameplay orbits
 
