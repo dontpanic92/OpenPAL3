@@ -632,6 +632,26 @@ impl Pal4Scene {
         sub_block_name: &str,
         actor_controller_factory: Option<&ComRc<IPal4ScriptFactory>>,
     ) -> anyhow::Result<Self> {
+        let scene = Self::load_staged(
+            asset_loader,
+            input,
+            scene_name,
+            block_name,
+            sub_block_name,
+            actor_controller_factory,
+        )?;
+        scene.start_initial_field_effects();
+        Ok(scene)
+    }
+
+    pub(super) fn load_staged(
+        asset_loader: &Rc<asset_loader::AssetLoader>,
+        input: Rc<RefCell<dyn InputEngine>>,
+        scene_name: &str,
+        block_name: &str,
+        sub_block_name: &str,
+        actor_controller_factory: Option<&ComRc<IPal4ScriptFactory>>,
+    ) -> anyhow::Result<Self> {
         let mut loader = Pal4SceneLoader::new(
             asset_loader.clone(),
             input,
@@ -653,7 +673,7 @@ impl Pal4Scene {
 /// coarse stage and returns the post-stage progress fraction in
 /// `[0, 1]`; on the last stage the constructed [`Pal4Scene`] is
 /// returned in `done`. Callers MUST pump `step()` until `done` is
-/// `Some(_)` — partial loaders leak the work done so far.
+/// `Some(_)`. Initial effects stay dormant until the caller commits the scene.
 ///
 /// Stages (end fractions are reported targets, not measured wall-time):
 ///
@@ -1278,15 +1298,7 @@ impl Pal4SceneLoader {
                             .rotate_axis_angle_local(&Vec3::EAST, npc.rotation[0].to_radians())
                             .set_position(&Vec3::from(npc.position));
 
-                        scene.add_entity(entity.clone());
-                        if entity.visible() {
-                            start_actor_bottom_effect(
-                                &mut self.field_effects,
-                                &self.effect_playback_seq,
-                                scene,
-                                &entity,
-                            );
-                        }
+                        scene.add_entity(entity);
                     }
                 }
                 Err(e) => {
@@ -1328,14 +1340,6 @@ impl Pal4SceneLoader {
                     .rotate_axis_angle_local(&Vec3::EAST, mst.rotation[0].to_radians())
                     .set_position(&home);
                 scene.add_entity(entity.clone());
-                if visible {
-                    start_actor_bottom_effect(
-                        &mut self.field_effects,
-                        &self.effect_playback_seq,
-                        scene,
-                        &entity,
-                    );
-                }
                 let init_yaw = mst.rotation[1].to_radians();
                 let seed = mst_name.bytes().fold(0x9E37_79B9u32, |acc, b| {
                     acc.wrapping_mul(31).wrapping_add(b as u32)
@@ -1488,7 +1492,7 @@ impl Pal4SceneLoader {
                         continue;
                     }
 
-                    let mut effect = if object_type == GobObjectType::EFFECT {
+                    let effect = if object_type == GobObjectType::EFFECT {
                         use super::world_effect::ObjectEffect;
                         let Some(effect) = ObjectEffect::load(entry, i, &self.asset_loader, || {
                             self.field_effects
@@ -1604,14 +1608,6 @@ impl Pal4SceneLoader {
                     // `objects_gob_indices` / `objects_initial_transforms`
                     // Vecs and the `objects_gob` lookup table).
                     entity.add_tag(TAG_OBJECT);
-                    if let Some(effect) = effect.as_mut() {
-                        effect.set_scene_active(
-                            scene,
-                            &entity,
-                            entry.active != 0,
-                            &self.effect_playback_seq,
-                        );
-                    }
                     let component =
                         Pal4ObjectComponent::create(entry.clone(), object_type, initial_matrix);
                     let object = component.inner::<Pal4ObjectComponent>();
@@ -1924,6 +1920,27 @@ fn start_actor_bottom_effect(
 }
 
 impl Pal4Scene {
+    pub(super) fn start_initial_field_effects(&self) {
+        for tag in [TAG_NPC, TAG_MONSTER] {
+            for actor in self.scene.find_entities_by_tag(tag) {
+                if actor.visible() {
+                    self.start_actor_bottom_effect(&actor);
+                }
+            }
+        }
+        for owner in self.scene.find_entities_by_tag(TAG_OBJECT) {
+            let Some(component) = object_component(&owner) else {
+                continue;
+            };
+            let object = component.inner::<Pal4ObjectComponent>();
+            if object.active.get()
+                && let Some(effect) = object.effect.borrow_mut().as_mut()
+            {
+                effect.set_scene_active(&self.scene, &owner, true, &self.effect_playback_seq);
+            }
+        }
+    }
+
     fn start_actor_bottom_effect(&self, actor: &ComRc<IEntity>) {
         start_actor_bottom_effect(
             &mut self.field_effects.borrow_mut(),
@@ -4294,18 +4311,14 @@ mod tests {
     }
 
     fn stage_stock_field_actors(scene_name: &str, block: &str) -> Pal4Scene {
-        use super::super::object_blend::tests::eft_fixture_loader;
-        use radiance::input::{Axis, AxisState, Key, KeyState};
+        let scene =
+            stage_stock_field_actors_with_loader(stock_field_actor_loader(), scene_name, block);
+        scene.start_initial_field_effects();
+        scene
+    }
 
-        struct NoInput;
-        impl InputEngine for NoInput {
-            fn get_key_state(&self, _: Key) -> KeyState {
-                KeyState::default()
-            }
-            fn get_axis_state(&self, _: Axis) -> AxisState {
-                AxisState::default()
-            }
-        }
+    fn stock_field_actor_loader() -> Rc<AssetLoader> {
+        use super::super::object_blend::tests::eft_fixture_loader;
 
         let data =
             std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
@@ -4320,7 +4333,26 @@ mod tests {
                 mini_fs::LocalFs::new(&data.join(local)),
             );
         }
-        let loader = eft_fixture_loader(vfs);
+        eft_fixture_loader(vfs)
+    }
+
+    fn stage_stock_field_actors_with_loader(
+        loader: Rc<AssetLoader>,
+        scene_name: &str,
+        block: &str,
+    ) -> Pal4Scene {
+        use radiance::input::{Axis, AxisState, Key, KeyState};
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                KeyState::default()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                AxisState::default()
+            }
+        }
+
         let mut scene = Pal4Scene::new_empty();
         let mut staging = Pal4SceneLoader::new(
             loader,
@@ -4336,6 +4368,57 @@ mod tests {
         *scene.field_effects.get_mut() = staging.field_effects.take();
         scene.effect_playback_seq = staging.effect_playback_seq;
         scene
+    }
+
+    #[test]
+    #[ignore = "requires original M09/1 monsters and 491.eft; set PAL4_ASSET_ROOT"]
+    fn field_scene_install_reuses_active_and_draining_actor_effect_roots() {
+        use super::super::transition::install_field_scene;
+        use radiance::scene::DefaultSceneManager;
+
+        let loader = stock_field_actor_loader();
+        let manager = ComRc::from_object(DefaultSceneManager::new());
+        let scene = RefCell::new(Pal4Scene::new_empty());
+        install_field_scene(
+            &manager,
+            &scene,
+            stage_stock_field_actors_with_loader(loader.clone(), "M09", "1"),
+        );
+        scene
+            .borrow_mut()
+            .set_script_monster_visible("cloud01", false, false);
+        let outgoing_tag = actor_bottom_effect_tag(&scene.borrow().get_monster("cloud02").unwrap());
+        assert_eq!(loader.released_effect_roots.borrow().available("491"), 0);
+
+        let staged = stage_stock_field_actors_with_loader(loader.clone(), "M09", "1");
+        let incoming_tags = ["cloud01", "cloud02"]
+            .map(|name| actor_bottom_effect_tag(&staged.get_monster(name).unwrap()));
+        assert!(staged.field_effects.borrow().is_none());
+        assert!(
+            scene
+                .borrow()
+                .field_effects
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .player
+                .borrow()
+                .has_tag(&outgoing_tag)
+        );
+
+        install_field_scene(&manager, &scene, staged);
+        {
+            let scene = scene.borrow();
+            let group = scene.field_effects.borrow();
+            let player = group.as_ref().unwrap().player.borrow();
+            assert!(!player.has_tag(&outgoing_tag));
+            for tag in incoming_tags {
+                assert_eq!(player.tag_root_frames(&tag).len(), 1);
+            }
+        }
+        assert_eq!(loader.released_effect_roots.borrow().available("491"), 0);
+        install_field_scene(&manager, &scene, Pal4Scene::new_empty());
+        assert_eq!(loader.released_effect_roots.borrow().available("491"), 12);
     }
 
     #[test]

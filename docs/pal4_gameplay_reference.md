@@ -15054,6 +15054,17 @@ and NPC insertion, including initial map spawn, and retires it on hide,
 monster defeat, or map replacement. A missing model-named EFT or hook
 does not start an effect.
 
+For a full terrain reload, both original builds rebind the field group
+at `0x00518d67` → `0x0062f210`, which clears attached roots and detach
+tails before gameplay actor registration. NPC and monster registry
+removal separately calls each live actor's reset (`0x0043bea9`,
+`0x004373b9` → `0x00441f40`) before deletion. That reset smooth-stops
+valid hand and bottom handles; the shared destructor (`0x00441e20`)
+only invalidates the handle wrappers. Yaobow stages actor and GOB effects
+without starting them, then retires the outgoing group before starting
+the replacement block's effects. This lets the replacement reuse
+outgoing roots and leaves the active field untouched if staging fails.
+
 The generic monster attach/detach commands have no calls in the
 37 shipped CSB modules inspected.
 

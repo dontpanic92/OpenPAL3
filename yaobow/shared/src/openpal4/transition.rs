@@ -36,7 +36,7 @@ use std::{
 };
 
 use crosscom::ComRc;
-use radiance::comdef::{IDirector, IDirectorImpl, ISceneExt, IUiHost, IUiLayerImpl};
+use radiance::comdef::{IDirector, IDirectorImpl, ISceneExt, ISceneManager, IUiHost, IUiLayerImpl};
 
 use crate::scripting::angelscript::ScriptVm;
 
@@ -331,7 +331,6 @@ impl Pal4SceneSwap {
             Some(Ok(scene)) => {
                 // Final stage: install the new scene into the
                 // engine, sync session state, re-apply leader/lock.
-                let scene_root = scene.scene.clone();
                 let (scene_manager, scene_cell, session) = {
                     let vm = self.vm.borrow();
                     let app = vm.vm_context();
@@ -346,9 +345,10 @@ impl Pal4SceneSwap {
                         .inner::<super::game_context::Pal4GameContext>()
                         .set_session(Rc::downgrade(&session));
                 }
-                let _ = scene_manager.pop_scene();
-                *scene_cell.borrow_mut() = scene;
-                scene_manager.push_scene(scene_root);
+                scene.scene.set_camera_distance_opt_enabled(
+                    session.borrow().camera_dist_opt_enabled(),
+                );
+                install_field_scene(&scene_manager, &scene_cell, scene);
 
                 session.borrow_mut().state_mut().set_scene_with_sub_block(
                     self.scene_name.clone(),
@@ -715,7 +715,7 @@ pub(crate) fn swap_pal4_scene(
     // popping first would leave the game with no scene at all — the
     // player ends up in an empty world with no NPCs or objects and no
     // way back. Building first makes a failed swap a no-op.
-    let scene = Pal4Scene::load(
+    let scene = Pal4Scene::load_staged(
         &loader,
         input,
         scene_name,
@@ -729,19 +729,10 @@ pub(crate) fn swap_pal4_scene(
             .set_session(Rc::downgrade(&session));
     }
 
-    let _ = scene_manager.pop_scene();
-
-    // The outgoing scene's ambient audio nodes (river / waterfall loops
-    // and intermittent emitters) are `AudioSourceComponent`s attached to
-    // the scene's emitter entities. Dropping the old `Pal4Scene` below
-    // drops those entities, whose components stop their OpenAL sources on
-    // `on_unloading` — so looping beds tear down automatically with the
-    // scene, no manual stop pass required.
-
-    let scene_root = scene.scene.clone();
-    scene_root.set_camera_distance_opt_enabled(session.borrow().camera_dist_opt_enabled());
-    *scene_cell.borrow_mut() = scene;
-    scene_manager.push_scene(scene_root);
+    scene
+        .scene
+        .set_camera_distance_opt_enabled(session.borrow().camera_dist_opt_enabled());
+    install_field_scene(&scene_manager, &scene_cell, scene);
 
     session.borrow_mut().state_mut().set_scene_with_sub_block(
         scene_name.to_string(),
@@ -767,6 +758,21 @@ pub(crate) fn swap_pal4_scene(
     app.note_block_loaded(scene_name);
     vm.publish_active_scene_events();
     Ok(())
+}
+
+pub(super) fn install_field_scene(
+    scene_manager: &ISceneManager,
+    scene_cell: &RefCell<Pal4Scene>,
+    scene: Pal4Scene,
+) {
+    let _ = scene_manager.pop_scene();
+    drop(scene_cell.replace(scene));
+    let scene_root = {
+        let scene = scene_cell.borrow();
+        scene.start_initial_field_effects();
+        scene.scene.clone()
+    };
+    scene_manager.push_scene(scene_root);
 }
 
 impl IDirectorImpl for Pal4TransitionDirector {
