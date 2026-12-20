@@ -8672,6 +8672,17 @@ consumes the launch once, keeps its timeout for missing impact cues,
 and routes primary `ATK` to the cast's pending hits as a group; native
 repeat-launch and per-target root registration are not yet modeled.
 
+The shipped primary cast inputs are `TARGET_EF` and `TARGET_BIND`,
+not `EFFECT`: the native magic launch reads the pair at `+0x78/+0x88`
+and stunt at `+0xb0/+0xc0` in both area and per-target branches.
+The local database has 126 populated magic pairs (31 `hook_area`,
+95 `hook_ef_pos`) and 121 stunt pairs (16 `hook_area`, 105
+`hook_ef_pos`). `EFFECT` is empty in all 143 magic and 218 stunt rows.
+Yaobow still plays the `TARGET_EF` from HP events rather than
+registering it as the primary root; fixing that requires carrying
+the selected target independently of HP events, including misses
+and non-damaging actions.
+
 The stunt vtable also uses `0x00558a40` for completion. Basic attack,
 magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared
 handler at `0x00556170`. `efN` starts an attachment from the event
