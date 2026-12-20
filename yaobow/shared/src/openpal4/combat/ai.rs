@@ -841,7 +841,10 @@ mod tests {
         let events = sim.tick(0.01);
         assert!(matches!(
             events.as_slice(),
-            [CombatEvent::TurnReady { actor: 2 }]
+            [
+                CombatEvent::TurnReady { actor: 2 },
+                CombatEvent::ActionRailReady { actor: 2 }
+            ]
         ));
         let actor = sim.combatant(2).unwrap();
         assert_eq!(actor.atb_progress, 0.0);

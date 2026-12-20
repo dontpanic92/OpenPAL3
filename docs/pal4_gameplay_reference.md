@@ -14375,6 +14375,16 @@ turning and pinning the effect at a world position. The asset regression
 rotates and translates the camera and checks that existing particles
 follow it.
 
+The rail subscribes to both `me_can_take_action` and `re_can_take_action`
+(`0x0054a5d0`). Normal monster and role callbacks run round-start work
+first (`0x00530c6f`, `0x005379f1`) and skip publication if that actor
+is dead afterward. The rail itself accepts monster slots below six and
+role slots below three (`0x0054cca2..0x0054ccbf`). Yaobow starts `jdg`
+only after round-start effects for a surviving actor in an active slot.
+The earlier `TurnReady` event still resets presentation action context
+before status changes or triggered skills. The native role quick-combat
+bypass is separate from this normal-turn comparison.
+
 ### Combat MT and CRT are independent native random domains
 
 Tracing actual hit rolls (`0x57cc00`) and initial ATB

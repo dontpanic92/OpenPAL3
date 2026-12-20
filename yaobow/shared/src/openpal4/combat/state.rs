@@ -880,6 +880,9 @@ pub enum CombatEvent {
     TurnReady {
         actor: CombatantId,
     },
+    ActionRailReady {
+        actor: CombatantId,
+    },
     PhysicalStrikeStarted {
         attacker: CombatantId,
         target: CombatantId,

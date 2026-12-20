@@ -727,6 +727,17 @@ impl BattleSimulation {
             // actor chooses a command (so self-buffs do not lose 1 turn on the cast turn).
             self.tick_actor_statuses(actor_id, &mut events);
             let died_on_turn_start = !self.combatant(actor_id).is_some_and(Combatant::alive);
+            // The ready notification follows round-start effects; the rail only owns active slots.
+            if self.combatant(actor_id).is_some_and(|actor| {
+                actor.alive()
+                    && actor.slot
+                        < match actor.side {
+                            CombatSide::Player => MAX_ACTIVE_PLAYERS,
+                            CombatSide::Enemy => MAX_ENEMIES,
+                        }
+            }) {
+                events.push(CombatEvent::ActionRailReady { actor: actor_id });
+            }
 
             if !died_on_turn_start && let Some(outcome) = self.check_round_limit_outcome(actor_id) {
                 self.phase = BattlePhase::Ended(outcome);
@@ -3776,6 +3787,55 @@ mod tests {
     }
 
     #[test]
+    fn action_rail_announces_only_live_slots_after_round_start() {
+        use crate::openpal4::combat::state::ActiveStatus;
+
+        for (side, slot, hp, announced) in [
+            (CombatSide::Player, 2, 6, true),
+            (CombatSide::Player, 3, 6, false),
+            (CombatSide::Enemy, 5, 6, true),
+            (CombatSide::Enemy, 6, 6, false),
+            (CombatSide::Player, 2, 5, false),
+            (CombatSide::Enemy, 5, 5, false),
+        ] {
+            let mut first = make_combatant(0, side, 100, 100, 10);
+            first.slot = slot;
+            first.hp = hp;
+            first.atb_progress = 1.0;
+            first.statuses.push(ActiveStatus {
+                kind: StatusKind::AirPoison,
+                remaining_turns: 1,
+                ..Default::default()
+            });
+            let opponent_side = match side {
+                CombatSide::Player => CombatSide::Enemy,
+                CombatSide::Enemy => CombatSide::Player,
+            };
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                Rc::new(CombatCatalog::default()),
+                vec![first, make_combatant(1, opponent_side, 10, 100, 10)],
+                BattleConfig::default(),
+            );
+            let events = sim.tick(1.0);
+            assert!(matches!(
+                &events[..3],
+                [
+                    CombatEvent::TurnReady { actor: 0 },
+                    CombatEvent::HpChanged { target: 0, .. },
+                    CombatEvent::StatusExpired { target: 0, .. }
+                ]
+            ));
+            assert_eq!(
+                events
+                    .iter()
+                    .position(|event| matches!(event, CombatEvent::ActionRailReady { actor: 0 })),
+                announced.then_some(3)
+            );
+        }
+    }
+
+    #[test]
     fn lethal_reversed_heal_expires_statuses_before_defeat_and_resets_atb() {
         use crate::openpal4::combat::state::ActiveStatus;
         use crate::openpal4::gameplay::SkillDefinition;
@@ -4287,6 +4347,7 @@ mod tests {
                 events.as_slice(),
                 [
                     CombatEvent::TurnReady { actor: 1 },
+                    CombatEvent::ActionRailReady { actor: 1 },
                     CombatEvent::BattleEnded {
                         outcome: BattleOutcome::Defeat
                     }

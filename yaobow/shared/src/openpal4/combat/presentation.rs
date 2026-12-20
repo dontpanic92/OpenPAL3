@@ -1608,6 +1608,8 @@ impl CombatPresentation {
                     // An ATB tick can contain several turns in one event batch.
                     last_eft_action = None;
                     last_action_hit_delay = 0.0;
+                }
+                CombatEvent::ActionRailReady { .. } => {
                     let camera_pos =
                         atb_ready_camera_position(self.camera_projection_scale(4.0 / 3.0).0);
                     let _ = self.eft_player.play_non_blocking_placed(
