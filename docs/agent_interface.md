@@ -706,7 +706,9 @@ PAL3 `SwitchRS` mode 7 now opens the HockShop parent dialog shell at
 The parent now loads native `HockShopLevel.hsl`, including per-level feature
 flags, purchase discounts, inventory counts, category weights and dividend
 modifiers; level E gates its visible Sale and Invest options. Gameplay beyond
-that parent data remains open.
+that parent data remains open. The Invest parent action now checks native
+positive-money/level gating and enters a visible investment state; the native
+dividend formula is implemented, but the full investment child remains open.
 The parent children and dedicated opcode 103 operand/gameplay are not wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait on their corresponding visual entry

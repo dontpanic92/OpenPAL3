@@ -764,7 +764,9 @@ impl IDirectorImpl for AdventureDirector {
             }
         }
         if props.sce_vm.state().hockshop() {
-            props.sce_vm.state().render_hockshop();
+            if props.sce_vm.state().render_hockshop() == 4 {
+                props.sce_vm.state_mut().enter_hockshop_investment();
+            }
             if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {
                 props.sce_vm.state_mut().set_hockshop(false);
             }

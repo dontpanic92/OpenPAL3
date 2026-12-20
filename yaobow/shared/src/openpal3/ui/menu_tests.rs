@@ -100,7 +100,7 @@ fn deal_native_flag_uses_original_rectangle() {
 fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
-    native.renderer.render_hockshop(native.ui.clone(), 0x11);
+    native.renderer.render_hockshop(native.ui.clone(), 0x11, 0);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
         if *texture_com_id == sprite_id("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga")
@@ -108,6 +108,12 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Sale")));
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Invest")));
     assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Buy")));
+    native.recorder.mouse_pos.replace((400., 215.));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0), 4);
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = false;
+    native.renderer.render_hockshop(native.ui.clone(), 0x11, 1);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Investment")));
 }
 
 #[test]

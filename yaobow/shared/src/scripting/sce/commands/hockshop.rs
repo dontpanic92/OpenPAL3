@@ -16,6 +16,18 @@ pub(crate) struct HockShopLevel {
 pub(crate) struct HockShopLevels(pub [HockShopLevel; 5]);
 
 impl HockShopLevels {
+    pub fn can_invest(&self, level: usize, money: i32) -> bool {
+        level < 4 && money > 0 && self.0.get(level).is_some_and(|level| level.flags & (1 << 4) != 0)
+    }
+
+    pub fn dividend(&self, level: usize, strategy: usize, period: usize, interest: usize, redemption: usize, principal: i32) -> Option<i32> {
+        let level = self.0.get(level)?;
+        let weights = level.dividend.get(strategy)?;
+        if period > 2 || interest > 2 || redemption > 2 { return None; }
+        let factor = level.base_dividend + weights[period] + weights[3 + interest] + weights[6 + redemption];
+        Some((principal as f32 * (1. + factor)) as i32)
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut levels = Self::default();
         let mut level = None;
@@ -95,6 +107,9 @@ mod tests {
         assert_eq!(levels.0[0].dividend[0][8], -0.1);
         assert_eq!(levels.0[4].flags, 1);
         assert_eq!(levels.0[4].buy_discount, 0.7);
+        assert!(levels.can_invest(0, 1));
+        assert!(!levels.can_invest(0, 0));
+        assert!(!levels.can_invest(4, 1));
     }
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
@@ -110,5 +125,9 @@ mod tests {
         assert_eq!(levels.0[4].display_max, 10);
         assert_eq!(levels.0[4].item_weights[0][0], 0.92);
         assert_eq!(levels.0[4].dividend[0][8], -0.25);
+        assert_eq!(levels.dividend(1, 0, 0, 0, 0, 100), Some(140));
+        assert_eq!(levels.dividend(1, 0, 0, 0, 2, 100), Some(120));
+        assert_eq!(levels.dividend(4, 0, 0, 0, 0, 100), Some(175));
+        assert_eq!(levels.dividend(1, 0, 3, 0, 0, 100), None);
     }
 }

@@ -238,6 +238,7 @@ pub struct SceState {
     deal: bool,
     hockshop: bool,
     hockshop_levels: Option<commands::HockShopLevels>,
+    hockshop_invest: bool,
     assistant_operand: Option<(i32, i32)>,
     deal_path: Option<String>,
     deal_config: Option<commands::DealConfig>,
@@ -365,6 +366,7 @@ impl SceState {
             deal: false,
             hockshop: false,
             hockshop_levels: None,
+            hockshop_invest: false,
             assistant_operand: None,
             deal_path: None,
             deal_config: None,
@@ -420,9 +422,17 @@ impl SceState {
                 Err(error) => log::warn!("Cannot load PAL3 HockShop levels: {error:#}"),
             }
         }
+        if !active { self.hockshop_invest = false; }
         self.hockshop = active;
     }
     pub(crate) fn hockshop(&self) -> bool { self.hockshop }
+    pub(crate) fn enter_hockshop_investment(&mut self) -> bool {
+        let money = self.global_state.persistent_state().money();
+        if self.hockshop_levels.as_ref().is_some_and(|levels| levels.can_invest(0, money)) {
+            self.hockshop_invest = true;
+            true
+        } else { false }
+    }
 
     pub(crate) fn set_assistant_entry(&mut self, mode: i32, operand: i32) {
         self.assistant_operand = Some((mode, operand));
@@ -443,9 +453,9 @@ impl SceState {
     pub(crate) fn assistant_active(&self, mode: i32) -> bool {
         match mode { 2 => self.deal, 3 => self.smelting, 7 => self.hockshop, _ => false }
     }
-    pub(crate) fn render_hockshop(&self) {
+    pub(crate) fn render_hockshop(&self) -> i32 {
         let flags = self.hockshop_levels.as_ref().map(|levels| levels.0[0].flags).unwrap_or(0);
-        self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone(), i32::from(flags)));
+        self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone(), i32::from(flags), i32::from(self.hockshop_invest))).unwrap_or(-1)
     }
     pub(crate) fn render_deal(&self) -> Option<(i32, i32)> {
         let data = self.asset_mgr.stats_data();

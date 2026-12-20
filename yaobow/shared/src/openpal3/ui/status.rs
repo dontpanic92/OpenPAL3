@@ -94,20 +94,27 @@ impl Pal3StatusRenderer {
 impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     fn kill_flyer_score(&self) -> i32 { self.kill_flyer_state.borrow().score }
 
-    fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32) {
-        let Some(c) = Canvas::fitted(&ui, None) else { return };
+    fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32, invest: i32) -> i32 {
+        let Some(c) = Canvas::fitted(&ui, None) else { return -1 };
         let mut cache = self.hockshop.borrow_mut();
         if cache.is_none() {
             *cache = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
         }
-        let Some(background) = cache.as_ref() else { return };
+        let Some(background) = cache.as_ref() else { return -1 };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
         c.sprite(Some(background), [250., 200., 550., 300.]);
+        let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
+        let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
         for (index, name) in ["Sale", "Buy", "MelonCutting", "DealIn", "Invest", "Rest", "Exhibit"].iter().enumerate() {
             if flags & (1 << index) != 0 {
-                c.text(265. + (index as f64 / 4.).floor() * 130., 212. + (index % 4) as f64 * 18., 15., [1., 1., 1., 1.], name);
+                let x = 265. + (index as f64 / 4.).floor() * 130.;
+                let y = 212. + (index % 4) as f64 * 18.;
+                c.text(x, y, 15., [1., 1., 1., 1.], name);
+                if (x .. x + 110.).contains(&mx) && (y .. y + 18.).contains(&my) && ui.mouse_clicked(0) { return index as i32; }
             }
         }
+        if invest != 0 { c.text(265., 280., 15., [1., 1., 1., 1.], "Investment"); }
+        -1
     }
 
     fn render_deal(&self, ui: ComRc<IUiHost>, items: &str) -> i32 {
