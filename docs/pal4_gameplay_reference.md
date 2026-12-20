@@ -4176,6 +4176,20 @@ platforms. Clipped combined-motion variants, stored rollback programs,
 controller lifecycles, native
 minimap/floor-attribute refresh and wider original-route checks remain incomplete.
 
+The retail ground-success branch refreshes two independent consumers. Player
+walking at `0x00427605`–`0x00427624` submits the accepted position and facing
+to `palColorMiniMapManager`, then calls `palFloorAttributeProcessor`. The
+scripted movement branches at `0x005dfbfe`–`0x005dfc1d` and
+`0x005dfe57`–`0x005dfe76` also call both, in reverse order, only after a floor
+hit. The attribute processor (`0x004207a0`) reads the three prelight colors
+from the active support atomic's selected triangle. It updates the RGB-derived
+attribute only when two vertices agree on a value different from the current
+one. Separately, the majority of the original vertex alpha bytes selects
+another attribute; three distinct alpha values select the configured default.
+The floor processor initializes surface sound resources, including
+`WF011.wav`, `WF013.wav` and `WF015.wav`. The exact authored color-to-behavior
+mapping and an OpenPAL4 route exercising it remain to be verified.
+
 The native evidence distinguishes controllers from rollback scheduling:
 
 - Task 15 (`0x00592d60`) unregisters its target through `0x0051c4f0`.
