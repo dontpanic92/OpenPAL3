@@ -108,11 +108,17 @@ pub(crate) struct ObstaclePlayerImpact {
 /// Active obstacle DoT / stun state tracked on the party leader.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ObstacleDamageState {
-    dot_remaining: f32,
-    dot_interval: f32,
-    dot_accum: f32,
-    dot_hurt_pct: f32,
+    dot: Option<ObstacleDot>,
     stun_remaining: f32,
+}
+
+#[derive(Clone, Debug)]
+struct ObstacleDot {
+    duration: f32,
+    interval: f32,
+    hurt_pct: f32,
+    elapsed: f32,
+    since_tick: f32,
 }
 
 impl ObstacleDamageState {
@@ -121,11 +127,17 @@ impl ObstacleDamageState {
         match spec.eff_type {
             1 => apply_obstacle_damage(hp, max_hp, spec.eff_hurt),
             2 => {
-                self.dot_remaining = spec.eff_time.max(0.0);
-                self.dot_interval = spec.eff_duration.max(0.0);
-                self.dot_accum = 0.0;
-                self.dot_hurt_pct = spec.eff_hurt.max(0.0);
-                apply_obstacle_damage(hp, max_hp, self.dot_hurt_pct)
+                if self.dot.is_some() {
+                    return 0;
+                }
+                self.dot = Some(ObstacleDot {
+                    duration: spec.eff_time,
+                    interval: spec.eff_duration,
+                    hurt_pct: spec.eff_hurt,
+                    elapsed: 0.0,
+                    since_tick: 0.0,
+                });
+                apply_obstacle_damage(hp, max_hp, spec.eff_hurt)
             }
             3 => {
                 self.stun_remaining = self.stun_remaining.max(spec.eff_time.max(0.0));
@@ -143,20 +155,23 @@ impl ObstacleDamageState {
         if self.stun_remaining > 0.0 {
             self.stun_remaining = (self.stun_remaining - delta_sec).max(0.0);
         }
-        if self.dot_remaining <= 0.0 {
+        let Some(dot) = &mut self.dot else {
+            return 0;
+        };
+        let elapsed = f64::from(dot.elapsed) + f64::from(delta_sec);
+        if elapsed >= f64::from(dot.duration) {
+            self.dot = None;
             return 0;
         }
-        let step = delta_sec.min(self.dot_remaining);
-        self.dot_remaining = (self.dot_remaining - step).max(0.0);
-        let mut total_dmg = 0;
-        if self.dot_interval > 0.0 {
-            self.dot_accum += step;
-            while self.dot_accum >= self.dot_interval {
-                self.dot_accum -= self.dot_interval;
-                total_dmg += apply_obstacle_damage(hp, max_hp, self.dot_hurt_pct);
-            }
+        let since_tick = f64::from(dot.since_tick) + f64::from(delta_sec);
+        dot.elapsed = elapsed as f32;
+        if since_tick >= f64::from(dot.interval) {
+            dot.since_tick = 0.0;
+            apply_obstacle_damage(hp, max_hp, dot.hurt_pct)
+        } else {
+            dot.since_tick = since_tick as f32;
+            0
         }
-        total_dmg
     }
 
     #[allow(dead_code)]
@@ -1152,23 +1167,46 @@ mod tests {
     }
 
     #[test]
-    fn obstacle_dot_ticks_immediately_and_on_interval() {
+    fn obstacle_dot_keeps_its_first_schedule_and_drops_tick_overshoot() {
         let mut state = ObstacleDamageState::default();
         let mut hp = 100;
         let spec = ObstacleEffectSpec {
             eff_type: 2,
-            eff_time: 3.0,
+            eff_time: 5.5,
             eff_duration: 1.0,
-            eff_hurt: 5.0,
+            eff_hurt: 10.0,
         };
-        assert_eq!(state.trigger(spec, &mut hp, 100), 4);
-        assert_eq!(hp, 96);
+        assert_eq!(state.trigger(spec, &mut hp, 100), 9);
         assert_eq!(state.advance(0.5, &mut hp, 100), 0);
-        assert_eq!(state.advance(0.5, &mut hp, 100), 4);
-        assert_eq!(hp, 92);
-        assert_eq!(state.advance(2.5, &mut hp, 100), 8);
-        assert_eq!(hp, 84);
-        assert_eq!(state.advance(5.0, &mut hp, 100), 0);
+        let replacement = ObstacleEffectSpec {
+            eff_time: 99.0,
+            eff_duration: 0.125,
+            eff_hurt: 20.0,
+            ..spec
+        };
+        assert_eq!(state.trigger(replacement, &mut hp, 100), 0);
+        assert_eq!(state.advance(0.5, &mut hp, 100), 9);
+        assert_eq!(state.advance(2.5, &mut hp, 100), 9);
+        assert_eq!(state.advance(0.5, &mut hp, 100), 0);
+        assert_eq!(state.advance(0.5, &mut hp, 100), 9);
+        assert_eq!(state.advance(1.0, &mut hp, 100), 0);
+        assert_eq!(state.trigger(replacement, &mut hp, 100), 19);
+        assert_eq!(hp, 45);
+    }
+
+    #[test]
+    fn obstacle_dot_with_zero_interval_ticks_once_per_scan_before_expiry() {
+        let mut state = ObstacleDamageState::default();
+        let mut hp = 100;
+        let spec = ObstacleEffectSpec {
+            eff_type: 2,
+            eff_time: 1.0,
+            eff_duration: 0.0,
+            eff_hurt: 10.0,
+        };
+        assert_eq!(state.trigger(spec, &mut hp, 100), 9);
+        assert_eq!(state.advance(0.25, &mut hp, 100), 9);
+        assert_eq!(state.advance(0.75, &mut hp, 100), 0);
     }
 
     #[test]
