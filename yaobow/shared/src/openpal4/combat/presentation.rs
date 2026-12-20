@@ -30,7 +30,9 @@ use super::{
         EftActionId, EftActionOwner, EftCameraPlayback, EftCameraPose, EftCombatPlayer,
         EftNotification, EftParticleSprite, EftRootPlacement, WeaponBladeSockets,
     },
-    state::{CombatEvent, CombatSide, CombatTarget, Combatant, CombatantId, StatusKind},
+    state::{
+        CombatEvent, CombatSide, CombatTarget, Combatant, CombatantId, PhysicalImpact, StatusKind,
+    },
 };
 use crate::{
     loaders::{
@@ -1277,7 +1279,8 @@ impl CombatPresentation {
         let mut last_offensive_item_target_ef: Option<(&'static str, &'static str)> = None;
         let mut last_offensive_item_hit_targets: Vec<CombatantId> = Vec::new();
         let mut attack_hp_target = None;
-        let mut attack_knockout = None;
+        let mut reflected_hp = Vec::new();
+        let mut attack_knockouts = Vec::new();
         let mut impact_span = None;
         for (index, ev) in events.iter().enumerate() {
             let impact_target = impact_span
@@ -1426,10 +1429,19 @@ impl CombatPresentation {
                             ..Default::default()
                         });
                     }
-                    if attack_knockout.take() == Some(effective_target) {
+                    for (target, delta) in reflected_hp.drain(..) {
                         cues.push(PendingHitCue {
                             attack_impact: Some(owner.slots),
-                            target_id: effective_target,
+                            target_id: target,
+                            popup: Some((format!("{delta}"), PopupKind::Damage)),
+                            effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.58)),
+                            ..Default::default()
+                        });
+                    }
+                    for target in attack_knockouts.drain(..) {
+                        cues.push(PendingHitCue {
+                            attack_impact: Some(owner.slots),
+                            target_id: target,
                             knockout: true,
                             ..Default::default()
                         });
@@ -1787,9 +1799,16 @@ impl CombatPresentation {
                             sim,
                         );
                     } else if *delta < 0 {
-                        if *attack_impact {
-                            attack_hp_target = Some(*target);
-                            continue;
+                        match attack_impact {
+                            Some(PhysicalImpact::Direct) => {
+                                attack_hp_target = Some(*target);
+                                continue;
+                            }
+                            Some(PhysicalImpact::Reflected) => {
+                                reflected_hp.push((*target, *delta));
+                                continue;
+                            }
+                            None => {}
                         }
                         if let Some(caster) = last_spell_caster {
                             if caster != *target {
@@ -2092,8 +2111,8 @@ impl CombatPresentation {
                             knockout: true,
                             ..Default::default()
                         });
-                    } else if *attack_impact {
-                        attack_knockout = Some(*id);
+                    } else if attack_impact.is_some() {
+                        attack_knockouts.push(*id);
                     } else {
                         self.present_knockout(*id, sim);
                     }
@@ -6137,7 +6156,7 @@ mod tests {
                         target: 2,
                         delta: -28,
                         new_hp: 72,
-                        attack_impact: true,
+                        attack_impact: Some(PhysicalImpact::Direct),
                     },
                     CombatEvent::AttackPerformed {
                         attacker: 1,
@@ -6154,7 +6173,7 @@ mod tests {
                         target: 2,
                         delta: -17,
                         new_hp: 55,
-                        attack_impact: false,
+                        attack_impact: None,
                     },
                 ],
                 &sim,
@@ -6651,7 +6670,7 @@ mod tests {
                 target: 1,
                 delta: -damage,
                 new_hp: 100 - damage,
-                attack_impact: true,
+                attack_impact: Some(PhysicalImpact::Direct),
             });
             events.push(CombatEvent::AttackPerformed {
                 attacker: 0,
@@ -6782,6 +6801,78 @@ mod tests {
         assert!(pres.actors[&1].final_hit.is_some());
         assert!(pres.actors.contains_key(&2));
         assert_eq!(sim.defeated_monsters.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn lethal_reflect_does_not_interrupt_the_strike_before_its_marker() {
+        use super::super::{
+            catalog::MonsterDefinition,
+            state::{BattlePhase, CombatCommand},
+        };
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        let mut attacker = Combatant::from_monster(0, 0, &def, 0.0);
+        attacker.side = CombatSide::Player;
+        attacker.hp = 1;
+        attacker.stats.max_hp = 100;
+        attacker.stats.physical = 100;
+        attacker.stats.additional_hitting = 10.0;
+        attacker.physical_atk_range = 0;
+        let mut target = Combatant::from_monster(1, 2, &def, 0.0);
+        target.hp = 10_000;
+        target.stats.max_hp = target.hp;
+        target.stats.react[0] = 0.5;
+        target.stats.fend_off = -10.0;
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            Rc::new(Default::default()),
+            vec![attacker, target],
+            Default::default(),
+        );
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        let events = sim
+            .submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        assert!(!sim.combatant(0).unwrap().alive());
+        assert!(sim.combatant(1).unwrap().alive());
+        pres.on_events(&events, &sim, &sim.catalog);
+        assert!(!pres.actors[&0].dead);
+        assert!(pres.popups.is_empty());
+        assert!((0..30).any(|_| {
+            pres.update(0.05, false, &sim);
+            pres.actors[&0].lunge.as_ref().unwrap().phase == LungePhase::ActionHold
+        }));
+        let marker = pres.amf_atk_tick(0, "Z03").unwrap();
+        pres.actors[&0]
+            .entity
+            .inner::<CoreEntity>()
+            .publish_animation_before_scene(marker + 0.01);
+        pres.update(0.0, false, &sim);
+        assert!(pres.actors[&0].dead);
+        assert!(pres.actors[&0].lunge.is_none());
+        assert_eq!(
+            pres.popups
+                .iter()
+                .filter(|p| p.target_id == Some(0))
+                .count(),
+            1
+        );
+        assert_eq!(
+            pres.popups
+                .iter()
+                .filter(|p| p.target_id == Some(1))
+                .count(),
+            1
+        );
+        assert!(pres.pending_hit_cues.is_empty());
     }
 
     #[test]
@@ -7297,7 +7388,7 @@ mod tests {
                     target: 0,
                     delta: -28,
                     new_hp: 1,
-                    attack_impact: false,
+                    attack_impact: None,
                 },
             ],
             &sim,
@@ -7639,7 +7730,7 @@ mod tests {
                         target: 0,
                         delta: 22,
                         new_hp: 42,
-                        attack_impact: false,
+                        attack_impact: None,
                     },
                     CombatEvent::MpChanged {
                         target: 0,

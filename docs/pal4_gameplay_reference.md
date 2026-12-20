@@ -9169,9 +9169,11 @@ The ordinary physical hit and its reflect are separate HP adjustments
 (`0x005571ef`, `0x00557223`); a protection/block hit similarly adjusts
 the protector's HP at `0x00557440`. The resource listener creates one
 number per HP-loss notification and inserts it in the actor's queue
-(`0x0053fc48..0x0053fce2`). Yaobow routes the primary physical HP loss
-to its delayed impact cue exactly once and presents independent HP
-losses separately, even on an actor with a pending hit.
+(`0x0053fc48..0x0053fce2`). Yaobow presents primary and reflected HP
+losses as separate numbers at the same owned strike marker. If the
+reflect defeats the attacker, its defeat pose starts after the impact
+instead of canceling the strike animation before the callback.
+Independent HP losses still retain their own presentation timing.
 
 The actor's number queue (`0x0052aca3` → `0x004c2590`) uses a
 0.2-second motion interval. Inserting a number behind an existing

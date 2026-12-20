@@ -824,6 +824,13 @@ impl PrizeTracker {
     }
 }
 
+/// An HP change or knockout caused by the following `AttackPerformed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhysicalImpact {
+    Direct,
+    Reflected,
+}
+
 /// Structured simulation event stream consumed by presentation, VFX, audio, UI, and tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CombatEvent {
@@ -899,8 +906,7 @@ pub enum CombatEvent {
         target: CombatantId,
         delta: i32,
         new_hp: i32,
-        /// The primary physical hit is presented by the following `AttackPerformed`.
-        attack_impact: bool,
+        attack_impact: Option<PhysicalImpact>,
     },
     MpChanged {
         target: CombatantId,
@@ -949,8 +955,7 @@ pub enum CombatEvent {
     CombatantDefeated {
         id: CombatantId,
         by: Option<CombatantId>,
-        /// The primary physical hit is presented by the following `AttackPerformed`.
-        attack_impact: bool,
+        attack_impact: Option<PhysicalImpact>,
     },
     MidBattleDialogue {
         speaker: String,

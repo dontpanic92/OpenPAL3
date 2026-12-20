@@ -15,8 +15,8 @@ use super::rng::CombatRng;
 use super::skills::execute_skill_chain;
 use super::state::{
     BattleConfig, BattleOutcome, BattlePhase, CombatCommand, CombatEvent, CombatSide, CombatTarget,
-    Combatant, CombatantId, CombatantStats, EncounterAdvantage, PrizeTracker, ReserveMember,
-    StatusKind,
+    Combatant, CombatantId, CombatantStats, EncounterAdvantage, PhysicalImpact, PrizeTracker,
+    ReserveMember, StatusKind,
 };
 
 pub const MAX_ACTIVE_PLAYERS: usize = 3;
@@ -1577,10 +1577,11 @@ impl BattleSimulation {
         let mirrored = target.has_status(StatusKind::ReflectMagic);
         let target_died = if mirrored {
             if dmg_out.target_damage > 0 {
-                self.apply_damage(
+                self.apply_hp_change_inner(
                     attacker_id,
-                    dmg_out.target_damage,
+                    -dmg_out.target_damage,
                     Some(effective_target_id),
+                    Some(PhysicalImpact::Reflected),
                     events,
                 );
             }
@@ -1612,10 +1613,11 @@ impl BattleSimulation {
         // (`attacker->vtable[+0x1a8]() == 0`, `pal4_dump.exe` `0x005571f8..0x00557226`, `0x0055734b..0x00557376`).
         let applied_reflect =
             if !target_died && attacker.physical_atk_range == 0 && dmg_out.reflect_damage > 0 {
-                self.apply_damage(
+                self.apply_hp_change_inner(
                     attacker_id,
-                    dmg_out.reflect_damage,
+                    -dmg_out.reflect_damage,
                     Some(effective_target_id),
+                    Some(PhysicalImpact::Reflected),
                     events,
                 );
                 dmg_out.reflect_damage
@@ -2407,7 +2409,7 @@ impl BattleSimulation {
             target: target_id,
             delta,
             new_hp: max_hp,
-            attack_impact: false,
+            attack_impact: None,
         });
         tgt.statuses.retain(|s| {
             let remove = s.skill_id == 7432;
@@ -2439,7 +2441,7 @@ impl BattleSimulation {
         attacker_id: Option<CombatantId>,
         events: &mut Vec<CombatEvent>,
     ) -> bool {
-        self.apply_hp_change_inner(target_id, delta, attacker_id, false, events)
+        self.apply_hp_change_inner(target_id, delta, attacker_id, None, events)
     }
 
     fn apply_attack_damage(
@@ -2449,7 +2451,13 @@ impl BattleSimulation {
         attacker_id: CombatantId,
         events: &mut Vec<CombatEvent>,
     ) -> bool {
-        self.apply_hp_change_inner(target_id, -damage, Some(attacker_id), true, events)
+        self.apply_hp_change_inner(
+            target_id,
+            -damage,
+            Some(attacker_id),
+            Some(PhysicalImpact::Direct),
+            events,
+        )
     }
 
     fn apply_hp_change_inner(
@@ -2457,7 +2465,7 @@ impl BattleSimulation {
         target_id: CombatantId,
         delta: i32,
         attacker_id: Option<CombatantId>,
-        attack_impact: bool,
+        attack_impact: Option<PhysicalImpact>,
         events: &mut Vec<CombatEvent>,
     ) -> bool {
         let Some(tgt) = self.combatant_mut(target_id) else {
@@ -2551,7 +2559,7 @@ impl BattleSimulation {
                                 target: actor_id,
                                 delta: applied,
                                 new_hp: c.hp,
-                                attack_impact: false,
+                                attack_impact: None,
                             });
                         }
                     }
@@ -2610,7 +2618,7 @@ impl BattleSimulation {
                                 target: actor_id,
                                 delta: applied,
                                 new_hp: c.hp,
-                                attack_impact: false,
+                                attack_impact: None,
                             });
                         }
                     }
@@ -3317,7 +3325,7 @@ mod tests {
                 CombatEvent::CombatantDefeated {
                     id: 0,
                     by: None,
-                    attack_impact: false,
+                    attack_impact: None,
                 },
             ]
         ));
@@ -4195,7 +4203,13 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(hp_losses, [(1, true), (0, false)]);
+        assert_eq!(
+            hp_losses,
+            [
+                (1, Some(PhysicalImpact::Direct)),
+                (0, Some(PhysicalImpact::Reflected))
+            ],
+        );
 
         // 3. Joint Attack (`flag3 = 1` at `0x0054c2f8`) skips Block (`0x5570ea`),
         // skips Miss (`0x557145`), and bypasses Defend halving (`0x57c334`/`0x57c5c4`).
@@ -6265,7 +6279,7 @@ mod tests {
         let defeat = events.iter().position(|event| {
             matches!(
                 event,
-                CombatEvent::CombatantDefeated { id, attack_impact: true, .. } if *id == slot2_enemy_id
+                CombatEvent::CombatantDefeated { id, attack_impact: Some(PhysicalImpact::Direct), .. } if *id == slot2_enemy_id
             )
         });
         let entry = events.iter().position(|event| matches!(
