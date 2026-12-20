@@ -746,8 +746,14 @@ impl IDirectorImpl for AdventureDirector {
             }
         }
         if props.sce_vm.state().deal() {
-            if let Some(item) = props.sce_vm.state().render_deal() {
-                props.sce_vm.state_mut().buy_deal_item(item, -1);
+            if let Some((kind, item)) = props.sce_vm.state().render_deal() {
+                match kind {
+                    0 => props.sce_vm.state_mut().select_deal_item(item),
+                    100..=104 => { props.sce_vm.state_mut().bargain_deal(kind - 100); }
+                    200 => { props.sce_vm.state_mut().buy_selected_deal_item(-1); }
+                    201 => { props.sce_vm.state_mut().sell_selected_deal_item(); }
+                    _ => {}
+                }
             }
             if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {
                 props.sce_vm.state_mut().set_deal(false);

@@ -85,6 +85,10 @@ fn deal_native_flag_uses_original_rectangle() {
     native.recorder.mouse_pos.replace((200., 225.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 1);
+    native.recorder.mouse_pos.replace((150., 440.));
+    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 100);
+    native.recorder.mouse_pos.replace((230., 480.));
+    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 201);
 }
 
 #[test]

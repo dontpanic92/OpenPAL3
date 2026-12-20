@@ -123,6 +123,21 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             c.text(110., top + 3., 18., [1., 1., 1., 1.], item);
             if over && ui.mouse_clicked(0) { return index as i32; }
         }
+        for (index, label) in ["50%", "60%", "70%", "80%", "90%"].iter().enumerate() {
+            let left = 100. + index as f64 * 110.;
+            let over = (left .. left + 90.).contains(&x) && (430. .. 456.).contains(&y);
+            c.fill([left, 430., left + 90., 456.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+            c.text(left + 15., 433., 18., [1., 1., 1., 1.], label);
+            if over && ui.mouse_clicked(0) { return 100 + index as i32; }
+        }
+        let over = (100. .. 190.).contains(&x) && (470. .. 496.).contains(&y);
+        c.fill([100., 470., 190., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+        c.text(115., 473., 18., [1., 1., 1., 1.], "Buy");
+        if over && ui.mouse_clicked(0) { return 200; }
+        let over = (200. .. 290.).contains(&x) && (470. .. 496.).contains(&y);
+        c.fill([200., 470., 290., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+        c.text(215., 473., 18., [1., 1., 1., 1.], "Sell");
+        if over && ui.mouse_clicked(0) { return 201; }
         -1
     }
 

@@ -711,6 +711,9 @@ its `sec1` ST/DK/M_ID/M_Name/MC/Patience and text fields are parsed from
 GBK. Full Deal data and gameplay, and smelting/HockShop gameplay, remain open.
 Deal now also exposes configured Equip/Prop rows and purchases at base price
 or a native 50–90% discount when invoked through the purchase helper.
+The host Deal list also exposes selling an owned selected item at native
+item price; bargain selection uses native 0x460a00's separate LCG and
+accept/refuse/harsh tiers.
 PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
 at their original rectangles; Escape closes this visual entry. Full smelting
 gameplay and opcode 146 operand handling are not implemented.

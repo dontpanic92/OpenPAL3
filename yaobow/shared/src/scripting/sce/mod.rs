@@ -202,6 +202,9 @@ pub struct SceState {
     assistant_operand: Option<(i32, i32)>,
     deal_path: Option<String>,
     deal_config: Option<commands::DealConfig>,
+    deal_rng: commands::DealRng,
+    deal_refusals: i32,
+    deal_selected: Option<i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -323,6 +326,9 @@ impl SceState {
             assistant_operand: None,
             deal_path: None,
             deal_config: None,
+            deal_rng: commands::DealRng::default(),
+            deal_refusals: 0,
+            deal_selected: None,
         }
     }
 
@@ -347,6 +353,8 @@ impl SceState {
     }
     pub(crate) fn set_deal_entry(&mut self, path: String) {
         self.deal_path = Some(path);
+        self.deal_refusals = 0;
+        self.deal_selected = None;
         self.set_deal(true);
     }
     pub(crate) fn set_deal_config(&mut self, config: commands::DealConfig) { self.deal_config = Some(config); }
@@ -356,13 +364,25 @@ impl SceState {
     pub(crate) fn render_hockshop(&self) {
         self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone()));
     }
-    pub(crate) fn render_deal(&self) -> Option<i32> {
+    pub(crate) fn render_deal(&self) -> Option<(i32, i32)> {
         let data = self.asset_mgr.stats_data();
         let items = self.deal_config.as_ref().map(|config| config.equip.iter().chain(&config.prop)
             .copied().filter(|&id| data.item(id as u32).is_some()).take(8).collect::<Vec<_>>()).unwrap_or_default();
         let lines = items.iter().filter_map(|&id| data.item(id as u32).map(|item| format!("{}  {}", item.name, item.price))).collect::<Vec<_>>().join("\n");
         let index = self.ui.with_ui_host(|ui| self.status_renderer.render_deal(ui.clone(), &lines)).unwrap_or(-1);
-        items.get(usize::try_from(index).ok()?).copied()
+        if (100..105).contains(&index) || (200..=201).contains(&index) { return Some((index, 0)); }
+        items.get(usize::try_from(index).ok()?).copied().map(|item| (0, item))
+    }
+    pub(crate) fn select_deal_item(&mut self, item: i32) { self.deal_selected = Some(item); }
+    pub(crate) fn buy_selected_deal_item(&mut self, discount: i32) -> Option<i32> {
+        let item = self.deal_selected?;
+        self.buy_deal_item(item, discount)
+    }
+    pub(crate) fn sell_selected_deal_item(&mut self) -> Option<i32> {
+        let item = self.deal_selected?;
+        let config = self.deal_config.as_ref()?.clone();
+        let data = self.asset_mgr.stats_data();
+        config.sell(&mut self.global_state.persistent_state_mut(), &data, item)
     }
     pub(crate) fn buy_deal_item(&mut self, item: i32, discount: i32) -> Option<i32> {
         let config = self.deal_config.as_ref()?;
@@ -373,6 +393,25 @@ impl SceState {
         let price = config.buy(&mut self.global_state.persistent_state_mut(), &data, item, discount);
         if let Some(text) = if price.is_some() { success } else { failure } { self.show_mechanism_notice(text); }
         price
+    }
+
+    pub(crate) fn bargain_deal(&mut self, discount: i32) -> Option<commands::BargainOutcome> {
+        let config = self.deal_config.as_ref()?.clone();
+        let outcome = config.bargain(discount, self.deal_refusals, &mut self.deal_rng,
+            &mut || i32::from(self.global_state.next_chest_rng()))?;
+        if outcome == commands::BargainOutcome::Refused || outcome == commands::BargainOutcome::Forced {
+            self.deal_refusals += 1;
+        }
+        let variant = (self.global_state.next_chest_rng() % 2) as usize;
+        let text = config.harsh.get(discount as usize).and_then(|harsh| match outcome {
+            commands::BargainOutcome::Accepted => Some(harsh.accept_talk[variant].clone()),
+            commands::BargainOutcome::Refused => Some(harsh.refuse_talk[variant].clone()),
+            commands::BargainOutcome::Forced => Some(harsh.force_accept_to[variant].clone()),
+            commands::BargainOutcome::Harsh => Some(harsh.harsh_talk[variant].clone()),
+        });
+        if let Some(text) = text.filter(|text| !text.is_empty()) { self.show_mechanism_notice(text); }
+        if outcome == commands::BargainOutcome::Accepted { self.buy_selected_deal_item(discount); }
+        Some(outcome)
     }
     pub(crate) fn render_smelting(&self) {
         self.ui.with_ui_host(|ui| self.status_renderer.render_smelting(ui.clone()));

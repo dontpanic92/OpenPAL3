@@ -15,6 +15,26 @@ pub(crate) struct DealHarsh {
     pub force_accept_back: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BargainOutcome { Accepted, Refused, Forced, Harsh }
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DealRng { seed: u32 }
+
+impl DealRng {
+    pub fn draw(&mut self) -> i32 {
+        self.seed = self.seed.wrapping_mul(214013).wrapping_add(2531011);
+        ((self.seed >> 16) & 0x7fff & 0x3ff) as i32
+    }
+
+    pub fn chance(&mut self, probability: f32) -> bool {
+        let percent = (probability * 100.).round_ties_even() as i32;
+        if percent <= 0 { return false; }
+        let threshold = (percent as f32 * 10.24f32) as i32;
+        self.draw() < threshold
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct DealConfig {
     pub st: i32,
@@ -30,6 +50,18 @@ pub(crate) struct DealConfig {
 }
 
 impl DealConfig {
+    pub fn bargain(&self, discount: i32, refusals: i32, rng: &mut DealRng, fallback: &mut impl FnMut() -> i32) -> Option<BargainOutcome> {
+        if self.dk == 0 { return None; }
+        let harsh = self.harsh.get(usize::try_from(discount).ok()?)?;
+        let accept = if harsh.accept_quantum == 0. { (fallback() % 100) as f32 * 0.01 } else { harsh.accept_quantum };
+        if rng.chance(accept) { return Some(BargainOutcome::Accepted); }
+        let refuse = if harsh.refuse_quantum == 0. { (fallback() % 100) as f32 * 0.01 } else { harsh.refuse_quantum };
+        if rng.chance(refuse) {
+            return Some(if refusals + 1 >= self.patience { BargainOutcome::Forced } else { BargainOutcome::Refused });
+        }
+        Some(BargainOutcome::Harsh)
+    }
+
     pub fn discounted_price(price: i32, discount: i32) -> Option<i32> {
         if price < 0 { return None; }
         if discount == -1 { return Some(price); }
@@ -44,6 +76,16 @@ impl DealConfig {
         if state.money() < price { return None; }
         state.add_money(-price);
         state.inventory_mut().add_stack(id, 1);
+        Some(price)
+    }
+
+    pub fn sell(&self, state: &mut PersistentState, data: &StatsData, item: i32) -> Option<i32> {
+        let id = u32::try_from(item).ok()?;
+        if state.inventory().quantity(id) <= 0 { return None; }
+        let price = data.item(id)?.price;
+        if price < 0 { return None; }
+        state.inventory_mut().remove_one(id);
+        state.add_money(price);
         Some(price)
     }
 
@@ -196,6 +238,23 @@ mod tests {
         assert_eq!(config.buy(&mut state, &data, 42, 0), Some(50));
         assert_eq!(state.money(), 50);
         assert_eq!(state.inventory().quantity(42), 1);
+        assert_eq!(config.sell(&mut state, &data, 42), Some(100));
+        assert_eq!(state.money(), 150);
+        assert_eq!(state.inventory().quantity(42), 0);
+    }
+
+    #[test]
+    fn native_deal_bargain_uses_separate_lcg_and_refusal_patience() {
+        let mut rng = DealRng::default();
+        assert_eq!(rng.draw(), 38);
+        assert_eq!(rng.draw(), 551);
+        let mut config = DealConfig { dk: 1, patience: 2, ..Default::default() };
+        config.harsh[0].accept_quantum = 1.;
+        config.harsh[0].refuse_quantum = 1.;
+        assert_eq!(config.bargain(0, 0, &mut DealRng::default(), &mut || 0), Some(BargainOutcome::Accepted));
+        config.harsh[0].accept_quantum = 0.01;
+        config.harsh[0].refuse_quantum = 1.;
+        assert_eq!(config.bargain(0, 1, &mut DealRng::default(), &mut || 0), Some(BargainOutcome::Forced));
     }
 
     #[test]
