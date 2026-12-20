@@ -457,10 +457,18 @@ impl ActorVisual {
 
 struct PendingAmfEft {
     delay_sec: f32,
-    effect_name: String,
-    bind: String,
-    caster: CombatantId,
-    action: Option<EftActionId>,
+    slot: EftActionId,
+    cue: AmfEftCue,
+}
+
+enum AmfEftCue {
+    Play {
+        effect_name: String,
+        bind: String,
+        caster: CombatantId,
+        action: Option<EftActionId>,
+    },
+    Stop,
 }
 
 /// Native PAL4 bind-point resolution mode (`cbActor::playEffectAtBind`,
@@ -2185,19 +2193,17 @@ impl CombatPresentation {
 
         // Advance authored .eft timelines, 3D billboard quads, sound cues, camera track, and WobbleTask quake.
         let (cam_right, cam_up, _) = self.camera_axes();
-        // Trigger any AMF `ef1`-timed secondary cast effects (`cbProcMsgTask` `0x55625e`).
-        let mut ready_amf_efts = Vec::new();
-        self.pending_amf_efts.retain_mut(|p| {
+        // Dispatch due cues in authored time order, including when a tick crosses multiple cues.
+        for p in &mut self.pending_amf_efts {
             p.delay_sec -= dt;
-            if p.delay_sec <= 0.0 {
-                ready_amf_efts.push((p.effect_name.clone(), p.bind.clone(), p.caster, p.action));
-                false
-            } else {
-                true
-            }
-        });
-        for (effect_name, bind, caster, action) in ready_amf_efts {
-            let _ = self.play_bound_eft(&effect_name, &bind, caster, None, action);
+        }
+        let mut ready_amf_efts: Vec<_> = self
+            .pending_amf_efts
+            .extract_if(.., |p| p.delay_sec <= 0.0)
+            .collect();
+        ready_amf_efts.sort_by(|left, right| left.delay_sec.total_cmp(&right.delay_sec));
+        for ready in ready_amf_efts {
+            self.dispatch_amf_eft(ready.slot, ready.cue);
         }
         self.update_boss_aura_anchors();
         self.update_weapon_effects();
@@ -2358,32 +2364,71 @@ impl CombatPresentation {
         clip_delay: f32,
         action: Option<EftActionId>,
     ) -> bool {
-        let Some(tick) = self.actors.get(&caster).and_then(|a| {
-            let model = a
-                .alt_model
-                .as_ref()
-                .filter(|(_, entity, _)| a.last_clip == clip && entity.visible())
-                .map_or(a.model_name.as_str(), |(name, _, _)| name.as_str());
-            self.loader
-                .load_amf(model, clip)
-                .into_iter()
-                .find(|ev| ev.name.eq_ignore_ascii_case("ef1"))
-                .map(|ev| ev.tick)
-        }) else {
+        let Some(actor) = self.actors.get(&caster) else {
             return false;
         };
-        let delay = clip_delay + tick.max(0.0);
-        if delay > 0.0 {
-            self.pending_amf_efts.push(PendingAmfEft {
-                delay_sec: delay,
-                effect_name: vfx.ef1.clone(),
-                bind: vfx.bind1.clone(),
+        let model = actor
+            .alt_model
+            .as_ref()
+            .filter(|(_, entity, _)| actor.last_clip == clip && entity.visible())
+            .map_or(actor.model_name.as_str(), |(name, _, _)| name.as_str());
+        let mut events = self.loader.load_amf(model, clip);
+        events.retain(|ev| {
+            ev.tick.is_finite()
+                && (ev.name.eq_ignore_ascii_case("ef1") || ev.name.eq_ignore_ascii_case("efs1"))
+        });
+        if !events.iter().any(|ev| ev.name.eq_ignore_ascii_case("ef1")) {
+            return false;
+        }
+        events.sort_by(|left, right| left.tick.total_cmp(&right.tick));
+        let slot = action.unwrap_or_else(|| self.allocate_eft_action_id());
+        let mut scheduled_play = false;
+        for ev in events {
+            let play = ev.name.eq_ignore_ascii_case("ef1");
+            let cue = if play {
+                AmfEftCue::Play {
+                    effect_name: vfx.ef1.clone(),
+                    bind: vfx.bind1.clone(),
+                    caster,
+                    action,
+                }
+            } else {
+                AmfEftCue::Stop
+            };
+            let delay_sec = clip_delay + ev.tick.max(0.0);
+            if delay_sec > 0.0 {
+                self.pending_amf_efts.push(PendingAmfEft {
+                    delay_sec,
+                    slot,
+                    cue,
+                });
+                scheduled_play |= play;
+            } else {
+                scheduled_play |= self.dispatch_amf_eft(slot, cue);
+            }
+        }
+        scheduled_play
+    }
+
+    fn dispatch_amf_eft(&mut self, slot: EftActionId, cue: AmfEftCue) -> bool {
+        let tag = format!("amf_ef1_{}", slot.0);
+        match cue {
+            AmfEftCue::Play {
+                effect_name,
+                bind,
                 caster,
                 action,
-            });
-            true
-        } else {
-            self.play_bound_eft(&vfx.ef1, &vfx.bind1, caster, None, action)
+            } => {
+                let started = self.play_bound_eft(&effect_name, &bind, caster, None, action);
+                if started {
+                    self.eft_player.claim_amf_slot(&tag);
+                }
+                started
+            }
+            AmfEftCue::Stop => {
+                self.eft_player.drain_tag(&tag);
+                false
+            }
         }
     }
 
@@ -5529,15 +5574,39 @@ mod tests {
 
         pres.actors.get_mut(&0).unwrap().last_clip = RUN_TASK_CLIP.into();
         assert!(pres.schedule_amf_ef1(&vfx, 0, "T02", 0.5, action));
-        assert_eq!(pres.pending_amf_efts.len(), 1);
-        let queued = &pres.pending_amf_efts[0];
-        assert!((queued.delay_sec - 0.706897).abs() < 1e-6);
-        assert_eq!(queued.action, action);
+        let [play, stop] = &pres.pending_amf_efts[..] else {
+            panic!("expected the action clip's play and stop cues");
+        };
+        assert!((play.delay_sec - 0.706897).abs() < 1e-6);
+        assert!((stop.delay_sec - 1.672414).abs() < 1e-6);
+        assert_eq!(Some(play.slot), action);
+        assert_eq!(stop.slot, play.slot);
+        assert!(matches!(stop.cue, AmfEftCue::Stop));
+        let slot = play.slot;
         assert_eq!(pres.eft_player.active_count(), 0);
 
         assert!(pres.schedule_amf_ef1(&vfx, 0, "T04", 0.0, action));
-        assert_eq!(pres.pending_amf_efts.len(), 1);
+        assert_eq!(pres.pending_amf_efts.len(), 2);
         assert_eq!(pres.eft_player.active_count(), 1);
+        let tag = format!("amf_ef1_{}", slot.0);
+        assert!(pres.eft_player.has_tag(&tag));
+
+        let missing = CombatSkillVfx {
+            ef1: "missing_test_attachment".into(),
+            ..Default::default()
+        };
+        assert!(!pres.schedule_amf_ef1(&missing, 0, "T04", 0.0, action));
+        assert!(pres.eft_player.has_tag(&tag));
+        assert_eq!(pres.eft_player.active_count(), 1);
+        assert!(pres.schedule_amf_ef1(&vfx, 0, "T04", 0.0, action));
+        assert!(pres.eft_player.has_tag(&tag));
+        assert_eq!(pres.eft_player.active_count(), 2);
+
+        pres.pending_amf_efts[1].delay_sec = 0.0;
+        pres.update(0.0, false, &sim);
+        assert!(!pres.eft_player.has_tag(&tag));
+        assert!(!pres.eft_player.has_blocking_effect());
+        assert_eq!(pres.eft_player.active_count(), 2);
     }
 
     #[test]
@@ -5596,10 +5665,13 @@ mod tests {
         let fallback = pres.allocate_eft_action_id();
         pres.pending_amf_efts.push(PendingAmfEft {
             delay_sec: 0.25,
-            effect_name: "H_401_X01_1".into(),
-            bind: String::new(),
-            caster: 0,
-            action: Some(second),
+            slot: second,
+            cue: AmfEftCue::Play {
+                effect_name: "H_401_X01_1".into(),
+                bind: String::new(),
+                caster: 0,
+                action: Some(second),
+            },
         });
         for (action, delay_sec, damage) in [(second, 5.0, "-38"), (fallback, 0.45, "-48")] {
             pres.pending_hit_cues.push(PendingHitCue {

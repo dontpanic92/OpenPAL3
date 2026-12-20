@@ -1245,10 +1245,17 @@ impl EftCombatPlayer {
         for inst in &mut self.active {
             if inst.tag.as_deref() == Some(tag) {
                 inst.tag = None;
+                inst.non_blocking = true;
                 stop_instance_cameras(inst, &mut self.pending_camera_restore);
                 begin_instance_drain(inst);
             }
         }
+    }
+
+    /// Called only after successfully starting the replacement attachment.
+    pub(super) fn claim_amf_slot(&mut self, tag: &str) {
+        self.drain_tag(tag);
+        self.active.last_mut().unwrap().tag = Some(tag.to_string());
     }
 
     fn play_internal(
@@ -3263,7 +3270,11 @@ fn update_instance(
             }
             EftTaskKind::Message { what } => {
                 if just_started && !what.is_empty() {
-                    if inst.action.is_some() && what.eq_ignore_ascii_case("ENDACT") {
+                    // Numbered attachments have cbAttachCast, not the cbCast completion owner.
+                    if inst.action.is_some()
+                        && inst.tag.is_none()
+                        && what.eq_ignore_ascii_case("ENDACT")
+                    {
                         inst.end_act_fired = true;
                     }
                     out.pending_messages.push((what.clone(), inst.action));
@@ -6893,6 +6904,16 @@ mod tests {
         );
         assert!(!player.has_blocking_effect());
         assert_eq!(player.active_count(), 1);
+
+        player.pending_messages.clear();
+        restart_instance(&mut player.active[0]);
+        player.claim_amf_slot("slot");
+        player.update(0.9);
+        assert_eq!(
+            player.pending_messages.last(),
+            Some(&("ENDACT".into(), Some(action)))
+        );
+        assert!(player.has_blocking_effect());
     }
 
     #[test]

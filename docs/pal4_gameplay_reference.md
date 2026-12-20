@@ -8644,9 +8644,13 @@ gates the table-backed secondary `EF1` on a real `ef1` event, retaining an
 authored zero tick and measuring a running stunt's cue from the action
 clip, not the approach clip. The asset regression distinguishes
 `104/J01` (no cue), `104/T02` (positive tick), and `104/T04` (zero).
-The host still schedules one `EF1` from the authored timestamp; native
-multi-slot replacement, `efsN` dispatch and live animation delivery
-remain open.
+For the table-backed `EF1` slot, the host now dispatches `ef1` and
+`efs1` in timestamp order. Failed replacement preserves the prior
+attachment; successful replacement or `efs1` detaches it and allows
+its visual tail to drain without blocking the action. An attachment's
+`ENDACT` cannot stand in for cast completion. The host still uses
+authored timestamps rather than live animation callbacks and does not
+yet bind the remaining numbered slots.
 
 `SlowMotionTask` accepts signed integers and floats, storing an unclamped
 float (default 0). Targeted emulation of the reader (`0x006231f0`)
