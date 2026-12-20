@@ -582,14 +582,17 @@ fn prop_native_rgba_bytes(node: &Pal4Node, prefix: &str, default: u8) -> [u8; 4]
         .map(|channel| prop_native_i32(node, &format!("{prefix}_{channel}"), default as i32) as u8)
 }
 
-fn decode_oxn_object(node: &Pal4Node) -> EftObject {
+fn class_or_node_tag(node: &Pal4Node) -> String {
     let class = property_cstr_bytes(node, "Attr_Class_Name");
-    let class_name = if class.is_empty() {
+    if class.is_empty() {
         node.name.to_string().unwrap_or_default()
     } else {
         String::from_utf8_lossy(class).into_owned()
-    };
-    decode_object_class(node, class_name)
+    }
+}
+
+fn decode_oxn_object(node: &Pal4Node) -> EftObject {
+    decode_object_class(node, class_or_node_tag(node))
 }
 
 fn decode_bound_oxn_object(node: &Pal4Node) -> EftObject {
@@ -906,10 +909,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
 }
 
 fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
-    let class_name = node
-        .name
-        .to_string()
-        .unwrap_or_else(|_| prop_str(node, "Attr_Class_Name"));
+    let class_name = class_or_node_tag(node);
     let wait_mode = prop_native_i32(node, "Attr_Task_Wait_Mode", 0);
     let wait_time = prop_native_f32(node, "Attr_Task_Wait_Time", 0.0);
     let expect_time = prop_native_f32(node, "Attr_Task_Expect_Time", 0.0);
@@ -3031,6 +3031,22 @@ mod tests {
             effect(None).decode().objects[0].kind,
             EftObjectKind::MissingClass
         ));
+    }
+
+    #[test]
+    fn task_uses_authored_class_instead_of_parameter_tag() {
+        let task = decode_task(
+            0,
+            &node(
+                "HideobjTask",
+                vec![Pal4NodeProperty::String(Pal4NodePropertyValue {
+                    name: "Attr_Class_Name".into(),
+                    value: SizedString::from_bytes(b"ShowobjTask\0".to_vec()),
+                })],
+                vec![],
+            ),
+        );
+        assert!(matches!(task.kind, EftTaskKind::ShowObj));
     }
 
     #[test]

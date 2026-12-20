@@ -11493,6 +11493,11 @@ The object factory chooses the bound definition's `Attr_Class_Name`
 property is absent. Combat uses this property for bound objects and
 rejects an absent class during preparation. In the 499 shipped scripts,
 all object class properties agree with their node tags.
+The normal task factory also reads `Attr_Class_Name` from the matched
+parameter node (`0x00628fcc..0x00629037`). Decoding gives an authored
+task class precedence over the node tag. The original task factory's
+error path for missing or unregistered classes is not reproduced by
+this precedence change.
 The native parser enumerates only `Object` children of `ObjectList` and
 only `TASK` children of `TaskList` (first match at `0x005f5060`, subsequent
 same-tag sibling at `0x005f5110`). Other nodes do not allocate object
