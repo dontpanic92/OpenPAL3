@@ -8547,6 +8547,12 @@ rotation. The camera rig therefore keeps its authored orientation rather
 than facing the actor's current heading. All three shipped tracks use
 the target reference `[8, 0, 156]`.
 
+Cast knockouts defer the death pose and final-hit EFT to their originating
+impact. An outgoing model stays available until that cue even if the
+simulation has already removed it; the final-hit camera binds that model,
+not its reserve replacement. Simulation removal and reserve entry are
+still synchronous.
+
 Running the native pipeline (`0x0056a7a0`) with task factories and
 queue insertion stubbed produced `Dead`, `DeadEffect`, and `FadeOff`
 without an assigned effect. A nonempty assignment inserted `FinalHit`

@@ -403,6 +403,7 @@ struct PendingHitCue {
     screen_flash: Option<([f32; 4], f32)>,
     sfx_candidates: Vec<String>,
     status_change: Option<(i32, StatusEffectChange)>,
+    knockout: bool,
 }
 
 enum StatusEffectChange {
@@ -1231,12 +1232,15 @@ impl CombatPresentation {
                     ..
                 } => {
                     // Hide defeated enemies from the previous wave and spawn the new wave's actors.
-                    for actor in self.actors.values_mut() {
-                        if actor.side == CombatSide::Enemy {
+                    let pending_knockouts = self.pending_knockouts();
+                    self.actors.retain(|id, actor| {
+                        let keep =
+                            actor.side != CombatSide::Enemy || pending_knockouts.contains(id);
+                        if !keep {
                             actor.entity.set_visible(false);
                         }
-                    }
-                    self.actors.retain(|_, a| a.side != CombatSide::Enemy);
+                        keep
+                    });
                     self.spawn_side_actors(sim, CombatSide::Enemy);
                     // Original PAL4 `me_join_stage` (`0x53d3a0`) plays `EFF7.eft` when reinforcement monsters join stage.
                     let enemy_ids: Vec<CombatantId> = sim
@@ -1338,7 +1342,7 @@ impl CombatPresentation {
                             authored_eft: None,
                             screen_flash: None,
                             sfx_candidates: sfx,
-                            status_change: None,
+                            ..Default::default()
                         });
                     } else {
                         if let Some(w) = self.resolve_wounded_sfx(effective_target, sim, catalog) {
@@ -1376,7 +1380,7 @@ impl CombatPresentation {
                             authored_eft,
                             screen_flash,
                             sfx_candidates: sfx,
-                            status_change: None,
+                            ..Default::default()
                         });
                     }
                 }
@@ -1430,7 +1434,7 @@ impl CombatPresentation {
                         authored_eft: None,
                         screen_flash: Some(([1.0, 0.75, 0.25, 0.25], 0.2)),
                         sfx_candidates: sfx,
-                        status_change: None,
+                        ..Default::default()
                     });
                 }
                 CombatEvent::CounterAttack {
@@ -1463,7 +1467,7 @@ impl CombatPresentation {
                         authored_eft: None,
                         screen_flash: None,
                         sfx_candidates: sfx,
-                        status_change: None,
+                        ..Default::default()
                     });
                 }
                 CombatEvent::MagicCast {
@@ -1568,7 +1572,7 @@ impl CombatPresentation {
                         authored_eft: None,
                         screen_flash: None,
                         sfx_candidates: Vec::new(),
-                        status_change: None,
+                        ..Default::default()
                     });
                 }
                 CombatEvent::StuntUsed {
@@ -1807,7 +1811,7 @@ impl CombatPresentation {
                                 authored_eft: None,
                                 screen_flash: None,
                                 sfx_candidates: sfx,
-                                status_change: None,
+                                ..Default::default()
                             });
                         } else {
                             let hurt_clip = self.hurt_clip_for(*target);
@@ -2071,59 +2075,16 @@ impl CombatPresentation {
                 CombatEvent::CombatantDefeated { id, .. } => {
                     self.pending_hit_cues
                         .retain(|cue| cue.target_id != *id || cue.status_change.is_none());
-                    // Sweep residual handles even when the cast's removals have not fired.
-                    self.active_status_efts.retain(|&(actor_id, skill_id), _| {
-                        if actor_id != *id {
-                            return true;
-                        }
-                        self.eft_player
-                            .stop_tag(&status_eft_tag(actor_id, skill_id));
-                        false
-                    });
-                    let mut was_player = false;
-                    if let Some(v) = self.actors.get_mut(id) {
-                        v.dead = true;
-                        was_player = v.side == CombatSide::Player;
-                        if !was_player {
-                            // Original PAL4 `FinalHitPipeline` (`0x56a91a..0x56a922`) schedules
-                            // `FadeOffTask` with 1.5s delay + 1.0s fade duration (2.5s total).
-                            v.death_hide_timer = 2.5;
-                        }
-                        // Native `Dead` (`pal4_dump.exe` `0x56a641`) plays `Z12` (monsters only
-                        // ship `Z01..Z04` and fall back to `Z04`).
-                        let (dead_clip, dead_cfg) = match v.side {
-                            CombatSide::Player => ("Z12", Pal4ActorAnimationConfig::PauseOnHold),
-                            CombatSide::Enemy => ("Z04", Pal4ActorAnimationConfig::OneTime),
-                        };
-                        if let Some(ref ctrl) = v.anim {
-                            if self.loader.load_animation(&v.model_name, dead_clip).is_ok() {
-                                ctrl.play_action(dead_clip, dead_cfg);
-                            } else if self.loader.load_animation(&v.model_name, "Z04").is_ok() {
-                                ctrl.play_action("Z04", Pal4ActorAnimationConfig::OneTime);
-                            }
-                        }
-                    }
-                    if !was_player {
-                        // Original PAL4 `FinalHitPipeline` (`0x56a837..0x56a8c8`) runs
-                        // `cbFinalHitTask` with the monster's `EFF_FINAL_HIT` script bound to `T1`
-                        // before `DeadEffectTask` (`EFF6.eft`, `0x55a7a7`).
-                        let eff_final_hit = sim
-                            .combatant(*id)
-                            .or_else(|| sim.defeated_monsters.iter().find(|c| c.id == *id))
-                            .and_then(|c| c.monster_id)
-                            .and_then(|mid| sim.catalog.monsters.get(&mid))
-                            .map(|m| m.eff_final_hit.trim())
-                            .filter(|s| !s.is_empty());
-                        if let (Some(effect), Some(actor)) = (eff_final_hit, self.actors.get(id)) {
-                            self.eft_player.play_final_hit(
-                                effect,
-                                &actor.entity,
-                                &self.scene,
-                                &self.loader,
-                            );
-                        }
-                        self.play_authored_eft("EFF6", *id, Some(*id));
-                        self.play_sfx_first(&["WD01", "WD02", "WA14"]);
+                    if cast_impact.is_some() {
+                        self.pending_hit_cues.push(PendingHitCue {
+                            delay_sec: last_action_hit_delay,
+                            cast_impact,
+                            target_id: *id,
+                            knockout: true,
+                            ..Default::default()
+                        });
+                    } else {
+                        self.present_knockout(*id, sim);
                     }
                 }
                 CombatEvent::BattleEnded { outcome } => {
@@ -2139,9 +2100,10 @@ impl CombatPresentation {
                 _ => {}
             }
         }
-        // Keep outgoing actors available until the batch reports their final hits.
+        // Outgoing targets stay available as visual anchors through their knockout cue.
+        let pending_knockouts = self.pending_knockouts();
         self.actors.retain(|id, actor| {
-            let active = sim.combatant(*id).is_some();
+            let active = sim.combatant(*id).is_some() || pending_knockouts.contains(id);
             if !active {
                 actor.entity.set_visible(false);
                 if let Some(effect) = &actor.weapon_effect_eft {
@@ -3278,6 +3240,7 @@ impl CombatPresentation {
     /// and `onRemoveState`/`removeStateEffect` `0x52c320 -> 0x52e5f0`).
     fn sync_status_effects(&mut self, sim: &BattleSimulation, catalog: &CombatCatalog) {
         let desired = desired_status_efts(sim, catalog);
+        let pending_knockouts = self.pending_knockouts();
         // The simulation snapshot is already post-impact, but these keys are not.
         let pending: BTreeSet<_> = self
             .pending_hit_cues
@@ -3289,7 +3252,10 @@ impl CombatPresentation {
             })
             .collect();
         self.active_status_efts.retain(|&key, _| {
-            if pending.contains(&key) || desired.iter().any(|&(wanted, _)| wanted == key) {
+            if pending_knockouts.contains(&key.0)
+                || pending.contains(&key)
+                || desired.iter().any(|&(wanted, _)| wanted == key)
+            {
                 return true;
             }
             self.eft_player.stop_tag(&status_eft_tag(key.0, key.1));
@@ -3297,7 +3263,8 @@ impl CombatPresentation {
         });
 
         for ((actor_id, skill_id), (ef, bind)) in desired {
-            if !pending.contains(&(actor_id, skill_id))
+            if !pending_knockouts.contains(&actor_id)
+                && !pending.contains(&(actor_id, skill_id))
                 && !self.active_status_efts.contains_key(&(actor_id, skill_id))
                 && self
                     .actors
@@ -3518,7 +3485,7 @@ impl CombatPresentation {
             authored_eft: None,
             screen_flash: None,
             sfx_candidates: Vec::new(),
-            status_change: None,
+            ..Default::default()
         };
         if impact.is_some() {
             self.pending_hit_cues.push(cue);
@@ -3528,6 +3495,19 @@ impl CombatPresentation {
     }
 
     fn fire_hit_cue(&mut self, cue: PendingHitCue, sim: &BattleSimulation) -> bool {
+        if cue.knockout {
+            self.present_knockout(cue.target_id, sim);
+            if sim.combatant(cue.target_id).is_none()
+                && let Some(actor) = self.actors.remove(&cue.target_id)
+            {
+                actor.active_model().0.set_visible(false);
+                actor.entity.set_visible(false);
+                if let Some(effect) = actor.weapon_effect_eft {
+                    self.eft_player.stop_tag(effect.tag);
+                }
+            }
+            return false;
+        }
         let mut revived = false;
         if let Some((skill, change)) = cue.status_change {
             self.stop_status_effect(cue.target_id, skill);
@@ -3592,6 +3572,61 @@ impl CombatPresentation {
             self.screen_flash = Some(flash);
         }
         revived
+    }
+
+    fn pending_knockouts(&self) -> BTreeSet<CombatantId> {
+        self.pending_hit_cues
+            .iter()
+            .filter(|cue| cue.knockout)
+            .map(|cue| cue.target_id)
+            .collect()
+    }
+
+    fn present_knockout(&mut self, id: CombatantId, sim: &BattleSimulation) {
+        self.active_status_efts.retain(|&(actor_id, skill_id), _| {
+            if actor_id != id {
+                return true;
+            }
+            self.eft_player
+                .stop_tag(&status_eft_tag(actor_id, skill_id));
+            false
+        });
+        let mut was_player = false;
+        if let Some(actor) = self.actors.get_mut(&id) {
+            actor.dead = true;
+            was_player = actor.side == CombatSide::Player;
+            if !was_player {
+                // Native FadeOffTask (`0x56a91a`): 1.5s delay, then 1.0s fade.
+                actor.death_hide_timer = 2.5;
+            }
+            let (clip, config) = match actor.side {
+                CombatSide::Player => ("Z12", Pal4ActorAnimationConfig::PauseOnHold),
+                CombatSide::Enemy => ("Z04", Pal4ActorAnimationConfig::OneTime),
+            };
+            if let Some(ctrl) = &actor.anim {
+                if self.loader.load_animation(&actor.model_name, clip).is_ok() {
+                    ctrl.play_action(clip, config);
+                } else if self.loader.load_animation(&actor.model_name, "Z04").is_ok() {
+                    ctrl.play_action("Z04", Pal4ActorAnimationConfig::OneTime);
+                }
+            }
+        }
+        if !was_player {
+            // FinalHitPipeline (`0x56a837..0x56a8c8`) binds T1 before EFF6.
+            let effect = sim
+                .combatant(id)
+                .or_else(|| sim.defeated_monsters.iter().find(|c| c.id == id))
+                .and_then(|c| c.monster_id)
+                .and_then(|mid| sim.catalog.monsters.get(&mid))
+                .map(|m| m.eff_final_hit.trim())
+                .filter(|s| !s.is_empty());
+            if let (Some(effect), Some(actor)) = (effect, self.actors.get(&id)) {
+                self.eft_player
+                    .play_final_hit(effect, &actor.entity, &self.scene, &self.loader);
+            }
+            self.play_authored_eft("EFF6", id, Some(id));
+            self.play_sfx_first(&["WD01", "WD02", "WA14"]);
+        }
     }
 
     /// Starts native 3-phase `RunTask(Z02 at 360 u/s) -> ActionHold(clip) -> RunBack(Z02)`
@@ -6742,7 +6777,7 @@ mod tests {
                 authored_eft: None,
                 screen_flash: None,
                 sfx_candidates: Vec::new(),
-                status_change: None,
+                ..Default::default()
             });
         }
 
@@ -6819,6 +6854,7 @@ mod tests {
         let def = MonsterDefinition {
             id: 101,
             model: "101".into(),
+            eff_final_hit: "CA43".into(),
             ..Default::default()
         };
         let mut catalog = CombatCatalog::default();
@@ -6884,9 +6920,18 @@ mod tests {
                 ..
             }
         )));
+        let roots_before_events = pres.eft_player.active_count();
         pres.on_events(&events, &sim, &catalog);
-        assert!(!pres.actors.contains_key(&1));
+        assert!(sim.combatant(1).is_none());
+        assert!(!pres.actors[&1].dead);
+        let outgoing = pres.actors[&1].entity.clone();
+        assert!(outgoing.visible());
         assert!(pres.actors.contains_key(&3));
+        assert_eq!(
+            pres.eft_player.active_count(),
+            roots_before_events + 1,
+            "only reserve entry EFT was started"
+        );
         pres.actors[&2]
             .entity
             .transform()
@@ -6942,6 +6987,29 @@ mod tests {
             })
             .collect();
         assert_eq!(targets, [1, 2, 2, 3]);
+        let notifications = std::mem::take(&mut pres.eft_player.pending_notifications);
+        let (knockout, other): (Vec<_>, Vec<_>) = notifications.into_iter().partition(|cue| {
+            matches!(
+                cue,
+                EftNotification::Message(what, Some(EftActionOwner::Cast(_, Some(1))))
+                    if what == "ATK"
+            )
+        });
+        let before = pres.eft_player.active_count();
+        pres.eft_player.pending_notifications = other;
+        pres.update(0.0, false, &sim);
+        assert_eq!(pres.eft_player.active_count(), before);
+        assert!(outgoing.visible());
+        pres.eft_player.pending_notifications = knockout;
+        pres.update(0.0, false, &sim);
+        assert_eq!(
+            pres.eft_player.active_count(),
+            before + 2,
+            "final hit and EFF6"
+        );
+        assert!(!outgoing.visible());
+        assert!(!pres.actors.contains_key(&1));
+        assert!(pres.actors[&3].entity.visible());
     }
 
     #[test]
