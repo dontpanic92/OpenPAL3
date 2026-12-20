@@ -219,6 +219,26 @@ struct ActorBlend {
 }
 
 impl ActorBlend {
+    fn schedule(
+        pending: &mut Vec<Self>,
+        scene: &Pal4Scene,
+        entity: ComRc<IEntity>,
+        duration: f32,
+        visible: bool,
+        fast_forward: bool,
+    ) -> Rc<Cell<bool>> {
+        let mut blend = Self::new(entity, duration, visible);
+        let completed = blend.completed.clone();
+        blend.start(scene);
+        if !duration.is_finite() || duration <= 0. || fast_forward {
+            blend.finish(scene);
+        } else {
+            // These native tasks have no replacement key, even on the same actor.
+            pending.push(blend);
+        }
+        completed
+    }
+
     fn new(entity: ComRc<IEntity>, duration: f32, visible: bool) -> Self {
         let model = super::object_blend::Model::new_clump(&entity);
         Self {
@@ -786,17 +806,15 @@ impl Pal4VmContext {
         duration: f32,
         visible: bool,
     ) -> Rc<Cell<bool>> {
-        self.actor_blends
-            .retain(|blend| blend.entity.ptr_value() != entity.ptr_value());
-        let mut blend = ActorBlend::new(entity, duration, visible);
-        let completed = blend.completed.clone();
-        blend.start(&self.scene.borrow());
-        if !duration.is_finite() || duration <= 0. || self.fast_forward() {
-            blend.finish(&self.scene.borrow());
-        } else {
-            self.actor_blends.push(blend);
-        }
-        completed
+        let fast_forward = self.fast_forward();
+        ActorBlend::schedule(
+            &mut self.actor_blends,
+            &self.scene.borrow(),
+            entity,
+            duration,
+            visible,
+            fast_forward,
+        )
     }
 
     pub fn get_actdrop(&self) -> &ActDrop {
@@ -5673,6 +5691,28 @@ mod tests {
                 assert!(has_alpha(255), "{id}: completion");
                 assert_eq!(actor.visible(), visible);
             }
+
+            let mut blends = Vec::new();
+            let out = ActorBlend::schedule(&mut blends, &scene, actor.clone(), 0.5, false, false);
+            let blend_in =
+                ActorBlend::schedule(&mut blends, &scene, actor.clone(), 1., true, false);
+            assert!(!out.get());
+            blends.retain_mut(|blend| !blend.advance(&scene, 0.25));
+            assert!(has_alpha(63), "{id}: later task writes last");
+            blends.retain_mut(|blend| !blend.advance(&scene, 0.25));
+            assert!(out.get());
+            assert!(!blend_in.get());
+            assert!(
+                !actor.visible(),
+                "{id}: earlier task still removes the actor"
+            );
+            blends.retain_mut(|blend| !blend.advance(&scene, 0.5));
+            assert!(blend_in.get());
+            assert!(
+                !actor.visible(),
+                "{id}: finishing blend-in does not reinsert"
+            );
+            assert!(blends.is_empty());
         }
     }
 

@@ -14866,9 +14866,16 @@ return 178 for fade-out and 76 for fade-in at ratio `0.3f32`.
 Yaobow publishes these values through the per-instance PAL4 clump
 material adapter on supported renderers. The stock regression loads
 all four party models, checks initial, running and completion colors,
-and verifies the other instance keeps its own colors. Native
-overlapping blend-task behavior and Windows rendered acceptance
-remain separate.
+and verifies the other instance keeps its own colors.
+
+Actor blend constructors leave the task's replacement key at `-1`
+(`0x007dbc50`). The manager (`0x007dd110`) doesn't replace unkeyed
+tasks: both original builds appended three same-actor task records
+in submission order. Yaobow likewise retains concurrent blends
+and their independent completion tokens. A stock model test checks
+that a later blend can write the same material without cancelling
+the earlier blend-out's removal. Windows rendered acceptance remains
+separate.
 
 ### Authored field GOB effect coverage
 
