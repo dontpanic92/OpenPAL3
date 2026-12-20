@@ -33,34 +33,45 @@ fn leap_needs_a_descending_support_crossing_before_landing_animation_can_unlock_
     let start = Vec3::new(0., 3., 0.);
     let forward = Vec3::new(0., 0., 1.);
     assert!(matches!(
-        leap.step(game, 0, start, forward, 0.05, LeapInput::Held, || false),
+        leap.step(game, 0, start, forward, None, 0.05, LeapInput::Held, || {
+            false
+        }),
         LeapStep::Walk
     ));
     let preview = leap.preview_ground().unwrap();
     assert_eq!([preview.x, preview.y, preview.z], [0., start.y, 100.]);
     assert!(matches!(
-        leap.step(game, 0, start, forward, 0.05, LeapInput::Release, || false),
+        leap.step(
+            game,
+            0,
+            start,
+            forward,
+            None,
+            0.05,
+            LeapInput::Release,
+            || false
+        ),
         LeapStep::Takeoff
     ));
     assert!(leap.preview_ground().is_none());
     assert!(matches!(
-        leap.step(game, 0, start, forward, 0., LeapInput::Idle, || false),
+        leap.step(game, 0, start, forward, None, 0., LeapInput::Idle, || false),
         LeapStep::Hold
     ));
     let mut pos = start;
     for frame in 1..=20 {
-        match leap.step(game, 0, pos, forward, 0.05, LeapInput::Idle, || false) {
+        match leap.step(game, 0, pos, forward, None, 0.05, LeapInput::Idle, || false) {
             LeapStep::Airborne(to) => pos = to,
             LeapStep::Land(hit) => {
                 assert!(frame >= 18, "should not land while passing above the floor");
                 assert!((hit.y - start.y).abs() < 0.001);
                 assert!((100.0..110.0).contains(&hit.z));
                 assert!(matches!(
-                    leap.step(game, 0, hit, forward, 0.05, LeapInput::Idle, || false),
+                    leap.step(game, 0, hit, forward, None, 0.05, LeapInput::Idle, || false),
                     LeapStep::Hold
                 ));
                 assert!(matches!(
-                    leap.step(game, 0, hit, forward, 0.05, LeapInput::Idle, || true),
+                    leap.step(game, 0, hit, forward, None, 0.05, LeapInput::Idle, || true),
                     LeapStep::Walk
                 ));
                 return;
@@ -107,14 +118,34 @@ fn leap_selects_collision_by_flight_support_after_releasing_platform_carry() {
         );
         let mut leap = Leap::default();
         leap.override_enabled = true;
-        leap.step(game, 0, start, forward, 0.05, LeapInput::Held, || false);
+        leap.step(game, 0, start, forward, None, 0.05, LeapInput::Held, || {
+            false
+        });
         assert!(matches!(
-            leap.step(game, 0, start, forward, 0.05, LeapInput::Release, || false),
+            leap.step(
+                game,
+                0,
+                start,
+                forward,
+                None,
+                0.05,
+                LeapInput::Release,
+                || false
+            ),
             LeapStep::Takeoff
         ));
         assert!(ride.borrow().is_none());
         assert!(matches!(
-            leap.step(game, 0, start, forward, 0.05, LeapInput::Idle, || false),
+            leap.step(
+                game,
+                0,
+                start,
+                forward,
+                Some(Vec3::new(0., 40., -25.)),
+                0.05,
+                LeapInput::Idle,
+                || false,
+            ),
             LeapStep::Airborne(_)
         ));
         let events = game.take_pending_events();

@@ -974,8 +974,9 @@ impl Pal4SceneLoader {
         }
 
         let game = game_context.inner::<Pal4GameContext>();
-        let diameters = ["101", "103", "106", "105"]
-            .map(|actor| self.asset_loader.actor_interaction_diameter(actor));
+        let spheres =
+            ["101", "103", "106", "105"].map(|actor| self.asset_loader.actor_local_sphere(actor));
+        let diameters = spheres.map(|sphere| sphere.map_or(0., |(_, radius)| radius * 2.));
         if diameters
             .iter()
             .any(|diameter| !diameter.is_finite() || *diameter <= 0.)
@@ -983,6 +984,7 @@ impl Pal4SceneLoader {
             log::warn!("PAL4 party movement requires positive actor diameters: {diameters:?}");
         }
         game.set_player_diameters(diameters);
+        game.set_player_local_centers(spheres.map(|sphere| sphere.map(|(center, _)| center)));
         game.set_camera_collision(std::mem::take(&mut self.camera_collision));
 
         let actor_controller = if self.actor_controller_factory.is_some() {

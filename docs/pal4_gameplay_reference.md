@@ -4889,6 +4889,15 @@ enabled. The static-wall stage is also re-enabled once horizontal
 distance from the launch origin exceeds the selected range
 (`0x00422994`–`0x00422a03`), subject to the existing shared bypass.
 
+Flight replaces the walking probe origins with the cached world-space clump
+sphere center. Native `0x00665967`–`0x00665979` transforms the local sphere by
+the current actor root matrix. The two flight probes then use radius 18 and
+world Y offsets of `-0.35` and `+0.25` times the local clump radius, not the
+diameter (`0x004228b5`–`0x00422960`). Controlled execution with center
+`(100, 200, 300)` and local radius 40 produced lower and upper probe heights
+186 and 210. The initial static and class-0 segments still start at the lower
+probe. Collision correction does not change the integrated vertical step.
+
 Takeoff initializes `C06_1` and a trajectory with gravity 588. A controlled
 retail launch with range 100, height parameter 15 and a level endpoint
 produced horizontal speed 110.680 and vertical speed 265.631; the first

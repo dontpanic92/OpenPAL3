@@ -122,7 +122,7 @@ pub struct AssetLoader {
     gameplay_catalog: OnceCell<Rc<GameplayCatalog>>,
     combat_catalog: OnceCell<Rc<CombatCatalog>>,
     dialog_artwork: OnceCell<Option<Rc<super::native_dialog::DialogArtwork>>>,
-    actor_interaction_diameters: RefCell<HashMap<String, f32>>,
+    actor_local_spheres: RefCell<HashMap<String, Option<(Vec3, f32)>>>,
     actor_local_bounds: RefCell<HashMap<String, (Vec3, Vec3)>>,
 }
 
@@ -174,7 +174,7 @@ impl AssetLoader {
             gameplay_catalog: OnceCell::new(),
             combat_catalog: OnceCell::new(),
             dialog_artwork: OnceCell::new(),
-            actor_interaction_diameters: RefCell::new(HashMap::new()),
+            actor_local_spheres: RefCell::new(HashMap::new()),
             actor_local_bounds: RefCell::new(HashMap::new()),
         })
     }
@@ -460,9 +460,9 @@ impl AssetLoader {
             .read_to_end(&model_path)
             .with_context(|| format!("opening actor DFF {model_path}"))?;
         let chunks = read_dff(&bytes).with_context(|| format!("parsing actor DFF {model_path}"))?;
-        self.actor_interaction_diameters.borrow_mut().insert(
+        self.actor_local_spheres.borrow_mut().insert(
             actor_name.to_owned(),
-            Self::compute_actor_interaction_diameter(&chunks),
+            Self::compute_actor_local_sphere(&chunks),
         );
         if let Some(bounds) = Self::compute_actor_local_bounds(&chunks) {
             self.actor_local_bounds
@@ -519,11 +519,16 @@ impl AssetLoader {
     }
 
     pub(crate) fn actor_interaction_diameter(&self, actor_name: &str) -> f32 {
-        self.actor_interaction_diameters
+        self.actor_local_sphere(actor_name)
+            .map_or(0., |(_, radius)| radius * 2.)
+    }
+
+    pub(super) fn actor_local_sphere(&self, actor_name: &str) -> Option<(Vec3, f32)> {
+        self.actor_local_spheres
             .borrow()
             .get(actor_name)
             .copied()
-            .unwrap_or(0.)
+            .flatten()
     }
 
     pub(crate) fn actor_local_bounds(&self, actor_name: &str) -> Option<(Vec3, Vec3)> {
@@ -635,7 +640,12 @@ impl AssetLoader {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn compute_actor_interaction_diameter(chunks: &[Clump]) -> f32 {
+        Self::compute_actor_local_sphere(chunks).map_or(0., |(_, radius)| radius * 2.)
+    }
+
+    fn compute_actor_local_sphere(chunks: &[Clump]) -> Option<(Vec3, f32)> {
         let mut sphere: Option<(Vec3, f32)> = None;
         for clump in chunks {
             // Native DFF loading prepends each atomic to the clump's linked list.
@@ -695,7 +705,7 @@ impl AssetLoader {
                 });
             }
         }
-        sphere.map_or(0., |(_, radius)| radius * 2.)
+        sphere
     }
 
     pub fn load_run_animation(&self, actor_name: &str) -> anyhow::Result<Animation> {

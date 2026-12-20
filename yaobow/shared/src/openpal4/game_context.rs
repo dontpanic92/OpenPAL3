@@ -26,6 +26,7 @@ pub struct Pal4GameContext {
     session: RefCell<Weak<RefCell<super::session::Pal4Session>>>,
     scene: ComRc<IScene>,
     player_diameters: Cell<[f32; 4]>,
+    player_local_centers: Cell<[Option<Vec3>; 4]>,
     platform_rider: Rc<RefCell<Option<PlatformRide>>>,
     movement_evfs: RefCell<Vec<MovementEvf>>,
     pending_events: RefCell<Vec<String>>,
@@ -63,6 +64,7 @@ impl Pal4GameContext {
             session: RefCell::new(Weak::new()),
             scene,
             player_diameters: Cell::new([0.; 4]),
+            player_local_centers: Cell::new([None; 4]),
             platform_rider: Rc::new(RefCell::new(None)),
             movement_evfs: RefCell::new(Vec::new()),
             pending_events: RefCell::default(),
@@ -131,6 +133,14 @@ impl Pal4GameContext {
 
     pub(super) fn player_diameters(&self) -> [f32; 4] {
         self.player_diameters.get()
+    }
+
+    pub(super) fn set_player_local_centers(&self, centers: [Option<Vec3>; 4]) {
+        self.player_local_centers.set(centers);
+    }
+
+    pub(super) fn player_local_center(&self, leader: usize) -> Option<Vec3> {
+        self.player_local_centers.get()[leader]
     }
 
     pub(super) fn platform_rider(&self) -> Rc<RefCell<Option<PlatformRide>>> {
@@ -280,12 +290,10 @@ impl Pal4GameContext {
     fn resolve_movement_evfs(
         &self,
         leader: usize,
-        from: Vec3,
+        centers: [Vec3; 2],
         step: Vec3,
-        diameter: f32,
         floating_support: bool,
     ) -> Vec3 {
-        let centers = movement_probe_centers(from, diameter);
         let feet_ray = Vec3::new(0., -2.5 * MOVEMENT_PROBE_RADIUS, 0.);
         let mut resolved = step;
         let mut separation = [Vec3::new(0., 0., 0.); 2];
@@ -346,37 +354,55 @@ impl Pal4GameContext {
     }
 
     pub(super) fn resolve_movement_step(&self, leader: usize, from: Vec3, step: Vec3) -> Vec3 {
-        self.resolve_collision_step(leader, from, step, true, self.has_floating_support(leader))
+        let diameter = self.player_diameters.get()[leader];
+        if !diameter.is_finite() || diameter <= 0. {
+            return step;
+        }
+        self.resolve_collision_step(
+            leader,
+            movement_probe_centers(from, diameter),
+            step,
+            true,
+            self.has_floating_support(leader),
+        )
     }
 
-    pub(super) fn resolve_collision_step(
+    pub(super) fn resolve_flight_step(
         &self,
         leader: usize,
-        from: Vec3,
+        center: Option<Vec3>,
         step: Vec3,
         static_walls: bool,
         floating_support: bool,
     ) -> Vec3 {
         let diameter = self.player_diameters.get()[leader];
-        let world = self.scene.collision_world();
-        let world = world.inner::<CollisionWorldComponent>();
-        let valid_diameter = diameter.is_finite() && diameter > 0.;
-        // The floating registry has class-0 barriers, but no static wall mesh.
-        let (resolved, wall_responded) = if valid_diameter
-            && static_walls
-            && !floating_support
-            && !self.ignore_static_walls.get()
-        {
-            resolve_static_walls(&world.static_colliders(), from, step, diameter)
-        } else {
-            (step, false)
+        let Some(center) = center.filter(|_| diameter.is_finite() && diameter > 0.) else {
+            return step;
         };
-        // Native navigation enters the EVF stage only if the wall stage did
-        // not respond, including when a wall response still allows sliding.
-        if wall_responded || !valid_diameter {
-            return resolved;
+        let centers = [-0.35, 0.25]
+            .map(|height| Vec3::add(&center, &Vec3::new(0., height * (diameter * 0.5), 0.)));
+        self.resolve_collision_step(leader, centers, step, static_walls, floating_support)
+    }
+
+    fn resolve_collision_step(
+        &self,
+        leader: usize,
+        centers: [Vec3; 2],
+        step: Vec3,
+        static_walls: bool,
+        floating_support: bool,
+    ) -> Vec3 {
+        // The floating registry has class-0 barriers, but no static wall mesh.
+        if static_walls && !floating_support && !self.ignore_static_walls.get() {
+            let world = self.scene.collision_world();
+            let world = world.inner::<CollisionWorldComponent>();
+            let (resolved, responded) =
+                resolve_static_walls(&world.static_colliders(), centers, step);
+            if responded {
+                return resolved;
+            }
         }
-        self.resolve_movement_evfs(leader, from, resolved, diameter, floating_support)
+        self.resolve_movement_evfs(leader, centers, step, floating_support)
     }
 
     pub(super) fn movement_ground(&self, leader: usize, point: Vec3) -> Option<f32> {
@@ -458,14 +484,13 @@ fn apply_probe_overlap(end: Vec3, point: Vec3, step: &mut Vec3, accumulated: &mu
     );
 }
 
-fn resolve_static_walls(walls: &RayCaster, from: Vec3, delta: Vec3, diameter: f32) -> (Vec3, bool) {
+fn resolve_static_walls(walls: &RayCaster, centers: [Vec3; 2], delta: Vec3) -> (Vec3, bool) {
     let radius = MOVEMENT_PROBE_RADIUS;
     if delta.norm2() == 0. {
         return (delta, false);
     }
     let mut resolved = delta;
     let mut separation = [Vec3::new(0., 0., 0.); 2];
-    let centers = movement_probe_centers(from, diameter);
     let mut contacted = false;
     for wall in walls.meshes() {
         // The direct test retains the original segment even if a prior atomic pushed it.
@@ -620,9 +645,8 @@ impl IPal4GameContextImpl for Pal4GameContext {
         if diameter.is_finite() && diameter > 0. {
             self.resolve_movement_evfs(
                 leader,
-                origin,
+                movement_probe_centers(origin, diameter),
                 Vec3::new(mx, my, mz),
-                diameter,
                 self.has_floating_support(leader),
             );
         }
@@ -672,12 +696,12 @@ mod tests {
     fn static_wall_cancels_direct_crossing_but_preserves_glancing_motion() {
         let walls = static_wall(0., 100.);
         let from = Vec3::new(-24., 0., 0.);
-        let (crossed, blocked) = resolve_static_walls(&walls, from, Vec3::new(30., 0., 10.), 80.);
+        let centers = movement_probe_centers(from, 80.);
+        let (crossed, blocked) = resolve_static_walls(&walls, centers, Vec3::new(30., 0., 10.));
         assert!(blocked && crossed.norm2() == 0.);
-        let (glancing, contacted) =
-            resolve_static_walls(&walls, from, Vec3::new(12., 0., 20.), 80.);
+        let (glancing, contacted) = resolve_static_walls(&walls, centers, Vec3::new(12., 0., 20.));
         assert!(contacted && Vec3::sub(&glancing, &Vec3::new(6., 0., 20.)).norm() < 0.001);
-        let (grazing, blocked) = resolve_static_walls(&walls, from, Vec3::new(12., 0., 0.), 80.);
+        let (grazing, blocked) = resolve_static_walls(&walls, centers, Vec3::new(12., 0., 0.));
         assert!(blocked);
         assert_eq!(grazing.norm2(), 0., "the follow-up ray still hits the wall");
     }
@@ -687,10 +711,12 @@ mod tests {
         let walls = static_wall(56., 80.);
         let from = Vec3::new(-24., 0., 0.);
         let step = Vec3::new(12., 0., 20.);
-        let (small_actor, contacted) = resolve_static_walls(&walls, from, step, 40.);
+        let (small_actor, contacted) =
+            resolve_static_walls(&walls, movement_probe_centers(from, 40.), step);
         assert!(!contacted && Vec3::sub(&small_actor, &step).norm2() == 0.);
 
-        let (graze, contacted) = resolve_static_walls(&walls, from, step, 80.);
+        let (graze, contacted) =
+            resolve_static_walls(&walls, movement_probe_centers(from, 80.), step);
         assert!(contacted && graze.x < step.x && graze.y < 0.);
         assert!((graze.z - step.z).abs() < 0.001);
         let end = Vec3::add(&from, &graze);
@@ -702,7 +728,8 @@ mod tests {
         let wall = static_wall(48., 52.);
         let from = Vec3::new(-30., 0., 0.);
         let step = Vec3::new(30., 0., 0.);
-        let (resolved, contacted) = resolve_static_walls(&wall, from, step, 80.);
+        let (resolved, contacted) =
+            resolve_static_walls(&wall, movement_probe_centers(from, 80.), step);
         assert!(contacted);
         assert_eq!(resolved.x, step.x);
     }
@@ -722,9 +749,51 @@ mod tests {
                 ],
                 vec![0, 1, 2, 0, 2, 3],
             );
-            let (resolved, contacted) = resolve_static_walls(&wall, from, step, 80.);
+            let (resolved, contacted) =
+                resolve_static_walls(&wall, movement_probe_centers(from, 80.), step);
             assert!(contacted);
             assert!((resolved.z - if blocked { 0. } else { 2. }).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn airborne_barrier_sweep_uses_the_world_clump_center_and_radius() {
+        let context = Pal4GameContext::create(CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        let feet = Vec3::new(-24., 0., 0.);
+        let center = Vec3::new(-20., 100., 50.);
+        let step = Vec3::new(48., 0., 0.);
+        for (height, z, grounded_blocked, flight_blocked) in [
+            (30., 0., true, false),
+            (86., 50., false, true),
+            (86., 0., false, false),
+            (110., 50., false, false),
+        ] {
+            game.attach_movement_evf(
+                0,
+                MovementEvfKind::Barrier,
+                vec![
+                    Vec3::new(0., height - 1., z - 10.),
+                    Vec3::new(0., height + 1., z - 10.),
+                    Vec3::new(0., height + 1., z + 10.),
+                    Vec3::new(0., height - 1., z + 10.),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            );
+            assert_eq!(
+                game.resolve_movement_step(0, feet, step).x == 0.,
+                grounded_blocked
+            );
+            for floating in [false, true] {
+                assert_eq!(
+                    game.resolve_flight_step(0, Some(center), step, true, floating)
+                        .x
+                        == 0.,
+                    flight_blocked
+                );
+            }
+            game.detach_movement_evf(0);
         }
     }
 

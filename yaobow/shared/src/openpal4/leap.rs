@@ -117,6 +117,7 @@ impl Leap {
         leader: usize,
         from: Vec3,
         facing: Vec3,
+        flight_center: Option<Vec3>,
         dt: f32,
         input: LeapInput,
         animation_done: impl FnOnce() -> bool,
@@ -140,8 +141,13 @@ impl Leap {
                     .platform
                     .as_ref()
                     .is_some_and(|platform| platform.enabled() && platform.visible());
-                let resolved =
-                    game.resolve_collision_step(leader, from, delta, flight.walls, floating_support);
+                let resolved = game.resolve_flight_step(
+                    leader,
+                    flight_center,
+                    delta,
+                    flight.walls,
+                    floating_support,
+                );
                 let to = Vec3::new(from.x + resolved.x, from.y + delta.y, from.z + resolved.z);
                 let descending = flight.velocity.y <= 0.;
                 let hit = game.leap_landing(leader, from, to, &mut flight.platform, descending);
@@ -281,15 +287,23 @@ mod tests {
                 0,
                 origin,
                 facing,
+                None,
                 0.05,
                 pulse.sample(true, start),
                 || false,
             );
-            leap.step(game, 0, origin, facing, 0., pulse.sample(false, up), || {
-                false
-            });
+            leap.step(
+                game,
+                0,
+                origin,
+                facing,
+                None,
+                0.,
+                pulse.sample(false, up),
+                || false,
+            );
             let input = pulse.sample(false, up + Duration::from_millis(delay));
-            let step = leap.step(game, 0, origin, facing, 0.05, input, || false);
+            let step = leap.step(game, 0, origin, facing, None, 0.05, input, || false);
             assert_eq!(matches!(step, LeapStep::Takeoff), launched, "{delay}ms");
         }
     }
@@ -318,22 +332,61 @@ mod tests {
         let forward = Vec3::new(0., 0., 1.);
         let mut leap = Leap::default();
         game.resolve_movement_step(0, inside, zero);
-        leap.step(game, 0, inside, forward, 2.25, LeapInput::Held, || false);
-        leap.step(game, 0, inside, forward, 0.05, LeapInput::Held, || false);
+        leap.step(
+            game,
+            0,
+            inside,
+            forward,
+            None,
+            2.25,
+            LeapInput::Held,
+            || false,
+        );
+        leap.step(
+            game,
+            0,
+            inside,
+            forward,
+            None,
+            0.05,
+            LeapInput::Held,
+            || false,
+        );
         assert!(leap.hud_preview().1.is_some());
 
         game.resolve_movement_step(0, outside, zero);
         assert!(matches!(
-            leap.step(game, 0, outside, forward, 0.05, LeapInput::Release, || false),
+            leap.step(
+                game,
+                0,
+                outside,
+                forward,
+                None,
+                0.05,
+                LeapInput::Release,
+                || false
+            ),
             LeapStep::Walk
         ));
         assert!(leap.hud_preview().1.is_none());
         game.resolve_movement_step(0, inside, zero);
         assert!(matches!(
-            leap.step(game, 0, inside, forward, 0.05, LeapInput::Release, || false),
+            leap.step(
+                game,
+                0,
+                inside,
+                forward,
+                None,
+                0.05,
+                LeapInput::Release,
+                || false
+            ),
             LeapStep::Takeoff
         ));
-        assert!(matches!(leap.phase, Phase::Flying(Flight { range: 240., .. })));
+        assert!(matches!(
+            leap.phase,
+            Phase::Flying(Flight { range: 240., .. })
+        ));
     }
 
     #[test]
@@ -373,17 +426,28 @@ mod tests {
             ..Leap::default()
         };
         assert!(matches!(
-            leap.step(game, 0, origin, facing, 0.05, LeapInput::Held, || false),
+            leap.step(game, 0, origin, facing, None, 0.05, LeapInput::Held, || {
+                false
+            }),
             LeapStep::Walk
         ));
         assert!(matches!(
-            leap.step(game, 0, origin, facing, 0.05, LeapInput::Release, || false),
+            leap.step(
+                game,
+                0,
+                origin,
+                facing,
+                None,
+                0.05,
+                LeapInput::Release,
+                || false
+            ),
             LeapStep::Takeoff
         ));
         let mut from = origin;
         let mut fell = false;
         for _ in 0..100 {
-            match leap.step(game, 0, from, facing, 0.05, LeapInput::Idle, || false) {
+            match leap.step(game, 0, from, facing, None, 0.05, LeapInput::Idle, || false) {
                 LeapStep::Airborne(to) => from = to,
                 LeapStep::Fall(to) => {
                     from = to;
@@ -396,7 +460,7 @@ mod tests {
         assert!(fell);
         assert_eq!(game.take_pending_events(), ["danger"]);
         assert!(matches!(
-            leap.step(game, 0, from, facing, 0.05, LeapInput::Idle, || false),
+            leap.step(game, 0, from, facing, None, 0.05, LeapInput::Idle, || false),
             LeapStep::Hold
         ));
         assert!(game.take_pending_events().is_empty());

@@ -215,11 +215,18 @@ impl IComponentImpl for Pal4PartyController {
         let field_dt = game.field_tick_delta(dt);
         let (leap, preview) = {
             let mut leap = game.leaps[leader].borrow_mut();
+            let flight_center = if leap.in_flight() {
+                game.player_local_center(leader)
+                    .map(|center| Vec3::crossed_mat(&center, entity.world_transform().matrix()))
+            } else {
+                None
+            };
             let step = leap.step(
                 game,
                 leader,
                 from,
                 facing,
+                flight_center,
                 field_dt,
                 input,
                 || anim.animation_completed(),
