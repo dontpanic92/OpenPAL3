@@ -3705,8 +3705,16 @@ impl CombatPresentation {
             actor.death_hide_timer = DEATH_FADE_DELAY + DEATH_FADE_DURATION;
             actor.death_fade_model = ClumpColorModel::new_clump(actor.active_model().0);
             let anchor = actor.active_model().0.transform().borrow().position();
-            self.eft_player
-                .play("EFF6", anchor, anchor, &self.scene, &self.loader);
+            // DeadEffectTask scales EFF6 by the model's merged clump sphere radius.
+            let radius = self.loader.actor_interaction_diameter(&actor.model_name) * 0.5;
+            self.eft_player.play_placed(
+                "EFF6",
+                anchor,
+                anchor,
+                EftRootPlacement::Scaled(radius * 0.025),
+                &self.scene,
+                &self.loader,
+            );
         }
         self.play_sfx_first(&["WD01", "WD02", "WA14"]);
     }
@@ -7566,6 +7574,21 @@ mod tests {
                 assert!(!pres.eft_player.has_tag(&tag));
                 assert!(pres.eft_player.has_tag("unrelated_final_hit"));
                 assert_eq!(pres.actors[&1].death_hide_timer, 2.5);
+                let frame = pres.eft_player.effect_root_frame("EFF6").unwrap();
+                let expected_scale = loader.actor_interaction_diameter("101") * 0.0125;
+                assert!(expected_scale > 0.0 && (expected_scale - 1.0).abs() > 0.01);
+                let anchor = pres.actors[&1].entity.transform().borrow().position();
+                assert!(
+                    Vec3::sub(&Vec3::crossed_mat(&Vec3::new_zeros(), &frame), &anchor).norm()
+                        < 1e-4
+                );
+                for axis in [Vec3::EAST, Vec3::UP, Vec3::new(0.0, 0.0, 1.0)] {
+                    let transformed = Vec3::sub(&Vec3::crossed_mat(&axis, &frame), &anchor);
+                    assert!(
+                        Vec3::sub(&transformed, &Vec3::scalar_mul(expected_scale, &axis)).norm()
+                            < 1e-4
+                    );
+                }
                 let model = ClumpColorModel::new_clump(pres.actors[&1].active_model().0).unwrap();
                 let same_model_ally = ClumpColorModel::new_clump(&pres.actors[&0].entity).unwrap();
                 let enemy = pres.actors.get_mut(&1).unwrap();

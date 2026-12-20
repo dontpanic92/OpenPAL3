@@ -8562,7 +8562,10 @@ the effect and waits for that effect's completion (`0x0055ac83`,
 `0x0055acd0`); the callback compares both words of the handle. Yaobow
 waits for the exact registered root before starting EFF6 and the
 2.5-second FadeOff sequence. A missing effect starts that phase immediately.
-The defeated model stays available even after a reserve enters. FadeOff
+The defeated model stays available even after a reserve enters. EFF6
+snapshots its live translation and uses uniform scale equal to the
+load-time merged clump sphere radius times 0.025 (`0x0055a7d6..0x0055a83c`,
+`0x0052a846..0x0052a865`). FadeOff
 waits 1.5 seconds, then writes white with alpha starting at 255 and
 falling by 510 units per second (clamped at zero, truncated to a byte;
 `0x0055a560..0x0055a617`). The model is fully transparent for the second
