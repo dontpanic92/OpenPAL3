@@ -29,7 +29,7 @@ use radiance::{
 };
 
 use crate::openpal4::{
-    asset_loader::AssetLoader,
+    asset_loader::{AssetLoader, eft_script_name},
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot},
     effect_particles::{
         GRAVITATE_EPS, ParticleEmissionControl, native_ftol_i32, next_effect_rand,
@@ -1624,19 +1624,14 @@ impl EftCombatPlayer {
     ) -> bool {
         self.shared_random = Some(loader.crt_random());
         self.bias_random = Some(loader.eft_bias_random.clone());
-        let leaf = effect_name.trim().rsplit(['/', '\\']).next().unwrap();
-        let key = leaf
-            .trim_end_matches(".eft")
-            .trim_end_matches(".EFT")
-            .trim()
-            .to_ascii_uppercase();
-        if key.is_empty() {
+        let Some(name) = eft_script_name(effect_name) else {
             return false;
-        }
+        };
+        let key = name.to_ascii_uppercase();
         let cached = self
             .cache
             .entry(key.clone())
-            .or_insert_with(|| loader.load_effect_script(effect_name).map(Rc::new))
+            .or_insert_with(|| loader.load_effect_script(&name).map(Rc::new))
             .clone();
 
         let Some(effect) = cached else {
@@ -13385,6 +13380,47 @@ mod tests {
             .and_then(|c| c.query_interface::<IStaticMeshComponent>())
             .and_then(|c| c.inner::<StaticMeshComponent>().color_override())
             .or_else(|| entity.children().iter().find_map(mesh_tint))
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn named_effect_lookup_preserves_subpaths_and_suffixes() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let scripts = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script");
+        let mut files = mini_fs::RamFs::new();
+        files.touch("FX.eft", std::fs::read(scripts.join("TX2.eft")).unwrap());
+        files.touch(
+            "variant/FX.eft",
+            std::fs::read(scripts.join("H_193.eft")).unwrap(),
+        );
+        files.touch(
+            "FX.eft.eft",
+            std::fs::read(scripts.join("TX1.eft")).unwrap(),
+        );
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount("/gamedata/effect/Effect/script", files),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let origin = Vec3::new_zeros();
+        let play = |player: &mut EftCombatPlayer, name| {
+            player.play_non_blocking(name, origin, origin, &scene, &loader)
+        };
+        assert!(play(&mut player, "FX"));
+        assert!(!play(&mut player, r"missing\FX"));
+        assert!(!play(&mut player, " FX"));
+        assert!(play(&mut player, r"variant\FX"));
+        assert!(play(&mut player, "FX.eft"));
+        let [base, variant, suffixed] = player.active.as_slice() else {
+            panic!("expected three distinct roots");
+        };
+        assert_ne!(base.effect.tasks.len(), variant.effect.tasks.len());
+        assert_ne!(base.effect.tasks.len(), suffixed.effect.tasks.len());
+        assert_eq!(variant.cached_root.as_ref().unwrap().1, "VARIANT/FX");
+        assert_eq!(suffixed.cached_root.as_ref().unwrap().1, "FX.EFT");
     }
 
     #[test]

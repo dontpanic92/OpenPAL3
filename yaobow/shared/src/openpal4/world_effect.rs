@@ -2332,7 +2332,7 @@ pub(super) mod tests {
         *random.state() = 99;
         assert!(player.play_camera(
             "dust",
-            "H_077.eft",
+            "H_077",
             None,
             EftCameraPlayback::NonBlocking,
             &combat_scene,

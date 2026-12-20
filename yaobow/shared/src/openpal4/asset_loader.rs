@@ -46,6 +46,13 @@ use super::{
     uv_anim::attach_uv_anim,
 };
 
+pub(super) fn eft_script_name(name: &str) -> Option<String> {
+    let path = name.replace('\\', "/");
+    path.split('/')
+        .all(|part| !matches!(part, "" | "." | "..") && !part.contains(':'))
+        .then_some(path)
+}
+
 pub(super) fn read_catalog_model(
     vfs: &MiniFs,
     equipment: bool,
@@ -1157,26 +1164,18 @@ impl AssetLoader {
         &self,
         effect_name: &str,
     ) -> Option<fileformats::pal4::eft::EftEffect> {
-        let normalized = effect_name.trim().replace('\\', "/");
-        let leaf = normalized.rsplit('/').next().unwrap_or(&normalized);
-        let stem = leaf
-            .trim_end_matches(".eft")
-            .trim_end_matches(".EFT")
-            .trim();
-        if stem.is_empty() {
-            return None;
-        }
+        let name = eft_script_name(effect_name)?;
         let candidates = [
-            format!("/gamedata/effect/Effect/script/{stem}.eft"),
+            format!("/gamedata/effect/Effect/script/{name}.eft"),
             format!(
                 "/gamedata/effect/Effect/script/{}.eft",
-                stem.to_ascii_uppercase()
+                name.to_ascii_uppercase()
             ),
             format!(
                 "/gamedata/effect/Effect/script/{}.eft",
-                stem.to_ascii_lowercase()
+                name.to_ascii_lowercase()
             ),
-            format!("/gamedata/effect/Effect/script/{stem}.EFT"),
+            format!("/gamedata/effect/Effect/script/{name}.EFT"),
         ];
         for path in candidates {
             if let Ok(bytes) = self.vfs.read_to_end(&path) {

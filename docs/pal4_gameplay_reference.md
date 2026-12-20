@@ -11376,6 +11376,13 @@ insertion routine (`0x00631e50`) retained twelve sequential roots.
 Yaobow no longer evicts the oldest untagged one-shot when a seventh
 starts; eight overlapping shipped `H_TM05.3` roots all emit their entry cue.
 
+On a named-root cache miss the original uses the full lookup name
+under `gamedata\effect\script\` and appends `.eft`
+(`0x0062e4e7..0x0062e571` in both builds). Combat preserves the
+requested relative path in both lookup and cache identity. It no
+longer trims the name, substitutes a same-named root in a different
+directory, or strips an explicit suffix before appending `.eft`.
+
 Native effect-group teardown (`0x0062f260` → `0x00630920`) returns
 attached roots (`0x006309f8`) and then outstanding detach tails
 (`0x00630a70`) to the manager cache. Component unload and combat
