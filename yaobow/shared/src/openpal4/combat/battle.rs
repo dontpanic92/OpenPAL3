@@ -1789,7 +1789,7 @@ impl BattleSimulation {
                             protected_by,
                             events,
                         );
-                        if result.is_err() || !self.combatant(actor).is_some_and(Combatant::alive) {
+                        if result.is_err() {
                             break;
                         }
                     }
@@ -2092,7 +2092,7 @@ impl BattleSimulation {
                     });
             let mut targets = ActionTargets::group(target_side);
             while let Some(tid) = targets.next(self) {
-                if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
+                if normal_follow_ups && !self.combatant(attacker_id).is_some_and(Combatant::alive) {
                     break;
                 }
                 if !self.combatant(tid).is_some_and(Combatant::is_targetable) {
@@ -2253,9 +2253,9 @@ impl BattleSimulation {
                 attacker_id,
                 events,
             );
-        }
-        if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
-            return None;
+            if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
+                return None;
+            }
         }
 
         // `pal4_dump.exe` `cbAttackEffect` (`0x55742c`): `Conceal` (`bodyState == 4`) skips hit/damage.
@@ -5511,6 +5511,49 @@ mod tests {
                 assert_eq!(defeated, expected);
             }
         }
+    }
+
+    #[test]
+    fn automatic_group_strike_finishes_its_target_scan_after_lethal_reflection() {
+        let mut sim = automatic_knockout_fixture(false);
+        let hero = sim.combatant_mut(0).unwrap();
+        hero.hp = 1;
+        hero.physical_atk_range = 0;
+        hero.physical_atk_target = 1;
+        let first = sim.combatant_mut(1).unwrap();
+        first.hp = 100_000;
+        first.stats.max_hp = first.hp;
+        first.stats.react[0] = 1.0;
+        let mut second = first.clone();
+        second.id = 2;
+        second.slot = 1;
+        second.stats.react[0] = 0.0;
+        sim.combatants.push(second);
+        sim.pending_automatic_attack = Some(AutomaticAttack::Strike {
+            turn_actor: 0,
+            turn_side: CombatSide::Player,
+            actor: 0,
+            target: AutomaticAttackTarget::Group(1),
+        });
+
+        let events = sim.tick(16.0);
+        let targets: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                CombatEvent::AttackPerformed {
+                    target, hit: true, ..
+                } => Some(*target),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(targets, [1, 2]);
+        assert_eq!(sim.combatant(0).unwrap().hp, 0);
+        assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::CombatantDefeated { .. }))
+        );
     }
 
     #[test]

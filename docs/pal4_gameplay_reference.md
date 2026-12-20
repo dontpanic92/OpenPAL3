@@ -11560,6 +11560,10 @@ physical hit directly (`0x00556f10` → `0x00556f20`). It does not fire
 `ESTT_ON_ATTACK` (14), which is a separate callback in the ordinary
 attack task (`0x008469f4` → `0x00557550`). The post-hit triggers in
 the shared strike still run.
+Its group-target loop checks each recipient and continues to the next
+roster entry after the hit (`0x00556ff9..0x0055702b`). It does not stop
+mid-scan when reflection leaves the source Dying; the source's
+`QuickDead` is selected by the later action continuation.
 The continuation (`0x00564670`) checks for battle phases 2–5 before
 selecting the next task. If the actor in `+0x2c` is Dying (state 3,
 `0x005844c0`), it returns `QuickDead` with `EndAction` as its
