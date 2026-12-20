@@ -692,6 +692,10 @@ Appraisal and Skiing minigames (without queuing a script wait). Mode 13 opens
 the world map in both titles. PAL3 mode 10 opens Encampment without adding an
 opcode 106 script wait. Other native modes are still unsupported and
 reported explicitly.
+Native PAL3 mode 2 uses `UI/Assistant/Deal`; mode 3 uses
+`UI/GameMainUI/Communal/Smelt_word.tga`; mode 7 owns the HockShop/Invest
+and Appraisal screens; mode 9 uses `SubGame/KillFlyer`. These do not yet
+have standalone Rust screen routing.
 PAL3 SwordSkill now advances its downstream pages after the native click;
 the optional pages 5 and 6 follow their native SCE feature flags and are
 skipped when disabled. The exact native downstream action key is still unverified.
