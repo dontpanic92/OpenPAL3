@@ -17,7 +17,7 @@ use radiance::utils::ray_casting::RayCaster;
 
 use super::camera_collision::{CameraAxes, CameraCollision, FollowCameraCollision};
 use super::comdef::{IPal4GameContext, IPal4GameContextImpl};
-use super::platforms::{GROUND_HANDOFF_HEIGHT, PlatformRide, ground_hit};
+use super::platforms::{GROUND_HANDOFF_HEIGHT, PlatformRide, floating_floor_hit, ground_hit};
 
 const MOVEMENT_PROBE_RADIUS: f32 = 18.;
 
@@ -214,6 +214,22 @@ impl Pal4GameContext {
             None => world.static_floor_depth(&origin),
         };
         !depth.is_some_and(|depth| depth <= 200. && 100. - depth <= height)
+    }
+
+    pub(super) fn leap_preview_ground(&self, end: Vec3) -> Option<Vec3> {
+        let world = self.scene.collision_world();
+        let world = world.inner::<CollisionWorldComponent>();
+        let origin = Vec3::new(end.x, end.y + 100., end.z);
+        // Unlike walking, native preview returns the first support hit.
+        let depth = world
+            .static_floor_depth(&origin)
+            .filter(|depth| *depth <= 200.)
+            .or_else(|| {
+                floating_floor_hit(world, &origin)
+                    .map(|(_, depth)| depth)
+                    .filter(|depth| *depth <= 200.)
+            })?;
+        Some(Vec3::new(end.x, origin.y - depth, end.z))
     }
 
     pub(super) fn detach_movement_evf(&self, id: usize) {

@@ -12,6 +12,7 @@ pub(super) struct Leap {
     pub override_enabled: bool,
     origin: Option<Vec3>,
     charge: Option<f32>,
+    preview_ground: Option<Vec3>,
     phase: Phase,
 }
 
@@ -50,14 +51,19 @@ impl Leap {
         matches!(self.phase, Phase::Flying(_) | Phase::Failed)
     }
 
+    pub fn preview_ground(&self) -> Option<Vec3> {
+        self.preview_ground
+    }
+
     pub fn reset(&mut self) -> Option<Vec3> {
-        self.charge = None;
+        self.cancel_preview();
         self.phase = Phase::Grounded;
         self.origin
     }
 
     pub fn cancel_preview(&mut self) {
         self.charge = None;
+        self.preview_ground = None;
     }
 
     pub fn step(
@@ -109,11 +115,18 @@ impl Leap {
         }
         if held {
             let charge = self.charge.get_or_insert(0.);
+            let (range, _) = charge_tier(*charge);
+            self.preview_ground = if facing.norm2() > 0. {
+                game.leap_preview_ground(Vec3::add(&from, &Vec3::scalar_mul(range, &facing)))
+            } else {
+                None
+            };
             *charge += CHARGE_SPEED * dt;
             if *charge > 1. {
                 *charge = 0.;
             }
         } else if let Some(charge) = self.charge.take() {
+            self.preview_ground = None;
             let (range, height) = charge_tier(charge);
             if facing.norm2() == 0. {
                 return LeapStep::Walk;

@@ -489,11 +489,7 @@ pub(super) fn ground_hit(
     let floor = world
         .static_floor_depth(&origin)
         .filter(|depth| *depth <= limit);
-    let deck = world.dynamic_floor_hit_filtered(&origin, |entity| {
-        entity.visible()
-            && object_component(entity)
-                .is_some_and(|component| component.inner::<Pal4ObjectComponent>().platform.get())
-    });
+    let deck = floating_floor_hit(world, &origin);
     // The movement selector (0x428980) visits static before floating and
     // replaces the candidate only on a strictly higher hit.
     if let Some((platform, depth)) = deck {
@@ -507,6 +503,17 @@ pub(super) fn ground_hit(
     floor.map(|depth| GroundHit {
         height: origin.y - depth,
         platform: None,
+    })
+}
+
+pub(super) fn floating_floor_hit(
+    world: &CollisionWorldComponent,
+    origin: &Vec3,
+) -> Option<(ComRc<IEntity>, f32)> {
+    world.dynamic_floor_hit_filtered(origin, |entity| {
+        entity.visible()
+            && object_component(entity)
+                .is_some_and(|component| component.inner::<Pal4ObjectComponent>().platform.get())
     })
 }
 

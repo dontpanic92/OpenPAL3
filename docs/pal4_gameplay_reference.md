@@ -4902,8 +4902,11 @@ result supplies the clump's position and advances its yaw by
 companion `.eff` path (`0x00665287`–`0x00665294`, `0x00666960`).
 The shipped `palobject.cpk` includes `JDumy.dff`, `jg.png`, and
 `JDumy_jg.eff`; the latter enables the material setup at `0x00666bcb`
-and references `MatFX\ReflectionTexture\008.png`. OpenPAL4 does not
-yet draw that marker or model the retained Space pulse.
+and references `MatFX\ReflectionTexture\008.png`. OpenPAL4 places and
+rotates the shipped `JDumy` mesh using the first valid static/floating
+hit within 100 units vertically. It renders the DFF's base material,
+not the retail companion reflection effect. The retained Space pulse
+is not yet modeled.
 
 OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1.
 They scan in registration order with class 3. In retail, the class-1

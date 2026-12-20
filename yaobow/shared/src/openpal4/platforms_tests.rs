@@ -36,10 +36,13 @@ fn leap_needs_a_descending_support_crossing_before_landing_animation_can_unlock_
         leap.step(game, 0, start, forward, 0.05, true, || false),
         LeapStep::Walk
     ));
+    let preview = leap.preview_ground().unwrap();
+    assert_eq!([preview.x, preview.y, preview.z], [0., start.y, 100.]);
     assert!(matches!(
         leap.step(game, 0, start, forward, 0.05, false, || false),
         LeapStep::Takeoff
     ));
+    assert!(leap.preview_ground().is_none());
     assert!(matches!(
         leap.step(game, 0, start, forward, 0., false, || false),
         LeapStep::Hold
@@ -1058,6 +1061,21 @@ fn support_prefers_static_floor_then_selects_an_eligible_higher_deck() {
         .borrow_mut()
         .set_position(&Vec3::new(0., 14., 0.));
     assert_eq!(context.movement_ground(0, Vec3::new(0., 7., 0.)), Some(17.));
+    assert_eq!(
+        context
+            .leap_preview_ground(Vec3::new(0., 107., 0.))
+            .map(|p| p.y),
+        Some(7.)
+    );
+    assert_eq!(
+        context
+            .leap_preview_ground(Vec3::new(0., 108., 0.))
+            .map(|p| p.y),
+        Some(17.)
+    );
+    platform.set_visible(false);
+    assert!(context.leap_preview_ground(Vec3::new(0., 108., 0.)).is_none());
+    platform.set_visible(true);
     platform
         .transform()
         .borrow_mut()

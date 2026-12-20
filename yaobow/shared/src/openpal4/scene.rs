@@ -994,12 +994,24 @@ impl Pal4SceneLoader {
                     .and_then(|c| c.query_interface::<IPal4ActorAnimationController>())
                     .expect("player must carry an IPal4ActorAnimationController component")
             });
+            let leap_marker = self.asset_loader.load_object(
+                "PAL4LeapPreview",
+                "gamedata\\PALObject\\JDumy\\",
+                "JDumy",
+            );
+            if let Some(marker) = &leap_marker {
+                marker.set_visible(false);
+                scene.add_entity(marker.clone());
+            } else {
+                log::warn!("PAL4 leap preview model JDumy is unavailable");
+            }
             let controller = Pal4PartyController::create(
                 game_context.clone(),
                 input_service.clone(),
                 players.clone(),
                 anims,
                 camera_ctrl.clone(),
+                leap_marker,
             );
             let component = controller
                 .query_interface::<radiance::comdef::IComponent>()

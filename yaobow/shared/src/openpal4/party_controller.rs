@@ -26,6 +26,7 @@ const MOUSE_RIGHT: i32 = 1;
 const SPEED: f32 = 200.;
 const CAMERA_ROTATE_SPEED: f32 = 1.5;
 const FIXED_CAMERA_YAW_SPEED: f32 = 200.;
+const LEAP_MARKER_YAW_SPEED: f32 = 200.;
 const DEADZONE: f32 = 0.1;
 const TURN_RATE: f32 = 14.;
 const ACCEL: f32 = 1200.;
@@ -49,6 +50,7 @@ pub(crate) struct Pal4PartyController {
     entities: [ComRc<IEntity>; 4],
     animations: [ComRc<IPal4ActorAnimationController>; 4],
     camera: ComRc<ICameraControl>,
+    leap_marker: Option<ComRc<IEntity>>,
     locked: Cell<bool>,
     facing: Cell<[f32; 2]>,
     facing_seeded: Cell<bool>,
@@ -64,6 +66,7 @@ impl Pal4PartyController {
         entities: [ComRc<IEntity>; 4],
         animations: [ComRc<IPal4ActorAnimationController>; 4],
         camera: ComRc<ICameraControl>,
+        leap_marker: Option<ComRc<IEntity>>,
     ) -> ComRc<IPal4ActorController> {
         ComRc::from_object(Self {
             game,
@@ -71,6 +74,7 @@ impl Pal4PartyController {
             entities,
             animations,
             camera,
+            leap_marker,
             locked: Cell::new(true),
             facing: Cell::new([0., 1.]),
             facing_seeded: Cell::new(false),
@@ -81,6 +85,22 @@ impl Pal4PartyController {
     fn leader(&self) -> Option<usize> {
         let leader = self.game.current_leader();
         (0..4).contains(&leader).then_some(leader as usize)
+    }
+
+    fn update_leap_marker(&self, target: Option<Vec3>, dt: f32) {
+        let Some(marker) = self.leap_marker.as_ref() else {
+            return;
+        };
+        if let Some(target) = target {
+            marker.set_position(target.x, target.y, target.z);
+            if dt.is_finite() && dt > 0. {
+                marker
+                    .transform()
+                    .borrow_mut()
+                    .rotate_axis_angle_local(&Vec3::UP, (LEAP_MARKER_YAW_SPEED * dt).to_radians());
+            }
+        }
+        marker.set_visible(target.is_some());
     }
 
     fn update_camera(&self, tx: f32, ty: f32, tz: f32, dt: f32) {
@@ -161,7 +181,10 @@ impl IComponentImpl for Pal4PartyController {
     fn on_unloading(&self) {}
 
     fn on_updating(&self, dt: f32) {
-        let Some(leader) = self.leader() else { return };
+        let Some(leader) = self.leader() else {
+            self.update_leap_marker(None, 0.);
+            return;
+        };
         let game = self.game.inner::<Pal4GameContext>();
         if self.locked.get()
             || self.game.menu_input_blocked()
@@ -169,6 +192,7 @@ impl IComponentImpl for Pal4PartyController {
             || self.input.key_pressed(43)
         {
             game.leaps[leader].borrow_mut().cancel_preview();
+            self.update_leap_marker(None, 0.);
             return;
         }
         let entity = &self.entities[leader];
@@ -183,15 +207,21 @@ impl IComponentImpl for Pal4PartyController {
             let matrix = transform.matrix();
             Vec3::normalized(&Vec3::new(matrix[0][2], 0., matrix[2][2]))
         };
-        let leap = game.leaps[leader].borrow_mut().step(
-            game,
-            leader,
-            from,
-            facing,
-            game.field_tick_delta(dt),
-            self.input.key_down(KEY_SPACE),
-            || anim.animation_completed(),
-        );
+        let field_dt = game.field_tick_delta(dt);
+        let (leap, preview) = {
+            let mut leap = game.leaps[leader].borrow_mut();
+            let step = leap.step(
+                game,
+                leader,
+                from,
+                facing,
+                field_dt,
+                self.input.key_down(KEY_SPACE),
+                || anim.animation_completed(),
+            );
+            (step, leap.preview_ground())
+        };
+        self.update_leap_marker(preview, field_dt);
         if !matches!(leap, LeapStep::Walk) {
             self.speed.set(0.);
             let mut position = from;
@@ -436,6 +466,7 @@ mod tests {
             entities.clone(),
             animations.clone(),
             camera,
+            None,
         );
         (controller, animations, entities, game)
     }
