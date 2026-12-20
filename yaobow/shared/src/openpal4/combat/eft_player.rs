@@ -3168,14 +3168,10 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
         return frame;
     }
     if let Some((socket, offset)) = &inst.attachment_socket {
-        let mut frame = socket
+        let frame = socket
             .as_ref()
             .map_or_else(Transform::new, |socket| socket.world_transform());
-        frame
-            .translate_local(offset)
-            .rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2)
-            .scale_local(&inst.parent_scale);
-        return *frame.matrix();
+        return place_socket_effect_frame(frame, offset, &inst.parent_scale);
     }
     let mut frame = inst.root_orientation.map_or_else(
         || {
@@ -3188,6 +3184,14 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
     frame
         .set_position(&inst.anchor_pos)
         .scale_local(&inst.parent_scale);
+    *frame.matrix()
+}
+
+fn place_socket_effect_frame(mut frame: Transform, offset: &Vec3, scale: &Vec3) -> Mat44 {
+    frame
+        .translate_local(offset)
+        .rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2)
+        .scale_local(scale);
     *frame.matrix()
 }
 
@@ -3400,11 +3404,20 @@ fn update_instance_tasks(
     let first_task = message_cursor.unwrap_or(0);
     let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
     if first_task == 0 {
+        let socket_modeling =
+            match &inst.attachment_socket {
+                Some((Some(_), offset)) if parent_frame.is_none() => Some(
+                    place_socket_effect_frame(Transform::new(), offset, &inst.parent_scale),
+                ),
+                _ => None,
+            };
         begin_instance_task_tick(
             inst,
             dt,
             out,
-            parent_frame.map(|(local, _)| local),
+            parent_frame
+                .map(|(local, _)| local)
+                .or(socket_modeling.as_ref()),
             &world_frame,
         );
     }
@@ -8920,6 +8933,42 @@ mod tests {
         );
         assert_eq!(target.x.to_bits(), 0x4b80_0000);
         assert_eq!(target.y, 1.0);
+    }
+
+    #[test]
+    fn socket_parented_camera_target_uses_the_root_modeling_frame() {
+        let camera = EftCamera {
+            look_at: [-6.0, 45.0, -3.0],
+            lock_look_at: true,
+            target_mode: 1,
+            target_name: "T1".into(),
+            ..Default::default()
+        };
+        let mut player = camera_adapter_player(camera, vec![]);
+        let socket = CoreEntity::create("camera socket".into(), true);
+        socket
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(50.0, 5.0, 80.0))
+            .rotate_axis_angle_local(&Vec3::new(0.0, 0.0, 1.0), std::f32::consts::FRAC_PI_2);
+        socket
+            .inner::<CoreEntity>()
+            .update_world_transform(&Transform::new());
+        let target = CoreEntity::create("camera target".into(), false);
+        target
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(110.0, 22.0, 93.0));
+        let root = &mut player.active[0];
+        root.attachment_socket = Some((Some(socket), Vec3::new(0.0, 1.0, 1.0)));
+        root.bound_t1 = Some(target);
+        Rc::make_mut(&mut root.effect).targets.push(EftTarget {
+            name: "T1".into(),
+            position: [8.0, 0.0, 156.0],
+        });
+        player.update(0.0);
+        let local = player.active[0].objects[0].cam_cur_look_at;
+        assert!(Vec3::sub(&local, &Vec3::new(57.0, 3.0, -227.0)).norm() < 1e-4);
     }
 
     #[test]
