@@ -92,7 +92,7 @@ appropriate HTTP status:
 | `GET`  | `/v1/state`                         | Full snapshot: scene/block, leader pos, party HP/MP, money, dialog (text + open + avatar + `choices[]`), `inventory[]`, fps, pause flag, `script_running`, `movie_playing`, current script function, `debug_camera` flag, and `camera_eye` / `camera_target` (world-space camera pose). In PAL4, if a saved camera transform has no explicit aim point, `camera_target` is one unit forward on the live view axis. |
 | `GET`  | `/v1/log/tail?after_seq=N&n=M`      | Ring-buffered log records since `after_seq`. The `dropped` flag warns when records were evicted before the caller polled. |
 | `GET`  | `/v1/screenshot`                    | **Binary `image/png`** of the most recently presented swapchain frame (includes UI). Response carries `X-Screenshot-Width` / `X-Screenshot-Height` headers. Returns **501** when no frame has been presented yet, when the swapchain format is unsupported, or in headless builds without a presentable surface. |
-| `GET`  | `/v1/scene/triggers`                | EVF event triggers for the currently loaded block: `{name, function, center, half_size, shape}`. `shape` is `"box"` (8 vertices), `"plane"` (4 vertices), or `"other"` — `"other"` triggers are skipped by the live engine but still surfaced here for inspection. |
+| `GET`  | `/v1/scene/triggers`                | EVF event records for the currently loaded block: `{name, function, center, half_size, shape}`. `shape` is `"box"` (8 vertices), `"plane"` (4 vertices), or `"other"`; this describes the vertex list, not whether the engine registers the record's collision mesh. |
 | `GET`  | `/v1/scene/objects`                 | GOB objects + NPCs for the current block. Each object carries `{name, kind, position, visible, active, research_function}`; each NPC carries `{name, position, visible}`. `position` reflects live world-space (post script teleports), not load-time values. `active` is native activation (what `giGetVisibleObject` reads), independent of rendering visibility; a hidden flag can be active. |
 | `GET`  | `/v1/script/globals?start=N&limit=M`| Window over the AngelScript shared-globals array (story-plot flags). Response is `{len, start, globals}`. `len` is the full underlying array size; clients diff `globals[]` between actions to detect plot progression. |
 | `GET`  | `/v1/script/trace/drain?after_seq=N&n=M` | Drain buffered VM execution-trace events with `seq > after_seq`. Capped at `n` per call (default 1024). Response is `{next_seq, dropped, capturing, events}`; see the **Trace** section below for the event reference. Streamed via repeated drains using the returned `next_seq` cursor. |
@@ -285,6 +285,7 @@ $ curl -s http://127.0.0.1:8765/v1/state | jq
     "block": "q01_01",
     "leader": 0,
     "leader_pos": [12.34, 0.0, -45.6],
+    "leap_zone_contact": false,
     "party": [
       { "slot": 0, "level": 1, "hp": 0, "max_hp": 0, "mp": 0, "max_mp": 0, "in_team": true },
       …

@@ -4781,14 +4781,28 @@ The retail factory table (`0x005b63f0`) distinguishes ordinary EVFs:
   leap controller's `0x00422f70` query and attempts its update only when
   the query returns zero. Controlled execution confirms that contact
   admits the attempt, and that either `+0x78` or `+0x84` also admits it
-  after leaving the zone. Admission does not launch a jump: the controller
+  after leaving the zone. `giAlwaysJump` (`0x005d49f0`) writes its low
+  argument byte to the current leader's `+0x110`, which is leap-subobject
+  `+0x84`; it does not write the volume-contact field. Admission does not
+  launch a jump: the controller
   has a separate input/preview branch and tests landing ground with
   100-unit rise/drop bounds at `0x004225eb` before the takeoff branch
   records its origin. The airborne fall branch prepares the current
   scene's `danger` script (`0x00422bd2`–`0x00422c73`), which M03,
   M10, and M14 ship. M03/1's `leaping_area0` is a fixture. The volume
-  itself is not a script trigger; the leap controller and hint are not
-  yet modeled.
+  itself is not a script trigger.
+
+OpenPAL4 registers class-2 atomic geometry in the same ordered movement
+scan as classes 0, 1, and 3. Contact and exit update the selected leader's
+leap-volume latch without blocking movement or queuing a scene callback.
+Removing a volume does not synthesize exit. The state is exposed as
+`leap_zone_contact` for contact replays; the jump hint, takeoff/landing
+controller, and script override are not yet modeled.
+
+In a live M03/1 replay the latch was clear at `(1576,-23,2400)`,
+set at `(1576,-23,2205)` and `(1579,-22,2203)`, and cleared on return
+to the outside point. No scene script started. This isolates contact
+and exit, not the airborne trajectory.
 
 OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1.
 They scan in registration order with class 3. In retail, the class-1

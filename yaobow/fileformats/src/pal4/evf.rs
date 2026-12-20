@@ -35,7 +35,7 @@ pub struct EvfEvent {
 
     pub unknown4: u32,
     pub unknown5: u32,
-    #[br(args(matches!(event_class, 0 | 1 | 4)))]
+    #[br(args(matches!(event_class, 0..=2 | 4)))]
     pub chunk: EvfClump,
 }
 
@@ -57,7 +57,7 @@ impl EvfEvent {
     }
 
     pub fn movement_mesh(&self) -> anyhow::Result<Option<EvfAtomicMesh>> {
-        if !matches!(self.event_class, 0 | 1) {
+        if !matches!(self.event_class, 0..=2) {
             return Ok(None);
         }
         self.atomic_mesh().map(Some)

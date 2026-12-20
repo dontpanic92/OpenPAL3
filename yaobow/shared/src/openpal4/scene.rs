@@ -617,10 +617,10 @@ fn register_movement_evf(
                 .all(|v| [v.x, v.y, v.z].into_iter().all(f32::is_finite)),
             "invalid EVF vertex"
         );
-        let kind = if event.is_script_trigger() {
-            MovementEvfKind::Script
-        } else {
-            MovementEvfKind::Barrier
+        let kind = match event.event_class {
+            1 => MovementEvfKind::Script,
+            2 => MovementEvfKind::LeapZone,
+            _ => MovementEvfKind::Barrier,
         };
         game.attach_movement_evf(id, kind, vertices, indices);
         Ok(())
@@ -3225,6 +3225,47 @@ mod tests {
         assert_eq!(game.take_pending_event(), None);
         game.detach_movement_evf(0);
         assert_eq!(game.resolve_movement_step(0, from, step).x, step.x);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m03_leap_volume_latches_leader_contact_without_blocking() {
+        use common::store_ext::StoreExt2;
+        use fileformats::binrw::BinRead;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let bytes = packfs::init_virtual_fs(&root, None)
+            .read_to_end("/gamedata/scenedata/M03/1/1.evf")
+            .unwrap();
+        let events = EvfFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let zone = events
+            .events
+            .iter()
+            .find(|event| event.name.to_string().unwrap() == "leaping_area0")
+            .unwrap();
+        assert_eq!(zone.event_class, 2);
+        let mesh = zone.movement_mesh().unwrap().unwrap();
+        let vertices = CameraCollision::evf_world_vertices(&mesh).unwrap();
+        let [a, b, c] = mesh.geometry.triangles[0]
+            .index
+            .map(|index| vertices[usize::from(index)]);
+        let center = Vec3::scalar_mul(1. / 3., &Vec3::add(&Vec3::add(&a, &b), &c));
+        let under_probe = Vec3::new(center.x, center.y - 30., center.z);
+        let outside = Vec3::add(&under_probe, &Vec3::new(0., 200., 0.));
+        let step = Vec3::new(1., 0., 0.);
+
+        let context = Pal4GameContext::create(CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        register_movement_evf(game, 0, zone, None);
+        game.resolve_movement_step(2, outside, step);
+        assert!(!game.leap_zone_contact(2));
+        assert_eq!(game.resolve_movement_step(2, under_probe, step).x, step.x);
+        assert!(game.leap_zone_contact(2));
+        assert!(!game.leap_zone_contact(0));
+        assert_eq!(game.take_pending_event(), None);
+        game.resolve_movement_step(2, outside, step);
+        assert!(!game.leap_zone_contact(2));
     }
 
     #[test]

@@ -504,6 +504,9 @@ pub struct StateSnapshot {
     /// Current camera look-at target `[x, y, z]` in world space.
     #[serde(default)]
     pub camera_target: [f32; 3],
+    /// PAL4 leader's last leap-volume contact/exit result; not a takeoff signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leap_zone_contact: Option<bool>,
 }
 
 /// One inventory line item in [`StateSnapshot::inventory`].

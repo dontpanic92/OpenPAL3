@@ -30,6 +30,7 @@ pub struct Pal4GameContext {
     movement_evfs: RefCell<Vec<MovementEvf>>,
     pending_event: Cell<Option<usize>>,
     ignore_static_walls: Cell<bool>,
+    leap_zone_contact: [Cell<bool>; 4],
     camera_collision: RefCell<CameraCollision>,
     follow_camera_collision: RefCell<FollowCameraCollision>,
     camera_tick_delta: Cell<Option<f32>>,
@@ -40,6 +41,7 @@ pub(super) enum MovementEvfKind {
     Barrier,
     Script,
     WallBypass,
+    LeapZone,
 }
 
 struct MovementEvf {
@@ -62,6 +64,7 @@ impl Pal4GameContext {
             movement_evfs: RefCell::new(Vec::new()),
             pending_event: Cell::new(None),
             ignore_static_walls: Cell::new(false),
+            leap_zone_contact: Default::default(),
             camera_collision: RefCell::new(CameraCollision::default()),
             follow_camera_collision: RefCell::new(FollowCameraCollision::default()),
             camera_tick_delta: Cell::new(None),
@@ -123,6 +126,11 @@ impl Pal4GameContext {
         self.pending_event.take()
     }
 
+    #[cfg(any(feature = "agent", test))]
+    pub(super) fn leap_zone_contact(&self, leader: usize) -> bool {
+        self.leap_zone_contact[leader].get()
+    }
+
     pub(super) fn detach_movement_evf(&self, id: usize) {
         self.movement_evfs
             .borrow_mut()
@@ -168,7 +176,7 @@ impl Pal4GameContext {
         });
     }
 
-    fn resolve_movement_evfs(&self, from: Vec3, step: Vec3, diameter: f32) -> Vec3 {
+    fn resolve_movement_evfs(&self, leader: usize, from: Vec3, step: Vec3, diameter: f32) -> Vec3 {
         let centers = movement_probe_centers(from, diameter);
         let feet_ray = Vec3::new(0., -2.5 * MOVEMENT_PROBE_RADIUS, 0.);
         let mut resolved = step;
@@ -206,6 +214,9 @@ impl Pal4GameContext {
                 MovementEvfKind::WallBypass if contacting || was_contacting => {
                     self.ignore_static_walls.set(contacting);
                 }
+                MovementEvfKind::LeapZone if contacting || was_contacting => {
+                    self.leap_zone_contact[leader].set(contacting);
+                }
                 _ => {}
             }
         }
@@ -227,7 +238,7 @@ impl Pal4GameContext {
         if wall_responded || !valid_diameter {
             return resolved;
         }
-        self.resolve_movement_evfs(from, resolved, diameter)
+        self.resolve_movement_evfs(leader, from, resolved, diameter)
     }
 
     pub(super) fn movement_ground(&self, leader: usize, point: Vec3) -> Option<f32> {
@@ -473,9 +484,10 @@ impl IPal4GameContextImpl for Pal4GameContext {
 
     fn check_event_triggers(&self, ox: f32, oy: f32, oz: f32, mx: f32, my: f32, mz: f32) {
         let origin = Vec3::new(ox, oy, oz);
-        let diameter = self.player_diameters.get()[self.current_leader.get()];
+        let leader = self.current_leader.get();
+        let diameter = self.player_diameters.get()[leader];
         if diameter.is_finite() && diameter > 0. {
-            self.resolve_movement_evfs(origin, Vec3::new(mx, my, mz), diameter);
+            self.resolve_movement_evfs(leader, origin, Vec3::new(mx, my, mz), diameter);
         }
     }
 }

@@ -904,6 +904,10 @@ impl OpenPAL4Director {
         };
 
         let leader_pos = app.leader_pos();
+        let leap_zone_contact = app.scene.borrow().game_context.as_ref().map(|game| {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .leap_zone_contact(app.leader())
+        });
         let (camera_eye, camera_target) = app.camera_transform().map_or_else(
             || ([0.; 3], [0.; 3]),
             |transform| {
@@ -977,6 +981,7 @@ impl OpenPAL4Director {
             menu_tab: app.session().menu_tab(),
             camera_eye,
             camera_target,
+            leap_zone_contact,
             ..Default::default()
         }
     }
@@ -998,11 +1003,8 @@ impl AgentResponseExt for AgentResponse {
     }
 }
 
-/// Compute a `(center, half_size)` bounding pair for an EVF event's
-/// trigger volume by AABB-ing the vertex centers. Mirrors the engine's
-/// own "skip if not 4 or 8 vertices" rule for ray-caster construction
-/// (the bounds are still returned even for `other` shapes so an agent
-/// can see the raw data — it just won't be collidable).
+/// Bound the authored EVF vertex centers for inspection. These bounds
+/// need not match the transformed collision mesh.
 #[cfg(feature = "agent")]
 fn trigger_bounds(event: &fileformats::pal4::evf::EvfEvent) -> ([f32; 3], [f32; 3]) {
     if event.vertices.is_empty() {
