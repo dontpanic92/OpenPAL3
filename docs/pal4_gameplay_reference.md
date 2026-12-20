@@ -8632,6 +8632,24 @@ predicate fixtures covered both latch and base-action values, each
 occupied slot, and an empty handle list. The remaining handle lifetime
 and per-target callbacks are not modeled by this cue filter.
 
+The base animation check (`0x00555ae0`) is not an elapsed timer. It
+accepts a different current clip name (case-insensitive), or a positive
+native animator status for the same clip (`0x0052b980` → `0x00668ea0`).
+The animation update writes status 0 on ordinary advancement and 1 at
+the end boundary (`0x0066834b`, `0x00668361`, `0x00668386`). A numbered
+slot counts only while its handle is in the manager's registered map
+(`0x006392e0`). Smooth stop removes that registration (`0x00639c2b`)
+before moving the visual tail into the drain collection (`0x00639c30`).
+
+The magic and stunt attach-cast callbacks clear the latch on entry
+(`0x00558ba6`, `0x0055b636`). The `hook_area` branches attach both
+`cbCast` and `cbTarget` metadata to a live cast root (magic
+`0x00558c4d`, `0x00558ca7`). If that root fails to start, those
+branches set the latch and invoke the area impact handler immediately
+(`0x00558d28`, `0x0055b7bc`), rather than waiting for a nonexistent
+play-end. The per-target branches have their own fallback writes; the
+shared latch is not a count of unfinished cast roots.
+
 The stunt vtable also uses `0x00558a40` for completion. Basic attack,
 magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared
 handler at `0x00556170`. `efN` starts an attachment from the event
