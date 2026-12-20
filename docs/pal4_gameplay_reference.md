@@ -10591,6 +10591,12 @@ registration (`0x0055c640`, `0x0055c650`, `0x0055c6ff`; group
 `0x0055c7fa`, `0x0055c80b`, `0x0055c90c`). Yaobow presents the
 skill outcomes before registering that target's `EFF14`, using the
 original target ID even if the skill has already promoted a reserve.
+The attached skill dispatcher likewise keeps its original target across
+each callback and follows `ATTACHED_SKILL` without resolving the roster
+slot again (`0x00589700..0x0058977b`). For stock group item `3087`, a
+lethal `7287` hit can promote a reserve before `17078` plays
+`H_482_X01.2`. The cue uses the defeated actor's frame, not the
+replacement's, and still precedes that target's `EFF14` registration.
 
 Offensive item completion also checks the nested `UsePropertyTask`
 handle (`0x0055c590`, `0x0055dacd`, `0x0055e3d9`). A single-target

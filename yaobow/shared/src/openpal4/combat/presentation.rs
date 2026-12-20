@@ -8852,6 +8852,83 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_offensive_item_keeps_the_ef1_target_after_reserve_promotion() {
+        use super::super::{
+            catalog::MonsterDefinition,
+            state::{BattlePhase, CombatCommand},
+        };
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let vfs = MiniFs::new(false).mount(
+            "/gamedata/database",
+            packfs::cpk::CpkFs::new(data.join("gamedata/database.cpk")).unwrap(),
+        );
+        let gameplay = Rc::new(GameplayCatalog::load(&vfs).unwrap());
+        let mut catalog = CombatCatalog::load(&vfs).unwrap();
+        let def = MonsterDefinition {
+            id: 101,
+            model: "101".into(),
+            ..Default::default()
+        };
+        catalog.monsters.insert(def.id, def.clone());
+        let mut caster = Combatant::from_monster(0, 0, &def, 0.0);
+        caster.side = CombatSide::Player;
+        caster.atb_progress = 1.0;
+        let mut target = Combatant::from_monster(1, 0, &def, 0.0);
+        target.hp = 1;
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay,
+            Rc::new(catalog),
+            vec![caster, target],
+            Default::default(),
+        );
+        sim.reserve_enemies.push_back(def.id);
+        sim.enable_timed_actions();
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        let outgoing = Vec3::new(27.0, 18.0, -93.0);
+        pres.actors[&1]
+            .entity
+            .transform()
+            .borrow_mut()
+            .set_position(&outgoing);
+        sim.submit_command(
+            0,
+            CombatCommand::Item {
+                item_id: 3087,
+                target: CombatTarget::AllEnemies,
+            },
+        )
+        .unwrap();
+        let events = sim.apply_timed_item_impact(0);
+        assert!(sim.combatant(1).is_none(), "{events:?}");
+        assert!(sim.combatant(2).unwrap().alive());
+        let order: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                CombatEvent::ReserveEnemyEntered { replaced_id: 1, .. } => Some("reserve"),
+                CombatEvent::SkillTargetEffect {
+                    target: 1,
+                    skill_id: 17078,
+                } => Some("EF1"),
+                CombatEvent::ItemTargetEffect { target: 1, .. } => Some("EFF14"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, ["reserve", "EF1", "EFF14"]);
+        pres.on_events(&events, &sim, &sim.catalog);
+        let frame = pres.eft_player.effect_root_frame("H_482_X01.2").unwrap();
+        assert_eq!(
+            [frame[0][3], frame[1][3], frame[2][3]],
+            [outgoing.x, 2.0, outgoing.z]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn offensive_items_wait_for_their_clock_then_the_exact_target_effect() {
         use super::super::{
             catalog::{CombatPropertyVfx, MonsterDefinition},

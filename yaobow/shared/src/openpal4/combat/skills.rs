@@ -1144,7 +1144,10 @@ fn execute_single_skill(
         // 0x5803c0 calls the target's attachment adapter with EF1/BIND1 and discards the handle.
         9132 => {
             for &target in targets {
-                if sim.combatant(target).is_some() {
+                // Native 0x58972c keeps the same target across callbacks, even after a reserve enters.
+                if sim.combatant(target).is_some()
+                    || sim.defeated_monsters.iter().any(|actor| actor.id == target)
+                {
                     events.push(CombatEvent::SkillTargetEffect { target, skill_id });
                 }
             }
