@@ -6037,10 +6037,13 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   `1` and waits for queue completion when the low byte of `sync` is nonzero.
 - **`giCameraRunSingle(string, bool)` (`0x005e39a0`):** a missing named
   record returns `0` before changing the playback queue (`0x005e39d0`–
-  `0x005e39db`, `0x005e3afa`). A found record returns `1`
-  (`0x005e3ae5`), even if it completes immediately. The continuation
-  uses the sync argument's low byte (`0x007dbc50`–`0x007dbc58`)
-  and waits when that byte is nonzero (`0x007dbd00`–`0x007dbd12`).
+  `0x005e39db`, `0x005e3afa`). A found record returns `1` and arms one
+  camera-data task in wait mode 3 (`0x005e39e4`, `0x005e3a95`–
+  `0x005e3ab0`), with no predecessor. Even an instant record publishes
+  its pose on the first camera scan, finishes on the next, and is
+  counted on the following scan. The continuation uses the sync
+  argument's low byte (`0x007dbc50`–`0x007dbc58`) and waits when that
+  byte is nonzero (`0x007dbd00`–`0x007dbd12`).
 - **Camera waits:** the single, circle, and explicit `giCameraWait`
   continuations all poll the same queue-complete byte at `cam + 0x1c`
   (`0x005e3b26`, `0x005e3d56`, `0x005e3e8f`). Replacing a shot while

@@ -132,14 +132,14 @@ pub(super) fn camera_run_single(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
         return Pal4FunctionState::Completed;
     };
 
-    let Some(running) = vm.vm_context.start_camera_run(&name) else {
+    if !vm.vm_context.start_camera_run(&name) {
         vm.set_ret_value(0);
         return Pal4FunctionState::Completed;
-    };
+    }
 
     vm.set_ret_value(1);
 
-    if sync & 0xff != 0 && running {
+    if sync & 0xff != 0 {
         wait_for_camera_playback(vm.vm_context())
     } else {
         Pal4FunctionState::Completed
