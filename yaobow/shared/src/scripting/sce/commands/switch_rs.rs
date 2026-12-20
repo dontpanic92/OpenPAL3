@@ -20,6 +20,7 @@ enum SwitchAction {
     Handbook,
     Appraisal,
     Skiing,
+    Encampment,
     GameOver,
     WorldMap,
     Unsupported,
@@ -36,6 +37,8 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::Appraisal
     } else if game == GameType::PAL3 && mode == 11 {
         SwitchAction::Skiing
+    } else if game == GameType::PAL3 && mode == 10 {
+        SwitchAction::Encampment
     } else if game == GameType::PAL3A && mode == 17 {
         SwitchAction::Handbook
     } else if game.is_pal3_family() && mode == 15 {
@@ -76,7 +79,7 @@ impl SceCommandSwitchRs {
                 renderer.set_game_over(true);
                 true
             }
-            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::WorldMap | SwitchAction::Unsupported => false,
+            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Unsupported => false,
         }
     }
 }
@@ -112,6 +115,10 @@ impl SceCommand for SceCommandSwitchRs {
             }
             return true;
         }
+        if action(game, mode) == SwitchAction::Encampment {
+            state.request_encampment(0);
+            return true;
+        }
         if action(game, mode) == SwitchAction::Adventure {
             state.close_world_map();
         }
@@ -141,6 +148,8 @@ mod tests {
         assert_eq!(action(GameType::PAL3, 5), SwitchAction::Sword);
         assert_eq!(action(GameType::PAL3, 8), SwitchAction::Appraisal);
         assert_eq!(action(GameType::PAL3, 11), SwitchAction::Skiing);
+        assert_eq!(action(GameType::PAL3, 10), SwitchAction::Encampment);
+        assert_eq!(action(GameType::PAL3A, 10), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3, 15), SwitchAction::GameOver);
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);

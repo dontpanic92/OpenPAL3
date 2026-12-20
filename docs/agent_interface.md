@@ -689,7 +689,8 @@ status menu. PAL3 stretches the artwork vertically; PAL3A centers its native
 existing handbook page; its native `UI/SubGame/JusticeBook` artwork is used,
 without exposing a PAL3A toolbar tab. PAL3 modes 8 and 11 route to the existing
 Appraisal and Skiing minigames (without queuing a script wait). Mode 13 opens
-the world map in both titles. Other native modes are still unsupported and
+the world map in both titles. PAL3 mode 10 opens Encampment without adding an
+opcode 106 script wait. Other native modes are still unsupported and
 reported explicitly.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
