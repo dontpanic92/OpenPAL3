@@ -909,7 +909,7 @@ pub enum CombatEvent {
     ItemStarted {
         actor: CombatantId,
         item_id: i32,
-        target: CombatTarget,
+        anchor: CombatantId,
     },
     ItemTargetImpact {
         actor: CombatantId,

@@ -8801,9 +8801,16 @@ registration filters by effect and selected actor, stores the exact
 handle, and matches it in the completion callbacks
 (`0x0055e460..0x0055e5c8`, `0x0055e60b..0x0055e6c5`,
 `0x0055e713..0x0055e747`). Yaobow likewise waits on the selected
-target's effect instance when registered. Group commands currently
-use the first admitted target for that owner; native selection of the
-group's anchor remains to verify.
+target's effect instance when registered. Manual group-item commands
+carry an anchor independent of the live impact roster: all-allies
+stores the caster, while all-enemies stores the opposing roster
+iterator's current first entry, with no per-target life or Conceal
+filter at this step (`0x0057bcd0`, `0x0057bd05`, `0x0057bd36..0x0057bdd1`).
+The command forwards that actor through `0x0057b84f` / `0x00566460` to
+the item task (`0x00569cc2`, `0x00569d59`), which uses it to select
+the `EFF14` callback and, for throws, the projectile destination.
+The native AI item pipeline instead passes its selected candidate
+(`0x0056185e`, `0x00561897`); Yaobow's AI does not yet issue item commands.
 
 Offensive item completion also checks the nested `UsePropertyTask`
 handle (`0x0055c590`, `0x0055dacd`, `0x0055e3d9`). A single-target

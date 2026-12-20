@@ -2699,16 +2699,38 @@ impl BattleSimulation {
             skill: prop.skill_id,
         };
         if self.timed_actions && !self.config.quick_combat {
+            let anchor = self
+                .item_action_anchor(actor_id, side, target)
+                .ok_or_else(|| anyhow::anyhow!("item {item_id} has no opposing roster anchor"))?;
             self.pending_item = Some(impact);
             events.push(CombatEvent::ItemStarted {
                 actor: actor_id,
                 item_id,
-                target,
+                anchor,
             });
         } else {
             self.apply_item_impact(impact, false, events);
         }
         Ok(())
+    }
+
+    fn item_action_anchor(
+        &self,
+        actor: CombatantId,
+        side: CombatSide,
+        target: CombatTarget,
+    ) -> Option<CombatantId> {
+        // The player confirmation handler (0x57bcd0) anchors all-allies on
+        // the user and all-enemies on the first opposing roster entry.
+        match target {
+            CombatTarget::SelfOnly | CombatTarget::AllAllies => Some(actor),
+            CombatTarget::Single(id) => Some(id),
+            CombatTarget::AllEnemies => self
+                .combatants
+                .iter()
+                .find(|candidate| candidate.side != side && self.is_on_field(candidate))
+                .map(|candidate| candidate.id),
+        }
     }
 
     pub(super) fn apply_timed_item_impact(&mut self, actor: CombatantId) -> Vec<CombatEvent> {
@@ -5342,6 +5364,39 @@ mod tests {
             .unwrap();
         assert!(!sim.combatant(2).unwrap().has_status(StatusKind::Sleep));
         assert_eq!(sim.combatant(3).unwrap().hp, 500, "Conceal skips item");
+    }
+
+    #[test]
+    fn group_item_anchor_is_the_caster_or_first_opposing_roster_entry() {
+        let ally = make_combatant(0, CombatSide::Player, 50, 100, 20);
+        let caster = make_combatant(1, CombatSide::Player, 50, 100, 20);
+        let mut departed = make_combatant(2, CombatSide::Enemy, 50, 100, 20);
+        departed.fled = true;
+        let mut vip = make_combatant(3, CombatSide::Enemy, 50, 100, 20);
+        vip.monster_id = Some(60);
+        vip.hp = 0;
+        let opponent = make_combatant(4, CombatSide::Enemy, 50, 100, 20);
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![ally, caster, departed, vip, opponent],
+            BattleConfig {
+                vip_monster_id: Some(60),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            sim.item_action_anchor(1, CombatSide::Player, CombatTarget::AllAllies),
+            Some(1)
+        );
+        assert_eq!(
+            sim.item_action_anchor(1, CombatSide::Player, CombatTarget::AllEnemies),
+            Some(3)
+        );
+        assert_eq!(
+            sim.action_targets(1, CombatTarget::AllEnemies).next(&sim),
+            Some(4)
+        );
     }
 
     #[test]

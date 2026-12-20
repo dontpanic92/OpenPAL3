@@ -1841,7 +1841,7 @@ impl CombatPresentation {
                 CombatEvent::ItemStarted {
                     actor,
                     item_id,
-                    target,
+                    anchor,
                 } => {
                     let id = self.allocate_eft_action_id();
                     let owner = self.amf_eft_owner(Some(id));
@@ -1879,8 +1879,7 @@ impl CombatPresentation {
                         Some(clock),
                     );
                     if let Some(playback) = self.timed_cast.as_mut() {
-                        playback.item_target =
-                            sim.cast_root_targets(*actor, *target, 5).first().copied();
+                        playback.item_target = Some(*anchor);
                     }
                     self.play_sfx_first(&["WA09", "WA10"]);
                     if let Some(item) = item {
