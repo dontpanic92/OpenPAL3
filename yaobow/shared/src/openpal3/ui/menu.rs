@@ -40,6 +40,7 @@ pub(super) struct Menu {
     magic_category: i32,
     magic_index: i32,
     sword_element: usize,
+    sword_positive: bool,
     sword_skill_hidden: bool,
     sword_page: i32,
     book_category: usize,
@@ -79,7 +80,8 @@ impl Default for Menu {
             arrow_time: -1,
             magic_category: 0,
             magic_index: 0,
-            sword_element: 0,
+            sword_element: 3,
+            sword_positive: true,
             sword_skill_hidden: false,
             sword_page: 0,
             book_category: 0,
@@ -171,6 +173,7 @@ impl Menu {
         self.magic_first = 0;
         self.sword_skill_hidden = false;
         self.sword_page = 0;
+        self.sword_positive = true;
         self.cancel_item();
     }
 
@@ -1440,6 +1443,8 @@ impl Menu {
             ("SwordFrame", 260., 2., 256., 534.),
             ("UnLongjingshi", 672., 48., 112., 112.),
             ("wulingControl", 690., 131., 105., 388.),
+            ("EquipFlag", 162., 76., 120., 31.),
+            ("PurgeFlag", 502., 76., 120., 31.),
         ] {
             c.blit(&format!("{ROOT}Sword/{name}.tga"), x, y, w, h);
         }
@@ -1457,21 +1462,38 @@ impl Menu {
         .iter()
         .enumerate()
         {
-            for side in 0..2 {
+            if game.sword_cultivation(i as i32, 0) {
                 c.blit(
-                    &format!(
-                        "{ROOT}Sword/WuLingBtn/{element}{}.tga",
-                        if side == 0 { "_lunar0" } else { "_Positive0" }
-                    ),
-                    if side == 0 { 694. } else { 730. },
-                    y + f64::from(side),
+                    &format!("{ROOT}Sword/WuLingBtn/{element}_perfect.tga"),
+                    694.,
+                    *y,
                     43.,
                     51.,
                 );
+            } else {
+                for (field, side) in [(2, 0), (1, 1)] {
+                    let selected = game.sword_cultivation(i as i32, field);
+                    if selected { continue; }
+                    c.blit(
+                        &format!(
+                            "{ROOT}Sword/WuLingBtn/{element}{}.tga",
+                            if side == 0 { "_lunar0" } else { "_Positive0" }
+                        ),
+                        if side == 0 { 694. } else { 730. },
+                        y + f64::from(side),
+                        43.,
+                        51.,
+                    );
+                }
             }
             if self.button(440 + i as i32, p.over(690., *y, 88., 51.), p) {
                 self.sword_element = i;
             }
+        }
+        let mode = if self.sword_positive { "Lunar" } else { "Positive" };
+        c.blit(&format!("{ROOT}Sword/{mode}0.tga"), 291., 466., 200., 60.);
+        if self.button(451, p.over(291., 466., 200., 60.), p) {
+            self.sword_positive = !self.sword_positive;
         }
         c.blit(
             &format!(
@@ -1484,7 +1506,6 @@ impl Menu {
             32.,
         );
         c.menu_text(280., 456., "净化与五灵养成", false);
-        c.menu_text(280., 480., "尚未接入", false);
         if !self.feedback.is_empty() {
             c.menu_text(269., 524., &self.feedback, true);
         }

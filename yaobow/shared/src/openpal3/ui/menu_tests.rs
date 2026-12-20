@@ -934,6 +934,42 @@ fn pal3_sword_skill_page_progression_advances_only_after_native_click() {
 }
 
 #[test]
+fn pal3_sword_native_flags_and_positive_lunar_mode() {
+    let native = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu { tab: 5, ..Menu::default() };
+    let art = |name: &str, rect: [f32; 4]| native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+        if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect));
+    let frame = |menu: &mut Menu, press, release, down| menu.paint(&c, &native.game,
+        Pointer { x: 350., y: 480., press, release, down });
+    assert_eq!(menu.sword_element, 3);
+    assert!(menu.sword_positive);
+    frame(&mut menu, false, false, false);
+    assert!(art("ui/GameMainUI/Sword/EquipFlag.tga", [162., 76., 282., 107.]));
+    assert!(art("ui/GameMainUI/Sword/PurgeFlag.tga", [502., 76., 622., 107.]));
+    assert!(art("ui/GameMainUI/Sword/Lunar0.tga", [291., 466., 491., 526.]));
+    frame(&mut menu, true, false, true);
+    frame(&mut menu, false, true, false);
+    assert!(!menu.sword_positive);
+    native.recorder.calls.borrow_mut().clear();
+    frame(&mut menu, false, false, false);
+    assert!(art("ui/GameMainUI/Sword/Positive0.tga", [291., 466., 491., 526.]));
+    native.state.borrow_mut().record_sword_cultivation(0, true);
+    native.recorder.calls.borrow_mut().clear();
+    frame(&mut menu, false, false, false);
+    assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == sprite_id("ui/GameMainUI/Sword/WuLingBtn/shui_Positive0.tga"))));
+    native.state.borrow_mut().confirm_sword_cultivation(0);
+    native.recorder.calls.borrow_mut().clear();
+    frame(&mut menu, false, false, false);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == sprite_id("ui/GameMainUI/Sword/WuLingBtn/shui_perfect.tga"))));
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
 fn shipped_pal3_family_game_over_artwork_exists() {
     use mini_fs::StoreExt;
@@ -1039,6 +1075,21 @@ fn shipped_pal3_sword_skill_button_art_is_in_the_native_atlas() {
     let names: Vec<_> = manifest.iter().filter(|(_, entry)| entry.name.to_ascii_lowercase().contains("yjfx"))
         .map(|(_, entry)| entry.name.clone()).collect();
     assert!(names.iter().any(|name| name.to_ascii_lowercase().ends_with("yjfx0.tga")), "{names:?}");
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_sword_flags_and_mode_art_is_in_the_native_atlas() {
+    use common::store_ext::StoreExt2;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let bytes = vfs.read_to_end(crate::openpal3::ui_atlas::Pal3UiAtlas::manifest_path(
+        crate::openpal3::ui_atlas::AtlasManifest::Tli,
+    )).unwrap();
+    let manifest = crate::openpal3::loaders::tli::TliDict::parse(&bytes);
+    for name in ["EquipFlag.tga", "PurgeFlag.tga", "Positive0.tga", "Lunar0.tga", "WuLingBtn/shui_perfect.tga"] {
+        let path = format!("ui/GameMainUI/Sword/{name}");
+        assert!(manifest.get(&path).is_some(), "{path}");
+    }
 }
 
 #[test]

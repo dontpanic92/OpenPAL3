@@ -254,6 +254,8 @@ pub struct PersistentState {
     #[serde(default)]
     sword_pages: [bool; 2],
     #[serde(default)]
+    sword_cultivation: [[bool; 3]; 5],
+    #[serde(default)]
     composition_skills: [[bool; 8]; 5],
     #[serde(
         default,
@@ -347,6 +349,7 @@ impl PersistentState {
             menu_features: MenuFeatures::default(),
             sword_skill: false,
             sword_pages: [false; 2],
+            sword_cultivation: [[false; 3]; 5],
             composition_skills: [[false; 8]; 5],
             big_map_options: Vec::new(),
             big_map_flags: Vec::new(),
@@ -607,6 +610,34 @@ impl PersistentState {
 
     pub fn set_sword_skill(&mut self, enabled: bool) {
         self.sword_skill = enabled;
+    }
+
+    pub fn sword_cultivation(&self, element: i32, field: i32) -> bool {
+        usize::try_from(element).ok().zip(usize::try_from(field).ok())
+            .and_then(|(element, field)| self.sword_cultivation.get(element)?.get(field).copied())
+            .unwrap_or(false)
+    }
+
+    pub fn record_sword_cultivation(&mut self, element: i32, positive: bool) -> bool {
+        let Ok(element) = usize::try_from(element) else { return false };
+        let Some(flags) = self.sword_cultivation.get_mut(element) else { return false };
+        flags[if positive { 1 } else { 2 }] = true;
+        true
+    }
+
+    pub fn confirm_sword_cultivation(&mut self, element: i32) -> bool {
+        let Ok(element) = usize::try_from(element) else { return false };
+        let Some(flags) = self.sword_cultivation.get_mut(element) else { return false };
+        if !flags[1] && !flags[2] { return false; }
+        flags[0] = true;
+        true
+    }
+
+    pub fn fail_sword_cultivation(&mut self, element: i32) -> bool {
+        let Ok(element) = usize::try_from(element) else { return false };
+        let Some(flags) = self.sword_cultivation.get_mut(element) else { return false };
+        flags[0] = false;
+        true
     }
 
     pub fn composition_skill(&self, role: i32, category: i32) -> bool {
@@ -1390,6 +1421,33 @@ mod gameplay_tests {
         let restored: PersistentState =
             serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert!(restored.sword_skill());
+    }
+
+    #[test]
+    fn sword_cultivation_flags_roundtrip_and_confirm_native_side_progress() {
+        let mut state = PersistentState::new("test".into());
+        assert!(!state.sword_cultivation(0, 0));
+        assert!(!state.record_sword_cultivation(5, true));
+        assert!(!state.confirm_sword_cultivation(0));
+        assert!(state.record_sword_cultivation(0, true));
+        assert!(state.sword_cultivation(0, 1));
+        assert!(!state.sword_cultivation(0, 2));
+        assert!(state.confirm_sword_cultivation(0));
+        assert!(state.sword_cultivation(0, 0));
+        assert!(state.record_sword_cultivation(4, false));
+        assert!(state.sword_cultivation(4, 2));
+        assert!(!state.sword_cultivation(4, 0));
+        assert!(state.fail_sword_cultivation(0));
+        assert!(!state.sword_cultivation(0, 0));
+        assert!(state.sword_cultivation(0, 1));
+        assert!(state.confirm_sword_cultivation(0));
+        let mut old = serde_json::to_value(&state).unwrap();
+        old.as_object_mut().unwrap().remove("sword_cultivation");
+        assert!(!serde_json::from_value::<PersistentState>(old).unwrap().sword_cultivation(0, 1));
+        let restored: PersistentState = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert!(restored.sword_cultivation(0, 0));
+        assert!(restored.sword_cultivation(0, 1));
+        assert!(restored.sword_cultivation(4, 2));
     }
 
     #[test]
