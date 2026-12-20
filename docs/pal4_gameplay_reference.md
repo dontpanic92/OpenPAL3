@@ -11483,9 +11483,18 @@ emitters checks that replay preparation takes CRT sample 41 and the
 later root and nested emitter then take 18467 and 6334, respectively.
 This does not establish the order for other classes.
 Field (`0x005199a8` → `0x005228a0`) and battle
-(`0x00575369` → `0x0053dbe0`) invoke the same update routine for their
-respective groups. Within-group ordering does not establish the order
-in a live frame that updates both groups.
+(`0x00575369` or `0x005753a9` → `0x0053dbe0`) invoke the same update
+routine for their respective groups. The battle sites are mutually
+exclusive branches and both pass the same group at battle `+0x1a8`.
+Both skip that update when `0x005746d0` reads a nonzero byte at `+0x204`.
+The battle startup callback (`0x0058a370`) selects `MainCamera` and
+sets that byte when called with mode 1; the ordinary `CombatCamera`
+branch clears it (`0x00574998..0x005749a5`). The autosave control
+(`BtnAuto1..3`, `0x00481680`) feeds this entry choice through
+`0x00589f82..0x0058a04d`; it is not the Quick Combat toggle. The
+prompt-driven entry and its presentation are not implemented by this
+trace. Within-group ordering does not establish the order in a live
+frame that updates both adventure and battle groups.
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap
