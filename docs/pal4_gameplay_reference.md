@@ -3710,7 +3710,13 @@ to 0/1/2/3. Physical and named agent interaction share the eligibility check;
 the latter reports 409 for a mismatched leader.
 
 Physical XZ selection accepts the authored radius boundary, as native
-`0x00599990` does. For height selection, `0x004253cf` calls nearest
+`0x00599990` does. It uses the engine's lookup-based distance for both
+radius admission and ranking: `0x006677a0` rounds the sum of squares to
+binary32, then `0x006672a0` indexes the square-root table initialized by
+`0x00667200`. At X offset 36 and Z offset `0x42400100` (binary32),
+retail reports exactly 60 and admits a radius-60 GOB even though an
+exact square root puts it outside. At Z offset `0x42401000` it reports
+`0x42700cc9` and rejects it. For height selection, `0x004253cf` calls nearest
 object dispatcher `0x005a6610` with the leader position and tolerance returned
 by `0x00443790` (twice the player object's float at offset 0xdc). Height-limited
 objects require strict bounds around the player's Y; height-limit zero bypasses

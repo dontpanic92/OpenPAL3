@@ -326,6 +326,23 @@ fn gob_name_key(name: &fileformats::utils::SizedString) -> &[u8] {
         .unwrap_or_default()
 }
 
+fn gob_interaction_distance(dx: f32, dz: f32) -> f32 {
+    let (x, z) = (f64::from(dx), f64::from(dz));
+    let squared = (x * x + z * z) as f32;
+    if squared == 0. || !squared.is_finite() {
+        return squared;
+    }
+
+    // Reconstruct one entry of the retail sqrt table, indexed by exponent
+    // parity and the top 13 mantissa bits of the promoted squared distance.
+    let bits = f64::from(squared).to_bits();
+    let exponent = (bits >> 52) as i32 - 1023;
+    let sample = (((1023 + (exponent & 1)) as u64) << 52) | (bits & 0x000f_ff80_0000_0000);
+    let mantissa = f64::from_bits(sample).sqrt().to_bits() & 0x000f_ffff_0000_0000;
+    let exponent = ((1023 + (exponent >> 1)) as u64) << 52;
+    f64::from_bits(exponent | mantissa | (bits & u64::from(u32::MAX))) as f32
+}
+
 pub(crate) enum SceneInteraction {
     Quake(ComRc<IEntity>),
     ItemActivation(ComRc<IEntity>),
@@ -2261,7 +2278,7 @@ impl Pal4Scene {
             }
             let dx = origin.x - position.x;
             let dz = origin.z - position.z;
-            let candidate = (dx * dx + dz * dz).sqrt();
+            let candidate = gob_interaction_distance(dx, dz);
             let name = gob_name_key(&component.entry().name);
             // Retail keeps the first equal-distance GOB in its name-ordered tree.
             let preferred = candidate < distance
@@ -3430,6 +3447,13 @@ mod tests {
         assert_eq!(examine(45., 30.).as_deref(), Some("first"));
         assert_eq!(examine(-60., 0.).as_deref(), Some("first"));
         assert_eq!(examine(-61., 0.), None);
+        assert!(matches!(
+            scene.interaction_at(Vec3::new(36., 0., f32::from_bits(0x4240_0100)), 30.),
+            Some(SceneInteraction::Script(name)) if name == "first"
+        ));
+        assert!(scene
+            .interaction_at(Vec3::new(36., 0., f32::from_bits(0x4240_1000)), 30.)
+            .is_none());
         first.set_enabled(false);
         assert_eq!(examine(35., 0.).as_deref(), Some("second"));
     }
