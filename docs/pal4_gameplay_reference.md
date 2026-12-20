@@ -14943,9 +14943,23 @@ exercises a bottom EFT.
 
 Costume commands drain hands when they actually reload the player
 model. The reload guard (`0x0043f9e0`) compares the requested model
-name with the current one. For example, `giPlayerGarb1` removes an
-actor only on a name change (`0x005d5ea7`, `0x005d5f72`) and then
-reloads it (`0x0043f8f0`). The shipped calls are in Q06:
+name with the current one. Both examined executables select Garb1
+models `101`, `103`, `106` and Garb2 models `102`, `104`, `107` for
+slots 0–2 respectively; the all-player variants visit those slots in
+order. Slot 3's model `105` is not part of this swap. The alternate
+models have shipped DFF and TAB files, all with `C01` as their first
+TAB entry.
+
+On a model change, the costume caller saves the actor's current scene
+registration (`+0x1f0`), calls the ordinary player removal
+(`0x0051c130` → `0x004430b0` for hand cleanup), and reloads the same
+actor (`0x0043f8f0`). The reload snapshots and reapplies position and
+rotation. The caller restores the saved registration and reinserts
+only if that registration was nonzero, then refreshes the leader
+binding if the reloaded actor is the leader. A same-model command never
+reaches removal, reload, or reinsertion. These branches are visible
+for slot 0 of Garb2 at `0x005d5857`–`0x005d58bc` and slot 2 of Garb1 at
+`0x005d5e8b`–`0x005d5ef9`. The shipped calls are in Q06:
 `giAllPlayerGarb2` in `func2004`, and `giPlayerGarb1` for players 0
 and 2 in `func2023` and player 1 in `func2025`. Q06's only indexed
 hand effect, player 0's `H_130` in `func2029`, has an explicit detach
