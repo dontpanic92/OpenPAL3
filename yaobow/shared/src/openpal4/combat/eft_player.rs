@@ -777,6 +777,17 @@ fn quantize_eft_color(color: [f32; 4]) -> [f32; 4] {
     })
 }
 
+fn caps_eft_alpha(kind: &EftObjectKind) -> bool {
+    matches!(
+        kind,
+        EftObjectKind::Clump(_)
+            | EftObjectKind::Cylinder(_)
+            | EftObjectKind::Billboard(_)
+            | EftObjectKind::SequenceAnim(_)
+            | EftObjectKind::Strip(_)
+    )
+}
+
 fn eft_initial_color(kind: &EftObjectKind) -> [f32; 4] {
     let mut color = match kind {
         EftObjectKind::Clump(c) => c.color_rgba,
@@ -789,10 +800,7 @@ fn eft_initial_color(kind: &EftObjectKind) -> [f32; 4] {
         EftObjectKind::Thunder(th) => th.color_rgba,
         _ => [255; 4],
     };
-    if matches!(
-        kind,
-        EftObjectKind::Clump(_) | EftObjectKind::Cylinder(_) | EftObjectKind::Strip(_)
-    ) {
+    if caps_eft_alpha(kind) {
         color[3] = color[3].min(254);
     }
     rgba_u8_to_f32(color)
@@ -4337,12 +4345,7 @@ fn update_instance_tasks(
                         }
                         if written || just_completed {
                             obj_rt.particle_color.ramp_disabled = true;
-                            if matches!(
-                                def.kind,
-                                EftObjectKind::Clump(_)
-                                    | EftObjectKind::Cylinder(_)
-                                    | EftObjectKind::Strip(_)
-                            ) {
+                            if caps_eft_alpha(&def.kind) {
                                 obj_rt.cur_color[3] = obj_rt.cur_color[3].min(254.0 / 255.0);
                             }
                             publish_clump_color(obj_rt, &def.label, obj_rt.cur_color);
@@ -8002,7 +8005,7 @@ mod tests {
         assert_eq!(sprites.len(), 1);
         assert!((sprites[0].rgba[0] - 128.0 / 255.0).abs() < 1e-3);
         assert!((sprites[0].rgba[2] - 1.0).abs() < 1e-3);
-        assert_eq!(sprites[0].rgba[3], 1.0);
+        assert_eq!(sprites[0].rgba[3], 254.0 / 255.0);
     }
 
     #[test]
@@ -14151,6 +14154,64 @@ mod tests {
     }
 
     #[test]
+    fn eft_billboard_and_sequence_color_cap_reaches_tasks_mesh_and_reset() {
+        let rgba = [20, 40, 80, 255];
+        for kind in [
+            EftObjectKind::Billboard(EftBillboard {
+                color_rgba: rgba,
+                width: 8.0,
+                height: 6.0,
+                ..Default::default()
+            }),
+            EftObjectKind::SequenceAnim(EftSequenceAnim {
+                color_rgba: rgba,
+                sub_tex_width: 8.0,
+                sub_tex_height: 6.0,
+                fps: 8,
+                ..Default::default()
+            }),
+        ] {
+            let mut player = color_task_player(true, false, 0.5, 0.0, 0.0, 0.0);
+            let instance = &mut player.active[0];
+            let object = &mut instance.objects[0];
+            object.base_color = eft_initial_color(&kind);
+            object.cur_color = object.base_color;
+            object.sequence = EftSequencePlayback::new_sequence_anim((16, 12), [8.0, 6.0]);
+            object.quad_capacity = 1;
+            let entity = CoreEntity::create("quad-color".into(), false);
+            let draw = capture_quad_mesh(&entity, 1);
+            object.quad_entity = Some(entity.clone());
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.objects[0].kind = kind;
+
+            let mut fade = effect.tasks[0].clone();
+            fade.wait_time = 0.5;
+            fade.expect_time = 1.0;
+            let EftTaskKind::ChangeColor { end_rgba, .. } = &mut effect.tasks[0].kind else {
+                unreachable!()
+            };
+            *end_rgba = [0, 0, 0, 255];
+            effect.tasks.push(fade);
+            instance.task_clocks.resize(2, EftTaskClock::default());
+            keep_position_fixture_visible(instance);
+
+            for (dt, alpha) in [(0.0, 254), (0.5, 254), (0.5, 127)] {
+                player.update(dt);
+                assert_task_color(&player, [20, 40, 80, alpha]);
+                assert!(entity.visible());
+                let vertices = draw.0.borrow();
+                let offset = vertices
+                    .layout()
+                    .get_offset(VertexComponents::DIFFUSE_ARGB)
+                    .unwrap();
+                assert_eq!(&vertices.data()[offset..offset + 4], &[80, 40, 20, alpha]);
+            }
+            restart_instance(&mut player.active[0]);
+            assert_task_color(&player, [20, 40, 80, 254]);
+        }
+    }
+
+    #[test]
     fn eft_strip_color_caps_initial_and_task_alpha_for_both_creators() {
         for cylinder_creator in [true, false] {
             let mut player = color_task_player(true, false, 0.5, 0.0, 0.0, 0.0);
@@ -15720,10 +15781,10 @@ mod tests {
         };
         assert!(missing.quad_entity.is_none());
         assert_eq!(missing.sequence.elapsed, 0.0);
-        assert_eq!(missing.cur_color[3], 1.0);
+        assert_eq!(missing.cur_color[3], missing.base_color[3]);
         assert!(static_cell.quad_entity.as_ref().unwrap().visible());
         assert_eq!(static_cell.sequence.uv_rect(), [0.0, 0.5, 0.5, 1.0]);
-        assert!(static_cell.cur_color[3] < 1.0);
+        assert!(static_cell.cur_color[3] < static_cell.base_color[3]);
     }
 
     #[cfg(not(vita))]

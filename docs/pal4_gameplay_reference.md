@@ -10114,7 +10114,12 @@ property lookup confirmed these keys, mixed numeric types, and defaults
 of 16 for size, 1 for scale, and 0 for position and roll. The same probe
 confirmed that RGBA defaults to white and keeps the low byte of each
 converted integer, and that additive blend and render-last default on and
-require a positive converted integer.
+require a positive converted integer. The decoded byte is not the final
+material alpha: the shared quad setter `0x006473e0` caps it at 254 on
+initialization, replay and task writes for Billboard and SequenceAnim.
+Native Set/Get probes in both builds confirmed the next task reads the
+capped byte and RGB stays unchanged. Thunder and DynamicStrip store
+their task color directly and do not use this setter.
 
 `Attr_Center` defaults to 1 and centers the Billboard only when its
 converted integer is positive (`0x00604e04..0x00604e34`). A native probe
