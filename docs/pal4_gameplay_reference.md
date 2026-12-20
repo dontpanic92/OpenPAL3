@@ -11536,8 +11536,15 @@ clock advances. Both originals select `QuickAttack` rather than
 before the ordinary score thresholds (`0x00573800..0x00573819`).
 `QuickAttack` still checks for a protector inline (`0x005645c1` →
 `0x00562e90`) and passes the interception flag to the physical strike
-at `0x0056464d`; skipping the animated protection step does not skip
-the damage rule.
+at `0x0056464d`. Unlike ordinary Protect, this path substitutes the
+protector as the **source**, not the recipient (`0x005645d2`,
+`0x00564644..0x00564647`). The original target receives the forced
+one-HP block (`0x005570aa` → `0x00557410`). A group-targeting
+protector uses its own targeting mode, so the strike visits the
+original target's team and the block skips the protector itself
+(`0x00556fa8..0x00557012`, `0x00557423`). Both binaries agree. Yaobow
+keeps the original ready actor for its rail bookkeeping; exact
+native rail reset ownership after this substitution remains unverified.
 
 The automatic attack is not a single synchronous damage call. Its
 constructor installs `QuickAttack` (`0x008469a0`); the start hook
