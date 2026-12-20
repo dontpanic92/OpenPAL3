@@ -3725,7 +3725,12 @@ Invalid sphere data is ignored and coincident centers avoid division by zero.
 Ordinary scripted examine callbacks use the same live GOB origin, authored
 radius, and height check as other GOB interactions. A later candidate
 replaces the first only if it is strictly closer, as at native
-`0x005a6703`–`0x005a6718`. In M10/1, the 60-unit radii of `mario001`
+`0x005a6703`–`0x005a6718`. The nearest search walks the same GOB tree as
+the world update, so ties between GOBs favor the first case-sensitive
+name in raw byte order, not the first object loaded into the scene.
+A two-node native probe with only eligibility and distance callbacks
+substituted selected node one at distances `(40, 40)` and `(39, 40)`,
+and node two at `(40, 39)`. In M10/1, the 60-unit radii of `mario001`
 (`func7006`) and `mario002` (`func7005`) overlap; the selected callback changes
 across the midpoint. NPC talk is unchanged. Q01/Q01Y's `func1012` and
 `func1013` ladder handlers retain their existing mesh-extent admission so

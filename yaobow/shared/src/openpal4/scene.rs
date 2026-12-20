@@ -319,12 +319,11 @@ pub(crate) enum WorldGob {
 
 type WorldGobs = BTreeMap<(Vec<u8>, usize), WorldGob>;
 
-fn gob_name_key(name: &fileformats::utils::SizedString) -> Vec<u8> {
+fn gob_name_key(name: &fileformats::utils::SizedString) -> &[u8] {
     name.data()
         .split(|&byte| byte == 0)
         .next()
         .unwrap_or_default()
-        .to_vec()
 }
 
 pub(crate) enum SceneInteraction {
@@ -1293,7 +1292,7 @@ impl Pal4SceneLoader {
                         .inner::<AudioSourceComponent>()
                         .set_manual_schedule(true);
                     self.world_gobs.insert(
-                        (gob_name_key(&entry.name), i),
+                        (gob_name_key(&entry.name).to_vec(), i),
                         WorldGob::Sound(entity.clone(), component.clone()),
                     );
                     entity.add_component(
@@ -1449,7 +1448,7 @@ impl Pal4SceneLoader {
                         || object.ordered_float_motion().is_some()
                     {
                         self.world_gobs.insert(
-                            (gob_name_key(&entry.name), i),
+                            (gob_name_key(&entry.name).to_vec(), i),
                             WorldGob::Object(entity.clone()),
                         );
                     }
@@ -2206,6 +2205,7 @@ impl Pal4Scene {
         });
         let mut interaction = nearest
             .map(|volume| SceneInteraction::Script(volume.inner::<TriggerVolumeComponent>().tag()));
+        let mut selected_gob_name: Option<Vec<u8>> = None;
         for entity in self.scene.find_entities_by_tag(TAG_OBJECT) {
             if !entity.enabled() || !entity.visible() {
                 continue;
@@ -2262,7 +2262,12 @@ impl Pal4Scene {
             let dx = origin.x - position.x;
             let dz = origin.z - position.z;
             let candidate = (dx * dx + dz * dz).sqrt();
-            if candidate <= component.trigger_distance() && candidate < distance {
+            let name = gob_name_key(&component.entry().name);
+            // Retail keeps the first equal-distance GOB in its name-ordered tree.
+            let preferred = candidate < distance
+                || (candidate == distance
+                    && selected_gob_name.as_deref().is_some_and(|best| name < best));
+            if candidate <= component.trigger_distance() && preferred {
                 let selected = if quake_available {
                     SceneInteraction::Quake(entity)
                 } else if item_activation_available {
@@ -2288,6 +2293,7 @@ impl Pal4Scene {
                     SceneInteraction::Script(research)
                 };
                 distance = candidate;
+                selected_gob_name = Some(name.to_vec());
                 interaction = Some(selected);
             }
         }
@@ -3383,19 +3389,20 @@ mod tests {
     }
 
     #[test]
-    fn scripted_examine_ranks_eligible_origins_and_keeps_first_at_a_tie() {
+    fn scripted_examine_ranks_eligible_origins_and_breaks_ties_by_gob_name() {
         use fileformats::pal4::gob::GobPropertyI32;
 
         let scene = Pal4Scene::new_empty();
-        let add = |name: &str, x, height_limited| {
-            let entity = CoreEntity::create(name.into(), true);
+        let add = |name: &str, callback: &str, x, height_limited| {
+            let entity = CoreEntity::create(callback.into(), true);
             entity
                 .transform()
                 .borrow_mut()
                 .set_position(&Vec3::new(x, 0., 0.));
             entity.update_world_transform(&Transform::new());
             let mut entry = test_gob_entry();
-            entry.research_function = name.into();
+            entry.name = name.into();
+            entry.research_function = callback.into();
             entry.trigger_distance = 60.;
             if height_limited {
                 entry
@@ -3410,8 +3417,8 @@ mod tests {
             add_test_gob(&scene, entity.clone(), entry, GobObjectType::GENERIC, snap);
             entity
         };
-        let first = add("first", 0., false);
-        add("second", 80., true);
+        add("a", "second", 80., true);
+        let first = add("Z", "first", 0., false);
 
         let examine = |x, y| match scene.interaction_at(Vec3::new(x, y, 0.), 30.) {
             Some(SceneInteraction::Script(name)) => Some(name),
