@@ -278,7 +278,7 @@ pub(crate) fn select_target_from_list(
                 })
             })
             .collect();
-        return pick_ai_target(sim, &matching);
+        return pick_ai_pool(sim, &matching);
     }
 
     let roll = wide_roll as f32;
@@ -292,12 +292,12 @@ pub(crate) fn select_target_from_list(
     }
 
     if (roll as f64) < weakest_cutoff as f64 + prop.for_random as f64 {
-        return pick_ai_target(sim, &pool);
+        return pick_ai_pool(sim, &pool);
     }
     None
 }
 
-fn pick_ai_target(sim: &mut BattleSimulation, pool: &[CombatantId]) -> Option<CombatantId> {
+fn pick_ai_pool<T: Copy>(sim: &mut BattleSimulation, pool: &[T]) -> Option<T> {
     if pool.is_empty() {
         return None;
     }
@@ -313,36 +313,55 @@ fn pick_enemy_ability(
     prop: &AiPropertyDefinition,
     alive_players: &[CombatantId],
 ) -> Option<CombatCommand> {
-    let matching: Vec<i32> = actor
+    // The handlers build one command per ability class, resolving each
+    // candidate's target before sampling the final command list.
+    let magics: Vec<_> = actor
         .magics
         .iter()
-        .chain(actor.stunts.iter())
         .copied()
         .filter(|&id| {
-            if sim.is_skill_forbidden(actor.id, id) {
-                return false;
-            }
-            if let Some(m) = sim.gameplay.magics.get(&id) {
-                actor.can_use_magic() && m.ai_cmd_type == cmd_type && actor.mp >= m.consumed_mp
-            } else if let Some(s) = sim.gameplay.stunts.get(&id) {
-                actor.can_use_stunt() && s.ai_cmd_type == cmd_type && actor.rage >= s.consumed_rage
-            } else {
-                false
-            }
+            actor.can_use_magic()
+                && !sim.is_skill_forbidden(actor.id, id)
+                && sim
+                    .gameplay
+                    .magics
+                    .get(&id)
+                    .is_some_and(|m| m.ai_cmd_type == cmd_type && actor.mp >= m.consumed_mp)
         })
         .collect();
-    if matching.is_empty() {
+    let magic = pick_ai_pool(sim, &magics).and_then(|magic_id| {
+        let target_code = sim.gameplay.magics[&magic_id].target;
+        let target =
+            resolve_ability_target(sim, actor, target_code, cmd_type, Some(prop), alive_players)?;
+        Some(CombatCommand::Magic { magic_id, target })
+    });
+    let stunts: Vec<_> = actor
+        .stunts
+        .iter()
+        .copied()
+        .filter(|&id| {
+            actor.can_use_stunt()
+                && !sim.is_skill_forbidden(actor.id, id)
+                && sim
+                    .gameplay
+                    .stunts
+                    .get(&id)
+                    .is_some_and(|s| s.ai_cmd_type == cmd_type && actor.rage >= s.consumed_rage)
+        })
+        .collect();
+    let stunt = pick_ai_pool(sim, &stunts).and_then(|stunt_id| {
+        let target_code = sim.gameplay.stunts[&stunt_id].target;
+        let target =
+            resolve_ability_target(sim, actor, target_code, cmd_type, Some(prop), alive_players)?;
+        Some(CombatCommand::Stunt { stunt_id, target })
+    });
+    let candidates = [magic, stunt];
+    let count = candidates.iter().flatten().count();
+    if count == 0 {
         return None;
     }
-    let idx = (sim.rng.next_u32() as usize) % matching.len();
-    build_skill_or_magic_command(
-        sim,
-        actor,
-        matching[idx],
-        cmd_type,
-        Some(prop),
-        alive_players,
-    )
+    let index = sim.rng.next_u32() as usize % count;
+    candidates.into_iter().flatten().nth(index)
 }
 
 fn build_skill_or_magic_command(
@@ -562,6 +581,87 @@ mod tests {
             combatants,
             BattleConfig::default(),
         )
+    }
+
+    #[test]
+    fn ability_handlers_roll_each_class_then_choose_between_valid_commands() {
+        use crate::openpal4::{
+            combat::rng::CombatRng,
+            gameplay::{MagicDefinition, StuntDefinition},
+        };
+        let prop = AiPropertyDefinition::default();
+        let mut sim = make_sim_with_ai(AiConfigDefinition::default(), prop.clone());
+        let gameplay = Rc::get_mut(&mut sim.gameplay).unwrap();
+        for id in [6001, 6002] {
+            gameplay.magics.insert(
+                id,
+                MagicDefinition {
+                    id,
+                    name: String::new(),
+                    description: String::new(),
+                    prop: String::new(),
+                    element: 0,
+                    need_total_used_point: 0,
+                    need_point: 0,
+                    parent_magic: 0,
+                    attached_skill: 0,
+                    consumed_mp: 0,
+                    target: 0,
+                    ai_cmd_type: AI_CMD_ATTACK,
+                },
+            );
+        }
+        gameplay.stunts.insert(
+            7001,
+            StuntDefinition {
+                id: 7001,
+                name: String::new(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: Default::default(),
+                consumed_rage: 0,
+                ai_cmd_type: AI_CMD_ATTACK,
+                target: 0,
+            },
+        );
+        let mut actor = sim.combatant(2).unwrap().clone();
+        actor.magics = vec![6001, 6002];
+        actor.stunts = vec![7001];
+        let pick = |sim: &mut BattleSimulation, actor: &Combatant| {
+            sim.rng = CombatRng::new(42);
+            pick_enemy_ability(sim, actor, AI_CMD_ATTACK, &prop, &[])
+        };
+        assert_eq!(
+            pick(&mut sim, &actor),
+            Some(CombatCommand::Stunt {
+                stunt_id: 7001,
+                target: CombatTarget::SelfOnly,
+            })
+        );
+        assert_eq!(sim.rng.next_u32(), 3_233_417_973);
+
+        actor.stunts.clear();
+        assert_eq!(
+            pick(&mut sim, &actor),
+            Some(CombatCommand::Magic {
+                magic_id: 6002,
+                target: CombatTarget::SelfOnly,
+            })
+        );
+        assert_eq!(sim.rng.next_u32(), 586_715_585);
+
+        actor.stunts.push(7001);
+        Rc::get_mut(&mut sim.gameplay)
+            .unwrap()
+            .magics
+            .get_mut(&6002)
+            .unwrap()
+            .target = 2;
+        assert!(matches!(
+            pick(&mut sim, &actor),
+            Some(CombatCommand::Stunt { stunt_id: 7001, .. })
+        ));
+        assert_eq!(sim.rng.next_u32(), 3_233_417_973);
     }
 
     #[test]

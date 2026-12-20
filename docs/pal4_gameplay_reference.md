@@ -8822,6 +8822,13 @@ use a null-returning property selector (`0x00562120`, vtable slot
 handlers only invoke the builder after that selector returns a
 candidate (`0x0055f704`, `0x0055f931`, `0x0055fb64`). Both local
 original dumps agree: these AI handlers do not issue item commands.
+The same handlers select one eligible magic and one eligible stunt
+independently, resolving each candidate's target before adding its
+command to the final list. Each nonempty ability pool uses a wide
+1,000-step MT sample (`0x00561ad6`, `0x00561c76`, `0x00561e82`,
+`0x00562085`). The final nonempty command list uses a separate MT
+remainder draw, even with one finalist (`0x0055f76c`, `0x0055f999`,
+`0x0055fbcc`, `0x0055fee5`, `0x005600b5`).
 At impact, `UsePropertyTask` consumes inventory before querying
 targetability on that same stored actor (`0x0055c5f7..0x0055c609`).
 Conceal rejects the query (`0x0052b220`, `0x0056d770`, `0x0056d000`).
