@@ -398,8 +398,7 @@ fn new_game(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     // Start from a clean slate so a fresh playthrough doesn't inherit
     // money / inventory / plot flags from a previous session.
     vm.vm_context
-        .session_mut()
-        .new_game()
+        .start_new_game()
         .expect("Cannot initialize PAL4 new game");
     Pal4FunctionState::Completed
 }

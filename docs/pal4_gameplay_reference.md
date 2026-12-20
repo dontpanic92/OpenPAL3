@@ -8796,6 +8796,9 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   without clearing the status.
   The retail field update dispatches GOBs at `0x00519930`, then the party
   update at `0x00519941` reaches the controller status scan (`0x00424423`).
+  `giNewGame` (`0x005d2180`) tears down the old controller at `0x00423570`
+  and clears both the DoT and slowdown flags through `0x004263b0`.
+  OpenPAL4 clears them at the new-game callback, not just on block load.
   No type-3 entries were found in the 237 shipped obstacles; isolated
   retail probes and synthetic movement fixtures cover the path.
   Direct thrust captures the frame's complete forward basis, including its

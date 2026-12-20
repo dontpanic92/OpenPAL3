@@ -1757,6 +1757,20 @@ impl Pal4VmContext {
         area.eq_ignore_ascii_case(&self.block_name())
     }
 
+    pub(super) fn start_new_game(&mut self) -> anyhow::Result<()> {
+        self.session_mut().new_game()?;
+        self.clear_obstacle_status();
+        Ok(())
+    }
+
+    fn clear_obstacle_status(&mut self) {
+        self.obstacle_damage.clear();
+        if let Some(game) = self.scene.borrow().game_context.as_ref() {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .clear_obstacle_slow();
+        }
+    }
+
     /// Record that a new block has just loaded: reset the script-music
     /// ownership (a fresh block re-establishes the baseline) and arm the
     /// scene's `<SCENE>_MUSIC` config function to run at the next idle
@@ -1792,11 +1806,7 @@ impl Pal4VmContext {
         self.persistent_state_mut().set_camera_target(None);
         self.player_blends.clear();
         self.object_blends.clear();
-        self.obstacle_damage.clear();
-        if let Some(game) = self.scene.borrow().game_context.as_ref() {
-            game.inner::<super::game_context::Pal4GameContext>()
-                .clear_obstacle_slow();
-        }
+        self.clear_obstacle_status();
         if self.actdrop.color() == [1.; 3] {
             self.set_actdrop(InterpValue::new(0., 0., 0.));
         }
@@ -3424,6 +3434,69 @@ mod tests {
             data.get_camera_data("a").unwrap(),
             &data.entries()[1]
         ));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn new_game_clears_obstacle_status_before_a_block_load() {
+        use super::*;
+        use crate::openpal4::{
+            game_context::Pal4GameContext, obstacle::ObstacleEffectSpec,
+            platforms::tests::UnrenderedFactory,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine,
+            scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let mut scene = Pal4Scene::new_empty();
+        let game = Pal4GameContext::create(scene.scene.clone());
+        scene.game_context = Some(game.clone());
+        let mut ctx = Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        );
+
+        let game = game.inner::<Pal4GameContext>();
+        game.apply_obstacle_slow(60.);
+        assert!(game.scan_obstacle_slow(0.));
+        let mut hp = 100;
+        ctx.obstacle_damage.trigger(
+            ObstacleEffectSpec {
+                eff_type: 2,
+                eff_time: 60.,
+                eff_duration: 0.5,
+                eff_hurt: 20.,
+            },
+            &mut hp,
+            100,
+        );
+        assert!(ctx.obstacle_damage.advance(0.5, &mut hp, 100) > 0);
+
+        ctx.start_new_game().unwrap();
+
+        assert!(!game.scan_obstacle_slow(0.));
+        assert_eq!(ctx.obstacle_damage.advance(0.5, &mut hp, 100), 0);
     }
 
     #[test]
