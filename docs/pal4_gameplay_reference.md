@@ -8805,6 +8805,15 @@ target's effect instance when registered. Group commands currently
 use the first admitted target for that owner; native selection of the
 group's anchor remains to verify.
 
+Offensive item completion also checks the nested `UsePropertyTask`
+handle (`0x0055c590`, `0x0055dacd`, `0x0055e3d9`). A single-target
+impact stores the returned `EFF14` registration; a group impact
+overwrites that field on each cross-side target
+(`0x0055c707`, `0x0055c914`), so only the last returned handle
+participates in this second gate. `ENDACT` can release the selected
+target's callback latch, but cannot release the nested gate while
+its exact registration still exists.
+
 Offensive throws start `EFF13` and a single projectile on the first
 owned `Z09 atk*` (`0x0055d990..0x0055da31`). The model and texture come
 from the property row (`0x0055d518..0x0055d554`, `PALObject`). Its

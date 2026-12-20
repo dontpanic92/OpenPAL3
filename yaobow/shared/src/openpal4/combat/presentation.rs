@@ -440,6 +440,7 @@ struct ActiveCast {
     caster: CombatantId,
     clip: String,
     latched: bool,
+    item_use_effect: Option<EftActionId>,
     launch: Option<CastLaunch>,
 }
 
@@ -524,8 +525,15 @@ struct CastLaunch {
 type CastRootFrame = (Vec3, Vec3, EftRootPlacement);
 
 impl ActiveCast {
-    fn finished(&self, actor: Option<&ActorVisual>, effects: &EftCombatPlayer) -> bool {
+    fn effects_finished(&self, effects: &EftCombatPlayer) -> bool {
         self.latched
+            && self
+                .item_use_effect
+                .is_none_or(|id| !effects.has_cast_registration(id))
+    }
+
+    fn finished(&self, actor: Option<&ActorVisual>, effects: &EftCombatPlayer) -> bool {
+        self.effects_finished(effects)
             && actor.is_none_or(|actor| {
                 !actor.lunge.as_ref().is_some_and(|lunge| {
                     lunge.phase == LungePhase::RunOut
@@ -723,9 +731,11 @@ struct AmfEftOwner {
 impl AmfEftOwner {
     fn blocks_completion(self, effects: &EftCombatPlayer, casts: &[ActiveCast]) -> bool {
         AmfEftSlot::any_registered(self.slots, effects)
-            || self
-                .cast
-                .is_some_and(|id| casts.iter().any(|cast| cast.id == id && !cast.latched))
+            || self.cast.is_some_and(|id| {
+                casts
+                    .iter()
+                    .any(|cast| cast.id == id && !cast.effects_finished(effects))
+            })
     }
 }
 
@@ -3235,6 +3245,7 @@ impl CombatPresentation {
             caster,
             clip: clip.to_owned(),
             latched: true,
+            item_use_effect: None,
             launch: Some(launch),
         });
     }
@@ -3438,33 +3449,46 @@ impl CombatPresentation {
     }
 
     fn play_item_target_effect(&mut self, caster: CombatantId, target: CombatantId) {
-        let action = self
+        let owner = self
             .timed_cast
             .as_ref()
-            .filter(|cast| cast.caster == caster && cast.item_target == Some(target))
-            .map(|cast| cast.action)
-            .filter(|action| self.active_casts.iter().any(|cast| cast.id == *action));
-        let Some(action) = action else {
+            .filter(|cast| cast.caster == caster && cast.item_clock.is_some())
+            .map(|cast| {
+                (
+                    cast.action,
+                    cast.item_target == Some(target),
+                    !matches!(cast.item_clock, Some(ItemClock::Marker)),
+                )
+            })
+            .filter(|(action, _, _)| self.active_casts.iter().any(|cast| cast.id == *action));
+        let Some((action, selected, waits_for_use_effect)) = owner else {
             self.play_authored_eft_at_bind("EFF14", "hook_ef_chest", caster, Some(target));
             return;
         };
         let id = self.allocate_eft_action_id();
-        if self.play_bound_eft(
+        let registered = self.play_bound_eft(
             "EFF14",
             "hook_ef_chest",
             caster,
             Some(target),
             Some(EftActionOwner::Cast(id, Some(target))),
-        ) {
+        );
+        if selected && registered {
             if let Some(playback) = self.timed_cast.as_mut() {
                 playback.item_effect = Some(id);
             }
-            if let Some(active) = self
-                .active_casts
-                .iter_mut()
-                .find(|active| active.id == action)
-            {
+        }
+        if let Some(active) = self
+            .active_casts
+            .iter_mut()
+            .find(|active| active.id == action)
+        {
+            if selected && registered {
                 active.latched = false;
+            }
+            if waits_for_use_effect {
+                // UsePropertyTask overwrites its stored handle on each cross-side target.
+                active.item_use_effect = registered.then_some(id);
             }
         }
     }
@@ -8473,12 +8497,34 @@ mod tests {
             model: "101".into(),
             ..Default::default()
         };
-        for (thrown, interrupted) in [(false, false), (true, false), (true, true)] {
+        for (thrown, interrupted, group) in [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (true, true, false),
+        ] {
             let mut player = Combatant::from_monster(0, 0, &def, 0.0);
             player.side = CombatSide::Player;
             let mut enemy = Combatant::from_monster(1, 0, &def, 0.0);
             enemy.hp = 50;
             enemy.stats.max_hp = 100;
+            let mut combatants = vec![player, enemy];
+            let gameplay = if group {
+                let mut group_gameplay = GameplayCatalog::default();
+                let mut property = gameplay.properties[&item].clone();
+                property.target = 4;
+                group_gameplay.properties.insert(item, property);
+                group_gameplay
+                    .skills
+                    .insert(skill, gameplay.skills[&skill].clone());
+                let mut second = Combatant::from_monster(2, 1, &def, 0.0);
+                second.hp = 50;
+                second.stats.max_hp = 100;
+                combatants.push(second);
+                Rc::new(group_gameplay)
+            } else {
+                gameplay.clone()
+            };
             let mut catalog = CombatCatalog::default();
             catalog.property_vfx.insert(
                 item,
@@ -8489,9 +8535,9 @@ mod tests {
                 },
             );
             let mut sim = BattleSimulation::from_combatants(
-                gameplay.clone(),
+                gameplay,
                 Rc::new(catalog),
-                vec![player, enemy],
+                combatants,
                 Default::default(),
             );
             sim.enable_timed_actions();
@@ -8503,7 +8549,11 @@ mod tests {
                     0,
                     CombatCommand::Item {
                         item_id: item,
-                        target: CombatTarget::Single(1),
+                        target: if group {
+                            CombatTarget::AllEnemies
+                        } else {
+                            CombatTarget::Single(1)
+                        },
                     },
                 )
                 .unwrap();
@@ -8591,6 +8641,14 @@ mod tests {
                 .item_effect
                 .expect("the selected target owns its EFF14");
             assert_ne!(effect, playback.action);
+            let nested_effect = pres.active_casts[0].item_use_effect.unwrap();
+            if group {
+                assert_eq!(sim.combatant(2).unwrap().hp, 35);
+                assert_ne!(effect, nested_effect);
+            } else {
+                assert_eq!(effect, nested_effect);
+            }
+            assert!(pres.eft_player.has_cast_registration(nested_effect));
             let unrelated = pres.allocate_eft_action_id();
             pres.eft_player
                 .pending_notifications
@@ -8598,6 +8656,16 @@ mod tests {
             pres.update_live(0.0, false, &mut sim);
             assert_eq!(pres.timed_cast.as_ref().unwrap().item_effect, Some(effect));
             assert!(!pres.active_casts[0].latched);
+            pres.eft_player
+                .pending_notifications
+                .push(EftNotification::Message(
+                    "ENDACT".into(),
+                    Some(EftActionOwner::Cast(effect, Some(1))),
+                ));
+            pres.update_live(0.0, false, &mut sim);
+            assert!(pres.active_casts[0].latched);
+            assert!(!pres.active_casts[0].effects_finished(&pres.eft_player));
+            assert!(sim.has_pending_action());
             for _ in 0..80 {
                 let (_, events) = pres.update_live(0.0625, false, &mut sim);
                 assert!(

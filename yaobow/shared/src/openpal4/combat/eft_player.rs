@@ -1271,6 +1271,12 @@ impl EftCombatPlayer {
             .any(|inst| inst.tag.as_deref() == Some(tag))
     }
 
+    pub(super) fn has_cast_registration(&self, id: EftActionId) -> bool {
+        self.active.iter().any(
+            |inst| matches!(inst.action, Some(EftActionOwner::Cast(action, _)) if action == id),
+        )
+    }
+
     #[cfg(test)]
     pub(super) fn tag_age(&self, tag: &str) -> Option<f32> {
         self.active
