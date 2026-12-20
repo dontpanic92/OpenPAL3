@@ -6513,6 +6513,67 @@ fn ally_healing_and_poison_cure_spells_select_and_resolve_natively() {
 }
 
 #[test]
+fn kind_three_revive_spells_admit_dead_allies_in_every_ui_target_path() {
+    use crate::openpal3::{loaders::stats::test_data_with_magic, states::magic::MagicState};
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        for id in [318, 328] {
+            let mut def = MagicDefinition {
+                id,
+                kind: 3,
+                target_mode: 1,
+                usable_by: [true; 5],
+                elements: [true, false, false, false, false],
+                prerequisite: -1,
+                ..Default::default()
+            };
+            def.conditions[24] = 2;
+            def.resource_amounts[0] = 25;
+            let data = Rc::new(test_data_with_magic(&[def]));
+            let mut magic = MagicState::default();
+            assert!(magic.learn(0, id, &data));
+            let mut actors = std::array::from_fn(|_| None);
+            actors[0] = Some(PhysicalActor::new(
+                10, Attributes { hp: 200, mp: 100, speed: 5, ..Default::default() },
+                Resources { hp: 200, mp: 100, ..Default::default() },
+            ));
+            actors[1] = Some(PhysicalActor::new(
+                10, Attributes { hp: 200, speed: 5, ..Default::default() },
+                Resources::default(),
+            ));
+            let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0)
+                .with_party_magic(magic);
+            battle.set_game(game);
+            let mut commands = BattleCommands::new(battle);
+            commands.set_running(true);
+            let mut ui = BattleUi::default();
+            ui.spell_data = Some(data.clone());
+            assert!(ui.select_source(&commands, 0));
+            assert!(ui.open_spells(&commands));
+            assert!(ui.spell_availability(&commands, id).is_ok());
+            assert!(ui.begin_spell(&commands, id));
+            assert_eq!(ui.target, Some(1));
+            assert!(ui.selection_available(&commands));
+            assert!(ui.selection_targets(&commands).contains(&1));
+            assert_eq!(ui.single_target_face_pair(&commands), Some((0, 1)));
+            assert_eq!(ui.cycle_target_keyboard(&commands), Some(0));
+            assert_eq!(ui.cycle_target_keyboard(&commands), Some(1));
+            assert!(ui.choose_target(&commands, 1));
+            assert_eq!(ui.take_pending(), Some(BattleUiCommand::Spell {
+                source: 0, spell: id, targets: SpellTargets::Single(1),
+            }));
+            assert!(BattleUi::validate_spell_packet(&commands, 0, id, SpellTargets::Single(1), &data).is_ok());
+            assert!(BattleUi::validate_spell_selection(&commands, 0, id, SpellTargets::Single(1), &data).is_ok());
+            let report = commands.battle_mut_for_test()
+                .resolve_player_spell(0, id, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+                .unwrap();
+            assert!(report.targets[0].hp_change > 0);
+        }
+    }
+}
+
+#[test]
 fn stat_buff_and_debuff_conditions_match_native_formulas_and_timers() {
     use crate::openpal3::{loaders::stats::test_data_with_magic, states::magic::MagicState};
     use fileformats::pal3::gdb::MagicDefinition;

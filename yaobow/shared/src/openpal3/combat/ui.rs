@@ -652,7 +652,7 @@ impl BattleUi {
                 else {
                     return empty;
                 };
-                let can_revive = definition.kind == 1 && definition.conditions[24] == 2;
+                let can_revive = spell_selection::spell_can_revive(definition);
                 return match self.target.and_then(|anchor| {
                     spell_selection::targets_with_revive(
                         commands.battle(),
@@ -750,7 +750,7 @@ impl BattleUi {
         let anchor = self.target?;
         let target = if let Some(spell) = self.spell {
             let def = self.spell_data.as_ref()?.magic(spell)?;
-            let can_revive = def.kind == 1 && def.conditions[24] == 2;
+            let can_revive = spell_selection::spell_can_revive(def);
             match spell_selection::targets_with_revive(
                 commands.battle(),
                 def.target_mode,
@@ -1090,7 +1090,7 @@ impl BattleUi {
             let Some(def) = self.spell_data.as_ref().and_then(|data| data.magic(spell)) else {
                 return Vec::new();
             };
-            let can_revive = def.kind == 1 && def.conditions[24] == 2;
+            let can_revive = spell_selection::spell_can_revive(def);
             spell_selection::eligible_for_mode_with_revive(
                 commands.battle(),
                 def.target_mode,
@@ -1141,7 +1141,7 @@ impl BattleUi {
             let def = self.spell_data.as_ref()?.magic(spell)?;
             if matches!(def.target_mode, 1 | 2) {
                 let single = def.target_mode == 1;
-                let can_revive = def.kind == 1 && def.conditions[24] == 2;
+                let can_revive = spell_selection::spell_can_revive(def);
                 let cures_poison = std::array::from_fn(|index| def.conditions[index] == 2);
                 super::target_selection::ally_default_with_revive(
                     commands.battle(),
@@ -1258,7 +1258,7 @@ impl BattleUi {
                 commands.battle(),
                 def.target_mode,
                 target,
-                def.kind == 1 && def.conditions[24] == 2,
+                spell_selection::spell_can_revive(def),
             )
             .is_some()
         } else if let Some(item) = self.item {
@@ -1364,7 +1364,7 @@ impl BattleUi {
         let definition = data
             .magic(spell)
             .ok_or(CommandError::Spell(SpellError::UnknownSpell))?;
-        let can_revive = definition.kind == 1 && definition.conditions[24] == 2;
+        let can_revive = spell_selection::spell_can_revive(definition);
         let anchor = spell_selection::eligible_for_mode_with_revive(
             commands.battle(),
             definition.target_mode,
@@ -1571,7 +1571,7 @@ impl BattleUi {
         let mask = spell_selection::eligible_for_mode_with_revive(
             commands.battle(),
             def.target_mode,
-            def.kind == 1 && def.conditions[24] == 2,
+            spell_selection::spell_can_revive(def),
         );
         let valid = match targets {
             SpellTargets::Single(target) => mask.get(target).copied().unwrap_or(false),
@@ -1596,7 +1596,7 @@ impl BattleUi {
         let mask = spell_selection::eligible_for_mode_with_revive(
             commands.battle(),
             def.target_mode,
-            def.kind == 1 && def.conditions[24] == 2,
+            spell_selection::spell_can_revive(def),
         );
         let valid = match targets {
             SpellTargets::Single(target) => mask.get(target).copied().unwrap_or(false),
@@ -1685,7 +1685,7 @@ impl BattleUi {
                 commands.battle(),
                 def.target_mode,
                 target,
-                def.kind == 1 && def.conditions[24] == 2,
+                spell_selection::spell_can_revive(def),
             ) else {
                 return false;
             };
@@ -3035,7 +3035,7 @@ impl BattleUi {
                                 self.spell_data
                                     .as_ref()
                                     .and_then(|data| data.magic(spell))
-                                    .is_some_and(|def| def.kind == 1 && def.conditions[24] == 2),
+                                    .is_some_and(spell_selection::spell_can_revive),
                             ))
                             .any(|(selected, eligible)| selected && eligible)
                 ) =>

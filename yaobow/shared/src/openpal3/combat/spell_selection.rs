@@ -459,6 +459,10 @@ pub(super) fn rows<'a>(
     })
 }
 
+pub(super) fn spell_can_revive(def: &MagicDefinition) -> bool {
+    matches!(def.kind, 1 | 3) && def.conditions[24] == 2
+}
+
 pub(super) struct SkillRow<'a> {
     pub definition: &'a MagicDefinition,
     pub qi_cost: i32,

@@ -1185,8 +1185,9 @@ Settlement stages and atomically commits the battle-local book, preserving
 save round trips. The controlled saved-record elemental arrays store uses at
 `+0x518` and ranks at `+0x548`; battle-local arrays instead use `+0x3d8` and
 `+0x408`. The player spell menu is enabled only in the opt-in experimental
-combat trial. Unsupported player status/resource/skill spells and fully
-rendered player casting acceptance remain gated.
+combat trial. Player status/skill execution is wired; kind-3 revival spells
+`318`/`328` select dead allies in both titles. Unsupported player spell
+resource modes and fully rendered player casting acceptance remain gated.
 
 Spell-selection UI research has also exercised the original panel initializer,
 13 panel/list/tab widgets and six tab-selection states with controlled widget
