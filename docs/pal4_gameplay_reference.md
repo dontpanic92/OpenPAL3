@@ -11539,6 +11539,41 @@ before the ordinary score thresholds (`0x00573800..0x00573819`).
 at `0x0056464d`; skipping the animated protection step does not skip
 the damage rule.
 
+The automatic attack is not a single synchronous damage call. Its
+constructor installs `QuickAttack` (`0x008469a0`); the start hook
+creates the physical strike at `0x005645b0..0x0056465b`. If Protect
+returns a substitute, the hook also writes it back to action field
+`+0x2c`, so the continuation reads the same actor as the strike.
+The continuation (`0x00564670`) checks for battle phases 2–5 before
+selecting the next task. If the actor in `+0x2c` is Dying (state 3,
+`0x005844c0`), it returns `QuickDead` with `EndAction` as its
+successor (`0x005646b3..0x005646da`). Otherwise it can consume one
+unit of actor field 3 and construct another `QuickAttack`
+(`0x005646f2..0x005647d0`), or create `cbQuickEnd`
+(`0x005647d5..0x005648a5`). `cbQuickEnd` notifies the actor through
+`+0x1e0` and returns no successor; it does not dispatch the stage-wide
+`quick_end` event below.
+
+The action scheduler first scans existing child groups
+(`0x00562d20..0x00562d55`), then removes completed actions and inserts
+their successors (`0x00562d55..0x00562dd6`). Insertion runs the action's
+start hook inline (`0x00562cb2..0x00562cbc`). The child scan has already
+passed when a successor is inserted, so its children cannot run in that
+scan. Within a group, starting a child and updating a running child
+are separate branches (`0x005ec0da..0x005ec154`).
+
+`QuickDead` enters Dying and appends `FireEventTask` followed by
+`ShowWoundedTask` (`0x0056a9b0..0x0056aa84`). `FireEventTask` forwards
+event slot `0x2b`, the actor, and `3.0` to event dispatch
+(`0x00556a60` → `0x0057c110`); `3.0` is an event argument, not a
+delay on the `QuickDead` child group. `ShowWoundedTask` invokes actor
+`+0x220` (`0x00557f40`), which sets Dead and notifies listeners
+(`0x0052bef0..0x0052bf55`). The `EndAction` start hook calls actor
+`+0x1e0` and can enqueue `QuickDead` itself if the actor is Dying
+(`0x005655b0..0x005655dd`). Yaobow still resolves these actions eagerly;
+it does not yet reproduce the start, strike and continuation boundaries
+across battle ticks.
+
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw
 (`0x00407400`, not EFT CRT). A sample below 0.5 after
@@ -11557,6 +11592,11 @@ handles that event: an actor with kind 1 emits `combat_over(2)`;
 for other kinds it checks the remaining teammates (`0x0057ab50`)
 and can emit `combat_over(1)`. It does not unconditionally finish
 the whole battle when the timer selects a fleeing actor.
+The timer runs before phase dispatch. The dispatch reads the current
+phase again at `0x005752c0`; the active-phase branch runs the action
+scheduler at `0x0057532c..0x00575333`
+(`0x00529790` → `0x00562d20`). Thus a timer-driven phase change is
+visible before dispatch, not after one last active-phase action scan.
 
 The `quick_end` event is wired to `0x0057aa30`
 (`0x005798e8..0x00579909`), which clears the action pipeline and defeats
