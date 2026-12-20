@@ -676,6 +676,7 @@ fn pal3_sword_skill_click_applies_native_scene_gate_and_hides_its_page() {
         for (press, release, down) in [(true, false, true), (false, true, false)] {
             menu.paint(&c, &native.game, Pointer { x: 560., y: 75., press, release, down });
         }
+
     };
     let art = |name: &str| native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == sprite_id(name)));
@@ -705,6 +706,22 @@ fn pal3_sword_skill_click_applies_native_scene_gate_and_hides_its_page() {
     native.recorder.calls.borrow_mut().clear();
     menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
     assert!(art("ui/GameMainUI/Sword/SwordFrame.tga"));
+}
+
+#[test]
+fn pal3_sword_skill_page_progression_advances_only_after_native_click() {
+    let native = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
+    native.recorder.set_display_size(800, 600);
+    native.state.borrow_mut().set_sword_skill(true);
+    let mut menu = Menu { tab: 5, ..Menu::default() };
+    let mut keys = BrowserKeys::default();
+    keys.right = true;
+    assert!(!menu.panel_keys(&native.game, keys));
+    menu.sword_skill_hidden = true;
+    assert!(menu.panel_keys(&native.game, keys));
+    assert_eq!(menu.sword_page, 1);
+    for _ in 0..7 { assert!(menu.panel_keys(&native.game, keys)); }
+    assert_eq!(menu.sword_page, 0);
 }
 
 #[test]

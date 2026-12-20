@@ -41,6 +41,7 @@ pub(super) struct Menu {
     magic_index: i32,
     sword_element: usize,
     sword_skill_hidden: bool,
+    sword_page: i32,
     book_category: usize,
     list_cursor: i32,
     magic_first: i32,
@@ -79,6 +80,7 @@ impl Default for Menu {
             magic_index: 0,
             sword_element: 0,
             sword_skill_hidden: false,
+            sword_page: 0,
             book_category: 0,
             list_cursor: -1,
             magic_first: 0,
@@ -166,6 +168,7 @@ impl Menu {
         self.magic_index = 0;
         self.magic_first = 0;
         self.sword_skill_hidden = false;
+        self.sword_page = 0;
         self.cancel_item();
     }
 
@@ -216,6 +219,10 @@ impl Menu {
     }
 
     fn panel_keys(&mut self, game: &ComRc<IPal3MenuState>, keys: BrowserKeys) -> bool {
+        if self.tab == 5 && !game.is_pal3a() && self.sword_skill_hidden && keys.right {
+            self.sword_page = (self.sword_page + 1) % 8;
+            return true;
+        }
         if self.tab == 5 && game.is_pal3a() {
             if keys.left || keys.right || keys.up || keys.down {
                 let step = if keys.left || keys.up { 4 } else { 1 };
@@ -1401,11 +1408,19 @@ impl Menu {
 
     fn paint_sword(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
         if self.sword_skill_hidden {
+            if self.sword_page != 0 {
+                c.menu_text(280., 456., &format!("御剑页面 {}", self.sword_page), true);
+            }
+            return;
+        }
+        if self.sword_page != 0 {
+            c.menu_text(280., 456., &format!("御剑页面 {}", self.sword_page), true);
             return;
         }
         if game.sword_skill_enabled() && self.button(450, p.over(506., 28., 113., 100.), p) {
             if game.sword_skill_click() {
                 self.sword_skill_hidden = true;
+                self.sword_page = 0;
                 return;
             } else {
                 self.feedback = game.sword_skill_notice().to_owned();
