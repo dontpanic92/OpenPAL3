@@ -10646,6 +10646,13 @@ restore the caster's own formation slot (`0x00538f7e..0x00538f98`,
 The role adapter also restores its idle yaw: 180 degrees, plus 26 for
 formation slot 2 (`0x00538f9b..0x00538fd5`). The target-facing yaw is
 not retained while the offensive item finishes.
+The monster adapter instead aims 300 units beyond the party center
+along the monster-to-party center line, using the RenderWare direction
+lookup for both that line and the look-at angle (`0x0053151b..0x005317a4`).
+Both original builds produce the same yaw for all six monster slots;
+Yaobow agrees within one `f32` rounding step.
+The monster item regression injects the action; stock monster AI does
+not issue it.
 
 When a turned-back role recovers, the ally scan only restores actors
 playing the default `z01` clip (`0x00539045..0x005390dc`;

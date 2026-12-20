@@ -667,6 +667,13 @@ fn offensive_item_yaw_degrees(offset: Vec3) -> Option<f32> {
     Some(if direction.x < 0.0 { -angle } else { angle })
 }
 
+fn monster_idle_yaw_degrees(home: Vec3) -> Option<f32> {
+    let party_center = PARTY_SLOTS[1];
+    let direction = normalize_eft_direction(Vec3::sub(&party_center, &MONSTER_SLOTS[1]));
+    let aim = Vec3::add(&party_center, &Vec3::scalar_mul(300.0, &direction));
+    offensive_item_yaw_degrees(Vec3::sub(&aim, &home))
+}
+
 impl ActorVisual {
     fn restore_base_model(&mut self) {
         if let Some((_, ref alt_ent, _)) = self.alt_model {
@@ -2721,17 +2728,21 @@ impl CombatPresentation {
                             actor.facing_target,
                         );
                     }
-                    if offensive_owner.is_some()
-                        && actor.side == CombatSide::Player
-                        && let Some(role) = sim.combatant(actor_id)
-                    {
-                        let yaw = if role.slot == 2 { 206.0_f32 } else { 180.0_f32 };
-                        actor
-                            .entity
-                            .transform()
-                            .borrow_mut()
-                            .clear_rotation()
-                            .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians());
+                    if offensive_owner.is_some() {
+                        let yaw = match actor.side {
+                            CombatSide::Player => sim
+                                .combatant(actor_id)
+                                .map(|role| if role.slot == 2 { 206.0_f32 } else { 180.0 }),
+                            CombatSide::Enemy => monster_idle_yaw_degrees(actor.home_pos),
+                        };
+                        if let Some(yaw) = yaw {
+                            actor
+                                .entity
+                                .transform()
+                                .borrow_mut()
+                                .clear_rotation()
+                                .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians());
+                        }
                     }
                     let desired_idle = sim
                         .combatant(actor_id)
@@ -11585,6 +11596,71 @@ mod tests {
         assert_eq!(native_idle_clip_for(&c), "Z10");
         c.hp = 100;
         assert_eq!(native_idle_clip_for(&c), "Z10");
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn recovering_monster_item_caster_faces_the_native_formation_point() {
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = super::super::catalog::MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        let mut role = Combatant::from_monster(0, 0, &def, 0.0);
+        role.side = CombatSide::Player;
+        let monster = Combatant::from_monster(1, 2, &def, 0.0);
+        let vfs = packfs::init_virtual_fs(&data, None);
+        let gameplay = crate::openpal4::gameplay::GameplayCatalog::load(&vfs).unwrap();
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(CombatCatalog::default()),
+            vec![role, monster],
+            Default::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        pres.on_events(
+            &[CombatEvent::ItemStarted {
+                actor: 1,
+                item_id: 3087,
+                anchor: 0,
+            }],
+            &sim,
+            &sim.catalog,
+        );
+        assert_eq!(pres.actors[&1].last_clip, "Z09");
+        pres.actors[&1]
+            .entity
+            .inner::<CoreEntity>()
+            .publish_animation_before_scene(5.0);
+        pres.update(0.0, false, &sim);
+
+        assert_eq!(pres.actors[&1].last_clip, "Z01");
+        let transform = pres.actors[&1].entity.transform();
+        let frame = transform.borrow();
+        let yaw = (-18.77383_f32).to_radians();
+        assert!((frame.matrix()[0][2] - yaw.sin()).abs() < 1e-6);
+        assert!((frame.matrix()[2][2] - yaw.cos()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn monster_idle_yaw_matches_native_for_each_formation_slot() {
+        let expected = [
+            6.9296246_f32,
+            -6.193592,
+            -18.77383,
+            11.115917,
+            1.0514605,
+            -12.599143,
+        ];
+        for (home, yaw) in MONSTER_SLOTS.into_iter().zip(expected) {
+            let actual = monster_idle_yaw_degrees(home).unwrap();
+            assert!(
+                actual.to_bits().abs_diff(yaw.to_bits()) <= 1,
+                "{home:?}: {actual} vs {yaw}"
+            );
+        }
     }
 
     #[test]
