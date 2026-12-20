@@ -9890,6 +9890,53 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires extracted original numbered EFT assets; set PAL4_ASSET_ROOT"]
+    fn numbered_effects_with_dummy_show_tasks_can_retire_naturally() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let dir =
+            Path::new(&std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&dir)),
+        );
+        let scene = CoreScene::create();
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        for name in ["H_TM03.1", "H_TM05.2"] {
+            let mut player = EftCombatPlayer::new();
+            let id = EftActionId(17);
+            assert!(player.play_amf_attachment(
+                "slot",
+                Some(id),
+                name,
+                origin,
+                origin,
+                EftRootPlacement::Facing,
+                &scene,
+                &loader,
+            ));
+            player.live_amf_stop_tags.insert("slot".into());
+            assert!(has_finite_task_group(&player.active[0]), "{name}");
+            for _ in 0..200 {
+                player.update(0.1);
+                if !player.has_tag("slot") {
+                    break;
+                }
+            }
+            assert!(!player.has_tag("slot"), "{name}");
+            assert_eq!(
+                player.pending_notifications,
+                [EftNotification::Message(
+                    "ATK".into(),
+                    Some(EftActionOwner::Attachment(id)),
+                )],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "requires extracted original status EFT assets; set PAL4_ASSET_ROOT"]
     fn eft_status_children_outlive_estimated_duration_until_owner_stop() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;

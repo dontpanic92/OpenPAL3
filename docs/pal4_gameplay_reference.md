@@ -8780,7 +8780,10 @@ first pose publication, including when an approach consumes the
 entire frame.
 
 A local AMD/AMF and EFT audit found 28 resolved numbered uses with
-negative or rollback root tasks; 26 also have a matching stop marker.
+authored negative or rollback root tasks; 26 have a matching stop
+marker. The other two (`105/T03` → `H_TM03.1` and `105/T05` →
+`H_TM05.2`) bind their only negative task to a dummy clump, so the
+admitted group is finite and retires after delivering `ATK`.
 For example, `104/T01` starts indefinite `H_TH01` at 0.061s and
 stops it at about 1.828s. Yaobow suppresses the estimated cutoff only
 while the current clip can still deliver that slot's stop; finite
