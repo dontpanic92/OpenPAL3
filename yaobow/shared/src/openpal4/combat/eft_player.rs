@@ -2242,8 +2242,13 @@ impl EftCombatPlayer {
             }
         }
 
-        for idx in finished_indices.into_iter().rev() {
-            let inst = self.active.remove(idx);
+        let (detached, attached): (Vec<_>, Vec<_>) = finished_indices
+            .into_iter()
+            .rev()
+            .map(|idx| self.active.remove(idx))
+            .partition(|inst| inst.drain.is_some());
+        // Native returns attached roots in ID order, before visiting the detached tree.
+        for inst in attached.into_iter().rev().chain(detached) {
             self.release_instance(inst);
         }
 
@@ -10035,6 +10040,40 @@ mod tests {
 
         player.update(0.125); // Release the one-shot root
         assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    fn eft_simultaneous_retirements_return_attached_roots_in_registration_order() {
+        let cache = Rc::new(RefCell::new(ReleasedEffectRoots::default()));
+        let mut player = EftCombatPlayer::new();
+        let colors = [[20, 40, 60, 80], [25, 45, 65, 85], [30, 50, 70, 90]];
+        for (tag, color) in ["detached", "first", "second"].into_iter().zip(colors) {
+            let mut fixture = nested_sub_effect_player();
+            let mut root = fixture.active[0].objects[0].sub_instance.take().unwrap();
+            let effect = Rc::make_mut(&mut root.effect);
+            effect.tasks[0].expect_time = 0.0;
+            effect.objects[0].kind = EftObjectKind::Clump(Default::default());
+            root.objects[0].cur_color = rgba_u8_to_f32(color);
+            root.tag = Some(tag.into());
+            root.cached_root = Some((cache.clone(), "same".into()));
+            player.active.push(*root);
+        }
+        player.update(0.125);
+        player.update(0.125);
+        player.drain_tag("detached");
+        player.update(0.0);
+        assert_eq!(player.active_count(), 3);
+        player.active[0].drain.as_mut().unwrap().duration = 0.0;
+        player.update(0.0);
+        assert_eq!(player.active_count(), 0);
+
+        for expected in [colors[1], colors[2], colors[0]] {
+            let released = cache.borrow_mut().take_root("same").unwrap();
+            assert!(matches!(
+                released.objects.as_slice(),
+                [ReleasedEffectObject::ClumpColor(color)] if *color == expected
+            ));
+        }
     }
 
     #[test]

@@ -11189,6 +11189,14 @@ the cache evicts one from the least-frequently released name, taking the
 last name in tree order on a tie (`0x0062c7c0..0x0062c929`). The same
 manager cache receives roots after normal completion (`0x006310b0`),
 hard stop (`0x00639b23`), and expired detach tails (`0x006312e3`).
+When multiple roots retire in one frame, the manager visits the
+attached tree in ascending root ID (assigned at registration), then
+processes detached expiry (`0x0062f451`, `0x0062f462`). Yaobow returns
+the attached roots to the shared cache in that order, so concurrent
+same-name completions do not swap their retained state on the next
+acquisition. Within the detached phase the original keys its tree by
+root pointer (`0x00639c58..0x00639c61`); no allocator-order parity is
+claimed.
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap
