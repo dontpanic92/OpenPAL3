@@ -457,7 +457,7 @@ struct TimedCastPlayback {
 }
 
 impl TimedCastPlayback {
-    fn hard_stops_numbered_slots(&self) -> bool {
+    fn is_offensive_item(&self) -> bool {
         matches!(
             self.item_clock,
             Some(ItemClock::Cast { .. } | ItemClock::Throw { .. })
@@ -2541,6 +2541,11 @@ impl CombatPresentation {
                 .entry(strike.attacker)
                 .or_insert(strike.target);
         }
+        let offensive_item = self
+            .timed_cast
+            .as_ref()
+            .filter(|cast| cast.is_offensive_item())
+            .map(|cast| cast.action);
         for (&actor_id, actor) in &mut self.actors {
             if let Some(mut lunge) = actor.lunge.take() {
                 lunge.phase_elapsed += dt;
@@ -2662,17 +2667,30 @@ impl CombatPresentation {
             }
 
             if actor.action_recover_timer > 0.0 {
-                actor.action_recover_timer -= dt;
                 let owner = actor.amf_efts.as_ref().map(|playback| playback.owner);
-                if actor.action_recover_timer <= 0.0
-                    && (actor.amf_animation_playing()
-                        || (!actor.dead
-                            && !actor.fled
-                            && owner.is_some_and(|owner| {
-                                owner.blocks_completion(&self.eft_player, &self.active_casts)
-                            })))
+                if let Some(owner) =
+                    owner.filter(|owner| offensive_item.is_some() && owner.cast == offensive_item)
                 {
-                    actor.action_recover_timer = f32::EPSILON;
+                    // Z09 recovers from clip/slot readiness independently of item impact.
+                    actor.action_recover_timer = if actor.amf_animation_playing()
+                        || AmfEftSlot::any_registered(owner.slots, &self.eft_player)
+                    {
+                        f32::EPSILON
+                    } else {
+                        0.0
+                    };
+                } else {
+                    actor.action_recover_timer -= dt;
+                    if actor.action_recover_timer <= 0.0
+                        && (actor.amf_animation_playing()
+                            || (!actor.dead
+                                && !actor.fled
+                                && owner.is_some_and(|owner| {
+                                    owner.blocks_completion(&self.eft_player, &self.active_casts)
+                                })))
+                    {
+                        actor.action_recover_timer = f32::EPSILON;
+                    }
                 }
                 if actor.action_recover_timer <= 0.0 && !actor.dead && !actor.fled {
                     actor.restore_base_model();
@@ -3822,7 +3840,7 @@ impl CombatPresentation {
     fn poll_cast_completion(&mut self) {
         if let Some(playback) = self.timed_cast.as_ref()
             && playback.launched
-            && playback.hard_stops_numbered_slots()
+            && playback.is_offensive_item()
             && let Some(index) = self.active_casts.iter().position(|cast| {
                 cast.id == playback.action && cast.effects_finished(&self.eft_player)
             })
@@ -3874,7 +3892,7 @@ impl CombatPresentation {
                 };
                 drop(transform);
                 let owner_stops = self.timed_cast.as_ref().is_some_and(|playback| {
-                    playback.action == slot.action && playback.hard_stops_numbered_slots()
+                    playback.action == slot.action && playback.is_offensive_item()
                 });
                 self.eft_player.play_amf_attachment(
                     slot,
@@ -9211,6 +9229,33 @@ mod tests {
                 );
                 None
             };
+            if group {
+                let slot = AmfEftSlot { action, index: 0 };
+                assert!(pres.dispatch_amf_eft(
+                    slot,
+                    AmfEftCue::Play {
+                        effect_name: "OM03".into(),
+                        bind: "hook_ef_chest".into(),
+                        caster: 0,
+                        action: Some(action),
+                    },
+                ));
+                pres.actors[&0]
+                    .active_model()
+                    .0
+                    .inner::<CoreEntity>()
+                    .publish_animation_before_scene(5.0);
+                assert!(!pres.actors[&0].amf_animation_playing());
+                assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
+                assert_eq!(pres.actors[&0].last_clip, "Z09");
+                assert!(pres.eft_player.has_tag(&slot.tag()));
+
+                pres.eft_player.stop_tag(&slot.tag());
+                assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
+                assert_eq!(pres.actors[&0].last_clip, "Z01");
+                assert!(sim.has_pending_action());
+                assert_eq!(sim.live_item_count(2, item), 2);
+            }
             let step = 0.0625;
             assert!(pres.update_live(step, false, &mut sim).1.is_empty());
             if let Some((_, model)) = &projectile {

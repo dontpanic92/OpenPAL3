@@ -10630,6 +10630,13 @@ item has been applied and both effect gates clear. Their Stop virtuals
 through `0x005566a0`. Yaobow releases the action on that boundary
 without treating ordinary clip replacement as destruction.
 
+Their Update virtuals check clip and numbered-slot readiness separately
+(`0x0055da40..0x0055da53`, `0x0055e350..0x0055e363`,
+`0x005566d0..0x00556700`). Once that check passes, the caster can return
+to idle even though the flight or cast delay still owns the item action,
+or an impact registration still holds it. Recovery does not apply the
+item or release its effect gates.
+
 Offensive throws start `EFF13` and a single projectile on the first
 owned `Z09 atk*` (`0x0055d990..0x0055da31`). The model and texture come
 from the property row (`0x0055d518..0x0055d554`, `PALObject`). Its
