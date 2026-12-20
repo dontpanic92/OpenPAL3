@@ -18,6 +18,9 @@ pub struct CapturedFrame {
 }
 
 pub trait RenderingEngine {
+    /// Enable the PAL3-family fullscreen bump-map effect for the next frame.
+    fn set_pal3_screen_effect(&mut self, _enabled: bool) {}
+
     /// Enqueue owned packets for this frame's main scene pass. Unsupported
     /// backends return the entire batch unchanged. Offscreen previews do not
     /// consume it. Submit between `begin_frame` and `render`; callers must

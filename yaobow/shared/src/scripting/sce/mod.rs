@@ -451,15 +451,33 @@ impl SceState {
         self.screen_frame.set_uploader(uploader);
     }
 
-    fn render_screen_frame(&mut self) {
-        let enabled = self.global_state.persistent_state().screen_effects().frame;
-        self.screen_frame.render(&self.ui, &self.asset_mgr, enabled);
+    pub(super) fn render_screen_effects(&mut self) {
+        let effects = self.global_state.persistent_state().screen_effects();
+        #[cfg(not(vita))]
+        if let Some(engine) = self.global_state.rendering_engine() {
+            engine.borrow_mut().set_pal3_screen_effect(effects.effect);
+        }
+        self.screen_frame
+            .render(&self.ui, &self.asset_mgr, effects.frame);
     }
 
-    fn render_weather(&mut self, delta: f32) {
-        self.weather.advance(delta);
+    pub(super) fn render_weather(&mut self, delta: f32, camera: Option<&radiance::scene::Camera>) {
         let flags = self.global_state.persistent_state().weather();
-        self.weather.render(&self.ui, &self.asset_mgr, flags);
+        self.weather.advance(delta, flags);
+        #[cfg(not(vita))]
+        let mut gpu = false;
+        #[cfg(vita)]
+        let gpu = false;
+        #[cfg(vita)]
+        let _ = camera;
+        #[cfg(not(vita))]
+        if let (Some(camera), Some(engine)) = (camera, self.global_state.rendering_engine()) {
+            let draws = self.weather.gpu_draws(&self.asset_mgr, camera, flags);
+            gpu = !draws.is_empty() && engine.borrow_mut().submit_quads(draws).is_ok();
+        }
+        if !gpu {
+            self.weather.render(&self.ui, &self.asset_mgr, flags);
+        }
     }
 
     pub(crate) fn advance_emotes(&mut self, scenes: &ComRc<ISceneManager>, dt: f32) {
@@ -730,10 +748,6 @@ impl SceState {
     /// Compose the top-right status indicator for this frame. Called only
     /// when the player has control (no SCE proc running).
     pub fn render_status(&mut self, delta_sec: f32, scene_manager: ComRc<ISceneManager>) {
-        if self.asset_mgr.game().is_pal3_family() {
-            self.render_weather(delta_sec);
-            self.render_screen_frame();
-        }
         let renderer = self.status_renderer.clone();
         let menu = self.menu_state.clone();
         let menu = menu.inner::<crate::openpal3::menu_state::Pal3MenuState>();
@@ -884,10 +898,6 @@ impl SceState {
     }
 
     pub(super) fn render_script_overlays(&mut self, delta: f32) {
-        if self.asset_mgr.game().is_pal3_family() {
-            self.render_weather(delta);
-            self.render_screen_frame();
-        }
         if let Some(caption) = &mut self.caption
             && !caption.advance(delta, self.fast_forward)
         {

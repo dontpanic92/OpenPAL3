@@ -620,7 +620,11 @@ can coexist. They persist across scene transitions and save/load. Both native
 titles allocate 500 drops for each effect and pass `effect\snow.tga` for snow;
 the renderer uses a fallback snow sprite or simple particles when that texture
 is absent, and draws rain streaks without a texture. The screen-space fallback
-is not a claim of native particle-motion or depth parity.
+is used only when no GPU scene camera is available. Vulkan now submits native
+camera-space quads with depth testing, additive blending, 500-unit capacity,
+authored spawn/lifetime/velocity ranges, and snow drift. Rain quads connect
+the previous and current positions; snow uses its shipped sprite or a white
+quad fallback.
 `WaterMagic` (152) now enables or disables the shared `slht.par` particle
 effect in both titles. It persists across save/load, follows the controlled
 role 40 units above its position, and removes the effect when disabled. Native
@@ -639,8 +643,9 @@ role 1 in PAL3 and role 3 in PAL3A, with the same native right/forward offsets
 0 or frame 1; other values leave both off. The flags persist independently
 across save/load. The frame uses the native fullscreen `EffectScn/Frame.Tga`
 resource (shipped as `frame.dds` in PAL3); PAL3A's archive lacks it, so its
-flag persists without drawing. The separate effect-0 postprocess is not yet
-implemented.
+flag persists without drawing. Vulkan now captures the scene and applies the
+native 256×256 signed bump-map distortion before UI; non-Vulkan backends do not
+render this postprocess.
 `Enable_Sword` (109) and opcode 110 (Handbook) now decode literals and SCE
 variables in both titles. PAL3 starts both menu tabs disabled and persists their
 independent flags; nonzero enables a tab and zero disables it. PAL3A retains

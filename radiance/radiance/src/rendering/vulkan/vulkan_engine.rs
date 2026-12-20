@@ -93,6 +93,7 @@ pub struct VulkanRenderingEngine {
     draw_frames: Vec<super::draw_frame::DrawFrame>,
     pending_quads: Vec<crate::rendering::Pal3QuadDraw>,
     pending_color_visibility: Option<super::color_visibility::ColorVisibilityRequest>,
+    pal3_screen_effect: bool,
     adhoc_command_runner: Rc<AdhocCommandRunner>,
 
     /// Directional shadow map, allocated once and shared with the swapchain.
@@ -144,6 +145,10 @@ pub struct VulkanRenderingEngine {
 }
 
 impl RenderingEngine for VulkanRenderingEngine {
+    fn set_pal3_screen_effect(&mut self, enabled: bool) {
+        self.pal3_screen_effect = enabled;
+    }
+
     fn submit_quads(
         &mut self,
         draws: Vec<crate::rendering::Pal3QuadDraw>,
@@ -660,6 +665,7 @@ impl VulkanRenderingEngine {
             draw_frames,
             pending_quads: Vec::new(),
             pending_color_visibility: None,
+            pal3_screen_effect: false,
             adhoc_command_runner,
             shadow_map,
             component_factory,
@@ -1013,6 +1019,7 @@ impl VulkanRenderingEngine {
                 ui_frame,
                 shadow_data.map(|_| tile_size),
                 lighting.5,
+                self.pal3_screen_effect,
                 water_reflection_ubo.as_ref(),
                 color_visibility.as_ref(),
             )

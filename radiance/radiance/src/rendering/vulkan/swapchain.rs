@@ -395,12 +395,13 @@ impl SwapChain {
         ui_frame: ImguiFrame,
         shadow_tile_size: Option<u32>,
         bloom: Option<Bloom>,
+        pal3_screen_effect: bool,
         water_reflection_ubo: Option<&PerFrameUniformBuffer>,
         color_visibility: Option<&super::color_visibility::ColorVisibilityRequest>,
     ) -> Result<vk::CommandBuffer, vk::Result> {
         // Lazily allocate bloom resources on the first frame that requests
         // bloom; if allocation fails, log and fall back to non-bloom rendering.
-        let bloom = if let Some(b) = bloom {
+        let bloom = if bloom.is_some() || pal3_screen_effect {
             if self.bloom.is_none() {
                 let composite_rp = self.imgui_render_pass();
                 let external_views = self
@@ -419,14 +420,18 @@ impl SwapChain {
                 ) {
                     Ok(pass) => self.bloom = Some(pass),
                     Err(e) => {
-                        log::error!("BloomPass creation failed ({}); disabling bloom.", e);
+                        log::error!(
+                            "Fullscreen pass creation failed ({}); disabling bloom/PAL3 screen effect.",
+                            e
+                        );
                     }
                 }
             }
-            if self.bloom.is_some() { Some(b) } else { None }
+            if self.bloom.is_some() { bloom } else { None }
         } else {
             None
         };
+        let pal3_screen_effect = pal3_screen_effect && self.bloom.is_some();
 
         let command_buffer = self.command_buffers[image_index];
         let per_frame_descriptor_set = self.per_frame_descriptor_sets[image_index];
@@ -570,8 +575,9 @@ impl SwapChain {
                 ui_frame,
                 &clear_values,
                 bloom,
+                pal3_screen_effect,
             )?;
-        } else if let Some(bloom_cfg) = bloom {
+        } else if bloom.is_some() || pal3_screen_effect {
             // Native mode with bloom:
             //   1. Render 3D scene + quads into offscreen scene color target.
             //   2. Run bright-pass + 512×512 ping-pong blur.
@@ -610,11 +616,13 @@ impl SwapChain {
             dub_manager.record_quads(&self.device, command_buffer, &mut self.pipeline_manager);
             self.device.cmd_end_render_pass(command_buffer);
 
-            self.bloom.as_ref().unwrap().record_bloom_passes(
-                command_buffer,
-                image_index,
-                bloom_cfg,
-            );
+            if let Some(bloom_cfg) = bloom {
+                self.bloom.as_ref().unwrap().record_bloom_passes(
+                    command_buffer,
+                    image_index,
+                    bloom_cfg,
+                );
+            }
 
             let framebuffer = self.framebuffers[image_index];
             let render_pass_begin_info = vk::RenderPassBeginInfo::default()
@@ -631,10 +639,18 @@ impl SwapChain {
                 &render_pass_begin_info,
                 vk::SubpassContents::INLINE,
             );
-            self.bloom
-                .as_ref()
-                .unwrap()
-                .record_composite(command_buffer, image_index, bloom_cfg);
+            if pal3_screen_effect {
+                self.bloom
+                    .as_ref()
+                    .unwrap()
+                    .record_pal3_effect(command_buffer, image_index);
+            } else if let Some(bloom_cfg) = bloom {
+                self.bloom.as_ref().unwrap().record_composite(
+                    command_buffer,
+                    image_index,
+                    bloom_cfg,
+                );
+            }
             self.imgui
                 .as_ref()
                 .unwrap()
@@ -724,6 +740,7 @@ impl SwapChain {
         ui_frame: ImguiFrame,
         clear_values: &[vk::ClearValue],
         bloom: Option<Bloom>,
+        pal3_screen_effect: bool,
     ) -> Result<(), vk::Result> {
         // SAFETY: caller only enters this branch when `self.logical`
         // is `Some` (checked in `record_command_buffers`).
@@ -779,7 +796,7 @@ impl SwapChain {
             .base_array_layer(0)
             .layer_count(1);
 
-        if let Some(bloom_cfg) = bloom {
+        if bloom.is_some() || pal3_screen_effect {
             // Transition offscreen color TRANSFER_SRC → SHADER_READ_ONLY so
             // bloom bright-pass and composite can sample it.
             let scene_to_read = vk::ImageMemoryBarrier::default()
@@ -801,11 +818,13 @@ impl SwapChain {
                 &[scene_to_read],
             );
 
-            self.bloom.as_ref().unwrap().record_bloom_passes(
-                command_buffer,
-                image_index,
-                bloom_cfg,
-            );
+            if let Some(bloom_cfg) = bloom {
+                self.bloom.as_ref().unwrap().record_bloom_passes(
+                    command_buffer,
+                    image_index,
+                    bloom_cfg,
+                );
+            }
 
             // Transition swapchain UNDEFINED → COLOR_ATTACHMENT_OPTIMAL; the
             // opaque fullscreen composite overwrites every pixel before ImGui.
@@ -844,10 +863,18 @@ impl SwapChain {
                 &imgui_begin,
                 vk::SubpassContents::INLINE,
             );
-            self.bloom
-                .as_ref()
-                .unwrap()
-                .record_composite(command_buffer, image_index, bloom_cfg);
+            if pal3_screen_effect {
+                self.bloom
+                    .as_ref()
+                    .unwrap()
+                    .record_pal3_effect(command_buffer, image_index);
+            } else if let Some(bloom_cfg) = bloom {
+                self.bloom.as_ref().unwrap().record_composite(
+                    command_buffer,
+                    image_index,
+                    bloom_cfg,
+                );
+            }
             self.imgui
                 .as_ref()
                 .unwrap()

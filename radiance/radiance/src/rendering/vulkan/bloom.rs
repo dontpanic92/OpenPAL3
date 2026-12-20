@@ -30,6 +30,7 @@ static BLOOM_BRIGHT_FRAG: &[u8] =
 static BLOOM_BLUR_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bloom_blur.frag.spv"));
 static BLOOM_COMPOSITE_FRAG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/bloom_composite.frag.spv"));
+static PAL3_SCREEN_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_screen.frag.spv"));
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -83,6 +84,7 @@ pub(super) struct BloomPass {
     bright_frag_module: vk::ShaderModule,
     blur_frag_module: vk::ShaderModule,
     composite_frag_module: vk::ShaderModule,
+    pal3_frag_module: vk::ShaderModule,
 
     bright_pipeline_layout: vk::PipelineLayout,
     bright_pipeline: vk::Pipeline,
@@ -90,6 +92,8 @@ pub(super) struct BloomPass {
     blur_pipeline: vk::Pipeline,
     composite_pipeline_layout: vk::PipelineLayout,
     composite_pipeline: vk::Pipeline,
+    pal3_pipeline_layout: vk::PipelineLayout,
+    pal3_pipeline: vk::Pipeline,
 }
 
 impl BloomPass {
@@ -275,6 +279,7 @@ impl BloomPass {
         let bright_frag_module = Self::create_shader_module(&device, BLOOM_BRIGHT_FRAG)?;
         let blur_frag_module = Self::create_shader_module(&device, BLOOM_BLUR_FRAG)?;
         let composite_frag_module = Self::create_shader_module(&device, BLOOM_COMPOSITE_FRAG)?;
+        let pal3_frag_module = Self::create_shader_module(&device, PAL3_SCREEN_FRAG)?;
 
         let bloom_extent = vk::Extent2D {
             width: BLOOM_SIZE,
@@ -307,6 +312,15 @@ impl BloomPass {
             composite_render_pass,
             swapchain_extent,
         )?;
+        let (pal3_pipeline_layout, pal3_pipeline) = Self::create_fullscreen_pipeline(
+            &device,
+            vert_module,
+            pal3_frag_module,
+            single_tex_layout,
+            4,
+            composite_render_pass,
+            swapchain_extent,
+        )?;
 
         Ok(Self {
             device,
@@ -333,12 +347,15 @@ impl BloomPass {
             bright_frag_module,
             blur_frag_module,
             composite_frag_module,
+            pal3_frag_module,
             bright_pipeline_layout,
             bright_pipeline,
             blur_pipeline_layout,
             blur_pipeline,
             composite_pipeline_layout,
             composite_pipeline,
+            pal3_pipeline_layout,
+            pal3_pipeline,
         })
     }
 
@@ -462,6 +479,32 @@ impl BloomPass {
             vk::ShaderStageFlags::FRAGMENT,
             0,
             as_bytes(&pc),
+        );
+        unsafe {
+            self.device.vk_device().cmd_draw(command_buffer, 3, 1, 0, 0);
+        }
+    }
+
+    pub(super) fn record_pal3_effect(&self, command_buffer: vk::CommandBuffer, image_index: usize) {
+        self.device.cmd_bind_pipeline(
+            command_buffer,
+            vk::PipelineBindPoint::GRAPHICS,
+            self.pal3_pipeline,
+        );
+        self.device.cmd_bind_descriptor_sets(
+            command_buffer,
+            vk::PipelineBindPoint::GRAPHICS,
+            self.pal3_pipeline_layout,
+            0,
+            &[self.scene_sets[image_index]],
+            &[],
+        );
+        self.device.cmd_push_constants(
+            command_buffer,
+            self.pal3_pipeline_layout,
+            vk::ShaderStageFlags::FRAGMENT,
+            0,
+            as_bytes(&1u32),
         );
         unsafe {
             self.device.vk_device().cmd_draw(command_buffer, 3, 1, 0, 0);
@@ -740,12 +783,16 @@ impl Drop for BloomPass {
         self.device.destroy_pipeline(self.composite_pipeline);
         self.device
             .destroy_pipeline_layout(self.composite_pipeline_layout);
+        self.device.destroy_pipeline(self.pal3_pipeline);
+        self.device
+            .destroy_pipeline_layout(self.pal3_pipeline_layout);
 
         self.device.destroy_shader_module(self.vert_module);
         self.device.destroy_shader_module(self.bright_frag_module);
         self.device.destroy_shader_module(self.blur_frag_module);
         self.device
             .destroy_shader_module(self.composite_frag_module);
+        self.device.destroy_shader_module(self.pal3_frag_module);
 
         self.device.destroy_descriptor_pool(self.descriptor_pool);
         self.device

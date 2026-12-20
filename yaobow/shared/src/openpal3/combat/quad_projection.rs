@@ -68,7 +68,7 @@ pub struct QuadProjection {
 
 impl QuadProjection {
     #[cfg(not(vita))]
-    pub(super) fn for_scene(camera: &Camera) -> Self {
+    pub(crate) fn for_scene(camera: &Camera) -> Self {
         let gl = camera.projection_matrix();
         // Transpose for D3D row vectors, flip the forward axis, and map depth to [0, 1].
         Self {

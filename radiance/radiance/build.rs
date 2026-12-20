@@ -42,6 +42,7 @@ fn main() {
             build_vulkan_shader("bloom_bright.frag");
             build_vulkan_shader("bloom_blur.frag");
             build_vulkan_shader("bloom_composite.frag");
+            build_vulkan_shader("pal3_screen.frag");
             build_vulkan_shader("openpal3/pal3_actor.vert");
             build_vulkan_shader("openpal3/pal3_actor.frag");
             build_vulkan_shader("openpal3/pal3_geom.vert");

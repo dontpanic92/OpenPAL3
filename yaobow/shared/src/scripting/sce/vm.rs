@@ -13,7 +13,7 @@ use crosscom::ComRc;
 use encoding::{DecoderTrap, Encoding};
 use imgui::*;
 use log::{debug, error, warn};
-use radiance::comdef::{IDirector, ISceneManager};
+use radiance::comdef::{IDirector, ISceneExt, ISceneManager};
 use radiance::radiance::UiManager;
 use radiance::{audio::AudioEngine, input::InputEngine, math::Vec3};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -148,6 +148,7 @@ impl SceVm {
             });
         }
         if !self.state.context().is_running() {
+            self.render_family_effects(delta_sec);
             if self.active_commands.is_empty() {
                 if self.state.world_map_open() {
                     self.state.global_state_mut().set_adv_input_enabled(false);
@@ -217,6 +218,7 @@ impl SceVm {
             }
         }
 
+        self.render_family_effects(delta_sec);
         if !self.state.context().is_running() && self.active_commands.is_empty() {
             self.state.global_state_mut().set_adv_input_enabled(true);
             self.state
@@ -225,6 +227,16 @@ impl SceVm {
             self.state.render_script_overlays(delta_sec);
         }
         None
+    }
+
+    fn render_family_effects(&mut self, delta: f32) {
+        if !self.state.asset_mgr().game().is_pal3_family() {
+            return;
+        }
+        self.state.render_screen_effects();
+        let scene = self.scene_manager.scene();
+        let camera = scene.as_ref().map(|scene| scene.camera());
+        self.state.render_weather(delta, camera.as_deref());
     }
 
     fn draw_curtain(&mut self) {
