@@ -4424,16 +4424,27 @@ fn update_instance_tasks(
                 if !active_window {
                     continue;
                 }
-                let dynamic_strip = matches!(
-                    inst.effect.objects[task.object_index].kind,
-                    EftObjectKind::DynamicStrip(_)
+                let kind = &inst.effect.objects[task.object_index].kind;
+                let ignores_facing = matches!(
+                    kind,
+                    EftObjectKind::Billboard(_)
+                        | EftObjectKind::Clump(_)
+                        | EftObjectKind::Cylinder(_)
+                        | EftObjectKind::DynamicStrip(_)
+                        | EftObjectKind::Particle(_)
+                        | EftObjectKind::SequenceAnim(_)
+                        | EftObjectKind::Sound3D(_)
+                        | EftObjectKind::Strip(_)
+                        | EftObjectKind::SubEffect(_)
+                        | EftObjectKind::Thunder(_)
                 );
                 let native_points = sampled_points.as_deref().or_else(|| {
-                    (!sampled && *track_type == 1 && dynamic_strip).then_some(points.as_slice())
+                    (!sampled && *track_type == 1 && matches!(kind, EftObjectKind::DynamicStrip(_)))
+                        .then_some(points.as_slice())
                 });
                 let position = if let Some(points) = native_points
                     && min_time.is_finite()
-                    && (!autoface || dynamic_strip)
+                    && (!autoface || ignores_facing)
                     && track_time.is_finite()
                     && *track_time > 0.0
                     && points.len() >= 2
@@ -8483,30 +8494,46 @@ mod tests {
     }
 
     #[test]
-    fn eft_dynamic_strip_track_keeps_acceleration_and_ignores_autoface() {
-        for (result, autoface, expected) in [
-            (false, false, [5.0, 15.0, 35.0, 65.0, 105.0, 105.0, 105.0]),
-            (true, false, [5.0, 11.5, 21.0, 33.5, 35.0, 53.5, 75.0]),
-            (true, true, [5.0, 11.5, 21.0, 33.5, 35.0, 53.5, 75.0]),
+    fn eft_track_keeps_acceleration_for_no_op_facing_receivers() {
+        for (sampled, result, autoface, expected) in [
+            (
+                false,
+                false,
+                false,
+                [5.0, 15.0, 35.0, 65.0, 105.0, 105.0, 105.0],
+            ),
+            (
+                false,
+                true,
+                false,
+                [5.0, 11.5, 21.0, 33.5, 35.0, 53.5, 75.0],
+            ),
+            (false, true, true, [5.0, 11.5, 21.0, 33.5, 35.0, 53.5, 75.0]),
+            (true, true, true, [5.0, 11.5, 21.0, 33.5, 35.0, 53.5, 75.0]),
         ] {
             let mut player = nested_sub_effect_player();
             let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
             let effect = Rc::make_mut(&mut root.effect);
-            effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip::default());
+            effect.objects[0].kind = if sampled {
+                EftObjectKind::Billboard(EftBillboard::default())
+            } else {
+                EftObjectKind::DynamicStrip(EftDynamicStrip::default())
+            };
+            let points = vec![[5.0, 0.0, 0.0], [35.0, 0.0, 0.0], [105.0, 0.0, 0.0]];
             effect.tasks[0] = EftTask {
                 object_index: 0,
                 wait_mode: 2,
                 wait_time: 0.0,
                 expect_time: 10.0,
                 kind: EftTaskKind::Track {
-                    points: vec![[5.0, 0.0, 0.0], [35.0, 0.0, 0.0], [105.0, 0.0, 0.0]],
+                    points: points.clone(),
                     track_time: 10.0,
                     looping: false,
                     result_relative: result,
-                    track_type: 1,
+                    track_type: if sampled { 2 } else { 1 },
                     autoface,
-                    sampled: false,
-                    sampled_points: None,
+                    sampled,
+                    sampled_points: sampled.then_some(points),
                     min_time: 2.0,
                 },
             };
@@ -8518,7 +8545,10 @@ mod tests {
             for (index, x) in expected.into_iter().enumerate() {
                 player.update(if index == 0 { 0.0 } else { 0.5 });
                 let object = &player.active[0].objects[0];
-                assert_eq!(object.cur_pos.x, x, "Result={result}, Autoface={autoface}");
+                assert_eq!(
+                    object.cur_pos.x, x,
+                    "Sampled={sampled}, Result={result}, Autoface={autoface}"
+                );
                 assert_eq!(
                     [object.cur_rot.x, object.cur_rot.y, object.cur_rot.z],
                     [10.0, 20.0, 30.0]

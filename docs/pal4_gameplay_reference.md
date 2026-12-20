@@ -9778,6 +9778,12 @@ Executing that slot through Track Start and Update in both originals
 produced the same translation sequence with and without Autoface.
 The stock bindings do not enable Autoface. The asset regression exercises
 both nested strip bindings in `H_B12_X01_2.1`, including restart.
+Both binaries' Track interface tables also bind Billboard, Clump,
+Cylinder, the embedded Effect wrapper, Particle, SequenceAnim, Sound3D,
+Strip, and Thunder to `0x004b1e50`. All ten slots were executed without
+state writes. Sampled tracks on these receivers keep native stepping
+when Autoface is set. Camera's separate facing routine (`0x00607420`)
+is not covered by this rule.
 
 Positive minimum time selects an acceleration at Start
 (`0x00624b78..0x00624be0`). Initial speed is the same rounded
