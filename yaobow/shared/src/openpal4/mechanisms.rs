@@ -27,7 +27,10 @@ use super::{
     platform_motion::{SequentialMotion, SequentialProgress},
     quake_motion::{QuakeMotion, QuakeMotionProgress},
     random::Pal4CrtRandom,
-    scene::{TAG_OBJECT, WorldGob, object_armature, object_component, play_object_animation},
+    scene::{
+        TAG_OBJECT, WorldGob, gob_interaction_height_contains, object_armature, object_component,
+        play_object_animation,
+    },
     vm_context::Pal4VmContext,
 };
 
@@ -2050,7 +2053,7 @@ impl ObjectSwitch {
         !height_limited
             || player_height.is_none_or(|(player_y, tolerance)| {
                 let object_y = entity.world_transform().position().y;
-                object_y > player_y - tolerance && object_y < player_y + tolerance
+                gob_interaction_height_contains(player_y, tolerance, object_y)
             })
     }
 

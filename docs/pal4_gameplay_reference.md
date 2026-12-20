@@ -3720,8 +3720,13 @@ exact square root puts it outside. At Z offset `0x42401000` it reports
 object dispatcher `0x005a6610` with the leader position and tolerance returned
 by `0x00443790` (twice the player object's float at offset 0xdc). Height-limited
 objects require strict bounds around the player's Y; height-limit zero bypasses
-that check. Native `0x00666cf0`/`0x00666f10` derive that float by merging the
-actor DFF's atomic bounding spheres in clump-local coordinates, cancelling the
+that check. The bounds are compared before rounding the sums back to binary32
+(`0x00599a01`–`0x00599a29`). With player Y 2048, the native predicate
+rejects object Y 1969 and 2127 at tolerance 79, and admits both at
+tolerance 79.000030517578125. Physical selection and switch admission
+share the wider check. Native `0x00666cf0`/`0x00666f10` derive the
+tolerance by merging the actor DFF's atomic bounding spheres in
+clump-local coordinates, cancelling the
 root world transform. DFF loading at `0x006b6ed7` prepends atomics; traversal at
 `0x006b6020` therefore reverses serialized order. This matters because sphere
 merging is order-dependent. The actor loader now computes and caches the same

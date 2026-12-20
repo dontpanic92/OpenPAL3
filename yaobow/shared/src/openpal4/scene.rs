@@ -343,6 +343,15 @@ fn gob_interaction_distance(dx: f32, dz: f32) -> f32 {
     f64::from_bits(exponent | mantissa | (bits & u64::from(u32::MAX))) as f32
 }
 
+pub(super) fn gob_interaction_height_contains(player_y: f32, tolerance: f32, object_y: f32) -> bool {
+    let (player_y, tolerance, object_y) = (
+        f64::from(player_y),
+        f64::from(tolerance),
+        f64::from(object_y),
+    );
+    object_y > player_y - tolerance && object_y < player_y + tolerance
+}
+
 pub(crate) enum SceneInteraction {
     Quake(ComRc<IEntity>),
     ItemActivation(ComRc<IEntity>),
@@ -2271,9 +2280,7 @@ impl Pal4Scene {
                 .and_then(GobProperty::value_i32)
                 .unwrap_or(0)
                 != 0;
-            if height_limited
-                && !(origin.y > position.y - tolerance && origin.y < position.y + tolerance)
-            {
+            if height_limited && !gob_interaction_height_contains(position.y, tolerance, origin.y) {
                 continue;
             }
             let dx = origin.x - position.x;

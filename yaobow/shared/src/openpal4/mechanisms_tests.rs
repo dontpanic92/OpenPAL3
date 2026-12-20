@@ -1636,6 +1636,14 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
                 entity
                     .transform()
                     .borrow_mut()
+                    .set_position(&Vec3::new(0., 2127., 0.));
+                entity.update_world_transform(&Transform::new());
+                assert!(!switch.can_touch(entry, &entity, Some((2048., 79.))));
+                let tolerance = f32::from_bits(79_f32.to_bits() + 4);
+                assert!(switch.can_touch(entry, &entity, Some((2048., tolerance))));
+                entity
+                    .transform()
+                    .borrow_mut()
                     .set_position(&Vec3::new(0., 0., 0.));
                 entity.update_world_transform(&Transform::new());
             }

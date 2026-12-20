@@ -643,6 +643,37 @@ mod tests {
                 Some(super::super::scene::SceneInteraction::Reward(_))
             ));
         }
+        let player = scene.get_player(0);
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 2048., 0.));
+        player.update_world_transform(&radiance::math::Transform::new());
+        for height in [1969., 2127.] {
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(0., height, 0.));
+            entity.update_world_transform(&radiance::math::Transform::new());
+            scene.player_interaction_diameters[0] = 79.;
+            assert!(scene.test_interaction(input(), 0).is_none());
+            scene.player_interaction_diameters[0] = f32::from_bits(79_f32.to_bits() + 4);
+            assert!(matches!(
+                scene.test_interaction(input(), 0),
+                Some(super::super::scene::SceneInteraction::Reward(_))
+            ));
+        }
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 0.));
+        player.update_world_transform(&radiance::math::Transform::new());
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 0.));
+        entity.update_world_transform(&radiance::math::Transform::new());
+        scene.player_interaction_diameters[0] = 80.;
         let component = object_component(&entity).unwrap();
         let mut rewards = component
             .inner::<Pal4ObjectComponent>()
