@@ -922,7 +922,7 @@ pub struct CombatPresentation {
     /// Active per-boss innate looping aura `.eft` map (`cbCombatMonster` `[ebp+0x36c]`/`[ebp+0x374]`,
     /// `pal4_dump.exe` `0x52cd93`, `0x531d6d`, stopped on death at `0x52dc4c`):
     /// `(actor_id, aura_idx) -> bind_hook`.
-    active_boss_auras: BTreeMap<(CombatantId, usize), &'static str>,
+    active_boss_auras: BTreeSet<(CombatantId, usize)>,
     effects_3d: Vec<Active3DEffect>,
     pending_hit_cues: Vec<PendingHitCue>,
     active_physical_strikes: BTreeMap<CombatantId, (AmfEftOwner, CombatantId)>,
@@ -1009,7 +1009,7 @@ impl CombatPresentation {
             audio_engine,
             actors: HashMap::new(),
             status_eft_attempts: BTreeMap::new(),
-            active_boss_auras: BTreeMap::new(),
+            active_boss_auras: BTreeSet::new(),
             effects_3d: Vec::new(),
             pending_hit_cues: Vec::new(),
             active_physical_strikes: BTreeMap::new(),
@@ -2784,7 +2784,7 @@ impl CombatPresentation {
                 }
             }
         }
-        self.update_boss_aura_anchors();
+        self.prune_boss_aura_owners();
         self.update_weapon_effects();
 
         let current_view = {
@@ -3854,7 +3854,7 @@ impl CombatPresentation {
         }
     }
 
-    /// Snapshots an attachment anchor for status and aura placement.
+    /// Resolves the fallback placement for an unbound cast.
     fn resolve_bind_pos(&self, id: CombatantId, bind: &str) -> Option<Vec3> {
         let actor = self.actors.get(&id)?;
         match resolve_bind_kind(bind) {
@@ -4367,22 +4367,19 @@ impl CombatPresentation {
     fn sync_boss_auras(&mut self, sim: &BattleSimulation) {
         let desired = desired_boss_auras(sim);
         let pending_knockouts = self.pending_knockouts();
-        let stale: Vec<(CombatantId, usize)> = self
-            .active_boss_auras
-            .keys()
-            .copied()
-            .filter(|k| {
-                !pending_knockouts.contains(&k.0) && !desired.iter().any(|(key, _)| key == k)
-            })
-            .collect();
-        for (actor_id, idx) in stale {
-            self.active_boss_auras.remove(&(actor_id, idx));
+        self.active_boss_auras.retain(|&(actor_id, idx)| {
+            if pending_knockouts.contains(&actor_id)
+                || desired.iter().any(|&(key, _)| key == (actor_id, idx))
+            {
+                return true;
+            }
             let tag = boss_aura_tag(actor_id, idx);
             self.eft_player.drain_tag(&tag);
-        }
+            false
+        });
         for ((actor_id, idx), (ef, bind)) in desired {
             if pending_knockouts.contains(&actor_id)
-                || self.active_boss_auras.contains_key(&(actor_id, idx))
+                || self.active_boss_auras.contains(&(actor_id, idx))
             {
                 continue;
             }
@@ -4397,51 +4394,42 @@ impl CombatPresentation {
         effect_name: &str,
         bind: &'static str,
     ) {
-        let Some(anchor) = self.resolve_bind_pos(actor_id, bind) else {
+        let Some(actor) = self.actors.get(&actor_id) else {
+            return;
+        };
+        // Aura registration can precede the scene's first transform update.
+        actor
+            .active_model()
+            .0
+            .inner::<CoreEntity>()
+            .update_world_transform(&Transform::new());
+        let Some((anchor, facing, placement)) = cast_root_placement(actor, bind) else {
             return;
         };
         let tag = boss_aura_tag(actor_id, idx);
-        let actor = &self.actors[&actor_id].entity;
-        let placement = find_named_child(actor, bind).map_or(EftRootPlacement::Facing, |socket| {
-            // Aura registration can precede the scene's first transform update.
-            actor
-                .inner::<CoreEntity>()
-                .update_world_transform(&Transform::new());
-            EftRootPlacement::Socket(Some(socket), Vec3::new(0.0, 1.0, 1.0))
-        });
         let _ = self.eft_player.play_owner_managed_placed(
             &tag,
             effect_name,
             anchor,
-            anchor,
+            facing,
             placement,
             &self.scene,
             &self.loader,
         );
-        self.active_boss_auras.insert((actor_id, idx), bind);
+        self.active_boss_auras.insert((actor_id, idx));
     }
 
-    fn update_boss_aura_anchors(&mut self) {
-        let entries: Vec<(CombatantId, usize, &'static str)> = self
-            .active_boss_auras
-            .iter()
-            .map(|(&(id, idx), &bind)| (id, idx, bind))
-            .collect();
-        for (actor_id, idx, bind) in entries {
+    fn prune_boss_aura_owners(&mut self) {
+        self.active_boss_auras.retain(|&(actor_id, idx)| {
             let active = self
                 .actors
                 .get(&actor_id)
                 .is_some_and(|a| !a.dead && !a.fled && a.entity.visible());
-            let tag = boss_aura_tag(actor_id, idx);
             if !active {
-                self.active_boss_auras.remove(&(actor_id, idx));
-                self.eft_player.drain_tag(&tag);
-                continue;
+                self.eft_player.drain_tag(&boss_aura_tag(actor_id, idx));
             }
-            if let Some(anchor) = self.resolve_bind_pos(actor_id, bind) {
-                self.eft_player.update_tag_anchor(&tag, anchor);
-            }
-        }
+            active
+        });
     }
 
     /// Reads the first `"atk*"` animation event timestamp from `<model>/<clip>.amf`
@@ -4608,7 +4596,7 @@ impl CombatPresentation {
                 }
                 false
             });
-        self.active_boss_auras.retain(|&(actor_id, idx), _| {
+        self.active_boss_auras.retain(|&(actor_id, idx)| {
             if actor_id != id {
                 return true;
             }
@@ -6656,7 +6644,7 @@ mod tests {
             pres.play_actor_clip(actor, clip, Pal4ActorAnimationConfig::Looping);
             assert!(pres.actors[&actor].alt_model.is_none());
         }
-        pres.update_boss_aura_anchors();
+        pres.prune_boss_aura_owners();
         for _ in 0..32 {
             pres.eft_player.update(0.5);
         }
@@ -6813,6 +6801,14 @@ mod tests {
             let expected = Vec3::new(transform_axis(0), transform_axis(1), transform_axis(2));
             assert!(Vec3::sub(&attached.world_pos, &expected).norm() < 0.001);
         }
+
+        pres.start_boss_aura(0, 1, "H_B20", "missing_test_socket");
+        let root = pres
+            .eft_player
+            .tag_root_frame(&boss_aura_tag(0, 1))
+            .unwrap();
+        assert_eq!([root[0][3], root[1][3], root[2][3]], [0.0, 1.0, 1.0]);
+        assert!((root[2][1] - 1.0).abs() < 1e-6);
     }
 
     #[test]

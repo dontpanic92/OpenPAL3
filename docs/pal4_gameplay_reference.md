@@ -11420,8 +11420,10 @@ Euler angles `(90, 0, 0)` (`0x0052e1d1..0x0052e1fc` →
 `(0, 1, 1)` (`0x0052e044` loads `0x0084c1d4` in both builds), the
 same translation used on root reset (`0x0062882e`). The transform
 publication reads that translation (`0x00629d43`), and parenting via
-`0x00693800` preserves the local matrix. Yaobow composes the live boss
-socket with both that local offset and X rotation before updating the EFT. A packed
+`0x00693800` preserves the local matrix. Yaobow uses the same named
+binder for boss auras and direct casts: it composes the live socket
+with the local offset and X rotation, or leaves the root unparented
+at that local transform if socket lookup fails. A packed
 `H_B20` regression compares actual particle spawn positions against
 the same authored effect unbound, with a translated, rotated, and
 nonuniformly scaled socket.
