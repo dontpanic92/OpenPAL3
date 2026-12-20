@@ -19,7 +19,7 @@ use fileformats::pal4::eft::{
 };
 use radiance::{
     audio::{AudioMemorySource, AudioSourceState},
-    comdef::{IEntity, IEntityExt, IScene},
+    comdef::{IEntity, IEntityExt, IScene, ISceneExt},
     math::{Mat44, Transform, Vec2, Vec3},
     rendering::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, RenderingComponent,
@@ -1429,7 +1429,8 @@ impl EftCombatPlayer {
                 let capacity = DYNAMIC_STRIP_INITIAL_SEGMENTS;
                 let rendering = allocate(capacity);
                 rendering.set_transparent_order(0, weapon_trail_draw_key(sequence, pair_index));
-                let entity = create_eft_quad_entity(&cfg.texture, rendering);
+                let entity =
+                    create_eft_quad_entity(&format!("weapon-{sequence}-{pair_index}"), rendering);
                 scene.add_entity(entity.clone());
                 let mut history = EftDynamicStripTrail::new(dims);
                 history.allocate_mesh = Some(Box::new(allocate));
@@ -1447,6 +1448,7 @@ impl EftCombatPlayer {
                     life: cfg.life,
                 });
             }
+
             true
         }
         #[cfg(vita)]
@@ -1454,6 +1456,16 @@ impl EftCombatPlayer {
             let _ = (owner, visibility_revision, scene, cfg);
             false
         }
+    }
+
+    pub(super) fn detach_weapon_trails(&mut self, owner: &ComRc<IEntity>, scene: &ComRc<IScene>) {
+        self.active_trails.retain(|trail| {
+            if !std::ptr::eq(&*trail.owner, &**owner) {
+                return true;
+            }
+            scene.remove_entities_by_name(&trail.entity.name());
+            false
+        });
     }
 
     /// Returns `true` if at least one active instance has `tag`.

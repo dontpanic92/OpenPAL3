@@ -605,6 +605,7 @@ struct ActorVisual {
     lunge: Option<ActorLunge>,
     action_recover_timer: f32,
     ranged_weapon: bool,
+    weapon_assets: Option<CombatWeaponAssets>,
     /// Native `Equip.EA_EF3` (`pal4_dump.exe` `0x529d44..0x529d70`): optional looping
     /// weapon `.eft` aura (`(static_tag, script_name)`) played while alive in combat.
     weapon_effect_eft: Option<WeaponEffect>,
@@ -625,6 +626,49 @@ struct WeaponEffect {
     tag: &'static str,
     name: String,
     started_revision: Option<u64>,
+}
+
+struct CombatWeaponAssets {
+    kind: EquipmentType,
+    model: String,
+    lhand: String,
+    rhand: String,
+    texture: String,
+    trails: [Option<String>; 2],
+}
+
+impl CombatWeaponAssets {
+    fn attach(
+        &self,
+        model: &ComRc<IEntity>,
+        anim: Option<&ComRc<IPal4ActorAnimationController>>,
+        player: &mut EftCombatPlayer,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) {
+        let weapons = attach_weapon_to_actor(
+            loader,
+            model,
+            self.kind,
+            &self.model,
+            &self.lhand,
+            &self.rhand,
+            &self.texture,
+        );
+        if self.trails.iter().any(Option::is_some) {
+            let pairs = weapon_blade_pairs(&weapons);
+            let revision = anim.map(|ctrl| {
+                ctrl.inner::<Pal4ActorAnimationController>()
+                    .weapon_visibility_revision()
+            });
+            for hef in self.trails.iter().flatten() {
+                player.attach_weapon_trails(hef, model, &pairs, revision.clone(), scene, loader);
+            }
+        }
+        if let Some(ctrl) = anim {
+            ctrl.set_weapon_entities(weapons);
+        }
+    }
 }
 
 fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame> {
@@ -696,9 +740,15 @@ impl ActorVisual {
     }
 
     fn restore_base_model(&mut self) {
-        if let Some((_, ref alt_ent, _)) = self.alt_model {
+        if let Some((_, ref alt_ent, ref alt_ctrl)) = self.alt_model {
             if alt_ent.visible() {
                 self.amf_efts = None;
+                if let Some(ctrl) = alt_ctrl {
+                    ctrl.set_weapons_visible(false);
+                }
+                if let Some(ctrl) = &self.anim {
+                    ctrl.set_weapons_visible(true);
+                }
             }
             alt_ent.set_visible(false);
         }
@@ -1243,25 +1293,13 @@ impl CombatPresentation {
             let anim = entity
                 .get_component(IPal4ActorAnimationController::uuid())
                 .and_then(|c| c.query_interface::<IPal4ActorAnimationController>());
-            let mut weapon_entities = Vec::new();
+            let mut weapon_assets = None;
             let mut weapon_effect_eft = None;
             if let Some(weapon_id) = c.equipped_weapon {
                 if let Some(equip) = sim.gameplay.equipment.get(&weapon_id) {
                     if equip.kind == EquipmentType::Zither {
                         ranged_weapon = true;
                     }
-                    let lhand = sim
-                        .gameplay
-                        .equipment_lhand_models
-                        .get(&weapon_id)
-                        .map(String::as_str)
-                        .unwrap_or("");
-                    let rhand = sim
-                        .gameplay
-                        .equipment_rhand_models
-                        .get(&weapon_id)
-                        .map(String::as_str)
-                        .unwrap_or("");
                     if let (Some(role_slot), Some(ef3)) =
                         (c.role_slot, sim.gameplay.equipment_effects.get(&weapon_id))
                     {
@@ -1279,36 +1317,27 @@ impl CombatPresentation {
                             });
                         }
                     }
-                    weapon_entities = attach_weapon_to_actor(
-                        &self.loader,
-                        &entity,
-                        equip.kind,
-                        &equip.model,
-                        lhand,
-                        rhand,
-                        &equip.texture,
-                    );
-                    let pairs = weapon_blade_pairs(&weapon_entities);
-                    let visibility_revision = anim.as_ref().map(|ctrl| {
-                        ctrl.inner::<Pal4ActorAnimationController>()
-                            .weapon_visibility_revision()
+                    weapon_assets = Some(CombatWeaponAssets {
+                        kind: equip.kind,
+                        model: equip.model.clone(),
+                        lhand: sim
+                            .gameplay
+                            .equipment_lhand_models
+                            .get(&weapon_id)
+                            .cloned()
+                            .unwrap_or_default(),
+                        rhand: sim
+                            .gameplay
+                            .equipment_rhand_models
+                            .get(&weapon_id)
+                            .cloned()
+                            .unwrap_or_default(),
+                        texture: equip.texture.clone(),
+                        trails: [
+                            sim.gameplay.equipment_trail_ef1.get(&weapon_id).cloned(),
+                            sim.gameplay.equipment_trail_ef2.get(&weapon_id).cloned(),
+                        ],
                     });
-                    for hef in [
-                        sim.gameplay.equipment_trail_ef1.get(&weapon_id),
-                        sim.gameplay.equipment_trail_ef2.get(&weapon_id),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        self.eft_player.attach_weapon_trails(
-                            hef,
-                            &entity,
-                            &pairs,
-                            visibility_revision.clone(),
-                            &self.scene,
-                            &self.loader,
-                        );
-                    }
                 }
             } else if let Some(role_slot) = c.role_slot {
                 // Native `cbRole::equipWeapon` (`pal4_dump.exe` `0x539b89..0x539d02`):
@@ -1319,16 +1348,24 @@ impl CombatPresentation {
                     if kind == EquipmentType::Zither {
                         ranged_weapon = true;
                     }
-                    weapon_entities = attach_weapon_to_actor(
-                        &self.loader,
-                        &entity,
+                    weapon_assets = Some(CombatWeaponAssets {
                         kind,
-                        default_model,
-                        "",
-                        "",
-                        default_tex,
-                    );
+                        model: default_model.into(),
+                        lhand: String::new(),
+                        rhand: String::new(),
+                        texture: default_tex.into(),
+                        trails: [None, None],
+                    });
                 }
+            }
+            if let Some(weapon) = &weapon_assets {
+                weapon.attach(
+                    &entity,
+                    anim.as_ref(),
+                    &mut self.eft_player,
+                    &self.scene,
+                    &self.loader,
+                );
             }
 
             // Ground every party member and monster on the arena floor with a soft
@@ -1342,9 +1379,6 @@ impl CombatPresentation {
             self.scene.add_entity(entity.clone());
 
             if let Some(ref ctrl) = anim {
-                if !weapon_entities.is_empty() {
-                    ctrl.set_weapon_entities(weapon_entities);
-                }
                 if let Ok(idle) = self.loader.load_animation(&model_name, "Z01") {
                     ctrl.set_default(idle.keyframes, idle.events);
                     ctrl.play_default();
@@ -1361,6 +1395,7 @@ impl CombatPresentation {
                     amf_efts: None,
                     pick_mesh,
                     anim,
+                    weapon_assets,
                     alt_model: None,
                     home_pos,
                     facing_target,
@@ -4688,6 +4723,11 @@ impl CombatPresentation {
             if !keep {
                 actor.active_model().0.set_visible(false);
                 actor.entity.set_visible(false);
+                self.eft_player
+                    .detach_weapon_trails(&actor.entity, &self.scene);
+                if let Some((_, model, _)) = &actor.alt_model {
+                    self.eft_player.detach_weapon_trails(model, &self.scene);
+                }
                 if let Some(effect) = &actor.weapon_effect_eft {
                     self.eft_player.stop_tag(effect.tag);
                 }
@@ -5005,15 +5045,25 @@ impl CombatPresentation {
                 if !reuse {
                     if let Some((_, old_ent, _)) = actor.alt_model.take() {
                         old_ent.set_visible(false);
+                        self.eft_player.detach_weapon_trails(&old_ent, &self.scene);
                     }
                     let alt_ent_name = format!("combat_alt_{}_{}", id, alt_name);
                     if let Ok(alt_ent) = self.loader.load_actor(&alt_ent_name, &alt_name, None) {
                         bind_actor_playback_rate(&alt_ent, &self.actor_playback_rate);
-                        alt_ent.load();
-                        self.scene.add_entity(alt_ent.clone());
                         let alt_ctrl = alt_ent
                             .get_component(IPal4ActorAnimationController::uuid())
                             .and_then(|c| c.query_interface::<IPal4ActorAnimationController>());
+                        if let Some(weapon) = &actor.weapon_assets {
+                            weapon.attach(
+                                &alt_ent,
+                                alt_ctrl.as_ref(),
+                                &mut self.eft_player,
+                                &self.scene,
+                                &self.loader,
+                            );
+                        }
+                        alt_ent.load();
+                        self.scene.add_entity(alt_ent.clone());
                         actor.alt_model = Some((alt_name, alt_ent, alt_ctrl));
                     }
                 }
@@ -5022,6 +5072,16 @@ impl CombatPresentation {
                         .transform()
                         .borrow_mut()
                         .set_matrix(*actor.entity.transform().borrow().matrix());
+                    if actor.entity.visible()
+                        && let Some(ctrl) = &actor.anim
+                    {
+                        ctrl.set_weapons_visible(false);
+                    }
+                    if !alt_ent.visible()
+                        && let Some(ctrl) = alt_ctrl
+                    {
+                        ctrl.set_weapons_visible(true);
+                    }
                     actor.entity.set_visible(false);
                     alt_ent.set_visible(true);
                     if let Some(ctrl) = alt_ctrl {
@@ -6461,6 +6521,10 @@ mod tests {
                     packfs::cpk::CpkFs::new(&gamedata.join("PALActor.cpk")).unwrap(),
                 )
                 .mount(
+                    "/gamedata/PALWeapon",
+                    packfs::cpk::CpkFs::new(gamedata.join("palweapon.cpk")).unwrap(),
+                )
+                .mount(
                     "/gamedata/effect/Effect",
                     packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
                 )
@@ -7636,6 +7700,111 @@ mod tests {
             previous_tick = tick;
         }
         assert!(!pres.eft_player.has_blocking_effect());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    #[cfg(not(vita))]
+    fn alternate_action_models_own_their_equipped_weapon_trails() {
+        use super::super::state::BattleConfig;
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let vfs = packfs::init_virtual_fs(&data, None);
+        let gameplay = GameplayCatalog::load(&vfs).unwrap();
+        let loader = original_combat_effect_loader(&data);
+        let mut actor = Combatant::from_monster(0, 0, &Default::default(), 0.0);
+        actor.side = CombatSide::Player;
+        actor.role_slot = Some(0);
+        actor.model = "101".into();
+        actor.hp = 1;
+        actor.equipped_weapon = Some(3505);
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(CombatCatalog::default()),
+            vec![actor],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        let trail_count = |scene: &ComRc<IScene>| {
+            scene
+                .root_entities()
+                .iter()
+                .filter(|root| root.name().starts_with("eft-quads-"))
+                .count()
+        };
+        let sword_tip = |model: &ComRc<IEntity>| find_named_child(model, "hook_blade_a").unwrap();
+        let visible_trail = |scene: &ComRc<IScene>| {
+            scene
+                .root_entities()
+                .iter()
+                .any(|root| root.name().starts_with("eft-quads-") && root.visible())
+        };
+        let publish = |model: &ComRc<IEntity>| {
+            model
+                .inner::<CoreEntity>()
+                .publish_animation_before_scene(0.0);
+        };
+        let move_model = |model: &ComRc<IEntity>| {
+            model
+                .transform()
+                .borrow_mut()
+                .translate(&Vec3::new(15.0, 0.0, 0.0));
+            publish(model);
+        };
+        let base = pres.actors[&0].entity.clone();
+        sword_tip(&base);
+        let base_trails = trail_count(&pres.scene);
+        assert!(base_trails > 0);
+        publish(&base);
+        pres.eft_player.update(0.0);
+        move_model(&base);
+        pres.eft_player.update(0.01);
+        assert!(visible_trail(&pres.scene), "base model produces a strip");
+
+        pres.play_actor_clip(0, "T01", Pal4ActorAnimationConfig::PauseOnHold);
+        let alternate = pres.actors[&0].active_model().0.clone();
+        assert!(!base.visible());
+        let alt_tip = sword_tip(&alternate);
+        let registered = trail_count(&pres.scene);
+        assert!(registered > base_trails);
+        publish(&alternate);
+        pres.eft_player.update(0.0);
+        assert!(!visible_trail(&pres.scene), "base history did not transfer");
+        let initial = alt_tip.world_transform().position();
+        move_model(&alternate);
+        assert!((alt_tip.world_transform().position().x - initial.x - 15.0).abs() < 0.001);
+        pres.eft_player.update(0.01);
+        assert!(
+            visible_trail(&pres.scene),
+            "alternate produces its own strip"
+        );
+
+        pres.play_actor_clip(0, "Z01", Pal4ActorAnimationConfig::Looping);
+        assert!(base.visible());
+        assert!(!alternate.visible());
+        pres.eft_player.update(0.0);
+        assert!(
+            !visible_trail(&pres.scene),
+            "alternate history did not transfer"
+        );
+        pres.play_actor_clip(0, "T01", Pal4ActorAnimationConfig::PauseOnHold);
+        assert_eq!(
+            trail_count(&pres.scene),
+            registered,
+            "cached alternate reused"
+        );
+        pres.play_actor_clip(0, "T02", Pal4ActorAnimationConfig::PauseOnHold);
+        assert_eq!(
+            trail_count(&pres.scene),
+            registered,
+            "old alternate was retired"
+        );
     }
 
     #[test]

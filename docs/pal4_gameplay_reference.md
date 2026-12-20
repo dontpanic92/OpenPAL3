@@ -14231,6 +14231,18 @@ The combat loader resolves all 27 authored equipment references from
 their actual hand models and textures. Eight have both pairs. In
 particular, the dual-sword UI preview model is not the equipped DFF.
 
+The original role enables the incoming model's weapon owners and disables
+the outgoing model's owners on alternate-model entry and return
+(`0x0053938e..0x005393c3`, `0x00538dd9..0x00538dfe`). Equipment is
+attached to the alternate by `0x00539800` and its weapon setup reaches
+`0x00529c90`; hiding the outgoing model stops its HEF handles
+(`0x00529fe0..0x0052a034`). Yaobow installs the same equipped weapon
+and trails on each alternate's own hooks. A return resets the newly
+shown model's strip history; replacing an alternate retires the old
+strip instances. The shipped sword `3505` / `DG-01` regression covers
+live blade motion on `101` and `101T01`, return, reuse, and replacement
+by `101T02`.
+
 The strip update (`0x6489e0`) stores both hook world positions, ages the
 first sample immediately, and keeps its last admitted positions after
 history expires. It appends a new full-life sample only when an endpoint
