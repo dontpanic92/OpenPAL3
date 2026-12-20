@@ -316,10 +316,10 @@ pub(super) struct FieldEffects {
 }
 
 impl FieldEffects {
-    fn new(loader: &Rc<AssetLoader>, particle_sequence: Rc<Cell<u64>>) -> Rc<Self> {
+    fn new(loader: &Rc<AssetLoader>, registration_sequence: Rc<Cell<u64>>) -> Rc<Self> {
         let mut player = EftCombatPlayer::new();
         player.use_asset_sounds(loader.clone(), loader.audio_engine());
-        player.use_field_particle_sequence(particle_sequence);
+        player.use_field_registration_sequence(registration_sequence);
         Rc::new(Self {
             player: RefCell::new(player),
             loader: loader.clone(),
@@ -1778,6 +1778,9 @@ impl Pal4Scene {
         let effects = self.field_effects.borrow();
         let (right, up) = camera_axes(view.matrix());
         let Some(effects) = effects.as_ref() else {
+            advance_bounded_objects(super::world_effect::FieldEffectPass::RootTasksBefore(
+                u64::MAX,
+            ));
             advance_bounded_objects(super::world_effect::FieldEffectPass::PollDetached);
             advance_bounded_objects(super::world_effect::FieldEffectPass::ObjectsBefore(
                 u64::MAX,

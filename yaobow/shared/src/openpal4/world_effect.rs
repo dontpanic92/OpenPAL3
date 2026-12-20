@@ -1413,6 +1413,7 @@ pub(crate) struct ObjectEffect {
 }
 
 pub(super) enum FieldEffectPass {
+    RootTasksBefore(u64),
     PollDetached,
     ObjectsBefore(u64),
 }
@@ -1426,22 +1427,28 @@ pub(super) fn advance_scene_effects<'a>(
         .filter(|(_, effect)| !matches!(effect.kind, EffectKind::Generic(_)))
         .collect();
     effects.sort_unstable_by_key(|(_, effect)| effect.playback_order);
-    for (entity, effect) in &mut effects {
-        effect.advance_tasks(delta, entity);
-    }
-    let mut next = 0;
+    let mut next_root = 0;
+    let mut next_object = 0;
     let (camera_right, camera_up) = tick_shared(&mut |pass| match pass {
+        FieldEffectPass::RootTasksBefore(before) => {
+            while let Some((entity, effect)) = effects.get_mut(next_root)
+                && effect.playback_order < before
+            {
+                effect.advance_tasks(delta, entity);
+                next_root += 1;
+            }
+        }
         FieldEffectPass::PollDetached => {
             for (_, effect) in &mut effects {
                 effect.poll_detached(delta);
             }
         }
         FieldEffectPass::ObjectsBefore(before) => {
-            while let Some((entity, effect)) = effects.get_mut(next)
+            while let Some((entity, effect)) = effects.get_mut(next_object)
                 && effect.playback_order < before
             {
                 effect.advance_objects(delta, entity);
-                next += 1;
+                next_object += 1;
             }
         }
     });
@@ -1703,10 +1710,17 @@ impl ObjectEffect {
     }
 
     fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>) {
-        if delta.is_finite() && delta >= 0. {
-            if let EffectKind::Dust(host) = &mut self.kind {
-                host.advance_tasks(delta, owner, &self.released_roots);
+        if !delta.is_finite() || delta < 0. {
+            return;
+        }
+        match &mut self.kind {
+            EffectKind::Strip(host) => {
+                if let Some(instance) = &mut host.active {
+                    instance.advance(delta, *owner.transform().borrow().matrix());
+                }
             }
+            EffectKind::Dust(host) => host.advance_tasks(delta, owner, &self.released_roots),
+            EffectKind::Wall(_) | EffectKind::Generic(_) => {}
         }
     }
 
@@ -1741,9 +1755,6 @@ impl ObjectEffect {
         }
         match &mut self.kind {
             EffectKind::Strip(host) => {
-                if let Some(instance) = &mut host.active {
-                    instance.advance(delta, *owner.transform().borrow().matrix());
-                }
                 for instance in &mut host.retiring {
                     instance.advance_fade(delta);
                 }
@@ -2744,6 +2755,7 @@ pub(super) mod tests {
                     [(&owner, a.borrow_mut()), (&other_owner, b.borrow_mut())].into_iter(),
                     0.05,
                     |advance_objects| {
+                        advance_objects(FieldEffectPass::RootTasksBefore(u64::MAX));
                         advance_objects(FieldEffectPass::PollDetached);
                         if let Some(order) = between {
                             advance_objects(FieldEffectPass::ObjectsBefore(order));
@@ -2919,6 +2931,7 @@ pub(super) mod tests {
             std::iter::once((&owner, effect_cell.borrow_mut())),
             0.05,
             |advance_objects| {
+                advance_objects(FieldEffectPass::RootTasksBefore(u64::MAX));
                 advance_objects(FieldEffectPass::PollDetached);
                 advance_objects(FieldEffectPass::ObjectsBefore(u64::MAX));
                 rng_after_birth.set(*random.state());
@@ -2995,6 +3008,7 @@ pub(super) mod tests {
             std::iter::once((&owner, effect_cell.borrow_mut())),
             0.05,
             |run| {
+                run(FieldEffectPass::RootTasksBefore(u64::MAX));
                 assert_eq!(cache.borrow().available("H_187"), 0);
                 run(FieldEffectPass::PollDetached);
                 assert_eq!(cache.borrow().available("H_187"), 1);

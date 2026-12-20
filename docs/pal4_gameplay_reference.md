@@ -11804,7 +11804,8 @@ scene effects, rather than running both for each host in turn. The
 birth draws. The shared field player finishes its root and nested task
 passes and evaluates the camera before bounded GOB particle updates
 consume the shared CRT stream. A scene-wide registration sequence merges
-bounded GOB particle batches with general emitters in append order,
+attached root scans by creation order and bounded GOB particle batches
+with general emitters by append order,
 including general nested emitters that re-register after startup. Bounded
 detached retirement now polls after attached root updates and before
 nested tasks or object updates; the native pointer-keyed iteration

@@ -206,7 +206,7 @@ fn notify_play_end(notifications: &mut Vec<EftNotification>, owner: Option<EftAc
 
 struct ActiveEftInstance {
     // Stable during the manager scan even if a callback shifts the active vector.
-    poll_order: usize,
+    poll_order: u64,
     tag: Option<String>,
     amf_slot: Option<AmfEftSlot>,
     action: Option<EftActionOwner>,
@@ -985,7 +985,7 @@ pub struct EftCombatPlayer {
     next_particle_order: Rc<Cell<u64>>,
     clip_distance: f32,
     active: Vec<ActiveEftInstance>,
-    next_poll_order: usize,
+    next_poll_order: u64,
     // Refreshed after AMF pose publication; only bypasses the estimated cutoff.
     pub(super) live_amf_stop_tags: HashSet<String>,
     active_trails: Vec<ActiveWeaponTrail>,
@@ -1800,8 +1800,14 @@ impl EftCombatPlayer {
             instance.root_orientation =
                 Some(EftRootOrientation::Camera(self.camera_parent.clone()));
         }
-        instance.poll_order = self.next_poll_order;
-        self.next_poll_order += 1;
+        if matches!(lifetime, EftLifetime::Script(_)) {
+            // Root and particle visitors use separate scans of the same registration sequence.
+            instance.poll_order = self.next_particle_order.get();
+            self.next_particle_order.set(instance.poll_order + 1);
+        } else {
+            instance.poll_order = self.next_poll_order;
+            self.next_poll_order += 1;
+        }
         self.active.push(instance);
         true
     }
@@ -2438,7 +2444,7 @@ impl EftCombatPlayer {
         );
     }
 
-    pub(in crate::openpal4) fn use_field_particle_sequence(&mut self, sequence: Rc<Cell<u64>>) {
+    pub(in crate::openpal4) fn use_field_registration_sequence(&mut self, sequence: Rc<Cell<u64>>) {
         self.next_particle_order = sequence;
     }
 
@@ -2501,15 +2507,20 @@ impl EftCombatPlayer {
         let dt = dt * self.time_scale;
         let shared_random = self.shared_random.clone();
         self.active_camera = self.pending_camera_restore.take();
-        for (order, root) in self.active.iter_mut().enumerate() {
-            root.poll_order = order;
+        if bounded_pass.is_none() {
+            for (order, root) in self.active.iter_mut().enumerate() {
+                root.poll_order = order as u64;
+            }
+            self.next_poll_order = self.active.len() as u64;
         }
-        self.next_poll_order = self.active.len();
         let mut attached_ticks = Vec::new();
         let mut index = 0;
         let mut first_task = 0;
         while let Some(root) = self.active.get(index) {
             let order = root.poll_order;
+            if let Some(run) = bounded_pass.as_deref_mut() {
+                run(FieldEffectPass::RootTasksBefore(order));
+            }
             let poll = {
                 let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
                 let (active, _, mut out) =
@@ -2572,6 +2583,9 @@ impl EftCombatPlayer {
             // The callback can remove roots or append a new successor to the live scan.
             index = self.active.partition_point(|inst| inst.poll_order <= order);
         }
+        if let Some(run) = bounded_pass.as_deref_mut() {
+            run(FieldEffectPass::RootTasksBefore(u64::MAX));
+        }
 
         // Expired detached roots return to the cache before wrapper tasks run.
         // A positive countdown still gets this frame's object update.
@@ -2584,9 +2598,9 @@ impl EftCombatPlayer {
                 let inst = self.active.remove(index);
                 self.release_instance(inst);
             }
-            if let Some(run) = bounded_pass.as_deref_mut() {
-                run(FieldEffectPass::PollDetached);
-            }
+        }
+        if let Some(run) = bounded_pass.as_deref_mut() {
+            run(FieldEffectPass::PollDetached);
         }
 
         let mut finished_indices = Vec::new();
@@ -12793,6 +12807,41 @@ mod tests {
     }
 
     #[test]
+    fn field_attached_tasks_follow_registration_before_the_detached_pass() {
+        let mut player = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
+        let mut last = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
+        player.active[0].poll_order = 4;
+        last.active[0].poll_order = 8;
+        player.active.append(&mut last.active);
+        let random = Rc::new(crate::openpal4::random::Pal4CrtRandom::new());
+        player.shared_random = Some(random.clone());
+        let mut bounded_pending = true;
+        let mut detached_polls = 0;
+        let camera = EftCameraPose::from_view(&Transform::new());
+        player.update_field_frame(
+            0.0,
+            (Vec3::EAST, Vec3::UP),
+            camera,
+            &mut |pass| match pass {
+                FieldEffectPass::RootTasksBefore(before) if before > 6 && bounded_pending => {
+                    bounded_pending = false;
+                    assert_eq!(random.script_integer(0, 32768), 18467);
+                }
+                FieldEffectPass::PollDetached => {
+                    assert!(!bounded_pending);
+                    detached_polls += 1;
+                }
+                _ => {}
+            },
+        );
+        assert_eq!(detached_polls, 1);
+        for (root, draw) in player.active.iter().zip([41, 6334]) {
+            let duration = root.task_clocks[0].vector.unwrap().duration;
+            assert!((duration - (0.75 + 0.5 * (draw as f32 / 32767.0))).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn field_eft_tasks_precede_generally_and_locally_registered_emitters() {
         let emitter = || {
             let mut emitter = particle_color_task_player(false).active.remove(0);
@@ -12809,7 +12858,7 @@ mod tests {
         };
         let mut player = EftCombatPlayer::new();
         let sequence = Rc::new(Cell::new(0));
-        player.use_field_particle_sequence(sequence.clone());
+        player.use_field_registration_sequence(sequence.clone());
         let mut first = emitter();
         register_instance_sources(&mut first, &mut player.next_draw_order, &sequence);
         let bounded_order = sequence.get();
@@ -12820,6 +12869,9 @@ mod tests {
         player.active.extend([last, first]);
         let mut scale = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
         player.active.push(scale.active.remove(0));
+        for (index, root) in player.active.iter_mut().enumerate() {
+            root.poll_order = index as u64;
+        }
         let random = Rc::new(crate::openpal4::random::Pal4CrtRandom::new());
         player.shared_random = Some(random.clone());
         let camera = EftCameraPose {
