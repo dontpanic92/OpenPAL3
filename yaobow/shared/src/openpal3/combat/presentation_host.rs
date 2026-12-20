@@ -4605,6 +4605,23 @@ impl BattlePresentationHost {
                     self.idle_reactions[slot] = None;
                 }
                 report.reactions.push((slot, step));
+            } else if slot < 5
+                && let Some(actor) = self.commands.battle().actor(slot)
+                && actor.vitals.enabled
+                && actor.vitals.current.hp > 0
+                && !actor.vitals.removed
+            {
+                let entity = self.arena.actor(slot).context("Missing revived actor")?;
+                let controller = RoleController::get_role_controller(entity)
+                    .context("Missing revived role controller")?;
+                let role = controller.inner::<RoleController>();
+                let clips = self.commands.battle().action_clips();
+                if role.active_animation_name() == clips.dead {
+                    let idle = idle_clip_with(clips, slot, actor);
+                    if !role.try_play_anim(idle, RoleAnimationRepeatMode::Loop) {
+                        bail!("Cannot restore revived actor idle {idle}");
+                    }
+                }
             }
             return Ok(());
         }

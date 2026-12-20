@@ -45,6 +45,12 @@ fn shipped_initial_party_ko_uses_dead_pose_and_stays_revivable() {
         .unwrap();
     assert!(host.commands.battle().actor(0).unwrap().vitals.enabled);
     assert!(host.commands.battle().actor(0).unwrap().vitals.current.hp > 0);
+    host.advance(0.).unwrap();
+    assert_eq!(
+        RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap()
+            .inner::<RoleController>().active_animation_name(),
+        "z17",
+    );
     host.arena.scene.unload();
 }
 
