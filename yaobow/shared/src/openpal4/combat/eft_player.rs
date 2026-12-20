@@ -1636,7 +1636,7 @@ impl EftCombatPlayer {
 
         let cache = &loader.released_effect_roots;
         let released = cache.borrow_mut().take_root(&key);
-        let mut instance = self.build_instance(
+        let Some(mut instance) = self.build_instance(
             tag.map(str::to_string),
             effect,
             anchor_pos,
@@ -1649,7 +1649,9 @@ impl EftCombatPlayer {
             loader,
             0,
             released.is_some(),
-        );
+        ) else {
+            return false;
+        };
         if let Some(released) = released {
             restore_released_objects(&mut instance, released, &key);
         }
@@ -1694,7 +1696,7 @@ impl EftCombatPlayer {
         loader: &AssetLoader,
         depth: usize,
         reuse_emitters: bool,
-    ) -> ActiveEftInstance {
+    ) -> Option<ActiveEftInstance> {
         const MAX_SUBEFFECT_DEPTH: usize = 8;
         // Gameplay omits dummy-bound tasks before linking each task to its predecessor.
         if effect
@@ -1713,27 +1715,31 @@ impl EftCombatPlayer {
             if !reuse_emitters && matches!(obj.kind, EftObjectKind::Particle(_)) {
                 loader.crt_random().construct_emitter();
             }
+            let (clump_entity, acquired_clump_slot) = match &obj.kind {
+                EftObjectKind::Clump(c) if !c.dummy => {
+                    match self.acquire_clump(&c.file_name, scene, loader, false) {
+                        Ok(Some((e, k, i))) => (Some(e), Some((k, i))),
+                        Err(()) if depth == 0 => {
+                            log::warn!("PAL4 EFT root could not load clump {}", c.file_name);
+                            self.release_objects(runtimes);
+                            return None;
+                        }
+                        Ok(None) | Err(()) => (None, None),
+                    }
+                }
+                _ => (None, None),
+            };
             let (base_pos, base_rot, base_scale, entity, clump_slot, cam_pos, cam_look) =
                 match &obj.kind {
-                    EftObjectKind::Clump(c) => {
-                        let (ent, slot) = if c.dummy {
-                            (None, None)
-                        } else {
-                            match self.acquire_clump(&c.file_name, scene, loader, false) {
-                                Some((e, k, i)) => (Some(e), Some((k, i))),
-                                None => (None, None),
-                            }
-                        };
-                        (
-                            vec3_from(c.position),
-                            wrap_clump_rotation(vec3_from(c.rotate)),
-                            vec3_from(c.scale),
-                            ent,
-                            slot,
-                            Vec3::new(0.0, 0.0, 0.0),
-                            Vec3::new(0.0, 0.0, 0.0),
-                        )
-                    }
+                    EftObjectKind::Clump(c) => (
+                        vec3_from(c.position),
+                        wrap_clump_rotation(vec3_from(c.rotate)),
+                        vec3_from(c.scale),
+                        clump_entity,
+                        acquired_clump_slot,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(0.0, 0.0, 0.0),
+                    ),
                     EftObjectKind::Particle(p) => (
                         vec3_from(p.position),
                         vec3_from(p.rotate),
@@ -2071,7 +2077,7 @@ impl EftCombatPlayer {
                 && clump_color.is_some()
             {
                 for _ in 0..rump_capacity() {
-                    let Some((entity, key, slot)) =
+                    let Ok(Some((entity, key, slot))) =
                         self.acquire_clump(&c.file_name, scene, loader, true)
                     else {
                         break;
@@ -2091,13 +2097,13 @@ impl EftCombatPlayer {
 
             let sub_instance = if depth < MAX_SUBEFFECT_DEPTH {
                 if let EftObjectKind::SubEffect(sub) = &obj.kind {
-                    sub.effect.as_ref().map(|child| {
+                    sub.effect.as_ref().and_then(|child| {
                         let sub_scale = Vec3::new(
                             parent_scale.x * base_scale.x,
                             parent_scale.y * base_scale.y,
                             parent_scale.z * base_scale.z,
                         );
-                        Box::new(self.build_instance(
+                        self.build_instance(
                             None,
                             Rc::new((**child).clone()),
                             anchor_pos,
@@ -2110,7 +2116,8 @@ impl EftCombatPlayer {
                             loader,
                             depth + 1,
                             reuse_emitters,
-                        ))
+                        )
+                        .map(Box::new)
                     })
                 } else {
                     None
@@ -2167,7 +2174,7 @@ impl EftCombatPlayer {
         let duration = effect.total_duration();
         let mut task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
         sample_position_targets(&effect, &mut task_clocks, &loader.eft_bias_random);
-        ActiveEftInstance {
+        Some(ActiveEftInstance {
             tag,
             action: None,
             cached_root: None,
@@ -2193,7 +2200,7 @@ impl EftCombatPlayer {
             nested_objects_pending: false,
             poll_order: 0,
             amf_slot: None,
-        }
+        })
     }
 
     pub(super) fn set_clip_distance(&mut self, distance: f32) {
@@ -2621,10 +2628,10 @@ impl EftCombatPlayer {
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
         afterimage: bool,
-    ) -> Option<(ComRc<IEntity>, String, usize)> {
+    ) -> Result<Option<(ComRc<IEntity>, String, usize)>, ()> {
         let key = file_name.trim().to_ascii_uppercase();
         if key.is_empty() {
-            return None;
+            return Err(());
         }
         let pools = if afterimage {
             &mut self.rump_clump_pool
@@ -2636,19 +2643,19 @@ impl EftCombatPlayer {
             pool.iter_mut().enumerate().find(|(_, (_, used))| !*used)
         {
             *in_use = true;
-            return Some((entity.clone(), key, idx));
+            return Ok(Some((entity.clone(), key, idx)));
         }
         if !afterimage && pool.len() >= 4 {
-            return None;
+            return Ok(None);
         }
-        let entity = loader.load_effect_clump_rel(file_name)?;
+        let entity = loader.load_effect_clump_rel(file_name).ok_or(())?;
         entity.set_visible(false);
         // Register model draws even if the scene defers adding the entity.
         entity.load();
         scene.add_entity(entity.clone());
         let idx = pool.len();
         pool.push((entity.clone(), true));
-        Some((entity, key, idx))
+        Ok(Some((entity, key, idx)))
     }
 
     fn release_instance(&mut self, mut inst: ActiveEftInstance) {
@@ -2678,7 +2685,11 @@ impl EftCombatPlayer {
             });
             cache.borrow_mut().release_root(key, root);
         }
-        for obj in inst.objects {
+        self.release_objects(inst.objects);
+    }
+
+    fn release_objects(&mut self, objects: Vec<EftObjectRuntime>) {
+        for obj in objects {
             for copy in obj.rump.clumps {
                 copy.entity.set_visible(false);
                 copy.color.set_color(None);
@@ -9637,30 +9648,32 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let mut instance = player.build_instance(
-                None,
-                Rc::new(EftEffect {
-                    distance_clip: 1.0,
-                    objects: vec![EftObject {
-                        label: "bolt".into(),
-                        kind: EftObjectKind::Thunder(EftThunder {
-                            texture: texture.into(),
-                            ..spec.clone()
-                        }),
-                    }],
-                    ..Default::default()
-                }),
-                Vec3::new_zeros(),
-                Vec3::new_zeros(),
-                0.0,
-                Vec3::new(1.0, 1.0, 1.0),
-                false,
-                true,
-                &scene,
-                &loader,
-                0,
-                false,
-            );
+            let mut instance = player
+                .build_instance(
+                    None,
+                    Rc::new(EftEffect {
+                        distance_clip: 1.0,
+                        objects: vec![EftObject {
+                            label: "bolt".into(),
+                            kind: EftObjectKind::Thunder(EftThunder {
+                                texture: texture.into(),
+                                ..spec.clone()
+                            }),
+                        }],
+                        ..Default::default()
+                    }),
+                    Vec3::new_zeros(),
+                    Vec3::new_zeros(),
+                    0.0,
+                    Vec3::new(1.0, 1.0, 1.0),
+                    false,
+                    true,
+                    &scene,
+                    &loader,
+                    0,
+                    false,
+                )
+                .unwrap();
             let object = &mut instance.objects[0];
             object.visible = true;
             if order == 2 {
@@ -10767,6 +10780,63 @@ mod tests {
     }
 
     #[test]
+    fn missing_required_clump_recycles_partial_build_without_registering_slot() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use fileformats::pal4::eft::{EftClump, EftObject};
+        use radiance::scene::CoreScene;
+
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let scene = CoreScene::create();
+        let entity = CoreEntity::create("cached clump".into(), false);
+        let mut player = EftCombatPlayer::new();
+        player
+            .clump_pool
+            .insert("CACHED".into(), vec![(entity.clone(), false)]);
+        player.cache.insert(
+            "INCOMPLETE".into(),
+            Some(Rc::new(EftEffect {
+                objects: ["CACHED", "MISSING"]
+                    .map(|name| EftObject {
+                        label: String::new(),
+                        kind: EftObjectKind::Clump(EftClump {
+                            file_name: name.into(),
+                            ..Default::default()
+                        }),
+                    })
+                    .into(),
+                ..Default::default()
+            })),
+        );
+        let origin = Vec3::new_zeros();
+        let action = EftActionId(1);
+        let slot = AmfEftSlot { action, index: 0 };
+        assert!(!player.play_amf_attachment(
+            slot,
+            Some(action),
+            true,
+            "INCOMPLETE",
+            origin,
+            origin,
+            EftRootPlacement::Facing,
+            &scene,
+            &loader,
+        ));
+        assert!(!player.has_tag(&slot.tag()));
+        assert_eq!(player.active_count(), 0);
+        assert!(!entity.visible());
+        assert!(!player.clump_pool["CACHED"][0].1);
+        player.update(0.0);
+        assert!(player.pending_notifications.is_empty());
+        assert!(
+            loader
+                .released_effect_roots
+                .borrow_mut()
+                .take_root("INCOMPLETE")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn battle_release_returns_numbered_slots_before_the_effect_group() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance::scene::CoreScene;
@@ -10779,7 +10849,7 @@ mod tests {
             .take()
             .unwrap()
             .effect;
-        Rc::make_mut(&mut effect).objects[0].kind = EftObjectKind::Clump(Default::default());
+        Rc::make_mut(&mut effect).objects[0].kind = EftObjectKind::Thunder(Default::default());
         let mut player = EftCombatPlayer::new();
         player.cache.insert("SAME".into(), Some(effect));
         let origin = Vec3::new_zeros();
@@ -10822,7 +10892,7 @@ mod tests {
             };
             assert!(started);
             let root = player.active.last_mut().unwrap();
-            root.objects[0].cur_color = rgba_u8_to_f32([marker, 0, 0, 255]);
+            root.objects[0].thunder_timer = marker as f32;
             root.cached_root = Some((cache.clone(), "same".into()));
         }
 
@@ -10832,7 +10902,7 @@ mod tests {
             let released = cache.borrow_mut().take_root("same").unwrap();
             assert!(matches!(
                 released.objects.as_slice(),
-                [ReleasedEffectObject::ClumpColor([marker, 0, 0, 255])] if *marker == expected
+                [ReleasedEffectObject::Thunder { elapsed, .. }] if *elapsed == expected as f32
             ));
         }
     }
@@ -12415,23 +12485,25 @@ mod tests {
         let object = find_billboard(&original).unwrap().clone();
         let origin = Vec3::new_zeros();
         let mut player = EftCombatPlayer::new();
-        let instance = player.build_instance(
-            None,
-            Rc::new(EftEffect {
-                objects: vec![object],
-                ..Default::default()
-            }),
-            origin,
-            origin,
-            0.0,
-            Vec3::new(1.0, 1.0, 1.0),
-            false,
-            false,
-            &CoreScene::create(),
-            &loader,
-            0,
-            false,
-        );
+        let instance = player
+            .build_instance(
+                None,
+                Rc::new(EftEffect {
+                    objects: vec![object],
+                    ..Default::default()
+                }),
+                origin,
+                origin,
+                0.0,
+                Vec3::new(1.0, 1.0, 1.0),
+                false,
+                false,
+                &CoreScene::create(),
+                &loader,
+                0,
+                false,
+            )
+            .unwrap();
         let draw = capture_quad_mesh(instance.objects[0].quad_entity.as_ref().unwrap(), 1);
         player.active.push(instance);
         let check_dimensions = || {
@@ -13294,20 +13366,22 @@ mod tests {
         let anchor = Vec3::new(10.0, 0.0, 0.0);
         let scale = Vec3::new(1.0, 1.0, 1.0);
         let mut player = EftCombatPlayer::new();
-        let mut instance = player.build_instance(
-            None,
-            effect.clone(),
-            anchor,
-            anchor,
-            0.0,
-            scale,
-            false,
-            false,
-            &scene,
-            &loader,
-            0,
-            false,
-        );
+        let mut instance = player
+            .build_instance(
+                None,
+                effect.clone(),
+                anchor,
+                anchor,
+                0.0,
+                scale,
+                false,
+                false,
+                &scene,
+                &loader,
+                0,
+                false,
+            )
+            .unwrap();
         instance.age = task.wait_time;
         instance.duration = 0.0;
         let object = &mut instance.objects[0];
@@ -13355,9 +13429,11 @@ mod tests {
         let retired = player.active.pop().unwrap();
         player.release_instance(retired);
         assert_eq!(mesh_tint(&copy), None);
-        let mut replay = player.build_instance(
-            None, effect, anchor, anchor, 0.0, scale, false, false, &scene, &loader, 0, false,
-        );
+        let mut replay = player
+            .build_instance(
+                None, effect, anchor, anchor, 0.0, scale, false, false, &scene, &loader, 0, false,
+            )
+            .unwrap();
         assert_eq!(player.rump_clump_pool["HY\\SJ\\SJ"].len(), 8);
         assert!(!replay.objects[0].rump.clumps[7].entity.visible());
         let replay_source_order = mesh_order(replay.objects[0].entity.as_ref().unwrap()).unwrap();
@@ -13566,20 +13642,22 @@ mod tests {
                 tasks: vec![],
                 targets: vec![],
             });
-            player.build_instance(
-                None,
-                effect,
-                Vec3::new_zeros(),
-                Vec3::new_zeros(),
-                0.0,
-                Vec3::new(1.0, 1.0, 1.0),
-                false,
-                false,
-                &scene,
-                &loader,
-                0,
-                false,
-            )
+            player
+                .build_instance(
+                    None,
+                    effect,
+                    Vec3::new_zeros(),
+                    Vec3::new_zeros(),
+                    0.0,
+                    Vec3::new(1.0, 1.0, 1.0),
+                    false,
+                    false,
+                    &scene,
+                    &loader,
+                    0,
+                    false,
+                )
+                .unwrap()
         };
         for (file, sides, top, bottom, upper_y, lower_y, first_uv, last_uv) in [
             (
@@ -14082,46 +14160,48 @@ mod tests {
         let scene = CoreScene::create();
         let origin = Vec3::new_zeros();
         let mut player = EftCombatPlayer::new();
-        let mut instance = player.build_instance(
-            None,
-            Rc::new(EftEffect {
-                objects: ["missing.png", "sequence-fixture.png"]
-                    .into_iter()
-                    .flat_map(|texture| {
-                        [(false, false), (false, true), (true, false)].map(
-                            |(cylinder_creator, animated)| EftObject {
-                                label: String::new(),
-                                kind: EftObjectKind::Strip(EftStrip {
-                                    texture: texture.into(),
-                                    width: 2.0,
-                                    height: 2.0,
-                                    cylinder_creator,
-                                    cylinder_border_count: 4,
-                                    cylinder_loop_count: 1,
-                                    straight_creator: !cylinder_creator,
-                                    straight_atlas: animated.then_some(EftStripAtlas {
-                                        cell_size: [8.0, 8.0],
-                                        fps: 8.0,
+        let mut instance = player
+            .build_instance(
+                None,
+                Rc::new(EftEffect {
+                    objects: ["missing.png", "sequence-fixture.png"]
+                        .into_iter()
+                        .flat_map(|texture| {
+                            [(false, false), (false, true), (true, false)].map(
+                                |(cylinder_creator, animated)| EftObject {
+                                    label: String::new(),
+                                    kind: EftObjectKind::Strip(EftStrip {
+                                        texture: texture.into(),
+                                        width: 2.0,
+                                        height: 2.0,
+                                        cylinder_creator,
+                                        cylinder_border_count: 4,
+                                        cylinder_loop_count: 1,
+                                        straight_creator: !cylinder_creator,
+                                        straight_atlas: animated.then_some(EftStripAtlas {
+                                            cell_size: [8.0, 8.0],
+                                            fps: 8.0,
+                                        }),
+                                        ..Default::default()
                                     }),
-                                    ..Default::default()
-                                }),
-                            },
-                        )
-                    })
-                    .collect(),
-                ..Default::default()
-            }),
-            origin,
-            origin,
-            0.0,
-            Vec3::new(1.0, 1.0, 1.0),
-            false,
-            true,
-            &scene,
-            &loader,
-            0,
-            false,
-        );
+                                },
+                            )
+                        })
+                        .collect(),
+                    ..Default::default()
+                }),
+                origin,
+                origin,
+                0.0,
+                Vec3::new(1.0, 1.0, 1.0),
+                false,
+                true,
+                &scene,
+                &loader,
+                0,
+                false,
+            )
+            .unwrap();
         for object in &mut instance.objects {
             object.visible = true;
         }
@@ -14148,34 +14228,36 @@ mod tests {
         let scene = CoreScene::create();
         let origin = Vec3::new_zeros();
         let mut player = EftCombatPlayer::new();
-        let mut instance = player.build_instance(
-            None,
-            Rc::new(EftEffect {
-                objects: ["missing.png", "sequence-fixture.png"]
-                    .into_iter()
-                    .map(|texture| EftObject {
-                        label: String::new(),
-                        kind: EftObjectKind::DynamicStrip(EftDynamicStrip {
-                            texture: texture.into(),
-                            width: 2.0,
-                            life: 1.0,
-                            ..Default::default()
-                        }),
-                    })
-                    .collect(),
-                ..Default::default()
-            }),
-            origin,
-            origin,
-            0.0,
-            Vec3::new(1.0, 1.0, 1.0),
-            false,
-            true,
-            &scene,
-            &loader,
-            0,
-            false,
-        );
+        let mut instance = player
+            .build_instance(
+                None,
+                Rc::new(EftEffect {
+                    objects: ["missing.png", "sequence-fixture.png"]
+                        .into_iter()
+                        .map(|texture| EftObject {
+                            label: String::new(),
+                            kind: EftObjectKind::DynamicStrip(EftDynamicStrip {
+                                texture: texture.into(),
+                                width: 2.0,
+                                life: 1.0,
+                                ..Default::default()
+                            }),
+                        })
+                        .collect(),
+                    ..Default::default()
+                }),
+                origin,
+                origin,
+                0.0,
+                Vec3::new(1.0, 1.0, 1.0),
+                false,
+                true,
+                &scene,
+                &loader,
+                0,
+                false,
+            )
+            .unwrap();
         for object in &mut instance.objects {
             object.visible = true;
         }
@@ -14203,38 +14285,40 @@ mod tests {
         let scene = CoreScene::create();
         let origin = Vec3::new(0.0, 0.0, 0.0);
         let mut player = EftCombatPlayer::new();
-        let mut instance = player.build_instance(
-            None,
-            Rc::new(EftEffect {
-                objects: [("missing.png", 60), ("sequence-fixture.png", 0)]
-                    .into_iter()
-                    .map(|(texture, fps)| EftObject {
-                        label: String::new(),
-                        kind: EftObjectKind::SequenceAnim(EftSequenceAnim {
-                            texture: texture.into(),
-                            fps,
-                            sub_tex_width: 16.0,
-                            sub_tex_height: 16.0,
-                            scale_width: 1.0,
-                            scale_height: 1.0,
-                            color_rgba: [255; 4],
-                            ..Default::default()
-                        }),
-                    })
-                    .collect(),
-                ..Default::default()
-            }),
-            origin,
-            origin,
-            0.0,
-            Vec3::new(1.0, 1.0, 1.0),
-            false,
-            false,
-            &scene,
-            &loader,
-            0,
-            false,
-        );
+        let mut instance = player
+            .build_instance(
+                None,
+                Rc::new(EftEffect {
+                    objects: [("missing.png", 60), ("sequence-fixture.png", 0)]
+                        .into_iter()
+                        .map(|(texture, fps)| EftObject {
+                            label: String::new(),
+                            kind: EftObjectKind::SequenceAnim(EftSequenceAnim {
+                                texture: texture.into(),
+                                fps,
+                                sub_tex_width: 16.0,
+                                sub_tex_height: 16.0,
+                                scale_width: 1.0,
+                                scale_height: 1.0,
+                                color_rgba: [255; 4],
+                                ..Default::default()
+                            }),
+                        })
+                        .collect(),
+                    ..Default::default()
+                }),
+                origin,
+                origin,
+                0.0,
+                Vec3::new(1.0, 1.0, 1.0),
+                false,
+                false,
+                &scene,
+                &loader,
+                0,
+                false,
+            )
+            .unwrap();
         for object in &mut instance.objects {
             object.visible = true;
         }
@@ -14313,20 +14397,22 @@ mod tests {
                 },
                 ..Default::default()
             };
-            player.build_instance(
-                None,
-                Rc::new(effect),
-                origin,
-                origin,
-                0.0,
-                Vec3::new(1.0, 1.0, 1.0),
-                false,
-                false,
-                &scene,
-                &loader,
-                0,
-                false,
-            )
+            player
+                .build_instance(
+                    None,
+                    Rc::new(effect),
+                    origin,
+                    origin,
+                    0.0,
+                    Vec3::new(1.0, 1.0, 1.0),
+                    false,
+                    false,
+                    &scene,
+                    &loader,
+                    0,
+                    false,
+                )
+                .unwrap()
         };
         let trail = build(true);
         let unrelated = build(false);
@@ -14441,20 +14527,22 @@ mod tests {
             ],
             ..Default::default()
         };
-        let instance = player.build_instance(
-            None,
-            Rc::new(effect),
-            origin,
-            origin,
-            0.0,
-            Vec3::new(1.0, 1.0, 1.0),
-            false,
-            false,
-            &scene,
-            &loader,
-            0,
-            false,
-        );
+        let instance = player
+            .build_instance(
+                None,
+                Rc::new(effect),
+                origin,
+                origin,
+                0.0,
+                Vec3::new(1.0, 1.0, 1.0),
+                false,
+                false,
+                &scene,
+                &loader,
+                0,
+                false,
+            )
+            .unwrap();
         let rendering = |object: &EftObjectRuntime| {
             object
                 .quad_entity
@@ -14493,63 +14581,65 @@ mod tests {
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
         let origin = Vec3::new(0.0, 0.0, 0.0);
-        let instance = player.build_instance(
-            None,
-            Rc::new(EftEffect {
-                objects: [
-                    EftObjectKind::Particle(EftParticle {
-                        max_prt: 1,
-                        ..Default::default()
-                    }),
-                    EftObjectKind::DynamicStrip(EftDynamicStrip {
-                        texture: "sequence-fixture.png".into(),
-                        width: 2.0,
-                        life: 1.0,
-                        ..Default::default()
-                    }),
-                    EftObjectKind::Cylinder(EftCylinder {
-                        sides: 5,
-                        ..Default::default()
-                    }),
-                    EftObjectKind::Strip(EftStrip {
-                        texture: "sequence-fixture.png".into(),
-                        straight_creator: true,
-                        ..Default::default()
-                    }),
-                    EftObjectKind::Particle(EftParticle {
-                        max_prt: 1,
-                        render_before_clump: true,
-                        ..Default::default()
-                    }),
-                    EftObjectKind::SequenceAnim(EftSequenceAnim {
-                        texture: "sequence-fixture.png".into(),
-                        ..Default::default()
-                    }),
-                    EftObjectKind::Billboard(EftBillboard::default()),
-                    EftObjectKind::Thunder(EftThunder {
-                        texture: "sequence-fixture.png".into(),
-                        ..Default::default()
-                    }),
-                ]
-                .into_iter()
-                .map(|kind| EftObject {
-                    label: String::new(),
-                    kind,
-                })
-                .collect(),
-                ..Default::default()
-            }),
-            origin,
-            origin,
-            0.0,
-            Vec3::new(1.0, 1.0, 1.0),
-            false,
-            false,
-            &scene,
-            &loader,
-            0,
-            false,
-        );
+        let instance = player
+            .build_instance(
+                None,
+                Rc::new(EftEffect {
+                    objects: [
+                        EftObjectKind::Particle(EftParticle {
+                            max_prt: 1,
+                            ..Default::default()
+                        }),
+                        EftObjectKind::DynamicStrip(EftDynamicStrip {
+                            texture: "sequence-fixture.png".into(),
+                            width: 2.0,
+                            life: 1.0,
+                            ..Default::default()
+                        }),
+                        EftObjectKind::Cylinder(EftCylinder {
+                            sides: 5,
+                            ..Default::default()
+                        }),
+                        EftObjectKind::Strip(EftStrip {
+                            texture: "sequence-fixture.png".into(),
+                            straight_creator: true,
+                            ..Default::default()
+                        }),
+                        EftObjectKind::Particle(EftParticle {
+                            max_prt: 1,
+                            render_before_clump: true,
+                            ..Default::default()
+                        }),
+                        EftObjectKind::SequenceAnim(EftSequenceAnim {
+                            texture: "sequence-fixture.png".into(),
+                            ..Default::default()
+                        }),
+                        EftObjectKind::Billboard(EftBillboard::default()),
+                        EftObjectKind::Thunder(EftThunder {
+                            texture: "sequence-fixture.png".into(),
+                            ..Default::default()
+                        }),
+                    ]
+                    .into_iter()
+                    .map(|kind| EftObject {
+                        label: String::new(),
+                        kind,
+                    })
+                    .collect(),
+                    ..Default::default()
+                }),
+                origin,
+                origin,
+                0.0,
+                Vec3::new(1.0, 1.0, 1.0),
+                false,
+                false,
+                &scene,
+                &loader,
+                0,
+                false,
+            )
+            .unwrap();
         let mut order = instance
             .objects
             .iter()
@@ -15348,32 +15438,34 @@ mod tests {
             (2.0, 0.0, 2.0, None),
         ] {
             let mut player = EftCombatPlayer::new();
-            let instance = player.build_instance(
-                None,
-                Rc::new(EftEffect {
-                    objects: vec![EftObject {
-                        label: String::new(),
-                        kind: EftObjectKind::DynamicStrip(EftDynamicStrip {
-                            texture: "sequence-fixture.png".into(),
-                            width,
-                            life,
-                            scale: [local_x, 1.0, 1.0],
-                            ..Default::default()
-                        }),
-                    }],
-                    ..Default::default()
-                }),
-                Vec3::new(10.0, 0.0, 0.0),
-                Vec3::new_zeros(),
-                0.0,
-                Vec3::new(-2.0, 1.0, 1.0),
-                false,
-                true,
-                &scene,
-                &loader,
-                0,
-                false,
-            );
+            let instance = player
+                .build_instance(
+                    None,
+                    Rc::new(EftEffect {
+                        objects: vec![EftObject {
+                            label: String::new(),
+                            kind: EftObjectKind::DynamicStrip(EftDynamicStrip {
+                                texture: "sequence-fixture.png".into(),
+                                width,
+                                life,
+                                scale: [local_x, 1.0, 1.0],
+                                ..Default::default()
+                            }),
+                        }],
+                        ..Default::default()
+                    }),
+                    Vec3::new(10.0, 0.0, 0.0),
+                    Vec3::new_zeros(),
+                    0.0,
+                    Vec3::new(-2.0, 1.0, 1.0),
+                    false,
+                    true,
+                    &scene,
+                    &loader,
+                    0,
+                    false,
+                )
+                .unwrap();
             player.active.push(instance);
             for _ in 0..2 {
                 player.active[0].objects[0].visible = true;

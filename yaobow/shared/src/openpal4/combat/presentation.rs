@@ -10933,6 +10933,28 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_roots_with_missing_required_clumps_are_not_registered() {
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        let mut player = EftCombatPlayer::default();
+        for effect in ["H_215", "H_216", "H_217", "H_218"] {
+            assert!(loader.load_effect_script(effect).is_some());
+            assert!(
+                !player.play_owner_managed_tagged(effect, effect, origin, origin, &scene, &loader,)
+            );
+            assert!(!player.has_tag(effect));
+        }
+        assert_eq!(player.active_count(), 0);
+        assert!(
+            player.play_owner_managed_tagged("cursor", "OM03", origin, origin, &scene, &loader)
+        );
+        assert!(player.has_tag("cursor"));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_level_up_celebration_does_not_hold_an_effect_gate() {
         use super::super::state::BattleConfig;
 

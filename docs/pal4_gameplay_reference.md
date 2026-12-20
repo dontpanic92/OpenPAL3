@@ -12251,9 +12251,15 @@ backslash and prefixes its directory with `gamedata\effect\clump\`
 opens that path (`0x00665116`–`0x00665158`). On failure it returns
 null; the reader deletes the model wrapper, clears its pointer at
 `+0x48`, and returns false (`0x0060950a`–`0x006095c9`). There is no
-alternate model lookup on that path. No substitute clump was added;
-the four effects' reachability and live-original behavior remain
-unverified under `p121-eft-clump-resource-coverage`.
+alternate model lookup on that path. The object factory propagates
+the failed reader (`0x0063daaa..0x0063dab8`); root preparation stops
+and clears objects created before the failure (`0x00628e36`,
+`0x0062953a..0x0062957f`). Registration returns an empty handle
+(`0x00630353..0x0063037e`). Combat likewise rejects these four root
+registrations and recycles partial draw allocations without publishing
+an active root. No substitute clump was added. This does not change
+lazy nested-effect failure behavior or establish when the four effects
+are reached in the running original.
 
 Validation passes 142 combat/object-blend tests, 13 EFT decoder/corpus
 tests covering all 499 files, five combat E2E tests, the game build and
