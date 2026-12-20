@@ -11760,7 +11760,11 @@ frozen field backdrop and Fourth-grade settlement until confirmation.
 
 Ordinary result 0 creates the `zi0` / `zhangdoushibai` defeat banner
 (`0x00579fc8..0x0057a13a`) and schedules the common close callback at
-four seconds (`0x0057a12b..0x0057a135`). The banner is initially opaque
+four seconds (`0x0057a12b..0x0057a135`). The caller sets the reference
+center to `(400, 280)` (`0x0057a01c..0x0057a028`); the sprite draw uses
+half the atlas dimensions around that center (`0x004c20e8..0x004c2134`).
+The shipped 151×465 image therefore spans `(324.5, 47.5)` to
+`(475.5, 512.5)` in the 800×600 reference viewport. The banner is initially opaque
 (`0x004c1b74`). Its own two-second delay (`0x0057a010`, `0x004c2400`)
 freezes the age until the countdown goes negative, then forwards the
 entire crossing frame's delta. At banner age one it starts a linear

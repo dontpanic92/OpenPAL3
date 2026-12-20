@@ -3321,6 +3321,42 @@ pub fn ending_exp_display(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_defeat_banner(
+    ui: &ComRc<IUiHost>,
+    atlas: Option<&CombatChromeAtlas>,
+    age: f32,
+    w: f32,
+    h: f32,
+) {
+    // The native sprite draw centers the atlas image at (400, 280) in the reference viewport.
+    let sx = w / 800.0;
+    let sy = h / 600.0;
+    let alpha = (2.0 - age).clamp(0.0, 1.0);
+    ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.65);
+    if !atlas.is_some_and(|atlas| {
+        atlas.draw_tinted(
+            ui,
+            "zhangdoushibai",
+            324.5 * sx,
+            47.5 * sy,
+            475.5 * sx,
+            512.5 * sy,
+            [1.0, 1.0, 1.0, alpha],
+        )
+    }) {
+        ui.text_at_size(
+            w * 0.5 - 56.0,
+            280.0 * sy - 16.0,
+            28.0,
+            0.95,
+            0.35,
+            0.30,
+            alpha,
+            "战斗失败",
+        );
+    }
+}
+
 fn render_settlement_overlay(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
@@ -3335,40 +3371,8 @@ fn render_settlement_overlay(
     my: f32,
     clicked: bool,
 ) -> bool {
-    // Original PAL4 defeat presentation (`pal4_dump.exe` `0x00579fc8`..`0x0057a0a0`):
-    // renders `zi_0.imageset`'s `zhangdoushibai` vertical calligraphy banner (151x465)
-    // centered on a darkened backdrop instead of `CombatEndingWindow`.
     if sett.outcome == BattleOutcome::Defeat {
-        ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.65);
-        let scale = (h / 600.0).clamp(0.6, 1.5);
-        let bw = 151.0 * scale;
-        let bh = 465.0 * scale;
-        let bx0 = (w - bw) * 0.5;
-        let by0 = (h - bh) * 0.5 - 12.0;
-        let alpha = (2.0 - ending_elapsed).clamp(0.0, 1.0);
-        let drew_banner = defeat_banner.is_some_and(|db| {
-            db.draw_tinted(
-                ui,
-                "zhangdoushibai",
-                bx0,
-                by0,
-                bx0 + bw,
-                by0 + bh,
-                [1.0, 1.0, 1.0, alpha],
-            )
-        });
-        if !drew_banner {
-            ui.text_at_size(
-                w * 0.5 - 56.0,
-                h * 0.5 - 16.0,
-                28.0,
-                0.95,
-                0.35,
-                0.30,
-                alpha,
-                "战斗失败",
-            );
-        }
+        render_defeat_banner(ui, defeat_banner, ending_elapsed, w, h);
         return false;
     }
 
@@ -4766,6 +4770,29 @@ mod tests {
             for (age, alpha) in [(0.5, 1.0), (1.0, 1.0), (1.5, 0.5), (2.0, 0.0)] {
                 assert_eq!(popup_opacity(kind, age, 2.0), alpha);
             }
+        }
+    }
+
+    #[test]
+    fn defeat_banner_submits_the_authored_sprite_bounds_and_fade() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let atlas = CombatChromeAtlas {
+            com_id: 17,
+            uv_rects: HashMap::from([("zhangdoushibai".into(), (0.0, 0.0, 0.5, 1.0))]),
+            pending_forgets: Default::default(),
+        };
+        for (w, h, age, expected_rect, expected_alpha) in [
+            (800.0, 600.0, 1.0, [324.5, 47.5, 475.5, 512.5], 1.0),
+            (1600.0, 900.0, 1.5, [649.0, 71.25, 951.0, 768.75], 0.5),
+        ] {
+            let (recorder, ui) = RecordingUiHost::create();
+            render_defeat_banner(&ui, Some(&atlas), age, w, h);
+            assert!(recorder.calls.borrow().iter().any(|call| matches!(
+                call,
+                UiCall::TintedImageRect { texture_com_id: 17, rect, color, .. }
+                    if *rect == expected_rect && *color == [1.0, 1.0, 1.0, expected_alpha]
+            )));
         }
     }
 
