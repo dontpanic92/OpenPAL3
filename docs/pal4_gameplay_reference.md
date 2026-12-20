@@ -10238,6 +10238,15 @@ therefore both save the pre-publication view unless a task restores
 a different snapshot between their starts. A camera that starts late
 can also take precedence over a camera from a newer effect.
 
+Both original builds write the stage camera frame in that pass
+(`0x0060704e` or `0x0060708d`) before the later sprite and particle
+updates build camera-facing vertices through `0x00641e90`. Billboard
+and SequenceAnim call it at `0x00605140` and `0x006155d0`; the point
+particle path reaches it at `0x00645e25` and reads the camera frame
+at `0x00642001`. Yaobow now publishes the camera after tasks but
+before these object updates, so the mesh uses the new eye on the cut
+frame without changing which view camera Start saves.
+
 The original task group and camera snapshot adapters were executed
 with CA45's authored clocks and stubbed stage pose copies. With
 quarter-second ticks, the first shot starts at zero and completes its
@@ -14036,6 +14045,14 @@ sources. Actual particle-instance construction globally reseeds from
 epoch seconds, including nested EFT emitters. Standard restart and
 pooled world-effect reactivation retain the stream rather than
 reconstructing/reseeding it.
+
+On a cold combat EFT request, root preparation (`0x00630353` →
+`0x00629810`) samples `CameraStart` before the uninitialized-group
+fallback constructs objects (`0x00629870` → `0x0062953a` →
+`0x00628e00`). The factory initializes the embedded wrapper and its
+child at that object's position in the walk; a cold standard emitter
+reseed therefore does not move before the enclosing `CameraStart`.
+Both original builds and Yaobow's cold build follow that order.
 
 Explicit agent battle seeds also select a fixed CRT constructor seed,
 keeping automated combat/effect runs reproducible. Battle deactivation

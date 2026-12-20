@@ -742,7 +742,6 @@ enum EftCameraWrite {
 struct EftUpdateOutputs<'a> {
     active_camera: &'a mut Option<EftCameraPose>,
     previous_camera: Option<EftCameraPose>,
-    camera_writes: Vec<(u64, EftCameraWrite)>,
     next_camera_order: &'a mut u64,
     next_draw_order: &'a mut u64,
     next_particle_order: &'a mut u64,
@@ -2163,7 +2162,6 @@ impl EftCombatPlayer {
         let mut out = EftUpdateOutputs {
             active_camera: &mut self.active_camera,
             previous_camera,
-            camera_writes: Vec::new(),
             next_camera_order: &mut self.next_camera_order,
             next_draw_order: &mut self.next_draw_order,
             next_particle_order: &mut self.next_particle_order,
@@ -2230,25 +2228,9 @@ impl EftCombatPlayer {
             update_nested_groups(inst, dt, &mut out, &frame);
         }
 
-        // Standard particles tick in manager registration order, even without draw resources.
-        let mut particles = Vec::new();
-        let mut ticks = object_ticks.iter().peekable();
-        for (idx, inst) in self.active.iter_mut().enumerate() {
-            if ticks.next_if(|(tick_idx, _)| *tick_idx == idx).is_some() {
-                let frame = root_effect_frame(inst);
-                collect_particle_updates(inst, &frame, &mut particles);
-            }
-        }
-        particles.sort_by_key(|(object, ..)| object.particle_order);
-        for (object, spec, frame, draining) in particles {
-            update_emitter(object, spec, &frame, dt, draining, out.task_random_seed);
-        }
-
-        for (inst_idx, check_estimated_end) in object_ticks {
+        let mut camera_writes = Vec::new();
+        for &(inst_idx, check_estimated_end) in &object_ticks {
             let inst = &mut self.active[inst_idx];
-            let camera_start = out.camera_writes.len();
-            update_instance_objects(inst, dt, cam_right, cam_up, &mut out, None);
-
             if check_estimated_end
                 && !inst.looping
                 && inst.age >= inst.duration
@@ -2265,15 +2247,16 @@ impl EftCombatPlayer {
                 && !has_draining_children(inst)
             {
                 stop_instance_cameras(inst, out.active_camera);
-                out.camera_writes.truncate(camera_start);
                 finished_indices.push(inst_idx);
                 notify_play_end(out.pending_notifications, inst.action);
+            } else {
+                collect_instance_camera_writes(inst, None, &mut camera_writes);
             }
         }
 
-        // The native manager publishes cameras only after effect tasks, in registration order.
-        out.camera_writes.sort_unstable_by_key(|(order, _)| *order);
-        for (_, write) in out.camera_writes {
+        // The native camera list publishes before the camera-facing object updates.
+        camera_writes.sort_unstable_by_key(|(order, _)| *order);
+        for (_, write) in camera_writes {
             match write {
                 EftCameraWrite::Pose(pose) => *out.active_camera = Some(pose),
                 EftCameraWrite::Translate(offset) => {
@@ -2284,6 +2267,41 @@ impl EftCombatPlayer {
                     }
                 }
             }
+        }
+
+        // Standard particles tick in manager registration order, even without draw resources.
+        let mut particles = Vec::new();
+        let mut ticks = object_ticks.iter().peekable();
+        for (idx, inst) in self.active.iter_mut().enumerate() {
+            if ticks.next_if(|(tick_idx, _)| *tick_idx == idx).is_some() {
+                let frame = root_effect_frame(inst);
+                collect_particle_updates(inst, &frame, &mut particles);
+            }
+        }
+        particles.sort_by_key(|(object, ..)| object.particle_order);
+        for (object, spec, frame, draining) in particles {
+            update_emitter(object, spec, &frame, dt, draining, out.task_random_seed);
+        }
+
+        let frame_camera = (*out.active_camera)
+            .map(|mut pose| {
+                if pose.up.is_none() {
+                    let mut frame = Transform::new();
+                    frame.set_position(&pose.eye).look_at(&pose.look_at);
+                    pose.up = Some(transform_particle_vector(frame.matrix(), Vec3::UP));
+                }
+                pose
+            })
+            .or(out.previous_camera);
+        for (inst_idx, _) in object_ticks {
+            update_instance_objects(
+                &mut self.active[inst_idx],
+                dt,
+                cam_right,
+                cam_up,
+                frame_camera,
+                None,
+            );
         }
 
         finished_indices.sort_unstable();
@@ -4006,11 +4024,11 @@ fn update_instance_objects(
     dt: f32,
     cam_right: Vec3,
     cam_up: Vec3,
-    out: &mut EftUpdateOutputs<'_>,
-    parent_frame: Option<(&Mat44, &Mat44)>,
+    frame_camera: Option<EftCameraPose>,
+    parent_frame: Option<Mat44>,
 ) {
     let draining = inst.drain.is_some();
-    let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
+    let world_frame = parent_frame.unwrap_or_else(|| root_effect_frame(inst));
     for (obj_idx, obj_rt) in inst.objects.iter_mut().enumerate() {
         let def = &inst.effect.objects[obj_idx];
         let scale = obj_rt.clump_retained_scale.unwrap_or(obj_rt.cur_scale);
@@ -4044,7 +4062,7 @@ fn update_instance_objects(
                     obj_rt.quad_capacity,
                     cam_right,
                     cam_up,
-                    PointParticleFacing::from_emitter(p, world_pos, out.previous_camera),
+                    PointParticleFacing::from_emitter(p, world_pos, frame_camera),
                     p.alpha_auto_gradual,
                     obj_rt.particle_render_frame.as_ref(),
                 );
@@ -4062,15 +4080,7 @@ fn update_instance_objects(
                     obj_rt.cur_rot.x,
                     obj_rt.cur_color,
                     &obj_rt.rump.samples,
-                    |pos| {
-                        eye_facing_basis(
-                            b.axis_billboard,
-                            pos,
-                            out.previous_camera,
-                            cam_right,
-                            cam_up,
-                        )
-                    },
+                    |pos| eye_facing_basis(b.axis_billboard, pos, frame_camera, cam_right, cam_up),
                 );
             }
         } else if let EftObjectKind::Cylinder(c) = &def.kind {
@@ -4146,7 +4156,7 @@ fn update_instance_objects(
                     eye_facing_basis(
                         sa.axis_billboard,
                         world_pos,
-                        out.previous_camera,
+                        frame_camera,
                         cam_right,
                         cam_up,
                     ),
@@ -4159,54 +4169,65 @@ fn update_instance_objects(
         } else if let Some(sub) = obj_rt.sub_instance.as_deref_mut()
             && std::mem::take(&mut sub.nested_objects_pending)
         {
-            update_instance_objects(
+            update_instance_objects(sub, dt, cam_right, cam_up, frame_camera, Some(object_frame));
+        }
+    }
+}
+
+fn collect_instance_camera_writes(
+    inst: &ActiveEftInstance,
+    parent_frame: Option<Mat44>,
+    writes: &mut Vec<(u64, EftCameraWrite)>,
+) {
+    let world_frame = parent_frame.unwrap_or_else(|| root_effect_frame(inst));
+    for (def, object) in inst.effect.objects.iter().zip(&inst.objects) {
+        if let Some(sub) = object.sub_instance.as_deref()
+            && sub.nested_objects_pending
+        {
+            let local = particle_emitter_matrix(
+                object.cur_pos,
+                object.cur_rot,
+                object.clump_retained_scale.unwrap_or(object.cur_scale),
+            );
+            collect_instance_camera_writes(
                 sub,
-                dt,
-                cam_right,
-                cam_up,
-                out,
-                Some((&object_local, &object_frame)),
+                Some(Mat44::multiplied(&world_frame, &local)),
+                writes,
             );
         }
-
-        if obj_rt.camera_active {
-            if matches!(&def.kind, EftObjectKind::Camera(cam) if cam.inherit_current) {
-                out.camera_writes.push((
-                    obj_rt.camera.registration_order,
-                    EftCameraWrite::Translate(obj_rt.cam_cur_pos),
-                ));
-                continue;
-            }
-            let eye = transform_particle_point(&world_frame, obj_rt.cam_cur_pos);
-            let look_at = transform_particle_point(&world_frame, obj_rt.cam_cur_look_at);
-            let distance = Vec3::sub(&look_at, &eye).norm();
-            let pose = if matches!(&def.kind, EftObjectKind::Camera(cam) if !obj_rt.camera.locked.unwrap_or(cam.lock_look_at) && !cam.inherit_current)
-            {
-                unlocked_camera_pose(eye, obj_rt.cur_rot, &world_frame, distance)
-            } else if distance > 1.0 {
-                EftCameraPose {
-                    eye,
-                    look_at,
-                    up: if parent_frame.is_some() {
-                        let forward = Vec3::normalized(&Vec3::sub(
-                            &obj_rt.cam_cur_look_at,
-                            &obj_rt.cam_cur_pos,
-                        ));
-                        let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
-                        Some(transform_particle_vector(
-                            &world_frame,
-                            Vec3::cross(&forward, &right),
-                        ))
-                    } else {
-                        None
-                    },
-                }
-            } else {
-                continue;
-            };
-            out.camera_writes
-                .push((obj_rt.camera.registration_order, EftCameraWrite::Pose(pose)));
+        let EftObjectKind::Camera(camera) = &def.kind else {
+            continue;
+        };
+        if !object.camera_active {
+            continue;
         }
+        if camera.inherit_current {
+            writes.push((
+                object.camera.registration_order,
+                EftCameraWrite::Translate(object.cam_cur_pos),
+            ));
+            continue;
+        }
+        let eye = transform_particle_point(&world_frame, object.cam_cur_pos);
+        let look_at = transform_particle_point(&world_frame, object.cam_cur_look_at);
+        let distance = Vec3::sub(&look_at, &eye).norm();
+        let pose = if !object.camera.locked.unwrap_or(camera.lock_look_at) {
+            unlocked_camera_pose(eye, object.cur_rot, &world_frame, distance)
+        } else if distance > 1.0 {
+            EftCameraPose {
+                eye,
+                look_at,
+                up: parent_frame.map(|_| {
+                    let forward =
+                        Vec3::normalized(&Vec3::sub(&object.cam_cur_look_at, &object.cam_cur_pos));
+                    let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
+                    transform_particle_vector(&world_frame, Vec3::cross(&forward, &right))
+                }),
+            }
+        } else {
+            continue;
+        };
+        writes.push((object.camera.registration_order, EftCameraWrite::Pose(pose)));
     }
 }
 
@@ -16211,6 +16232,100 @@ mod tests {
                     assert!(Vec3::dot(&normal, &Vec3::sub(&origin, &center)) > 0.0);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn eft_camera_facing_quads_use_same_tick_camera_cut() {
+        use fileformats::pal4::eft::EftBillboard;
+
+        let mut player = particle_color_task_player(false);
+        player.update(0.25);
+        let instance = &mut player.active[0];
+        let EftObjectKind::Particle(spec) = &mut Rc::make_mut(&mut instance.effect).objects[0].kind
+        else {
+            unreachable!();
+        };
+        spec.is_point = true;
+        spec.axis_face_point = true;
+        spec.is_billboard = false;
+        let object = &mut instance.objects[0];
+        object.particles[0].pos = Vec3::new_zeros();
+        object.particles[0].rot2d = 0.0;
+        let quad = CoreEntity::create("camera-cut-particle".into(), false);
+        let draw = capture_quad_mesh(&quad, 1);
+        object.quad_entity = Some(quad);
+        object.quad_capacity = 1;
+
+        let mut sprite_draws = Vec::new();
+        for kind in [
+            EftObjectKind::Billboard(EftBillboard {
+                width: 8.0,
+                height: 8.0,
+                ..Default::default()
+            }),
+            EftObjectKind::SequenceAnim(EftSequenceAnim {
+                sub_tex_width: 8.0,
+                sub_tex_height: 8.0,
+                ..Default::default()
+            }),
+        ] {
+            let mut sprite = nested_sub_effect_player().active.remove(0);
+            sprite.anchor_pos = Vec3::new_zeros();
+            sprite.task_clocks.clear();
+            let effect = Rc::make_mut(&mut sprite.effect);
+            effect.tasks.clear();
+            effect.objects[0].kind = kind;
+            let object = &mut sprite.objects[0];
+            object.visible = true;
+            object.sub_instance = None;
+            object.cur_pos = Vec3::new_zeros();
+            object.cur_rot = Vec3::new_zeros();
+            object.cur_scale = Vec3::new(1.0, 1.0, 1.0);
+            let quad = CoreEntity::create("camera-cut-sprite".into(), false);
+            sprite_draws.push(capture_quad_mesh(&quad, 1));
+            object.quad_entity = Some(quad);
+            object.quad_capacity = 1;
+            player.active.push(sprite);
+        }
+
+        let camera = camera_adapter_player(
+            EftCamera {
+                position: [10.0, 0.0, 0.0],
+                lock_look_at: true,
+                ..Default::default()
+            },
+            vec![],
+        )
+        .active
+        .remove(0);
+        player.active.push(camera);
+        player.update_with_camera(
+            0.0,
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::EAST,
+            Some(EftCameraPose {
+                eye: Vec3::new(0.0, 0.0, 10.0),
+                look_at: Vec3::new_zeros(),
+                up: Some(Vec3::EAST),
+            }),
+        );
+
+        let eye = player.active_camera.unwrap().eye;
+        assert_eq!([eye.x, eye.y, eye.z], [10.0, 0.0, 0.0]);
+        let vertices = draw.0.borrow();
+        let edge = Vec3::sub(vertices.position(2).unwrap(), vertices.position(0).unwrap());
+        assert!(
+            edge.x.abs() > 0.0 && edge.y == 0.0 && edge.z == 0.0,
+            "{edge:?}"
+        );
+        for draw in sprite_draws {
+            let vertices = draw.0.borrow();
+            let edge = Vec3::sub(vertices.position(1).unwrap(), vertices.position(0).unwrap());
+            assert!(
+                edge.z.abs() == 8.0 && edge.x == 0.0 && edge.y == 0.0,
+                "{edge:?}"
+            );
         }
     }
 
