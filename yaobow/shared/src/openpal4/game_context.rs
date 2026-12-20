@@ -293,12 +293,12 @@ impl Pal4GameContext {
             if matches!(region.kind, MovementEvfKind::Barrier) {
                 if region
                     .geometry
-                    .cast_ray(&from, &step)
+                    .cast_ray(&centers[0], &step)
                     .is_some_and(|t| t <= 1.)
                 {
                     return Vec3::new(0., 0., 0.);
                 }
-                for (center, accumulated) in centers.iter().zip(&mut separation) {
+                for (center, accumulated) in centers.iter().zip(&mut separation).rev() {
                     separate_movement_probe(&region.geometry, center, &mut resolved, accumulated);
                 }
                 continue;
@@ -468,7 +468,7 @@ fn resolve_static_walls(walls: &RayCaster, from: Vec3, delta: Vec3, diameter: f3
         if wall.cast_ray(&centers[0], &delta).is_some_and(|t| t <= 1.) {
             return (Vec3::new(0., 0., 0.), true);
         }
-        for (center, accumulated) in centers.iter().zip(&mut separation) {
+        for (center, accumulated) in centers.iter().zip(&mut separation).rev() {
             let end = Vec3::add(center, &resolved);
             if let Some(point) = wall.sphere_contact(&end, radius) {
                 let offset = Vec3::sub(&end, &point);
@@ -487,7 +487,7 @@ fn resolve_static_walls(walls: &RayCaster, from: Vec3, delta: Vec3, diameter: f3
     if contacted && length > 0. {
         let follow_up = Vec3::scalar_mul(1.5 * radius / length, &resolved);
         if walls
-            .cast_ray(&centers[0], &follow_up)
+            .cast_ray(&centers[1], &follow_up)
             .is_some_and(|t| t <= 1.)
         {
             return (Vec3::new(0., 0., 0.), true);
@@ -701,6 +701,27 @@ mod tests {
     }
 
     #[test]
+    fn static_wall_corrected_direction_rechecks_only_the_upper_probe() {
+        let from = Vec3::new(0., 0., -20.);
+        let step = Vec3::new(0., 0., 8.);
+        for (height, blocked) in [(30., false), (50., true)] {
+            let mut wall = RayCaster::new();
+            wall.add_mesh(
+                vec![
+                    Vec3::new(-30., height - 2., 0.),
+                    Vec3::new(-30., height + 2., 0.),
+                    Vec3::new(30., height + 2., 0.),
+                    Vec3::new(30., height - 2., 0.),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            );
+            let (resolved, contacted) = resolve_static_walls(&wall, from, step, 80.);
+            assert!(contacted);
+            assert!((resolved.z - if blocked { 0. } else { 2. }).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn static_wall_response_skips_evf_before_grounding() {
         let scene = CoreScene::create();
         let context = Pal4GameContext::create(scene.clone());
@@ -729,6 +750,58 @@ mod tests {
 
         game.resolve_movement_step(0, Vec3::new(-24., 0., 30.), step);
         assert_eq!(game.take_pending_events(), ["entry"]);
+    }
+
+    #[test]
+    fn class_zero_barrier_sweeps_from_the_lower_body_probe() {
+        let context = Pal4GameContext::create(CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        let from = Vec3::new(-30., 0., 0.);
+        let crossing = Vec3::new(60., 0., 0.);
+        for (height, blocked) in [(0., false), (30., true)] {
+            game.attach_movement_evf(
+                0,
+                MovementEvfKind::Barrier,
+                vec![
+                    Vec3::new(0., height - 2., -30.),
+                    Vec3::new(0., height + 2., -30.),
+                    Vec3::new(0., height + 2., 30.),
+                    Vec3::new(0., height - 2., 30.),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            );
+            let resolved = game.resolve_movement_step(0, from, crossing);
+            assert_eq!(resolved.x, if blocked { 0. } else { crossing.x });
+            game.detach_movement_evf(0);
+        }
+    }
+
+    #[test]
+    fn class_zero_barrier_separates_the_upper_probe_first() {
+        let context = Pal4GameContext::create(CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        game.attach_movement_evf(
+            0,
+            MovementEvfKind::Barrier,
+            vec![
+                Vec3::new(0., 29., -4.),
+                Vec3::new(0., 31., -4.),
+                Vec3::new(0., 31., -2.),
+                Vec3::new(0., 29., -2.),
+                Vec3::new(-20., 49., 0.),
+                Vec3::new(-20., 51., 0.),
+                Vec3::new(-12., 51., 0.),
+                Vec3::new(-12., 49., 0.),
+            ],
+            vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+        );
+        let from = Vec3::new(-24., 0., -3.);
+        let step = Vec3::new(8., 0., 0.);
+        let resolved = game.resolve_movement_step(0, from, step);
+        assert!((resolved.x - step.x).abs() < 0.001);
+        assert!((resolved.z + 15.).abs() < 0.001);
     }
 
     #[test]

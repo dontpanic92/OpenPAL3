@@ -4748,9 +4748,10 @@ positions. At default settings their radius is 18 and their centers are
 (`0x004273bf`–`0x00427439`, default at `0x00423338`). The triangle callback
 uses the nearest plane projection inside the face, or the nearest edge point
 otherwise; the response pushes along the separating vector by the overlap
-depth (`0x005fee90`, `0x005ff090`). After overlap response, a remaining hit
-on the lower probe along the corrected direction for 1.5 radii cancels the
-step instead of letting it push through a barrier.
+depth (`0x005fee90`, `0x005ff090`). Separation runs upper probe first
+(`0x005fe766`), then lower (`0x005fe787`). After overlap response, the
+upper probe rechecks the corrected direction for 1.5 radii (`0x005fe7c2`)
+and cancels the step on a hit.
 
 Yaobow applies this stage to authored static walls, before bounded grounding,
 without changing input or the shared script/camera caster. Original EVF
@@ -4785,9 +4786,14 @@ The retail factory table (`0x005b63f0`) distinguishes ordinary EVFs:
 
 - **Class 0** registers a solid atomic (`0x005a84a0`, vtable `0x0084a338`).
   Its contact callback is a no-op, even when the record has a function name.
-  An original proposed segment hit cancels movement and stops the scan
-  (`0x005fe9df`–`0x005fea01`, `0x005feb47`); otherwise the two proposed
-  body spheres can separate the step. The class also enters a second
+  A hit along the original proposed segment from the lower body probe
+  cancels movement and stops the scan (`0x005fe9df`–`0x005fea01`,
+  `0x005feb47`). The start and end are copied from the second sphere
+  argument and the original displacement (`0x005fe906`–`0x005fe985`);
+  the walking caller supplies that sphere at `0x008e1244`. Otherwise,
+  the upper body sphere separates the step before the lower sphere
+  (`0x005fea23`, `0x005fea4d`), which sees the corrected displacement.
+  The class also enters a second
   native registry whose other callers are not modeled here.
 - **Class 1** registers a non-blocking script atomic (`0x005a8fa0`).
   Contact is a proposed body sphere or the downward segment from the
