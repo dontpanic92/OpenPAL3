@@ -842,13 +842,18 @@ impl BattleSimulation {
         }
 
         while matches!(self.phase, BattlePhase::AtbRunning) && !self.has_pending_action() {
-            let mut ready = self
+            let ready = self
                 .combatants
                 .iter()
                 .filter(|c| c.can_fill_atb() && c.atb_progress >= 1.0);
             let next_ready = if automatic_rail {
-                // Native max selection keeps the first entry on equal progress.
-                ready.next()
+                // 0x00527cb0 compares fill rates, keeping the first on equality.
+                ready.min_by(|a, b| {
+                    let duration = |c: &Combatant| {
+                        atb_duration_ms(&self.catalog.formulas, c.effective_speed() as f32)
+                    };
+                    duration(a).total_cmp(&duration(b))
+                })
             } else {
                 ready.max_by(|a, b| {
                     a.atb_progress
@@ -4916,11 +4921,11 @@ mod tests {
 
     #[test]
     fn automatic_rail_jumps_to_one_ready_actor_in_fixed_quanta() {
-        for frame_ms in [0.0, 1000.0] {
+        for (frame_ms, second_speed, expected) in [(0.0, 50, 1), (1000.0, 50, 1), (0.0, 30, 0)] {
             let catalog = Rc::new(CombatCatalog::default());
             let mut first = make_combatant(0, CombatSide::Player, 30, 500, 20);
-            let mut faster = make_combatant(1, CombatSide::Enemy, 50, 500, 20);
-            for (actor, remaining) in [(&mut first, 37.0), (&mut faster, 31.0)] {
+            let mut second = make_combatant(1, CombatSide::Enemy, second_speed, 500, 20);
+            for (actor, remaining) in [(&mut first, 37.0), (&mut second, 31.0)] {
                 let duration = atb_duration_ms(&catalog.formulas, actor.effective_speed() as f32);
                 actor.atb_progress = 1.0 - remaining / duration;
             }
@@ -4930,7 +4935,7 @@ mod tests {
             let mut sim = BattleSimulation::from_combatants(
                 Rc::new(GameplayCatalog::default()),
                 catalog,
-                vec![first, faster, slower],
+                vec![first, second, slower],
                 BattleConfig {
                     automatic_entry: true,
                     ..Default::default()
@@ -4944,8 +4949,8 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(ready, [0]);
-            assert_eq!(sim.combatant(1).unwrap().atb_progress, 1.0);
+            assert_eq!(ready, [expected]);
+            assert_eq!(sim.combatant(1 - expected).unwrap().atb_progress, 1.0);
             assert!((sim.combatant(2).unwrap().atb_progress - 40.0 / duration).abs() < 1e-6);
         }
     }

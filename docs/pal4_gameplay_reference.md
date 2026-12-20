@@ -11658,10 +11658,12 @@ visible before dispatch, not after one last active-phase action scan.
 After the action scheduler, the automatic action rail (`0x00527a90` →
 `0x00527ad0`) advances in 20 ms quanta until it can select one
 ready actor, instead of passing the frame delta to the ordinary rail.
-If several bars reach full on that quantum, the native max scan
-keeps the first (`0x00527cb0..0x00527cfe`). Yaobow jumps to the first
-such quantum using the combatant list as rail order; the 20-second
-timeout still uses frame time.
+If several bars are full on that quantum, the native max scan
+compares fill rates, not gauge values (`0x00527cb0..0x00527cfe` calls
+the rail entry's slot 0, `0x0052b4a0`, which returns 64 divided by
+the actor's fill duration). Only equal rates keep the first entry.
+Yaobow jumps to the first such quantum using the combatant list as
+rail order; the 20-second timeout still uses frame time.
 
 The `quick_end` event is wired to `0x0057aa30`
 (`0x005798e8..0x00579909`), which clears the action pipeline and defeats
