@@ -6,7 +6,7 @@ use radiance::rendering::{
 use radiance::{math::Transform, scene::CoreEntity};
 use std::rc::Rc;
 
-struct UnrenderedFactory(bool);
+pub(in crate::openpal4) struct UnrenderedFactory(pub bool);
 impl ComponentFactory for UnrenderedFactory {
     fn supports_camera_clip(&self) -> bool {
         self.0
@@ -941,7 +941,7 @@ fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
 
 #[test]
 #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-fn floating_selection_is_independent_of_a_nearer_static_floor() {
+fn support_prefers_static_floor_then_selects_an_eligible_higher_deck() {
     use common::store_ext::StoreExt2;
     use fileformats::{binrw::BinRead, pal4::gob::GobFile};
     let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
@@ -979,8 +979,27 @@ fn floating_selection_is_independent_of_a_nearer_static_floor() {
         .transform()
         .borrow_mut()
         .set_position(&Vec3::new(0., 4., 0.));
-    world.attach_collider(&static_floor);
+    world.attach_static_floor(&static_floor);
     assert!(world.cast_aa_ny(&origin).unwrap() < depth);
+    let context = crate::openpal4::game_context::Pal4GameContext::create(scene.scene.clone());
+    let context = context.inner::<crate::openpal4::game_context::Pal4GameContext>();
+    context.set_player_diameters([80.; 4]);
+    // The highest candidate is the deck, but at eleven units the native
+    // static-to-floating handoff rejects it rather than falling back.
+    platform
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 15., 0.));
+    assert_eq!(context.movement_ground(0, Vec3::new(0., 7., 0.)), None);
+    platform
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 14., 0.));
+    assert_eq!(context.movement_ground(0, Vec3::new(0., 7., 0.)), Some(17.));
+    platform
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 0., 0.));
     let upper = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
     upper
         .transform()
@@ -1002,6 +1021,28 @@ fn floating_selection_is_independent_of_a_nearer_static_floor() {
         .transform()
         .borrow_mut()
         .set_position(&Vec3::new(0., 10000. - depth + 8., 0.));
+    scene.prepare_platform_rider(0);
+    assert!(scene.platform_rider.borrow().is_none());
+    upper_component
+        .inner::<Pal4ObjectComponent>()
+        .platform
+        .set(true);
+    // At equal heights static support still wins.
+    scene.prepare_platform_rider(0);
+    assert!(scene.platform_rider.borrow().is_none());
+
+    platform
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 6., 0.));
+    upper
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 9., 0.));
+    upper_component
+        .inner::<Pal4ObjectComponent>()
+        .platform
+        .set(false);
     scene.prepare_platform_rider(0);
     // A nearer dynamic mesh that is not a registered platform must not veto contact.
     assert_eq!(

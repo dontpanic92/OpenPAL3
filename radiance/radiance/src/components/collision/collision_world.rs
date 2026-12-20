@@ -42,6 +42,7 @@ pub struct CollisionWorldComponent {
     /// Aggregated world-space collider geometry (floor / wall / ...),
     /// shared (`Rc`) so [`WorldRayCaster`] can read it live.
     caster: Rc<RefCell<RayCaster>>,
+    static_floor: Rc<RefCell<RayCaster>>,
     dynamic_colliders: Rc<RefCell<Vec<DynamicCollider>>>,
     segment_triggers: RefCell<Vec<ComRc<ITriggerVolumeComponent>>>,
     proximity_triggers: RefCell<Vec<ComRc<ITriggerVolumeComponent>>>,
@@ -56,6 +57,7 @@ impl CollisionWorldComponent {
     pub fn create() -> ComRc<crate::comdef::ICollisionWorldComponent> {
         ComRc::from_object(Self {
             caster: Rc::new(RefCell::new(RayCaster::new())),
+            static_floor: Rc::new(RefCell::new(RayCaster::new())),
             dynamic_colliders: Rc::new(RefCell::new(Vec::new())),
             segment_triggers: RefCell::new(Vec::new()),
             proximity_triggers: RefCell::new(Vec::new()),
@@ -69,6 +71,18 @@ impl CollisionWorldComponent {
     pub fn attach_collider(&self, entity: &ComRc<IEntity>) {
         entity.update_world_transform(&Transform::new());
         bake_entity_collider(&mut self.caster.borrow_mut(), entity);
+    }
+
+    /// Register authored floor geometry that can also be queried without walls.
+    pub fn attach_static_floor(&self, entity: &ComRc<IEntity>) {
+        entity.update_world_transform(&Transform::new());
+        bake_entity_collider(&mut self.static_floor.borrow_mut(), entity);
+    }
+
+    pub fn static_floor_depth(&self, origin: &Vec3) -> Option<f32> {
+        self.static_floor
+            .borrow()
+            .cast_aaray(origin, AARayDirection::NY)
     }
 
     /// Register a rigid mesh subtree whose root transform may change.
@@ -166,6 +180,7 @@ impl CollisionWorldComponent {
     pub fn floor_ray_caster(&self) -> ComRc<IRayCaster> {
         ComRc::from_object(WorldRayCaster {
             caster: self.caster.clone(),
+            static_floor: self.static_floor.clone(),
             dynamic_colliders: self.dynamic_colliders.clone(),
         })
     }
@@ -176,6 +191,7 @@ impl CollisionWorldComponent {
             .borrow()
             .cast_ray(origin, direction)
             .into_iter()
+            .chain(self.static_floor.borrow().cast_ray(origin, direction))
             .chain(
                 self.dynamic_colliders
                     .borrow()
@@ -191,6 +207,7 @@ impl CollisionWorldComponent {
             .borrow()
             .cast_aaray(origin, AARayDirection::NY)
             .into_iter()
+            .chain(self.static_floor_depth(origin))
             .chain(
                 self.dynamic_colliders
                     .borrow()
@@ -253,6 +270,7 @@ impl IComponentImpl for CollisionWorldComponent {
 /// aggregated caster.
 pub struct WorldRayCaster {
     caster: Rc<RefCell<RayCaster>>,
+    static_floor: Rc<RefCell<RayCaster>>,
     dynamic_colliders: Rc<RefCell<Vec<DynamicCollider>>>,
 }
 
@@ -285,6 +303,7 @@ impl WorldRayCaster {
     pub fn create(caster: Rc<RefCell<RayCaster>>) -> ComRc<IRayCaster> {
         ComRc::from_object(Self {
             caster,
+            static_floor: Rc::new(RefCell::new(RayCaster::new())),
             dynamic_colliders: Rc::new(RefCell::new(Vec::new())),
         })
     }
@@ -297,6 +316,11 @@ impl IRayCasterImpl for WorldRayCaster {
             .borrow()
             .cast_aaray(&origin, AARayDirection::NY)
             .into_iter()
+            .chain(
+                self.static_floor
+                    .borrow()
+                    .cast_aaray(&origin, AARayDirection::NY),
+            )
             .chain(
                 self.dynamic_colliders
                     .borrow()
@@ -313,6 +337,7 @@ impl IRayCasterImpl for WorldRayCaster {
             .borrow()
             .cast_ray(&origin, &direction)
             .into_iter()
+            .chain(self.static_floor.borrow().cast_ray(&origin, &direction))
             .chain(
                 self.dynamic_colliders
                     .borrow()

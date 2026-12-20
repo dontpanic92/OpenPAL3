@@ -304,7 +304,7 @@ pub struct Pal4Scene {
     /// dispatches through the same path as a GOB examine handler.
     pub(crate) npc_functions: HashMap<String, String>,
     pub(crate) field_monsters: Vec<FieldMonster>,
-    pub(crate) platform_rider: RefCell<Option<super::platforms::PlatformRide>>,
+    pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
     effect_playback_seq: Cell<u64>,
     applied_clip_distance: Cell<f32>,
@@ -457,7 +457,7 @@ impl Pal4Scene {
             actor_controller: None,
             npc_functions: HashMap::new(),
             field_monsters: Vec::new(),
-            platform_rider: RefCell::new(None),
+            platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
             effect_playback_seq: Cell::new(0),
             applied_clip_distance: Cell::new(1200.),
@@ -812,7 +812,7 @@ impl Pal4SceneLoader {
         let world_com = scene.collision_world();
         let world = world_com.inner::<CollisionWorldComponent>();
         if let Some(f) = floor.as_ref() {
-            world.attach_collider(f);
+            world.attach_static_floor(f);
         }
         if let Some(w) = wall.as_ref() {
             world.attach_collider(w);
@@ -906,7 +906,18 @@ impl Pal4SceneLoader {
             world.attach_segment_trigger(trigger, i as i64, String::new());
         }
 
+        let diameters = ["101", "103", "106", "105"]
+            .map(|actor| self.asset_loader.actor_interaction_diameter(actor));
+        if diameters
+            .iter()
+            .any(|diameter| !diameter.is_finite() || *diameter <= 0.)
+        {
+            log::warn!("PAL4 party movement requires positive actor diameters: {diameters:?}");
+        }
         let game_context = Pal4GameContext::create(scene.clone());
+        game_context
+            .inner::<Pal4GameContext>()
+            .set_player_diameters(diameters);
 
         let actor_controller = if self.actor_controller_factory.is_some() {
             let input_service = InputService::create(self.input.clone());
@@ -1560,20 +1571,22 @@ impl Pal4SceneLoader {
             }
         }
 
+        let game = game_context.inner::<Pal4GameContext>();
+        let player_interaction_diameters = game.player_diameters();
+        let platform_rider = game.platform_rider();
         Ok(Pal4Scene {
             scene,
             scene_name: self.scene_name.clone(),
             block_name: self.block_name.clone(),
             players,
-            player_interaction_diameters: ["101", "103", "106", "105"]
-                .map(|actor| self.asset_loader.actor_interaction_diameter(actor)),
+            player_interaction_diameters,
             events: std::mem::take(&mut self.events),
             module: Some(module),
             game_context: Some(game_context),
             actor_controller: self.actor_controller.take(),
             npc_functions: std::mem::take(&mut self.npc_functions),
             field_monsters: std::mem::take(&mut self.field_monsters),
-            platform_rider: RefCell::new(None),
+            platform_rider,
             world_gobs: std::mem::take(&mut self.world_gobs),
             effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
             applied_clip_distance: Cell::new(1200.),

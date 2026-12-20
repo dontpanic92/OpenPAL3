@@ -471,6 +471,51 @@ pub(crate) struct PlatformRide {
     rider_position: Vec3,
 }
 
+pub(super) struct GroundHit {
+    pub height: f32,
+    pub platform: Option<ComRc<IEntity>>,
+}
+
+pub(super) const GROUND_HANDOFF_HEIGHT: f32 = 10.;
+
+pub(super) fn ground_hit(
+    world: &CollisionWorldComponent,
+    point: Vec3,
+    rise: f32,
+    drop: f32,
+) -> Option<GroundHit> {
+    let origin = Vec3::new(point.x, point.y + rise, point.z);
+    let limit = rise + drop;
+    let floor = world
+        .static_floor_depth(&origin)
+        .filter(|depth| *depth <= limit);
+    let deck = world.dynamic_floor_hit_filtered(&origin, |entity| {
+        entity.visible()
+            && object_component(entity)
+                .is_some_and(|component| component.inner::<Pal4ObjectComponent>().platform.get())
+    });
+    // The movement selector (0x428980) visits static before floating and
+    // replaces the candidate only on a strictly higher hit.
+    if let Some((platform, depth)) = deck {
+        if depth <= limit && floor.is_none_or(|floor| depth < floor) {
+            return Some(GroundHit {
+                height: origin.y - depth,
+                platform: Some(platform),
+            });
+        }
+    }
+    floor.map(|depth| GroundHit {
+        height: origin.y - depth,
+        platform: None,
+    })
+}
+
+impl PlatformRide {
+    pub(super) fn belongs_to(&self, leader: usize) -> bool {
+        self.leader == leader && self.platform.enabled() && self.platform.visible()
+    }
+}
+
 pub(super) fn yaw(entity: &ComRc<IEntity>) -> f32 {
     if let Some(component) = object_component(entity) {
         if let Some(motion) = component.inner::<Pal4ObjectComponent>().motion.as_ref() {
@@ -503,7 +548,6 @@ impl Pal4Scene {
         let previous_platform = previous
             .as_ref()
             .map(|ride| (ride.platform.ptr_value(), ride.leader));
-        let origin = Vec3::new(point.x, point.y + BOARD_HEIGHT, point.z);
         let world = self.scene.collision_world();
         let world = world.inner::<CollisionWorldComponent>();
         let retain_stationary = || {
@@ -526,20 +570,16 @@ impl Pal4Scene {
                 }
             }
         };
-        // Native selection queries floating atomics, independently of the static floor.
-        let Some((platform, depth)) = world.dynamic_floor_hit_filtered(&origin, |entity| {
-            entity.visible()
-                && object_component(entity).is_some_and(|component| {
-                    component.inner::<Pal4ObjectComponent>().platform.get()
-                })
-        }) else {
+        let Some(support) = ground_hit(world, point, BOARD_HEIGHT, BOARD_HEIGHT) else {
             retain_stationary();
             return;
         };
-        if (BOARD_HEIGHT - depth).abs() > BOARD_HEIGHT {
-            retain_stationary();
+        let Some(platform) = support.platform else {
+            if (support.height - point.y).abs() > GROUND_HANDOFF_HEIGHT {
+                retain_stationary();
+            }
             return;
-        }
+        };
         let position = platform.transform().borrow().position();
         let yaw = yaw(&platform);
         if previous_platform != Some((platform.ptr_value(), leader)) {
@@ -596,5 +636,5 @@ impl Pal4Scene {
 
 #[cfg(test)]
 #[path = "platforms_tests.rs"]
-mod tests;
+pub(super) mod tests;
 use std::{cell::RefCell, rc::Rc};

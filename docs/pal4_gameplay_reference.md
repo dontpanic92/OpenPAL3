@@ -4705,6 +4705,27 @@ faults; owned game/temporary slots96/97 are cleaned up and user saves1-5 are
 unchanged. Controllers, scripted/parallel compounds, navigation and wider
 world routes remain unfinished.
 
+### Bounded party grounding and static/floating handoff
+
+The floating-only query at `0x004290d0` is distinct from the movement
+support selector at `0x00428980`. Running the original selector with
+controlled mesh hits showed that it samples static floor first, replaces
+that candidate only for a strictly higher floating hit, and retains the
+old navigation owner when handoff validation rejects the new one. The
+static and floating handoff validators (`0x00428c30`, `0x00428fd0`) reject
+a vertical difference greater than 10 units. This supersedes the earlier
+runtime rule that granted riding contact independently of a higher static
+floor; the floating-only subroutine itself still does not sample static floor.
+
+The original movement path (`0x0042739d`, `0x0042759c`–`0x00427602`) uses
+separate upward and downward limits of 0.35 and 0.53 times the active actor's
+clump diameter. Static floor (`0x005ff200`) and floating floor (`0x00428ea0`)
+both query a finite vertical segment. Yaobow now uses these limits and shares
+floor-versus-deck selection between movement and platform carry. General
+script and camera rays still see walls, floor, and dynamic colliders. Camera
+follow uses the accepted position rather than the attempted step. Horizontal
+barrier response and native event-dispatch ordering are separate follow-ups.
+
 ### Mixed-yaw and longer sequential paths
 
 The sequential runner now accepts multiple combined-motion legs, combined legs

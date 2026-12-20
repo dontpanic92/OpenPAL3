@@ -2,11 +2,13 @@ use std::cell::Cell;
 
 use crosscom::ComRc;
 use radiance::comdef::{ICameraControl, IComponentImpl, IEntity, IRayCaster};
+use radiance::math::Vec3;
 use radiance_scripting::comdef::services::IInputService;
 
 use super::comdef::{
     IPal4ActorAnimationController, IPal4ActorController, IPal4ActorControllerImpl, IPal4GameContext,
 };
+use super::game_context::Pal4GameContext;
 
 const KEY_A: i32 = 1;
 const KEY_D: i32 = 4;
@@ -19,7 +21,6 @@ const AXIS_LY: i32 = 1;
 const AXIS_RX: i32 = 2;
 const MOUSE_RIGHT: i32 = 1;
 const SPEED: f32 = 200.;
-const STEP_HEIGHT: f32 = 10.;
 const TRIGGER_HEIGHT: f32 = 10.;
 const CAMERA_ROTATE_SPEED: f32 = 1.5;
 const FIXED_CAMERA_YAW_SPEED: f32 = 200.;
@@ -269,10 +270,15 @@ impl IComponentImpl for Pal4PartyController {
         let tz = cz + step * fz;
         self.game
             .check_event_triggers(cx, cy + TRIGGER_HEIGHT, cz, tx - cx, ty - cy, tz - cz);
+        let mut accepted = [cx, cy, cz];
         if moving {
-            if let Some(depth) = self.ray.cast_aa_ny(tx, ty + STEP_HEIGHT, tz) {
-                let new_y = ty + STEP_HEIGHT - depth;
+            if let Some(new_y) = self
+                .game
+                .inner::<Pal4GameContext>()
+                .movement_ground(leader, Vec3::new(tx, ty, tz))
+            {
                 entity.set_position_and_look_at(tx, new_y, tz, tx - fx, new_y, tz - fz);
+                accepted = [tx, new_y, tz];
                 if anim.current_id() != ANIM_RUN {
                     anim.play_by_id(ANIM_RUN, ANIM_CFG_LOOPING);
                 }
@@ -280,7 +286,7 @@ impl IComponentImpl for Pal4PartyController {
         } else if anim.current_id() != ANIM_IDLE {
             anim.play_by_id(ANIM_IDLE, ANIM_CFG_LOOPING);
         }
-        self.update_camera(tx, ty, tz, dt);
+        self.update_camera(accepted[0], accepted[1], accepted[2], dt);
     }
 }
 
@@ -345,15 +351,13 @@ mod tests {
 
     use radiance::{
         comdef::IComponent,
-        components::collision::WorldRayCaster,
+        components::collision::CollisionWorldComponent,
         input::{Axis, AxisState, InputEngine, Key, KeyState},
-        math::Vec3,
-        scene::{CoreEntity, CoreScene, wrap_scene_camera},
-        utils::ray_casting::RayCaster,
+        scene::{CoreEntity, CoreScene, ISceneExt, wrap_scene_camera},
     };
     use radiance_scripting::services::InputService;
 
-    use super::super::game_context::Pal4GameContext;
+    use super::super::platforms::tests::UnrenderedFactory;
     use super::*;
 
     struct Input;
@@ -366,7 +370,9 @@ mod tests {
         }
     }
 
-    fn setup() -> (
+    fn setup(
+        floor_y: f32,
+    ) -> (
         ComRc<IPal4ActorController>,
         [ComRc<IPal4ActorAnimationController>; 4],
         [ComRc<IEntity>; 4],
@@ -374,6 +380,21 @@ mod tests {
     ) {
         let scene = CoreScene::create();
         let game = Pal4GameContext::create(scene.clone());
+        game.inner::<Pal4GameContext>()
+            .set_player_diameters([80., 40., 80., 80.]);
+        let world = scene.collision_world();
+        let world = world.inner::<CollisionWorldComponent>();
+        let floor = radiance::debug::create_box_entity2(
+            Rc::new(UnrenderedFactory(false)),
+            [(-100., -100.), (-100., 100.), (100., 100.), (100., -100.)]
+                .into_iter()
+                .cycle()
+                .take(8)
+                .map(|(x, z)| Vec3::new(x, floor_y, z))
+                .collect(),
+        );
+        world.attach_static_floor(&floor);
+        let ray = world.floor_ray_caster();
         let camera = wrap_scene_camera(scene);
         let entities = std::array::from_fn(|_| CoreEntity::create("party".into(), true));
         let animations: [ComRc<IPal4ActorAnimationController>; 4] = std::array::from_fn(|_| {
@@ -382,17 +403,6 @@ mod tests {
                 plays: Cell::new(0),
             })
         });
-        let mut floor = RayCaster::new();
-        floor.add_mesh(
-            vec![
-                Vec3::new(-100., 0., -100.),
-                Vec3::new(-100., 0., 100.),
-                Vec3::new(100., 0., 100.),
-                Vec3::new(100., 0., -100.),
-            ],
-            vec![0, 1, 2, 0, 2, 3],
-        );
-        let ray = WorldRayCaster::create(Rc::new(RefCell::new(floor)));
         let input = radiance::input::SyntheticInputBridge::new(Rc::new(RefCell::new(Input)));
         input.press_down(Key::W);
         let controller = Pal4PartyController::create(
@@ -409,7 +419,7 @@ mod tests {
     #[test]
     fn native_party_controller_lock_idles_only_the_leader() {
         for leader in [0, 1, 2, 3, 4] {
-            let (controller, animations, entities, game) = setup();
+            let (controller, animations, entities, game) = setup(0.);
             game.inner::<Pal4GameContext>().set_current_leader(leader);
             controller.inner::<Pal4PartyController>().speed.set(200.);
             controller
@@ -440,7 +450,7 @@ mod tests {
 
     #[test]
     fn native_party_controller_movement_ramps_for_the_active_leader() {
-        let (controller, animations, entities, game) = setup();
+        let (controller, animations, entities, game) = setup(0.);
         game.inner::<Pal4GameContext>().set_current_leader(1);
         controller.lock_control(false);
         let component = controller.query_interface::<IComponent>().unwrap();
@@ -452,5 +462,34 @@ mod tests {
         controller.lock_control(true);
         assert_eq!(animations[1].current_id(), ANIM_IDLE);
         assert_eq!(animations[0].current_id(), ANIM_RUN);
+    }
+
+    #[test]
+    fn movement_limits_rise_and_drop_by_leader_diameter() {
+        for (height, leader, accepted) in [
+            (18., 0, true),
+            (18., 1, false),
+            (29., 0, false),
+            (-35., 0, true),
+            (-35., 1, false),
+            (-43., 0, false),
+        ] {
+            let (controller, _, entities, game) = setup(height);
+            game.inner::<Pal4GameContext>().set_current_leader(leader);
+            controller.lock_control(false);
+            controller
+                .query_interface::<IComponent>()
+                .unwrap()
+                .on_updating(0.1);
+            assert_eq!(
+                entities[leader].position_z() < 0.,
+                accepted,
+                "{height}/{leader}"
+            );
+            assert_eq!(
+                entities[leader].position_y(),
+                if accepted { height } else { 0. }
+            );
+        }
     }
 }

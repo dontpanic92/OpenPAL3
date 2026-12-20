@@ -1,11 +1,7 @@
 //! Host-implemented `IPal4GameContext`.
 //!
-//! Replaces the fat `IPal4ActorControllerContext`. Carries only the
-//! truly PAL4-specific surface the scripted actor controller needs:
-//! the party-leader index, per-player camera following and per-scene event-trigger
-//! dispatch. Every other concern (input, raycast, camera, leader
-//! entity, animation) flows in through generic scriptable engine
-//! protos at controller-construction time, not through this object.
+//! Shares the active leader, field navigation, camera-follow state and scene
+//! event dispatch with the party controller.
 
 use std::{
     cell::{Cell, RefCell},
@@ -19,6 +15,7 @@ use radiance::math::Vec3;
 use radiance::scene::ISceneExt;
 
 use super::comdef::{IPal4GameContext, IPal4GameContextImpl};
+use super::platforms::{GROUND_HANDOFF_HEIGHT, PlatformRide, ground_hit};
 
 pub struct Pal4GameContext {
     current_leader: Rc<Cell<usize>>,
@@ -27,6 +24,8 @@ pub struct Pal4GameContext {
     /// `check_event_triggers` drives the world's evaluation; the result
     /// is read back via `Pal4Scene::test_event_triggers`.
     scene: ComRc<IScene>,
+    player_diameters: Cell<[f32; 4]>,
+    platform_rider: Rc<RefCell<Option<PlatformRide>>>,
 }
 
 ComObject_Pal4GameContext!(super::Pal4GameContext);
@@ -37,7 +36,48 @@ impl Pal4GameContext {
             current_leader: Rc::new(Cell::new(0)),
             session: RefCell::new(Weak::new()),
             scene,
+            player_diameters: Cell::new([0.; 4]),
+            platform_rider: Rc::new(RefCell::new(None)),
         })
+    }
+
+    pub(super) fn set_player_diameters(&self, diameters: [f32; 4]) {
+        self.player_diameters.set(diameters);
+    }
+
+    pub(super) fn player_diameters(&self) -> [f32; 4] {
+        self.player_diameters.get()
+    }
+
+    pub(super) fn platform_rider(&self) -> Rc<RefCell<Option<PlatformRide>>> {
+        self.platform_rider.clone()
+    }
+
+    pub(super) fn movement_ground(&self, leader: usize, point: Vec3) -> Option<f32> {
+        let diameter = self.player_diameters.get()[leader];
+        if !diameter.is_finite() || diameter <= 0. {
+            return None;
+        }
+        let world = self.scene.collision_world();
+        // The movement path at 0x427553 uses separate rise and drop ranges
+        // derived from the actor diameter, not the floating boarding window.
+        let support = ground_hit(
+            world.inner::<CollisionWorldComponent>(),
+            point,
+            0.35 * diameter,
+            0.53 * diameter,
+        )?;
+        let riding = self
+            .platform_rider
+            .borrow()
+            .as_ref()
+            .is_some_and(|ride| ride.belongs_to(leader));
+        if riding != support.platform.is_some()
+            && (support.height - point.y).abs() > GROUND_HANDOFF_HEIGHT
+        {
+            return None;
+        }
+        Some(support.height)
     }
 
     /// Engine-side setter for the active party leader. Called by
