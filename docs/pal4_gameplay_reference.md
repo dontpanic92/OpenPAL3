@@ -8118,6 +8118,13 @@ Combat stores the modeled points per playback so changes to root
 placement after Start affect frame composition but not path speed or
 the stored points.
 
+Running the native wrapper frame builder with RenderWare calls
+substituted confirmed XYZ scale, X/Y/Z rotation, then translation.
+Fallback billboard and afterimage positions now use the same composed
+frame as 3D meshes and distance clipping, rather than reconstructing
+child placement from accumulated yaw and component-wise scale. The
+overlay remains a projected approximation, not a native quad renderer.
+
 A native Start/Update probe executed the DynamicStrip setter, emitter
 rebuild and frame-link routine with RenderWare matrix operations,
 interface lookup and normalization substituted. A path starting at

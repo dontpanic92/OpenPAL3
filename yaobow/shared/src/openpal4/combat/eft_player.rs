@@ -2404,14 +2404,10 @@ fn collect_instance_sprites(
     out: &mut Vec<EftParticleSprite>,
 ) {
     for (obj_rt, def) in inst.objects.iter().zip(&inst.effect.objects) {
+        let world_pos = transform_particle_point(parent, obj_rt.cur_pos);
         let in_view = || {
             view.is_none_or(|(eye, distance)| {
-                effect_within_clip(
-                    inst.effect.distance_clip > 0.0,
-                    transform_particle_point(parent, obj_rt.cur_pos),
-                    eye,
-                    distance,
-                )
+                effect_within_clip(inst.effect.distance_clip > 0.0, world_pos, eye, distance)
             })
         };
         let particles_visible =
@@ -2429,22 +2425,10 @@ fn collect_instance_sprites(
         }
         if let EftObjectKind::Billboard(b) = &def.kind {
             if obj_rt.visible && in_view() {
-                let world_pos = transform_point(
-                    inst.anchor_pos,
-                    inst.yaw_rad,
-                    Vec3::new(
-                        obj_rt.cur_pos.x * inst.parent_scale.x,
-                        obj_rt.cur_pos.y * inst.parent_scale.y,
-                        obj_rt.cur_pos.z * inst.parent_scale.z,
-                    ),
-                );
-                let world_pos = if inst.attachment_socket.is_some() {
-                    transform_particle_point(&root_effect_frame(inst), obj_rt.cur_pos)
-                } else {
-                    world_pos
-                };
-                let eff_sx = obj_rt.cur_scale.x * inst.parent_scale.x;
-                let eff_sy = obj_rt.cur_scale.y * inst.parent_scale.y;
+                let eff_sx =
+                    obj_rt.cur_scale.x.abs() * transform_particle_vector(parent, Vec3::EAST).norm();
+                let eff_sy =
+                    obj_rt.cur_scale.y.abs() * transform_particle_vector(parent, Vec3::UP).norm();
                 let sz = (b.width * eff_sx).max(b.height * eff_sy).clamp(6.0, 120.0);
                 out.push(EftParticleSprite {
                     world_pos,
@@ -3427,8 +3411,7 @@ fn update_instance(
                         if obj_rt.particles.len() >= *max_count {
                             obj_rt.particles.remove(0);
                         }
-                        let world_pos =
-                            transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cur_pos);
+                        let world_pos = transform_particle_point(&world_frame, obj_rt.cur_pos);
                         obj_rt.particles.push(LiveParticle {
                             slot: obj_rt.particles.len(),
                             cur_rgba: None,
@@ -3473,12 +3456,6 @@ fn update_instance(
         };
         let object_frame = Mat44::multiplied(&world_frame, &object_local);
         let world_pos = transform_particle_point(&object_frame, Vec3::new(0., 0., 0.));
-        let eff_scale = Vec3::new(
-            obj_rt.cur_scale.x * inst.parent_scale.x,
-            obj_rt.cur_scale.y * inst.parent_scale.y,
-            obj_rt.cur_scale.z * inst.parent_scale.z,
-        );
-
         if let Some(ref entity) = obj_rt.entity {
             if obj_rt.clump_color.as_ref().is_some_and(|model| {
                 !model.set_color(Some(obj_rt.cur_color.map(|c| (c * 255.0).round() as u8)))
@@ -3627,8 +3604,6 @@ fn update_instance(
             if obj_rt.sub_playing {
                 sub.anchor_pos = world_pos;
                 sub.target_pos = inst.target_pos;
-                sub.yaw_rad = inst.yaw_rad + obj_rt.cur_rot.y.to_radians();
-                sub.parent_scale = eff_scale;
                 sub.looping = obj_rt.sub_looping;
                 // The wrapper stops polling tasks after smooth stop, even after Play.
                 if sub.parent_drain_latched && sub.drain.is_none() {
@@ -6083,16 +6058,6 @@ fn sample_track_points(
     } else {
         Some(lerp_vec3(p1, p2, local_t))
     }
-}
-
-fn rotate_y(v: Vec3, yaw: f32) -> Vec3 {
-    let (s, c) = yaw.sin_cos();
-    Vec3::new(v.x * c + v.z * s, v.y, -v.x * s + v.z * c)
-}
-
-fn transform_point(anchor: Vec3, yaw: f32, local: Vec3) -> Vec3 {
-    let r = rotate_y(local, yaw);
-    Vec3::new(anchor.x + r.x, anchor.y + r.y, anchor.z + r.z)
 }
 
 fn rgba_u8_to_f32(c: [u8; 4]) -> [f32; 4] {
@@ -9107,6 +9072,44 @@ mod tests {
     }
 
     #[test]
+    fn nested_fallback_billboard_and_afterimage_use_the_full_parent_frame() {
+        for (rotation, expected) in [
+            ([90.0, 0.0, 0.0], [15.0, 0.0, 30.0]),
+            ([0.0, 0.0, 90.0], [-15.0, 0.0, 0.0]),
+        ] {
+            let mut player = nested_sub_effect_player();
+            let parent = &mut player.active[0].objects[0];
+            parent.cur_rot = vec3_from(rotation);
+            parent.cur_scale = Vec3::new(2.0, 3.0, 4.0);
+            let child = parent.sub_instance.as_mut().unwrap();
+            let effect = Rc::make_mut(&mut child.effect);
+            effect.distance_clip = 1.0;
+            effect.tasks.push(EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 1.0,
+                kind: EftTaskKind::RumpShadow {
+                    fps: 8.0,
+                    life: 1.0,
+                    max_count: 1,
+                    check_change: true,
+                },
+            });
+            child.task_clocks.push(EftTaskClock::default());
+
+            player.update(0.0);
+            player.update(0.25);
+            let expected = vec3_from(expected);
+            let sprites = player.collect_sprites_with_view(Some((expected, 2.0)));
+            assert_eq!(sprites.len(), 2);
+            for sprite in sprites {
+                assert!(Vec3::sub(&sprite.world_pos, &expected).norm() < 0.00001);
+            }
+        }
+    }
+
+    #[test]
     fn root_clump_composes_nonuniform_parent_and_preserves_unclamped_scale() {
         use fileformats::pal4::eft::EftClump;
 
@@ -9276,10 +9279,6 @@ mod tests {
             for (got, want) in [start.x, start.y, start.z].into_iter().zip(expected) {
                 assert!((got - want).abs() < 0.05, "{got} vs {want}");
             }
-            assert_eq!(
-                obj.sub_instance.as_ref().unwrap().yaw_rad,
-                start.y.to_radians()
-            );
             player.update(0.25);
             let motion_yaw = player.active[0].objects[0].cur_rot.y;
             player.update(0.25);
