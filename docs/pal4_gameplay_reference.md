@@ -11494,8 +11494,19 @@ before the standard particle class list (`0x0062f484` →
 `0x00631540`). Combat therefore polls nested tasks before regular
 object updates as well; the same two-root regression checks a nested
 Scale task against the earlier emitter. The wrapper tree compares
-pointer keys (`0x00632b8f..0x00632b96`); this does not establish a
-portable order between sibling wrappers. Standard particle objects
+pointer keys (`0x00632b8f..0x00632b96`). Its scan computes the
+successor after the virtual update (`0x0063168b..0x006316c6`).
+In both builds, inserting wrappers before and after the current key
+inside that callback visited only the later insertion on the same scan;
+both were visited on the next scan. A prepared but inactive wrapper
+also cannot be revisited after its key has passed. Yaobow's recursive
+nested update instead visits the parent before its children. The
+stock `EFF15` intermediate group starts nine staggered child wrappers;
+the first update of an armed child can depend on its position relative
+to the intermediate wrapper, not on the authored order. The native
+allocation order for this stock case has not been measured. This
+timing does not make caster-side `EFF15` an item-completion gate.
+Standard particle objects
 append to the manager class list (`0x0062f776` → `0x00632aa0`).
 Combat preserves that order for regular simulation independently of
 draw resources. An earlier nested emitter that stops and prepares
