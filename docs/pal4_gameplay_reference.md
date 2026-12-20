@@ -11681,7 +11681,12 @@ Both confirmed entry modes play `WA14.wav`: the stage start event
 (`0x0057505f..0x00575087`) reaches the audio callback
 (`0x00578d30` → `0x00578e40`), where Automatic Battle skips only combat
 BGM selection, not the cue (`0x00578e64..0x00578eb9`). Ask does not play
-it while the choice is pending.
+it while the choice is pending. Yaobow leaves the field track playing
+during Ask and active Automatic Battle. Ordinary entry pauses it for
+the arena, and an Automatic Battle ending track pauses it only when
+that track starts. The native result audio callback is bound separately
+to `combat_over` (`0x00578d59..0x00578d6f` → `0x00578f70`); skipping
+combat BGM at prepare does not bypass that callback.
 Automatic Battle uses the combat MT timeout and Fourth grade without
 changing the manual Quick Combat or in-battle auto switches. Ask uses
 the native `CommonDialog.xml` presenter when artwork is available and
