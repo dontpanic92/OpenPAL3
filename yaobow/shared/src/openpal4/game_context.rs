@@ -412,6 +412,17 @@ impl Pal4GameContext {
         self.refresh_floor_support(leader, point, 0.53)
     }
 
+    pub(super) fn obstacle_destination(
+        &self,
+        leader: usize,
+        from: Vec3,
+        step: Vec3,
+    ) -> Option<Vec3> {
+        let target = Vec3::add(&from, &self.resolve_movement_step(leader, from, step));
+        self.movement_ground(leader, target)
+            .map(|height| Vec3::new(target.x, height, target.z))
+    }
+
     pub(super) fn refresh_script_position_surface(&self, player: usize, point: Vec3) {
         if player == self.current_leader.get() {
             self.refresh_floor_support(player, point, 2.53);
@@ -708,6 +719,29 @@ mod tests {
             vec![0, 1, 2, 0, 2, 3],
         );
         walls
+    }
+
+    #[test]
+    fn obstacle_submissions_do_not_combine_across_a_floor_miss() {
+        let scene = CoreScene::create();
+        let floor = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
+        scene
+            .collision_world()
+            .inner::<CollisionWorldComponent>()
+            .attach_static_floor(&floor);
+        let context = Pal4GameContext::create(scene);
+        let context = context.inner::<Pal4GameContext>();
+        context.set_player_diameters([80.; 4]);
+        let start = Vec3::new(0., 3., 0.);
+        let suction = Vec3::new(4., 0., 0.);
+        let thrust = Vec3::new(-2., 0., 0.);
+        assert!(context.obstacle_destination(0, start, suction).is_none());
+        let accepted = context.obstacle_destination(0, start, thrust).unwrap();
+        assert_eq!((accepted.x, accepted.y), (-2., 3.));
+        let summed = context
+            .obstacle_destination(0, start, Vec3::add(&suction, &thrust))
+            .unwrap();
+        assert_eq!(summed.x, 2.);
     }
 
     #[test]

@@ -4230,11 +4230,20 @@ Obstacle displacement itself (`0x00427e30`) sweeps through the active
 support's collision function (`0x00428930`), then resolves floor support.
 It publishes movement, minimap, and floor attributes only when the floor
 query succeeds (`0x00427f78`–`0x00427fde`), before that submission's
-timer call. OpenPAL4 currently accumulates all obstacle displacements
-from the same starting position and translates once without that floor
-gate. Advancing the timer once per aggregate frame would miss cases such
-as suction and thrust both submitting in the same update. The consumers
-of the separate alpha attribute remain unverified.
+timer call. OpenPAL4 resolves suction first and then active or decaying
+thrust through the shared field collision and support queries. Each
+submission starts from the last accepted position; a floor miss leaves
+both the actor and cached support color unchanged. Advancing the timer
+once per frame would miss cases such as suction and thrust both
+submitting in the same update. The consumers of the separate alpha
+attribute remain unverified.
+
+The visual dispatch initializes a one-repeat root (`0x00424e1e`–`0x00424ec1`,
+`0x0062fcf0`). It samples a frame position as its base and copies
+the actor position through `0x00639590` into the root's translation
+channel (`0x00627f90`–`0x00627ff3`); it does not pass an actor frame or a
+bone to follow. The root recomposes its scale, rotation, and translation
+at `0x00629cc0`.
 
 OpenPAL4 carries raw prelight with the winning support hit. It refreshes
 the cached RGB after ordinary movement accepts that support, without

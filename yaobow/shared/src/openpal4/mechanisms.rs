@@ -2103,21 +2103,7 @@ impl ScriptVm<Pal4VmContext> {
         let leader = app.session_handle().borrow().state().leader();
 
         let random = app.loader.crt_random();
-        let mut total_disp = Vec3::new(0.0, 0.0, 0.0);
         let mut triggered_effects = Vec::new();
-
-        let (player_pos, player_radius, player_height) = if !player_locked {
-            let scene = app.scene.borrow();
-            let pos = scene.get_player(leader).world_transform().position();
-            let diameter = scene
-                .player_interaction_diameters
-                .get(leader)
-                .copied()
-                .unwrap_or(20.0);
-            (pos, diameter * 0.5, diameter * 2.0)
-        } else {
-            (Vec3::new(0.0, 0.0, 0.0), 10.0, 40.0)
-        };
 
         visit_world_gobs(objects, sound_delta_sec, |entity| {
             let Some(component) = object_component(&entity) else {
@@ -2170,15 +2156,31 @@ impl ScriptVm<Pal4VmContext> {
                 app.touch_object_motion(&target);
             }
             if !player_locked {
+                let (player, diameter, game) = {
+                    let scene = app.scene.borrow();
+                    (
+                        scene.get_player(leader),
+                        scene.player_interaction_diameters[leader],
+                        scene.game_context.clone(),
+                    )
+                };
+                let transform = player.transform();
                 let impact = obstacle.borrow_mut().apply_player_interaction(
                     &entity,
-                    player_pos,
-                    player_radius,
-                    player_height,
+                    transform.borrow().position(),
+                    diameter * 0.5,
+                    diameter * 2.0,
                     delta_sec,
                 );
-                total_disp.x += impact.displacement.x;
-                total_disp.z += impact.displacement.z;
+                if let Some(game) = game {
+                    let game = game.inner::<super::game_context::Pal4GameContext>();
+                    for step in impact.submissions.into_iter().flatten() {
+                        let from = transform.borrow().position();
+                        if let Some(next) = game.obstacle_destination(leader, from, step) {
+                            transform.borrow_mut().set_position(&next);
+                        }
+                    }
+                }
                 if let Some(effect) = impact.triggered_effect {
                     triggered_effects.push(effect);
                 }
@@ -2202,12 +2204,6 @@ impl ScriptVm<Pal4VmContext> {
 
         if advance_obstacles && !player_locked {
             let app = self.vm_context_mut();
-            if total_disp.x.abs() > 1e-4 || total_disp.z.abs() > 1e-4 {
-                let player = app.scene.borrow().get_player(leader);
-                let cur = player.transform().borrow().position();
-                let next = Vec3::new(cur.x + total_disp.x, cur.y, cur.z + total_disp.z);
-                player.transform().borrow_mut().set_position(&next);
-            }
             let session_handle = app.session_handle();
             let mut session = session_handle.borrow_mut();
             let player_state = session.state_mut().player_mut(leader);

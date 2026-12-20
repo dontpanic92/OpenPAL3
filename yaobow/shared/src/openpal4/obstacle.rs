@@ -64,19 +64,10 @@ pub(crate) struct ObstacleEffectSpec {
     pub(crate) eff_hurt: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ObstaclePlayerImpact {
-    pub(crate) displacement: Vec3,
+    pub(crate) submissions: [Option<Vec3>; 2],
     pub(crate) triggered_effect: Option<ObstacleEffectSpec>,
-}
-
-impl Default for ObstaclePlayerImpact {
-    fn default() -> Self {
-        Self {
-            displacement: Vec3::new(0.0, 0.0, 0.0),
-            triggered_effect: None,
-        }
-    }
 }
 
 /// Active obstacle DoT / stun state tracked on the party leader.
@@ -730,8 +721,7 @@ impl ObjectObstacle {
             let stop_dist = (player_radius + self.touch_radius * 0.25) * SUCTION_STOP_RATIO;
             if self.suction > 0.0 && dist > stop_dist && dist > 1e-4 {
                 let scale = self.suction * delta_sec / dist;
-                impact.displacement.x += dx * scale;
-                impact.displacement.z += dz * scale;
+                impact.submissions[0] = Some(Vec3::new(dx * scale, 0., dz * scale));
             }
 
             // Thrust pushes player along object forward (applyDirect) or radially outward.
@@ -754,8 +744,10 @@ impl ObjectObstacle {
                     };
                 }
                 if self.active_thrust > 0.0 {
-                    impact.displacement.x += self.thrust_dir.x * self.active_thrust * delta_sec;
-                    impact.displacement.z += self.thrust_dir.z * self.active_thrust * delta_sec;
+                    impact.submissions[1] = Some(Vec3::scalar_mul(
+                        self.active_thrust * delta_sec,
+                        &self.thrust_dir,
+                    ));
                 }
             }
         } else {
@@ -765,8 +757,10 @@ impl ObjectObstacle {
                 if self.active_thrust < 0.05 {
                     self.active_thrust = 0.0;
                 } else {
-                    impact.displacement.x += self.thrust_dir.x * self.active_thrust * delta_sec;
-                    impact.displacement.z += self.thrust_dir.z * self.active_thrust * delta_sec;
+                    impact.submissions[1] = Some(Vec3::scalar_mul(
+                        self.active_thrust * delta_sec,
+                        &self.thrust_dir,
+                    ));
                 }
             }
         }
@@ -1035,12 +1029,32 @@ mod tests {
         let hit =
             obs.apply_player_interaction(&entity, Vec3::new(10.0, 0.0, 30.0), 10.0, 50.0, 0.5);
         assert!(hit.triggered_effect.is_some());
-        assert!((hit.displacement.z - 15.0).abs() < 1e-3);
+        assert!(hit.submissions[0].is_none());
+        assert!((hit.submissions[1].unwrap().z - 15.0).abs() < 1e-3);
 
         let decay =
             obs.apply_player_interaction(&entity, Vec3::new(500.0, 0.0, 500.0), 10.0, 50.0, 0.5);
         assert!(decay.triggered_effect.is_none());
-        assert!((decay.displacement.z - 11.25).abs() < 1e-3);
+        assert!(decay.submissions[0].is_none());
+        assert!((decay.submissions[1].unwrap().z - 11.25).abs() < 1e-3);
+    }
+
+    #[test]
+    fn suction_and_thrust_submit_separately_even_when_they_cancel() {
+        let entry = sample_obstacle_entry(vec![
+            prop_f32(Obstacle::SUCTION, 30.0),
+            prop_f32(Obstacle::THRUST, 30.0),
+        ]);
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        let impact =
+            obstacle.apply_player_interaction(&entity, Vec3::new(0., 0., 30.), 10., 50., 0.5);
+        let [Some(suction), Some(thrust)] = impact.submissions else {
+            panic!("both forces should submit");
+        };
+        assert_eq!((suction.z, thrust.z), (-15., 15.));
     }
 
     #[test]
