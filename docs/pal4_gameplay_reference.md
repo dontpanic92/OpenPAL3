@@ -10653,6 +10653,9 @@ Both original builds produce the same yaw for all six monster slots;
 Yaobow agrees within one `f32` rounding step.
 The monster item regression injects the action; stock monster AI does
 not issue it.
+Monster recovery requests `z01` unconditionally (`0x005317a9` →
+`0x0052b6e0`), even at low HP. The sleep/bound `z10` and low-HP `z11`
+branches belong to the separate role adapter (`0x00538fda..0x00539045`).
 
 When a turned-back actor recovers, the role and monster ally scans
 restore the formation position and yaw of allies in the default `z01`

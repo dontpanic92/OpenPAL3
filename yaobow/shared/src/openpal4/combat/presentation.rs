@@ -2761,8 +2761,7 @@ impl CombatPresentation {
                     }
                 }
             } else if !actor.dead && !actor.fled {
-                // Keep idle pose synchronized with `EAST_B` (Sleep/Bound -> `Z10`) and
-                // `EAST_E` (HP <= 20% -> `Z11`) per `cbActor::updateIdlePose` (`0x538fd0`).
+                // Role idle follows `EAST_B` (Sleep/Bound) and `EAST_E` (low HP).
                 let desired_idle = sim
                     .combatant(actor_id)
                     .map(native_idle_clip_for)
@@ -6010,13 +6009,14 @@ fn effective_facing_target(home_pos: Vec3, facing_target: Vec3, turned_back: boo
     }
 }
 
-/// Matches native `cbActor::updateIdlePose` (`pal4_dump.exe` `0x538fd0..0x539045`) and
-/// `updateHpState` (`0x5845b0..0x584617`, `EAST_E == 2` at `hp / max_hp <= 0.20`):
+/// Role idle follows `0x538fd0..0x539045` and `updateHpState` (`0x5845b0..0x584617`):
 /// - Sleep (`EAST_B == 4`) or Bound (`EAST_B == 1`) -> `Z10`
 /// - Low HP (`hp / max_hp <= 0.20`, `EAST_E == 2`) -> `Z11`
-/// - Otherwise -> `Z01`
+/// - Otherwise -> `Z01`, also the monster adapter's unconditional idle at `0x5317a9`.
 fn native_idle_clip_for(combatant: &super::state::Combatant) -> &'static str {
-    if combatant.has_status(StatusKind::Sleep) || combatant.has_status(StatusKind::Bound) {
+    if combatant.side == CombatSide::Enemy {
+        "Z01"
+    } else if combatant.has_status(StatusKind::Sleep) || combatant.has_status(StatusKind::Bound) {
         "Z10"
     } else if combatant.stats.max_hp > 0
         && (combatant.hp as f32 / combatant.stats.max_hp as f32) <= 0.20
@@ -11572,6 +11572,7 @@ mod tests {
 
         let def = super::super::catalog::MonsterDefinition::default();
         let mut c = super::super::state::Combatant::from_monster(1, 0, &def, 0.0);
+        c.side = CombatSide::Player;
         c.stats.max_hp = 100;
         c.hp = 50;
         assert_eq!(native_idle_clip_for(&c), "Z01");
@@ -11587,6 +11588,11 @@ mod tests {
         assert_eq!(native_idle_clip_for(&c), "Z10");
         c.hp = 100;
         assert_eq!(native_idle_clip_for(&c), "Z10");
+        c.side = CombatSide::Enemy;
+        assert_eq!(native_idle_clip_for(&c), "Z01");
+        c.statuses.clear();
+        c.hp = 20;
+        assert_eq!(native_idle_clip_for(&c), "Z01");
     }
 
     #[test]
@@ -11600,7 +11606,9 @@ mod tests {
         };
         let mut role = Combatant::from_monster(0, 0, &def, 0.0);
         role.side = CombatSide::Player;
-        let monster = Combatant::from_monster(1, 2, &def, 0.0);
+        let mut monster = Combatant::from_monster(1, 2, &def, 0.0);
+        monster.stats.max_hp = 100;
+        monster.hp = 20;
         let vfs = packfs::init_virtual_fs(&data, None);
         let gameplay = crate::openpal4::gameplay::GameplayCatalog::load(&vfs).unwrap();
         let sim = BattleSimulation::from_combatants(
@@ -11627,6 +11635,8 @@ mod tests {
             .publish_animation_before_scene(5.0);
         pres.update(0.0, false, &sim);
 
+        assert_eq!(pres.actors[&1].last_clip, "Z01");
+        pres.update(0.0, false, &sim);
         assert_eq!(pres.actors[&1].last_clip, "Z01");
         let transform = pres.actors[&1].entity.transform();
         let frame = transform.borrow();
