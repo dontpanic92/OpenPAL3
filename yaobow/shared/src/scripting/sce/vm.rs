@@ -1184,7 +1184,7 @@ impl SceProcContext {
             }
             111 => {
                 // Specify_Compos
-                Some(Box::new(SceCommandSpecifyCompos(data_read::i32(self))))
+                Some(Box::new(SceCommandSpecifyCompos::new(data_read::i32(self))))
             }
             112 => {
                 // Entry_HideAndSeek (native 0x437c20 -> 0x406ff0(0))

@@ -329,6 +329,8 @@ interface IPal3StatusRenderer: IUnknown {
     // centered text. Lifetime is owned by the SCE host.
     void render_notice(IUiHost ui, &str text);
     void render_reward_notice(IUiHost ui, &str text, float elapsed, int row);
+    // Native PAL3 Specify_Compos picker: returns role 0..4, -1 for no choice, -2 for cancel.
+    int render_composition(IUiHost ui, &str text, int roles, int selected);
 
     // Progress is 0 at the pre-load paint, then follows completed load work.
     // Returns true once the native progress widget has reached its target.

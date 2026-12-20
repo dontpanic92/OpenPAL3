@@ -28,6 +28,25 @@ struct StatusHarness {
 }
 
 #[test]
+fn composition_picker_filters_roles_and_honors_mouse_cancel() {
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    native.recorder.calls.borrow_mut().clear();
+    let roles = (1 << 0) | (1 << 4);
+    assert_eq!(native.renderer.render_composition(native.ui.clone(), "test", roles, 4), -1);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TextAt { s, .. } if s == "长卿")));
+    assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TextAt { s, .. } if s == "雪见")));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[1] = true;
+    assert_eq!(native.renderer.render_composition(native.ui.clone(), "test", roles, 4), -2);
+    native.recorder.mouse_clicked_buttons.borrow_mut()[1] = false;
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    native.recorder.mouse_pos.replace((200., 280.));
+    assert_eq!(native.renderer.render_composition(native.ui.clone(), "test", roles, 4), 4);
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
 fn shipped_caption_sprites_load_for_both_titles() {
     use mini_fs::StoreExt;

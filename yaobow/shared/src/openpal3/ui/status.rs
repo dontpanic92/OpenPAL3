@@ -79,6 +79,30 @@ impl Pal3StatusRenderer {
 }
 
 impl IPal3StatusRendererImpl for Pal3StatusRenderer {
+    fn render_composition(&self, ui: ComRc<IUiHost>, text: &str, roles: i32, selected: i32) -> i32 {
+        let Some(c) = Canvas::fitted(&ui, None) else { return -1 };
+        c.fill([0., 0., 800., 600.], [0., 0., 0., 0.45]);
+        c.fill([170., 180., 630., 400.], [0.08, 0.08, 0.08, 0.95]);
+        c.text(190., 200., 20., [1., 1., 1., 1.], text);
+        let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
+        let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
+        let mut row = 0;
+        for role in 0..5 {
+            if roles & (1 << role) == 0 { continue; }
+            let y = 250. + row as f64 * 26.;
+            let over = (190. .. 610.).contains(&mx) && (y .. y + 24.).contains(&my);
+            c.fill([190., y, 610., y + 24.], if selected == role || over {
+                [0.28, 0.18, 0.08, 1.]
+            } else {
+                [0.15, 0.12, 0.08, 1.]
+            });
+            c.text(200., y + 3., 18., [1., 1., 1., 1.], ["景天", "雪见", "龙葵", "紫萱", "长卿"][role as usize]);
+            if over && ui.mouse_clicked(0) { return role; }
+            row += 1;
+        }
+        if ui.mouse_clicked(1) { -2 } else { -1 }
+    }
+
     fn render_status(
         &self,
         ui: ComRc<IUiHost>,

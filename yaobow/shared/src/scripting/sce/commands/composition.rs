@@ -14,7 +14,17 @@ impl SceCommand for SceCommandEncampEntry {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct SceCommandSpecifyCompos(pub(crate) i32);
+pub(crate) struct SceCommandSpecifyCompos {
+    operand: i32,
+    started: bool,
+    selected: i32,
+}
+
+impl SceCommandSpecifyCompos {
+    pub(crate) fn new(operand: i32) -> Self {
+        Self { operand, started: false, selected: -1 }
+    }
+}
 
 fn composition_category(id: i32) -> Option<i32> {
     match id {
@@ -31,13 +41,48 @@ fn composition_category(id: i32) -> Option<i32> {
 }
 
 impl SceCommand for SceCommandSpecifyCompos {
+    fn blocks_script(&self) -> bool { true }
+
     fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
-        if composition_category(self.0).is_none() {
-            log::warn!("Specify_Compos: unknown PAL3 composition operand {}", self.0);
-        } else {
-            state.start_composition(self.0);
+        if composition_category(self.operand).is_none() {
+            log::warn!("Specify_Compos: unknown PAL3 composition operand {}", self.operand);
+            return true;
         }
-        true
+        if !self.started {
+            self.started = true;
+            state.global_state_mut().set_adv_input_enabled(false);
+            state.start_composition(self.operand);
+        }
+        let roles = state.global_state().persistent_state().party().members()
+            .fold(0, |mask, role| mask | (1 << role));
+        if roles == 0 { state.finish_composition(); return true; }
+        let keys = state.input();
+        let down = keys.get_key_state(radiance::input::Key::Down).pressed();
+        let up = keys.get_key_state(radiance::input::Key::Up).pressed();
+        let confirm = keys.get_key_state(radiance::input::Key::Enter).pressed()
+            || keys.get_key_state(radiance::input::Key::Space).pressed();
+        let cancel = keys.get_key_state(radiance::input::Key::Escape).pressed();
+        drop(keys);
+        if cancel { state.finish_composition(); return true; }
+        if self.selected < 0 || roles & (1 << self.selected) == 0 {
+            self.selected = (0..5).find(|&i| roles & (1 << i) != 0).unwrap();
+        } else if down || up {
+            for step in 1..=5 {
+                let role = (self.selected + if down { step } else { 5 - step }) % 5;
+                if roles & (1 << role) != 0 { self.selected = role; break; }
+            }
+        }
+        let text = state.composition_prompt().unwrap_or_default();
+        let choice = state.render_composition(&text, roles, self.selected);
+        if choice == -2 { state.finish_composition(); return true; }
+        let role = if choice >= 0 { choice } else if confirm { self.selected } else { -1 };
+        if role < 0 { return false; }
+        if state.choose_composition(self.operand, role) {
+            state.finish_composition();
+            return true;
+        }
+        state.show_mechanism_notice("技能已满，无法增加".into());
+        false
     }
 }
 

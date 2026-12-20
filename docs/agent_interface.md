@@ -703,8 +703,9 @@ queues a mode-10 wait task. The screen is the 3D `SubGame/Encampment` scene
 at `0xdc0de8+0x48`, and on selection sets a skill bit and displays the localized
 `AddSkill` notice with the role and item names. The Rust PAL3 handlers now
 preserve native composition selection bits and can expose the native item-name
-prompt. The Encampment screen and interactive composition selection/script
-waits are still unimplemented.
+prompt, picker and SCE wait. A successful role selection sets its bit and emits
+the native `AddSkill` reward; Escape/right-click cancel resumes without setting
+one. The Encampment screen remains unimplemented.
 `ShowChatRest` (119) now loads the shared rest configuration and presents chat,
 rest and leave choices. Chat starts the configured script; rest checks the
 price, starts the enough/not-enough script, and after a native one-second wait

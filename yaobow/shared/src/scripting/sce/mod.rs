@@ -190,6 +190,7 @@ pub struct SceState {
     appraisal_active: bool,
     pending_skiing_entry: Option<i32>,
     skiing_active: bool,
+    composition_prompt: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -299,6 +300,7 @@ impl SceState {
             appraisal_active: false,
             pending_skiing_entry: None,
             skiing_active: false,
+            composition_prompt: None,
         }
     }
 
@@ -958,8 +960,21 @@ impl SceState {
 
     pub(crate) fn start_composition(&mut self, operand: i32) {
         if let Some(text) = commands::composition_notice(self, operand) {
-            self.show_mechanism_notice(text);
+            self.composition_prompt = Some(text);
         }
+    }
+
+    pub(crate) fn render_composition(&self, text: &str, roles: i32, selected: i32) -> i32 {
+        let renderer = self.status_renderer.clone();
+        self.ui.with_ui_host(|ui| renderer.render_composition(ui.clone(), text, roles, selected)).unwrap_or(-1)
+    }
+
+    pub(crate) fn composition_prompt(&self) -> Option<String> {
+        self.composition_prompt.clone()
+    }
+
+    pub(crate) fn finish_composition(&mut self) {
+        self.composition_prompt = None;
     }
 
     pub(crate) fn choose_composition(&mut self, operand: i32, role: i32) -> bool {
