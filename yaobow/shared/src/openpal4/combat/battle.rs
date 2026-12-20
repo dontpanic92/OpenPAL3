@@ -153,6 +153,7 @@ enum AutomaticCastStage {
     Item(ItemImpact),
     Retiring,
     Continue,
+    CasterDeath,
 }
 
 struct AutomaticCast {
@@ -872,7 +873,7 @@ impl BattleSimulation {
                     self.pending_automatic_cast = Some(action);
                     return events;
                 }
-                AutomaticCastStage::Continue => {
+                AutomaticCastStage::Continue | AutomaticCastStage::CasterDeath => {
                     if let Some(death) = self
                         .pending_automatic_knockouts
                         .iter_mut()
@@ -880,8 +881,37 @@ impl BattleSimulation {
                     {
                         // The original checks the caster for QuickDead before the target sweep.
                         death.scans_remaining.get_or_insert(3);
+                        action.stage = AutomaticCastStage::CasterDeath;
                         self.pending_automatic_cast = Some(action);
                         return events;
+                    }
+                    if matches!(action.stage, AutomaticCastStage::CasterDeath)
+                        && !self.pending_automatic_knockouts.is_empty()
+                        && !self
+                            .combatants
+                            .iter()
+                            .any(|c| c.side == action.side && c.alive())
+                    {
+                        // The caster's death listener settles its own side before QuickEnd.
+                        // Other Dying actors do not get the skipped target-team sweep.
+                        let outcome = match action.side {
+                            CombatSide::Player if !self.reserve.iter().any(|r| r.hp > 0) => {
+                                Some(BattleOutcome::Defeat)
+                            }
+                            CombatSide::Enemy
+                                if self.reserve_enemies.is_empty()
+                                    && self.pending_waves.is_empty() =>
+                            {
+                                Some(BattleOutcome::Victory)
+                            }
+                            _ => None,
+                        };
+                        if let Some(outcome) = outcome {
+                            self.pending_automatic_knockouts.clear();
+                            self.phase = BattlePhase::Ended(outcome);
+                            events.push(CombatEvent::BattleEnded { outcome });
+                            return events;
+                        }
                     }
                     while let Some(death) = self.pending_automatic_knockouts.pop_front() {
                         self.finish_knockout(
@@ -5828,10 +5858,10 @@ mod tests {
             8001,
             make_skill(
                 super::super::skills::ESTT_USE,
-                9118,
+                9116,
                 0,
                 0,
-                [1.0, 0.0, 0.0, 2.0, -50.0, 0.0, 0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             ),
         );
         gameplay.skills.insert(
@@ -5900,15 +5930,31 @@ mod tests {
                 (30, 20),
             ),
         ] {
-            for (hp, retaliates) in [(500, false), (50, false), (500, true)] {
-                let mut caster = make_combatant(0, CombatSide::Player, 50, 500, 20);
+            for (hp, side, outcome_on_caster_death) in [
+                (500, CombatSide::Player, None),
+                (50, CombatSide::Player, None),
+                (500, CombatSide::Player, Some(BattleOutcome::Defeat)),
+                (50, CombatSide::Player, Some(BattleOutcome::Defeat)),
+                (50, CombatSide::Enemy, Some(BattleOutcome::Victory)),
+            ] {
+                let mut caster = make_combatant(0, side, 50, 500, 20);
+                caster.stats.will = 100;
                 caster.stats.additional_hitting = 10.0;
                 caster.mp = 30;
                 caster.rage = 30;
-                let mut target = make_combatant(1, CombatSide::Enemy, 20, hp, 20);
-                if retaliates {
+                let target_side = if side == CombatSide::Player {
+                    CombatSide::Enemy
+                } else {
+                    CombatSide::Player
+                };
+                let mut target = make_combatant(1, target_side, 20, hp, 20);
+                if outcome_on_caster_death.is_some() {
                     caster.hp = 50;
-                    target.equip_skills.push(8002);
+                    if hp == 50 {
+                        target.stats.react[1..=2].fill(1.0);
+                    } else {
+                        target.equip_skills.push(8002);
+                    }
                 }
                 let mut sim = BattleSimulation::from_combatants(
                     gameplay.clone(),
@@ -5937,7 +5983,9 @@ mod tests {
                         .iter()
                         .any(|e| matches!(e, CombatEvent::CombatantDefeated { .. }))
                 );
-                assert_eq!(sim.combatant(1).unwrap().hp, hp - 50);
+                let target_hp = sim.combatant(1).unwrap().hp;
+                assert!(target_hp < hp);
+                assert_eq!(target_hp == 0, hp == 50);
                 let caster = sim.combatant(0).unwrap();
                 assert_eq!((caster.mp, caster.rage), remaining);
                 assert!(sim.pending_cast_caster().is_none());
@@ -5945,7 +5993,7 @@ mod tests {
                 assert!(sim.has_pending_action());
                 assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
                 let completion = sim.tick(0.0);
-                if retaliates {
+                if let Some(outcome) = outcome_on_caster_death {
                     assert_eq!(sim.combatant(0).unwrap().hp, 0);
                     assert!(completion.is_empty());
                     for dt in [16.0, 16.0, 0.0] {
@@ -5958,7 +6006,13 @@ mod tests {
                             .iter()
                             .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 0, .. }))
                     );
-                    assert_eq!(sim.outcome(), BattleOutcome::Defeat);
+                    assert!(
+                        !death
+                            .iter()
+                            .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 1, .. }))
+                    );
+                    assert!(death.iter().any(|e| matches!(e, CombatEvent::BattleEnded { outcome: actual } if *actual == outcome)));
+                    assert_eq!(sim.outcome(), outcome);
                     assert!(!sim.has_pending_action());
                     continue;
                 }

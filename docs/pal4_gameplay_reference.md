@@ -11702,9 +11702,17 @@ pipeline. The child retires before the action releases the rail.
 The native continuation publishes knocked-out targets directly after
 retirement (`0x005653aa..0x005653ed`, `0x0056991a..0x0056995d`),
 but takes `QuickDead` first if the caster is Dying (`0x0056536d`,
-`0x005698dd`). Yaobow separates lethal HP changes from those death
-notifications. Exact settlement precedence for simultaneous caster
-and target deaths remains unverified.
+`0x005698dd`). This branch attaches QuickEnd instead of revisiting the
+target sweep (`0x00565381..0x005653a9`, `0x005698f1..0x00569919`).
+QuickEnd releases the caster's action hold (`0x005655b0`) but does not
+publish the targets. If the caster's side is exhausted when QuickDead
+publishes, the death listener checks that team (`0x0057ab50`) and emits
+the result for the caster's side (`0x0057a63a..0x0057a670`). Thus a
+terminal same-impact mutual knockout publishes only the caster's death;
+a last player caster loses and a last enemy caster gives victory.
+Yaobow applies this precedence to terminal mutual knockouts. Continued
+battles with surviving casters' teammates, reserves, or later waves
+still need separate evidence for the unswept targets.
 
 `QuickUseProperty` starts a bare `UsePropertyTask` child
 (`0x00569fe0` → `0x0055c580`). It polls its returned `EFF14` handle
