@@ -41,6 +41,21 @@ use super::{
 
 const FADE_TIME: f32 = 0.8;
 
+pub(super) const GOB_EFFECT_LOCAL_OFFSET: Vec3 = Vec3 {
+    x: 0.0,
+    y: 1.0,
+    z: 1.0,
+};
+
+pub(super) fn gob_effect_frame(owner: &ComRc<IEntity>) -> Mat44 {
+    *owner
+        .transform()
+        .borrow()
+        .clone()
+        .translate_local(&GOB_EFFECT_LOCAL_OFFSET)
+        .matrix()
+}
+
 fn drain_frame(remaining: &mut f32, delta: f32) -> bool {
     // The manager polls the stored countdown before subtracting this frame.
     if *remaining <= 0. {
@@ -967,7 +982,7 @@ impl DustHost {
         active: bool,
         roots: &RefCell<ReleasedEffectRoots>,
     ) {
-        let frame = *owner.transform().borrow().matrix();
+        let frame = gob_effect_frame(owner);
         if let Some(mut instance) = self.active.take() {
             instance.tasks.stop();
             if active {
@@ -1035,7 +1050,7 @@ impl DustHost {
             self.release(instance, roots);
             return;
         }
-        instance.advance_tasks(delta, *owner.transform().borrow().matrix());
+        instance.advance_tasks(delta, gob_effect_frame(owner));
         if instance.tasks.finished() {
             instance.hide();
         }
@@ -1253,8 +1268,14 @@ impl WallInstance {
     fn restart(&mut self) {
         for slot in &mut self.particles {
             slot.runtime.reset();
-            slot.runtime.show();
+            slot.runtime.hide();
             slot.hide_entity();
+        }
+    }
+
+    fn show(&mut self) {
+        for slot in &mut self.particles {
+            slot.runtime.show();
         }
     }
 
@@ -1321,7 +1342,7 @@ impl WallHost {
                     slot.runtime.stop_emitting();
                 }
                 self.draining
-                    .push((instance, *owner.transform().borrow().matrix(), duration));
+                    .push((instance, gob_effect_frame(owner), duration));
             }
         }
         if active {
@@ -1368,7 +1389,7 @@ impl WallHost {
             instance.advance(delta, *frame);
         }
         if let Some(instance) = &mut self.active {
-            instance.advance(delta, *owner.transform().borrow().matrix());
+            instance.advance(delta, gob_effect_frame(owner));
         }
     }
 }
@@ -1631,7 +1652,7 @@ impl ObjectEffect {
     fn set_active(&mut self, scene: &ComRc<IScene>, owner: &ComRc<IEntity>, active: bool) {
         match &mut self.kind {
             EffectKind::Strip(host) => {
-                let frame = *owner.transform().borrow().matrix();
+                let frame = gob_effect_frame(owner);
                 if let Some(mut instance) = host.active.take() {
                     if active {
                         instance.hide();
@@ -1716,11 +1737,17 @@ impl ObjectEffect {
         match &mut self.kind {
             EffectKind::Strip(host) => {
                 if let Some(instance) = &mut host.active {
-                    instance.advance(delta, *owner.transform().borrow().matrix());
+                    instance.advance(delta, gob_effect_frame(owner));
                 }
             }
             EffectKind::Dust(host) => host.advance_tasks(delta, owner, &self.released_roots),
-            EffectKind::Wall(_) | EffectKind::Generic(_) => {}
+            EffectKind::Wall(host) => {
+                if let Some(instance) = &mut host.active {
+                    // This adapter only admits zero-wait, indefinite ShowobjTasks.
+                    instance.show();
+                }
+            }
+            EffectKind::Generic(_) => {}
         }
     }
 
@@ -2039,6 +2066,12 @@ pub(super) mod tests {
         let (mut effect, scene, owner, factory) = fixture();
         effect.set_active(&scene, &owner, true);
         effect.advance(0.1, &owner);
+        let position = effect.strip().active.as_ref().unwrap().objects.sources[0]
+            .entity
+            .transform()
+            .borrow()
+            .position();
+        assert_eq!([position.x, position.y, position.z], [0.0, 1.0, 1.0]);
         effect.advance(0.1, &owner);
         assert!(
             effect.strip().active.as_ref().unwrap().ghosts[0]
@@ -2920,7 +2953,16 @@ pub(super) mod tests {
         let scene = CoreScene::create();
         let owner = CoreEntity::create("wallA".into(), true);
         effect.set_active(&scene, &owner, true);
-        assert!(effect.wall().active.is_some());
+        assert!(
+            effect
+                .wall()
+                .active
+                .as_ref()
+                .unwrap()
+                .particles
+                .iter()
+                .all(|slot| !slot.runtime.is_visible())
+        );
         assert_eq!(factory.0.borrow().len(), 3);
 
         let rng_before_birth = *random.state();
@@ -2974,9 +3016,26 @@ pub(super) mod tests {
         );
 
         let before = *random.state();
+        let expected_frame = {
+            let transform = owner.transform();
+            let mut transform = transform.borrow_mut();
+            transform
+                .set_position(&Vec3::new(14., 20., 38.))
+                .rotate_axis_angle_local(&Vec3::UP, 0.6)
+                .scale_local(&Vec3::new(2., 3., 4.));
+            *transform
+                .clone()
+                .translate_local(&Vec3::new(0., 1., 1.))
+                .matrix()
+        };
         effect.set_active(&scene, &owner, false);
         assert!(effect.wall().active.is_none());
         assert!(effect.wall().idle.is_empty());
+        same_frame(&effect.wall().draining[0].1, &expected_frame);
+        owner
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new_zeros());
         let draining = &effect.wall().draining[0].0.particles;
         let entities: Vec<_> = draining.iter().map(|slot| slot.entity.clone()).collect();
         let counts = draining
@@ -2985,6 +3044,7 @@ pub(super) mod tests {
         assert!(entities.iter().all(|e| e.visible()));
 
         effect.advance_with_camera(0.05, &owner, Vec3::EAST, Vec3::UP);
+        same_frame(&effect.wall().draining[0].1, &expected_frame);
         for (slot, count) in effect.wall().draining[0].0.particles.iter().zip(counts) {
             assert_eq!(slot.runtime.particles().len(), count);
             assert!(slot.runtime.particles().iter().all(|p| p.age == 0.1));

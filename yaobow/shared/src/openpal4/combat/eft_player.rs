@@ -39,7 +39,7 @@ use crate::openpal4::{
         transform_vector as transform_particle_vector,
     },
     object_blend::Model as ClumpColorModel,
-    world_effect::FieldEffectPass,
+    world_effect::{FieldEffectPass, GOB_EFFECT_LOCAL_OFFSET, gob_effect_frame},
 };
 
 // Native base-object tail duration at pal4_dump.exe 0x84362c (getter 0x605df0).
@@ -1695,12 +1695,11 @@ impl EftCombatPlayer {
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
-        let local_offset = Vec3::new(0.0, 1.0, 1.0);
         self.play_internal(
             Some(tag),
             name,
-            local_offset,
-            local_offset,
+            GOB_EFFECT_LOCAL_OFFSET,
+            GOB_EFFECT_LOCAL_OFFSET,
             true,
             EftLifetime::Script(repeats),
             EftRootPlacement::GobFrame {
@@ -3421,14 +3420,7 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
                 .scale_local(&inst.parent_scale)
                 .matrix();
         }
-        Some(EftRootOrientation::GobFrame(owner)) => {
-            return *owner
-                .transform()
-                .borrow()
-                .clone()
-                .translate_local(&inst.anchor_pos)
-                .matrix();
-        }
+        Some(EftRootOrientation::GobFrame(owner)) => return gob_effect_frame(owner),
         None => {
             let mut frame = Transform::new();
             frame.rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad);

@@ -11819,6 +11819,10 @@ The stock M07/4 regression exercises the shared frame with `H_165`,
 four bounded `H_077` dust effects, then `H_065` in authored order.
 The M14/3 regression covers 22 general roots followed by six bounded
 `H_187` walls, including all 18 authored instances of `H_059`.
+The bounded walls keep their emitters hidden at activation. Native
+Play (`0x00639a10` → `0x00629880` → `0x005ec080`) arms the tasks
+without running them; the first root update (`0x00629c50`) runs
+their zero-wait Show tasks before the particle phase.
 
 The EFFECT GOB's active-state virtual (`0x0059bc00`, vtable `0x00849c14`
 slot `+0x9c`) is called during initial object setup (`0x005998d6`) and
@@ -14311,7 +14315,9 @@ registration passes signed repeats (default zero) and overrides the root
 `DistanceClip` flag (GOB default on; `0x0059bbd1`, `0x0063034e`). Both
 originals pass local translation `(0,1,1)` and attach the resulting root
 as an ordinary child of the live GOB frame (`0x00628070`). Unlike a
-combat socket attachment, it has no extra X-axis quarter turn. Re-enable
+combat socket attachment, it has no extra X-axis quarter turn. The
+bounded strip, dust, and wall adapters use the same local offset in
+their live and detached frames. Re-enable
 hard-stops the prior attached root; disable detaches at the last world
 matrix and drains, and object teardown hard-stops an attached handle
 (`0x0059b760`). The activation save uses explicit `STORE` independently
