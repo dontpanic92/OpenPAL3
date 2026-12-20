@@ -1914,10 +1914,10 @@ mod assignment_tests {
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
             for expected in [
-                "SceCommandMenuFeature { handbook: false, operand: Literal(-2) }",
-                "SceCommandMenuFeature { handbook: true, operand: Variable(-1) }",
-                "SceCommandMenuFeature { handbook: false, operand: Variable(7) }",
-                "SceCommandMenuFeature { handbook: true, operand: Literal(0) }",
+                "SceCommandMenuFeature { handbook: false, sword_page: Some(5), operand: Literal(-2) }",
+                "SceCommandMenuFeature { handbook: true, sword_page: Some(6), operand: Variable(-1) }",
+                "SceCommandMenuFeature { handbook: false, sword_page: Some(5), operand: Variable(7) }",
+                "SceCommandMenuFeature { handbook: true, sword_page: Some(6), operand: Literal(0) }",
             ] {
                 let command = context.decode_next_cmd(pal3a).unwrap();
                 assert_eq!(command.debug(), expected);

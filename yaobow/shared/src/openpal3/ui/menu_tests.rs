@@ -720,8 +720,17 @@ fn pal3_sword_skill_page_progression_advances_only_after_native_click() {
     menu.sword_skill_hidden = true;
     assert!(menu.panel_keys(&native.game, keys));
     assert_eq!(menu.sword_page, 1);
-    for _ in 0..7 { assert!(menu.panel_keys(&native.game, keys)); }
+    for _ in 0..3 { assert!(menu.panel_keys(&native.game, keys)); }
+    assert!(menu.panel_keys(&native.game, keys));
+    assert_eq!(menu.sword_page, 7);
+    assert!(menu.panel_keys(&native.game, keys));
     assert_eq!(menu.sword_page, 0);
+    native.state.borrow_mut().set_sword_page(5, true);
+    native.state.borrow_mut().set_sword_page(6, true);
+    for _ in 0..5 { assert!(menu.panel_keys(&native.game, keys)); }
+    assert_eq!(menu.sword_page, 5);
+    assert!(menu.panel_keys(&native.game, keys));
+    assert_eq!(menu.sword_page, 6);
 }
 
 #[test]

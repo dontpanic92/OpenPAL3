@@ -221,6 +221,8 @@ impl Menu {
     fn panel_keys(&mut self, game: &ComRc<IPal3MenuState>, keys: BrowserKeys) -> bool {
         if self.tab == 5 && !game.is_pal3a() && self.sword_skill_hidden && keys.right {
             self.sword_page = (self.sword_page + 1) % 8;
+            if self.sword_page == 5 && !game.sword_page_enabled(5) { self.sword_page = 6; }
+            if self.sword_page == 6 && !game.sword_page_enabled(6) { self.sword_page = 7; }
             return true;
         }
         if self.tab == 5 && game.is_pal3a() {

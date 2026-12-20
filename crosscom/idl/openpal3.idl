@@ -250,6 +250,7 @@ interface IPal3MenuState: IUnknown {
     // PAL3A: status, inventory, equipment, magic, formation, RWTS and System.
     bool menu_page_available(int page);
     bool sword_skill_enabled();
+    bool sword_page_enabled(int page);
     // Native Sword skill click gate; false shows the scene/status notice.
     bool sword_skill_click();
     &str sword_skill_notice();

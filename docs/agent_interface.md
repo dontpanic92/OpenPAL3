@@ -692,6 +692,9 @@ Appraisal and Skiing minigames (without queuing a script wait). Mode 13 opens
 the world map in both titles. PAL3 mode 10 opens Encampment without adding an
 opcode 106 script wait. Other native modes are still unsupported and
 reported explicitly.
+PAL3 SwordSkill now advances its downstream pages after the native click;
+the optional pages 5 and 6 follow their native SCE feature flags and are
+skipped when disabled. The exact native downstream action key is still unverified.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.

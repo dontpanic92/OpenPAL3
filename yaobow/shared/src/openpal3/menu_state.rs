@@ -683,6 +683,10 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             && self.state.borrow().sword_skill()
     }
 
+    fn sword_page_enabled(&self, page: i32) -> bool {
+        self.state.borrow().sword_page_enabled(page)
+    }
+
     fn sword_skill_click(&self) -> bool {
         if !self.sword_skill_enabled() {
             return false;

@@ -246,6 +246,8 @@ pub struct PersistentState {
     #[serde(default)]
     sword_skill: bool,
     #[serde(default)]
+    sword_pages: [bool; 2],
+    #[serde(default)]
     composition_skills: [[bool; 8]; 5],
     #[serde(
         default,
@@ -336,6 +338,7 @@ impl PersistentState {
             screen_effects: ScreenEffects::default(),
             menu_features: MenuFeatures::default(),
             sword_skill: false,
+            sword_pages: [false; 2],
             composition_skills: [[false; 8]; 5],
             big_map_options: Vec::new(),
             big_map_flags: Vec::new(),
@@ -584,6 +587,14 @@ impl PersistentState {
 
     pub fn sword_skill(&self) -> bool {
         self.sword_skill
+    }
+
+    pub fn sword_page_enabled(&self, page: i32) -> bool {
+        match page { 5 => self.sword_pages[0], 6 => self.sword_pages[1], _ => true }
+    }
+
+    pub fn set_sword_page(&mut self, page: i32, enabled: bool) {
+        match page { 5 => self.sword_pages[0] = enabled, 6 => self.sword_pages[1] = enabled, _ => {} }
     }
 
     pub fn set_sword_skill(&mut self, enabled: bool) {

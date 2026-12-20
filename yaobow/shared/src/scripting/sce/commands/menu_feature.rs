@@ -11,6 +11,7 @@ use super::ScalarOperand;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SceCommandMenuFeature {
     handbook: bool,
+    sword_page: Option<i32>,
     operand: ScalarOperand,
 }
 
@@ -18,6 +19,7 @@ impl SceCommandMenuFeature {
     pub(crate) fn sword(operand: ScalarOperand) -> Self {
         Self {
             handbook: false,
+            sword_page: Some(5),
             operand,
         }
     }
@@ -25,8 +27,10 @@ impl SceCommandMenuFeature {
     pub(crate) fn handbook(operand: ScalarOperand) -> Self {
         Self {
             handbook: true,
+            sword_page: Some(6),
             operand,
         }
+
     }
 
     fn apply(self, features: &mut MenuFeatures, value: i32) {
@@ -53,6 +57,9 @@ impl SceCommand for SceCommandMenuFeature {
             ScalarOperand::Variable(var) => state.context().get_local(var).unwrap_or(0),
         };
         let mut persistent = state.global_state_mut().persistent_state_mut();
+        if let Some(page) = self.sword_page {
+            persistent.set_sword_page(page, value != 0);
+        }
         let mut features = persistent.menu_features();
         self.apply(&mut features, value);
         persistent.set_menu_features(features);
