@@ -1392,6 +1392,9 @@ impl Menu {
         ] {
             c.blit(&format!("{ROOT}Sword/{name}.tga"), x, y, w, h);
         }
+        if game.sword_skill_enabled() {
+            c.blit(&format!("{ROOT}Sword/yjfx0.tga"), 506., 28., 113., 100.);
+        }
         paint_page_preview(c, game, 5);
         for (i, (element, y)) in [
             ("shui", 146.),

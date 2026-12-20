@@ -83,6 +83,7 @@ mod skee_entry;
 mod start_hidefight;
 mod stop_music;
 mod switch_menu;
+mod sword_skill;
 mod team;
 mod testgoto;
 mod water_magic;
@@ -193,6 +194,7 @@ pub use skee_entry::SceCommandSkeeEntry;
 pub use start_hidefight::{SceCommandEntryHideAndSeek, SceCommandStartHideFight};
 pub use stop_music::SceCommandStopMusic;
 pub(crate) use switch_menu::SceCommandSwitch2Menu;
+pub(crate) use sword_skill::SceCommandSwordSkill;
 pub use team::SceCommandTeam;
 pub use testgoto::SceCommandTestGoto;
 

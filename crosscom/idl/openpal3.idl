@@ -249,6 +249,7 @@ interface IPal3MenuState: IUnknown {
     bool is_pal3a();
     // PAL3A: status, inventory, equipment, magic, formation, RWTS and System.
     bool menu_page_available(int page);
+    bool sword_skill_enabled();
     int controlled_role();
     int member_count();
     int member_role(int index);

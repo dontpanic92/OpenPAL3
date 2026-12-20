@@ -227,6 +227,8 @@ pub struct PersistentState {
     screen_effects: ScreenEffects,
     #[serde(default)]
     menu_features: MenuFeatures,
+    #[serde(default)]
+    sword_skill: bool,
     /// Native PAL3 `0xDBA250..=0xDBA252` (`S_GAME_A/B/C`) minigame unlock flags saved at `0x538a8c..0x538aa6`.
     #[serde(default)]
     minigame_unlocks: [bool; 3],
@@ -306,6 +308,7 @@ impl PersistentState {
             hy_work: false,
             screen_effects: ScreenEffects::default(),
             menu_features: MenuFeatures::default(),
+            sword_skill: false,
             minigame_unlocks: [false; 3],
             hide_and_seek_wins: 0,
             appraisal_attempted: false,
@@ -547,6 +550,14 @@ impl PersistentState {
 
     pub fn set_menu_features(&mut self, features: MenuFeatures) {
         self.menu_features = features;
+    }
+
+    pub fn sword_skill(&self) -> bool {
+        self.sword_skill
+    }
+
+    pub fn set_sword_skill(&mut self, enabled: bool) {
+        self.sword_skill = enabled;
     }
 
     pub fn position(&mut self) -> Vec3 {
@@ -1199,6 +1210,19 @@ mod gameplay_tests {
         states::stats::{Attributes, Resources},
     };
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    fn sword_skill_defaults_off_and_roundtrips() {
+        let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        assert!(!state.sword_skill());
+        let mut old = serde_json::to_value(&state).unwrap();
+        old.as_object_mut().unwrap().remove("sword_skill");
+        assert!(!serde_json::from_value::<PersistentState>(old).unwrap().sword_skill());
+        state.set_sword_skill(true);
+        let restored: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert!(restored.sword_skill());
+    }
 
     #[test]
     fn menu_features_default_off_and_roundtrip_independently() {

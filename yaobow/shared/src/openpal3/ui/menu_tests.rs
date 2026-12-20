@@ -540,6 +540,9 @@ fn menu_features_gate_only_pal3_sword_and_handbook() {
         assert_eq!(native.game.menu_page_available(5), !is_pal3);
         assert_eq!(native.game.menu_page_available(6), is_pal3);
         assert!(native.game.menu_page_available(7));
+        assert!(!native.game.sword_skill_enabled());
+        native.state.borrow_mut().set_sword_skill(true);
+        assert_eq!(native.game.sword_skill_enabled(), is_pal3);
     }
 }
 
@@ -555,6 +558,20 @@ fn shipped_pal3_disabled_sword_and_handbook_art_is_in_the_native_atlas() {
     for name in ["NoSword", "NoJusticeBook"] {
         assert!(manifest.get(&format!("ui/GameMainUI/Communal/StpCtl/{name}.tga")).is_some(), "{name}");
     }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_sword_skill_button_art_is_in_the_native_atlas() {
+    use common::store_ext::StoreExt2;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let bytes = vfs.read_to_end(crate::openpal3::ui_atlas::Pal3UiAtlas::manifest_path(
+        crate::openpal3::ui_atlas::AtlasManifest::Tli,
+    )).unwrap();
+    let manifest = crate::openpal3::loaders::tli::TliDict::parse(&bytes);
+    let names: Vec<_> = manifest.iter().filter(|(_, entry)| entry.name.to_ascii_lowercase().contains("yjfx"))
+        .map(|(_, entry)| entry.name.clone()).collect();
+    assert!(names.iter().any(|name| name.to_ascii_lowercase().ends_with("yjfx0.tga")), "{names:?}");
 }
 
 #[test]
@@ -1983,6 +2000,7 @@ fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() 
             sword: true,
             handbook: true,
         });
+        state.set_sword_skill(true);
     }
     let service = Pal3MenuState::create(state.clone(), Some(data.clone()));
     let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
@@ -2119,6 +2137,11 @@ fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() 
         frame(0., 0., false, false, false);
         if tab == 3 {
             assert_header(0);
+        }
+        if tab == 5 {
+            assert!(recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::ImageRect { texture_com_id, .. }
+                    if *texture_com_id == sprite_id("ui/GameMainUI/Sword/yjfx0.tga"))));
         }
         assert!(
             recorder.calls.borrow().iter().any(|call| matches!(call,

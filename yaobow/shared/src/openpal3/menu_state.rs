@@ -678,6 +678,11 @@ impl IPal3MenuStateImpl for Pal3MenuState {
         })
     }
 
+    fn sword_skill_enabled(&self) -> bool {
+        self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3)
+            && self.state.borrow().sword_skill()
+    }
+
     fn controlled_role(&self) -> i32 {
         self.state.borrow().role_controlled()
     }

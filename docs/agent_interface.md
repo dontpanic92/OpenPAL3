@@ -636,6 +636,9 @@ independent flags; nonzero enables a tab and zero disables it. PAL3A retains
 its RWTS tab and does not gate it: the corresponding native flags have no save
 or menu consumers. PAL3 uses the native `NoSword` / `NoJusticeBook` artwork
 for disabled tabs.
+`Enable_SwordSkill` (138) now decodes literals and variables in both titles.
+PAL3 persists the flag and gates the Sword-menu skill button; PAL3A's native
+helper is a no-op. The button's downstream skill action is not implemented.
 
 ### PAL3 / PAL3A ordinary movement and camera
 
