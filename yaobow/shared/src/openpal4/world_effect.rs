@@ -1417,7 +1417,7 @@ pub(crate) struct ObjectEffect {
 pub(crate) fn advance_scene_effects<'a>(
     effects: impl Iterator<Item = (&'a ComRc<IEntity>, RefMut<'a, ObjectEffect>)>,
     delta: f32,
-    tick_shared: impl FnOnce(&mut dyn FnMut()) -> (Vec3, Vec3),
+    tick_shared: impl FnOnce(&mut dyn FnMut(u64)) -> (Vec3, Vec3),
 ) {
     let mut effects: Vec<_> = effects
         .filter(|(_, effect)| !matches!(effect.kind, EffectKind::Generic(_)))
@@ -1426,11 +1426,16 @@ pub(crate) fn advance_scene_effects<'a>(
         effect.advance_tasks(delta, entity);
     }
     effects.sort_unstable_by_key(|(_, effect)| effect.playback_order);
-    let (camera_right, camera_up) = tick_shared(&mut || {
-        for (entity, effect) in &mut effects {
-            effect.advance_objects(delta, entity);
-        }
-    });
+    let (camera_right, camera_up) = {
+        let mut pending = effects.iter_mut().peekable();
+        tick_shared(&mut |before| {
+            while let Some((entity, effect)) =
+                pending.next_if(|(_, effect)| effect.playback_order < before)
+            {
+                effect.advance_objects(delta, entity);
+            }
+        })
+    };
     if delta.is_finite() && delta >= 0. {
         for (_, effect) in effects {
             effect.publish_particle_meshes(camera_right, camera_up);
@@ -1600,7 +1605,7 @@ impl ObjectEffect {
         active: bool,
         sequence: &Cell<u64>,
     ) {
-        if active {
+        if active && self.is_bounded() {
             self.playback_order = sequence.get();
             sequence.set(self.playback_order + 1);
         }
@@ -2706,14 +2711,18 @@ pub(super) mod tests {
                 .map(|particle| (particle.life, particle.rot2d))
                 .collect::<Vec<_>>()
         };
-        let run = || {
+        let run = |between: Option<u64>| {
             *random.state() = 1;
             for _ in 0..10 {
                 advance_scene_effects(
                     [(&owner, a.borrow_mut()), (&other_owner, b.borrow_mut())].into_iter(),
                     0.05,
                     |advance_objects| {
-                        advance_objects();
+                        if let Some(order) = between {
+                            advance_objects(order);
+                            random.script_integer(0, 32768);
+                        }
+                        advance_objects(u64::MAX);
                         (Vec3::EAST, Vec3::UP)
                     },
                 );
@@ -2723,14 +2732,24 @@ pub(super) mod tests {
 
         activate(&b, &other_owner, true);
         activate(&a, &owner, true);
-        let (second, first, next_script) = run();
+        let (second, first, next_script) = run(None);
         assert!(!first.is_empty() && first != second);
 
         activate(&a, &owner, true);
         activate(&b, &other_owner, true);
-        let (a_samples, b_samples, script) = run();
+        let (a_samples, b_samples, script) = run(None);
         assert!(a_samples == first && b_samples == second);
         assert_eq!(script, next_script);
+
+        activate(&a, &owner, true);
+        activate(&b, &other_owner, true);
+        let (a_samples, b_samples, script) = run(Some(sequence.get() - 1));
+        activate(&b, &other_owner, true);
+        activate(&a, &owner, true);
+        let (reversed_a, reversed_b, reversed_script) = run(Some(sequence.get() - 1));
+        assert!(a_samples == reversed_b && b_samples == reversed_a);
+        assert_eq!(script, reversed_script);
+        assert_ne!((&a_samples, &b_samples), (&first, &second));
 
         activate(&a, &owner, true);
         for _ in 0..80 {
@@ -2775,7 +2794,7 @@ pub(super) mod tests {
             assert_eq!(*random.state(), before);
         }
         activate(&a, &owner, true);
-        let (a_samples, b_samples, script) = run();
+        let (a_samples, b_samples, script) = run(None);
         assert!(a_samples == second && b_samples == first);
         assert_eq!(script, next_script);
         assert_eq!(
@@ -2873,7 +2892,7 @@ pub(super) mod tests {
             std::iter::once((&owner, effect_cell.borrow_mut())),
             0.05,
             |advance_objects| {
-                advance_objects();
+                advance_objects(u64::MAX);
                 rng_after_birth.set(*random.state());
                 assert_ne!(rng_after_birth.get(), rng_before_birth);
                 assert!(

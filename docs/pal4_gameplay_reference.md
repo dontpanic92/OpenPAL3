@@ -11803,9 +11803,11 @@ scene effects, rather than running both for each host in turn. The
 `H_077` asset verifies that root updates alone do not consume its particle
 birth draws. The shared field player finishes its root and nested task
 passes and evaluates the camera before bounded GOB particle updates
-consume the shared CRT stream. Bounded emitters still tick as a group
-before general emitters; the combined native append order across the
-two hosts is not yet reproduced.
+consume the shared CRT stream. A scene-wide registration sequence merges
+bounded GOB particle batches with general emitters in append order,
+including general nested emitters that re-register after startup. Bounded
+detached retirement still runs with its host's object update; this does not
+reproduce the native detached-root pass or its pointer-keyed iteration.
 
 The EFFECT GOB's active-state virtual (`0x0059bc00`, vtable `0x00849c14`
 slot `+0x9c`) is called during initial object setup (`0x005998d6`) and

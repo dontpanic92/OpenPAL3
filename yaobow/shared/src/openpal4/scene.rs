@@ -306,7 +306,7 @@ pub struct Pal4Scene {
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
     field_effects: RefCell<Option<Rc<FieldEffects>>>,
-    effect_playback_seq: Cell<u64>,
+    effect_playback_seq: Rc<Cell<u64>>,
     applied_clip_distance: Cell<f32>,
 }
 
@@ -316,9 +316,10 @@ pub(super) struct FieldEffects {
 }
 
 impl FieldEffects {
-    fn new(loader: &Rc<AssetLoader>) -> Rc<Self> {
+    fn new(loader: &Rc<AssetLoader>, particle_sequence: Rc<Cell<u64>>) -> Rc<Self> {
         let mut player = EftCombatPlayer::new();
         player.use_asset_sounds(loader.clone(), loader.audio_engine());
+        player.use_field_particle_sequence(particle_sequence);
         Rc::new(Self {
             player: RefCell::new(player),
             loader: loader.clone(),
@@ -500,7 +501,7 @@ impl Pal4Scene {
             platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
             field_effects: RefCell::new(None),
-            effect_playback_seq: Cell::new(0),
+            effect_playback_seq: Rc::new(Cell::new(0)),
             applied_clip_distance: Cell::new(1200.),
         }
     }
@@ -588,7 +589,7 @@ pub struct Pal4SceneLoader {
     field_monsters: Vec<FieldMonster>,
     world_gobs: WorldGobs,
     field_effects: Option<Rc<FieldEffects>>,
-    effect_playback_seq: Cell<u64>,
+    effect_playback_seq: Rc<Cell<u64>>,
 }
 
 /// One stage's outcome: the cumulative post-stage progress fraction
@@ -699,7 +700,7 @@ impl Pal4SceneLoader {
             field_monsters: Vec::new(),
             world_gobs: BTreeMap::new(),
             field_effects: None,
-            effect_playback_seq: Cell::new(0),
+            effect_playback_seq: Rc::new(Cell::new(0)),
         }
     }
 
@@ -1360,7 +1361,12 @@ impl Pal4SceneLoader {
                         use super::world_effect::ObjectEffect;
                         let Some(effect) = ObjectEffect::load(entry, i, &self.asset_loader, || {
                             self.field_effects
-                                .get_or_insert_with(|| FieldEffects::new(&self.asset_loader))
+                                .get_or_insert_with(|| {
+                                    FieldEffects::new(
+                                        &self.asset_loader,
+                                        self.effect_playback_seq.clone(),
+                                    )
+                                })
                                 .clone()
                         }) else {
                             continue;
@@ -1744,7 +1750,8 @@ impl Pal4Scene {
         position: Vec3,
     ) {
         let mut effects = self.field_effects.borrow_mut();
-        let effects = effects.get_or_insert_with(|| FieldEffects::new(loader));
+        let effects = effects
+            .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
         if !effects.player.borrow_mut().play_script_effect(
             name,
             repeats,
@@ -1759,7 +1766,7 @@ impl Pal4Scene {
     pub(crate) fn tick_field_effects(
         &self,
         dt: f32,
-        advance_bounded_objects: &mut dyn FnMut(),
+        advance_bounded_objects: &mut dyn FnMut(u64),
     ) -> (Vec3, Vec3) {
         let camera_axes = |matrix: &Mat44| {
             (
@@ -1771,7 +1778,7 @@ impl Pal4Scene {
         let effects = self.field_effects.borrow();
         let (right, up) = camera_axes(view.matrix());
         let Some(effects) = effects.as_ref() else {
-            advance_bounded_objects();
+            advance_bounded_objects(u64::MAX);
             return (right, up);
         };
         let mut player = effects.player.borrow_mut();
@@ -3790,7 +3797,7 @@ mod tests {
         let loader = field_script_effect_fixture("H_190");
         let scene = Pal4Scene::new_empty();
         scene.play_script_effect(&loader, "H_190", -1, Vec3::new_zeros());
-        scene.tick_field_effects(1.0, &mut || {});
+        scene.tick_field_effects(1.0, &mut |_| {});
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
@@ -3899,7 +3906,7 @@ mod tests {
         assert_ne!(entry.active, 0);
 
         let scene = Pal4Scene::new_empty();
-        let group = FieldEffects::new(&loader);
+        let group = FieldEffects::new(&loader, scene.effect_playback_seq.clone());
         *scene.field_effects.borrow_mut() = Some(group.clone());
         let owner = CoreEntity::create("effect002".to_string(), true);
         owner.add_tag(TAG_OBJECT);
@@ -3947,7 +3954,7 @@ mod tests {
             .set_position(&Vec3::from(entry.position));
         let mut visible = false;
         for _ in 0..120 {
-            scene.tick_field_effects(1. / 30., &mut || {});
+            scene.tick_field_effects(1. / 30., &mut |_| {});
             visible |= group.player.borrow().has_visible_tag_geometry(&tag);
         }
         assert!(
@@ -3985,7 +3992,7 @@ mod tests {
             last_frame,
         );
         for _ in 0..600 {
-            scene.tick_field_effects(1. / 30., &mut || {});
+            scene.tick_field_effects(1. / 30., &mut |_| {});
         }
         assert!(group.player.borrow().effect_root_frame("H_075").is_none());
         assert!(loader.released_effect_roots.borrow_mut().take("H_075"));
@@ -4016,7 +4023,7 @@ mod tests {
         let expected = initial.matrix().floats();
         let mut saw_camera_motion = false;
         for _ in 0..1800 {
-            scene.tick_field_effects(1. / 30., &mut || {});
+            scene.tick_field_effects(1. / 30., &mut |_| {});
             let view = *scene.scene.camera().transform().matrix();
             let actual = view.floats();
             assert!(actual.iter().flatten().all(|v| v.is_finite()));

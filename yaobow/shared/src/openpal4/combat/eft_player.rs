@@ -820,7 +820,7 @@ struct EftUpdateOutputs<'a> {
     previous_camera: Option<EftCameraPose>,
     next_camera_order: &'a mut u64,
     next_draw_order: &'a mut u64,
-    next_particle_order: &'a mut u64,
+    next_particle_order: &'a Cell<u64>,
     wobble_ticks: fn() -> u32,
     time_scale: &'a mut f32,
     #[cfg(test)]
@@ -981,7 +981,7 @@ pub struct EftCombatPlayer {
     rump_clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     next_draw_order: u64,
     transient_quads: Option<(ComRc<IScene>, u64)>,
-    next_particle_order: u64,
+    next_particle_order: Rc<Cell<u64>>,
     clip_distance: f32,
     active: Vec<ActiveEftInstance>,
     next_poll_order: usize,
@@ -1012,7 +1012,7 @@ impl Default for EftCombatPlayer {
             rump_clump_pool: HashMap::new(),
             next_draw_order: 0,
             transient_quads: None,
-            next_particle_order: 0,
+            next_particle_order: Rc::new(Cell::new(0)),
             clip_distance: 1200.0,
             active: Vec::new(),
             next_poll_order: 0,
@@ -2214,7 +2214,7 @@ impl EftCombatPlayer {
                 quad_entity.as_ref(),
                 entity.as_ref(),
                 &mut self.next_draw_order,
-                &mut self.next_particle_order,
+                &self.next_particle_order,
             );
             let base_color = eft_initial_color(&obj.kind);
             let clump_color = entity.as_ref().and_then(|entity| {
@@ -2425,7 +2425,7 @@ impl EftCombatPlayer {
         dt: f32,
         axes: (Vec3, Vec3),
         previous_camera: EftCameraPose,
-        advance_bounded_objects: &mut dyn FnMut(),
+        advance_bounded_before: &mut dyn FnMut(u64),
     ) {
         self.update_frame(
             dt,
@@ -2433,8 +2433,12 @@ impl EftCombatPlayer {
             Some(previous_camera),
             wobble_ticks,
             None,
-            Some(advance_bounded_objects),
+            Some(advance_bounded_before),
         );
+    }
+
+    pub(in crate::openpal4) fn use_field_particle_sequence(&mut self, sequence: Rc<Cell<u64>>) {
+        self.next_particle_order = sequence;
     }
 
     pub(super) fn update_with_camera_notifier(
@@ -2470,7 +2474,7 @@ impl EftCombatPlayer {
             previous_camera,
             next_camera_order: &mut self.next_camera_order,
             next_draw_order: &mut self.next_draw_order,
-            next_particle_order: &mut self.next_particle_order,
+            next_particle_order: &self.next_particle_order,
             wobble_ticks,
             time_scale: &mut self.time_scale,
             #[cfg(test)]
@@ -2490,7 +2494,7 @@ impl EftCombatPlayer {
         previous_camera: Option<EftCameraPose>,
         wobble_ticks: fn() -> u32,
         mut notify: Option<&mut EftNotifier<'_>>,
-        advance_bounded_objects: Option<&mut dyn FnMut()>,
+        advance_bounded_before: Option<&mut dyn FnMut(u64)>,
     ) {
         // The battle frame samples the scale before either EFT group starts its tasks.
         let dt = dt * self.time_scale;
@@ -2684,14 +2688,8 @@ impl EftCombatPlayer {
             (cam_right, cam_up)
         };
 
-        // The bounded hosts share the CRT stream but borrow it independently.
         drop(shared_state);
-        if let Some(advance) = advance_bounded_objects {
-            advance();
-        }
-        let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
-        let (active, _, out) =
-            self.frame_outputs(previous_camera, wobble_ticks, shared_state.as_deref_mut());
+        let active = &mut self.active;
 
         // Standard particles tick in manager registration order, even without draw resources.
         let mut particles = Vec::new();
@@ -2703,8 +2701,21 @@ impl EftCombatPlayer {
             }
         }
         particles.sort_by_key(|(object, ..)| object.particle_order);
-        for (object, spec, frame, draining) in particles {
-            update_emitter(object, spec, &frame, dt, draining, out.task_random_seed);
+        if let Some(advance) = advance_bounded_before {
+            for (object, spec, frame, draining) in particles {
+                advance(object.particle_order);
+                // Bounded emitters borrow the same CRT stream independently.
+                let mut seed = shared_random.as_ref().map(|rng| rng.state());
+                let seed = seed.as_deref_mut().unwrap_or(&mut self.task_random_seed);
+                update_emitter(object, spec, &frame, dt, draining, seed);
+            }
+            advance(u64::MAX);
+        } else {
+            let mut seed = shared_random.as_ref().map(|rng| rng.state());
+            let seed = seed.as_deref_mut().unwrap_or(&mut self.task_random_seed);
+            for (object, spec, frame, draining) in particles {
+                update_emitter(object, spec, &frame, dt, draining, seed);
+            }
         }
 
         for (inst_idx, _) in object_ticks {
@@ -5881,7 +5892,7 @@ fn stop_rump_trail(kind: &EftObjectKind, obj: &mut EftObjectRuntime) {
 fn register_instance_sources(
     inst: &mut ActiveEftInstance,
     next_draw_order: &mut u64,
-    next_particle_order: &mut u64,
+    next_particle_order: &Cell<u64>,
 ) {
     for (def, object) in inst.effect.objects.iter().zip(&mut inst.objects) {
         object.particle_order = register_source(
@@ -5902,11 +5913,11 @@ fn register_source(
     quad: Option<&ComRc<IEntity>>,
     clump: Option<&ComRc<IEntity>>,
     next_draw_order: &mut u64,
-    next_particle_order: &mut u64,
+    next_particle_order: &Cell<u64>,
 ) -> u64 {
     let particle_order = if matches!(kind, EftObjectKind::Particle(_)) {
-        let order = *next_particle_order;
-        *next_particle_order += 1;
+        let order = next_particle_order.get();
+        next_particle_order.set(order + 1);
         order
     } else {
         0
@@ -12702,12 +12713,12 @@ mod tests {
         register_instance_sources(
             &mut player.active[0],
             &mut player.next_draw_order,
-            &mut player.next_particle_order,
+            &player.next_particle_order,
         );
         register_instance_sources(
             &mut later,
             &mut player.next_draw_order,
-            &mut player.next_particle_order,
+            &player.next_particle_order,
         );
         player.active.push(later);
 
@@ -12778,17 +12789,31 @@ mod tests {
     }
 
     #[test]
-    fn field_eft_tasks_precede_the_bounded_emitters_on_the_shared_crt_stream() {
-        let mut player = particle_color_task_player(false);
-        let emitter = &mut player.active[0];
-        emitter.particle_preroll_pending = false;
-        let EftObjectKind::Particle(spec) = &mut Rc::make_mut(&mut emitter.effect).objects[0].kind
-        else {
-            unreachable!();
+    fn field_eft_tasks_precede_generally_and_locally_registered_emitters() {
+        let emitter = || {
+            let mut emitter = particle_color_task_player(false).active.remove(0);
+            emitter.particle_preroll_pending = false;
+            let EftObjectKind::Particle(spec) =
+                &mut Rc::make_mut(&mut emitter.effect).objects[0].kind
+            else {
+                unreachable!();
+            };
+            spec.max_prt = 0;
+            spec.emit_gap = 2.0;
+            spec.emit_gap_bias = 0.25;
+            emitter
         };
-        spec.max_prt = 0;
-        spec.emit_gap = 2.0;
-        spec.emit_gap_bias = 0.25;
+        let mut player = EftCombatPlayer::new();
+        let sequence = Rc::new(Cell::new(0));
+        player.use_field_particle_sequence(sequence.clone());
+        let mut first = emitter();
+        register_instance_sources(&mut first, &mut player.next_draw_order, &sequence);
+        let bounded_order = sequence.get();
+        sequence.set(bounded_order + 1);
+        let mut last = emitter();
+        register_instance_sources(&mut last, &mut player.next_draw_order, &sequence);
+        // The visitation order need not match source registration.
+        player.active.extend([last, first]);
         let mut scale = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
         player.active.push(scale.active.remove(0));
         let random = Rc::new(crate::openpal4::random::Pal4CrtRandom::new());
@@ -12798,13 +12823,20 @@ mod tests {
             look_at: Vec3::new_zeros(),
             up: Some(Vec3::UP),
         };
-        player.update_field_frame(0.0, (Vec3::EAST, Vec3::UP), camera, &mut || {
-            assert_eq!(random.script_integer(0, 32768), 18467);
+        let mut pending = Some(bounded_order);
+        player.update_field_frame(0.0, (Vec3::EAST, Vec3::UP), camera, &mut |before| {
+            if pending.is_some_and(|order| order < before) {
+                pending = None;
+                assert_eq!(random.script_integer(0, 32768), 6334);
+            }
         });
-        let duration = player.active[1].task_clocks[0].vector.unwrap().duration;
+        assert_eq!(pending, None);
+        let duration = player.active[2].task_clocks[0].vector.unwrap().duration;
         assert!((duration - (0.75 + 0.5 * (41.0 / 32767.0))).abs() < 1e-6);
-        let gap = player.active[0].objects[0].particle_emission.next_gap();
-        assert!((gap - (1.75 + 0.5 * (6334.0 / 32767.0))).abs() < 1e-6);
+        for (index, draw) in [(1, 18467), (0, 26500)] {
+            let gap = player.active[index].objects[0].particle_emission.next_gap();
+            assert!((gap - (1.75 + 0.5 * (draw as f32 / 32767.0))).abs() < 1e-6);
+        }
     }
 
     #[test]
