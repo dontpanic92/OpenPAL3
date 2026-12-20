@@ -9252,7 +9252,7 @@ function dispatch table, and AngelScript syscall signatures:
 ### AngelScript combat syscalls (`pal4_dump.exe`)
 
 - `void giAddCombatMonster(int monster_id, int count_or_slot)`
-- `void giConfigCombatParam(bool is_auto_fight, int skill_id, int skill_percent, int target_count)`
+- `void giConfigCombatParam(bool must_win, int round_limit, int monster_id, int end_result)`
 - `void giConfigCombatBgm(string &in bgm)`
 - `void giConfigCombatCamera(string &in camera)`
 - `void giConfigCombatGroundCamera(string &in camera)`
@@ -11511,6 +11511,11 @@ opens `GameString[110]` (the Automatic Battle confirmation) with
 `BtYes = 1` (`0x004a9e01`) and `BtNo = 2` (`0x004a9f2a`);
 `0x004aa6e0` forwards that button ID to the callback. A separate startup
 override at battle `+0x1f5` selects mode 2 before consulting the setting.
+In both binaries, `giConfigCombatParam` registers `0x005d3410`
+(`0x0046164c`), which sets this override to one independently of its
+`must_win` argument (`0x005d3505` → `0x0057890a`). The default staged
+config clears it (`0x00578b33`). An explicit `giConfigCombatParam` is
+therefore distinct from a `giStartCombat` with default parameters.
 
 Automatic entry renders the adventure scene (`0x0058a067..0x0058a0b4`),
 but the combat-state tick at `0x0058a0c0` still calls the battle
