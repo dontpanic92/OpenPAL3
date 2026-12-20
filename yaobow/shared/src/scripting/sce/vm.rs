@@ -12,7 +12,7 @@ use super::{SceCommand, SceState, commands::*, emote::SceCommandRoleEmote};
 use crosscom::ComRc;
 use encoding::{DecoderTrap, Encoding};
 use imgui::*;
-use log::{debug, error, warn};
+use log::{debug, error};
 use radiance::comdef::{IDirector, ISceneExt, ISceneManager};
 use radiance::radiance::UiManager;
 use radiance::{audio::AudioEngine, input::InputEngine, math::Vec3};
@@ -333,28 +333,6 @@ macro_rules! command {
             $(let $param_names = data_read::$param_types($self);)*
             debug!(concat!("{} ", $(concat!("{", stringify!($asc_param_names), ":?} "), )*), stringify!($cmd_name), $($asc_param_names=$asc_param_names, )*);
             Some(Box::new($cmd_name::new($($asc_param_names),*)))
-        }
-    };
-}
-
-macro_rules! nop_command {
-    ($self: ident, $cmd_name: ident $(, $param_types: ident)* $(,)*) => {
-        nop_command! {@reverse_arg $self, $cmd_name $(, $param_types)* []}
-    };
-
-    (@reverse_arg $self: ident, $cmd_name: ident, $param_type: ident $(, $param_types: ident)* [$(, $reversed_types: ident)*]) => {
-        nop_command! {@reverse_arg $self, $cmd_name $(, $param_types)* [, $param_type $(, $reversed_types)*]}
-    };
-
-    (@reverse_arg $self: ident, $cmd_name: ident [$(, $reversed_types: ident)*]) => {
-        nop_command! {@inner $self, $cmd_name $(, $reversed_types)*}
-    };
-
-    (@inner $self: ident, $cmd_name: ident $(, $param_types: ident)*) => {
-        {
-            $(let _ = data_read::$param_types($self); )*
-            warn!("Unimplemented command: {}", stringify!($cmd_name));
-            Some(Box::new(SceCommandNop::new()))
         }
     };
 }
@@ -1174,7 +1152,7 @@ impl SceProcContext {
             }
             106 => {
                 // ENCAMP_Entry
-                nop_command!(self, ENCAMP_Entry, i32)
+                Some(Box::new(SceCommandEncampEntry(data_read::i32(self))))
             }
             107 => {
                 // SKEE_Entry (`0x436f40`)
@@ -1206,7 +1184,7 @@ impl SceProcContext {
             }
             111 => {
                 // Specify_Compos
-                nop_command!(self, Specify_Compos, i32)
+                Some(Box::new(SceCommandSpecifyCompos(data_read::i32(self))))
             }
             112 => {
                 // Entry_HideAndSeek (native 0x437c20 -> 0x406ff0(0))

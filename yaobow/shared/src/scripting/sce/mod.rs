@@ -956,6 +956,16 @@ impl SceState {
         replace_notice(&mut self.mechanism_notice, text);
     }
 
+    pub(crate) fn start_composition(&mut self, operand: i32) {
+        if let Some(text) = commands::composition_notice(self, operand) {
+            self.show_mechanism_notice(text);
+        }
+    }
+
+    pub(crate) fn choose_composition(&mut self, operand: i32, role: i32) -> bool {
+        commands::select_composition(self, operand, role)
+    }
+
     pub(crate) fn skip_object_restore(&mut self, id: i32) {
         self.pal3_objects_not_to_restore.push(id);
     }

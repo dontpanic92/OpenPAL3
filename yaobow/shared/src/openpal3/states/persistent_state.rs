@@ -245,6 +245,8 @@ pub struct PersistentState {
     menu_features: MenuFeatures,
     #[serde(default)]
     sword_skill: bool,
+    #[serde(default)]
+    composition_skills: [[bool; 8]; 5],
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -334,6 +336,7 @@ impl PersistentState {
             screen_effects: ScreenEffects::default(),
             menu_features: MenuFeatures::default(),
             sword_skill: false,
+            composition_skills: [[false; 8]; 5],
             big_map_options: Vec::new(),
             big_map_flags: Vec::new(),
             minigame_unlocks: [false; 3],
@@ -585,6 +588,23 @@ impl PersistentState {
 
     pub fn set_sword_skill(&mut self, enabled: bool) {
         self.sword_skill = enabled;
+    }
+
+    pub fn composition_skill(&self, role: i32, category: i32) -> bool {
+        usize::try_from(role).ok().zip(usize::try_from(category).ok())
+            .and_then(|(role, category)| self.composition_skills.get(role)?.get(category).copied())
+            .unwrap_or(false)
+    }
+
+    pub fn set_composition_skill(&mut self, role: i32, category: i32) -> bool {
+        let Some((role, category)) = usize::try_from(role).ok().zip(usize::try_from(category).ok()) else {
+            return false;
+        };
+        let Some(value) = self.composition_skills.get_mut(role).and_then(|row| row.get_mut(category)) else {
+            return false;
+        };
+        *value = true;
+        true
     }
 
     pub fn big_map_option(&self, id: i32) -> Option<i32> {
@@ -1278,6 +1298,23 @@ mod gameplay_tests {
         states::stats::{Attributes, Resources},
     };
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    fn pal3_composition_bits_are_role_specific_and_roundtrip() {
+        let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        let mut old = serde_json::to_value(&state).unwrap();
+        old.as_object_mut().unwrap().remove("composition_skills");
+        assert!(!serde_json::from_value::<PersistentState>(old).unwrap().composition_skill(0, 0));
+        assert!(!state.set_composition_skill(-1, 0));
+        assert!(!state.set_composition_skill(0, 8));
+        assert!(state.set_composition_skill(2, 7));
+        assert!(state.composition_skill(2, 7));
+        assert!(!state.composition_skill(3, 7));
+        assert!(!state.composition_skill(2, 6));
+        let restored: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert!(restored.composition_skill(2, 7));
+    }
 
     #[test]
     fn big_map_options_use_native_title_bounds_and_only_save_low_bytes() {
