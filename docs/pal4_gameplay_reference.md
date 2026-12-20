@@ -11907,6 +11907,13 @@ script does not register an active root or fall through to a casing
 alias; a later start can still load a corrected script.
 This does not add retries to existing status/attachment owners.
 
+If no runnable tasks remain, `TaskGroup::Update` returns before setting
+completion (`0x005ec0c0`), and the root keeps its prepared group
+(`0x00629c75..0x00629c7e`). The field player therefore preserves a
+prepared empty group and its repeat count until explicitly stopped;
+an initial repeat count of zero still releases on its first root poll.
+No audited stock EFT compiles to an empty task list.
+
 Native effect-group teardown (`0x0062f260` → `0x00630920`) returns
 attached roots (`0x006309f8`) and then outstanding detach tails
 (`0x00630a70`) to the manager cache. Component unload and combat

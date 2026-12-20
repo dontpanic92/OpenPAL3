@@ -3297,9 +3297,12 @@ fn has_finite_task_group(inst: &ActiveEftInstance) -> bool {
 }
 
 fn task_group_finished(inst: &ActiveEftInstance) -> bool {
-    inst.task_clocks
-        .iter()
-        .all(|clock| clock.finished_at.is_some())
+    // Native TaskGroup::Update leaves the completion flag clear on an empty list.
+    !inst.task_clocks.is_empty()
+        && inst
+            .task_clocks
+            .iter()
+            .all(|clock| clock.finished_at.is_some())
 }
 
 fn complete_task_group(inst: &mut ActiveEftInstance, camera: &mut Option<EftCameraPose>) {
@@ -12980,6 +12983,32 @@ mod tests {
             unresolved.is_empty(),
             "Unresolved resources: {unresolved:#?}"
         );
+    }
+
+    #[test]
+    fn field_empty_task_group_only_retires_on_explicit_stop_or_zero_repeats() {
+        let camera = EftCameraPose::from_view(&Transform::new());
+        for repeats in [0, 1, -1] {
+            let mut player = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
+            let root = &mut player.active[0];
+            root.tag = Some("empty".into());
+            root.script_repeats = Some(repeats);
+            Rc::make_mut(&mut root.effect).tasks.clear();
+            root.task_clocks.clear();
+
+            for _ in 0..4 {
+                player.update_field_frame(1.0, (Vec3::EAST, Vec3::UP), camera, &mut |_| {});
+                if repeats == 0 {
+                    assert!(!player.has_tag("empty"));
+                } else {
+                    assert!(player.has_tag("empty"));
+                    assert!(player.active[0].prepared);
+                    assert_eq!(player.active[0].script_repeats, Some(repeats));
+                }
+            }
+            player.stop_tag("empty");
+            assert!(!player.has_tag("empty"));
+        }
     }
 
     #[test]
