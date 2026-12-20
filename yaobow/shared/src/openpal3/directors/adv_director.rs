@@ -831,8 +831,8 @@ impl AdventureDirectorProps {
             use rand::Rng;
             self.encampment.as_mut().unwrap().select_roles(roles, &mut || random.gen_range(0..5));
             let reward_role = self.encampment.as_mut().unwrap().wheel().reward_role();
+            let reward = self.encampment.as_mut().unwrap().wheel().reward();
             if let Some(role) = reward_role {
-                let reward = self.encampment.as_mut().unwrap().wheel().reward();
                 let mut state = self.sce_vm.global_state_mut().persistent_state_mut();
                 if role == 0 || role == 4 {
                     for resource in [crate::openpal3::states::stats::Resource::Hp, crate::openpal3::states::stats::Resource::Qi, crate::openpal3::states::stats::Resource::Mp] {
@@ -841,6 +841,10 @@ impl AdventureDirectorProps {
                 } else {
                     state.stats_mut().encampment_reward(role, reward as i32, &assets.stats_data());
                 }
+            }
+            let mut state = self.sce_vm.global_state_mut().persistent_state_mut();
+            for present in state.party().members().collect::<Vec<_>>() {
+                state.stats_mut().encampment_reward(present, reward as i32, &assets.stats_data());
             }
         }
         true

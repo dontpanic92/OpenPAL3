@@ -587,12 +587,7 @@ impl StatsState {
     pub(crate) fn encampment_reward(&mut self, role: i32, reward: i32, data: &StatsData) {
         if let Some(character) = self.characters.get_mut(role as usize) {
             let max = character.attributes(data, &self.magic_sword).resources();
-            let (value, maximum) = match role {
-                1 | 3 => (&mut character.current.mp, max.mp),
-                2 => (&mut character.current.hp, max.hp),
-                _ => return,
-            };
-            *value = (*value + (reward * maximum / 100)).clamp(0, maximum);
+            character.current.hp = (character.current.hp + reward * max.hp / 100).clamp(0, max.hp);
         }
     }
 
@@ -778,11 +773,11 @@ mod tests {
             character.equipment = [None; 6];
         }
         stats.encampment_reward(1, 50, &data);
-        assert_eq!(stats.character(1).unwrap().current(), Resources { hp: 20, qi: 30, mp: 90 });
+        assert_eq!(stats.character(1).unwrap().current(), Resources { hp: 70, qi: 30, mp: 40 });
         stats.encampment_reward(2, 100, &data);
         assert_eq!(stats.character(2).unwrap().current(), Resources { hp: 100, qi: 30, mp: 40 });
         stats.encampment_reward(3, 50, &data);
-        assert_eq!(stats.character(3).unwrap().current(), Resources { hp: 20, qi: 30, mp: 90 });
+        assert_eq!(stats.character(3).unwrap().current(), Resources { hp: 70, qi: 30, mp: 40 });
     }
 
     #[test]
