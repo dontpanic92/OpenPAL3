@@ -648,6 +648,19 @@ pub(in super::super) fn restart_once(entity: &ComRc<IEntity>) -> Option<bool> {
     Some(animation_duration(entity) > 0.)
 }
 
+pub(in super::super) fn start_once(entity: &ComRc<IEntity>) {
+    for child in entity.children() {
+        if let Some(component) = child.get_component(ICvdModel::uuid()) {
+            let component = component.inner::<CvdModelComponent>();
+            component.playback.set(Playback::Once);
+            component.playback_rate.set(1.);
+            component.playback_time.set(0.);
+            component.set_time(0., 0.);
+        }
+        start_once(&child);
+    }
+}
+
 pub(in super::super) fn animation_finished(entity: &ComRc<IEntity>) -> bool {
     entity
         .get_component(ICvdModel::uuid())

@@ -290,6 +290,7 @@ interface IPal3MenuState: IUnknown {
     int handbook_attribute(int id, int index);
     int handbook_spell(int id, int index);
     int handbook_preview_texture(int id);
+    int handbook_turn(int direction);
     // Queues offscreen work; zero until this exact selection is ready.
     int item_preview_texture(int id, bool equipment);
     int native_page_preview_texture(int page);

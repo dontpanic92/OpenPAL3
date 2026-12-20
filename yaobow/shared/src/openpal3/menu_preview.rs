@@ -24,6 +24,7 @@ enum Selection {
     Item { id: i32, equipment: bool },
     Page(i32),
     Handbook(i32),
+    HandbookTurn(i32),
 }
 
 struct ActivePreview {
@@ -45,6 +46,9 @@ pub(crate) struct MenuPreview {
     requested: Cell<Option<Selection>>,
     selected: Option<Selection>,
     active: Option<ActivePreview>,
+    requested_turn: Cell<Option<i32>>,
+    book_turn: Option<ActivePreview>,
+    book_turn_direction: Option<i32>,
     angle: f32,
     last_frame: Instant,
 }
@@ -57,6 +61,9 @@ impl MenuPreview {
             requested: Cell::new(None),
             selected: None,
             active: None,
+            requested_turn: Cell::new(None),
+            book_turn: None,
+            book_turn_direction: None,
             angle: 0.,
             last_frame: Instant::now(),
         }
@@ -77,6 +84,17 @@ impl MenuPreview {
         self.request_selection(Selection::Handbook(id))
     }
 
+    pub fn request_handbook_turn(&self, direction: i32) -> i32 {
+        if direction == -1 || direction == 1 {
+            self.requested_turn.set(Some(direction));
+            return 0;
+        }
+        if self.book_turn.is_none() && self.requested_turn.get().is_none() {
+            self.requested_turn.set(Some(0));
+        }
+        self.book_turn.as_ref().map_or(0, |preview| preview.texture.texture_id())
+    }
+
     fn request_selection(&self, selection: Selection) -> i32 {
         self.requested.set(Some(selection));
         if self.selected == Some(selection) {
@@ -93,6 +111,21 @@ impl MenuPreview {
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
         let selection = self.requested.take().filter(|_| open);
+        let turn = self.requested_turn.take().filter(|_| open);
+        if !open {
+            self.book_turn = None;
+            self.book_turn_direction = None;
+        } else if let Some(direction) = turn {
+            if direction != 0 || self.book_turn.is_none() {
+                self.book_turn = self.prepare(Selection::HandbookTurn(direction));
+                self.book_turn_direction = Some(direction);
+            }
+        }
+        if let Some(turn) = &mut self.book_turn {
+            let moving = matches!(self.book_turn_direction, Some(-1 | 1));
+            turn.scene.update(if moving { dt } else { 0. });
+            engine.render_scene_to_target(turn.scene.clone(), &mut **turn.target.borrow_mut());
+        }
         if selection != self.selected {
             self.active = None;
             self.selected = selection;
@@ -180,9 +213,20 @@ impl MenuPreview {
                 let scale = if self.assets.game() == crate::GameType::PAL3 { 220. } else { handbook_scale(role.kind, id) };
                 (entity, (scale, 228., 368.))
             }
+            Selection::HandbookTurn(direction) => {
+                use mini_fs::StoreExt;
+                let name = handbook_turn_name(direction);
+                let path = format!("/basedata/basedata/ui/GameMainUI/JusticeBook/CVD/{name}.CVD");
+                let file = self.assets.vfs().open(&path).map_err(|error| log::warn!("Cannot open PAL3 handbook {name}: {error}")).ok()?;
+                let entity = super::scene::create_cvd_entity_from_open_file(
+                    self.assets.component_factory(), self.assets.texture_source(), std::path::Path::new(&path), file, path.clone(), true,
+                ).map_err(|error| log::warn!("Cannot load PAL3 handbook {name}: {error}")).ok()?;
+                if direction != 0 { super::scene::cvd_entity::start_once(&entity); }
+                (entity, (126., 566., 298.))
+            }
         };
         let scene = CoreScene::create();
-        if matches!(selection, Selection::Page(_) | Selection::Handbook(_)) {
+        if matches!(selection, Selection::Page(_) | Selection::Handbook(_) | Selection::HandbookTurn(_)) {
             scene.set_lighting(radiance::scene::SceneLighting::new([1.; 3], Vec::new()));
         }
         scene.add_entity(entity.clone());
@@ -227,6 +271,10 @@ impl MenuPreview {
             target,
         })
     }
+}
+
+fn handbook_turn_name(direction: i32) -> &'static str {
+    match direction { -1 => "pgup", 1 => "pgdw", _ => "close" }
 }
 
 fn handbook_scale(kind: u8, id: i32) -> f32 {
@@ -281,6 +329,50 @@ fn framing(item: &ItemDefinition, equipment: bool) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handbook_turn_names_match_native_previous_and_next_buttons() {
+        assert_eq!(handbook_turn_name(-1), "pgup");
+        assert_eq!(handbook_turn_name(1), "pgdw");
+        assert_eq!(handbook_turn_name(0), "close");
+    }
+
+    #[test]
+    fn handbook_turn_requests_are_one_shot_and_polling_does_not_replace_them() {
+        let assets = Rc::new(AssetManager::new_for_game(super::super::scene::alpha_test_factory(), Rc::new(mini_fs::MiniFs::new(false)), crate::GameType::PAL3));
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(super::super::scene::alpha_test_factory())));
+        let preview = MenuPreview::new(assets, cache);
+        assert_eq!(preview.request_handbook_turn(-1), 0);
+        assert_eq!(preview.request_handbook_turn(0), 0);
+        assert_eq!(preview.requested_turn.take(), Some(-1));
+        assert_eq!(preview.request_handbook_turn(1), 0);
+        assert_eq!(preview.requested_turn.take(), Some(1));
+        assert_eq!(preview.requested_turn.get(), None);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_handbook_page_turn_cvds_play_once() {
+        use mini_fs::StoreExt;
+        let vfs = Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None));
+        let assets = Rc::new(AssetManager::new_for_game(super::super::scene::alpha_test_factory(), vfs, crate::GameType::PAL3));
+        for direction in [-1, 1] {
+            let path = format!("/basedata/basedata/ui/GameMainUI/JusticeBook/CVD/{}.CVD", handbook_turn_name(direction));
+            let file = assets.vfs().open(&path).unwrap();
+            let entity = super::super::scene::create_cvd_entity_from_open_file(
+                assets.component_factory(), assets.texture_source(), std::path::Path::new(&path), file, path.clone(), true,
+            ).unwrap();
+            let scene = CoreScene::create();
+            scene.add_entity(entity.clone());
+            scene.load();
+            let duration = super::super::scene::cvd_entity::animation_duration(&entity);
+            assert!(duration > 0.);
+            super::super::scene::cvd_entity::start_once(&entity);
+            assert!(!super::super::scene::cvd_entity::animation_finished(&entity));
+            scene.update(duration + 1.);
+            assert!(super::super::scene::cvd_entity::animation_finished(&entity));
+        }
+    }
 
     #[test]
     fn handbook_model_scale_matches_native_role_exceptions() {

@@ -925,6 +925,11 @@ impl IPal3MenuStateImpl for Pal3MenuState {
         if !self.state.borrow().handbook_records().contains(&u32::try_from(id).unwrap_or(0)) { return 0; }
         self.preview.borrow().as_ref().map_or(0, |preview| preview.request_handbook(id))
     }
+
+    fn handbook_turn(&self, direction: i32) -> i32 {
+        if self.is_pal3a() { return 0; }
+        self.preview.borrow().as_ref().map_or(0, |preview| preview.request_handbook_turn(direction))
+    }
 }
 
 impl Pal3MenuState {

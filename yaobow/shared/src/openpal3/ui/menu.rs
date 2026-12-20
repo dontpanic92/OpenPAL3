@@ -222,10 +222,7 @@ impl Menu {
 
     fn panel_keys(&mut self, game: &ComRc<IPal3MenuState>, keys: BrowserKeys) -> bool {
         if self.tab == 6 && (keys.left || keys.right) {
-            let count = game.handbook_count(self.book_category as i32) as usize;
-            if count > 0 {
-                self.book_index = if keys.left { self.book_index.saturating_sub(1) } else { (self.book_index + 1).min(count - 1) };
-            }
+            self.move_handbook(game, if keys.left { -1 } else { 1 });
             return true;
         }
         if self.tab == 5 && !game.is_pal3a() && self.sword_skill_hidden && keys.tab
@@ -1498,7 +1495,10 @@ impl Menu {
         if game.is_pal3a() {
             c.blit("UI/Menu/background.tga", 0., 0., 800., 600.);
         }
-        if !game.is_pal3a() { paint_page_preview(c, game, 6); }
+        if !game.is_pal3a() {
+            let texture = game.handbook_turn(0);
+            if texture != 0 { c.image(texture, [0., 0., 800., 600.], [0., 0., 1., 1.]); }
+        }
         for (i, name) in ["Gods", "Immortal", "Ghost", "Demon", "Human", "Magic"]
             .iter()
             .enumerate()
@@ -1535,8 +1535,8 @@ impl Menu {
         let down_art = if self.book_index + 1 == count { "UnDw".to_owned() } else { format!("Pgdw{}", if down && p.down { 2 } else if down { 1 } else { 0 }) };
         c.blit(&format!("{root}{up_art}.tga"), 68., 368., 22., 36.);
         c.blit(&format!("{root}{down_art}.tga"), 690., 368., 22., 36.);
-        if self.button(470, p.over(68., 368., 22., 36.), p) { self.book_index = self.book_index.saturating_sub(1); }
-        if self.button(471, p.over(690., 368., 22., 36.), p) { self.book_index = (self.book_index + 1).min(count - 1); }
+        if self.button(470, p.over(68., 368., 22., 36.), p) { self.move_handbook(game, -1); }
+        if self.button(471, p.over(690., 368., 22., 36.), p) { self.move_handbook(game, 1); }
         let id = game.handbook_id(self.book_category as i32, self.book_index as i32);
         let preview = game.handbook_preview_texture(id);
         if preview != 0 { c.image(preview, [0., 0., 800., 600.], [0., 0., 1., 1.]); }
@@ -1544,6 +1544,7 @@ impl Menu {
         for (index, line) in wrap_description(game.handbook_description(id), 28).iter().take(8).enumerate() {
             c.menu_text(156., 180. + index as f64 * 20., line, false);
         }
+
         {
             let labels = if game.is_pal3a() { ["精", "神", "水", "火", "风", "雷", "土", "武", "防", "速", "运", "经验"] }
                 else { ["精", "神", "水", "火", "雷", "风", "土", "武", "防", "速", "运", "经验"] };
@@ -1556,6 +1557,16 @@ impl Menu {
                     c.menu_text(590., 180. + index as f64 * 22., game.magic_name(spell), false);
                 }
             }
+        }
+    }
+
+    fn move_handbook(&mut self, game: &ComRc<IPal3MenuState>, direction: i32) {
+        let count = game.handbook_count(self.book_category as i32) as usize;
+        if count == 0 { return; }
+        let next = if direction < 0 { self.book_index.saturating_sub(1) } else { (self.book_index + 1).min(count - 1) };
+        if next != self.book_index {
+            self.book_index = next;
+            if !game.is_pal3a() { game.handbook_turn(direction); }
         }
     }
 

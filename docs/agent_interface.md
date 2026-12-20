@@ -826,7 +826,9 @@ fields (`0x482140` / `0x47daf0`) also expose HP/MP, five elements, attack/defens
 experience and four spell names. GDB role models now preview with native `z1`
 (`0x4825c3` / `0x47df3e` action 50), anchor `228,368` and PAL3A role-specific
 scale (`0x47fd22`; PAL3 uses 220);
-rendered comparison remains separate. The combat
+rendered comparison remains separate. PAL3's `pgup.CVD` / `pgdw.CVD` now play
+once when record paging changes (`0x4808e2` / `0x480a6d`), separately from the
+`close.CVD` book preview. The combat
 ledger also retains unsupported synthetic resource/status profiles; those
 profiles are controlled rejection gates, while the shipped action audit has no
 failures.
