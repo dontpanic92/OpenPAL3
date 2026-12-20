@@ -32,6 +32,7 @@ pub struct Pal4GameContext {
     active_events: RefCell<Vec<String>>,
     ignore_static_walls: Cell<bool>,
     leap_zone_contact: [Cell<bool>; 4],
+    leap_preview_hidden: [Cell<bool>; 4],
     pub(super) leaps: [RefCell<super::leap::Leap>; 4],
     camera_collision: RefCell<CameraCollision>,
     follow_camera_collision: RefCell<FollowCameraCollision>,
@@ -68,6 +69,7 @@ impl Pal4GameContext {
             active_events: RefCell::default(),
             ignore_static_walls: Cell::new(false),
             leap_zone_contact: Default::default(),
+            leap_preview_hidden: Default::default(),
             leaps: Default::default(),
             camera_collision: RefCell::new(CameraCollision::default()),
             follow_camera_collision: RefCell::new(FollowCameraCollision::default()),
@@ -145,6 +147,10 @@ impl Pal4GameContext {
 
     pub(super) fn leap_zone_contact(&self, leader: usize) -> bool {
         self.leap_zone_contact[leader].get()
+    }
+
+    pub(super) fn take_leap_preview_hide(&self, leader: usize) -> bool {
+        self.leap_preview_hidden[leader].replace(false)
     }
 
     pub(super) fn leap_in_flight(&self, leader: usize) -> bool {
@@ -325,6 +331,9 @@ impl Pal4GameContext {
                 }
                 MovementEvfKind::LeapZone if contacting || was_contacting => {
                     self.leap_zone_contact[leader].set(contacting);
+                    if !contacting {
+                        self.leap_preview_hidden[leader].set(true);
+                    }
                 }
                 _ => {}
             }

@@ -51,6 +51,7 @@ pub(super) struct Leap {
     pub override_enabled: bool,
     origin: Option<Vec3>,
     charge: Option<f32>,
+    prepared_charge: Option<f32>,
     preview_ground: Option<Vec3>,
     phase: Phase,
 }
@@ -101,6 +102,11 @@ impl Leap {
     }
 
     pub fn cancel_preview(&mut self) {
+        self.prepared_charge = None;
+        self.hide_preview();
+    }
+
+    pub(super) fn hide_preview(&mut self) {
         self.charge = None;
         self.preview_ground = None;
     }
@@ -115,6 +121,9 @@ impl Leap {
         input: LeapInput,
         animation_done: impl FnOnce() -> bool,
     ) -> LeapStep {
+        if game.take_leap_preview_hide(leader) {
+            self.hide_preview();
+        }
         if !dt.is_finite() || dt <= 0. {
             return if matches!(self.phase, Phase::Grounded) {
                 LeapStep::Walk
@@ -154,21 +163,25 @@ impl Leap {
         }
 
         if !self.override_enabled && !game.leap_zone_contact(leader) {
-            self.cancel_preview();
+            self.hide_preview();
             return LeapStep::Walk;
+        }
+        if let Some(charge) = self.charge {
+            self.prepared_charge = Some(charge);
         }
         if input == LeapInput::Held {
             let charge = self.charge.get_or_insert(0.);
-            let (range, _) = charge_tier(*charge);
+            let prepared = *self.prepared_charge.get_or_insert(*charge);
+            let (range, _) = charge_tier(prepared);
             self.preview_ground = if facing.norm2() > 0. {
                 game.leap_preview_ground(Vec3::add(&from, &Vec3::scalar_mul(range, &facing)))
             } else {
                 None
             };
         } else if input == LeapInput::Release
-            && let Some(charge) = self.charge.take()
+            && let Some(charge) = self.prepared_charge
         {
-            self.preview_ground = None;
+            self.cancel_preview();
             let (range, height) = charge_tier(charge);
             if facing.norm2() == 0. {
                 return LeapStep::Walk;
@@ -279,6 +292,48 @@ mod tests {
             let step = leap.step(game, 0, origin, facing, 0.05, input, || false);
             assert_eq!(matches!(step, LeapStep::Takeoff), launched, "{delay}ms");
         }
+    }
+
+    #[test]
+    fn leaving_jump_volume_hides_preview_but_keeps_release_armed() {
+        use crate::openpal4::game_context::MovementEvfKind;
+
+        let context = Pal4GameContext::create(radiance::scene::CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        game.attach_movement_evf(
+            0,
+            MovementEvfKind::LeapZone,
+            vec![
+                Vec3::new(0., -10., -100.),
+                Vec3::new(0., 100., -100.),
+                Vec3::new(0., 100., 100.),
+                Vec3::new(0., -10., 100.),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        );
+        let inside = Vec3::new(-8., 0., 0.);
+        let outside = Vec3::new(-50., 0., 0.);
+        let zero = Vec3::new(0., 0., 0.);
+        let forward = Vec3::new(0., 0., 1.);
+        let mut leap = Leap::default();
+        game.resolve_movement_step(0, inside, zero);
+        leap.step(game, 0, inside, forward, 2.25, LeapInput::Held, || false);
+        leap.step(game, 0, inside, forward, 0.05, LeapInput::Held, || false);
+        assert!(leap.hud_preview().1.is_some());
+
+        game.resolve_movement_step(0, outside, zero);
+        assert!(matches!(
+            leap.step(game, 0, outside, forward, 0.05, LeapInput::Release, || false),
+            LeapStep::Walk
+        ));
+        assert!(leap.hud_preview().1.is_none());
+        game.resolve_movement_step(0, inside, zero);
+        assert!(matches!(
+            leap.step(game, 0, inside, forward, 0.05, LeapInput::Release, || false),
+            LeapStep::Takeoff
+        ));
+        assert!(matches!(leap.phase, Phase::Flying(Flight { range: 240., .. })));
     }
 
     #[test]

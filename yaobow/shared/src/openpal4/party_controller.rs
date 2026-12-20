@@ -331,6 +331,10 @@ impl IComponentImpl for Pal4PartyController {
         let step = speed * dt;
         let resolved =
             game.resolve_movement_step(leader, from, Vec3::new(step * fx, 0., step * fz));
+        if game.take_leap_preview_hide(leader) {
+            game.leaps[leader].borrow_mut().hide_preview();
+            self.update_leap_marker(None, 0.);
+        }
         let mut accepted = [cx, cy, cz];
         if moving {
             let target = Vec3::add(&from, &resolved);

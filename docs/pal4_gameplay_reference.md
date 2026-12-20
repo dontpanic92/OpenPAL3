@@ -4824,6 +4824,13 @@ Removing a volume does not synthesize exit. The state is exposed as
 `leap_zone_contact` for contact replays; it does not report whether the
 leader has taken off.
 
+On class-2 exit, `0x00422f19` closes the meter and removes its world
+marker but does not clear the prepared-release flag at `+0x74` or the
+selected tier at `+0x50/+0x54`. The tier-selection block also skips
+resampling when the meter is hidden. OpenPAL4 keeps that preparation
+separate from the visible charge, so an outside release cannot launch
+unless admission is restored while the input pulse is still live.
+
 In a live M03/1 replay the latch was clear at `(1576,-23,2400)`,
 set at `(1576,-23,2205)` and `(1579,-22,2203)`, and cleared on return
 to the outside point. No scene script started. This isolates contact
