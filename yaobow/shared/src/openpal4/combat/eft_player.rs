@@ -5819,6 +5819,8 @@ fn strip_cull_mode(spec: &EftStrip) -> CullMode {
     }
 }
 
+pub(in crate::openpal4) const PARTICLE_PASS: u8 = 9;
+
 fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
     const THUNDER_PASS: u8 = 2;
     const BILLBOARD_PASS: u8 = 3;
@@ -5827,7 +5829,6 @@ fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
     const STRIP_PASS: u8 = 6;
     const CYLINDER_PASS: u8 = 7;
     const DYNAMIC_STRIP_PASS: u8 = 8;
-    const PARTICLE_PASS: u8 = 9;
     const FINAL_PASS: u8 = u8::MAX;
     let (ordinary, render_last) = match kind {
         EftObjectKind::Thunder(_) => (THUNDER_PASS, false),
@@ -5950,7 +5951,11 @@ fn register_source(
     if let Some(pass) = eft_draw_pass(kind)
         && let Some(rendering) = quad.and_then(|entity| entity.get_rendering_component())
     {
-        register_eft_draws(&rendering, pass, 0..1, next_draw_order);
+        if pass == PARTICLE_PASS {
+            rendering.set_transparent_order(0, (pass, particle_order));
+        } else {
+            register_eft_draws(&rendering, pass, 0..1, next_draw_order);
+        }
     }
     if let Some(entity) = clump {
         set_clump_draw_order(entity, take_eft_draw_order(next_draw_order));
@@ -15815,6 +15820,7 @@ mod tests {
         let loader = sequence_atlas_fixture_loader();
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
+        player.next_particle_order.set(20);
         let origin = Vec3::new(0.0, 0.0, 0.0);
         let instance = player
             .build_instance(
@@ -15891,11 +15897,17 @@ mod tests {
             .collect::<Vec<_>>();
         order.sort_unstable();
         assert_eq!(
-            order
-                .into_iter()
-                .map(|(_, registration)| registration)
-                .collect::<Vec<_>>(),
-            [7, 6, 5, 4, 3, 2, 1, 0]
+            order,
+            [
+                (2, 6),
+                (3, 5),
+                (4, 4),
+                (5, 3),
+                (6, 2),
+                (7, 1),
+                (8, 0),
+                (9, 20)
+            ]
         );
     }
 

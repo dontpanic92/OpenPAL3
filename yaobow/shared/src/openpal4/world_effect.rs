@@ -26,7 +26,7 @@ use radiance::{
 
 use super::{
     asset_loader::AssetLoader,
-    combat::eft_player::effect_within_clip,
+    combat::eft_player::{PARTICLE_PASS, effect_within_clip},
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot, ReleasedEffectRoots},
     effect_cylinder::CylinderDefinition,
     effect_dust_tasks::{DustTaskObjects, DustTaskPlan, DustTaskRuntime},
@@ -661,6 +661,16 @@ fn restore_particles(key: &str, root: Option<ReleasedEffectRoot>, slots: &mut [P
 }
 
 impl ParticleSlot {
+    fn register_draws(slots: &[Self], sequence: &Cell<u64>) {
+        for slot in slots {
+            let order = sequence.get();
+            sequence.set(order + 1);
+            if let Some(rendering) = slot.entity.get_rendering_component() {
+                rendering.set_transparent_order(0, (PARTICLE_PASS, order));
+            }
+        }
+    }
+
     fn new(
         name: String,
         definition: &ParticleDefinition,
@@ -1678,6 +1688,21 @@ impl ObjectEffect {
             sequence.set(self.playback_order + 1);
         }
         self.set_active(scene, owner, active);
+        if active {
+            match &self.kind {
+                EffectKind::Dust(host) => {
+                    if let Some(instance) = &host.active {
+                        ParticleSlot::register_draws(&instance.objects.particles, sequence);
+                    }
+                }
+                EffectKind::Wall(host) => {
+                    if let Some(instance) = &host.active {
+                        ParticleSlot::register_draws(&instance.particles, sequence);
+                    }
+                }
+                EffectKind::Strip(_) | EffectKind::Generic(_) => {}
+            }
+        }
     }
 
     fn set_active(&mut self, scene: &ComRc<IScene>, owner: &ComRc<IEntity>, active: bool) {
@@ -2997,7 +3022,25 @@ pub(super) mod tests {
 
         let scene = CoreScene::create();
         let owner = CoreEntity::create("wallA".into(), true);
-        effect.set_active(&scene, &owner, true);
+        let sequence = Cell::new(0);
+        let draw_order = |entity: &ComRc<IEntity>| {
+            entity
+                .get_rendering_component()
+                .unwrap()
+                .transparent_order(0)
+        };
+        effect.set_scene_active(&scene, &owner, true, &sequence);
+        assert_eq!(
+            effect
+                .wall()
+                .active
+                .as_ref()
+                .unwrap()
+                .particles
+                .each_ref()
+                .map(|slot| draw_order(&slot.entity)),
+            [1, 2, 3].map(|order| Some((PARTICLE_PASS, order)))
+        );
         assert!(
             effect
                 .wall()
@@ -3171,8 +3214,13 @@ pub(super) mod tests {
         );
 
         // A replay cannot recycle a root that has not passed the retirement poll yet.
-        effect.set_active(&scene, &owner, true);
+        effect.set_scene_active(&scene, &owner, true, &sequence);
         assert_eq!(factory.0.borrow().len(), 6);
+        assert_eq!(draw_order(&entities[0]), Some((PARTICLE_PASS, 1)));
+        assert_eq!(
+            draw_order(&effect.wall().active.as_ref().unwrap().particles[0].entity),
+            Some((PARTICLE_PASS, 5))
+        );
         let cache = effect.released_roots.clone();
         let effect_cell = RefCell::new(effect);
         let before_poll = *random.state();
@@ -3197,7 +3245,7 @@ pub(super) mod tests {
         assert!(entities.iter().all(|e| !e.visible() && !e.enabled()));
 
         effect.set_active(&scene, &owner, false);
-        effect.set_active(&scene, &owner, true);
+        effect.set_scene_active(&scene, &owner, true, &sequence);
         assert_eq!(factory.0.borrow().len(), 6);
         assert_eq!(
             effect.wall().active.as_ref().unwrap().particles[0]
@@ -3205,6 +3253,7 @@ pub(super) mod tests {
                 .name(),
             entities[0].name()
         );
+        assert_eq!(draw_order(&entities[0]), Some((PARTICLE_PASS, 9)));
         let still_draining = effect.wall().draining[0].0.particles[0].entity.clone();
         drop(effect);
         assert!(!still_draining.visible() && !still_draining.enabled());

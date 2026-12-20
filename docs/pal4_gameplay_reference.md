@@ -11812,7 +11812,10 @@ consume the shared CRT stream. A scene-wide registration sequence merges
 attached root scans by creation order and bounded GOB particle batches
 with general emitters by append order,
 including general nested emitters that re-register after startup. Bounded
-detached retirement now polls after attached root updates and before
+standard particle draws also use this sequence in the regular particle
+pass, instead of falling back to ordinary scene transparency. Detached
+tails keep their original keys; a released emitter gets a new key when
+re-registered. Bounded detached retirement polls after attached root updates and before
 nested tasks or object updates; the native pointer-keyed iteration
 order across all detached roots is not reproduced.
 The stock M07/4 regression exercises the shared frame with `H_165`,
