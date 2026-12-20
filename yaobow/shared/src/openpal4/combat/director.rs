@@ -851,6 +851,20 @@ impl Pal4BattleDirector {
             .finish_battle(outcome, settlement, self.source_monster_names.clone());
     }
 
+    fn release_battle_resources(&self) {
+        self.loader.crt_random().set_seed_override(None);
+        self.stop_bgm();
+        if let Some(mut src) = self.encounter_source.borrow_mut().take() {
+            src.stop();
+        }
+        if let Some(mut presentation) = self.presentation.borrow_mut().take() {
+            presentation.eft_player.release_group();
+        }
+        if self.pushed_scene.replace(false) {
+            let _ = self.scene_manager.pop_scene();
+        }
+    }
+
     fn enter_battle(&self) {
         self.entry_prompt.borrow_mut().take();
         self.phase.set(BattleDirectorPhase::Fighting);
@@ -1080,6 +1094,10 @@ impl IDirectorImpl for Pal4BattleDirector {
                 None
             }
             BattleDirectorPhase::Done => {
+                if !self.finished_notified.get() {
+                    // Phase 7 cleans up before close_system publishes the result.
+                    self.release_battle_resources();
+                }
                 self.notify_session_finished();
                 let is_game_over = {
                     let sim = self.sim.borrow();
@@ -1098,16 +1116,8 @@ impl IDirectorImpl for Pal4BattleDirector {
     }
 
     fn deactivate(&self) {
-        self.loader.crt_random().set_seed_override(None);
-        self.stop_bgm();
-        if let Some(mut src) = self.encounter_source.borrow_mut().take() {
-            src.stop();
-        }
-        if let Some(mut presentation) = self.presentation.borrow_mut().take() {
-            presentation.eft_player.release_group();
-        }
-        if self.pushed_scene.replace(false) {
-            let _ = self.scene_manager.pop_scene();
+        if !self.finished_notified.get() {
+            self.release_battle_resources();
         }
     }
 }
@@ -1392,13 +1402,14 @@ mod tests {
         use radiance::audio::SoftwareAudioEngine;
         use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 
-        for (option, param, answer, expected_manual) in [
-            (0, None, None, true),
-            (1, Some(false), None, true),
-            (2, Some(true), None, true),
-            (1, None, None, false),
-            (2, None, Some(Key::Escape), true),
-            (2, None, Some(Key::Enter), false),
+        for (option, param, answer, forced_outcome, expected_manual) in [
+            (0, None, None, None, true),
+            (1, Some(false), None, None, true),
+            (2, Some(true), None, None, true),
+            (1, None, None, Some(BattleOutcome::Defeat), false),
+            (1, None, None, Some(BattleOutcome::Victory), false),
+            (2, None, Some(Key::Escape), None, true),
+            (2, None, Some(Key::Enter), None, false),
         ] {
             let loader = battle_entry_fixture_loader();
             let field = Rc::new(RefCell::new(Pal4Scene::new_empty()));
@@ -1506,16 +1517,31 @@ mod tests {
                     assert_eq!(battle.sim().outcome(), BattleOutcome::Fled);
                     assert_eq!(field_bgm_pauses.get(), 1);
                     assert!(battle.bgm_source.borrow().is_some());
-                } else {
-                    battle.sim_mut().phase = BattlePhase::Ended(BattleOutcome::Defeat);
+                } else if let Some(outcome) = forced_outcome {
+                    battle.sim_mut().phase = BattlePhase::Ended(outcome);
                     assert!(battle.update(0.0).is_none());
-                    assert_eq!(battle.phase(), BattleDirectorPhase::GameOverScreen);
                     assert_eq!(field_bgm_pauses.get(), 1);
                     assert!(battle.bgm_source.borrow().is_some());
-                    assert!(battle.update(GAME_OVER_SCREEN_DURATION).is_none());
+                    assert_eq!(session.borrow().combat_generation(), 0);
+                    if outcome == BattleOutcome::Victory {
+                        assert_eq!(battle.phase(), BattleDirectorPhase::Ending);
+                        assert_eq!(
+                            battle.settlement.borrow().as_ref().unwrap().grade,
+                            super::super::settlement::CombatGrade::Fourth
+                        );
+                        assert!(battle.update(3.0).is_none());
+                        assert_eq!(battle.phase(), BattleDirectorPhase::Ending);
+                        assert_eq!(session.borrow().combat_generation(), 0);
+                        battle.dismiss_ending();
+                    } else {
+                        assert_eq!(battle.phase(), BattleDirectorPhase::GameOverScreen);
+                        assert!(battle.update(GAME_OVER_SCREEN_DURATION).is_none());
+                    }
                 }
                 assert!(battle.update(0.0).is_some());
                 assert_eq!(session.borrow().combat_generation(), 1);
+                assert!(battle.bgm_source.borrow().is_none());
+                assert!(battle.encounter_source.borrow().is_none());
             }
             assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
             battle.deactivate();
@@ -1527,7 +1553,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 database and H_190.eft; set PAL4_ASSET_ROOT"]
-    fn leaving_settlement_keeps_effects_for_group_teardown() {
+    fn closing_settlement_releases_the_group_before_adventure_return() {
         let loader = battle_entry_fixture_loader();
         for outcome in [BattleOutcome::Victory, BattleOutcome::Defeat] {
             let session = Rc::new(RefCell::new(Pal4Session::new()));
@@ -1581,11 +1607,19 @@ mod tests {
                 }
                 battle.dismiss_ending();
             }
+            assert!(!returned_root(), "dismissal does not release the group");
+            assert_eq!(session.borrow().combat_generation(), 0);
             assert!(battle.update(0.1).is_some());
             assert_eq!(session.borrow().combat_generation(), 1);
-            assert!(!returned_root(), "the close frame must not tick EFT");
+            assert!(returned_root(), "the close frame releases the battle group");
+            assert!(battle.presentation.borrow().is_none());
+            assert!(battle.update(0.1).is_some());
+            assert_eq!(session.borrow().combat_generation(), 1);
             battle.deactivate();
-            assert!(returned_root(), "teardown releases the remaining effect");
+            assert!(
+                !returned_root(),
+                "deactivation must not return the same root twice"
+            );
         }
     }
 

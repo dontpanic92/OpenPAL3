@@ -11493,7 +11493,8 @@ it never enters the EFT updater, and `0x00575490` does not draw the
 battle group for phase 7. Yaobow likewise skips its presentation tick
 when settlement has already been dismissed. The `H_190` fixture checks
 that a due root can retire during settlement but remains group-owned
-on the close frame and is released at teardown.
+after dismissal until the close update. That update releases the
+battle group before publishing the result to the adventure session.
 After a defeat leaves settlement, the separate `CombatOver` state draws
 only the Game Over image and advances its fade timer
 (`0x0058a520`, `0x0058a590` in both builds). Yaobow stops advancing and
@@ -11671,6 +11672,11 @@ enters phase 6 and takes a distinct result-1 settlement branch; other
 results schedule `0x005756b0` (`0x00579ddd..0x00579e4a`). That callback
 restores roster state, sets phase 7 and the result (`0x00574920`),
 runs cleanup, and emits `close_system`.
+The result-1 branch builds settlement data and calls `0x00575970`
+(`0x00579c34..0x00579d25`). Both local dumps redirect its body outside
+the dumped sections, so this call does not establish a distinct
+layout. Yaobow keeps the frozen field backdrop and Fourth-grade
+settlement until confirmation before closing and publishing the result.
 
 Yaobow applies the setting at story-to-battle handoff. Ask leaves the
 field scene active before either choice starts combat; an explicit
@@ -11693,9 +11699,8 @@ does not open the victory settlement.
 Automatic Battle uses the combat MT timeout and Fourth grade without
 changing the manual Quick Combat or in-battle auto switches. Ask uses
 the native `CommonDialog.xml` presenter when artwork is available and
-a text-and-button fallback otherwise. The automatic action and
-settlement paths still need comparison against the native pipelines
-and layout.
+a text-and-button fallback otherwise. The automatic settlement layout
+still needs rendered comparison with the original.
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap
