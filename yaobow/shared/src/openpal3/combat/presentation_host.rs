@@ -61,7 +61,7 @@ pub struct PresentationHostStep {
     pub escaped: bool,
     pub consumed_items: Vec<u32>,
     pub stolen_items: Vec<(u32, i32)>,
-    /// Item IDs whose stacks were stolen from the player by enemy attack `914`.
+    /// Item IDs whose stacks were stolen by enemy attack `914` or special item `28`.
     pub stolen_player_items: Vec<u32>,
     /// Native `0x4f2e1f -> 0x4f8fa0`: pending in-place boss transforms (`(slot, role_id)`).
     pub boss_transforms: Vec<(usize, u32)>,
@@ -3292,6 +3292,7 @@ impl BattlePresentationHost {
         if !super::battle::is_spirit_bead(item_report.item_id) {
             report.consumed_items.push(item_report.item_id);
         }
+        report.stolen_player_items.extend(item_report.stolen_player_items);
         if item_report.formations_shuffled {
             self.finish_lineup_moves_for_snap(report)?;
             self.arena.sync_party_formations(self.commands.battle());

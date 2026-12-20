@@ -159,6 +159,63 @@ fn skill_prerequisite_favor_cost_honors_title_exclusions_and_clamps() {
 }
 
 #[test]
+fn special_items_27_and_28_preserve_native_noop_and_inventory_theft() {
+    use crate::openpal3::states::inventory::InventoryState;
+    use fileformats::pal3::gdb::ItemDefinition;
+    let make = |id, use_kind| ItemDefinition {
+        id,
+        category: 1,
+        use_context: 1,
+        use_scope: 1,
+        use_kind,
+        amounts: [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ..Default::default()
+    };
+    let data = crate::openpal3::loaders::stats::test_data_with_items(&[
+        make(6001, 0),
+        make(6002, 27),
+        make(6003, 28),
+        ItemDefinition { id: 6004, category: 2, ..Default::default() },
+    ]);
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut caster = actor();
+        caster.vitals.current.hp = 500;
+        actors[0] = Some(caster);
+        actors[1] = Some(actor());
+        let mut battle = BattleState::new(actors, Opening::Normal, 7, 200);
+        battle.set_game(game);
+        let mut bag = InventoryState::default();
+        bag.add_stack(6004, 4);
+        bag.add_stack(6002, 1);
+        bag.add_stack(6003, 1);
+        bag.add_stack(6001, 3);
+        let before = *battle.rng();
+        let report = battle
+            .resolve_player_item(0, 6002, SpellTargets::Single(0), &mut bag, &data)
+            .unwrap();
+        assert!(report.stolen_player_items.is_empty());
+        assert_eq!(report.targets[0].hp_change, 10);
+        assert_eq!(*battle.rng(), before);
+        assert_eq!(battle.money(), 200);
+        let report = battle
+            .resolve_player_item(0, 6003, SpellTargets::Single(0), &mut bag, &data)
+            .unwrap();
+        assert_eq!(report.stolen_player_items, [6004]);
+        assert_eq!(bag.quantity(6004), if game == crate::GameType::PAL3A { 3 } else { 0 });
+        assert_eq!(bag.quantity(6001), 3);
+        assert_eq!(battle.rng().draws(), 3);
+        let mut empty = InventoryState::default();
+        empty.add_stack(6003, 1);
+        let report = battle
+            .resolve_player_item(0, 6003, SpellTargets::Single(0), &mut empty, &data)
+            .unwrap();
+        assert!(report.stolen_player_items.is_empty());
+        assert_eq!(battle.rng().draws(), 3);
+    }
+}
+
+#[test]
 fn combined_barrier_requirements_use_owned_statuses_without_guessing_unknown_conditions() {
     use fileformats::pal3::gdb::CombinedActionDefinition;
     let rule = CombinedActionDefinition {

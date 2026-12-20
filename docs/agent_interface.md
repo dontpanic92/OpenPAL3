@@ -2615,6 +2615,9 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   updating `report.escaped` and flee banner in `presentation_host.rs`),
   `use_kind == 25` (`0x4f2390` 32-swap shuffle of party five-element positions
   `1..=6` with arena sync), and `use_kind == 24 | 30` (`0x4f22b7` native no-op).
+  `use_kind == 27` is also a native no-op (the signed money range never yields
+  a positive deduction); `use_kind == 28` shares enemy attack `914`'s inventory
+  theft, including PAL3A's one-item removal and PAL3's stack removal.
 - Combined Actions (`合击`, IDs `501..=510`, command `0x10e`) are now wired end
   to end: `CombinedActionDefinition` decodes `name` (`+0x00..0x20`),
   `target_mode` (`+0x250`), and `amounts: [i16; 3]` (`+0x25e..0x264`).

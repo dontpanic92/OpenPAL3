@@ -516,6 +516,7 @@ pub struct ItemReport {
     pub flee_requested: bool,
     /// Native `0x4f1fa0(25)` (`0x4f2390`): item shuffled party five-element formation positions.
     pub formations_shuffled: bool,
+    pub stolen_player_items: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2440,7 +2441,7 @@ impl BattleState {
         }
         let item = data.item(item_id).ok_or(SpellError::UnknownSpell)?;
         if item.use_context & 1 == 0
-            || !matches!(item.use_kind, 0 | 1 | 2 | 24 | 25 | 30)
+            || !matches!(item.use_kind, 0 | 1 | 2 | 24 | 25 | 27 | 28 | 30)
             || !matches!((item.category, item.use_scope), (1, 1 | 2) | (2, 3 | 4))
         {
             return Err(SpellError::UnsupportedKind);
@@ -2542,6 +2543,7 @@ impl BattleState {
             targets: vec![],
             flee_requested: false,
             formations_shuffled: false,
+            stolen_player_items: vec![],
         };
         for target in selected {
             // Native `0x4f275e..0x4f2787`: item `0x1856` (`6230`) instantly kills a non-poisoned
@@ -2569,6 +2571,11 @@ impl BattleState {
                     poison_changed: false,
                 });
                 continue;
+            }
+            if item.use_kind == 28 && target < 5
+                && let Some(stolen) = self.steal_player_inventory_item(inventory, data)
+            {
+                report.stolen_player_items.push(stolen);
             }
             // Native `0x4f278e` / PAL3A `0x4e3806` (`ItemSpecAffect` -> `SpecAffect(source, target, item.use_kind)`),
             // executed before `ApplyConditions` (`0x4ef4a0`) and `ApplyResources` (`0x4eef20`).
@@ -3597,7 +3604,9 @@ impl BattleState {
                 }
                 false
             }
-            // `0` (normal) and `24 | 30` (native no-op).
+            // `0` (normal), `24 | 30` (native no-op), and `27` (money/200 -
+            // money/100 never yields a positive amount). `28` is handled at the
+            // item/normal-attack boundary because it needs the external inventory.
             _ => false,
         }
     }
@@ -4117,6 +4126,31 @@ impl BattleState {
         Ok(())
     }
 
+    /// Native PAL3 `0x4f2202` / PAL3A `0x4e37b7`: the count filters category
+    /// `0x0e`, but the selected index addresses the original inventory vector.
+    fn steal_player_inventory_item(
+        &mut self,
+        inventory: &mut crate::openpal3::states::inventory::InventoryState,
+        data: &StatsData,
+    ) -> Option<u32> {
+        let count = inventory
+            .stacks()
+            .iter()
+            .filter(|stack| data.item(stack.id).is_some_and(is_native_category_0e_item))
+            .count();
+        if count == 0 {
+            return None;
+        }
+        let index = (self.rng.next_u15() as usize) % count;
+        let item_id = inventory.stacks().get(index)?.id;
+        if self.game == crate::GameType::PAL3A {
+            inventory.remove_one(item_id);
+        } else {
+            inventory.remove_stack(item_id);
+        }
+        Some(item_id)
+    }
+
     /// Native `0x4f1cc0` (jump table `0x4f1f28`): enemy `normal_attack`
     /// (`901..=929`) on-hit procs after the mode-4 luck roll succeeds.
     fn apply_enemy_normal_attack_proc(
@@ -4174,23 +4208,7 @@ impl BattleState {
                 if target < 5
                     && let Some((inventory, data)) = steal_inventory
                 {
-                    let count = inventory
-                        .stacks()
-                        .iter()
-                        .filter(|stack| data.item(stack.id).is_some_and(is_native_category_0e_item))
-                        .count();
-                    if count > 0 {
-                        let idx = (self.rng.next_u15() as usize) % count;
-                        if let Some(item_id) = inventory.stacks().get(idx).map(|stack| stack.id) {
-                            if self.game == crate::GameType::PAL3A {
-                                // Native PAL3A `0x4e37f1..0x4e37f8`: removes quantity `1` (`[ebp - 8] = 1`).
-                                inventory.remove_one(item_id);
-                            } else {
-                                inventory.remove_stack(item_id);
-                            }
-                            return Some(item_id);
-                        }
-                    }
+                    return self.steal_player_inventory_item(inventory, data);
                 }
             }
             915 => {
