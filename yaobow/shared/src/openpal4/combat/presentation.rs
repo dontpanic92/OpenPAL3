@@ -633,6 +633,15 @@ struct AmfEftOwner {
     cast: Option<EftActionId>,
 }
 
+impl AmfEftOwner {
+    fn blocks_completion(self, effects: &EftCombatPlayer, casts: &[ActiveCast]) -> bool {
+        AmfEftSlot::any_registered(self.slots, effects)
+            || self
+                .cast
+                .is_some_and(|id| casts.iter().any(|cast| cast.id == id && !cast.latched))
+    }
+}
+
 struct AmfEftPlayback {
     owner: AmfEftOwner,
     descriptors: Option<AmdFile>,
@@ -2321,13 +2330,7 @@ impl CombatPresentation {
                         if lunge.phase_elapsed >= lunge.hold_duration
                             && !actor.amf_animation_playing()
                             && lunge.amf_owner.is_none_or(|owner| {
-                                !AmfEftSlot::any_registered(owner.slots, &self.eft_player)
-                                    && owner.cast.is_none_or(|id| {
-                                        self.active_casts
-                                            .iter()
-                                            .find(|cast| cast.id == id)
-                                            .is_none_or(|cast| cast.latched)
-                                    })
+                                !owner.blocks_completion(&self.eft_player, &self.active_casts)
                             })
                         {
                             if lunge.instant || lunge.run_duration <= 0.001 {
@@ -2391,7 +2394,15 @@ impl CombatPresentation {
 
             if actor.action_recover_timer > 0.0 {
                 actor.action_recover_timer -= dt;
-                if actor.action_recover_timer <= 0.0 && actor.amf_animation_playing() {
+                let owner = actor.amf_efts.as_ref().map(|playback| playback.owner);
+                if actor.action_recover_timer <= 0.0
+                    && (actor.amf_animation_playing()
+                        || (!actor.dead
+                            && !actor.fled
+                            && owner.is_some_and(|owner| {
+                                owner.blocks_completion(&self.eft_player, &self.active_casts)
+                            })))
+                {
                     actor.action_recover_timer = f32::EPSILON;
                 }
                 if actor.action_recover_timer <= 0.0 && !actor.dead && !actor.fled {
@@ -6475,6 +6486,35 @@ mod tests {
                     roots,
                     "stop retains its drain"
                 );
+                let slot = AmfEftSlot {
+                    action: owner.slots,
+                    index: 4,
+                };
+                pres.actors[&0]
+                    .entity
+                    .inner::<CoreEntity>()
+                    .publish_animation_before_scene(10.0);
+                pres.update(0.0, false, &sim);
+                for index in 0..5 {
+                    pres.dispatch_amf_eft(AmfEftSlot { index, ..slot }, AmfEftCue::Stop);
+                }
+                assert!(pres.dispatch_amf_eft(
+                    slot,
+                    AmfEftCue::Play {
+                        effect_name: "H_TH04.2".into(),
+                        bind: "hook_ef_pos".into(),
+                        caster: 0,
+                        action: None,
+                    }
+                ));
+                let actor = pres.actors.get_mut(&0).unwrap();
+                assert!(!actor.amf_animation_playing());
+                actor.action_recover_timer = f32::EPSILON;
+                pres.update(0.001, false, &sim);
+                assert_eq!(pres.actors[&0].last_clip, "T01");
+                pres.dispatch_amf_eft(slot, AmfEftCue::Stop);
+                pres.update(0.001, false, &sim);
+                assert_eq!(pres.actors[&0].last_clip, "Z01");
             }
             assert!(!pres.eft_player.has_tag(&tag));
         }

@@ -8824,7 +8824,9 @@ AttackActionTask uses the base five-slot completion predicate
 (`0x00846a0c` → `0x005566d0`). Yaobow retains the action owner through
 the melee hold so run-back also waits for those registrations. A
 stunt additionally waits for its cast latch; unrelated action slots
-and detached tails do not hold the return movement.
+and detached tails do not hold the return movement. Idle recovery
+likewise waits for the current action's registered slots and cast
+latch rather than replacing its pose while either is still pending.
 
 The numbered attachment handler has two placement branches.
 `hook_ef_pos` copies the actor's current position and rotation
