@@ -5949,8 +5949,12 @@ stores a shorter radius without publishing a new transform in this
 update (`0x005e9e90` calls the optimizer last). In the shortened branch,
 the final radius is published by a pose rebuild.
 
-The four probes run parallel to the camera axis, starting at ±14.96
-along camera up and right from the aim point. The closest segment hit is
+The four probes run parallel to the camera axis, starting 14.96 units
+from the aim point in up, down, left, right order (`0x005e9640`).
+The world-hit scan (`0x005e9930`) keeps the first hit on an equal segment
+fraction. A native probe with only the world query substituted selected
+the left hit at equal depth, then the right hit when it was closer.
+The closest segment hit is
 converted to distance from the unoffset aim point, floored at 19, and
 cached together with its world-space point. The conversion calls the
 same lookup-based vector length as GOB interaction (`0x005e9a93` →

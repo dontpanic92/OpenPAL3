@@ -262,8 +262,8 @@ impl FollowCameraCollision {
         for axis in [
             axes.up,
             Vec3::scalar_mul(-1., &axes.up),
-            axes.right,
             Vec3::scalar_mul(-1., &axes.right),
+            axes.right,
         ] {
             let start = Vec3::add(&axes.target, &Vec3::scalar_mul(PROBE_OFFSET, &axis));
             if let Some(distance) = geometry.cast(start, axes.away, trial)
@@ -448,5 +448,24 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn tied_side_probes_cache_the_left_hit_for_recovery() {
+        let mut state = FollowCameraCollision::default();
+        let mut axes = axes();
+        let mut obstacles = panel(Vec3::new(-PROBE_OFFSET, 0., 40.));
+        obstacles
+            .meshes
+            .extend(panel(Vec3::new(PROBE_OFFSET, 0., 40.)).meshes);
+        assert_eq!(state.update(&obstacles, &axes, (0, 100.), true, 0.1), 100.);
+
+        axes.target.x = -2.;
+        let clear = CameraCollision::default();
+        let shortened = f32::from_bits(0x422a_d257);
+        assert_eq!(state.update(&clear, &axes, (0, 100.), true, 0.1), shortened);
+
+        axes.target.x = 2.;
+        assert!(state.update(&clear, &axes, (0, 100.), true, 0.1) > shortened);
     }
 }
