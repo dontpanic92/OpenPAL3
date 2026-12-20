@@ -877,6 +877,8 @@ impl Pal4SceneLoader {
         // registry — the game keeps no parallel Vec.
         let world_com = scene.collision_world();
         let world = world_com.inner::<CollisionWorldComponent>();
+        let game_context = Pal4GameContext::create(scene.clone());
+        let game = game_context.inner::<Pal4GameContext>();
         for (i, event) in events.events.iter().enumerate() {
             let trigger = event
                 .vertices
@@ -899,11 +901,11 @@ impl Pal4SceneLoader {
                 }
             }
 
-            if event.vertex_count != 8 && event.vertex_count != 4 {
-                continue;
+            if event.ignores_static_walls() {
+                game.attach_wall_bypass(trigger);
+            } else if event.vertex_count == 8 || event.vertex_count == 4 {
+                world.attach_segment_trigger(trigger, i as i64, String::new());
             }
-
-            world.attach_segment_trigger(trigger, i as i64, String::new());
         }
 
         let diameters = ["101", "103", "106", "105"]
@@ -914,10 +916,7 @@ impl Pal4SceneLoader {
         {
             log::warn!("PAL4 party movement requires positive actor diameters: {diameters:?}");
         }
-        let game_context = Pal4GameContext::create(scene.clone());
-        game_context
-            .inner::<Pal4GameContext>()
-            .set_player_diameters(diameters);
+        game.set_player_diameters(diameters);
 
         let actor_controller = if self.actor_controller_factory.is_some() {
             let input_service = InputService::create(self.input.clone());

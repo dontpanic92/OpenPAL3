@@ -18,6 +18,8 @@ use radiance::utils::ray_casting::RayCaster;
 use super::comdef::{IPal4GameContext, IPal4GameContextImpl};
 use super::platforms::{GROUND_HANDOFF_HEIGHT, PlatformRide, ground_hit};
 
+const MOVEMENT_PROBE_RADIUS: f32 = 18.;
+
 pub struct Pal4GameContext {
     current_leader: Rc<Cell<usize>>,
     session: RefCell<Weak<RefCell<super::session::Pal4Session>>>,
@@ -27,6 +29,9 @@ pub struct Pal4GameContext {
     scene: ComRc<IScene>,
     player_diameters: Cell<[f32; 4]>,
     platform_rider: Rc<RefCell<Option<PlatformRide>>>,
+    wall_bypass: RefCell<RayCaster>,
+    wall_bypass_contacts: RefCell<Vec<bool>>,
+    ignore_static_walls: Cell<bool>,
 }
 
 ComObject_Pal4GameContext!(super::Pal4GameContext);
@@ -39,6 +44,9 @@ impl Pal4GameContext {
             scene,
             player_diameters: Cell::new([0.; 4]),
             platform_rider: Rc::new(RefCell::new(None)),
+            wall_bypass: RefCell::new(RayCaster::new()),
+            wall_bypass_contacts: RefCell::new(Vec::new()),
+            ignore_static_walls: Cell::new(false),
         })
     }
 
@@ -54,12 +62,57 @@ impl Pal4GameContext {
         self.platform_rider.clone()
     }
 
+    pub(super) fn attach_wall_bypass(&self, vertices: Vec<Vec3>) {
+        if vertices.len() < 3 {
+            log::warn!("PAL4 wall-bypass EVF polygon has fewer than three vertices");
+            return;
+        }
+        // Native EVF polygons alternate ears from the two ends of the perimeter.
+        let (mut low, mut high) = (0, vertices.len() as u32 - 1);
+        let mut indices = Vec::with_capacity((vertices.len() - 2) * 3);
+        while high - low > 1 {
+            indices.extend([low, low + 1, high]);
+            low += 1;
+            if high - low > 1 {
+                indices.extend([high, low, high - 1]);
+                high -= 1;
+            }
+        }
+        self.wall_bypass.borrow_mut().add_mesh(vertices, indices);
+        self.wall_bypass_contacts.borrow_mut().push(false);
+    }
+
+    fn update_wall_bypass(&self, from: Vec3, step: Vec3, diameter: f32) {
+        let centers = movement_probe_centers(from, diameter);
+        let feet_ray = Vec3::new(0., -2.5 * MOVEMENT_PROBE_RADIUS, 0.);
+        let ends = centers.map(|center| Vec3::add(&center, &step));
+        for (region, was_contacting) in self
+            .wall_bypass
+            .borrow()
+            .meshes()
+            .zip(self.wall_bypass_contacts.borrow_mut().iter_mut())
+        {
+            let contacting = ends
+                .iter()
+                .any(|end| region.sphere_contact(end, MOVEMENT_PROBE_RADIUS).is_some())
+                || region
+                    .cast_ray(&centers[0], &feet_ray)
+                    .is_some_and(|t| t <= 1.);
+            // All class-3 callbacks write the same flag, in registration order.
+            if contacting || *was_contacting {
+                self.ignore_static_walls.set(contacting);
+            }
+            *was_contacting = contacting;
+        }
+    }
+
     pub(super) fn resolve_movement_step(&self, leader: usize, from: Vec3, step: Vec3) -> Vec3 {
         const TRIGGER_HEIGHT: f32 = 10.;
         let diameter = self.player_diameters.get()[leader];
         let world = self.scene.collision_world();
         let world = world.inner::<CollisionWorldComponent>();
-        let (resolved, wall_responded) = if diameter.is_finite() && diameter > 0. {
+        let valid_diameter = diameter.is_finite() && diameter > 0.;
+        let (resolved, wall_responded) = if valid_diameter && !self.ignore_static_walls.get() {
             resolve_static_walls(&world.static_colliders(), from, step, diameter)
         } else {
             (step, false)
@@ -69,6 +122,9 @@ impl Pal4GameContext {
         if wall_responded {
             world.clear_fired_segment_trigger();
         } else {
+            if valid_diameter {
+                self.update_wall_bypass(from, resolved, diameter);
+            }
             let origin = Vec3::add(&from, &Vec3::new(0., TRIGGER_HEIGHT, 0.));
             world.evaluate_segment_triggers(&origin, &Vec3::add(&origin, &resolved));
         }
@@ -127,15 +183,18 @@ impl Pal4GameContext {
     }
 }
 
+fn movement_probe_centers(from: Vec3, diameter: f32) -> [Vec3; 2] {
+    [0.375, 0.625].map(|height| Vec3::add(&from, &Vec3::new(0., height * diameter, 0.)))
+}
+
 fn resolve_static_walls(walls: &RayCaster, from: Vec3, delta: Vec3, diameter: f32) -> (Vec3, bool) {
-    const RADIUS: f32 = 18.;
+    let radius = MOVEMENT_PROBE_RADIUS;
     if delta.norm2() == 0. {
         return (delta, false);
     }
     let mut resolved = delta;
     let mut separation = [Vec3::new(0., 0., 0.); 2];
-    let centers =
-        [0.375, 0.625].map(|height| Vec3::add(&from, &Vec3::new(0., height * diameter, 0.)));
+    let centers = movement_probe_centers(from, diameter);
     let mut contacted = false;
     for wall in walls.meshes() {
         // The direct test retains the original segment even if a prior atomic pushed it.
@@ -144,14 +203,14 @@ fn resolve_static_walls(walls: &RayCaster, from: Vec3, delta: Vec3, diameter: f3
         }
         for (center, accumulated) in centers.iter().zip(&mut separation) {
             let end = Vec3::add(center, &resolved);
-            if let Some(point) = wall.sphere_contact(&end, RADIUS) {
+            if let Some(point) = wall.sphere_contact(&end, radius) {
                 let offset = Vec3::sub(&end, &point);
                 let distance = offset.norm();
                 if distance > 0. {
                     *accumulated =
                         Vec3::add(accumulated, &Vec3::scalar_mul(1. / distance, &offset));
                     resolved =
-                        Vec3::add(&resolved, &Vec3::scalar_mul(RADIUS - distance, accumulated));
+                        Vec3::add(&resolved, &Vec3::scalar_mul(radius - distance, accumulated));
                     contacted = true;
                 }
             }
@@ -159,7 +218,7 @@ fn resolve_static_walls(walls: &RayCaster, from: Vec3, delta: Vec3, diameter: f3
     }
     let length = resolved.norm();
     if contacted && length > 0. {
-        let follow_up = Vec3::scalar_mul(1.5 * RADIUS / length, &resolved);
+        let follow_up = Vec3::scalar_mul(1.5 * radius / length, &resolved);
         if walls
             .cast_ray(&centers[0], &follow_up)
             .is_some_and(|t| t <= 1.)
@@ -305,6 +364,7 @@ mod tests {
     use super::*;
     use crate::openpal4::platforms::tests::UnrenderedFactory;
     use crate::openpal4::session::Pal4Session;
+    use radiance::comdef::IEntityExt;
     use radiance::scene::CoreScene;
     use std::rc::Rc;
 
@@ -382,6 +442,41 @@ mod tests {
 
         game.resolve_movement_step(0, Vec3::new(-24., 0., 30.), step);
         assert_eq!(world.fired_segment_trigger(), Some(7));
+    }
+
+    #[test]
+    fn wall_bypass_evf_uses_current_lower_probe_and_changes_the_next_wall_step() {
+        let scene = CoreScene::create();
+        let context = Pal4GameContext::create(scene.clone());
+        let game = context.inner::<Pal4GameContext>();
+        let world = scene.collision_world();
+        let world = world.inner::<CollisionWorldComponent>();
+        let wall = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
+        wall.transform()
+            .borrow_mut()
+            .scale_local(&Vec3::new(1., 30., 20.));
+        world.attach_collider(&wall);
+        game.attach_wall_bypass(vec![
+            Vec3::new(-40., 0.1, -3.),
+            Vec3::new(40., 0.1, -3.),
+            Vec3::new(40., 0.1, 3.),
+            Vec3::new(-40., 0.1, 3.),
+        ]);
+        let from = Vec3::new(-30., 0., 0.);
+        let cross = Vec3::new(60., 0., 0.);
+        let leave = Vec3::new(0., 0., 25.);
+        let outside = Vec3::add(&from, &leave);
+        game.set_player_diameters([128.; 4]);
+        game.resolve_movement_step(0, from, leave);
+        assert_eq!(game.resolve_movement_step(0, outside, cross).norm2(), 0.);
+
+        game.set_player_diameters([80.; 4]);
+        assert_eq!(game.resolve_movement_step(0, from, cross).norm2(), 0.);
+        // The earlier wall hit prevented the EVF from entering. A clear
+        // step off the polygon still enters via the pre-step vertical ray.
+        assert_eq!(game.resolve_movement_step(0, from, leave).z, leave.z);
+        assert_eq!(game.resolve_movement_step(0, outside, cross).x, cross.x);
+        assert_eq!(game.resolve_movement_step(0, from, cross).norm2(), 0.);
     }
 
     #[test]

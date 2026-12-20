@@ -20,7 +20,7 @@ pub struct EvfFile {
 pub struct EvfEvent {
     pub name: SizedString,
     pub unknown: u32,
-    pub unknown2: u32,
+    pub event_class: u32,
     pub unknown3: SizedString,
     pub function: EvfFunctionInfo,
 
@@ -32,6 +32,12 @@ pub struct EvfEvent {
     pub unknown4: u32,
     pub unknown5: u32,
     pub chunk: EvfClump,
+}
+
+impl EvfEvent {
+    pub fn ignores_static_walls(&self) -> bool {
+        self.event_class == 3
+    }
 }
 
 #[derive(Debug, BinRead, Serialize)]

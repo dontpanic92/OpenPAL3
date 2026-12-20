@@ -4748,11 +4748,29 @@ the later `0x005fe8f0` stage, which can dispatch a callback
 (`0x005fea74`, `0x005feaee`) before grounding. The dispatcher
 (`0x00428e10`) only reaches that stage if neither earlier stage responded.
 Yaobow likewise skips EVF evaluation for a static wall response, including
-a glancing response that still allows movement. Other atomic lists and
-the native EVF hit shapes and callback lifecycle remain separate.
+a glancing response that still allows movement. The other atomic lists and
+the behavior of ordinary scripted EVFs remain separate.
 With planar geometry results supplied to the original x86 routine, direct
 crossing and the follow-up hit both cancel the step, while a glancing
 `(12, 0, 20)` step resolves to `(6, 0, 20)` from 24 units off the wall.
+
+#### Platform-seam wall bypass
+
+The second word after an EVF entry's name selects its event class. The
+original registers class 3 with factory `0x005a8540` (`0x005b643c`).
+These non-blocking polygons include M17/2's `ignwall01`–`ignwall04`, at
+the docks of `trans01` and `trans02`. Their contact callback sets the
+navigation wall-bypass flag; a previously contacted polygon clears it on
+exit (`0x005a8500`, `0x005a8520`). The flag is read before the wall pass
+(`0x00428930`), so entering or exiting changes the *next* movement step.
+It affects only the static wall pass, not grounding or support selection.
+
+Yaobow uses the authored polygon and native class-3 probes: the two
+body spheres at the proposed pose, then a downward segment of 2.5 probe
+radii from the current lower sphere center (`0x005fea31`–`0x005feb1e`).
+Contact and exit are processed in event order, even when the subsequent
+ground query rejects the proposed pose. These regions do not dispatch
+script functions. Being a platform rider alone does not bypass walls.
 
 ### Mixed-yaw and longer sequential paths
 
