@@ -7793,18 +7793,15 @@ to texture pixel coordinates `px = (world_x - min_x) / scale`,
 `py = (world_z - min_z) / scale` (no Y-flip). The manager rejects positions
 outside the half-open texture bounds before truncating both coordinates
 toward zero (`0x0040de9d`–`0x0040df4b`, `0x0067441c`). The HUD crops a centered 1:1
-`176×176` viewport (`view_x = px - 88`, `view_y = py - 88`) with out-of-bounds
-margins left transparent and draws the `16×16` golden player arrow
+`176×176` viewport (`view_x = px - 88`, `view_y = py - 88`) against a black
+backdrop and draws the `16×16` golden player arrow
 (`gamedata/ui/minimapIcon/actor.png`) centered in `ImgMinimap`.
 
-`menu_state.rs` now parses `MiniMap.df` (`parse_minimap_df`), computes clipped
-destination/UV rects (`compute_minimap_viewport`), and exposes
-`IPal4MenuState::minimap_actor_icon()` and `minimap_viewport(field)`
-(`openpal4.idl`). `OpenPAL4Director::update` pushes `leader_pos()` into
-`menu_state.set_leader_world_pos(pos.x, pos.z)` each frame before `menu.tick()`,
-and `game_menu.p7` renders the cropped `ImgMinimap` viewport plus the centered
-`16×16` `actor.png` arrow (falling back to the full texture if `MiniMap.df` is
-absent).
+`OpenPAL4Director::update` passes the leader's X/Z to `Pal4MenuState` before
+the HUD tick. The menu state uploads only the cropped viewport on a texel
+or mode change, retains the previous crop for out-of-bounds coordinates,
+and falls back to the full texture if `MiniMap.df` is absent. `game_hud.rs`
+draws that sprite and the centered `actor.png` arrow in `ImgMinimap`.
 
 Minimap exploration is separate from the floor processor's RGB attribute
 table. On an in-bounds refresh the manager calls the reveal brush only in
@@ -7812,13 +7809,21 @@ exploration mode 2 (`0x0040df5e`–`0x0040df75`); its constructor defaults to
 that mode (`0x0040d97e`). `giSetMinimapExpmode(0)` selects mode 2 and
 `giSetMinimapExpmode(1)` selects mode 1; other arguments leave it unchanged
 (`0x005d3120`). The brush at `0x0040be50` preserves the authored
-RGB bytes and only raises alpha. It writes 254 to the center, reaches 253
+RGB bytes and updates only alpha. It writes 254 to the center, reaches 253
 through radius 20, and fades to zero at radius 30. A controlled retail
 raster run retained RGB `(17, 37, 77)` and produced alpha
 `254, 253, 253, 227, 126, 25, 0` at distances `0, 1, 20, 21, 25, 29, 30`.
 Updates accumulate by maximum alpha, clip to the image, and reject a
-center at the exact width or height. OpenPAL4 still uses its static map
-presentation; this trace does not implement mode switching or exploration.
+center at the exact width or height. OpenPAL4 applies that brush in
+exploration mode and displays the authored RGB without masking or revealing
+new texels in full-map mode. The layer-0 mask is kept per scene block during
+the active playthrough; loading a save clears it. Additional layers and
+save serialization of masks are not implemented.
+
+An isolated OpenPAL4 Q01/Q01 replay moved 40 texels between two points and
+returned to the start. The newly visited patch was black before the move
+and visible on return; the starting patch was still visible from the second
+position.
 
 Validation: 135/135 `shared --features pal4 openpal4::` tests (including
 `parse_minimap_df_and_compute_centered_and_clamped_viewports`), 3/3 real-asset

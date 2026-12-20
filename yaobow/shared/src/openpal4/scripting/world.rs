@@ -167,7 +167,8 @@ pub(super) fn close_weather(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4F
 }
 
 pub(super) fn set_minimap_expmode(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_exp_mode:i32);
+    as_params!(vm, mode: i32);
+    vm.vm_context.session().set_minimap_expmode(mode);
     Pal4FunctionState::Completed
 }
 

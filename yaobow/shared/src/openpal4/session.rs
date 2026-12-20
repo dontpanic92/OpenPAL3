@@ -208,6 +208,7 @@ pub struct Pal4SessionTransient {
     camera_pose_revision: Cell<u64>,
     /// Inverted so `Default` enables camera distance optimization (`giCameraSetDistOptEnable`).
     camera_dist_opt_disabled: Cell<bool>,
+    minimap_exploration_disabled: Cell<bool>,
 }
 
 /// One active PAL4 playthrough. Owns the serializable game progress and
@@ -217,9 +218,25 @@ pub struct Pal4Session {
     transient: Pal4SessionTransient,
     catalog: Option<Rc<GameplayCatalog>>,
     session_play_seconds: f64,
+    minimap_playthrough: u64,
 }
 
 impl Pal4Session {
+    pub(super) fn minimap_exploring(&self) -> bool {
+        !self.transient.minimap_exploration_disabled.get()
+    }
+
+    pub(super) fn set_minimap_expmode(&self, mode: i32) {
+        match mode {
+            0 | 1 => self.transient.minimap_exploration_disabled.set(mode == 1),
+            _ => {}
+        }
+    }
+
+    pub(super) fn minimap_playthrough(&self) -> u64 {
+        self.minimap_playthrough
+    }
+
     pub fn set_texture_cache(&self, cache: Rc<RefCell<ImguiTextureCache>>) {
         *self.transient.texture_cache.borrow_mut() = Some(cache);
     }
@@ -510,6 +527,7 @@ impl Pal4Session {
             transient: Pal4SessionTransient::default(),
             catalog: None,
             session_play_seconds: 0.0,
+            minimap_playthrough: 0,
         }
     }
 
@@ -520,6 +538,7 @@ impl Pal4Session {
             transient: Pal4SessionTransient::default(),
             catalog: None,
             session_play_seconds: 0.0,
+            minimap_playthrough: 0,
         }
     }
 
@@ -565,6 +584,7 @@ impl Pal4Session {
     /// an external [`Pal4PersistentState`]).
     pub fn replace_state(&mut self, state: Pal4PersistentState) {
         self.state = state;
+        self.minimap_playthrough = self.minimap_playthrough.wrapping_add(1);
         self.transient.camera_collide_override.set(None);
         self.reset_camera_obstruction();
     }
@@ -933,6 +953,7 @@ impl Pal4Session {
     /// lifetime — resetting it could re-fire a yielded continuation
     /// that already captured a higher baseline).
     fn reset_transient(&mut self) {
+        self.minimap_playthrough = self.minimap_playthrough.wrapping_add(1);
         let prev_gen = self.transient.deferred_load_generation.get();
         let prev_combat_gen = self.transient.combat_generation.get();
         let menu_host = self.transient.menu_host_available.get();
@@ -1034,6 +1055,24 @@ pub type Pal4SessionHandle = Rc<RefCell<Pal4Session>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimap_exploration_mode_ignores_invalid_values_and_resets_on_load() {
+        let mut session = Pal4Session::new();
+        let playthrough = session.minimap_playthrough();
+        assert!(session.minimap_exploring());
+        session.set_minimap_expmode(1);
+        session.set_minimap_expmode(-1);
+        assert!(!session.minimap_exploring());
+        session.set_minimap_expmode(0);
+        assert!(session.minimap_exploring());
+        assert_eq!(session.minimap_playthrough(), playthrough);
+
+        session.set_minimap_expmode(1);
+        session.restore_saved_state(session.state().clone());
+        assert!(session.minimap_exploring());
+        assert_ne!(session.minimap_playthrough(), playthrough);
+    }
 
     #[test]
     fn camera_modes_restore_authored_collision_defaults() {
