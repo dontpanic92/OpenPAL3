@@ -11471,6 +11471,9 @@ the same VFS path.
 The original only inserts the parsed definition after opening and
 reading succeed (`0x0062e57b`, `0x0062e5d8`, `0x0062e627`). A failed
 lookup no longer poisons subsequent explicit starts of that name.
+Case variants are filesystem lookup fallbacks only. Once a file has
+opened, a read or parse failure stops that start; it does not switch
+to another variant.
 This does not add retries to existing status/attachment owners.
 
 Native effect-group teardown (`0x0062f260` → `0x00630920`) returns

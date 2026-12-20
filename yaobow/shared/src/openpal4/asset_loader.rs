@@ -1,7 +1,7 @@
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
-    io::{BufReader, Cursor},
+    io::{BufReader, Cursor, Read},
     path::Path,
     rc::Rc,
 };
@@ -1177,14 +1177,19 @@ impl AssetLoader {
             ),
             format!("/gamedata/effect/Effect/script/{name}.EFT"),
         ];
-        for path in candidates {
-            if let Ok(bytes) = self.vfs.read_to_end(&path) {
-                if let Ok(eft) = fileformats::pal4::eft::EftFile::read(&bytes) {
-                    return Some(eft.decode());
-                }
+        let file = self.vfs.try_open_files(&candidates).ok()?;
+        let mut bytes = Vec::new();
+        if let Err(err) = BufReader::new(file).read_to_end(&mut bytes) {
+            log::warn!("Failed to read PAL4 effect {effect_name:?}: {err}");
+            return None;
+        }
+        match fileformats::pal4::eft::EftFile::read(&bytes) {
+            Ok(eft) => Some(eft.decode()),
+            Err(err) => {
+                log::warn!("Failed to parse PAL4 effect {effect_name:?}: {err}");
+                None
             }
         }
-        None
     }
 
     /// Try to load the optional `<block>_ltMap.cfg` — a 16-byte

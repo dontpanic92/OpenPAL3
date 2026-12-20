@@ -13415,10 +13415,12 @@ mod tests {
 
         let script = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect/script/TX2.eft");
+        let bytes = std::fs::read(script).unwrap();
         let mut valid = RamFs::new();
-        valid.touch("TX2.eft", std::fs::read(script).unwrap());
+        valid.touch("TX2.eft", bytes.clone());
         let mut malformed = RamFs::new();
         malformed.touch("TX2.eft", vec![0]);
+        malformed.touch("tx2.eft", bytes);
         let state = Rc::new(Cell::new(ScriptState::Missing));
         let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
             "/gamedata/effect/Effect/script",
