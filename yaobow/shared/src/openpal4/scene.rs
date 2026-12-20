@@ -1822,7 +1822,7 @@ impl Pal4Scene {
         actor.set_enabled(visible);
     }
 
-    pub(super) fn set_blended_actor_visible(&mut self, actor: &ComRc<IEntity>, visible: bool) {
+    pub(super) fn set_actor_visible_with_removal(&mut self, actor: &ComRc<IEntity>, visible: bool) {
         self.set_script_actor_visible(actor, visible);
         if let Some(monster) = self
             .field_monsters
@@ -1991,22 +1991,15 @@ impl Pal4Scene {
             .or_else(|| self.scene.find_entity_by_tag_and_name(TAG_MONSTER, name))
     }
 
-    pub fn set_monster_visible(&mut self, name: &str, visible: bool) {
-        if let Some(m) = self
-            .field_monsters
-            .iter_mut()
-            .find(|m| m.name.eq_ignore_ascii_case(name))
-        {
-            m.entity.set_visible(visible);
-            m.entity.set_enabled(visible);
-            if !visible {
-                m.ai_state = FieldMonsterAiState::Idle;
-            }
+    pub(super) fn set_script_monster_visible(&mut self, name: &str, visible: bool, reinsert: bool) {
+        let Some(actor) = self.get_monster(name) else {
             return;
-        }
-        if let Some(e) = self.get_npc(name) {
-            e.set_visible(visible);
-            e.set_enabled(visible);
+        };
+        if !visible || reinsert {
+            self.set_actor_visible_with_removal(&actor, visible);
+        } else {
+            actor.set_visible(true);
+            actor.set_enabled(true);
         }
     }
 
@@ -4028,6 +4021,19 @@ mod tests {
         scene.set_active_leader(2, 1, true);
         assert!(!group.player.borrow().has_tag(&left_tag));
         assert!(group.player.borrow().has_tag(&incoming_tag));
+
+        actor.add_tag(TAG_MONSTER);
+        for (visible, reinsert, retains_slot) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
+            scene.attach_script_hand_effect(&loader, &actor, "H_TL03.2", true);
+            scene.set_script_monster_visible(&actor.name(), visible, reinsert);
+            assert_eq!(actor.visible(), visible);
+            assert_eq!(actor.enabled(), visible);
+            assert_eq!(group.player.borrow().has_tag(&left_tag), retains_slot);
+        }
     }
 
     #[test]

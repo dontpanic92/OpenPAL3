@@ -14890,6 +14890,13 @@ animation selection is separate from the fade implementation.
 The generic monster attach/detach commands have no calls in the
 37 shipped CSB modules inspected.
 
+Despite its name, `giMonsterSetHide` inserts on a nonzero boolean
+byte and removes on zero (`0x005d47b8`–`0x005d4860`). Its insert
+path does not drain hands. `giMonsterSetVisible` removes in both
+branches and reinserts only on nonzero (`0x005d5209`, `0x005d5281`,
+`0x005d5291`), so both branches drain hands. Both commands resolve
+field monsters, not NPCs.
+
 ### Authored field GOB effect coverage
 
 `cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`

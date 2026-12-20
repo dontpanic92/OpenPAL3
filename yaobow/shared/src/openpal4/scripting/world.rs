@@ -227,12 +227,13 @@ pub(super) fn add_quest_complete_percentage(
 }
 
 pub(super) fn monster_set_hide(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, file_str: i32, hide_monster: i32);
+    as_params!(vm, file_str: i32, show_monster: i32);
     if let Some(name) = get_str(vm, file_str as usize) {
-        vm.vm_context
-            .scene
-            .borrow_mut()
-            .set_monster_visible(&name, hide_monster == 0);
+        vm.vm_context.scene.borrow_mut().set_script_monster_visible(
+            &name,
+            show_monster as u8 != 0,
+            false,
+        );
     }
     Pal4FunctionState::Completed
 }
@@ -332,10 +333,11 @@ pub(super) fn effect_stop_with_obj(_: &str, vm: &mut ScriptVm<Pal4VmContext>) ->
 pub(super) fn monster_set_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, monster_file_str: i32, visible_monster: i32);
     if let Some(name) = get_str(vm, monster_file_str as usize) {
-        vm.vm_context
-            .scene
-            .borrow_mut()
-            .set_monster_visible(&name, visible_monster != 0);
+        vm.vm_context.scene.borrow_mut().set_script_monster_visible(
+            &name,
+            visible_monster as u8 != 0,
+            true,
+        );
     }
     Pal4FunctionState::Completed
 }

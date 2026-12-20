@@ -260,7 +260,7 @@ impl ActorBlend {
 
     fn start(&mut self, scene: &mut Pal4Scene) {
         if self.visible {
-            scene.set_blended_actor_visible(&self.entity, true);
+            scene.set_actor_visible_with_removal(&self.entity, true);
         }
         self.publish_alpha(if self.visible { 0 } else { 255 });
     }
@@ -268,7 +268,7 @@ impl ActorBlend {
     fn finish(&mut self, scene: &mut Pal4Scene) {
         self.publish_alpha(255);
         if !self.visible {
-            scene.set_blended_actor_visible(&self.entity, false);
+            scene.set_actor_visible_with_removal(&self.entity, false);
         }
         self.completed.set(true);
     }
