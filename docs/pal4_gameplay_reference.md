@@ -8695,8 +8695,14 @@ registers one area root or a separate root per selected actor. An
 area root's `ATK` releases that cast's queued impacts; a per-target
 root releases only its target's. A magic miss no longer starts a
 physical lunge that would interrupt the cast. The simulation still
-resolves gameplay synchronously; the presentation uses a snapshot of
-the launch roster rather than re-running the native live iterator.
+resolves gameplay synchronously; the first launch keeps the pre-impact
+roster snapshot. Repeated per-target launches reevaluate the selected
+scope against the active roster, so a group repeat can include an
+entered reserve but a single-target repeat does not retarget it.
+Native admission uses `0x0052df90`, with the target-kind-5 exception
+(`0x00558d8f`, `0x00558ff7`, `0x0055ba8b`). Conceal is a separate
+impact check; it does not suppress root registration. This reevaluation
+does not replay gameplay or model mutations during the native iteration.
 Native single-target impact applies the attached skill through actor
 vtable slot `+0x108` (magic `0x005585d1`, stunt `0x0055b1d0`);
 the resulting resource notifications drive both recovery numbers through

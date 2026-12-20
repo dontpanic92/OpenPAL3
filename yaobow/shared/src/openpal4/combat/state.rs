@@ -872,6 +872,7 @@ pub enum CombatEvent {
         caster: CombatantId,
         magic_id: i32,
         mp_cost: i32,
+        target: CombatTarget,
         targets: Vec<CombatantId>,
     },
     MagicMissed {
@@ -887,6 +888,7 @@ pub enum CombatEvent {
         caster: CombatantId,
         stunt_id: i32,
         rage_cost: i32,
+        target: CombatTarget,
         targets: Vec<CombatantId>,
     },
     ItemUsed {

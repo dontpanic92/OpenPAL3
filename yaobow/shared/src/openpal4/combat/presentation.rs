@@ -30,7 +30,7 @@ use super::{
         EftActionId, EftActionOwner, EftCameraPose, EftCombatPlayer, EftNotification,
         EftParticleSprite, EftRootPlacement, WeaponBladeSockets,
     },
-    state::{CombatEvent, CombatSide, Combatant, CombatantId, StatusKind},
+    state::{CombatEvent, CombatSide, CombatTarget, Combatant, CombatantId, StatusKind},
 };
 use crate::{
     loaders::{
@@ -425,6 +425,7 @@ struct ActiveCast {
 struct CastLaunch {
     authored: Option<(String, String)>,
     targets: Vec<CombatantId>,
+    repeat_target: Option<(CombatTarget, i32)>,
     fallback: Vec<(String, String)>,
     first_launch_frames: BTreeMap<CombatantId, CastRootFrame>,
     launched: bool,
@@ -1459,6 +1460,7 @@ impl CombatPresentation {
                 CombatEvent::MagicCast {
                     caster,
                     magic_id,
+                    target,
                     targets,
                     ..
                 } => {
@@ -1498,6 +1500,10 @@ impl CombatPresentation {
                     self.push_vfx(*caster, VfxKind::ElementalRing, flash_rgba, 0.65, sim);
                     let mut launch = CastLaunch {
                         targets: targets.clone(),
+                        repeat_target: Some((
+                            *target,
+                            sim.gameplay.magics.get(magic_id).map_or(0, |m| m.target),
+                        )),
                         ..Default::default()
                     };
                     last_spell_target_ef = None;
@@ -1559,6 +1565,7 @@ impl CombatPresentation {
                 CombatEvent::StuntUsed {
                     caster,
                     stunt_id,
+                    target,
                     targets,
                     ..
                 } => {
@@ -1618,6 +1625,10 @@ impl CombatPresentation {
                     );
                     let mut launch = CastLaunch {
                         targets: targets.clone(),
+                        repeat_target: Some((
+                            *target,
+                            sim.gameplay.stunts.get(stunt_id).map_or(0, |s| s.target),
+                        )),
                         ..Default::default()
                     };
                     last_spell_target_ef = None;
@@ -2475,7 +2486,7 @@ impl CombatPresentation {
                 AmfEftEvent::Slot(slot, cue) => {
                     self.dispatch_amf_eft(slot, cue);
                 }
-                AmfEftEvent::Launch(action) => self.launch_cast(action),
+                AmfEftEvent::Launch(action) => self.launch_cast(action, sim),
             }
         }
         self.update_boss_aura_anchors();
@@ -2522,7 +2533,7 @@ impl CombatPresentation {
                             revived |= self.fire_hit_cue(cue, sim);
                         }
                     }
-                    Some(EftActionOwner::Attachment(action)) => self.launch_cast(action),
+                    Some(EftActionOwner::Attachment(action)) => self.launch_cast(action, sim),
                     None => {}
                 }
             } else if what.eq_ignore_ascii_case("ENDACT")
@@ -2672,7 +2683,7 @@ impl CombatPresentation {
         });
     }
 
-    fn launch_cast(&mut self, id: EftActionId) {
+    fn launch_cast(&mut self, id: EftActionId, sim: &BattleSimulation) {
         let Some(index) = self.active_casts.iter().position(|cast| cast.id == id) else {
             return;
         };
@@ -2696,7 +2707,18 @@ impl CombatPresentation {
                     &mut first_launch_frames,
                 )
             } else {
-                for &target in &launch.targets {
+                let current_targets;
+                let targets = if first_launch {
+                    &launch.targets
+                } else {
+                    current_targets = launch
+                        .repeat_target
+                        .map_or_else(Vec::new, |(target, kind)| {
+                            sim.cast_root_targets(caster, target, kind)
+                        });
+                    &current_targets
+                };
+                for &target in targets {
                     if !self.actors.contains_key(&target)
                         && !first_launch_frames.contains_key(&target)
                     {
@@ -6496,6 +6518,7 @@ mod tests {
                     caster: 0,
                     magic_id: 1,
                     mp_cost: 0,
+                    target: CombatTarget::SelfOnly,
                     targets: vec![0],
                 },
                 CombatEvent::CastTargetImpact {
@@ -6628,6 +6651,9 @@ mod tests {
             (0..=2)
                 .map(|id| {
                     let mut actor = Combatant::from_monster(id, id as usize, &def, 0.0);
+                    if id == 0 {
+                        actor.side = CombatSide::Player;
+                    }
                     actor.hp = 100;
                     actor.stats.max_hp = 100;
                     actor
@@ -6651,6 +6677,7 @@ mod tests {
             caster: 0,
             magic_id: 1,
             mp_cost: 0,
+            target: CombatTarget::AllEnemies,
             targets: vec![1, 2],
         }];
         assert!(sim.apply_damage(1, 100, Some(0), &mut events));
@@ -6680,7 +6707,7 @@ mod tests {
             .set_position(&Vec3::new(-17.0, 8.0, -63.0));
 
         let id = pres.active_casts[0].id;
-        pres.launch_cast(id);
+        pres.launch_cast(id, &sim);
         let frames = pres.eft_player.cast_root_frames(id);
         assert_eq!(frames.len(), 2);
         outgoing_frame.set_position(&Vec3::new(27.0, 2.0, -93.0));
@@ -6696,9 +6723,17 @@ mod tests {
             [frames[1][0][3], frames[1][1][3], frames[1][2][3]],
             [-17.0, 2.0, -63.0]
         );
-        pres.launch_cast(id);
+        sim.combatant_mut(2)
+            .unwrap()
+            .statuses
+            .push(super::super::state::ActiveStatus {
+                kind: StatusKind::Conceal,
+                remaining_turns: 1,
+                ..Default::default()
+            });
+        pres.launch_cast(id, &sim);
         let frames = pres.eft_player.cast_root_frames(id);
-        assert_eq!(frames.len(), 3);
+        assert_eq!(frames.len(), 4);
         assert_eq!(frames[2].floats(), frames[1].floats());
         assert!(!pres.active_casts[0].latched);
         assert!(
@@ -6719,7 +6754,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(targets, [1, 2, 2]);
+        assert_eq!(targets, [1, 2, 2, 3]);
     }
 
     #[test]
@@ -6754,7 +6789,13 @@ mod tests {
                 Rc::new(GameplayCatalog::default()),
                 Rc::new(catalog),
                 (0..3)
-                    .map(|id| Combatant::from_monster(id, id as usize, &def, 0.0))
+                    .map(|id| {
+                        let mut actor = Combatant::from_monster(id, id as usize, &def, 0.0);
+                        if id == 0 {
+                            actor.side = CombatSide::Player;
+                        }
+                        actor
+                    })
                     .collect(),
                 BattleConfig {
                     camera: Some("missing_test_intro".into()),
@@ -6784,6 +6825,7 @@ mod tests {
                         caster: 0,
                         magic_id: 1,
                         mp_cost: 0,
+                        target: CombatTarget::AllEnemies,
                         targets: vec![1, 2],
                     },
                     CombatEvent::MagicMissed {
@@ -6965,12 +7007,14 @@ mod tests {
                     caster: 0,
                     magic_id: 1,
                     mp_cost: 0,
+                    target: CombatTarget::SelfOnly,
                     targets: vec![0],
                 },
                 CombatEvent::StuntUsed {
                     caster: 0,
                     stunt_id: 2,
                     rage_cost: 0,
+                    target: CombatTarget::SelfOnly,
                     targets: vec![0],
                 },
             ] {
@@ -7362,6 +7406,7 @@ mod tests {
                     caster: 0,
                     magic_id: 1,
                     mp_cost: 0,
+                    target: CombatTarget::AllAllies,
                     targets: vec![1, 2],
                 },
                 CombatEvent::CastTargetImpact {
@@ -7418,6 +7463,7 @@ mod tests {
                     caster: 0,
                     magic_id: 1,
                     mp_cost: 0,
+                    target: CombatTarget::Single(1),
                     targets: vec![1],
                 },
                 CombatEvent::CastTargetImpact {
@@ -7442,6 +7488,7 @@ mod tests {
                 caster: 0,
                 magic_id: 1,
                 mp_cost: 0,
+                target: CombatTarget::Single(2),
                 targets: vec![2],
             },
             CombatEvent::CastTargetImpact {

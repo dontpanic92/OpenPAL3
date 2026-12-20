@@ -2071,6 +2071,7 @@ impl BattleSimulation {
             caster: caster_id,
             magic_id,
             mp_cost: magic.consumed_mp,
+            target,
             targets: self.cast_root_targets(caster_id, target, magic.target),
         });
 
@@ -2182,6 +2183,7 @@ impl BattleSimulation {
             caster: caster_id,
             stunt_id,
             rage_cost: stunt.consumed_rage,
+            target,
             targets: self.cast_root_targets(caster_id, target, stunt.target),
         });
 
@@ -2331,13 +2333,18 @@ impl BattleSimulation {
         }
     }
 
-    fn cast_root_targets(
+    pub(super) fn cast_root_targets(
         &self,
         caster: CombatantId,
         target: CombatTarget,
         target_kind: i32,
     ) -> Vec<CombatantId> {
-        if let CombatTarget::Single(id) = target {
+        let single = match target {
+            CombatTarget::Single(id) => Some(id),
+            CombatTarget::SelfOnly => Some(caster),
+            _ => None,
+        };
+        if let Some(id) = single {
             return self
                 .combatant(id)
                 .filter(|actor| !actor.fled && (actor.alive() || target_kind == 5))
