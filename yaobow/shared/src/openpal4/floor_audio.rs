@@ -10,7 +10,7 @@ use radiance::{
     math::{Mat44, Transform, Vec3},
 };
 
-use super::asset_loader::AssetLoader;
+use super::{asset_loader::AssetLoader, combat::eft_player::effect_rotation_snapshot};
 
 #[derive(Default)]
 pub(super) struct FloorSurface {
@@ -101,7 +101,13 @@ pub(super) struct FieldFootVisuals {
     obstacle_clock: ObstacleFootClock,
     scene_suppressed: bool,
     hooks: [Option<HookTransforms>; 4],
-    pending: Vec<(&'static str, Vec3)>,
+    pending: Vec<FieldFootVisual>,
+}
+
+pub(super) struct FieldFootVisual {
+    pub name: &'static str,
+    pub origin: Vec3,
+    pub rotation: Mat44,
 }
 
 impl FieldFootVisuals {
@@ -124,9 +130,11 @@ impl FieldFootVisuals {
         for transform in path {
             frame.multiply(transform.borrow().matrix());
         }
-        // Snapshot the hook before the next force or pose can move the actor.
-        self.pending
-            .push((effect, Transform::from_matrix(frame).position()));
+        self.pending.push(FieldFootVisual {
+            name: effect,
+            origin: Transform::from_matrix(frame).position(),
+            rotation: effect_rotation_snapshot(path[0].borrow().matrix()),
+        });
     }
 
     pub(super) fn submit_obstacle(&mut self, actor: usize, delta: f32, surface: &FloorSurface) {
@@ -135,7 +143,7 @@ impl FieldFootVisuals {
         }
     }
 
-    pub(super) fn take_pending(&mut self) -> Vec<(&'static str, Vec3)> {
+    pub(super) fn take_pending(&mut self) -> Vec<FieldFootVisual> {
         std::mem::take(&mut self.pending)
     }
 }
@@ -242,7 +250,7 @@ mod tests {
         visuals.submit_obstacle(0, 0.05, &surface);
         assert!(visuals.take_pending().is_empty());
         visuals.submit_obstacle(0, 0.06, &surface);
-        assert_eq!(visuals.take_pending()[0].0, "foot_2");
+        assert_eq!(visuals.take_pending()[0].name, "foot_2");
     }
 
     #[test]
@@ -370,8 +378,8 @@ mod tests {
             audio.mixer().render_stereo_f32(&mut pcm);
             let visuals = game.foot_visuals.borrow_mut().take_pending();
             assert_eq!(visuals.len(), 1, "{marker:?}");
-            assert_eq!(visuals[0].0, "foot_2");
-            assert!((visuals[0].1.x - position.x).abs() < 15.);
+            assert_eq!(visuals[0].name, "foot_2");
+            assert!((visuals[0].origin.x - position.x).abs() < 15.);
             assert!(
                 pcm.iter().any(|&sample| sample.abs() > 0.001),
                 "{expected_sound}"

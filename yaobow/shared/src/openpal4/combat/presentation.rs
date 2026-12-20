@@ -29,6 +29,7 @@ use super::{
     eft_player::{
         EftActionId, EftActionOwner, EftCameraPlayback, EftCameraPose, EftCombatPlayer,
         EftNotification, EftParticleSprite, EftRootPlacement, WeaponBladeSockets,
+        effect_rotation_snapshot,
     },
     state::{
         CombatEvent, CombatSide, CombatTarget, Combatant, CombatantId, PhysicalImpact, StatusKind,
@@ -600,22 +601,6 @@ struct WeaponEffect {
     tag: &'static str,
     name: String,
     started_revision: Option<u64>,
-}
-
-fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
-    // The native bind copies the model's rotation, not its scale.
-    let mut rotation = Mat44::new_identity();
-    for column in 0..3 {
-        let axis = Vec3::new(matrix[0][column], matrix[1][column], matrix[2][column]);
-        if axis.norm() <= f32::EPSILON {
-            return Mat44::new_identity();
-        }
-        let axis = Vec3::normalized(&axis);
-        rotation[0][column] = axis.x;
-        rotation[1][column] = axis.y;
-        rotation[2][column] = axis.z;
-    }
-    rotation
 }
 
 fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame> {

@@ -503,9 +503,15 @@ impl Pal4VmContext {
             let effects = self
                 .field_foot_effects
                 .get_or_insert_with(|| EftCombatPlayer::new_field(scene.scene.clone()));
-            for (name, origin) in requests {
-                if !effects.play_non_blocking(name, origin, origin, &scene.scene, &self.loader) {
-                    log::warn!("PAL4 field foot effect {name} could not be loaded");
+            for request in requests {
+                if !effects.play_field_foot_effect(
+                    request.name,
+                    request.origin,
+                    request.rotation,
+                    &scene.scene,
+                    &self.loader,
+                ) {
+                    log::warn!("PAL4 field foot effect {} could not be loaded", request.name);
                 }
             }
         }

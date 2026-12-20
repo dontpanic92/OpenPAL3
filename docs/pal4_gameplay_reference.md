@@ -4239,11 +4239,12 @@ submitting in the same update. The consumers of the separate alpha
 attribute remain unverified.
 
 The visual dispatch initializes a one-repeat root (`0x00424e1e`–`0x00424ec1`,
-`0x0062fcf0`). It samples `hook_ef_bottom` as its base and copies
-the actor position through `0x00639590` into the root's translation
-channel (`0x00627f90`–`0x00627ff3`); it does not pass an actor frame or a
-bone to follow. The root recomposes its scale, rotation, and translation
-at `0x00629cc0`. The dispatch is also conditional on a bound actor and
+`0x0062fcf0`). It copies the `hook_ef_bottom` world translation into the
+root (`0x0062fe9f`–`0x0062feb6`, `0x00627f20`), then copies the actor's
+Euler angles (actor `+0xa0`) through `0x00639590` and `0x00627f90`.
+`0x00629cc0` applies these angles about X, Y, and Z before translating
+by the saved hook position. Neither value follows the actor. The dispatch
+is also conditional on a bound actor and
 hook, a nonzero controller mode, the scene/control-mode switch (`+0x70`),
 and no active native climb controller (`+0x2dc`, entered via `0x0059ad73`).
 These guards run after the timer's reset, not before accumulation.
@@ -4261,8 +4262,8 @@ the actor position, with reference and maximum distances of 300 and 600
 respectively. The two scripted position bindings also refresh the cached
 surface without snapping the authored position or refreshing for another
 party member. In ordinary field control, both the markers and the
-per-obstacle clock queue the same visual one-shots at the current hook
-position; only the markers play audio. The standalone effects retire
+per-obstacle clock queue the same visual one-shots with the current hook
+position and actor rotation; only the markers play audio. The standalone effects retire
 their temporary scene geometry on completion. OpenPAL4 applies the authored
 scene switch to both visual dispatch paths, without affecting marker WAVs
 or the obstacle clock. The retail `setControlMode` command and the remaining

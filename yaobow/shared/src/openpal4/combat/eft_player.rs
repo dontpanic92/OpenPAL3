@@ -245,6 +245,22 @@ pub(super) enum EftRootPlacement {
     Socket(Option<ComRc<IEntity>>, Vec3),
 }
 
+pub(in crate::openpal4) fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
+    // The native bind copies the model's rotation, not its scale.
+    let mut rotation = Mat44::new_identity();
+    for column in 0..3 {
+        let axis = Vec3::new(matrix[0][column], matrix[1][column], matrix[2][column]);
+        if axis.norm() <= f32::EPSILON {
+            return Mat44::new_identity();
+        }
+        let axis = Vec3::normalized(&axis);
+        rotation[0][column] = axis.x;
+        rotation[1][column] = axis.y;
+        rotation[2][column] = axis.z;
+    }
+    rotation
+}
+
 #[derive(Clone, Default)]
 struct EftTaskClock {
     position_target: Option<[f32; 3]>,
@@ -1054,6 +1070,24 @@ impl EftCombatPlayer {
             true,
             EftLifetime::Once,
             placement,
+            scene,
+            loader,
+        )
+    }
+
+    pub(in crate::openpal4) fn play_field_foot_effect(
+        &mut self,
+        effect_name: &str,
+        origin: Vec3,
+        rotation: Mat44,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.play_non_blocking_placed(
+            effect_name,
+            origin,
+            origin,
+            EftRootPlacement::Orientation(rotation),
             scene,
             loader,
         )

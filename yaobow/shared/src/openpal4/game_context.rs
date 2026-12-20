@@ -752,9 +752,14 @@ mod tests {
         let hook = radiance::scene::CoreEntity::create("hook_ef_bottom".into(), true);
         hook.transform()
             .borrow_mut()
-            .set_position(&Vec3::new(0., 1.5, 0.));
+            .set_position(&Vec3::new(0., 1.5, 0.))
+            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::FRAC_PI_2);
         player.attach(hook);
-        player.transform().borrow_mut().set_position(&start);
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&start)
+            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::FRAC_PI_2);
         context.foot_visuals.borrow_mut().bind_actor(0, &player);
         context
             .floor_surface
@@ -766,11 +771,17 @@ mod tests {
         context.submit_obstacle_force(0, &player, thrust, 0.1);
         let accepted = player.transform().borrow().position();
         assert_eq!((accepted.x, accepted.y), (-2., 3.));
-        player.transform().borrow_mut().set_position(&start);
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&start)
+            .clear_rotation();
         let requests = context.foot_visuals.borrow_mut().take_pending();
         assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].0, "foot_2");
-        assert_eq!((requests[0].1.x, requests[0].1.y), (-2., 4.5));
+        assert_eq!(requests[0].name, "foot_2");
+        assert_eq!((requests[0].origin.x, requests[0].origin.y), (-2., 4.5));
+        assert!((requests[0].rotation[0][2] - 1.).abs() < 1e-6);
+        assert!(requests[0].rotation[2][2].abs() < 1e-6);
         let summed = context
             .obstacle_destination(0, start, Vec3::add(&suction, &thrust))
             .unwrap();

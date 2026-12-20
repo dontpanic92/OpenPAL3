@@ -2061,8 +2061,10 @@ mod tests {
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new_field(scene.clone());
         let origin = Vec3::new(50., 5., 100.);
+        let mut pose = Transform::new();
+        pose.rotate_axis_angle_local(&Vec3::UP, std::f32::consts::FRAC_PI_2);
         for name in ["foot_0", "foot_1", "foot_2", "foot_2"] {
-            assert!(player.play_non_blocking(name, origin, origin, &scene, &loader));
+            assert!(player.play_field_foot_effect(name, origin, *pose.matrix(), &scene, &loader));
             assert!(player.renders_3d_quads(), "{name}");
             assert!(!player.has_blocking_effect());
             let mut shown = false;
