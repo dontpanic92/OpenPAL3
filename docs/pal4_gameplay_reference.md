@@ -8702,6 +8702,14 @@ attachment before posting the state notification (`0x0052c2e3`,
 `0x0052c333`). Yaobow preserves the simulation's remove-before-add order
 and excludes pending attachment keys from snapshot reconciliation until
 delivery. Knockout and actor removal still clear residual attachments.
+The impact target and the event recipient can differ. For example,
+Skill function `9106` adjusts the victim and caster in the same impact
+(`0x0057f2fc`, `0x0057f311`, `0x0057f33c`, `0x0057f351`).
+Yaobow preserves the originating cast target for skill and reaction
+events, so the victim's root releases the caster's recovery numbers
+without moving those numbers to the victim. Only events within the
+impact's span inherit its cue; later events in the same simulation
+batch do not.
 Repeat gameplay resolution, revival state, and the native live target
 iterator remain open.
 

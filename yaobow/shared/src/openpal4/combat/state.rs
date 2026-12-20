@@ -878,6 +878,11 @@ pub enum CombatEvent {
         caster: CombatantId,
         target: CombatantId,
     },
+    /// The next `event_count` events were caused by this cast target's impact.
+    CastTargetImpact {
+        target: CombatantId,
+        event_count: usize,
+    },
     StuntUsed {
         caster: CombatantId,
         stunt_id: i32,

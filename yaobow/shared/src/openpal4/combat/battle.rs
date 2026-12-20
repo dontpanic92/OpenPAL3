@@ -2116,6 +2116,7 @@ impl BattleSimulation {
                 });
                 continue;
             }
+            let impact_start = events.len();
             self.wake_sleep_if_enemy(caster_id, tid, events);
             self.apply_skill_chain(
                 caster_id,
@@ -2128,6 +2129,7 @@ impl BattleSimulation {
             if self.combatant(tid).map(|c| c.alive()).unwrap_or(false) {
                 self.fire_magic_hit_triggers(caster_id, tid, magic.element, offensive, events);
             }
+            Self::mark_cast_impact(events, impact_start, tid);
         }
         Ok(())
     }
@@ -2200,6 +2202,7 @@ impl BattleSimulation {
                 if offensive && tid == caster_id {
                     continue;
                 }
+                let impact_start = events.len();
                 self.wake_sleep_if_enemy(caster_id, tid, events);
                 self.trigger_thunder_poison_on_hit(caster_id, tid, events);
                 self.apply_skill_chain(
@@ -2218,9 +2221,23 @@ impl BattleSimulation {
                         events,
                     );
                 }
+                Self::mark_cast_impact(events, impact_start, tid);
             }
         }
         Ok(())
+    }
+
+    fn mark_cast_impact(events: &mut Vec<CombatEvent>, start: usize, target: CombatantId) {
+        let event_count = events.len() - start;
+        if event_count != 0 {
+            events.insert(
+                start,
+                CombatEvent::CastTargetImpact {
+                    target,
+                    event_count,
+                },
+            );
+        }
     }
 
     fn resolve_item(
@@ -4373,6 +4390,26 @@ mod tests {
             485,
             "-15 HP from ESTT_HITTED_AND_REACT"
         );
+        let [
+            CombatEvent::MagicCast { .. },
+            CombatEvent::CastTargetImpact {
+                target: 1,
+                event_count,
+            },
+            impact_events @ ..,
+        ] = events.as_slice()
+        else {
+            panic!("expected a single impact on the exposed enemy: {events:?}");
+        };
+        assert_eq!(*event_count, impact_events.len());
+        assert!(impact_events.iter().any(|event| matches!(
+            event,
+            CombatEvent::HpChanged {
+                target: 0,
+                delta: -15,
+                ..
+            }
+        )));
 
         // 2) Guaranteed-miss magic skips attached_skill AND all triggers, emitting miss.
         events.clear();

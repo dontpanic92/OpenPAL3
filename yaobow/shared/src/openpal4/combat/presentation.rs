@@ -393,8 +393,8 @@ struct ActorLunge {
 struct PendingHitCue {
     /// Fallback countdown (seconds) before firing.
     delay_sec: f32,
-    /// An ATK message from this cast can fire the cue before its fallback timeout.
-    eft_action: Option<EftActionId>,
+    /// Cast and root target whose ATK can fire the cue before its fallback timeout.
+    cast_impact: Option<(EftActionId, CombatantId)>,
     target_id: CombatantId,
     react_clip: Option<&'static str>,
     popup: Option<(String, PopupKind)>,
@@ -1199,8 +1199,19 @@ impl CombatPresentation {
         let mut last_offensive_item_target_ef: Option<(&'static str, &'static str)> = None;
         let mut last_offensive_item_hit_targets: Vec<CombatantId> = Vec::new();
         let mut attack_hp_target = None;
-        for ev in events {
+        let mut impact_span = None;
+        for (index, ev) in events.iter().enumerate() {
+            let impact_target = impact_span
+                .filter(|&(end, _)| index < end)
+                .map(|(_, target)| target);
+            let cast_impact = last_eft_action.zip(impact_target);
             match ev {
+                CombatEvent::CastTargetImpact {
+                    target,
+                    event_count,
+                } => {
+                    impact_span = Some((index + 1 + event_count, *target));
+                }
                 CombatEvent::WaveStarted {
                     wave_index,
                     total_waves,
@@ -1306,7 +1317,7 @@ impl CombatPresentation {
                         // Native `MissTask` (`0x5686bf`: `Z06`) & `ae_attack_missed` (`0x53f649`: `zi0/luokong`).
                         self.pending_hit_cues.push(PendingHitCue {
                             delay_sec: hit_delay,
-                            eft_action: None,
+                            cast_impact: None,
                             target_id: effective_target,
                             react_clip: Some(native_reaction_clip(false, false)),
                             popup: Some(("落空".to_string(), PopupKind::Miss)),
@@ -1350,7 +1361,7 @@ impl CombatPresentation {
                         };
                         self.pending_hit_cues.push(PendingHitCue {
                             delay_sec: hit_delay,
-                            eft_action: None,
+                            cast_impact: None,
                             target_id: effective_target,
                             react_clip: Some(native_reaction_clip(true, *blocked)),
                             popup,
@@ -1405,7 +1416,7 @@ impl CombatPresentation {
                     }
                     self.pending_hit_cues.push(PendingHitCue {
                         delay_sec: hit_delay,
-                        eft_action: None,
+                        cast_impact: None,
                         target_id: *target,
                         react_clip: Some(native_reaction_clip(true, false)),
                         popup: None,
@@ -1439,7 +1450,7 @@ impl CombatPresentation {
                     }
                     self.pending_hit_cues.push(PendingHitCue {
                         delay_sec: hit_delay,
-                        eft_action: None,
+                        cast_impact: None,
                         target_id: *target,
                         react_clip: Some(native_reaction_clip(true, false)),
                         popup: None,
@@ -1540,7 +1551,7 @@ impl CombatPresentation {
                 CombatEvent::MagicMissed { target, .. } => {
                     self.pending_hit_cues.push(PendingHitCue {
                         delay_sec: last_action_hit_delay,
-                        eft_action: last_eft_action,
+                        cast_impact: last_eft_action.map(|id| (id, *target)),
                         target_id: *target,
                         react_clip: Some(native_reaction_clip(false, false)),
                         popup: Some(("落空".into(), PopupKind::Miss)),
@@ -1768,7 +1779,7 @@ impl CombatPresentation {
                             *target,
                             *delta,
                             PopupKind::Heal,
-                            last_eft_action,
+                            cast_impact,
                             last_action_hit_delay,
                             sim,
                         );
@@ -1793,10 +1804,10 @@ impl CombatPresentation {
                         if let Some(w) = self.resolve_wounded_sfx(*target, sim, catalog) {
                             sfx.push(w);
                         }
-                        if last_action_hit_delay > 0.0 || last_eft_action.is_some() {
+                        if cast_impact.is_some() {
                             self.pending_hit_cues.push(PendingHitCue {
                                 delay_sec: last_action_hit_delay,
-                                eft_action: last_eft_action,
+                                cast_impact,
                                 target_id: *target,
                                 react_clip: Some(self.hurt_clip_for(*target)),
                                 popup: Some((format!("{}", delta), PopupKind::Damage)),
@@ -1832,7 +1843,7 @@ impl CombatPresentation {
                             *target,
                             *delta,
                             PopupKind::MpHeal,
-                            last_eft_action,
+                            cast_impact,
                             last_action_hit_delay,
                             sim,
                         );
@@ -1844,10 +1855,10 @@ impl CombatPresentation {
                     kind,
                     ..
                 } => {
-                    if let Some(action) = last_eft_action {
+                    if cast_impact.is_some() {
                         self.pending_hit_cues.push(PendingHitCue {
                             delay_sec: last_action_hit_delay,
-                            eft_action: Some(action),
+                            cast_impact,
                             target_id: *target,
                             status_change: Some((
                                 *skill_id,
@@ -1892,10 +1903,10 @@ impl CombatPresentation {
                 CombatEvent::StatusExpired {
                     target, skill_id, ..
                 } => {
-                    if let Some(action) = last_eft_action {
+                    if cast_impact.is_some() {
                         self.pending_hit_cues.push(PendingHitCue {
                             delay_sec: last_action_hit_delay,
-                            eft_action: Some(action),
+                            cast_impact,
                             target_id: *target,
                             status_change: Some((*skill_id, StatusEffectChange::Remove)),
                             ..Default::default()
@@ -2530,15 +2541,15 @@ impl CombatPresentation {
         self.pending_hit_cues.retain_mut(|cue| {
             cue.delay_sec -= dt;
             if cue.delay_sec <= 0.0
-                || cue.eft_action.is_some_and(|id| {
+                || cue.cast_impact.is_some_and(|(id, impact_target)| {
                     eft_atk_actions.iter().any(|&(action, target)| {
-                        action == id && target.is_none_or(|target| target == cue.target_id)
+                        action == id && target.is_none_or(|target| target == impact_target)
                     })
                 })
             {
                 ready_hit_cues.push(PendingHitCue {
                     delay_sec: 0.0,
-                    eft_action: None,
+                    cast_impact: None,
                     target_id: cue.target_id,
                     react_clip: cue.react_clip,
                     popup: cue.popup.take(),
@@ -2729,8 +2740,10 @@ impl CombatPresentation {
         };
         self.active_casts[index].latched = failed || (!area_live && live_targets.is_empty());
         for cue in &mut self.pending_hit_cues {
-            if cue.eft_action == Some(id) {
-                let played = area_live || live_targets.contains(&cue.target_id);
+            if let Some((action, target)) = cue.cast_impact
+                && action == id
+            {
+                let played = area_live || live_targets.contains(&target);
                 cue.delay_sec = if played { cue.delay_sec.max(0.55) } else { 0.0 };
             }
         }
@@ -3375,13 +3388,13 @@ impl CombatPresentation {
         target: CombatantId,
         amount: i32,
         kind: PopupKind,
-        action: Option<EftActionId>,
+        impact: Option<(EftActionId, CombatantId)>,
         delay_sec: f32,
         sim: &BattleSimulation,
     ) {
         let cue = PendingHitCue {
             delay_sec,
-            eft_action: action,
+            cast_impact: impact,
             target_id: target,
             react_clip: None,
             popup: Some((format!("+{amount}"), kind)),
@@ -3392,7 +3405,7 @@ impl CombatPresentation {
             sfx_candidates: Vec::new(),
             status_change: None,
         };
-        if action.is_some() {
+        if impact.is_some() {
             self.pending_hit_cues.push(cue);
         } else {
             self.fire_hit_cue(cue, sim);
@@ -6437,6 +6450,10 @@ mod tests {
                     mp_cost: 0,
                     targets: vec![0],
                 },
+                CombatEvent::CastTargetImpact {
+                    target: 0,
+                    event_count: 1,
+                },
                 CombatEvent::HpChanged {
                     target: 0,
                     delta: -28,
@@ -6459,7 +6476,7 @@ mod tests {
         {
             pres.pending_hit_cues.push(PendingHitCue {
                 delay_sec,
-                eft_action: Some(action),
+                cast_impact: Some((action, 0)),
                 target_id: 0,
                 react_clip: None,
                 popup: Some((damage.into(), PopupKind::Damage)),
@@ -6601,14 +6618,18 @@ mod tests {
                         caster: 0,
                         target: 1,
                     },
-                    CombatEvent::HpChanged {
+                    CombatEvent::CastTargetImpact {
                         target: 2,
+                        event_count: 2,
+                    },
+                    CombatEvent::HpChanged {
+                        target: 0,
                         delta: 22,
                         new_hp: 42,
                         attack_impact: false,
                     },
                     CombatEvent::MpChanged {
-                        target: 2,
+                        target: 0,
                         delta: 7,
                         new_mp: 12,
                     },
@@ -6619,7 +6640,12 @@ mod tests {
             assert_eq!(pres.eft_player.active_count(), 0);
             assert!(pres.popups.is_empty());
             let id = pres.active_casts[0].id;
-            assert_eq!(pres.pending_hit_cues[0].eft_action, Some(id));
+            assert_eq!(pres.pending_hit_cues[0].cast_impact, Some((id, 1)));
+            assert!(
+                pres.pending_hit_cues[1..]
+                    .iter()
+                    .all(|cue| cue.cast_impact == Some((id, 2)) && cue.target_id == 0)
+            );
             assert!(pres.actors[&0].lunge.is_none());
             assert!((0..30).any(|_| {
                 pres.update(0.05, false, &sim);
@@ -7127,8 +7153,16 @@ mod tests {
                     mp_cost: 0,
                     targets: vec![1, 2],
                 },
+                CombatEvent::CastTargetImpact {
+                    target: 1,
+                    event_count: 2,
+                },
                 expired(1, 7445),
                 applied(1, 7445),
+                CombatEvent::CastTargetImpact {
+                    target: 2,
+                    event_count: 2,
+                },
                 expired(2, 7445),
                 applied(2, 7447),
             ],
@@ -7173,13 +7207,18 @@ mod tests {
                     mp_cost: 0,
                     targets: vec![1],
                 },
-                CombatEvent::TurnReady { actor: 2 },
+                CombatEvent::CastTargetImpact {
+                    target: 1,
+                    event_count: 1,
+                },
+                applied(1, 7445),
                 expired(2, 7447),
             ],
             &sim,
             &catalog,
         );
         assert!(!pres.eft_player.has_tag(&new));
+        assert_eq!(pres.pending_hit_cues.len(), 1);
     }
 
     #[test]
