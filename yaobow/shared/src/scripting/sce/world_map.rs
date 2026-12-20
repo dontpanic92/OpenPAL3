@@ -20,6 +20,282 @@ struct Destination {
     name: String,
 }
 
+#[derive(Clone, Copy)]
+struct Element {
+    rect: [i32; 4],
+    asset: &'static str,
+}
+
+// Native PAL3 0x4462c0..0x449800: 38 objects at 0x200 + index*0x1dc.
+const PAL3_ELEMENTS: [Element; 38] = [
+    Element {
+        rect: [122, 472, 116, 73],
+        asset: "anningchun",
+    },
+    Element {
+        rect: [1230, 566, 128, 113],
+        asset: "anxi",
+    },
+    Element {
+        rect: [852, 569, 174, 126],
+        asset: "binhua",
+    },
+    Element {
+        rect: [671, 419, 142, 106],
+        asset: "bishan",
+    },
+    Element {
+        rect: [6, 214, 112, 113],
+        asset: "bingfenggu",
+    },
+    Element {
+        rect: [440, 675, 110, 103],
+        asset: "chaohai",
+    },
+    Element {
+        rect: [1113, 195, 97, 85],
+        asset: "chuanchangjiang",
+    },
+    Element {
+        rect: [1405, 138, 113, 83],
+        asset: "chuanhai",
+    },
+    Element {
+        rect: [923, 417, 214, 149],
+        asset: "dadukou",
+    },
+    Element {
+        rect: [204, 173, 104, 80],
+        asset: "deyang",
+    },
+    Element {
+        rect: [1006, 155, 139, 101],
+        asset: "fengdu",
+    },
+    Element {
+        rect: [81, 832, 134, 108],
+        asset: "guchengzhen",
+    },
+    Element {
+        rect: [94, 590, 182, 136],
+        asset: "gutenglin",
+    },
+    Element {
+        rect: [1089, 18, 112, 107],
+        asset: "guijiewaiwei",
+    },
+    Element {
+        rect: [1386, 625, 85, 155],
+        asset: "haidicheng",
+    },
+    Element {
+        rect: [903, 0, 120, 110],
+        asset: "rongyandiyu",
+    },
+    Element {
+        rect: [1121, 329, 90, 140],
+        asset: "jianzhong",
+    },
+    Element {
+        rect: [357, 47, 143, 117],
+        asset: "jiudingshan",
+    },
+    Element {
+        rect: [728, 555, 120, 111],
+        asset: "jiulongpo",
+    },
+    Element {
+        rect: [907, 784, 155, 139],
+        asset: "leizhou",
+    },
+    Element {
+        rect: [311, 778, 174, 132],
+        asset: "manzhou",
+    },
+    Element {
+        rect: [226, 880, 141, 145],
+        asset: "mohuankongjian",
+    },
+    Element {
+        rect: [1336, 20, 100, 94],
+        asset: "penglai",
+    },
+    Element {
+        rect: [1426, 40, 65, 112],
+        asset: "penglaimigong",
+    },
+    Element {
+        rect: [170, 243, 75, 69],
+        asset: "pilitang",
+    },
+    Element {
+        rect: [1007, 100, 209, 61],
+        asset: "huangquanlu",
+    },
+    Element {
+        rect: [438, 858, 232, 166],
+        asset: "shenjietianmen",
+    },
+    Element {
+        rect: [748, 918, 100, 96],
+        asset: "shenshu",
+    },
+    Element {
+        rect: [406, 170, 142, 189],
+        asset: "shushan",
+    },
+    Element {
+        rect: [304, 273, 204, 256],
+        asset: "shushangudao",
+    },
+    Element {
+        rect: [518, 151, 135, 176],
+        asset: "suoyaota",
+    },
+    Element {
+        rect: [588, 504, 124, 96],
+        asset: "tangjiabao",
+    },
+    Element {
+        rect: [164, 716, 161, 92],
+        asset: "xianrendong",
+    },
+    Element {
+        rect: [656, 46, 141, 144],
+        asset: "xinxianjie",
+    },
+    Element {
+        rect: [585, 409, 41, 35],
+        asset: "xingsen",
+    },
+    Element {
+        rect: [18, 125, 146, 105],
+        asset: "xuelingzhen",
+    },
+    Element {
+        rect: [771, 298, 188, 120],
+        asset: "yuzhou",
+    },
+    Element {
+        rect: [1248, 200, 138, 113],
+        asset: "zhenjiang",
+    },
+];
+
+// Native PAL3A 0x44dfed: 1024x768 UI coordinates, mapped onto its 1024-square
+// artwork. The 800x600 variant at 0x44d543 uses the same elements with -x assets.
+const PAL3A_ELEMENTS: [Element; 16] = [
+    Element {
+        rect: [374, 504, 88, 69],
+        asset: "tangjiabao",
+    },
+    Element {
+        rect: [270, 400, 67, 96],
+        asset: "dengyunlu",
+    },
+    Element {
+        rect: [269, 183, 95, 141],
+        asset: "shushan",
+    },
+    Element {
+        rect: [250, 102, 78, 78],
+        asset: "dimaimenhu",
+    },
+    Element {
+        rect: [625, 387, 75, 48],
+        asset: "lvluozhang",
+    },
+    Element {
+        rect: [721, 347, 79, 128],
+        asset: "lvluoshan",
+    },
+    Element {
+        rect: [364, 305, 64, 64],
+        asset: "lishushan",
+    },
+    Element {
+        rect: [614, 53, 65, 64],
+        asset: "shengzhou",
+    },
+    Element {
+        rect: [523, 71, 99, 79],
+        asset: "nalingheyuan",
+    },
+    Element {
+        rect: [603, 163, 128, 78],
+        asset: "jingcheng",
+    },
+    Element {
+        rect: [712, 111, 71, 64],
+        asset: "shicun",
+    },
+    Element {
+        rect: [181, 223, 149, 193],
+        asset: "shushangudao",
+    },
+    Element {
+        rect: [359, 172, 83, 104],
+        asset: "suoyaota",
+    },
+    Element {
+        rect: [486, 330, 85, 70],
+        asset: "yuzhou",
+    },
+    Element {
+        rect: [565, 637, 85, 69],
+        asset: "shidong",
+    },
+    Element {
+        rect: [476, 595, 64, 64],
+        asset: "yuguangcheng",
+    },
+];
+
+fn elements(game: GameType) -> &'static [Element] {
+    match game {
+        GameType::PAL3 => &PAL3_ELEMENTS,
+        GameType::PAL3A => &PAL3A_ELEMENTS,
+        _ => &[],
+    }
+}
+
+fn artwork_rect(viewport: [f32; 2], artwork: [f32; 2]) -> Option<[f32; 4]> {
+    let [w, h] = viewport;
+    let [aw, ah] = artwork;
+    if w <= 0. || h <= 0. || aw <= 0. || ah <= 0. {
+        return None;
+    }
+    let area = if w >= 760. { w - 360. } else { w };
+    let scale = (area / aw).min(h / ah);
+    let width = aw * scale;
+    let height = ah * scale;
+    Some([(area - width) * 0.5, (h - height) * 0.5, width, height])
+}
+
+fn hit_element(
+    game: GameType,
+    artwork: [f32; 4],
+    canvas: [f32; 2],
+    point: [f32; 2],
+) -> Option<i32> {
+    let [x, y, w, h] = artwork;
+    if w <= 0. || h <= 0. || point[0] < x || point[0] >= x + w || point[1] < y || point[1] >= y + h
+    {
+        return None;
+    }
+    let px = (point[0] - x) * canvas[0] / w;
+    let py = (point[1] - y) * canvas[1] / h;
+    elements(game)
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(id, element)| {
+            let [x, y, w, h] = element.rect;
+            (px >= x as f32 && px < (x + w) as f32 && py >= y as f32 && py < (y + h) as f32)
+                .then_some(id as i32)
+        })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WorldMapChoice {
     Cancel,
@@ -32,11 +308,13 @@ pub(super) struct WorldMapState {
     pending: Option<WorldMapChoice>,
     uploader: Option<SpriteUploader>,
     artwork: Option<ComRc<ISprite>>,
+    element_sprites: Vec<(i32, ComRc<ISprite>)>,
     checked: bool,
+    game: GameType,
 }
 
 impl WorldMapState {
-    pub(super) fn new(sce: SceFile) -> Self {
+    pub(super) fn new(sce: SceFile, game: GameType) -> Self {
         let mut destinations = Vec::new();
         for header in &sce.proc_headers {
             if !(100..=137).contains(&header.id) {
@@ -66,13 +344,16 @@ impl WorldMapState {
             pending: None,
             uploader: None,
             artwork: None,
+            element_sprites: Vec::new(),
             checked: false,
+            game,
         }
     }
 
     pub(super) fn set_uploader(&mut self, uploader: SpriteUploader) {
         self.uploader = Some(uploader);
         self.artwork = None;
+        self.element_sprites.clear();
         self.checked = false;
     }
 
@@ -85,19 +366,36 @@ impl WorldMapState {
                 let (width, height) = image.dimensions();
                 uploader.upload(image.into_raw(), width, height)
             });
+            for (id, element) in elements(self.game).iter().enumerate() {
+                let path = format!("/basedata/basedata/ui/bigmap/element/{}.tga", element.asset);
+                match load_image(assets.vfs(), &path) {
+                    Ok(image) => {
+                        let (width, height) = image.dimensions();
+                        if let Some(sprite) = uploader.upload(image.into_raw(), width, height) {
+                            self.element_sprites.push((id as i32, sprite));
+                        }
+                    }
+                    Err(error)
+                        if error
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        log::debug!("PAL3-family world-map element {path} unavailable");
+                    }
+                    Err(error) => {
+                        log::warn!("Cannot load PAL3-family world-map element {path}: {error:#}")
+                    }
+                }
+            }
         }
         let Some(sprite) = &self.artwork else { return };
         ui.with_ui_host(|host| {
             let (w, h) = (host.display_size_x() as f32, host.display_size_y() as f32);
-            if w <= 0. || h <= 0. {
+            let Some([x, y, width, height]) =
+                artwork_rect([w, h], [sprite.width() as f32, sprite.height() as f32])
+            else {
                 return;
-            }
-            let area = if w >= 760. { w - 360. } else { w };
-            let scale = (area / sprite.width() as f32).min(h / sprite.height() as f32);
-            let width = sprite.width() as f32 * scale;
-            let height = sprite.height() as f32 * scale;
-            let x = (area - width) * 0.5;
-            let y = (h - height) * 0.5;
+            };
             host.image_rect(
                 sprite.com_id(),
                 x,
@@ -109,6 +407,24 @@ impl WorldMapState {
                 sprite.u1(),
                 sprite.v1(),
             );
+            let canvas = [sprite.width() as f32, sprite.height() as f32];
+            for (id, sprite) in &self.element_sprites {
+                let Some(element) = elements(self.game).get(*id as usize) else {
+                    continue;
+                };
+                let [ex, ey, ew, eh] = element.rect;
+                host.image_rect(
+                    sprite.com_id(),
+                    x + ex as f32 * width / canvas[0],
+                    y + ey as f32 * height / canvas[1],
+                    x + (ex + ew) as f32 * width / canvas[0],
+                    y + (ey + eh) as f32 * height / canvas[1],
+                    sprite.u0(),
+                    sprite.v0(),
+                    sprite.u1(),
+                    sprite.v1(),
+                );
+            }
         });
     }
 
@@ -153,11 +469,30 @@ impl WorldMapState {
         } else {
             ((size[0] - 360.).max(0.)) * 0.5
         };
+        let y = ((size[1] - 420.).max(0.)) * 0.5;
+        if ui.is_mouse_clicked(imgui::MouseButton::Left)
+            && let Some(sprite) = &self.artwork
+            && let Some(rect) = artwork_rect(size, [sprite.width() as f32, sprite.height() as f32])
+        {
+            let mouse = ui.io().mouse_pos;
+            if !(mouse[0] >= x && mouse[0] < x + 360. && mouse[1] >= y && mouse[1] < y + 420.)
+                && let Some(id) = hit_element(
+                    self.game,
+                    rect,
+                    [sprite.width() as f32, sprite.height() as f32],
+                    mouse,
+                )
+                && enabled(id)
+                && let Some(destination) = self
+                    .destinations
+                    .iter()
+                    .find(|destination| destination.id == id)
+            {
+                return Some(WorldMapChoice::Destination(destination.proc));
+            }
+        }
         ui.window("大地图")
-            .position(
-                [x, ((size[1] - 420.).max(0.)) * 0.5],
-                imgui::Condition::Always,
-            )
+            .position([x, y], imgui::Condition::Always)
             .size([360., 420.], imgui::Condition::Always)
             .build(|| {
                 let mut available = false;
@@ -256,7 +591,7 @@ mod tests {
 
     #[test]
     fn world_map_filters_empty_native_procs_and_accepts_id_name_or_cancel() {
-        let mut map = WorldMapState::new(file());
+        let mut map = WorldMapState::new(file(), GameType::PAL3);
         assert_eq!(map.destinations.len(), 2);
         assert!(map.choose("101", |_| true).is_err());
         assert!(map.choose("2", |_| false).is_err());
@@ -266,6 +601,86 @@ mod tests {
         assert_eq!(map.pending, Some(WorldMapChoice::Destination(100)));
         assert!(map.choose("cancel", |_| false).is_ok());
         assert_eq!(map.pending, Some(WorldMapChoice::Cancel));
+    }
+
+    #[test]
+    fn native_artwork_hitboxes_map_to_elements_and_respect_canvas_edges() {
+        let rect = artwork_rect([800., 600.], [1536., 1024.]).unwrap();
+        assert!((rect[1] - 153.33333).abs() < 0.001);
+        assert!((rect[3] - 293.33334).abs() < 0.001);
+        assert_eq!([rect[0], rect[2]], [0., 440.]);
+        assert_eq!(
+            hit_element(
+                GameType::PAL3,
+                [0., 0., 1536., 1024.],
+                [1536., 1024.],
+                [130., 480.]
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            hit_element(
+                GameType::PAL3,
+                [0., 0., 1536., 1024.],
+                [1536., 1024.],
+                [210., 180.]
+            ),
+            Some(9)
+        );
+        assert_eq!(
+            hit_element(
+                GameType::PAL3,
+                [0., 0., 1536., 1024.],
+                [1536., 1024.],
+                [25., 130.]
+            ),
+            Some(35)
+        );
+        assert_eq!(
+            hit_element(
+                GameType::PAL3,
+                [0., 0., 1536., 1024.],
+                [1536., 1024.],
+                [1250., 205.]
+            ),
+            Some(37)
+        );
+        assert_eq!(
+            hit_element(
+                GameType::PAL3A,
+                [0., 0., 1024., 1024.],
+                [1024., 1024.],
+                [380., 510.]
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            hit_element(
+                GameType::PAL3A,
+                [0., 0., 1024., 1024.],
+                [1024., 1024.],
+                [480., 600.]
+            ),
+            Some(15)
+        );
+        assert_eq!(
+            hit_element(
+                GameType::PAL3A,
+                [0., 0., 1024., 1024.],
+                [1024., 1024.],
+                [1024., 1024.]
+            ),
+            None
+        );
+        assert_eq!(
+            hit_element(
+                GameType::PAL3A,
+                [100., 50., 512., 512.],
+                [1024., 1024.],
+                [290., 305.]
+            ),
+            Some(0)
+        );
     }
 
     #[test]
@@ -292,11 +707,18 @@ mod tests {
         ] {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = sce_load_from_file(&vfs, "/basedata/basedata/ui/bigmap/bigmap.sce");
-            let mut map = WorldMapState::new(sce);
+            let mut map = WorldMapState::new(sce, game);
             assert_eq!(map.destinations.len(), count);
             assert!(map.choose(name, |_| true).is_ok());
             assert_eq!(map.pending, Some(WorldMapChoice::Destination(id)));
             assert_eq!(load_artwork(&vfs, game).unwrap().dimensions(), dimensions);
+            for (index, element) in elements(game).iter().enumerate() {
+                if game == GameType::PAL3A && index == 3 {
+                    continue;
+                }
+                let path = format!("/basedata/basedata/ui/bigmap/element/{}.tga", element.asset);
+                assert!(load_image(&vfs, &path).is_ok(), "{path}");
+            }
         }
     }
 }

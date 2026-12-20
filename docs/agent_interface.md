@@ -658,7 +658,8 @@ serialized. `SwitchRS` mode 13 now opens a destination list from the shipped
 The list uses native procedure labels and a host UI over the shipped artwork:
 PAL3 stitches its 6×4 native 256-pixel tiles; PAL3A uses `dadituditu-d.tga`
 with `dadituditu-x.tga` as fallback. Native clickable artwork coordinates are
-not reproduced; the destination list remains the interaction surface.
+now wired from each title's native element rectangles, and enabled destinations
+can be clicked on the artwork or chosen from the destination list.
 The agent endpoint accepts a zero-based element ID, native procedure ID, label,
 or `cancel` in `scene`; `block` is ignored for PAL3/PAL3A.
 `SwitchRS` (102) now decodes literals and variables in both titles. Mode 0

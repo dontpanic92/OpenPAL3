@@ -316,7 +316,7 @@ impl SceState {
         }
         match self.asset_mgr.load_big_map_sce() {
             Ok(sce) => {
-                let mut map = world_map::WorldMapState::new(sce);
+                let mut map = world_map::WorldMapState::new(sce, self.asset_mgr.game());
                 if let Some(uploader) = &self.world_map_uploader {
                     map.set_uploader(uploader.clone());
                 }
