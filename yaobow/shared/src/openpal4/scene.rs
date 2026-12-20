@@ -1942,7 +1942,7 @@ impl Pal4Scene {
         }
     }
 
-    pub(super) fn start_monster_idle(actor: &ComRc<IEntity>, restart: bool) {
+    pub(super) fn start_monster_idle(actor: &ComRc<IEntity>) {
         if actor.has_tag(TAG_MONSTER)
             && let Some(controller) = actor
                 .get_component(IPal4ActorAnimationController::uuid())
@@ -1950,7 +1950,7 @@ impl Pal4Scene {
         {
             controller
                 .inner::<Pal4ActorAnimationController>()
-                .start_field_monster_idle(restart);
+                .start_field_monster_idle();
         }
     }
 
@@ -2123,7 +2123,7 @@ impl Pal4Scene {
             actor.set_enabled(true);
         }
         if visible {
-            Self::start_monster_idle(&actor, false);
+            Self::start_monster_idle(&actor);
         }
     }
 

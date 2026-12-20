@@ -296,8 +296,8 @@ impl Pal4ActorAnimationController {
         self.current.borrow().clone()
     }
 
-    pub(super) fn start_field_monster_idle(&self, restart: bool) {
-        if !restart && self.current() == Pal4ActorAnimation::Idle {
+    pub(super) fn start_field_monster_idle(&self) {
+        if self.current() == Pal4ActorAnimation::Idle {
             return;
         }
         let animation = self

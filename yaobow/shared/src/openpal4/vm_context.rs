@@ -261,7 +261,7 @@ impl ActorBlend {
     fn start(&mut self, scene: &mut Pal4Scene) {
         if self.visible {
             scene.set_actor_visible_with_removal(&self.entity, true);
-            Pal4Scene::start_monster_idle(&self.entity, true);
+            Pal4Scene::start_monster_idle(&self.entity);
         }
         self.publish_alpha(if self.visible { 0 } else { 255 });
     }
@@ -5722,7 +5722,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 actor model 466; set PAL4_ASSET_ROOT"]
-    fn stock_monster_show_preserves_idle_but_fade_in_restarts_it() {
+    fn stock_monster_show_and_fade_in_preserve_selected_idle() {
         use super::{ActorBlend, Pal4Scene, object_armature};
         use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene::TAG_MONSTER};
         use radiance::{
@@ -5745,8 +5745,10 @@ mod tests {
         let armature_handle = object_armature(&monster).unwrap();
         let armature = armature_handle.inner::<ArmatureComponent>();
         assert_eq!(armature.animation_length(), 0.0);
-        scene.set_script_monster_visible("m14-08-01", true, false);
+        let completion =
+            ActorBlend::schedule(&mut blends, &mut scene, monster.clone(), 1., true, false);
         assert!(monster.visible());
+        assert!(!completion.get());
         assert!(armature.animation_looping());
         let expected_length = idle
             .keyframes
@@ -5769,7 +5771,7 @@ mod tests {
         assert!(monster.visible());
         assert!(!completion.get());
         assert_eq!(armature.animation_length(), expected_length);
-        assert_eq!(armature.animation_tick(), 0.0);
+        assert_eq!(armature.animation_tick(), tick);
     }
 
     #[test]

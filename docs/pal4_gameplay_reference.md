@@ -14992,9 +14992,16 @@ visibility, alpha and ownership transitions in the scene even if the
 script doesn't wait. Fade-in requests `C01`, falling back to `Z01`
 (`0x005e6be6`–`0x005e6c1f`). The M14 targets `m14-08-01` and
 `m14-08-02` share actor model `466`, whose animation table has
-`Z01` but no `C01`. Yaobow starts the selected idle at fade-in
-registration. This matches clip selection, not the native animation
-transition that receives a `0.5` argument.
+`Z01` but no `C01`. The animator wrapper (`0x00443890`) compares
+the requested name to the current clip (`0x00668f30`) case-insensitively
+and returns success on a match without changing playback. Insertion
+enables animation updates (`0x0051c5f6` → `0x00668e00`) without changing
+the current clip. For model `466`, the missing `C01` lookup leaves the
+animator untouched, and the `Z01` fallback preserves its clock if already
+selected. Yaobow preserves the selected idle on repeat fade-in. It
+still switches directly when selecting a different clip, whereas native
+`0x00668ab0` records the old and new animation and sets transition timers
+to the requested `0.5`.
 The generic monster attach/detach commands have no calls in the
 37 shipped CSB modules inspected.
 
@@ -15006,8 +15013,7 @@ branches and reinserts only on nonzero (`0x005d5209`, `0x005d5281`,
 field monsters, not NPCs. Both show paths request the same `C01`
 then `Z01` idle, but only when neither is already selected
 (`0x005d47cb`–`0x005d4816`, `0x005d5214`–`0x005d525f`).
-Yaobow keeps the current idle clock on explicit show; fade-in
-requests a fresh idle.
+Yaobow keeps the current idle clock on explicit show and repeat fade-in.
 
 `giPetShow` writes the requested visibility on the dedicated pet and
 removes it through `0x0051c270`, which drains its hand slots at
