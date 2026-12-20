@@ -1018,6 +1018,25 @@ impl EftCombatPlayer {
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
+        self.play_non_blocking_placed(
+            effect_name,
+            anchor_pos,
+            target_pos,
+            EftRootPlacement::Facing,
+            scene,
+            loader,
+        )
+    }
+
+    pub(super) fn play_non_blocking_placed(
+        &mut self,
+        effect_name: &str,
+        anchor_pos: Vec3,
+        target_pos: Vec3,
+        placement: EftRootPlacement,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
         self.play_internal(
             None,
             effect_name,
@@ -1025,7 +1044,7 @@ impl EftCombatPlayer {
             target_pos,
             true,
             EftLifetime::Once,
-            EftRootPlacement::Facing,
+            placement,
             scene,
             loader,
         )

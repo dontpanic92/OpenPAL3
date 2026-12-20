@@ -1952,7 +1952,7 @@ impl CombatPresentation {
                     );
                     self.play_sfx_first(&["WA09", "WA10"]);
                     if let Some((eft_name, eft_bind)) = pres.caster_eft {
-                        let _ = self.play_authored_eft_at_bind(eft_name, eft_bind, *actor, None);
+                        self.play_item_caster_effect(eft_name, eft_bind, *actor);
                     }
                     last_offensive_item_hit_targets.clear();
                     if pres.enemy_target_eft.is_some() {
@@ -3311,7 +3311,7 @@ impl CombatPresentation {
                             active.latched = false;
                         }
                     }
-                    self.play_authored_eft_at_bind("EFF15", "hook_area", caster, None);
+                    self.play_item_caster_effect("EFF15", "hook_area", caster);
                 }
                 ItemClock::Throw { item, .. } => {
                     if !cast.launched {
@@ -3358,6 +3358,23 @@ impl CombatPresentation {
             .rotate_axis_angle_local(&Vec3::UP, yaw);
     }
 
+    fn play_item_caster_effect(&mut self, effect: &str, bind: &str, caster: CombatantId) {
+        if let Some((anchor, facing, placement)) = self
+            .actors
+            .get(&caster)
+            .and_then(|actor| cast_root_placement(actor, bind))
+        {
+            self.eft_player.play_non_blocking_placed(
+                effect,
+                anchor,
+                facing,
+                placement,
+                &self.scene,
+                &self.loader,
+            );
+        }
+    }
+
     fn launch_item_throw(
         &mut self,
         action: EftActionId,
@@ -3366,7 +3383,7 @@ impl CombatPresentation {
         item: i32,
         sim: &BattleSimulation,
     ) {
-        self.play_authored_eft_at_bind("EFF13", "hook_ef_pos", caster, None);
+        self.play_item_caster_effect("EFF13", "hook_ef_pos", caster);
         let actor = self.actors.get(&caster);
         let target = target.and_then(|target| self.actors.get(&target));
         let source = actor.map_or_else(Vec3::new_zeros, |actor| {
@@ -8607,6 +8624,7 @@ mod tests {
             pres.scene.load();
             let source = Vec3::new(0.0, 0.0, 75.0);
             let destination = Vec3::new(0.0, 0.0, -75.0);
+            pres.eft_player.release_group();
             pres.actors[&0]
                 .entity
                 .transform()
@@ -8672,6 +8690,7 @@ mod tests {
                 .publish_animation_before_scene(marker);
             assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
             assert!(pres.eft_player.active_count() >= 1);
+            assert!(!pres.eft_player.has_blocking_effect());
             let action = pres.timed_cast.as_ref().unwrap().action;
             assert!(pres.eft_player.cast_root_frames(action).is_empty());
             let projectile = if thrown {
