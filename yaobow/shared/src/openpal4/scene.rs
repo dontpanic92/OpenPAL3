@@ -1686,7 +1686,11 @@ impl Pal4SceneLoader {
                             .find_entity_by_tag_and_name(TAG_OBJECT, target)
                             .and_then(|e| object_component(&e))
                             .is_some_and(|c| {
-                                c.inner::<Pal4ObjectComponent>().effect.borrow().is_some()
+                                c.inner::<Pal4ObjectComponent>()
+                                    .effect
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(super::world_effect::ObjectEffect::is_bounded)
                             })
                     });
                     if !ready {

@@ -402,7 +402,11 @@ fn callback_ready(scene: &ComRc<radiance::comdef::IScene>) -> bool {
         if !object_component(entity).is_some_and(|component| {
             let component = component.inner::<Pal4ObjectComponent>();
             component.object_type() == GobObjectType::EFFECT
-                && component.effect.borrow().is_some()
+                && component
+                    .effect
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(super::world_effect::ObjectEffect::is_bounded)
                 && component
                     .entry()
                     .get_property(Fixed::STORE)

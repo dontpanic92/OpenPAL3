@@ -1441,6 +1441,10 @@ pub(crate) fn advance_scene_effects<'a>(
 }
 
 impl ObjectEffect {
+    pub(super) fn is_bounded(&self) -> bool {
+        !matches!(self.kind, EffectKind::Generic(_))
+    }
+
     pub(super) fn release_group(mut self) {
         match &mut self.kind {
             EffectKind::Strip(host) => {
