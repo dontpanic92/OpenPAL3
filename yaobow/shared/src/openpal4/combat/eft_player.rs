@@ -2192,6 +2192,18 @@ impl EftCombatPlayer {
             });
         }
 
+        if let Some(task) = effect
+            .tasks
+            .iter()
+            .find(|task| matches!(task.kind, EftTaskKind::MissingClass))
+        {
+            log::warn!(
+                "PAL4 EFT task for object {} has no authored class",
+                task.object_index
+            );
+            self.release_objects(runtimes);
+            return None;
+        }
         let duration = effect.total_duration();
         let mut task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
         sample_position_targets(&effect, &mut task_clocks, &loader.eft_bias_random);
@@ -13511,7 +13523,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn named_effect_requires_authored_object_and_task_lists() {
+    fn named_effect_rejects_incomplete_authored_work() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use mini_fs::{MiniFs, RamFs};
         use radiance::{comdef::ISceneExt, scene::CoreScene};
@@ -13520,14 +13532,15 @@ mod tests {
             .join("gamedata/effect/Effect/script/TX2.eft");
         let bytes = std::fs::read(script).unwrap();
         let mut files = RamFs::new();
-        for (script, list) in [
+        for (script, marker) in [
             ("no_objects.eft", b"ObjectList".as_slice()),
             ("no_tasks.eft", b"TaskList".as_slice()),
+            ("no_task_class.eft", b"Attr_Class_Name".as_slice()),
         ] {
             let mut modified = bytes.clone();
             let offset = modified
-                .windows(list.len())
-                .position(|name| name == list)
+                .windows(marker.len())
+                .position(|name| name == marker)
                 .unwrap();
             modified[offset] = modified[offset].to_ascii_lowercase();
             files.touch(script, modified);
@@ -13537,7 +13550,7 @@ mod tests {
         let scene = CoreScene::create();
         let origin = Vec3::new_zeros();
         let mut player = EftCombatPlayer::new();
-        for name in ["no_objects", "no_tasks"] {
+        for name in ["no_objects", "no_tasks", "no_task_class"] {
             assert!(
                 !player.play_non_blocking(name, origin, origin, &scene, &loader),
                 "{name}"

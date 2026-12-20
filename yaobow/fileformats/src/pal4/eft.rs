@@ -407,6 +407,7 @@ pub enum EftTaskKind {
         max_count: usize,
         check_change: bool,
     },
+    MissingClass,
     Other(String),
 }
 
@@ -1189,6 +1190,9 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
                 continue;
             }
             let mut task = decode_task(obj_idx, p_node);
+            if object_list.is_some() && property_cstr_bytes(p_node, "Attr_Class_Name").is_empty() {
+                task.kind = EftTaskKind::MissingClass;
+            }
             if !task.is_dummy_bound(&objects) {
                 if let Some(timing) = previous_timing
                     && prop_positive_flag(p_node, "Attr_Inherit_Pre_Task")
@@ -2846,6 +2850,7 @@ mod tests {
                         node(
                             "PositionTask",
                             vec![
+                                str_prop("Attr_Class_Name", "PositionTask"),
                                 integer("Attr_Task_Wait_Mode", 2),
                                 float_prop("Attr_Task_Wait_Time", 0.5),
                                 float_prop("Attr_Task_Expect_Time", 2.0),
@@ -2862,6 +2867,7 @@ mod tests {
                         node(
                             "StopCameraTask",
                             vec![
+                                str_prop("Attr_Class_Name", "StopCameraTask"),
                                 integer("Attr_Task_Wait_Mode", 1),
                                 float_prop("Attr_Task_Wait_Time", 0.25),
                                 float_prop("Attr_Task_Expect_Time", 0.0),
@@ -2871,6 +2877,7 @@ mod tests {
                         node(
                             "ShowobjTask",
                             vec![
+                                str_prop("Attr_Class_Name", "ShowobjTask"),
                                 integer("Attr_Task_Wait_Mode", 2),
                                 float_prop("Attr_Task_Wait_Time", 0.0),
                                 float_prop("Attr_Task_Expect_Time", -1.0),
