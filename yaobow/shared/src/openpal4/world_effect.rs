@@ -26,6 +26,7 @@ use radiance::{
 
 use super::{
     asset_loader::AssetLoader,
+    combat::eft_player::effect_within_clip,
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot, ReleasedEffectRoots},
     effect_cylinder::CylinderDefinition,
     effect_dust_tasks::{DustTaskObjects, DustTaskPlan, DustTaskRuntime},
@@ -1439,10 +1440,40 @@ pub(super) enum FieldEffectPass {
     ObjectsBefore(u64),
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FieldEffectView {
+    pub(super) right: Vec3,
+    pub(super) up: Vec3,
+    pub(super) eye: Vec3,
+    pub(super) clip_distance: f32,
+}
+
+impl FieldEffectView {
+    pub(super) fn from_camera(camera: &Transform, clip_distance: f32) -> Self {
+        let frame = camera.matrix();
+        Self {
+            right: Vec3::new(frame[0][0], frame[1][0], frame[2][0]),
+            up: Vec3::new(frame[0][1], frame[1][1], frame[2][1]),
+            eye: camera.position(),
+            clip_distance,
+        }
+    }
+
+    #[cfg(test)]
+    fn unclipped(right: Vec3, up: Vec3) -> Self {
+        Self {
+            right,
+            up,
+            eye: Vec3::new_zeros(),
+            clip_distance: f32::INFINITY,
+        }
+    }
+}
+
 pub(super) fn advance_scene_effects<'a>(
     effects: impl Iterator<Item = (&'a ComRc<IEntity>, RefMut<'a, ObjectEffect>)>,
     delta: f32,
-    tick_shared: impl FnOnce(&mut dyn FnMut(FieldEffectPass)) -> (Vec3, Vec3),
+    tick_shared: impl FnOnce(&mut dyn FnMut(FieldEffectPass)) -> FieldEffectView,
 ) {
     let mut effects: Vec<_> = effects
         .filter(|(_, effect)| !matches!(effect.kind, EffectKind::Generic(_)))
@@ -1450,7 +1481,7 @@ pub(super) fn advance_scene_effects<'a>(
     effects.sort_unstable_by_key(|(_, effect)| effect.playback_order);
     let mut next_root = 0;
     let mut next_object = 0;
-    let (camera_right, camera_up) = tick_shared(&mut |pass| match pass {
+    let view = tick_shared(&mut |pass| match pass {
         FieldEffectPass::RootTasksBefore(before) => {
             while let Some((entity, effect)) = effects.get_mut(next_root)
                 && effect.playback_order < before
@@ -1474,8 +1505,8 @@ pub(super) fn advance_scene_effects<'a>(
         }
     });
     if delta.is_finite() && delta >= 0. {
-        for (_, effect) in effects {
-            effect.publish_particle_meshes(camera_right, camera_up);
+        for (owner, effect) in effects {
+            effect.publish_particle_meshes(owner, &view);
         }
     }
 }
@@ -1726,7 +1757,10 @@ impl ObjectEffect {
         self.poll_detached(delta);
         self.advance_objects(delta, owner);
         if delta.is_finite() && delta >= 0. {
-            self.publish_particle_meshes(camera_right, camera_up);
+            self.publish_particle_meshes(
+                owner,
+                &FieldEffectView::unclipped(camera_right, camera_up),
+            );
         }
     }
 
@@ -1792,8 +1826,8 @@ impl ObjectEffect {
         }
     }
 
-    fn publish_particle_meshes(&self, camera_right: Vec3, camera_up: Vec3) {
-        let publish = |slot: &ParticleSlot| slot.sync_mesh(camera_right, camera_up);
+    fn publish_particle_meshes(&self, owner: &ComRc<IEntity>, view: &FieldEffectView) {
+        let publish = |slot: &ParticleSlot| slot.sync_mesh(view.right, view.up);
         match &self.kind {
             EffectKind::Strip(_) | EffectKind::Generic(_) => {}
             EffectKind::Dust(host) => {
@@ -1807,13 +1841,23 @@ impl ObjectEffect {
                 }
             }
             EffectKind::Wall(host) => {
-                for instance in host
-                    .draining
-                    .iter()
-                    .map(|(instance, _, _)| instance)
-                    .chain(&host.active)
-                {
-                    instance.particles.iter().for_each(publish);
+                let publish_wall = |instance: &WallInstance, frame: &Mat44| {
+                    for slot in &instance.particles {
+                        let emitter =
+                            Mat44::multiplied(frame, &slot.runtime.definition().local_matrix());
+                        let origin = Transform::from_matrix(emitter).position();
+                        if effect_within_clip(true, origin, view.eye, view.clip_distance) {
+                            publish(slot);
+                        } else {
+                            slot.hide_entity();
+                        }
+                    }
+                };
+                for (instance, frame, _) in &host.draining {
+                    publish_wall(instance, frame);
+                }
+                if let Some(instance) = &host.active {
+                    publish_wall(instance, &gob_effect_frame(owner));
                 }
             }
         }
@@ -2706,7 +2750,8 @@ pub(super) mod tests {
                 "root tasks must not simulate particles"
             );
             effect.advance_objects(0.05, &owner);
-            effect.publish_particle_meshes(Vec3::EAST, Vec3::UP);
+            effect
+                .publish_particle_meshes(&owner, &FieldEffectView::unclipped(Vec3::EAST, Vec3::UP));
             if let Some(active) = effect.dust().active.as_ref() {
                 if active.tasks.finished() {
                     saw_completion = true;
@@ -2795,7 +2840,7 @@ pub(super) mod tests {
                             random.script_integer(0, 32768);
                         }
                         advance_objects(FieldEffectPass::ObjectsBefore(u64::MAX));
-                        (Vec3::EAST, Vec3::UP)
+                        FieldEffectView::unclipped(Vec3::EAST, Vec3::UP)
                     },
                 );
             }
@@ -2969,6 +3014,11 @@ pub(super) mod tests {
         let effect_cell = RefCell::new(effect);
         let rng_after_birth = Cell::new(rng_before_birth);
         let cut_right = Vec3::new(0., 0., 1.);
+        let far_view = FieldEffectView {
+            eye: Vec3::new(0.0, 0.0, 10_000.0),
+            clip_distance: 20.0,
+            ..FieldEffectView::unclipped(cut_right, Vec3::UP)
+        };
         advance_scene_effects(
             std::iter::once((&owner, effect_cell.borrow_mut())),
             0.05,
@@ -2986,11 +3036,26 @@ pub(super) mod tests {
                         .iter()
                         .all(|&b| b == 0)
                 );
-                (cut_right, Vec3::UP)
+                far_view
             },
         );
         assert_eq!(*random.state(), rng_after_birth.get());
         let mut effect = effect_cell.into_inner();
+        assert!(
+            effect
+                .wall()
+                .active
+                .as_ref()
+                .unwrap()
+                .particles
+                .iter()
+                .all(|slot| {
+                    !slot.entity.visible()
+                        && slot.runtime.is_visible()
+                        && !slot.runtime.particles().is_empty()
+                })
+        );
+        effect.publish_particle_meshes(&owner, &FieldEffectView::unclipped(cut_right, Vec3::UP));
         let captured = factory.0.borrow()[2].0.borrow().clone();
         let mut expected = captured.clone();
         let slot = &effect.wall().active.as_ref().unwrap().particles[2];
@@ -3014,6 +3079,22 @@ pub(super) mod tests {
                 .iter()
                 .all(|slot| slot.entity.visible() && !slot.runtime.particles().is_empty())
         );
+        let emitter = Mat44::multiplied(
+            &Transform::new()
+                .set_position(&Vec3::new(0., 1., 1.))
+                .matrix(),
+            &slot.runtime.definition().local_matrix(),
+        );
+        effect.publish_particle_meshes(
+            &owner,
+            &FieldEffectView {
+                eye: Transform::from_matrix(emitter).position(),
+                clip_distance: 0.0,
+                ..far_view
+            },
+        );
+        assert!(slot.entity.visible(), "the emitter boundary is inclusive");
+        effect.publish_particle_meshes(&owner, &FieldEffectView::unclipped(cut_right, Vec3::UP));
 
         let before = *random.state();
         let expected_frame = {
@@ -3042,13 +3123,44 @@ pub(super) mod tests {
             .each_ref()
             .map(|slot| slot.runtime.particles().len());
         assert!(entities.iter().all(|e| e.visible()));
+        let local = draining[2].runtime.definition().local_matrix();
+        let emitter_origin =
+            |parent: &Mat44| Transform::from_matrix(Mat44::multiplied(parent, &local)).position();
+        let moved_eye = emitter_origin(&gob_effect_frame(&owner));
+        let frozen_eye = emitter_origin(&expected_frame);
+        assert!(!effect_within_clip(true, frozen_eye, moved_eye, 0.0));
 
-        effect.advance_with_camera(0.05, &owner, Vec3::EAST, Vec3::UP);
+        let effect_cell = RefCell::new(effect);
+        advance_scene_effects(
+            std::iter::once((&owner, effect_cell.borrow_mut())),
+            0.05,
+            |run| {
+                run(FieldEffectPass::RootTasksBefore(u64::MAX));
+                run(FieldEffectPass::PollDetached);
+                run(FieldEffectPass::ObjectsBefore(u64::MAX));
+                FieldEffectView {
+                    eye: moved_eye,
+                    clip_distance: 0.0,
+                    ..far_view
+                }
+            },
+        );
+        let mut effect = effect_cell.into_inner();
         same_frame(&effect.wall().draining[0].1, &expected_frame);
         for (slot, count) in effect.wall().draining[0].0.particles.iter().zip(counts) {
+            assert!(!slot.entity.visible());
             assert_eq!(slot.runtime.particles().len(), count);
             assert!(slot.runtime.particles().iter().all(|p| p.age == 0.1));
         }
+        effect.publish_particle_meshes(
+            &owner,
+            &FieldEffectView {
+                eye: frozen_eye,
+                clip_distance: 0.0,
+                ..far_view
+            },
+        );
+        assert!(entities[2].visible());
         let remaining = effect.wall().draining[0].2;
         effect.advance_with_camera(remaining, &owner, Vec3::EAST, Vec3::UP);
         assert_eq!(*random.state(), before);
@@ -3076,7 +3188,7 @@ pub(super) mod tests {
                 assert_eq!(*random.state(), before_poll);
                 run(FieldEffectPass::ObjectsBefore(u64::MAX));
                 assert_ne!(*random.state(), before_poll);
-                (Vec3::EAST, Vec3::UP)
+                FieldEffectView::unclipped(Vec3::EAST, Vec3::UP)
             },
         );
         let mut effect = effect_cell.into_inner();

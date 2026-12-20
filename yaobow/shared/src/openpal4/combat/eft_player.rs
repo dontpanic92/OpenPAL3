@@ -6681,7 +6681,12 @@ fn clip_object_quad_draws(
     entity.set_visible(any_in_range);
 }
 
-fn effect_within_clip(enabled: bool, source: Vec3, eye: Vec3, distance: f32) -> bool {
+pub(in crate::openpal4) fn effect_within_clip(
+    enabled: bool,
+    source: Vec3,
+    eye: Vec3,
+    distance: f32,
+) -> bool {
     let delta = |a: f32, b: f32| (f64::from(a) - f64::from(b)).powi(2);
     !enabled
         || delta(eye.x, source.x) + delta(eye.y, source.y) + delta(eye.z, source.z)

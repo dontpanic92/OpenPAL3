@@ -14449,6 +14449,10 @@ test the distance. Native emulation covered five cutoff cases in
 each mode and verified update admission in all ten. Combat applies
 the same check to the mesh and overlay fallback without stopping
 particle emission, movement or aging.
+The bounded `H_187` walls also use the published field camera to
+clip at each live or detached emitter origin. Their EFFECT8 flag
+enables the gate even though the EFT definition has `DistanceClip=0`;
+the bounded dust and strip entries explicitly disable it.
 
 Positive `Attr_Prt_Is_Point` selects emitter mode 1 (`0x6130a8..0x6130cd`,
 `0x6131f5..0x613200`), the per-particle geometry path, not hardware

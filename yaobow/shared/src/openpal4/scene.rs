@@ -1767,31 +1767,23 @@ impl Pal4Scene {
         &self,
         dt: f32,
         advance_bounded_objects: &mut dyn FnMut(super::world_effect::FieldEffectPass),
-    ) -> (Vec3, Vec3) {
-        let camera_axes = |matrix: &Mat44| {
-            (
-                Vec3::new(matrix[0][0], matrix[1][0], matrix[2][0]),
-                Vec3::new(matrix[0][1], matrix[1][1], matrix[2][1]),
-            )
-        };
+    ) -> super::world_effect::FieldEffectView {
+        use super::world_effect::{FieldEffectPass, FieldEffectView};
         let view = self.scene.camera().transform().clone();
         let effects = self.field_effects.borrow();
-        let (right, up) = camera_axes(view.matrix());
+        let distance = self.applied_clip_distance.get();
+        let incoming = FieldEffectView::from_camera(&view, distance);
         let Some(effects) = effects.as_ref() else {
-            advance_bounded_objects(super::world_effect::FieldEffectPass::RootTasksBefore(
-                u64::MAX,
-            ));
-            advance_bounded_objects(super::world_effect::FieldEffectPass::PollDetached);
-            advance_bounded_objects(super::world_effect::FieldEffectPass::ObjectsBefore(
-                u64::MAX,
-            ));
-            return (right, up);
+            advance_bounded_objects(FieldEffectPass::RootTasksBefore(u64::MAX));
+            advance_bounded_objects(FieldEffectPass::PollDetached);
+            advance_bounded_objects(FieldEffectPass::ObjectsBefore(u64::MAX));
+            return incoming;
         };
         let mut player = effects.player.borrow_mut();
-        player.set_clip_distance(self.applied_clip_distance.get());
+        player.set_clip_distance(distance);
         player.update_field_frame(
             dt,
-            (right, up),
+            (incoming.right, incoming.up),
             EftCameraPose::from_view(&view),
             advance_bounded_objects,
         );
@@ -1801,7 +1793,7 @@ impl Pal4Scene {
         let camera = self.scene.camera();
         let view = camera.transform();
         player.prepare_effect_draws(view.position());
-        camera_axes(view.matrix())
+        FieldEffectView::from_camera(view, distance)
     }
 
     pub(crate) fn sync_camera_clip_distance(&self, distance: f32) {
