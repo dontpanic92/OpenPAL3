@@ -2411,6 +2411,11 @@ impl EftCombatPlayer {
                     ReusableObject::Clump => ReleasedEffectObject::ClumpColor(
                         obj.cur_color.map(|channel| (channel * 255.0).round() as u8),
                     ),
+                    ReusableObject::Particle => {
+                        let mut emission = std::mem::take(&mut obj.particle_emission);
+                        emission.reset();
+                        ReleasedEffectObject::Particle(emission)
+                    }
                     ReusableObject::StraightAtlas => {
                         ReleasedEffectObject::StraightAtlasElapsed(obj.sequence.elapsed)
                     }
@@ -2462,6 +2467,7 @@ impl EftCombatPlayer {
 
 enum ReusableObject {
     Clump,
+    Particle,
     StraightAtlas,
     Thunder,
 }
@@ -2473,6 +2479,7 @@ fn visit_reusable_objects(
     for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
         match &def.kind {
             EftObjectKind::Clump(clump) if !clump.dummy => visit(obj, ReusableObject::Clump),
+            EftObjectKind::Particle(_) => visit(obj, ReusableObject::Particle),
             EftObjectKind::Strip(strip) if strip.straight_atlas.is_some() => {
                 visit(obj, ReusableObject::StraightAtlas);
             }
@@ -2498,6 +2505,9 @@ fn restore_released_objects(inst: &mut ActiveEftInstance, root: ReleasedEffectRo
                 ReusableObject::Clump,
                 Some(ReleasedEffectObject::ClumpColor(_))
             ) | (
+                ReusableObject::Particle,
+                Some(ReleasedEffectObject::Particle(_))
+            ) | (
                 ReusableObject::StraightAtlas,
                 Some(ReleasedEffectObject::StraightAtlasElapsed(_))
             ) | (
@@ -2517,6 +2527,10 @@ fn restore_released_objects(inst: &mut ActiveEftInstance, root: ReleasedEffectRo
         .expect("cached object shape was checked")
     {
         ReleasedEffectObject::ClumpColor(color) => obj.cur_color = rgba_u8_to_f32(color),
+        ReleasedEffectObject::Particle(emission) => {
+            obj.emit_accum = emission.next_gap();
+            obj.particle_emission = emission;
+        }
         ReleasedEffectObject::StraightAtlasElapsed(elapsed) => obj.sequence.elapsed = elapsed,
         ReleasedEffectObject::Thunder { elapsed, rows } => {
             obj.thunder_timer = elapsed;
@@ -15145,6 +15159,66 @@ mod tests {
         player.active[0].objects[0].visible = true;
         player.update(0.);
         assert_eq!(player.active[0].objects[0].particles.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_077.eft; set PAL4_ASSET_ROOT"]
+    fn eft_released_particle_retains_gap_and_reuses_an_inactive_slot() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let directory = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&directory)),
+        );
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        let mut player = EftCombatPlayer::new();
+        let start = |player: &mut EftCombatPlayer, tag| {
+            assert!(player.play_looping_tagged(tag, "H_077", origin, origin, &scene, &loader));
+            player
+                .active
+                .last_mut()
+                .unwrap()
+                .effect
+                .objects
+                .iter()
+                .position(|def| def.label == "lz")
+                .unwrap()
+        };
+        let index = start(&mut player, "first");
+        let inst = &mut player.active[0];
+        let EftObjectKind::Particle(mut spec) = inst.effect.objects[index].kind.clone() else {
+            panic!("expected shipped lz particle");
+        };
+        let mut seed = 41;
+        let frame = Mat44::new_identity();
+        let object = &mut inst.objects[index];
+        object.visible = true;
+        update_emitter(object, &spec, &frame, 0.0, false, &mut seed);
+        assert!(!object.particles.is_empty());
+        let sampled_gap = object.particle_emission.next_gap();
+        assert!(sampled_gap > 0.0);
+        player.stop_tag("first");
+
+        let index = start(&mut player, "reused");
+        let reused = &mut player.active[0].objects[index];
+        assert!(reused.particles.is_empty());
+        assert_eq!(reused.particle_emission.next_gap(), sampled_gap);
+        assert_eq!(reused.emit_accum, sampled_gap);
+        // A nonpositive request can revive an inactive slot, but cannot allocate one.
+        spec.prt_emit = 0;
+        spec.prt_emit_bias = 0;
+        reused.visible = true;
+        update_emitter(reused, &spec, &frame, 0.0, false, &mut seed);
+        assert_eq!(reused.particles.len(), 1);
+        let index = start(&mut player, "cold overlap");
+        let cold = &mut player.active[1].objects[index];
+        cold.visible = true;
+        update_emitter(cold, &spec, &frame, 0.0, false, &mut seed);
+        assert!(cold.particles.is_empty());
     }
 
     #[test]

@@ -2,8 +2,11 @@ use std::collections::{HashMap, VecDeque};
 
 use radiance::math::Vec3;
 
+use super::effect_particles::ParticleEmissionControl;
+
 pub(super) enum ReleasedEffectObject {
     ClumpColor([u8; 4]),
+    Particle(ParticleEmissionControl),
     StraightAtlasElapsed(f32),
     Thunder { elapsed: f32, rows: Vec<[Vec3; 2]> },
 }

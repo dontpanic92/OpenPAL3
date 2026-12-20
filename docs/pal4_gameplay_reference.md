@@ -13608,6 +13608,11 @@ Reset `0x644830..0x644897` marks particles inactive, clears live count,
 retains the pointer array/allocation count, and copies the retained
 gap into the clock. Both combat and bounded-world reset retain this
 history, allowing native nonpositive-burst reuse after restart.
+Released combat roots also restore this history when reacquired by combat:
+the shipped `H_077` emitter `lz` resumes immediately due at its retained
+gap, with no live particles, and a zero-count burst revives a retained
+slot only on a cache hit. The field/combat cache handoff still shares
+root availability rather than emitter history.
 Burst sampling `0x645f07..0x645f45` uses a signed inclusive range,
 accepts either bias sign, and skips its random draw when endpoints
 match. Full emitters skip burst/birth draws but still sample next gap;
