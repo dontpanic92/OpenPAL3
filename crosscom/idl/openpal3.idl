@@ -338,7 +338,7 @@ interface IPal3StatusRenderer: IUnknown {
     bool render_loading(IUiHost ui, float progress, float dt);
     bool render_kill_flyer(IUiHost ui, bool started);
     int kill_flyer_score();
-    void render_smelting(IUiHost ui);
+    int render_smelting(IUiHost ui, &str recipes);
     int render_deal(IUiHost ui, &str items);
     void render_hockshop(IUiHost ui, int flags);
 

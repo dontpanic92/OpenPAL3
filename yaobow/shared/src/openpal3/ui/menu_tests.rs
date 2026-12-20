@@ -62,7 +62,7 @@ fn shipped_pal3_kill_flyer_entry_artwork_exists() {
 fn smelting_native_flag_and_word_use_original_rectangles() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
-    native.renderer.render_smelting(native.ui.clone());
+    native.renderer.render_smelting(native.ui.clone(), "recipe");
     for (name, rect) in [
         ("/basedata/basedata/UI/Assistant/Deal/FlagT.tga", [360., 136., 428., 168.]),
         ("/basedata/basedata/UI/GameMainUI/Communal/Smelt_word.tga", [265., 150., 281., 182.]),
@@ -71,6 +71,11 @@ fn smelting_native_flag_and_word_use_original_rectangles() {
             UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
             if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect)), "{name}");
     }
+    native.recorder.mouse_pos.replace((200., 210.));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    assert_eq!(native.renderer.render_smelting(native.ui.clone(), "recipe"), 0);
+    native.recorder.mouse_pos.replace((150., 460.));
+    assert_eq!(native.renderer.render_smelting(native.ui.clone(), "recipe"), 100);
 }
 
 #[test]

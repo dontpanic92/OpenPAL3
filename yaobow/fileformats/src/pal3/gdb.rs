@@ -314,6 +314,9 @@ pub struct ItemDefinition {
     pub combat_percentages: [i16; 4],
     /// Native weapon conditions 1..23; positive amounts are on-hit percentages.
     pub weapon_condition_flags: [bool; 23],
+    /// Native smelting recipe record category 12 (`0x47a6e5..0x47a708`).
+    pub smelt_input: u32,
+    pub smelt_output: u32,
 }
 
 /// Read common metadata and stat effects from the compiled database's item block.
@@ -365,6 +368,8 @@ pub fn read_items(bytes: &[u8]) -> io::Result<Vec<ItemDefinition>> {
                     i16::from_le_bytes(record[0x300 + i * 2..0x302 + i * 2].try_into().unwrap())
                 }),
                 weapon_condition_flags: std::array::from_fn(|i| record[0x29c + i] != 0),
+                smelt_input: u32::from_le_bytes(record[0x308..0x30c].try_into().unwrap()),
+                smelt_output: u32::from_le_bytes(record[0x30c..0x310].try_into().unwrap()),
             })
         })
         .collect()

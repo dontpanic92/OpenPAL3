@@ -719,8 +719,9 @@ The host Deal list also exposes selling an owned selected item at native
 item price; bargain selection uses native 0x460a00's separate LCG and
 accept/refuse/harsh tiers.
 PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
-at their original rectangles; Escape closes this visual entry. Full smelting
-gameplay and opcode 146 operand handling are not implemented.
+at their original rectangles; Escape closes this visual entry. Native recipe
+category 12 and item fields `0x308`/`0x30c` now enumerate owned input pairs;
+confirming consumes one of each and grants the output after 5 seconds.
 PAL3 `SwitchRS` mode 2 now shows the native Deal flag at
 `[360,136,428,168]`; Escape closes this visual entry. The dedicated opcode
 100 data setup and full Deal gameplay remain unimplemented.

@@ -740,7 +740,11 @@ impl IDirectorImpl for AdventureDirector {
             props.sce_vm.state().render_loading(-1., effective_dt);
         }
         if props.sce_vm.state().smelting() {
-            props.sce_vm.state().render_smelting();
+            if let Some((kind, recipe)) = props.sce_vm.state().render_smelting() {
+                if kind == 100 { props.sce_vm.state_mut().start_smelting(); }
+                else { props.sce_vm.state_mut().select_smelting_recipe(recipe); }
+            }
+            props.sce_vm.state_mut().update_smelting(effective_dt);
             if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {
                 props.sce_vm.state_mut().set_smelting(false);
             }

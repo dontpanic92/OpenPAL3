@@ -135,6 +135,42 @@ fn advance_notice(notice: &mut Option<(String, f32)>, delta: f32) {
     }
 }
 
+fn consume_smelting_inputs(inventory: &mut crate::openpal3::states::inventory::InventoryState, ingredient: u32, input: u32) -> bool {
+    if inventory.quantity(ingredient) <= 0 || inventory.quantity(input) <= if ingredient == input { 1 } else { 0 } { return false; }
+    inventory.remove_one(ingredient);
+    inventory.remove_one(input);
+    true
+}
+
+fn advance_smelting(pending: &mut Option<(u32, f32)>, dt: f32, inventory: &mut crate::openpal3::states::inventory::InventoryState) {
+    let Some((output, remaining)) = pending.as_mut() else { return };
+    *remaining -= dt.max(0.);
+    if *remaining < 0. {
+        let output = *output;
+        *pending = None;
+        inventory.add_stack(output, 1);
+    }
+}
+
+#[test]
+fn native_smelting_consumes_both_inputs_and_rewards_after_five_seconds() {
+    use crate::openpal3::states::inventory::InventoryState;
+    let mut inventory = InventoryState::default();
+    inventory.add_stack(10, 1);
+    inventory.add_stack(20, 2);
+    assert!(!consume_smelting_inputs(&mut inventory, 10, 30));
+    assert_eq!(inventory.quantity(10), 1);
+    assert!(consume_smelting_inputs(&mut inventory, 10, 20));
+    assert_eq!(inventory.quantity(10), 0);
+    assert_eq!(inventory.quantity(20), 1);
+    let mut pending = Some((30, 5.));
+    advance_smelting(&mut pending, 5., &mut inventory);
+    assert_eq!(inventory.quantity(30), 0);
+    advance_smelting(&mut pending, 0.01, &mut inventory);
+    assert_eq!(inventory.quantity(30), 1);
+    assert!(pending.is_none());
+}
+
 pub struct SceState {
     asset_mgr: Rc<AssetManager>,
     global_state: GlobalState,
@@ -197,6 +233,8 @@ pub struct SceState {
     kill_flyer: Option<bool>,
     kill_flyer_cost: i32,
     smelting: bool,
+    smelting_selected: Option<(u32, u32)>,
+    smelting_pending: Option<(u32, f32)>,
     deal: bool,
     hockshop: bool,
     hockshop_levels: Option<commands::HockShopLevels>,
@@ -322,6 +360,8 @@ impl SceState {
             kill_flyer: None,
             kill_flyer_cost: 0,
             smelting: false,
+            smelting_selected: None,
+            smelting_pending: None,
             deal: false,
             hockshop: false,
             hockshop_levels: None,
@@ -339,6 +379,38 @@ impl SceState {
 
     pub(crate) fn set_smelting(&mut self, active: bool) { self.smelting = active; }
     pub(crate) fn smelting(&self) -> bool { self.smelting }
+    pub(crate) fn smelting_recipes(&self) -> Vec<(u32, u32)> {
+        let data = self.asset_mgr.stats_data();
+        let state = self.global_state.persistent_state();
+        let inventory = state.inventory();
+        let mut recipes = Vec::new();
+        for ingredient in data.items().filter(|item| item.category == 12 && item.smelt_input != 0 && item.smelt_output != 0) {
+            if inventory.quantity(ingredient.id) > 0 && inventory.quantity(ingredient.smelt_input) > if ingredient.id == ingredient.smelt_input { 1 } else { 0 } && data.item(ingredient.smelt_output).is_some() {
+                recipes.push((ingredient.id, ingredient.smelt_input));
+            }
+        }
+        recipes.sort_by_key(|recipe| recipe.0);
+        recipes
+    }
+    pub(crate) fn select_smelting_recipe(&mut self, recipe: (u32, u32)) { self.smelting_selected = Some(recipe); }
+    pub(crate) fn start_smelting(&mut self) -> bool {
+        if self.smelting_pending.is_some() { return false; }
+        let Some((ingredient, input)) = self.smelting_selected else { return false };
+        let data = self.asset_mgr.stats_data();
+        let Some(recipe) = data.item(ingredient).filter(|item| item.category == 12 && item.smelt_input == input && item.smelt_output != 0) else { return false };
+        let output = recipe.smelt_output;
+        if data.item(output).is_none() { return false; }
+        let mut state = self.global_state.persistent_state_mut();
+        let inventory = state.inventory_mut();
+        if !consume_smelting_inputs(inventory, ingredient, input) { return false; }
+        self.smelting_pending = Some((output, 5.));
+        true
+    }
+    pub(crate) fn update_smelting(&mut self, dt: f32) {
+        if self.smelting_pending.is_none() { return; }
+        let mut state = self.global_state.persistent_state_mut();
+        advance_smelting(&mut self.smelting_pending, dt, state.inventory_mut());
+    }
     pub(crate) fn set_deal(&mut self, active: bool) { self.deal = active; }
     pub(crate) fn deal(&self) -> bool { self.deal }
     pub(crate) fn set_hockshop(&mut self, active: bool) {
@@ -424,8 +496,15 @@ impl SceState {
         if outcome == commands::BargainOutcome::Accepted { self.buy_selected_deal_item(discount); }
         Some(outcome)
     }
-    pub(crate) fn render_smelting(&self) {
-        self.ui.with_ui_host(|ui| self.status_renderer.render_smelting(ui.clone()));
+    pub(crate) fn render_smelting(&self) -> Option<(i32, (u32, u32))> {
+        let recipes = self.smelting_recipes();
+        let data = self.asset_mgr.stats_data();
+        let lines = recipes.iter().map(|&(ingredient, input)| format!("{} + {}",
+            data.item(ingredient).map(|item| item.name.as_str()).unwrap_or(""),
+            data.item(input).map(|item| item.name.as_str()).unwrap_or(""))).collect::<Vec<_>>().join("\n");
+        let index = self.ui.with_ui_host(|ui| self.status_renderer.render_smelting(ui.clone(), &lines)).unwrap_or(-1);
+        if index == 100 { return Some((index, (0, 0))); }
+        recipes.get(usize::try_from(index).ok()?).copied().map(|recipe| (0, recipe))
     }
 
     pub(crate) fn set_kill_flyer(&mut self, active: bool) {

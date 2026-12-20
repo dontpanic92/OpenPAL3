@@ -168,7 +168,20 @@ pub(crate) fn test_data_with_items(items: &[ItemDefinition]) -> StatsData {
     for item in items {
         data.items.insert(item.id, item.clone());
     }
+
     data
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_smelting_recipes_use_native_item_fields() {
+    use common::store_ext::StoreExt2;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let bytes = vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb").unwrap();
+    let items = read_items(&bytes).unwrap();
+    let recipes = items.iter().filter(|item| item.category == 12 && item.smelt_input != 0 && item.smelt_output != 0).collect::<Vec<_>>();
+    assert!(!recipes.is_empty());
+    assert!(recipes.iter().all(|recipe| items.iter().any(|item| item.id == recipe.smelt_input) && items.iter().any(|item| item.id == recipe.smelt_output)));
 }
 
 #[cfg(test)]
