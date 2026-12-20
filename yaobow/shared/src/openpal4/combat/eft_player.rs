@@ -190,7 +190,7 @@ struct ActiveEftInstance {
     anchor_pos: Vec3,
     target_pos: Vec3,
     attachment_socket: Option<(Option<ComRc<IEntity>>, Vec3)>,
-    camera_target: Option<ComRc<IEntity>>,
+    bound_t1: Option<ComRc<IEntity>>,
     camera_allowed: bool,
     prepared: bool,
     particle_preroll_pending: bool,
@@ -1257,7 +1257,7 @@ impl EftCombatPlayer {
             return false;
         }
         let instance = self.active.last_mut().unwrap();
-        instance.camera_target = actor;
+        instance.bound_t1 = actor;
         true
     }
 
@@ -1284,7 +1284,7 @@ impl EftCombatPlayer {
         ) {
             return false;
         }
-        self.active.last_mut().unwrap().camera_target = Some(actor.clone());
+        self.active.last_mut().unwrap().bound_t1 = Some(actor.clone());
         true
     }
 
@@ -2222,7 +2222,7 @@ impl EftCombatPlayer {
             effect,
             anchor_pos,
             target_pos,
-            camera_target: None,
+            bound_t1: None,
             attachment_socket: None,
             camera_allowed,
             prepared: true,
@@ -3361,7 +3361,7 @@ fn begin_instance_task_tick(
                     let reference =
                         reference.map_or(Vec3::new(0.0, 0.0, 0.0), |t| vec3_from(t.position));
                     let live = if camera.target_name == "T1" {
-                        inst.camera_target
+                        inst.bound_t1
                             .as_ref()
                             .map_or(reference, |entity| entity.transform().borrow().position())
                     } else {
@@ -6222,19 +6222,23 @@ fn eye_facing_basis(
 fn resolve_thunder_end(
     spec: &EftThunder,
     targets: &[EftTarget],
+    bound_t1: Option<&ComRc<IEntity>>,
     world: &Mat44,
     local: &Mat44,
 ) -> Vec3 {
     if spec.local_model {
         return transform_particle_point(world, vec3_from(spec.target));
     }
-    let point = targets
-        .iter()
-        .find(|target| target.name == spec.target_name)
-        .map_or_else(
-            || vec3_from(spec.target),
-            |target| vec3_from(target.position),
-        );
+    // The draw wrapper (0x61b590) samples again into a zero-initialized point.
+    let live = bound_t1
+        .filter(|_| spec.target_name == "T1")
+        .map(|entity| entity.transform().borrow().position());
+    let point = live.unwrap_or_else(|| {
+        targets
+            .iter()
+            .find(|target| target.name == spec.target_name)
+            .map_or_else(Vec3::new_zeros, |target| vec3_from(target.position))
+    });
     transform_particle_point(&effect_world_to_modeling(world, local), point)
 }
 
@@ -6263,7 +6267,13 @@ fn prepare_instance_draws<'a>(
                 spec,
                 order,
                 source: transform_particle_point(&frame, Vec3::new_zeros()),
-                target: resolve_thunder_end(spec, &instance.effect.targets, &frame, &local),
+                target: resolve_thunder_end(
+                    spec,
+                    &instance.effect.targets,
+                    instance.bound_t1.as_ref(),
+                    &frame,
+                    &local,
+                ),
                 clip,
             });
         } else if matches!(&def.kind, EftObjectKind::Particle(_)) {
@@ -7364,7 +7374,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
-            camera_target: None,
+            bound_t1: None,
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
@@ -7600,7 +7610,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
-            camera_target: None,
+            bound_t1: None,
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
@@ -7797,7 +7807,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(10.0, 0.0, 20.0),
-            camera_target: None,
+            bound_t1: None,
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
@@ -8240,7 +8250,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
-            camera_target: None,
+            bound_t1: None,
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
@@ -8367,7 +8377,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 10.0),
-            camera_target: None,
+            bound_t1: None,
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
@@ -8852,7 +8862,7 @@ mod tests {
             .borrow_mut()
             .set_position(&Vec3::new(110.0, 22.0, 93.0));
         let instance = &mut player.active[0];
-        instance.camera_target = Some(target.clone());
+        instance.bound_t1 = Some(target.clone());
         instance.anchor_pos = Vec3::new(50.0, 5.0, 80.0);
         instance.yaw_rad = 1.0;
         Rc::make_mut(&mut instance.effect).targets.push(EftTarget {
@@ -9297,7 +9307,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
-            camera_target: None,
+            bound_t1: None,
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
@@ -9425,7 +9435,7 @@ mod tests {
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
-            camera_target: None,
+            bound_t1: None,
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
@@ -9812,24 +9822,31 @@ mod tests {
         frame[1] = [0.0, 2.0, 0.0, 10.0];
         frame[2] = [-3.0, 0.0, 0.0, 200.0];
         let targets = [EftTarget {
-            name: "1".into(),
+            name: "T1".into(),
             position: [999.0; 3],
         }];
+        let bound_t1 = CoreEntity::create("thunder target".into(), false);
         for lock_target in [false, true] {
             let spec = EftThunder {
                 target: [5.0, -8.0, 3.0],
-                target_name: "1".into(),
+                target_name: "T1".into(),
                 local_model: true,
                 lock_target,
                 ..Default::default()
             };
-            let end = resolve_thunder_end(&spec, &targets, &frame, &Mat44::new_identity());
+            let end = resolve_thunder_end(
+                &spec,
+                &targets,
+                Some(&bound_t1),
+                &frame,
+                &Mat44::new_identity(),
+            );
             assert_eq!([end.x, end.y, end.z], [112.0, -6.0, 185.0]);
         }
     }
 
     #[test]
-    fn thunder_nonlocal_endpoint_converts_named_and_fallback_points() {
+    fn thunder_nonlocal_endpoint_samples_live_static_or_missing_points() {
         let mut world = Mat44::new_identity();
         world[0][3] = 100.0;
         world[1][3] = 20.0;
@@ -9840,25 +9857,43 @@ mod tests {
         local[2][3] = 4.0;
         let spec = EftThunder {
             target: [5.0, -8.0, 3.0],
-            target_name: "target".into(),
+            target_name: "T1".into(),
             ..Default::default()
         };
         let named = [EftTarget {
-            name: "target".into(),
+            name: "T1".into(),
             position: [112.0, 24.0, 46.0],
         }];
-        for (targets, scale_x, expected) in [
-            (named.as_slice(), 1.0, [22.0, 7.0, 20.0]),
-            (&[], 1.0, [-85.0, -25.0, -23.0]),
-            (named.as_slice(), 0.0, [22.0, 3.0, 4.0]),
+        let bound_t1 = CoreEntity::create("thunder target".into(), false);
+        for (targets, live, scale_x, expected) in [
+            (named.as_slice(), None, 1.0, [22.0, 7.0, 20.0]),
             (
                 named.as_slice(),
+                Some(Vec3::new(115.0, 25.0, 48.0)),
+                1.0,
+                [25.0, 8.0, 22.0],
+            ),
+            (
+                named.as_slice(),
+                Some(Vec3::new(112.0, 29.0, 46.0)),
+                1.0,
+                [22.0, 12.0, 20.0],
+            ),
+            (&[], None, 1.0, [-90.0, -17.0, -26.0]),
+            (named.as_slice(), None, 0.0, [22.0, 3.0, 4.0]),
+            (
+                named.as_slice(),
+                None,
                 f32::EPSILON / 2.0,
                 [201_326_592.0, 7.0, 20.0],
             ),
         ] {
             world[0][0] = scale_x;
-            let end = resolve_thunder_end(&spec, targets, &world, &local);
+            let live = live.map(|pos| {
+                bound_t1.transform().borrow_mut().set_position(&pos);
+                &bound_t1
+            });
+            let end = resolve_thunder_end(&spec, targets, live, &world, &local);
             assert_eq!([end.x, end.y, end.z], expected);
         }
     }
@@ -10092,7 +10127,7 @@ mod tests {
             effect: Rc::new(child_effect),
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
-            camera_target: None,
+            bound_t1: None,
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,
@@ -10159,7 +10194,7 @@ mod tests {
             effect: parent_effect,
             anchor_pos: Vec3::new(10.0, 0.0, 0.0),
             target_pos: Vec3::new(0.0, 0.0, 0.0),
-            camera_target: None,
+            bound_t1: None,
             attachment_socket: None,
             camera_allowed: true,
             prepared: true,

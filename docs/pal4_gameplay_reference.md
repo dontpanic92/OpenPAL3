@@ -13080,22 +13080,26 @@ lookups/updates, and skipped the zero-vector diagnostic after normalization.
 The vector math, row builder, and CRT ran natively in emulation.
 
 Nonlocal Thunder seeds its endpoint from the authored coordinates before
-trying the group lookup (`0x0061ad71..0x0061ad82`). A missing name leaves
-those coordinates intact. Its draw path converts that endpoint through
-inverse object-world followed by object-modeling, without changing the
-world-space source (`0x00649bf8..0x00649c41`). With world translation
-`[100, 20, 30]` and modeling translation `[10, 3, 4]`, both original
-builds converted authored `[5, -8, 3]` to `[-85, -25, -23]` and resolved
-`[112, 24, 46]` to `[22, 7, 20]` in the native draw path with frame
-retrieval substituted. Yaobow now applies the conversion to authored and
-static named points. The generic inverse (`0x0069b370`) uses the unscaled
+trying the group lookup at load (`0x0061ad71..0x0061ad82`). On each
+admitted draw, however, the wrapper starts with a zero point, looks up the
+live or static group binding, and overwrites the endpoint even on a miss
+(`0x0061b63f..0x0061b697`). Both original builds passed two successive
+target samples and then `[0, 0, 0]` on a miss to the geometry routine
+with lookup and geometry dispatch substituted. Yaobow's group-backed
+draws sample the bound `T1` actor before trying the static target list.
+The geometry routine converts that endpoint through inverse object-world
+followed by object-modeling, leaving the world-space source intact
+(`0x00649bf8..0x00649c41`). With world translation `[100, 20, 30]` and
+modeling translation `[10, 3, 4]`, both builds converted a resolved
+`[112, 24, 46]` to `[22, 7, 20]` with frame retrieval substituted.
+The generic inverse (`0x0069b370`) uses the unscaled
 adjugate when its determinant is zero, not an identity transform or an
 epsilon cutoff. In both originals the same named point resolves to
 `[22, 3, 4]` when the world X scale is zero and
 `[201326592, 7, 20]` at X scale `2^-24`. Combat keeps those cases on the
-same conversion path as noncollapsed frames. Nonlocal live group
-bindings, nonzero sampling, process-wide draw order, and original-game
-visual comparison remain open.
+same conversion path as noncollapsed frames. Other live group bindings,
+nonzero sampling, process-wide draw order, and original-game visual
+comparison remain open.
 
 ### EFT SequenceAnim atlas playback
 
