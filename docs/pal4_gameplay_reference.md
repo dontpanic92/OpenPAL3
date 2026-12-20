@@ -8709,9 +8709,13 @@ Yaobow preserves the originating cast target for skill and reaction
 events, so the victim's root releases the caster's recovery numbers
 without moving those numbers to the victim. Only events within the
 impact's span inherit its cue; later events in the same simulation
-batch do not.
-Repeat gameplay resolution, revival state, and the native live target
-iterator remain open.
+batch do not. The native revive's `9100` stat write runs from the cast
+impact through the `EAST_E` attribute (`0x0057f081`, `0x0057f0af`,
+`0x0057c130`), before attached HP recovery. Yaobow likewise keeps the
+visual actor fallen until its cast recovery cue. The cue restores the
+idle model before the next queued status attachment; non-cast revival
+stays immediate. Gameplay HP, repeat gameplay resolution, and the
+native live target iterator are not driven by these presentation cues.
 
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls

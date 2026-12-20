@@ -1758,27 +1758,6 @@ impl CombatPresentation {
                         }
                     }
                     if *delta > 0 {
-                        let revived = self.actors.get_mut(target).is_some_and(|a| {
-                            if a.dead {
-                                a.dead = false;
-                                a.death_hide_timer = 0.0;
-                                a.entity.set_visible(true);
-                                true
-                            } else {
-                                false
-                            }
-                        });
-                        if revived {
-                            let idle_clip = sim
-                                .combatant(*target)
-                                .map(native_idle_clip_for)
-                                .unwrap_or("Z01");
-                            self.play_actor_clip(
-                                *target,
-                                idle_clip,
-                                Pal4ActorAnimationConfig::Looping,
-                            );
-                        }
                         self.present_recovery(
                             *target,
                             *delta,
@@ -2154,10 +2133,11 @@ impl CombatPresentation {
         });
         self.pending_hit_cues.retain(|cue| {
             cue.status_change.is_none()
-                || self
+                || (self
                     .actors
                     .get(&cue.target_id)
-                    .is_some_and(|actor| !actor.dead && !actor.fled)
+                    .is_some_and(|actor| !actor.fled)
+                    && sim.combatant(cue.target_id).is_some_and(Combatant::alive))
         });
         self.sync_status_effects(sim, catalog);
         self.sync_boss_auras(sim);
@@ -2569,8 +2549,12 @@ impl CombatPresentation {
                 true
             }
         });
+        let mut revived = false;
         for cue in ready_hit_cues {
-            self.fire_hit_cue(cue, sim);
+            revived |= self.fire_hit_cue(cue, sim);
+        }
+        if revived {
+            self.sync_status_effects(sim, &sim.catalog);
         }
         self.poll_cast_completion();
 
@@ -3239,6 +3223,10 @@ impl CombatPresentation {
         for ((actor_id, skill_id), (ef, bind)) in desired {
             if !pending.contains(&(actor_id, skill_id))
                 && !self.active_status_efts.contains_key(&(actor_id, skill_id))
+                && self
+                    .actors
+                    .get(&actor_id)
+                    .is_some_and(|actor| !actor.dead && !actor.fled)
             {
                 self.start_status_effect(actor_id, skill_id, ef, bind);
             }
@@ -3464,7 +3452,8 @@ impl CombatPresentation {
         }
     }
 
-    fn fire_hit_cue(&mut self, cue: PendingHitCue, sim: &BattleSimulation) {
+    fn fire_hit_cue(&mut self, cue: PendingHitCue, sim: &BattleSimulation) -> bool {
+        let mut revived = false;
         if let Some((skill, change)) = cue.status_change {
             self.stop_status_effect(cue.target_id, skill);
             if let StatusEffectChange::Apply { kind, effect } = change
@@ -3486,6 +3475,22 @@ impl CombatPresentation {
             self.play_actor_clip(cue.target_id, clip, Pal4ActorAnimationConfig::OneTime);
         }
         if let Some((text, kind)) = cue.popup {
+            if kind == PopupKind::Heal
+                && let Some(combatant) = sim.combatant(cue.target_id).filter(|c| c.alive())
+                && let Some(actor) = self.actors.get_mut(&cue.target_id)
+                && actor.dead
+                && !actor.fled
+            {
+                actor.dead = false;
+                actor.death_hide_timer = 0.0;
+                actor.entity.set_visible(true);
+                self.play_actor_clip(
+                    cue.target_id,
+                    native_idle_clip_for(combatant),
+                    Pal4ActorAnimationConfig::Looping,
+                );
+                revived = true;
+            }
             self.push_popup(cue.target_id, text, kind, sim);
             if kind == PopupKind::Heal {
                 self.push_vfx(
@@ -3511,6 +3516,7 @@ impl CombatPresentation {
         if let Some(flash) = cue.screen_flash {
             self.screen_flash = Some(flash);
         }
+        revived
     }
 
     /// Starts native 3-phase `RunTask(Z02 at 360 u/s) -> ActionHold(clip) -> RunBack(Z02)`
@@ -7395,6 +7401,46 @@ mod tests {
         );
         assert!(!pres.eft_player.has_tag(&new));
         assert_eq!(pres.pending_hit_cues.len(), 1);
+
+        let mut ko_events = Vec::new();
+        assert!(sim.apply_damage(2, 100, None, &mut ko_events));
+        pres.on_events(&ko_events, &sim, &catalog);
+        assert!(pres.actors[&2].dead);
+        let mut revive_events = vec![
+            CombatEvent::MagicCast {
+                caster: 0,
+                magic_id: 1,
+                mp_cost: 0,
+                targets: vec![2],
+            },
+            CombatEvent::CastTargetImpact {
+                target: 2,
+                event_count: 2,
+            },
+        ];
+        sim.apply_hp_change(2, 40, None, &mut revive_events);
+        sim.combatant_mut(2).unwrap().statuses.push(ActiveStatus {
+            skill_id: 7447,
+            ..Default::default()
+        });
+        revive_events.push(applied(2, 7447));
+        pres.on_events(&revive_events, &sim, &catalog);
+        let revive = pres.active_casts.last().unwrap().id;
+        assert!(sim.combatant(2).unwrap().alive());
+        assert!(pres.actors[&2].dead);
+        assert!(!pres.eft_player.has_tag(&new));
+        let popups_before = pres.popups.len();
+        for (target, expected_dead) in [(1, true), (2, false)] {
+            pres.eft_player.pending_messages.push((
+                "ATK".into(),
+                Some(EftActionOwner::Cast(revive, Some(target))),
+            ));
+            pres.update(0.0, false, &sim);
+            assert_eq!(pres.actors[&2].dead, expected_dead);
+            assert_eq!(pres.eft_player.has_tag(&new), !expected_dead);
+        }
+        assert_eq!(pres.popups[popups_before].kind, PopupKind::Heal);
+        assert_eq!(pres.popups[popups_before + 1].kind, PopupKind::Status);
     }
 
     #[test]
