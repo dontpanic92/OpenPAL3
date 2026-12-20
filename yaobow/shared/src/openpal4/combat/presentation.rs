@@ -27,7 +27,7 @@ use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
     eft_player::{
-        EftActionId, EftActionOwner, EftCameraPlayback, EftCameraPose, EftCombatPlayer,
+        AmfEftSlot, EftActionId, EftActionOwner, EftCameraPlayback, EftCameraPose, EftCombatPlayer,
         EftNotification, EftParticleSprite, EftRootPlacement, WeaponBladeSockets,
         effect_rotation_snapshot,
     },
@@ -819,22 +819,6 @@ impl AmfEftEvent {
             Self::Slot(slot, _) => slot.action,
             Self::Launch(action) | Self::Attack(action) => *action,
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AmfEftSlot {
-    action: EftActionId,
-    index: u8,
-}
-
-impl AmfEftSlot {
-    fn tag(self) -> String {
-        format!("amf_ef{}_{}", self.index, self.action.0)
-    }
-
-    fn any_registered(action: EftActionId, effects: &EftCombatPlayer) -> bool {
-        (0..5).any(|index| effects.has_tag(&Self { action, index }.tag()))
     }
 }
 
@@ -3829,7 +3813,6 @@ impl CombatPresentation {
     }
 
     fn dispatch_amf_eft(&mut self, slot: AmfEftSlot, cue: AmfEftCue) -> bool {
-        let tag = slot.tag();
         match cue {
             AmfEftCue::Play {
                 effect_name,
@@ -3859,7 +3842,7 @@ impl CombatPresentation {
                     playback.action == slot.action && playback.hard_stops_numbered_slots()
                 });
                 self.eft_player.play_amf_attachment(
-                    &tag,
+                    slot,
                     action,
                     owner_stops,
                     &effect_name,
@@ -3871,7 +3854,7 @@ impl CombatPresentation {
                 )
             }
             AmfEftCue::Stop => {
-                self.eft_player.drain_tag(&tag);
+                self.eft_player.drain_tag(&slot.tag());
                 false
             }
         }

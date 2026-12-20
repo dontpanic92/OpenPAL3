@@ -10674,7 +10674,15 @@ Combat start, QuickEnd, and combat-system release explicitly disable
 and clear the main pipeline list (`0x00574984/0x00574993`,
 `0x0057aa80/0x0057aa8f`, `0x00574829/0x00574838`). Release clears the
 effect group separately afterward (`0x00574843` → `0x0053dbc0` →
-`0x0062f260`). Both local builds agree on these paths. The verified
+`0x0062f260`). In both builds, admission appends pipelines
+(`0x00562cc1..0x00562ce4`) and teardown destroys them from the front
+(`0x00562e10..0x00562e59`). The action destructor returns its numbered
+roots to the manager cache in slot order before group release
+(`0x00556063..0x0055607a` → `0x00639a80` → `0x0062c2e0`).
+Yaobow applies this order on battle deactivation: registered numbered
+roots return in action and slot order, then other attached roots, then
+detached tails. A replaced or stopped slot's tail is no longer an
+action-owned registration and returns in the last phase. The verified
 mid-battle path requires admitting a replacement pipeline for the
 same actor; no original path has been established from a generic
 clip change, knockout, or roster removal alone. Yaobow serializes

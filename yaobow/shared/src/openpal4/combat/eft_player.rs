@@ -141,6 +141,22 @@ struct EftObjectRuntime {
 pub(super) struct EftActionId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AmfEftSlot {
+    pub action: EftActionId,
+    pub index: u8,
+}
+
+impl AmfEftSlot {
+    pub fn tag(self) -> String {
+        format!("amf_ef{}_{}", self.index, self.action.0)
+    }
+
+    pub fn any_registered(action: EftActionId, effects: &EftCombatPlayer) -> bool {
+        (0..5).any(|index| effects.has_tag(&Self { action, index }.tag()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EftActionOwner {
     Cast(EftActionId, Option<super::state::CombatantId>),
     Attachment(EftActionId),
@@ -162,6 +178,7 @@ struct ActiveEftInstance {
     // Stable during the manager scan even if a callback shifts the active vector.
     poll_order: usize,
     tag: Option<String>,
+    amf_slot: Option<AmfEftSlot>,
     action: Option<EftActionOwner>,
     cached_root: Option<(
         Rc<RefCell<super::super::effect_cache::ReleasedEffectRoots>>,
@@ -1484,8 +1501,12 @@ impl EftCombatPlayer {
             trail.entity.set_visible(false);
         }
         let mut roots = std::mem::take(&mut self.active);
-        // 0x630920 releases attached roots before the detached queue.
-        roots.sort_by_key(|root| root.drain.is_some());
+        // Shutdown destroys action pipelines before clearing the group. Each
+        // action stops its slots in numeric order, even after its clip is gone.
+        roots.sort_by_key(|root| match root.amf_slot {
+            Some(slot) => (0, slot.action.0, slot.index),
+            None => (1 + u8::from(root.drain.is_some()), 0, 0),
+        });
         for root in roots {
             self.release_instance(root);
         }
@@ -1496,6 +1517,7 @@ impl EftCombatPlayer {
         for inst in &mut self.active {
             if inst.tag.as_deref() == Some(tag) {
                 inst.tag = None;
+                inst.amf_slot = None;
                 inst.action = None;
                 inst.non_blocking = true;
                 stop_instance_cameras(inst, &mut self.pending_camera_restore);
@@ -1507,7 +1529,7 @@ impl EftCombatPlayer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn play_amf_attachment(
         &mut self,
-        tag: &str,
+        slot: AmfEftSlot,
         action: Option<EftActionId>,
         owner_stops: bool,
         effect_name: &str,
@@ -1534,9 +1556,11 @@ impl EftCombatPlayer {
         ) {
             return false;
         }
-        self.drain_tag(tag);
+        let tag = slot.tag();
+        self.drain_tag(&tag);
         let inst = self.active.last_mut().unwrap();
-        inst.tag = Some(tag.to_string());
+        inst.tag = Some(tag);
+        inst.amf_slot = Some(slot);
         inst.action = action.map(EftActionOwner::Attachment);
         true
     }
@@ -2144,6 +2168,7 @@ impl EftCombatPlayer {
             parent_drain_latched: false,
             nested_objects_pending: false,
             poll_order: 0,
+            amf_slot: None,
         }
     }
 
@@ -7255,6 +7280,7 @@ mod tests {
             parent_drain_latched: false,
             nested_objects_pending: false,
             poll_order: 0,
+            amf_slot: None,
         });
 
         // Wobble starts alongside the interpolated camera, particles and sound.
@@ -7488,6 +7514,7 @@ mod tests {
             parent_drain_latched: false,
             nested_objects_pending: false,
             poll_order: 0,
+            amf_slot: None,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -7581,7 +7608,10 @@ mod tests {
         }
         let spawn = |player: &mut EftCombatPlayer, name, id| {
             assert!(player.play_amf_attachment(
-                name,
+                AmfEftSlot {
+                    action: EftActionId(id),
+                    index: 0
+                },
                 Some(EftActionId(id)),
                 false,
                 name,
@@ -7607,8 +7637,9 @@ mod tests {
                     panic!("unexpected notification: {cue:?}");
                 };
                 if what == "ATK" {
-                    player.stop_tag("EARLIER");
-                    player.stop_tag("REMOVED");
+                    for action in [EftActionId(1), EftActionId(3)] {
+                        player.stop_tag(&AmfEftSlot { action, index: 0 }.tag());
+                    }
                     spawn(player, "BORN", 5);
                 }
                 cues.push(what);
@@ -7616,8 +7647,9 @@ mod tests {
         );
         assert_eq!(cues, ["earlier", "ATK", "after", "later", "born"]);
         assert!(player.pending_notifications.is_empty());
-        for tag in ["PARENT", "LATER", "BORN"] {
-            assert_eq!(player.tag_age(tag), Some(delta), "{tag}");
+        for action in [EftActionId(2), EftActionId(4), EftActionId(5)] {
+            let tag = AmfEftSlot { action, index: 0 }.tag();
+            assert_eq!(player.tag_age(&tag), Some(delta), "{tag}");
         }
     }
 
@@ -7677,6 +7709,7 @@ mod tests {
             parent_drain_latched: false,
             nested_objects_pending: false,
             poll_order: 0,
+            amf_slot: None,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -8118,6 +8151,7 @@ mod tests {
             parent_drain_latched: false,
             nested_objects_pending: false,
             poll_order: 0,
+            amf_slot: None,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -8243,6 +8277,7 @@ mod tests {
             parent_drain_latched: false,
             nested_objects_pending: false,
             poll_order: 0,
+            amf_slot: None,
             objects: vec![],
         });
 
@@ -9155,6 +9190,7 @@ mod tests {
             parent_drain_latched: false,
             nested_objects_pending: false,
             poll_order: 0,
+            amf_slot: None,
             objects: vec![EftObjectRuntime {
                 visible: true,
                 base_pos: Vec3::new(-5.0, 58.0, -74.0),
@@ -9281,6 +9317,7 @@ mod tests {
             parent_drain_latched: false,
             nested_objects_pending: false,
             poll_order: 0,
+            amf_slot: None,
             objects: vec![EftObjectRuntime {
                 visible: true,
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -9908,6 +9945,7 @@ mod tests {
             parent_drain_latched: false,
             nested_objects_pending: false,
             poll_order: 0,
+            amf_slot: None,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 base_pos: Vec3::new(0.0, 10.0, 0.0),
@@ -9974,6 +10012,7 @@ mod tests {
             parent_drain_latched: false,
             nested_objects_pending: false,
             poll_order: 0,
+            amf_slot: None,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 base_pos: Vec3::new(5.0, 0.0, 0.0),
@@ -10633,6 +10672,77 @@ mod tests {
     }
 
     #[test]
+    fn battle_release_returns_numbered_slots_before_the_effect_group() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let scene = CoreScene::create();
+        let mut fixture = nested_sub_effect_player();
+        let mut effect = fixture.active[0].objects[0]
+            .sub_instance
+            .take()
+            .unwrap()
+            .effect;
+        Rc::make_mut(&mut effect).objects[0].kind = EftObjectKind::Clump(Default::default());
+        let mut player = EftCombatPlayer::new();
+        player.cache.insert("SAME".into(), Some(effect));
+        let origin = Vec3::new_zeros();
+        let slot = |action, index| AmfEftSlot {
+            action: EftActionId(action),
+            index,
+        };
+        let cache = Rc::new(RefCell::new(ReleasedEffectRoots::default()));
+        for (marker, numbered) in [
+            (10, None),
+            (20, Some(slot(2, 0))),
+            (30, Some(slot(1, 4))),
+            (40, Some(slot(1, 0))),
+            (50, Some(slot(1, 4))),
+        ] {
+            let started = if let Some(numbered) = numbered {
+                player.play_amf_attachment(
+                    numbered,
+                    None,
+                    false,
+                    "SAME",
+                    origin,
+                    origin,
+                    EftRootPlacement::Facing,
+                    &scene,
+                    &loader,
+                )
+            } else {
+                player.play_internal(
+                    None,
+                    "SAME",
+                    origin,
+                    origin,
+                    false,
+                    EftLifetime::Once,
+                    EftRootPlacement::Facing,
+                    &scene,
+                    &loader,
+                )
+            };
+            assert!(started);
+            let root = player.active.last_mut().unwrap();
+            root.objects[0].cur_color = rgba_u8_to_f32([marker, 0, 0, 255]);
+            root.cached_root = Some((cache.clone(), "same".into()));
+        }
+
+        player.release_group();
+        assert_eq!(player.active_count(), 0);
+        for expected in [40, 50, 20, 10, 30] {
+            let released = cache.borrow_mut().take_root("same").unwrap();
+            assert!(matches!(
+                released.objects.as_slice(),
+                [ReleasedEffectObject::ClumpColor([marker, 0, 0, 255])] if *marker == expected
+            ));
+        }
+    }
+
+    #[test]
     fn eft_finite_loop_reprepares_without_ticking_the_new_group() {
         let mut player = nested_sub_effect_player();
         let mut root = player.active[0].objects[0].sub_instance.take().unwrap();
@@ -10788,8 +10898,13 @@ mod tests {
         for name in ["H_TM03.1", "H_TM05.2"] {
             let mut player = EftCombatPlayer::new();
             let id = EftActionId(17);
+            let slot = AmfEftSlot {
+                action: id,
+                index: 0,
+            };
+            let tag = slot.tag();
             assert!(player.play_amf_attachment(
-                "slot",
+                slot,
                 Some(id),
                 true,
                 name,
@@ -10799,15 +10914,15 @@ mod tests {
                 &scene,
                 &loader,
             ));
-            player.live_amf_stop_tags.insert("slot".into());
+            player.live_amf_stop_tags.insert(tag.clone());
             assert!(has_finite_task_group(&player.active[0]), "{name}");
             for _ in 0..200 {
                 player.update(0.1);
-                if !player.has_tag("slot") {
+                if !player.has_tag(&tag) {
                     break;
                 }
             }
-            assert!(!player.has_tag("slot"), "{name}");
+            assert!(!player.has_tag(&tag), "{name}");
             assert_eq!(
                 player.pending_notifications,
                 [EftNotification::Message(
