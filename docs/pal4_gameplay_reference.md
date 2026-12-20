@@ -11488,6 +11488,11 @@ The map uses the original null-terminated label bytes, not lossy UTF-8
 display strings. Inserting a duplicate label fails root parsing
 (`0x0063ed13..0x0063ed1a` → `0x0063eefa`); the exact encoded labels of
 all 499 shipped scripts pass this check at the top level.
+The object factory chooses the bound definition's `Attr_Class_Name`
+(`0x0063d989..0x0063da46`), not its node tag, and returns null if the
+property is absent. Combat uses this property for bound objects and
+rejects an absent class during preparation. In the 499 shipped scripts,
+all object class properties agree with their node tags.
 The native parser enumerates only `Object` children of `ObjectList` and
 only `TASK` children of `TaskList` (first match at `0x005f5060`, subsequent
 same-tag sibling at `0x005f5110`). Other nodes do not allocate object

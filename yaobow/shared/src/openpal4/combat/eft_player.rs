@@ -1845,6 +1845,11 @@ impl EftCombatPlayer {
                         self.release_objects(runtimes);
                         return None;
                     }
+                    EftObjectKind::MissingClass => {
+                        log::warn!("PAL4 EFT object {:?} has no authored class", obj.label);
+                        self.release_objects(runtimes);
+                        return None;
+                    }
                     EftObjectKind::Other { position, .. } => (
                         vec3_from(*position),
                         Vec3::new(0.0, 0.0, 0.0),
@@ -10831,6 +10836,13 @@ mod tests {
                 EftObject {
                     label: "missing-object".into(),
                     kind: EftObjectKind::MissingBinding,
+                },
+            ),
+            (
+                1,
+                EftObject {
+                    label: "untyped-object".into(),
+                    kind: EftObjectKind::MissingClass,
                 },
             ),
         ] {

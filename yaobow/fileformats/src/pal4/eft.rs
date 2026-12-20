@@ -45,6 +45,7 @@ pub enum EftObjectKind {
     Sound3D(EftSound3D),
     SubEffect(EftSubEffect),
     MissingBinding,
+    MissingClass,
     Other {
         class_name: String,
         position: [f32; 3],
@@ -564,7 +565,7 @@ fn prop_str(node: &Pal4Node, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn object_label_bytes<'a>(node: &'a Pal4Node, property: &str) -> &'a [u8] {
+fn property_cstr_bytes<'a>(node: &'a Pal4Node, property: &str) -> &'a [u8] {
     let Some(Pal4NodeProperty::String(label)) = node.get_property_by_name(property) else {
         return &[];
     };
@@ -582,10 +583,27 @@ fn prop_native_rgba_bytes(node: &Pal4Node, prefix: &str, default: u8) -> [u8; 4]
 }
 
 fn decode_oxn_object(node: &Pal4Node) -> EftObject {
-    let class_name = node
-        .name
-        .to_string()
-        .unwrap_or_else(|_| prop_str(node, "Attr_Class_Name"));
+    let class = property_cstr_bytes(node, "Attr_Class_Name");
+    let class_name = if class.is_empty() {
+        node.name.to_string().unwrap_or_default()
+    } else {
+        String::from_utf8_lossy(class).into_owned()
+    };
+    decode_object_class(node, class_name)
+}
+
+fn decode_bound_oxn_object(node: &Pal4Node) -> EftObject {
+    let class = property_cstr_bytes(node, "Attr_Class_Name");
+    if class.is_empty() {
+        return EftObject {
+            label: prop_str(node, "Attr_Label"),
+            kind: EftObjectKind::MissingClass,
+        };
+    }
+    decode_object_class(node, String::from_utf8_lossy(class).into_owned())
+}
+
+fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
     let label = prop_str(node, "Attr_Label");
     let kind = match class_name.as_str() {
         "ClumpObject" => EftObjectKind::Clump(EftClump {
@@ -1095,7 +1113,7 @@ fn validate_playback_node(root: &Pal4Node) -> Result<()> {
         .context("missing OxnList in PAL4 effect")?;
     let mut labels = std::collections::HashSet::with_capacity(list.children.len());
     for object in &list.children {
-        let label = object_label_bytes(object, "Attr_Label");
+        let label = property_cstr_bytes(object, "Attr_Label");
         ensure!(
             labels.insert(label),
             "duplicate PAL4 effect object label {:?}",
@@ -1126,11 +1144,11 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
             .iter()
             .filter(|entry| entry.name == "Object")
             .map(|entry| {
-                let obj_id = object_label_bytes(entry, "ObjectId");
+                let obj_id = property_cstr_bytes(entry, "ObjectId");
                 oxn_objects
                     .iter()
-                    .find(|o| object_label_bytes(o, "Attr_Label") == obj_id)
-                    .map(|o| decode_oxn_object(o))
+                    .find(|o| property_cstr_bytes(o, "Attr_Label") == obj_id)
+                    .map(|o| decode_bound_oxn_object(o))
                     .unwrap_or_else(|| EftObject {
                         label: String::from_utf8_lossy(obj_id).into_owned(),
                         kind: EftObjectKind::MissingBinding,
@@ -2856,6 +2874,7 @@ mod tests {
                             "CameraObject",
                             vec![
                                 str_prop("Attr_Label", "cam"),
+                                str_prop("Attr_Class_Name", "CameraObject"),
                                 float_prop("Attr_Camera_Position_X", 1.0),
                                 float_prop("Attr_Camera_Position_Y", 2.0),
                                 float_prop("Attr_Camera_Position_Z", 3.0),
@@ -2869,6 +2888,7 @@ mod tests {
                             "ClumpObject",
                             vec![
                                 str_prop("Attr_Label", "mesh"),
+                                str_prop("Attr_Class_Name", "ClumpObject"),
                                 str_prop("Attr_Clump_FileName", "HY\\fazhen\\fazhen"),
                             ],
                             vec![],
@@ -2942,12 +2962,18 @@ mod tests {
                         vec![
                             node(
                                 "ClumpObject",
-                                vec![label("Attr_Label", &[0xb2, 0xfe])],
+                                vec![
+                                    label("Attr_Label", &[0xb2, 0xfe]),
+                                    label("Attr_Class_Name", b"ClumpObject"),
+                                ],
                                 vec![],
                             ),
                             node(
                                 "CameraObject",
-                                vec![label("Attr_Label", second_label)],
+                                vec![
+                                    label("Attr_Label", second_label),
+                                    label("Attr_Class_Name", b"CameraObject"),
+                                ],
                                 vec![],
                             ),
                         ],
@@ -2963,6 +2989,48 @@ mod tests {
         ));
         let duplicate = effect(&[0xb2, 0xfe, 0]);
         assert!(duplicate.validate_playback_root().is_err());
+    }
+
+    #[test]
+    fn bound_objects_use_the_authored_class_property() {
+        let string = |name: &str, value: &str| {
+            Pal4NodeProperty::String(Pal4NodePropertyValue {
+                name: name.into(),
+                value: value.into(),
+            })
+        };
+        let effect = |authored_class: Option<&str>| EftFile {
+            root: node(
+                "Effect",
+                vec![],
+                vec![
+                    node(
+                        "ObjectList",
+                        vec![],
+                        vec![node("Object", vec![string("ObjectId", "visual")], vec![])],
+                    ),
+                    node(
+                        "OxnList",
+                        vec![],
+                        vec![node(
+                            "ClumpObject",
+                            std::iter::once(string("Attr_Label", "visual"))
+                                .chain(authored_class.map(|class| string("Attr_Class_Name", class)))
+                                .collect(),
+                            vec![],
+                        )],
+                    ),
+                ],
+            ),
+        };
+        assert!(matches!(
+            effect(Some("CameraObject")).decode().objects[0].kind,
+            EftObjectKind::Camera(_)
+        ));
+        assert!(matches!(
+            effect(None).decode().objects[0].kind,
+            EftObjectKind::MissingClass
+        ));
     }
 
     #[test]
