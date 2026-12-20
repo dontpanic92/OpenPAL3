@@ -11500,11 +11500,25 @@ opens `GameString[110]` (the Automatic Battle confirmation) with
 override at battle `+0x1f5` selects mode 2 before consulting the setting.
 
 Automatic entry renders the adventure scene (`0x0058a067..0x0058a0b4`),
-but still calls the battle UI update. The same suppression flag selects
-alternate action construction (e.g. `0x00565c0b`); skipping the EFT tick
-alone would not reproduce this mode. Yaobow stores the setting but does
-not yet use it at battle entry. Within-group ordering does not establish
-which owners advance on a frame rendered from the adventure scene.
+but the combat-state tick at `0x0058a0c0` still calls the battle
+simulation and UI; it does not call the ordinary adventure scene tick.
+Rendering the adventure scene is not evidence that the field GOB or EFT
+clock advances. Both originals select `QuickAttack` rather than
+`CheckProtect` at `0x00565c0b`, and the same flag returns Fourth grade
+before the ordinary score thresholds (`0x00573800..0x00573819`).
+
+The battle tick accumulates elapsed time in phases 2–5. In automatic
+entry, at 20 seconds or later it consumes a combat MT draw
+(`0x00407400`, not EFT CRT). A sample below 0.5 after
+`(draw % 1000) * 0.001` emits `quick_end`; the other branch invokes an
+actor callback if a candidate exists and emits `quick_end` otherwise
+(`0x005751cc..0x005752be`). The event is wired to `0x0057aa30`
+(`0x005798e8..0x00579909`), which clears the action pipeline and defeats
+remaining enemies while in active phases. Thus automatic entry uses the
+native QuickEnd handler without being the same entry point as Yaobow's
+manual Quick Combat command. Skipping the battle EFT tick alone would
+not reproduce this mode. Yaobow stores the setting but does not yet use
+it at battle entry.
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap
