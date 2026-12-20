@@ -13022,6 +13022,14 @@ origin against the eye at draw time. `0x0063c180` admits the inclusive
 Yaobow clips against the camera used for battle submission; a clipped bolt
 leaves the shared stream untouched while its timer continues to run.
 
+Thunder looks up its authored texture before initializing the ribbon
+(`0x0061b1b6..0x0061b1f4`). A missing texture leaves the object unloaded
+without rejecting its effect (`0x006495d0`, `0x0061b20a..0x0061b3af`).
+All 47 shipped Thunder nodes refer to three Bolt textures, available as
+DDS files in the local corpus. Yaobow keeps its texture candidate order
+but opens each candidate only once, avoiding a second read or
+decompression of a packed texture during effect preparation.
+
 Thunder Hide/Show only toggles update and draw admission
 (`0x0060e4a0`, `0x0060e480`). A native probe hid a bolt with an
 elapsed refresh clock and two cached rows, then showed it and

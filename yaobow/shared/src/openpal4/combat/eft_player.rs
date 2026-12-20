@@ -4946,17 +4946,16 @@ fn try_load_eft_texture(
             base.with_extension("dds"),
             base.with_extension("tga"),
         ];
-        for cand in &candidates {
-            if loader.vfs().exists(cand) {
+        for (index, cand) in candidates.iter().enumerate() {
+            if !candidates[..index].contains(cand)
+                && let Ok(bytes) = loader.vfs().read_to_end(cand)
+                && let Ok(img) = image::load_from_memory(&bytes)
+            {
                 let key = cand.to_string_lossy().into_owned();
-                if let Ok(bytes) = loader.vfs().read_to_end(cand) {
-                    if let Ok(img) = image::load_from_memory(&bytes) {
-                        let rgba = img.to_rgba8();
-                        let dims = (rgba.width().max(1), rgba.height().max(1));
-                        let tex = TextureStore::get_or_update_straight(&key, || Some(rgba));
-                        return Some((tex, dims));
-                    }
-                }
+                let rgba = img.to_rgba8();
+                let dims = (rgba.width().max(1), rgba.height().max(1));
+                let tex = TextureStore::get_or_update_straight(&key, || Some(rgba));
+                return Some((tex, dims));
             }
         }
     }
@@ -14769,6 +14768,67 @@ mod tests {
         let mut files = mini_fs::RamFs::new();
         files.touch("sequence-fixture.png", bytes.into_inner());
         eft_fixture_loader(mini_fs::MiniFs::new(false).mount("/gamedata/effect/Effect/tex", files))
+    }
+
+    #[test]
+    fn eft_texture_candidates_are_opened_once_each() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use mini_fs::{Entries, RamFile, RamFs, Store};
+
+        struct CountingTextures {
+            files: RamFs,
+            opens: Rc<RefCell<Vec<std::path::PathBuf>>>,
+        }
+
+        impl Store for CountingTextures {
+            type File = RamFile;
+
+            fn open_path(&self, path: &Path) -> std::io::Result<Self::File> {
+                self.opens.borrow_mut().push(path.to_owned());
+                self.files.open_path(path)
+            }
+
+            fn entries_path(&self, path: &Path) -> std::io::Result<Entries<'_>> {
+                self.files.entries_path(path)
+            }
+        }
+
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 4, image::Rgba([255; 4])))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let mut files = RamFs::new();
+        files.touch("single-open-fixture.png", vec![0]);
+        let valid = bytes.into_inner();
+        files.touch("single-open-fixture.dds", valid.clone());
+        files.touch("single-open-repeat.dds", vec![0]);
+        files.touch("single-open-repeat.tga", valid);
+        let opens = Rc::new(RefCell::new(Vec::new()));
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/effect/tex",
+            CountingTextures {
+                files,
+                opens: opens.clone(),
+            },
+        ));
+        let (_, dims) = resolve_eft_texture(&loader, "single-open-fixture.png").unwrap();
+        assert_eq!(dims, (2, 4));
+        assert_eq!(
+            &*opens.borrow(),
+            &[
+                Path::new("single-open-fixture.png"),
+                Path::new("single-open-fixture.dds")
+            ]
+        );
+        opens.borrow_mut().clear();
+        assert!(resolve_eft_texture(&loader, "single-open-repeat.dds").is_some());
+        assert_eq!(
+            &*opens.borrow(),
+            &[
+                Path::new("single-open-repeat.dds"),
+                Path::new("single-open-repeat.tga")
+            ]
+        );
     }
 
     #[test]
