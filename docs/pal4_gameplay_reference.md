@@ -13160,7 +13160,9 @@ at 254 (cylindrical `0x00618805..0x0061881c`, straight
 `0x006188cb..0x006188db`) before saving the color restored on replay
 (`0x00618965..0x0061896e`, `0x00618a6e..0x00618a83`). The common
 Strip color setter (`0x00619340`) independently caps alpha at 254 on
-task writes. RGB and lower alpha bytes are unchanged.
+task writes. RGB and lower alpha bytes are unchanged. Of the 1,442
+authored Strip definitions, 832 specify alpha 255. The shipped EFF15
+item-cast fixture covers the cap when loading and reacquiring the root.
 
 Offline native execution with the graphics allocation substituted
 captured positions, UVs, and winding for a two-turn tapered ribbon.

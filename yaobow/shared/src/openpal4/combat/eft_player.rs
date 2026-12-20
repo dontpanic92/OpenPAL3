@@ -14186,6 +14186,52 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires extracted original EFT and DDS assets; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_item_cast_strips_keep_capped_alpha_on_reacquisition() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        fn assert_strip_colors(instance: &ActiveEftInstance) -> usize {
+            let mut count = 0;
+            for (def, state) in instance.effect.objects.iter().zip(&instance.objects) {
+                if matches!(&def.kind, EftObjectKind::Strip(s) if s.color_rgba[3] == 255)
+                    && state.quad_entity.is_some()
+                {
+                    assert_eq!((state.cur_color[3] * 255.0).round(), 254.0);
+                    count += 1;
+                }
+                if let Some(child) = state.sub_instance.as_deref() {
+                    count += assert_strip_colors(child);
+                }
+            }
+            count
+        }
+
+        let directory = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&directory)),
+        );
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        let mut player = EftCombatPlayer::new();
+        let start = |player: &mut EftCombatPlayer, tag| {
+            assert!(
+                player.play_owner_managed_tagged(tag, "EFF15", origin, origin, &scene, &loader)
+            );
+            assert!(assert_strip_colors(&player.active[0]) > 0);
+        };
+        start(&mut player, "cast");
+        player.release_group();
+        let cache = &loader.released_effect_roots;
+        let released = cache.borrow_mut().take_root("EFF15").unwrap();
+        cache.borrow_mut().release_root("EFF15".into(), released);
+        start(&mut player, "replay");
+        assert!(cache.borrow_mut().take_root("EFF15").is_none());
+    }
+
+    #[test]
     fn eft_nested_cylinder_transforms_local_vertices_with_the_live_frame() {
         let mut player = nested_sub_effect_player();
         let parent = &mut player.active[0].objects[0];
