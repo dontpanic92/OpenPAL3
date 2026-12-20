@@ -10256,6 +10256,9 @@ position. It keeps default orientation and scale and discards the handle
 without waiting for playback. The reinforcement handler `me_join_stage`
 does the same for EFF7 (`0x0053d3a0..0x0053d462`); wave, reserve and
 summon joins use that placement without adding an EFT action gate.
+The level-up handler plays EFF17 at `hook_ef_pos` alongside the `Z16`
+celebration, then discards the handle (`0x00542860..0x0054287f`).
+The animation and the EFT are independent; EFF17 does not add a gate.
 
 The manager updates root task groups (`0x0062f451` → `0x00630e50`)
 before the camera-object pass (`0x0062f484` → `0x00631350`). Camera

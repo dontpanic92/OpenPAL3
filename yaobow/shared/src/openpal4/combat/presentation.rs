@@ -2422,7 +2422,20 @@ impl CombatPresentation {
     pub fn play_level_up_effect(&mut self, actor_id: CombatantId) {
         // Native `LevelUp` (`pal4_dump.exe` `0x565921`, `0x542860`) plays `Z16` alongside `EFF17.eft` on `hook_ef_pos`.
         self.play_actor_clip(actor_id, "Z16", Pal4ActorAnimationConfig::OneTime);
-        self.play_authored_eft_at_bind("EFF17", "hook_ef_pos", actor_id, Some(actor_id));
+        if let Some((anchor, facing, placement)) = self
+            .actors
+            .get(&actor_id)
+            .and_then(|actor| cast_root_placement(actor, "hook_ef_pos"))
+        {
+            self.eft_player.play_non_blocking_placed(
+                "EFF17",
+                anchor,
+                facing,
+                placement,
+                &self.scene,
+                &self.loader,
+            );
+        }
         self.play_sfx_first(&["WA17", "WA18"]);
     }
 
@@ -10879,6 +10892,42 @@ mod tests {
             .set_position(&Vec3::new(45.0, 2.0, 55.0));
         let frame = pres.eft_player.effect_root_frame("EFF6").unwrap();
         assert_eq!([frame[0][3], frame[1][3], frame[2][3]], [33.0, 24.0, -19.0]);
+        assert!(!pres.eft_player.has_blocking_effect());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_level_up_celebration_does_not_hold_an_effect_gate() {
+        use super::super::state::BattleConfig;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let mut actor = Combatant::from_monster(1, 0, &Default::default(), 0.0);
+        actor.side = CombatSide::Player;
+        actor.role_slot = Some(0);
+        actor.model = "101".into();
+        actor.hp = 100;
+        actor.stats.max_hp = 100;
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            Rc::new(Default::default()),
+            vec![actor],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.actors[&1]
+            .entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(33.0, 24.0, -19.0));
+
+        pres.play_level_up_effect(1);
+        let frame = pres.eft_player.effect_root_frame("EFF17").unwrap();
+        assert_eq!([frame[0][3], frame[1][3], frame[2][3]], [33.0, 2.0, -19.0]);
         assert!(!pres.eft_player.has_blocking_effect());
     }
 
