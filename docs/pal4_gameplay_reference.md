@@ -4756,6 +4756,13 @@ OpenPAL4 now also excludes it from passive movement triggers: crossing
 M08/2's `ctrl01` and `ctrl02` volumes must not invoke their callbacks
 through this path. This does not change GOB interaction or explicit script
 dispatch. Ordinary class 0–2 contact and callback lifecycle remain separate.
+
+EVF clump boundaries are now computed from the nested RenderWare chunk
+headers. Atomic plugin headers are serialized, but their declared payloads
+are omitted. The surveyed loose retail set contains 287 EVFs with 16, 24,
+28, or 44 omitted bytes per clump. Assuming 44 bytes for every record
+misaligned later events and dropped the entire volume list in Q05/N06,
+Q03/SN07, Q02/N08a, and Q13/N041.
 With planar geometry results supplied to the original x86 routine, direct
 crossing and the follow-up hit both cancel the step, while a glancing
 `(12, 0, 20)` step resolves to `(6, 0, 20)` from 24 units off the wall.

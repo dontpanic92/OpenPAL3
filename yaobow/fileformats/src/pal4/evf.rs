@@ -92,7 +92,6 @@ impl EvfEvent {
         reader.read_u32_le()?;
         reader.read_u32_le()?;
         ensure!(frame < frames.len(), "invalid EVF atomic frame");
-        // The atomic extension advertises bytes that are absent from this EVF.
         let geometry = geometries
             .into_iter()
             .nth(geometry)
@@ -151,20 +150,19 @@ impl BinRead for EvfClump {
     ) -> binrw::prelude::BinResult<Self> {
         let header = ChunkHeader::read_options(reader, endian, ())?;
 
-        // The EVF record ends 0x20 bytes before the advertised boundary.
-        let payload_len = i64::from(header.length) - 0xC - 0x20;
+        let payload_start = reader.stream_position()?;
+        let payload_len = evf_clump_payload_len(reader, &header).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{error:#}"))
+        })?;
         let camera_payload = if keep_camera_payload {
-            let len = u64::try_from(payload_len).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "short EVF camera clump")
-            })?;
+            reader.seek(SeekFrom::Start(payload_start))?;
             let mut payload = Vec::new();
-            Read::take(reader, len).read_to_end(&mut payload)?;
-            if payload.len() as u64 != len {
+            Read::take(reader, payload_len).read_to_end(&mut payload)?;
+            if payload.len() as u64 != payload_len {
                 return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
             }
             payload
         } else {
-            reader.seek(SeekFrom::Current(payload_len))?;
             Vec::new()
         };
 
@@ -175,11 +173,99 @@ impl BinRead for EvfClump {
     }
 }
 
+fn evf_clump_payload_len(
+    reader: &mut (impl Read + Seek),
+    clump: &ChunkHeader,
+) -> anyhow::Result<u64> {
+    let start = reader.stream_position()?;
+    let end = start + u64::from(clump.length);
+    ensure!(clump.ty == ChunkType::CLUMP, "expected EVF clump");
+    for kind in [
+        ChunkType::STRUCT,
+        ChunkType::FRAME_LIST,
+        ChunkType::GEOMETRY_LIST,
+    ] {
+        let child = ChunkHeader::read(reader)?;
+        ensure!(child.ty == kind, "unexpected EVF clump child");
+        let child_end = reader.stream_position()? + u64::from(child.length);
+        ensure!(child_end <= end, "EVF clump child exceeds its boundary");
+        reader.seek(SeekFrom::Start(child_end))?;
+    }
+
+    let atomic = ChunkHeader::read(reader)?;
+    let atomic_end = reader.stream_position()? + u64::from(atomic.length);
+    ensure!(
+        atomic.ty == ChunkType::ATOMIC && atomic_end <= end,
+        "invalid EVF atomic"
+    );
+    let data = ChunkHeader::read(reader)?;
+    ensure!(
+        data.ty == ChunkType::STRUCT && data.length == 16,
+        "invalid EVF atomic struct"
+    );
+    reader.seek(SeekFrom::Current(16))?;
+    let extension = ChunkHeader::read(reader)?;
+    ensure!(
+        extension.ty == ChunkType::EXTENSION
+            && reader.stream_position()? + u64::from(extension.length) == atomic_end,
+        "invalid EVF atomic extension"
+    );
+
+    // EVF atomics store plugin headers but omit their declared payloads.
+    let mut remaining = extension.length;
+    let mut omitted = 0u64;
+    while remaining > 0 {
+        ensure!(remaining >= 12, "short EVF atomic plugin header");
+        let plugin = ChunkHeader::read(reader)?;
+        ensure!(
+            matches!(plugin.ty.0, 0x2101..=0x2104) && plugin.length <= remaining - 12,
+            "invalid EVF atomic plugin"
+        );
+        remaining -= 12 + plugin.length;
+        omitted += u64::from(plugin.length);
+    }
+    let extension = ChunkHeader::read(reader)?;
+    let physical_end = reader.stream_position()?;
+    ensure!(
+        extension.ty == ChunkType::EXTENSION
+            && extension.length == 0
+            && physical_end + omitted == end,
+        "invalid EVF clump extension"
+    );
+    Ok(physical_end - start)
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    #[ignore = "requires unpacked original PAL4 scene data; set PAL4_ASSET_ROOT"]
+    fn original_subscene_evf_records_allow_variable_omitted_plugin_lengths() {
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let scenes = root.join("gamedata").join("scenedata").join("scenedata");
+        for (scene, block, count) in [
+            ("Q05", "N06", 2),
+            ("Q03", "SN07", 3),
+            ("Q02", "N08a", 2),
+            ("Q13", "N041", 2),
+        ] {
+            let bytes =
+                std::fs::read(scenes.join(scene).join(block).join(format!("{block}.evf"))).unwrap();
+            let mut reader = Cursor::new(bytes.as_slice());
+            let events = EvfFile::read(&mut reader).unwrap();
+            assert_eq!(events.events.len(), count, "{scene}/{block}");
+            assert_eq!(reader.position() as usize, bytes.len(), "{scene}/{block}");
+            assert!(
+                events
+                    .events
+                    .iter()
+                    .all(EvfEvent::is_script_segment_trigger)
+            );
+        }
+    }
 
     #[test]
     #[ignore = "requires unpacked original PAL4 scene data; set PAL4_ASSET_ROOT"]
@@ -225,12 +311,30 @@ mod tests {
             (4, 8, false),
             (5, 8, false),
         ] {
-            let mut record = vec![0; 40 + vertex_count * 80 + 20];
+            let mut record = vec![0; 40 + vertex_count * 80 + 8];
             record[8..12].copy_from_slice(&event_class.to_le_bytes());
             record[36..40].copy_from_slice(&(vertex_count as u32).to_le_bytes());
-            let length_offset = record.len() - 8;
-            record[length_offset..length_offset + 4].copy_from_slice(&44u32.to_le_bytes());
-            let event = EvfEvent::read(&mut Cursor::new(record)).unwrap();
+            for (kind, len) in [
+                (0x10u32, 136u32),
+                (0x1, 12),
+                (0xe, 0),
+                (0x1a, 0),
+                (0x14, 64),
+                (0x1, 16),
+                (0x3, 24),
+                (0x2101, 12),
+                (0x3, 0),
+            ] {
+                for field in [kind, len, 0] {
+                    record.extend_from_slice(&field.to_le_bytes());
+                }
+                if kind == 1 {
+                    record.resize(record.len() + len as usize, 0);
+                }
+            }
+            let mut reader = Cursor::new(record.as_slice());
+            let event = EvfEvent::read(&mut reader).unwrap();
+            assert_eq!(reader.position() as usize, record.len());
             assert_eq!(event.is_script_segment_trigger(), expected);
             if event_class == 4 {
                 assert!(event.camera_occluder().is_err());
