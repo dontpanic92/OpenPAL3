@@ -503,11 +503,12 @@ impl Pal4BattleDirector {
     fn play_ending_music(&self, outcome: BattleOutcome) {
         self.stop_bgm();
         // Original PAL4 ending music (`pal4_dump.exe` `0x00578f70`):
-        // Victory (result 1/2) → `wa15.mp3` (`gamedata/Music/wa15.smp`),
+        // Victory (result 1) and the Automatic Battle flee event (result 2) → `wa15.mp3`,
         // Defeat (result 0) → `wa16.mp3` (`gamedata/Music/wa16.smp`),
-        // Fled (result 3) → no ending track.
+        // other results → no ending track.
         let candidates: &[&str] = match outcome {
             BattleOutcome::Victory => &["wa15", "WA15"],
+            BattleOutcome::Fled if self.entry.get() == BattleEntry::Automatic => &["wa15", "WA15"],
             BattleOutcome::Defeat => &["wa16", "WA16"],
             _ => return,
         };
@@ -1001,6 +1002,9 @@ impl IDirectorImpl for Pal4BattleDirector {
                 if outcome != BattleOutcome::Ongoing && !still_busy {
                     self.finalize_battle_settlement();
                     if outcome == BattleOutcome::Fled {
+                        if self.entry.get() == BattleEntry::Automatic {
+                            self.play_ending_music(outcome);
+                        }
                         self.phase.set(BattleDirectorPhase::Done);
                     } else {
                         if let Some(ref mut pres) = *self.presentation.borrow_mut() {
@@ -1360,10 +1364,14 @@ mod tests {
             stock.read_to_end("/gamedata/PALSound/WA14.wav").unwrap(),
         );
         let mut music = mini_fs::RamFs::new();
-        music.touch(
-            "wa16.smp",
-            stock.read_to_end("/gamedata/Music/wa16.smp").unwrap(),
-        );
+        for track in ["wa15.smp", "wa16.smp"] {
+            music.touch(
+                track,
+                stock
+                    .read_to_end(format!("/gamedata/Music/{track}"))
+                    .unwrap(),
+            );
+        }
         eft_fixture_loader(
             mini_fs::MiniFs::new(false)
                 .mount("/gamedata/database", database)
@@ -1496,7 +1504,8 @@ mod tests {
                     battle.sim_mut().rng = super::super::rng::CombatRng::new(1);
                     assert!(battle.update(0.5).is_none());
                     assert_eq!(battle.sim().outcome(), BattleOutcome::Fled);
-                    assert_eq!(field_bgm_pauses.get(), 0);
+                    assert_eq!(field_bgm_pauses.get(), 1);
+                    assert!(battle.bgm_source.borrow().is_some());
                 } else {
                     battle.sim_mut().phase = BattlePhase::Ended(BattleOutcome::Defeat);
                     assert!(battle.update(0.0).is_none());

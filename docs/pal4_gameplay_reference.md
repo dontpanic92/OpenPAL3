@@ -11686,7 +11686,10 @@ during Ask and active Automatic Battle. Ordinary entry pauses it for
 the arena, and an Automatic Battle ending track pauses it only when
 that track starts. The native result audio callback is bound separately
 to `combat_over` (`0x00578d59..0x00578d6f` → `0x00578f70`); skipping
-combat BGM at prepare does not bypass that callback.
+combat BGM at prepare does not bypass that callback. In particular,
+the Automatic Battle flee branch dispatches result `2` (`0x0057a9b5`),
+which also selects `wa15.mp3` (`0x00578fa6..0x00578fef`) even though it
+does not open the victory settlement.
 Automatic Battle uses the combat MT timeout and Fourth grade without
 changing the manual Quick Combat or in-battle auto switches. Ask uses
 the native `CommonDialog.xml` presenter when artwork is available and
