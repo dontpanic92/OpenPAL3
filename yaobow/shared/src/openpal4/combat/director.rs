@@ -6,7 +6,7 @@
 //! - Advances `BattleSimulation` each `update(delta_sec)`, handles
 //!   player keyboard/UI commands, and computes + applies `BattleSettlement`
 //!   to `Pal4PersistentState` when the battle concludes.
-//! - On `Done`, bumps `session.combat_generation()` via
+//! - On battle close, bumps `session.combat_generation()` via
 //!   `session.finish_battle(...)` (unblocking any yielded `giStartCombat`
 //!   AngelScript continuation) and returns `Some(return_director)` to
 //!   resume `OpenPAL4Director`.
@@ -329,20 +329,17 @@ impl Pal4BattleDirector {
                 self.finish_ending();
                 true
             }
-            BattleDirectorPhase::GameOverScreen => {
-                self.phase.set(BattleDirectorPhase::Done);
-                true
-            }
             _ => false,
         }
     }
 
     fn finish_ending(&self) {
-        let sim = self.sim.borrow();
-        if sim.outcome() == BattleOutcome::Defeat && !sim.config.allow_defeat_continue {
-            if let Some(presentation) = self.presentation.borrow_mut().as_mut() {
-                presentation.eft_player.release_group();
-            }
+        let is_game_over = {
+            let sim = self.sim.borrow();
+            sim.outcome() == BattleOutcome::Defeat && !sim.config.allow_defeat_continue
+        };
+        if is_game_over {
+            self.close_battle();
             self.game_over_timer.set(GAME_OVER_SCREEN_DURATION);
             self.phase.set(BattleDirectorPhase::GameOverScreen);
         } else {
@@ -583,11 +580,6 @@ impl Pal4BattleDirector {
                     self.dismiss_ending();
                 }
             }
-            BattleDirectorPhase::GameOverScreen => {
-                if confirm {
-                    self.dismiss_ending();
-                }
-            }
             BattleDirectorPhase::Fighting => {
                 if confirm && self.sim.borrow().active_dialogue.is_some() {
                     self.sim.borrow_mut().dismiss_dialogue();
@@ -803,7 +795,9 @@ impl Pal4BattleDirector {
                     }
                 }
             }
-            BattleDirectorPhase::AwaitingEntryChoice | BattleDirectorPhase::Done => {}
+            BattleDirectorPhase::AwaitingEntryChoice
+            | BattleDirectorPhase::GameOverScreen
+            | BattleDirectorPhase::Done => {}
         }
     }
 
@@ -863,9 +857,15 @@ impl Pal4BattleDirector {
             .finish_battle(outcome, settlement, self.source_monster_names.clone());
     }
 
+    fn close_battle(&self) {
+        if !self.finished_notified.get() {
+            self.release_battle_resources();
+            self.notify_session_finished();
+        }
+    }
+
     fn release_battle_resources(&self) {
         self.loader.crt_random().set_seed_override(None);
-        self.stop_bgm();
         if let Some(mut src) = self.encounter_source.borrow_mut().take() {
             src.stop();
         }
@@ -944,7 +944,14 @@ impl IDirectorImpl for Pal4BattleDirector {
         }
         self.handle_keyboard();
 
-        if self.phase.get() == BattleDirectorPhase::Ending {
+        if self.phase.get() == BattleDirectorPhase::GameOverScreen {
+            let rem = (self.game_over_timer.get() - delta_sec.max(0.0)).max(0.0);
+            self.game_over_timer.set(rem);
+            if rem > 0.0 {
+                return None;
+            }
+            self.phase.set(BattleDirectorPhase::Done);
+        } else if self.phase.get() == BattleDirectorPhase::Ending {
             let elapsed = self.ending_timer.get() + delta_sec.max(0.0);
             self.ending_timer.set(elapsed);
             // The stage timer dispatches the defeat close before the EFT update.
@@ -1108,20 +1115,10 @@ impl IDirectorImpl for Pal4BattleDirector {
                 }
                 None
             }
-            BattleDirectorPhase::GameOverScreen => {
-                let rem = (self.game_over_timer.get() - delta_sec.max(0.0)).max(0.0);
-                self.game_over_timer.set(rem);
-                if rem <= 0.0 {
-                    self.phase.set(BattleDirectorPhase::Done);
-                }
-                None
-            }
+            BattleDirectorPhase::GameOverScreen => unreachable!("Game Over timer handled above"),
             BattleDirectorPhase::Done => {
-                if !self.finished_notified.get() {
-                    // Phase 7 cleans up before close_system publishes the result.
-                    self.release_battle_resources();
-                }
-                self.notify_session_finished();
+                self.stop_bgm();
+                self.close_battle();
                 let is_game_over = {
                     let sim = self.sim.borrow();
                     sim.outcome() == BattleOutcome::Defeat && !sim.config.allow_defeat_continue
@@ -1139,6 +1136,7 @@ impl IDirectorImpl for Pal4BattleDirector {
     }
 
     fn deactivate(&self) {
+        self.stop_bgm();
         if !self.finished_notified.get() {
             self.release_battle_resources();
         }
@@ -1147,6 +1145,14 @@ impl IDirectorImpl for Pal4BattleDirector {
 
 impl IUiLayerImpl for Pal4BattleDirector {
     fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
+        if self.phase.get() == BattleDirectorPhase::GameOverScreen {
+            super::ui::render_game_over(
+                &ui,
+                &self.hud.borrow(),
+                self.game_over_timer.get() / GAME_OVER_SCREEN_DURATION,
+            );
+            return;
+        }
         if self.phase.get() == BattleDirectorPhase::AwaitingEntryChoice {
             let choice = if let Some(prompt) = self.entry_prompt.borrow_mut().as_mut() {
                 prompt.render(&*self.input.borrow(), dt)
@@ -1173,14 +1179,10 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 self.settlement.borrow().as_ref(),
                 self.phase.get(),
                 self.ending_timer.get(),
-                self.game_over_timer.get() / GAME_OVER_SCREEN_DURATION,
             );
             match action {
                 Some(CombatUiAction::DismissDialogue) => self.sim.borrow_mut().dismiss_dialogue(),
-                Some(CombatUiAction::DismissEnding)
-                    if self.phase.get() == BattleDirectorPhase::GameOverScreen
-                        || self.ending_timer.get() >= 0.75 =>
-                {
+                Some(CombatUiAction::DismissEnding) if self.ending_timer.get() >= 0.75 => {
                     self.dismiss_ending();
                 }
                 _ => {}
@@ -1203,11 +1205,6 @@ impl IUiLayerImpl for Pal4BattleDirector {
             } else {
                 None
             };
-            let game_over_alpha = if self.phase.get() == BattleDirectorPhase::GameOverScreen {
-                Some((self.game_over_timer.get() / GAME_OVER_SCREEN_DURATION).clamp(0.0, 1.0))
-            } else {
-                None
-            };
             let act = render_combat_hud(
                 &ui,
                 &sim,
@@ -1217,7 +1214,6 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 self.phase.get() == BattleDirectorPhase::Ending,
                 self.ending_timer.get(),
                 quick_combat_elapsed,
-                game_over_alpha,
                 &mut hud,
             );
             if act.is_some() {
@@ -1545,7 +1541,6 @@ mod tests {
                     assert!(battle.update(0.0).is_none());
                     assert_eq!(field_bgm_pauses.get(), 1);
                     assert!(battle.bgm_source.borrow().is_some());
-                    assert_eq!(session.borrow().combat_generation(), 0);
                     if outcome == BattleOutcome::Victory {
                         assert_eq!(battle.phase(), BattleDirectorPhase::Ending);
                         assert_eq!(
@@ -1558,7 +1553,8 @@ mod tests {
                         battle.dismiss_ending();
                     } else {
                         assert_eq!(battle.phase(), BattleDirectorPhase::GameOverScreen);
-                        assert!(battle.update(GAME_OVER_SCREEN_DURATION).is_none());
+                        assert_eq!(session.borrow().combat_generation(), 1);
+                        assert!(battle.update(GAME_OVER_SCREEN_DURATION).is_some());
                     }
                 }
                 assert!(battle.update(0.0).is_some());
@@ -1584,10 +1580,13 @@ mod tests {
             (BattleOutcome::Defeat, true),
         ] {
             let session = Rc::new(RefCell::new(Pal4Session::new()));
+            let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+                RefCell::new(NoInput),
+            ))));
             let battle = Pal4BattleDirector::new(
                 loader.clone(),
                 ComRc::from_object(DefaultSceneManager::new()),
-                Rc::new(RefCell::new(NoInput)),
+                input.clone(),
                 loader.audio_engine(),
                 session.clone(),
                 ComRc::from_object(ReturnDirector),
@@ -1633,7 +1632,9 @@ mod tests {
                 assert!(battle.update(2.375).is_none());
                 assert_eq!(battle.phase(), BattleDirectorPhase::Ending);
                 assert!(!battle.dismiss_ending());
+                input.borrow().tap(Key::Space);
                 assert!(battle.update(1.375).is_none());
+                input.borrow().end_frame();
                 assert_eq!(battle.phase(), BattleDirectorPhase::Ending);
                 assert!(!battle.dismiss_ending());
                 play();
@@ -1646,9 +1647,17 @@ mod tests {
                     assert!(next.is_none());
                     assert_eq!(battle.phase(), BattleDirectorPhase::GameOverScreen);
                     assert_eq!(battle.game_over_timer.get(), GAME_OVER_SCREEN_DURATION);
-                    assert_eq!(session.borrow().combat_generation(), 0);
-                    assert!(battle.update(GAME_OVER_SCREEN_DURATION).is_none());
-                    assert!(battle.update(0.0).is_some());
+                    assert!(battle.presentation.borrow().is_none());
+                    assert_eq!(session.borrow().combat_generation(), 1);
+                    assert_eq!(session.borrow().last_battle_outcome(), Some(outcome));
+                    assert!(!battle.dismiss_ending());
+                    input.borrow().tap(Key::Space);
+                    assert!(battle.update(4.875).is_none());
+                    input.borrow().end_frame();
+                    assert_eq!(battle.phase(), BattleDirectorPhase::GameOverScreen);
+                    assert!(!session.borrow().has_pending_game_over_title());
+                    assert!(battle.update(0.125).is_some());
+                    assert!(session.borrow().has_pending_game_over_title());
                 }
             } else {
                 play();

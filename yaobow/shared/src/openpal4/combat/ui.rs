@@ -657,7 +657,6 @@ pub(super) fn render_automatic_battle_hud(
     settlement: Option<&BattleSettlement>,
     phase: super::director::BattleDirectorPhase,
     ending_elapsed: f32,
-    game_over_alpha: f32,
 ) -> Option<CombatUiAction> {
     use super::director::BattleDirectorPhase;
 
@@ -714,22 +713,16 @@ pub(super) fn render_automatic_battle_hud(
                 return Some(CombatUiAction::DismissEnding);
             }
         }
-        BattleDirectorPhase::GameOverScreen => {
-            return render_game_over(ui, hud, w, h, game_over_alpha, clicked);
-        }
-        BattleDirectorPhase::AwaitingEntryChoice | BattleDirectorPhase::Done => {}
+        BattleDirectorPhase::AwaitingEntryChoice
+        | BattleDirectorPhase::GameOverScreen
+        | BattleDirectorPhase::Done => {}
     }
     None
 }
 
-fn render_game_over(
-    ui: &ComRc<IUiHost>,
-    hud: &CombatHudState,
-    w: f32,
-    h: f32,
-    alpha: f32,
-    clicked: bool,
-) -> Option<CombatUiAction> {
+pub(super) fn render_game_over(ui: &ComRc<IUiHost>, hud: &CombatHudState, alpha: f32) {
+    let w = ui.display_size_x().max(640) as f32;
+    let h = ui.display_size_y().max(480) as f32;
     let a = alpha.clamp(0.0, 1.0);
     ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 1.0);
     if let Some(co) = hud.combat_over.as_ref() {
@@ -738,7 +731,6 @@ fn render_game_over(
     if a < 0.999 {
         ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 1.0 - a);
     }
-    clicked.then_some(CombatUiAction::DismissEnding)
 }
 
 pub fn render_combat_hud(
@@ -750,7 +742,6 @@ pub fn render_combat_hud(
     ending: bool,
     ending_elapsed: f32,
     quick_combat_elapsed: Option<f32>,
-    game_over_alpha: Option<f32>,
     hud: &mut CombatHudState,
 ) -> Option<CombatUiAction> {
     let w = (ui.display_size_x().max(640)) as f32;
@@ -759,12 +750,6 @@ pub fn render_combat_hud(
     let mx = ui.mouse_pos_x();
     let my = ui.mouse_pos_y();
     let clicked = ui.mouse_clicked(0);
-
-    // Native `CombatOver` Game Over screen (`pal4_dump.exe` `0x58a4d0..0x58a5be`):
-    // full-screen `gamedata/UI/CombatOver.PNG` fading from opaque to black over 5.0s.
-    if let Some(alpha) = game_over_alpha {
-        return render_game_over(ui, hud, w, h, alpha, clicked);
-    }
 
     let waiting_actor = if pres.is_action_busy() {
         None

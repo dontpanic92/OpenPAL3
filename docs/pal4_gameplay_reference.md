@@ -11495,11 +11495,16 @@ when settlement has already been dismissed. The `H_190` fixture checks
 that a due root can retire during settlement but remains group-owned
 after dismissal until the close update. That update releases the
 battle group before publishing the result to the adventure session.
-After a defeat leaves settlement, the separate `CombatOver` state draws
-only the Game Over image and advances its fade timer
-(`0x0058a520`, `0x0058a590` in both builds). Yaobow stops advancing and
-preparing battle EFT draws during that image fade too; the existing
-overlay and group teardown are unchanged.
+After a game-ending defeat, the application battle update
+(`0x0058a0c0`) observes phase 7 and result 0 (`0x0058a106..0x0058a127`,
+`0x0058a1c4..0x0058a202`) and switches to `CombatOver` (state 7).
+The new state draws the Game Over image with remaining-time alpha and
+switches to state 0 when its five-second timer reaches zero
+(`0x0058a4d0`, `0x0058a520`, `0x0058a590` in both builds); those
+handlers have no confirmation check. Yaobow releases the battle
+group and arena and publishes the result before the fade. Neither
+the field nor the battle director advances battle EFT during it, and
+the adventure director only resumes to hand off to the title at expiry.
 
 The battle startup callback (`0x0058a370`) selects `MainCamera` and
 sets that byte when called with mode 1; the ordinary `CombatCamera`
@@ -11762,9 +11767,8 @@ for two seconds, then fades linearly to zero at expiry (`0x004c2370`,
 Yaobow does not accept confirmation or the victory auto-dismiss policy
 for this banner and closes the battle EFT group without another live
 tick at expiry. Automatic non-victory bypasses this banner. The separate
-five-second `CombatOver` state (`0x0058a4d0`) is not part of this timer;
-Yaobow retains its existing result publication at director return for
-Game Over pending verification of the native state handoff.
+five-second `CombatOver` state (`0x0058a4d0`) follows battle close
+and is not part of this timer.
 
 Yaobow applies the setting at story-to-battle handoff. Ask leaves the
 field scene active before either choice starts combat; an explicit
