@@ -1,41 +1,57 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+
+#[derive(Default)]
+pub(super) struct ReleasedEffectRoot {
+    pub(super) clump_colors: Vec<[u8; 4]>,
+}
+
+#[derive(Default)]
+struct ReleasedEffectName {
+    roots: VecDeque<ReleasedEffectRoot>,
+    releases: u32,
+}
 
 #[derive(Default)]
 pub(super) struct ReleasedEffectRoots {
-    // Per-name (released roots, cumulative releases).
-    names: HashMap<String, (usize, u32)>,
+    names: HashMap<String, ReleasedEffectName>,
     len: usize,
 }
 
 impl ReleasedEffectRoots {
     pub(super) fn take(&mut self, key: &str) -> bool {
-        let Some((available, _)) = self.names.get_mut(key) else {
-            return false;
-        };
-        if *available == 0 {
-            return false;
-        }
-        *available -= 1;
+        self.take_root(key).is_some()
+    }
+
+    pub(super) fn take_root(&mut self, key: &str) -> Option<ReleasedEffectRoot> {
+        // The native equal-name range is FIFO; lookup returns its first entry.
+        let root = self.names.get_mut(key)?.roots.pop_front()?;
         self.len -= 1;
-        true
+        Some(root)
     }
 
     pub(super) fn release(&mut self, key: String) {
-        let (available, releases) = self.names.entry(key).or_default();
-        *available += 1;
-        *releases = releases.wrapping_add(1);
+        self.release_root(key, ReleasedEffectRoot::default());
+    }
+
+    pub(super) fn release_root(&mut self, key: String, root: ReleasedEffectRoot) {
+        let entry = self.names.entry(key).or_default();
+        entry.roots.push_back(root);
+        entry.releases = entry.releases.wrapping_add(1);
         self.len += 1;
-        // 0x62c7a0 evicts at count >= 32, keeping the last name on a frequency tie.
+        // 0x62c7a0 evicts at count >= 32, choosing the last entry on a frequency tie.
         if self.len >= 32 {
-            let (_, (available, _)) = self
+            let (_, entry) = self
                 .names
                 .iter_mut()
-                .filter(|(_, (available, _))| *available != 0)
-                .max_by(|(a, (_, a_count)), (b, (_, b_count))| {
-                    b_count.cmp(a_count).then_with(|| a.cmp(b))
+                .filter(|(_, entry)| !entry.roots.is_empty())
+                .max_by(|(a, a_entry), (b, b_entry)| {
+                    b_entry
+                        .releases
+                        .cmp(&a_entry.releases)
+                        .then_with(|| a.cmp(b))
                 })
                 .expect("the released root is available for eviction");
-            *available -= 1;
+            entry.roots.pop_back();
             self.len -= 1;
         }
     }

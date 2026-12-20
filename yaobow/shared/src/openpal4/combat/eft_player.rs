@@ -30,6 +30,7 @@ use radiance::{
 
 use crate::openpal4::{
     asset_loader::AssetLoader,
+    effect_cache::ReleasedEffectRoot,
     effect_particles::{
         GRAVITATE_EPS, ParticleEmissionControl, native_ftol_i32, next_effect_rand,
         normalize_eft_direction, particle_emitter_matrix, sample_particle_burst,
@@ -1564,7 +1565,7 @@ impl EftCombatPlayer {
         };
 
         let cache = &loader.released_effect_roots;
-        let reuse_emitters = cache.borrow_mut().take(&key);
+        let released = cache.borrow_mut().take_root(&key);
         let mut instance = self.build_instance(
             tag.map(str::to_string),
             effect,
@@ -1577,8 +1578,20 @@ impl EftCombatPlayer {
             scene,
             loader,
             0,
-            reuse_emitters,
+            released.is_some(),
         );
+        if let Some(released) = released.filter(|root| !root.clump_colors.is_empty()) {
+            let mut clumps = 0;
+            visit_clump_colors(&mut instance, &mut |_| clumps += 1);
+            if clumps == released.clump_colors.len() {
+                let mut colors = released.clump_colors.into_iter();
+                visit_clump_colors(&mut instance, &mut |color| {
+                    *color = rgba_u8_to_f32(colors.next().expect("clump count was checked"));
+                });
+            } else {
+                log::warn!("EFT {key}: cached clump colors do not match the loaded effect");
+            }
+        }
         instance.cached_root = Some((cache.clone(), key));
         if lifetime == EftLifetime::Owned {
             instance.duration = f32::INFINITY;
@@ -2400,8 +2413,13 @@ impl EftCombatPlayer {
     fn release_instance(&mut self, mut inst: ActiveEftInstance) {
         stop_instance_cameras(&mut inst, &mut self.pending_camera_restore);
         // The native name cache retains the whole object tree, including nested emitters.
-        if let Some((cache, key)) = inst.cached_root {
-            cache.borrow_mut().release(key);
+        if let Some((cache, key)) = inst.cached_root.take() {
+            let mut root = ReleasedEffectRoot::default();
+            visit_clump_colors(&mut inst, &mut |color| {
+                root.clump_colors
+                    .push(color.map(|channel| (channel * 255.0).round() as u8));
+            });
+            cache.borrow_mut().release_root(key, root);
         }
         for obj in inst.objects {
             for copy in obj.rump.clumps {
@@ -2436,6 +2454,17 @@ impl EftCombatPlayer {
                     slot.1 = false;
                 }
             }
+        }
+    }
+}
+
+fn visit_clump_colors(inst: &mut ActiveEftInstance, visit: &mut impl FnMut(&mut [f32; 4])) {
+    for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
+        if matches!(&def.kind, EftObjectKind::Clump(clump) if !clump.dummy) {
+            visit(&mut obj.cur_color);
+        }
+        if let Some(sub) = obj.sub_instance.as_deref_mut() {
+            visit_clump_colors(sub, visit);
         }
     }
 }
@@ -12229,13 +12258,20 @@ mod tests {
         }
     }
 
+    fn mesh_tint(entity: &ComRc<IEntity>) -> Option<[u8; 4]> {
+        use radiance::{comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent};
+        entity
+            .get_component(IStaticMeshComponent::uuid())
+            .and_then(|c| c.query_interface::<IStaticMeshComponent>())
+            .and_then(|c| c.inner::<StaticMeshComponent>().color_override())
+            .or_else(|| entity.children().iter().find_map(mesh_tint))
+    }
+
     #[test]
     #[ignore = "requires original H_TM06.2.eft and SJ.dff; set PAL4_ASSET_ROOT"]
     fn eft_shipped_clump_afterimages_use_independent_meshes_and_release_slots() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
-        use radiance::{
-            comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent, scene::CoreScene,
-        };
+        use radiance::scene::CoreScene;
 
         fn bound_clump(
             effect: &EftEffect,
@@ -12261,14 +12297,6 @@ mod tests {
                         _ => None,
                     })
                 })
-        }
-
-        fn mesh_tint(entity: &ComRc<IEntity>) -> Option<[u8; 4]> {
-            entity
-                .get_component(IStaticMeshComponent::uuid())
-                .and_then(|c| c.query_interface::<IStaticMeshComponent>())
-                .and_then(|c| c.inner::<StaticMeshComponent>().color_override())
-                .or_else(|| entity.children().iter().find_map(mesh_tint))
         }
 
         fn mesh_order(entity: &ComRc<IEntity>) -> Option<(u8, u64)> {
@@ -16014,6 +16042,64 @@ mod tests {
         player.active[0].objects[0].visible = true;
         player.update(0.25);
         assert_eq!(player.active[0].objects[0].particles.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_TM06.2.eft; set PAL4_ASSET_ROOT"]
+    fn eft_released_roots_keep_distinct_nested_clump_colors() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        fn ice_clump(inst: &mut ActiveEftInstance) -> Option<&mut EftObjectRuntime> {
+            for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
+                if def.label == "mx1" && matches!(def.kind, EftObjectKind::Clump(_)) {
+                    return Some(obj);
+                }
+                if let Some(clump) = obj.sub_instance.as_deref_mut().and_then(ice_clump) {
+                    return Some(clump);
+                }
+            }
+            None
+        }
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let play = |player: &mut EftCombatPlayer, tag, scene| {
+            let origin = Vec3::new_zeros();
+            assert!(player.play_looping_tagged(tag, "H_TM06.2", origin, origin, scene, &loader));
+        };
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let colors = [[20, 40, 80, 40], [200, 150, 100, 254]];
+        for (tag, color) in ["first", "second"].into_iter().zip(colors) {
+            play(&mut player, tag, &scene);
+            let clump = ice_clump(player.active.last_mut().unwrap()).unwrap();
+            assert!(clump.entity.is_some());
+            assert_eq!(clump.cur_color, clump.base_color);
+            clump.cur_color = rgba_u8_to_f32(color);
+            publish_clump_color(clump, "mx1", clump.cur_color);
+        }
+        player.stop_tag("first");
+        player.stop_tag("second");
+
+        let next_scene = CoreScene::create();
+        let mut next_player = EftCombatPlayer::new();
+        for (tag, color) in ["first", "second"].into_iter().zip(colors) {
+            play(&mut next_player, tag, &next_scene);
+            let clump = ice_clump(next_player.active.last_mut().unwrap()).unwrap();
+            assert_eq!(
+                mesh_tint(clump.entity.as_ref().unwrap()),
+                Some(clump.base_color.map(|c| (c * 255.0).round() as u8))
+            );
+            assert_eq!(clump.cur_color, rgba_u8_to_f32(color));
+        }
+        play(&mut next_player, "cold overlap", &next_scene);
+        let clump = ice_clump(next_player.active.last_mut().unwrap()).unwrap();
+        assert_eq!(clump.cur_color, clump.base_color);
     }
 
     #[test]

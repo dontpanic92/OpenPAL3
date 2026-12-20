@@ -11175,8 +11175,10 @@ CRT state 99 with the fixed clock value 41, while reset cleared active
 emitter state and left CRT state at 99.
 
 Yaobow records released combat roots by effect name and skips
-nested constructor reseeds when reacquiring one. Playback state is
-still rebuilt from the definition. The shipped `H_TM05.3` fixture checks
+nested constructor reseeds when reacquiring one. Scene draw resources
+are rebuilt from the definition; cached clump color bytes now travel
+with each released root, including nested clumps. The shipped `H_TM05.3`
+fixture checks
 that a cold start and an overlapping instance reseed, that a refresh
 reuses a released root without reseeding, and that its entry cue still
 plays again. Native effect manager initialization and reset set the
@@ -11987,8 +11989,16 @@ calls substituted produced authored model RGBA `[200, 150, 100, 254]`
 and retained getter RGBA `[20, 40, 80, 40]`. Yaobow preserves this
 distinction when the same effect instance restarts: the model displays
 the authored tint until the next color write or drain update, while the
-next task captures the previous cached color. This does not claim
-color-cache parity across released-root reuse, nor live visual parity.
+next task captures the previous cached color. Hard stop clears task
+playback, not the cached color (`0x00639af3` → `0x00629910`). The cache
+returns the same root and prepares its objects instead of constructing
+new ones (`0x0062c0d3..0x0062c120`, `0x006296ca..0x006296d2`).
+Same-name entries are inserted after earlier releases (`0x0062ca90`)
+and retrieved from the first match (`0x0062d100`). The `H_TM06.2`
+regression releases two copies with different nested clump colors and
+reacquires them in release order in a different scene. Their draw
+resources still start with authored tint. Live visual parity remains
+unverified.
 
 ### EFT dummy clumps and refined resource coverage (partial implementation)
 
