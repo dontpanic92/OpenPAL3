@@ -211,6 +211,7 @@ pub struct Pal4VmContext {
 
 struct ActorBlend {
     entity: ComRc<IEntity>,
+    model: Option<super::object_blend::Model>,
     duration: f32,
     elapsed: f32,
     visible: bool,
@@ -218,6 +219,40 @@ struct ActorBlend {
 }
 
 impl ActorBlend {
+    fn new(entity: ComRc<IEntity>, duration: f32, visible: bool) -> Self {
+        let model = super::object_blend::Model::new_clump(&entity);
+        Self {
+            entity,
+            model,
+            duration,
+            elapsed: 0.,
+            visible,
+            completed: Rc::new(Cell::new(false)),
+        }
+    }
+
+    fn publish_alpha(&mut self, alpha: u8) {
+        if self.model.as_ref().is_some_and(|model| !model.color(alpha)) {
+            log::warn!("Actor blend '{}' lost renderer support", self.entity.name());
+            self.model = None;
+        }
+    }
+
+    fn start(&mut self, scene: &Pal4Scene) {
+        if self.visible {
+            scene.set_script_actor_visible(&self.entity, true);
+        }
+        self.publish_alpha(if self.visible { 0 } else { 255 });
+    }
+
+    fn finish(&mut self, scene: &Pal4Scene) {
+        self.publish_alpha(255);
+        if !self.visible {
+            scene.set_script_actor_visible(&self.entity, false);
+        }
+        self.completed.set(true);
+    }
+
     fn advance(&mut self, scene: &Pal4Scene, delta_sec: f32) -> bool {
         if !delta_sec.is_finite() || delta_sec < 0. {
             return false;
@@ -225,12 +260,14 @@ impl ActorBlend {
         let elapsed = f64::from(self.elapsed) + f64::from(delta_sec);
         self.elapsed = elapsed as f32;
         if elapsed >= f64::from(self.duration) {
-            if !self.visible {
-                scene.set_script_actor_visible(&self.entity, false);
-            }
-            self.completed.set(true);
+            self.finish(scene);
             true
         } else {
+            self.publish_alpha(super::object_blend::linear_blend_alpha(
+                elapsed,
+                self.duration,
+                !self.visible,
+            ));
             false
         }
     }
@@ -749,25 +786,15 @@ impl Pal4VmContext {
         duration: f32,
         visible: bool,
     ) -> Rc<Cell<bool>> {
-        let completed = Rc::new(Cell::new(false));
         self.actor_blends
             .retain(|blend| blend.entity.ptr_value() != entity.ptr_value());
-        if visible {
-            self.scene.borrow().set_script_actor_visible(&entity, true);
-        }
+        let mut blend = ActorBlend::new(entity, duration, visible);
+        let completed = blend.completed.clone();
+        blend.start(&self.scene.borrow());
         if !duration.is_finite() || duration <= 0. || self.fast_forward() {
-            if !visible {
-                self.scene.borrow().set_script_actor_visible(&entity, false);
-            }
-            completed.set(true);
+            blend.finish(&self.scene.borrow());
         } else {
-            self.actor_blends.push(ActorBlend {
-                entity,
-                duration,
-                elapsed: 0.,
-                visible,
-                completed: completed.clone(),
-            });
+            self.actor_blends.push(blend);
         }
         completed
     }
@@ -5587,18 +5614,12 @@ mod tests {
     }
     #[test]
     fn actor_blend_out_hides_at_completion_but_blend_in_does_not_reinsert() {
-        use super::{ActorBlend, Cell, Pal4Scene, Rc};
+        use super::{ActorBlend, Pal4Scene};
         use radiance::scene::CoreEntity;
         let scene = Pal4Scene::new_empty();
         let entity = CoreEntity::create("player".into(), true);
-        let completed = Rc::new(Cell::new(false));
-        let mut blend = ActorBlend {
-            entity: entity.clone(),
-            duration: 0.5,
-            elapsed: 0.,
-            visible: false,
-            completed: completed.clone(),
-        };
+        let mut blend = ActorBlend::new(entity.clone(), 0.5, false);
+        let completed = blend.completed.clone();
         assert!(!blend.advance(&scene, 0.25));
         assert!(entity.visible());
         assert!(entity.enabled());
@@ -5608,15 +5629,9 @@ mod tests {
         assert!(!entity.visible());
         assert!(!entity.enabled());
         assert!(completed.get());
-        let cancelled = Rc::new(Cell::new(false));
-        let blend_in = || ActorBlend {
-            entity: entity.clone(),
-            duration: 0.5,
-            elapsed: 0.,
-            visible: true,
-            completed: cancelled.clone(),
-        };
+        let blend_in = || ActorBlend::new(entity.clone(), 0.5, true);
         let mut blend = blend_in();
+        let cancelled = blend.completed.clone();
         assert!(!blend.advance(&scene, 0.25));
         drop(blend);
         assert!(cancelled.get());
@@ -5626,6 +5641,39 @@ mod tests {
         );
         assert!(blend_in().advance(&scene, 0.5));
         assert!(!entity.visible(), "completion must not reinsert the actor");
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 party models; set PAL4_ASSET_ROOT"]
+    fn stock_actor_blends_publish_native_alpha_without_recoloring_the_other_instance() {
+        use super::{ActorBlend, Pal4Scene};
+        use crate::openpal4::object_blend::{Model, tests::eft_fixture_loader};
+
+        let actors = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actors)),
+        );
+        let scene = Pal4Scene::new_empty();
+        for id in ["101", "103", "105", "106"] {
+            let actor = loader.load_actor("fading", id, None).unwrap();
+            let other = loader.load_actor("other", id, None).unwrap();
+            let model = Model::new_clump(&actor).unwrap();
+            let other = Model::new_clump(&other).unwrap();
+            let has_alpha = |alpha| model.has_color(Some([255, 255, 255, alpha]));
+
+            for (visible, start, sample) in [(false, 255, 178), (true, 0, 76)] {
+                let mut blend = ActorBlend::new(actor.clone(), 1., visible);
+                blend.start(&scene);
+                assert!(has_alpha(start), "{id}: start");
+                assert!(!blend.advance(&scene, 0.3));
+                assert!(has_alpha(sample), "{id}: running");
+                assert!(other.has_color(None), "{id}: shared material changed");
+                assert!(blend.advance(&scene, 0.75));
+                assert!(has_alpha(255), "{id}: completion");
+                assert_eq!(actor.visible(), visible);
+            }
+        }
     }
 
     #[test]

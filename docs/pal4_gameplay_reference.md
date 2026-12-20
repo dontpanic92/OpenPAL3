@@ -14854,8 +14854,21 @@ Yaobow now shares the timed actor visibility path for both actor
 types, keeps hand effects mounted until blend-out finishes, and
 doesn't reinsert an actor when blend-in finishes. The low byte of
 the sync argument controls the script wait (`0x007dbc50`). This
-matches hand ownership and timed visibility, not the native actor
-mesh alpha ramp or all overlapping blend-task behavior.
+matches hand ownership and timed visibility.
+
+The blend callbacks also write white RGB and a material alpha byte to
+the actor clump (`0x006618c0` → `0x00661880`). Fade-in starts at
+alpha zero; fade-out starts at 255. Both write opaque white when the
+timer completes, before removing the actor for fade-out. The helper
+uses the elapsed/duration ratio rounded to f32, then truncates the
+interpolated byte (`0x00661bf0`, `0x0067441c`). Both original builds
+return 178 for fade-out and 76 for fade-in at ratio `0.3f32`.
+Yaobow publishes these values through the per-instance PAL4 clump
+material adapter on supported renderers. The stock regression loads
+all four party models, checks initial, running and completion colors,
+and verifies the other instance keeps its own colors. Native
+overlapping blend-task behavior and Windows rendered acceptance
+remain separate.
 
 ### Authored field GOB effect coverage
 

@@ -104,7 +104,7 @@ impl Model {
         (!meshes.is_empty()).then_some(Self { meshes })
     }
 
-    fn color(&self, alpha: u8) -> bool {
+    pub(super) fn color(&self, alpha: u8) -> bool {
         self.set_color(Some([255, 255, 255, alpha]))
     }
 
@@ -141,6 +141,16 @@ struct Sample {
     hide: bool,
 }
 
+pub(super) fn linear_blend_alpha(elapsed: f64, duration: f32, out: bool) -> u8 {
+    // The native interpolation helper receives the ratio as a stored float.
+    let ratio = (elapsed / f64::from(duration)) as f32 as f64;
+    if out {
+        ((1. - ratio) * 255.) as u8
+    } else {
+        (ratio * 255.) as u8
+    }
+}
+
 impl Clock {
     fn advance(&mut self, delta: f32, active: bool) -> Sample {
         if self.out && (self.duration <= 0. || !active) {
@@ -161,14 +171,8 @@ impl Clock {
                 hide: self.out,
             };
         }
-        let ratio = (elapsed / self.duration as f64) as f32 as f64;
-        let alpha = if self.out {
-            (1. - ratio) * 255.
-        } else {
-            ratio * 255.
-        };
         Sample {
-            alpha: Some(alpha as u8),
+            alpha: Some(linear_blend_alpha(elapsed, self.duration, self.out)),
             finished: false,
             hide: false,
         }
