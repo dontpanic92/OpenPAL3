@@ -8815,8 +8815,13 @@ It snapshots the target's live position for `TARGET=2`, or the
 target-side center for `TARGET=4` (`0x00569b29..0x00569b6d`).
 The face task writes yaw at once (`0x00559fd0..0x0055a279`); facing the
 group center does not change the projectile or callback target.
-The native AI item pipeline instead passes its selected candidate
-(`0x0056185e`, `0x00561897`); Yaobow's AI does not yet issue item commands.
+The native AI item builder would pass its selected candidate as the
+anchor (`0x0056185e`, `0x00561897`), but stock role and monster AI both
+use a null-returning property selector (`0x00562120`, vtable slot
+`+0x30` at `0x008468c0` and `0x008468f4`). The cure, attack and other
+handlers only invoke the builder after that selector returns a
+candidate (`0x0055f704`, `0x0055f931`, `0x0055fb64`). Both local
+original dumps agree: these AI handlers do not issue item commands.
 At impact, `UsePropertyTask` consumes inventory before querying
 targetability on that same stored actor (`0x0055c5f7..0x0055c609`).
 Conceal rejects the query (`0x0052b220`, `0x0056d770`, `0x0056d000`).
