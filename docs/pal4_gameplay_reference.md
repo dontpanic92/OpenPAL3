@@ -10946,6 +10946,11 @@ Emulation of the adapter and actual callback confirmed a `0.04` write
 from an inactive camera with ID `-1`, an ignored base-group command,
 and successive negative-scale and `1.0` writes. Stop and effect
 retirement do not undo the write.
+The field group also discards it: both originals install vtable
+`0x008458d0` at `0x005225be`, and its command slot `+0x10`
+(`0x005560e0`) only destroys the temporary name and returns. Yaobow
+therefore leaves the field EFT clock unscaled, even if an admitted
+camera object starts an authored zero-scale task.
 
 The native battle frame multiplies its incoming delta by the stored
 scale before invoking the battle update (`0x0053d764..0x0053d778`).
