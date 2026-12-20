@@ -480,7 +480,8 @@ pub(super) fn add_round_times(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal
 }
 
 pub(super) fn set_minimap_level(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_level_id:i32);
+    as_params!(vm,level_id:i32);
+    vm.vm_context.session().request_minimap_level(level_id);
     Pal4FunctionState::Completed
 }
 

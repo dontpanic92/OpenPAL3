@@ -209,6 +209,7 @@ pub struct Pal4SessionTransient {
     /// Inverted so `Default` enables camera distance optimization (`giCameraSetDistOptEnable`).
     camera_dist_opt_disabled: Cell<bool>,
     minimap_exploration_disabled: Cell<bool>,
+    pending_minimap_levels: RefCell<Vec<i32>>,
 }
 
 /// One active PAL4 playthrough. Owns the serializable game progress and
@@ -235,6 +236,17 @@ impl Pal4Session {
 
     pub(super) fn minimap_playthrough(&self) -> u64 {
         self.minimap_playthrough
+    }
+
+    pub(super) fn request_minimap_level(&self, level: i32) {
+        self.transient
+            .pending_minimap_levels
+            .borrow_mut()
+            .push(level);
+    }
+
+    pub(super) fn take_minimap_levels(&self) -> Vec<i32> {
+        self.transient.pending_minimap_levels.take()
     }
 
     pub fn set_texture_cache(&self, cache: Rc<RefCell<ImguiTextureCache>>) {
@@ -585,6 +597,7 @@ impl Pal4Session {
     pub fn replace_state(&mut self, state: Pal4PersistentState) {
         self.state = state;
         self.minimap_playthrough = self.minimap_playthrough.wrapping_add(1);
+        self.transient.pending_minimap_levels.get_mut().clear();
         self.transient.camera_collide_override.set(None);
         self.reset_camera_obstruction();
     }

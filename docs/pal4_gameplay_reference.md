@@ -7816,9 +7816,23 @@ raster run retained RGB `(17, 37, 77)` and produced alpha
 Updates accumulate by maximum alpha, clip to the image, and reject a
 center at the exact width or height. OpenPAL4 applies that brush in
 exploration mode and displays the authored RGB without masking or revealing
-new texels in full-map mode. The layer-0 mask is kept per scene block during
-the active playthrough; loading a save clears it. Additional layers and
-save serialization of masks are not implemented.
+new texels in full-map mode. Masks are kept per scene block and layer during
+the active playthrough; loading a save clears them.
+
+The loader selects layer 0 when a block first loads (`0x0040e125`).
+`giSetMinimapLevel` passes its zero-based index directly to the selector and
+then refreshes from the current leader (`0x005d7a70`–`0x005d7abb`).
+The selector ignores `-1` and rejects indices outside the loaded layer
+array (`0x0040dcb0`–`0x0040dd43`); it does not select by the leader's Y.
+Each 28-byte record in `MiniMap.df` pairs with `MiniMap_<index>.png`.
+Seven surveyed blocks have multiple layers, including three distinct
+projections in Q14/Q14B. OpenPAL4 processes level requests in order at the
+next HUD position update. Retail also snapshots the active layer and,
+in exploration mode, copies each layer mask (`0x0040e170`, called by
+`0x0051dff7`). Restore checks the layer count before writing the masks and
+then selects the saved layer (`0x0040e3d0`–`0x0040e439`, called by
+`0x0051e0a0`). This proves the in-memory snapshot path, not whether those
+masks are written to durable saves; OpenPAL4 does not serialize them yet.
 
 An isolated OpenPAL4 Q01/Q01 replay moved 40 texels between two points and
 returned to the start. The newly visited patch was black before the move
