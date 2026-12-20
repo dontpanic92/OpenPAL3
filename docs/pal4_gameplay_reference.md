@@ -3935,6 +3935,9 @@ Read-only native evidence:
   passing the source object's position. Offset `0x50` in the task latches
   that activation. `0x00598af7` implements the optional completion wait;
   the target's `0x005a1650` getter tests both machine task groups.
+  The readiness scan calls startup (`0x00598a80`), which clears the latch
+  but does not touch the target. The next simulation scan calls update
+  (`0x00598aa0`) and can touch the door even with zero delta.
 
 The selector requires manual, non-repeating, non-stored, single-use machines,
 empty research callbacks, no inventory/leader/marker/collision/disappearance

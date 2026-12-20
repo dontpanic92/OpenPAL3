@@ -1313,6 +1313,7 @@ enum SwitchPhase {
     Idle,
     Animation(f32),
     Delay { clock: f32, finished_at: f32 },
+    LinkReady,
     Target,
 }
 
@@ -2047,7 +2048,7 @@ impl ObjectSwitch {
     }
 
     fn advance(&mut self, delta_sec: f32, animation_running: bool, target_running: bool) -> bool {
-        if !delta_sec.is_finite() || delta_sec <= 0. {
+        if !delta_sec.is_finite() || delta_sec < 0. {
             return false;
         }
         match &mut self.phase {
@@ -2063,13 +2064,16 @@ impl ObjectSwitch {
             SwitchPhase::Delay { clock, finished_at } => {
                 *clock += delta_sec;
                 if predecessor_delay_ready(*clock, *finished_at, self.delay) {
-                    self.phase = if self.wait_target {
-                        SwitchPhase::Target
-                    } else {
-                        SwitchPhase::Idle
-                    };
-                    return true;
+                    self.phase = SwitchPhase::LinkReady;
                 }
+            }
+            SwitchPhase::LinkReady => {
+                self.phase = if self.wait_target {
+                    SwitchPhase::Target
+                } else {
+                    SwitchPhase::Idle
+                };
+                return true;
             }
             SwitchPhase::Target if !target_running => self.phase = SwitchPhase::Idle,
             _ => {}

@@ -1447,7 +1447,9 @@ fn linked_switch_orders_animation_delay_and_optional_target_wait() {
         assert!(!switch.advance(f32::NAN, false, false));
         assert!(!switch.advance(-1., false, false));
         assert!(!switch.advance(0.25, false, false));
-        assert!(switch.advance(0.01, false, false));
+        assert!(!switch.advance(0.01, false, false));
+        assert_eq!(switch.phase, SwitchPhase::LinkReady);
+        assert!(switch.advance(0., false, false));
         assert!(!switch.advance(1., false, true));
         assert_eq!(
             switch.phase,
@@ -1470,7 +1472,8 @@ fn linked_switch_measures_authored_delay_from_group_clock() {
     assert!(!switch.advance(3.75, true, false));
     assert!(!switch.advance(0.25, false, false));
     // At group time 4.3, the stored clock minus 4.0 exceeds the authored float.
-    assert!(switch.advance(0.3, false, false));
+    assert!(!switch.advance(0.3, false, false));
+    assert!(switch.advance(0., false, false));
     assert!(!switch.advance(0.3, false, false));
 }
 
@@ -1479,7 +1482,8 @@ fn resetting_linked_switch_cancels_pending_activation_without_recharging_it() {
     let mut switch = switch(true);
     assert!(switch.start().is_some());
     switch.advance(0.1, false, false);
-    switch.advance(0.1, false, false);
+    assert!(!switch.advance(1., false, false));
+    assert_eq!(switch.phase, SwitchPhase::LinkReady);
     switch.cancel();
     assert!(!switch.advance(1., false, false));
     assert!(!switch.available());
@@ -1543,6 +1547,14 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
                 }
             }
             assert!(ObjectSwitch::from_entry(&unsupported, *kind).is_none());
+
+            let mut cursor = switch.borrow_mut();
+            assert!(cursor.start().is_some());
+            assert!(!cursor.advance(4., false, false));
+            let authored_delay = cursor.delay;
+            assert!(!cursor.advance(authored_delay, false, false));
+            assert!(cursor.advance(0., false, false));
+            assert!(!cursor.advance(0., false, true));
 
             let entity = CoreEntity::create(entry.name.to_string().unwrap(), true);
             let component =
