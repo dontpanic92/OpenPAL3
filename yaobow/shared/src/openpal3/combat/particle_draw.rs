@@ -54,8 +54,9 @@ impl ParticleMaterialContract {
 }
 
 /// Original D3D state values at the submission boundary, not device defaults.
-/// The bounded backend accepts LESS depth, no fog, and modulated texture/diffuse
-/// alpha. Tested alpha comparisons are ALWAYS and strict GREATER only.
+/// The bounded backend accepts LESS depth and modulated texture/diffuse alpha.
+/// Fog uses the inherited scene range/color. Tested alpha comparisons are ALWAYS
+/// and strict GREATER only.
 #[cfg(not(vita))]
 #[derive(Clone, Copy)]
 pub struct ParticleRenderContext {
@@ -81,8 +82,7 @@ impl ParticleMaterialContract {
             BlendMode, CullMode, DepthMode, FilterMode, MaterialDef, MaterialParams, ShaderProgram,
         };
         let depth_test = self.depth_test.unwrap_or(context.depth_test);
-        if context.fog_enabled
-            || (depth_test && context.depth_function != 2)
+        if (depth_test && context.depth_function != 2)
             || (self.alpha_modulate != Some(true)
                 && (context.alpha_operation != 4 || !matches!(context.alpha_arguments, [2, 0 | 1])))
         {
@@ -128,6 +128,7 @@ impl ParticleMaterialContract {
             .cull(cull)
             .params(MaterialParams {
                 alpha_ref,
+                fog_exempt: !context.fog_enabled,
                 ..MaterialParams::default()
             })
             .build())
@@ -482,6 +483,7 @@ mod tests {
             }
         }
         assert_eq!(draw.vertices().data(), expected);
+        assert!(draw.material().params().fog_exempt);
         assert!(std::sync::Arc::ptr_eq(
             &draw.material().textures()[0],
             &resource.texture
@@ -489,11 +491,11 @@ mod tests {
         resource.authored_name = "effect/partexture/wrong.jpg".into();
         assert!(packet.gpu_draw(&projection, &resource, context).is_err());
         resource.authored_name = "effect/partexture/foo.jpg".into();
+        assert!(!packet.gpu_draw(&projection, &resource, ParticleRenderContext {
+            fog_enabled: true,
+            ..context
+        }).unwrap().material().params().fog_exempt);
         for invalid in [
-            ParticleRenderContext {
-                fog_enabled: true,
-                ..context
-            },
             ParticleRenderContext {
                 alpha_operation: 1,
                 ..context
@@ -578,8 +580,7 @@ mod tests {
                 file.parameters[0].settings[11] = slot as u32;
                 let contract = ParticleMaterialContract::from_parameters(&file.parameters[0]);
                 let bound = contract.bind(texture.clone(), context);
-                let expected = during["render"]["28"] == 0
-                    && during["stage"]["4"] == 4
+                let expected = during["stage"]["4"] == 4
                     && (slot == 0 || matches!(context.alpha_function, 5 | 8));
                 if !expected {
                     assert!(matches!(bound, Err(PlaybackError::UnsupportedKind)));
@@ -587,6 +588,7 @@ mod tests {
                     continue;
                 }
                 let material = bound.unwrap();
+                assert_eq!(material.params().fog_exempt, during["render"]["28"] == 0);
                 assert_eq!(
                     material.blend(),
                     if slot == 0 {

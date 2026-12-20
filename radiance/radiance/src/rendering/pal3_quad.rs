@@ -12,6 +12,7 @@ pub struct Pal3QuadDraw {
     pub(crate) vertices: VertexBuffer,
     pub(crate) material: MaterialDef,
     pub(crate) local_to_clip: [[f32; 4]; 4],
+    pub(crate) eye_depth: [f32; 4],
     pub(crate) visibility: Option<Rc<Cell<Option<bool>>>>,
 }
 
@@ -26,6 +27,19 @@ impl Pal3QuadDraw {
 
     pub fn local_to_clip(&self) -> &[[f32; 4]; 4] {
         &self.local_to_clip
+    }
+
+    pub fn eye_depth(&self) -> &[f32; 4] {
+        &self.eye_depth
+    }
+
+    /// Native row-major model/view Z lane, reflected to positive eye depth.
+    pub fn with_eye_depth(mut self, eye_depth: [f32; 4]) -> Result<Self, &'static str> {
+        if eye_depth.iter().any(|value| !value.is_finite()) {
+            return Err("invalid native quad eye depth");
+        }
+        self.eye_depth = eye_depth;
+        Ok(self)
     }
 
     /// `local_to_clip` contains raw native row-major D3D clip-transform rows,
@@ -84,6 +98,7 @@ impl Pal3QuadDraw {
             vertices,
             material,
             local_to_clip,
+            eye_depth: [0., 0., -1., 0.],
             visibility: None,
         })
     }

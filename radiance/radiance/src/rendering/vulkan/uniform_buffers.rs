@@ -15,6 +15,7 @@ pub struct PerInstanceUniformBuffer {
     crown_direction: [f32; 4],
     tree_root_extent: [f32; 4],
     tree_wind: [f32; 4],
+    pal3_quad_eye_depth: [f32; 4],
 }
 
 impl PerInstanceUniformBuffer {
@@ -37,7 +38,13 @@ impl PerInstanceUniformBuffer {
             ],
             tree_root_extent: [0.; 4],
             tree_wind: [0.; 4],
+            pal3_quad_eye_depth: [0., 0., -1., 0.],
         }
+    }
+
+    pub(crate) fn with_pal3_quad_eye_depth(mut self, eye_depth: [f32; 4]) -> Self {
+        self.pal3_quad_eye_depth = eye_depth;
+        self
     }
 
     pub(crate) fn with_tree_wind(mut self, wind: Option<TreeWind>) -> Self {

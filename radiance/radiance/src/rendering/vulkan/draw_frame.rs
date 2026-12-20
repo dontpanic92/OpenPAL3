@@ -352,10 +352,11 @@ impl DrawFrame {
             }
             let model_slot = required + index;
             self.instances
-                .push((model_slot, PerInstanceUniformBuffer::_new(&matrix)));
+                .push((model_slot, PerInstanceUniformBuffer::_new(&matrix)
+                    .with_pal3_quad_eye_depth(draw.eye_depth)));
             #[cfg(test)]
             self.check_quad_failure(QuadPrepareFailure::Descriptor(index))?;
-            if material.key().program == ShaderProgram::Pal3Particle {
+            if matches!(material.key().program, ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad) {
                 self.try_prepare_material(material)?;
             }
             self.quads.push(FrameQuad {
@@ -492,6 +493,16 @@ impl DrawFrame {
         command_buffer: vk::CommandBuffer,
         pipelines: &mut PipelineManager,
     ) {
+        self.record_quads_with_frame_set(device, command_buffer, pipelines, None);
+    }
+
+    pub(super) fn record_quads_with_frame_set(
+        &self,
+        device: &super::device::Device,
+        command_buffer: vk::CommandBuffer,
+        pipelines: &mut PipelineManager,
+        frame_set: Option<vk::DescriptorSet>,
+    ) {
         if self.quads.is_empty() {
             return;
         }
@@ -506,6 +517,16 @@ impl DrawFrame {
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline.vk_pipeline(),
             );
+            if let Some(frame_set) = frame_set {
+                device.cmd_bind_descriptor_sets(
+                    command_buffer,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.pipeline_layout().vk_pipeline_layout(),
+                    0,
+                    &[frame_set],
+                    &[],
+                );
+            }
             device.cmd_bind_descriptor_sets(
                 command_buffer,
                 vk::PipelineBindPoint::GRAPHICS,
@@ -514,7 +535,7 @@ impl DrawFrame {
                 &[self.descriptor_set, quad.descriptor_set],
                 &[self.get_offset(quad.model_slot) as u32],
             );
-            if quad.material.key().program == ShaderProgram::Pal3Particle {
+            if matches!(quad.material.key().program, ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad) {
                 device.cmd_bind_descriptor_sets(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,

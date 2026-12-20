@@ -529,7 +529,9 @@ completion and adventure scene/BGM restoration; full role pose and playback
 are preserved across those round trips. Unsupported effects still stop or skip
 explicitly according to their existing contracts, rather than being fabricated;
 unknown kinds now log the effect ID. All authored PAL3/PAL3A effect kinds
-prepare successfully, including particles and models; fog remains gated.
+prepare successfully, including particles and models. The native combat frame
+still disables fog; explicit inherited fog now uses the scene's linear color
+and range for quads, particles and SParticle.
 
 Both titles now use the registered SCE scheduler; the legacy procedure-stack
 path has been removed. Native opcode decoding, local defaults, condition state,
@@ -4993,13 +4995,15 @@ A bounded particle backend now uploads the recovered 24-byte camera-space
 triangles through fence-owned native draw batches, without applying camera view
 twice. Dedicated blending preserves `p_add` ONE/ONE for RGB **and alpha**, versus
 `p_alpha` SRCALPHA/INVSRCALPHA for both. Inherited depth/cull/sampler state must
-be supplied explicitly; the supported profile rejects fog, non-LESS active
+be supplied explicitly; the original bounded profile rejected fog, non-LESS active
 depth comparisons, unsupported alpha operations and alpha comparisons other
 than ALWAYS/GREATER. It does not guess an additive alpha stage when the frame
 baseline leaves that stage disabled. Local original-engine compilation and
 submission cover 144 contexts/288 particle passes. Vulkan readbacks cover 1,080
 blend/alpha/depth/cull/projection controls and queued-frame cutoff isolation,
-not original-Windows rendered acceptance.
+not original-Windows rendered acceptance. The current effect renderer now
+accepts explicit inherited fog using scene linear range/color and native eye
+depth; combat's default frame still disables it.
 
 The shared native-effect texture loader now accepts authored JPG fallbacks,
 after preferred DDS, preserving opaque alpha and native bottom-up rows. Local

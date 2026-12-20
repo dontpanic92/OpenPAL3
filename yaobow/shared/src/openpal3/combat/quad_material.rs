@@ -12,7 +12,8 @@ pub enum QuadDestinationBlend {
 
 /// Native single-pass texture*diffuse RGBA, with SRCALPHA as the source
 /// factor for both RGB and alpha. All four disable lighting, alpha testing,
-/// depth writes and culling. Unspecified fog/sampler states remain inherited.
+/// depth writes and culling. Unspecified fog/sampler states remain inherited;
+/// inherited fog uses the scene's linear color/range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuadMaterial {
     pub resource_name: &'static str,
@@ -77,10 +78,7 @@ impl QuadMaterial {
         texture: std::sync::Arc<radiance::rendering::TextureDef>,
         context: QuadRenderContext,
     ) -> Result<radiance::rendering::MaterialDef, PlaybackError> {
-        use radiance::rendering::{BlendMode, CullMode, DepthMode, MaterialDef, ShaderProgram};
-        if context.fog_enabled {
-            return Err(PlaybackError::UnsupportedKind);
-        }
+        use radiance::rendering::{BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram};
         Ok(MaterialDef::builder(ShaderProgram::Pal3Quad)
             .debug_name(self.resource_name)
             .textures_with_samplers(vec![texture], vec![context.sampler])
@@ -94,6 +92,10 @@ impl QuadMaterial {
                 DepthMode::Disabled
             })
             .cull(CullMode::None)
+            .params(MaterialParams {
+                fog_exempt: !context.fog_enabled,
+                ..MaterialParams::default()
+            })
             .build())
     }
 }
@@ -919,7 +921,7 @@ mod tests {
 
     #[cfg(not(vita))]
     #[test]
-    fn gpu_binding_preserves_inherited_depth_and_sampler_and_rejects_fog() {
+    fn gpu_binding_preserves_inherited_depth_sampler_and_fog() {
         use radiance::rendering::{
             BlendMode, CullMode, DepthMode, MipmapMode, SamplerDef, ShaderProgram, TextureStore,
         };
@@ -963,18 +965,18 @@ mod tests {
                     }
                 );
                 assert_eq!(bound.samplers(), &[sampler]);
+                assert!(bound.params().fog_exempt);
                 assert!(std::sync::Arc::ptr_eq(&bound.textures()[0], &texture));
-                assert!(matches!(
-                    material.bind(
+                assert!(
+                    !material.bind(
                         texture.clone(),
                         QuadRenderContext {
                             depth_test,
                             fog_enabled: true,
                             sampler,
                         }
-                    ),
-                    Err(PlaybackError::UnsupportedKind)
-                ));
+                    ).unwrap().params().fog_exempt
+                );
             }
         }
     }

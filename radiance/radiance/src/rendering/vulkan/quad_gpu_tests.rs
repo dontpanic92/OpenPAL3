@@ -104,6 +104,59 @@ fn native_quad_gpu_preserves_argb_blending_depth_projection_and_linear_wrap_samp
     check_quad_gpu(None, None);
 }
 
+fn check_quad_fog(
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+    target: &mut QuadReadback<'_>,
+) {
+    use crate::rendering::MaterialParams;
+    let texture = TextureStore::get_or_update_straight("test::pal3-quad-fog", || {
+        Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255])))
+    });
+    for program in [ShaderProgram::Pal3Quad, ShaderProgram::Pal3Particle] {
+        for exempt in [false, true] {
+            let def = MaterialDef::builder(program)
+                .textures(vec![texture.clone()])
+                .blend(BlendMode::AlphaBlend)
+                .depth(DepthMode::Disabled)
+                .cull(CullMode::None)
+                .params(MaterialParams {
+                    alpha_ref: -1.,
+                    fog_exempt: exempt,
+                    ..MaterialParams::default()
+                })
+                .build();
+            let material = Rc::new(VulkanMaterial::new(
+                &def, device, allocator, runner, textures, shaders, descriptors,
+            ));
+            let mut native = *crate::math::Mat44::new_identity().floats();
+            native[2][2] = -0.5;
+            let mut vertices = vertices(0.);
+            for index in 0..vertices.count() {
+                vertices.set_vertex_blob(index, |bytes| {
+                    bytes[8..12].copy_from_slice(&(-1.5f32).to_le_bytes());
+                    bytes[12..16].copy_from_slice(&0xffffffffu32.to_le_bytes());
+                });
+            }
+            let packet = Pal3QuadDraw::new(vertices, def, native).unwrap();
+            let mut frame = DrawFrame::new(allocator, descriptors, manager);
+            frame.prepare_with_quads(&[], &[(packet, material)]);
+            target.fog = true;
+            let pixels = target.render(&frame, 1.);
+            let pixel = &pixels[(1 * 4 + 1) * 4..(1 * 4 + 2) * 4];
+            let expected = if exempt { [255, 0, 0, 255] } else { [128, 128, 0, 255] };
+            assert!(pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "{program:?} exempt={exempt}: {pixel:?}");
+        }
+    }
+    target.fog = false;
+}
+
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
 fn actor_alpha_gpu_isolates_instances_and_queued_frames_and_restores_cutout() {
@@ -286,6 +339,16 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
         let mut readback =
             Buffer::new_staging_dst(&allocator, (extent.width * extent.height * 4) as usize)
                 .unwrap();
+        let identity = crate::math::Mat44::new_identity();
+        let mut fog = PerFrameUniformBuffer::new(&identity, &identity);
+        fog.set_fog(Some(([0., 1., 0.], 1., 2.)));
+        let frame_ubos = [
+            Buffer::new_dynamic_buffer_with_data(
+                &allocator, BufferType::Uniform, &[PerFrameUniformBuffer::new(&identity, &identity)]
+            ).unwrap(),
+            Buffer::new_dynamic_buffer_with_data(&allocator, BufferType::Uniform, &[fog]).unwrap(),
+        ];
+        let frame_sets = descriptors.allocate_per_frame_descriptor_sets(&frame_ubos).unwrap();
         let mut target = QuadReadback {
             runner: &runner,
             render_pass: &render_pass,
@@ -294,6 +357,8 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
             color: color.vk_image(),
             readback: &mut readback,
             pipelines: &mut pipelines,
+            frame_sets: [frame_sets[0], frame_sets[1]],
+            fog: false,
         };
         let mut bounded =
             Buffer::new_dynamic_buffer_with_data(&allocator, BufferType::Vertex, &[7u8; 16])
@@ -301,6 +366,9 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
         assert!(bounded.try_copy_memory_from(&[9u8; 17]).is_err());
         assert_eq!(bounded.read_into_vec(16), [7u8; 16]);
         if opacity.is_none() && authored.is_none() {
+            check_quad_fog(
+                &device, &allocator, &runner, &descriptors, &manager, &shaders, &mut textures, &mut target,
+            );
             let mut frame = DrawFrame::new(&allocator, &descriptors, &manager);
             let unchanged = target.render(&frame, 1.0);
             let result = Rc::new(std::cell::Cell::new(None));
@@ -1259,6 +1327,8 @@ struct QuadReadback<'a> {
     color: vk::Image,
     readback: &'a mut Buffer,
     pipelines: &'a mut PipelineManager,
+    frame_sets: [vk::DescriptorSet; 2],
+    fog: bool,
 }
 
 fn check_particles(
@@ -1425,8 +1495,9 @@ fn check_particles(
 
 impl QuadReadback<'_> {
     fn render(&mut self, frame: &DrawFrame, depth: f32) -> Vec<u8> {
+        let frame_set = self.frame_sets[usize::from(self.fog)];
         self.render_with(depth, |device, cb, pipelines| {
-            frame.record_quads(device, cb, pipelines);
+            frame.record_quads_with_frame_set(device, cb, pipelines, Some(frame_set));
         })
     }
 

@@ -10321,8 +10321,19 @@ fn shipped_pal3a_sparticle_layers_submit_and_retire() {
     for draw in &sink.0 {
         assert_eq!(draw.material().program(), ShaderProgram::Pal3Particle);
         assert_eq!(draw.material().blend(), BlendMode::SourceDestinationAlpha);
+        assert!(draw.material().params().fog_exempt);
         assert!(draw.vertices().count() > 0);
     }
+    let context = super::super::quad_material::QuadRenderContext {
+        fog_enabled: true,
+        ..super::super::quad_material::QuadRenderContext::frame_baseline(
+            radiance::rendering::MipmapMode::Disabled,
+        )
+    };
+    let projection = super::super::quad_projection::QuadProjection::for_scene(&camera);
+    runtime.world.prepare_quads(&runtime.quad_textures, &camera, &projection, context)
+        .unwrap().submit(&mut sink).ok().unwrap();
+    assert!(sink.0.iter().all(|draw| !draw.material().params().fog_exempt));
     let atlas = sink.0[1].vertices().data().to_vec();
     runtime.world.advance_to(0.25).unwrap();
     assert_eq!(runtime.submit_scene_quads(&mut sink, &camera).unwrap(), 2);

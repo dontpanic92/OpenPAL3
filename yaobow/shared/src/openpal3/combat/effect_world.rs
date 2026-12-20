@@ -950,9 +950,6 @@ impl EffectWorld {
         if self.faulted {
             return Err(EffectWorldError::Faulted);
         }
-        if context.fog_enabled {
-            return Err(PlaybackError::UnsupportedKind.into());
-        }
         let view = super::quad_projection::native_camera_view(camera)?;
         let cam_pos = camera.transform().position();
         let native_camera_pos = [-cam_pos.x, cam_pos.y, -cam_pos.z];
@@ -1367,8 +1364,7 @@ mod tests {
             Err(EffectWorldError::Playback(PlaybackError::InvalidParameters))
         ));
         resources.insert(b.into(), quad_resource(b));
-        assert!(matches!(
-            world.prepare_quads(
+        assert!(world.prepare_quads(
                 &resources,
                 &camera,
                 &projection,
@@ -1376,9 +1372,7 @@ mod tests {
                     fog_enabled: true,
                     ..context
                 }
-            ),
-            Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
-        ));
+            ).is_ok());
         assert_eq!(world.group_active(group), Ok(true));
         let batch = world
             .prepare_quads(&resources, &camera, &projection, context)

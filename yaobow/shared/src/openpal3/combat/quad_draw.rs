@@ -52,9 +52,6 @@ impl QuadRenderBatch {
         projection: &super::quad_projection::QuadProjection,
         context: super::quad_material::QuadRenderContext,
     ) -> Result<Self, PlaybackError> {
-        if context.fog_enabled {
-            return Err(PlaybackError::UnsupportedKind);
-        }
         let view = super::quad_projection::native_camera_view(camera)?;
         let mut draws = Vec::new();
         for (primitives, resource) in objects {
@@ -112,7 +109,9 @@ impl QuadSubmission<'_> {
         let transform = projection.clip_transform(self.transform)?;
         let material = super::quad_material::QuadMaterial::from_slot(self.material_slot)?
             .bind(texture, context)?;
+        let eye_depth = std::array::from_fn(|row| -self.transform[row][2]);
         radiance::rendering::Pal3QuadDraw::new(self.vertex_buffer()?, material, transform)
+            .and_then(|draw| draw.with_eye_depth(eye_depth))
             .map_err(|_| PlaybackError::InvalidParameters)
     }
 
@@ -351,10 +350,8 @@ mod tests {
                 transform: IDENTITY,
                 quads: &quads,
             };
-            assert!(matches!(
-                submission.gpu_draw(&projection, texture.clone(), context(true)),
-                Err(PlaybackError::UnsupportedKind)
-            ));
+            assert!(!submission.gpu_draw(&projection, texture.clone(), context(true))
+                .unwrap().material().params().fog_exempt);
             submission.material_slot = 4;
             assert!(matches!(
                 submission.gpu_draw(&projection, texture.clone(), context(false)),
@@ -366,6 +363,13 @@ mod tests {
                 submission.gpu_draw(&projection, texture.clone(), context(false)),
                 Err(PlaybackError::InvalidParameters)
             ));
+            submission.transform = IDENTITY;
+            submission.transform[0][2] = 2.;
+            submission.transform[1][2] = 3.;
+            submission.transform[2][2] = -4.;
+            submission.transform[3][2] = -10.;
+            let fogged = submission.gpu_draw(&projection, texture.clone(), context(true)).unwrap();
+            assert_eq!(*fogged.eye_depth(), [-2., -3., 4., 10.]);
             submission.transform = IDENTITY;
             submission
                 .gpu_draw(&projection, texture, context(false))
@@ -799,10 +803,8 @@ mod tests {
             ));
             let mut fog = context();
             fog.fog_enabled = true;
-            assert!(matches!(
-                QuadRenderBatch::prepare([(&mut first, &resource)], &camera, &projection, fog),
-                Err(PlaybackError::UnsupportedKind)
-            ));
+            assert!(QuadRenderBatch::prepare([(&mut first, &resource)], &camera, &projection, fog)
+                .is_ok());
             assert!(
                 QuadRenderBatch::prepare(
                     [(&mut first, &resource)],

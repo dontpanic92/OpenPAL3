@@ -202,6 +202,7 @@ impl SParticleRuntime {
                 .cull(CullMode::Back)
                 .params(MaterialParams {
                     alpha_ref: -1.,
+                    fog_exempt: !context.fog_enabled,
                     ..MaterialParams::default()
                 })
                 .build();
