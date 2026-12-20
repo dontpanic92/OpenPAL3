@@ -138,8 +138,8 @@ struct EftObjectRuntime {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct EftActionId(pub u64);
 
-#[derive(Clone, Copy)]
-enum EftActionOwner {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EftActionOwner {
     Cast(EftActionId),
     Attachment(EftActionId),
 }
@@ -711,7 +711,7 @@ struct EftUpdateOutputs<'a> {
     #[cfg(test)]
     pending_sounds: &'a mut Vec<String>,
     load_sound: Option<&'a EftSoundLoader>,
-    pending_messages: &'a mut Vec<(String, Option<EftActionId>)>,
+    pending_messages: &'a mut Vec<(String, Option<EftActionOwner>)>,
     completed_casts: &'a mut Vec<EftActionId>,
     task_random_seed: &'a mut u32,
     bias_random: Option<&'a crate::openpal4::random::EftBiasRandom>,
@@ -882,7 +882,7 @@ pub struct EftCombatPlayer {
     load_sound: Option<Box<EftSoundLoader>>,
     /// Authored `MessageTask` cues (`"ATK"`, `"ENDACT"`) emitted on their scheduled timestamp,
     /// paired with the cast owning the root effect, if any.
-    pub(super) pending_messages: Vec<(String, Option<EftActionId>)>,
+    pub(super) pending_messages: Vec<(String, Option<EftActionOwner>)>,
     pub(super) completed_casts: Vec<EftActionId>,
 }
 
@@ -3329,10 +3329,7 @@ fn update_instance(
                     {
                         out.completed_casts.push(action);
                     }
-                    let action = inst.action.map(|owner| match owner {
-                        EftActionOwner::Cast(action) | EftActionOwner::Attachment(action) => action,
-                    });
-                    out.pending_messages.push((what.clone(), action));
+                    out.pending_messages.push((what.clone(), inst.action));
                 }
             }
             EftTaskKind::Track {
@@ -6950,8 +6947,8 @@ mod tests {
         assert_eq!(
             player.pending_messages,
             [
-                ("ATK".into(), Some(action)),
-                ("ENDACT".into(), Some(action))
+                ("ATK".into(), Some(EftActionOwner::Cast(action))),
+                ("ENDACT".into(), Some(EftActionOwner::Cast(action)))
             ]
         );
         assert!(!player.has_blocking_effect());
@@ -6966,7 +6963,7 @@ mod tests {
         player.update(0.9);
         assert_eq!(
             player.pending_messages.last(),
-            Some(&("ENDACT".into(), Some(action)))
+            Some(&("ENDACT".into(), Some(EftActionOwner::Attachment(action))))
         );
         assert!(player.has_blocking_effect());
         assert!(player.completed_casts.is_empty());

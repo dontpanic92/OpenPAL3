@@ -27,8 +27,8 @@ use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
     eft_player::{
-        EftActionId, EftCameraPose, EftCombatPlayer, EftParticleSprite, EftRootPlacement,
-        WeaponBladeSockets,
+        EftActionId, EftActionOwner, EftCameraPose, EftCombatPlayer, EftParticleSprite,
+        EftRootPlacement, WeaponBladeSockets,
     },
     state::{CombatEvent, CombatSide, Combatant, CombatantId, StatusKind},
 };
@@ -409,6 +409,7 @@ struct ActiveCast {
     caster: CombatantId,
     clip: String,
     latched: bool,
+    roots: Option<Vec<(String, String)>>,
 }
 
 impl ActiveCast {
@@ -548,7 +549,7 @@ impl AmfEftPlayback {
         }
     }
 
-    fn drain(&self, caster: CombatantId) -> Vec<(AmfEftSlot, AmfEftCue)> {
+    fn drain(&self, caster: CombatantId) -> Vec<AmfEftEvent> {
         let Some(markers) = self.markers.upgrade() else {
             return Vec::new();
         };
@@ -556,6 +557,12 @@ impl AmfEftPlayback {
             .take()
             .into_iter()
             .filter_map(|name| {
+                if name
+                    .get(..3)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("atk"))
+                {
+                    return self.owner.cast.map(AmfEftEvent::Launch);
+                }
                 let (index, stop) = Self::marker(&name)?;
                 let cue = if stop {
                     AmfEftCue::Stop
@@ -568,7 +575,7 @@ impl AmfEftPlayback {
                         action: self.owner.cast,
                     }
                 };
-                Some((
+                Some(AmfEftEvent::Slot(
                     AmfEftSlot {
                         action: self.owner.slots,
                         index,
@@ -577,6 +584,20 @@ impl AmfEftPlayback {
                 ))
             })
             .collect()
+    }
+}
+
+enum AmfEftEvent {
+    Slot(AmfEftSlot, AmfEftCue),
+    Launch(EftActionId),
+}
+
+impl AmfEftEvent {
+    fn action(&self) -> EftActionId {
+        match self {
+            Self::Slot(slot, _) => slot.action,
+            Self::Launch(action) => *action,
+        }
     }
 }
 
@@ -1401,12 +1422,11 @@ impl CombatPresentation {
                         _ => [0.35, 0.65, 1.0, 0.18],
                     };
                     self.push_vfx(*caster, VfxKind::ElementalRing, flash_rgba, 0.65, sim);
-                    let mut played_eft = false;
+                    let mut roots = Vec::new();
                     last_spell_target_ef = None;
                     if let Some(meta) = catalog.magic_meta.get(magic_id) {
                         if !meta.effect.is_empty() {
-                            played_eft =
-                                self.play_bound_eft(&meta.effect, "", *caster, None, action);
+                            roots.push((meta.effect.clone(), String::new()));
                         }
                         if !meta.target_ef.is_empty() {
                             last_spell_target_ef =
@@ -1421,22 +1441,22 @@ impl CombatPresentation {
                         .filter(|&id| id > 0)
                     {
                         if let Some(vfx) = catalog.skill_vfx.get(&skill_id) {
-                            if !played_eft && !vfx.ef.is_empty() {
-                                played_eft =
-                                    self.play_bound_eft(&vfx.ef, &vfx.bind, *caster, None, action);
+                            if !vfx.ef.is_empty() {
+                                roots.push((vfx.ef.clone(), vfx.bind.clone()));
                             }
                         }
                     }
-                    if !played_eft {
+                    let has_root = !roots.is_empty();
+                    if !has_root {
                         // Only play fallback SFX when no authored `.eft` SoundTask was queued.
                         self.play_sfx_first(elem_sfx);
                         self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.15);
                     }
-                    self.register_cast(id, *caster, clip, played_eft);
+                    self.register_cast(id, *caster, clip, roots);
                     last_spell_caster = Some(*caster);
                     last_action_hit_delay = self
                         .amf_atk_tick(*caster, clip)
-                        .unwrap_or(if played_eft { 0.55 } else { 0.28 });
+                        .unwrap_or(if has_root { 0.55 } else { 0.28 });
                     last_eft_action = action;
                     if let Some(m) = sim.gameplay.magics.get(magic_id) {
                         // Native `ae_cast_magic` (`pal4_dump.exe` `0x53f900..0x53f959`):
@@ -1518,14 +1538,13 @@ impl CombatPresentation {
                         0.75,
                         sim,
                     );
-                    let mut played_eft = false;
+                    let mut roots = Vec::new();
                     last_spell_target_ef = None;
                     let mut stunt_skill_id = 0;
                     if let Some(meta) = catalog.stunt_meta.get(stunt_id) {
                         stunt_skill_id = meta.attached_skill;
                         if !meta.effect.is_empty() {
-                            played_eft =
-                                self.play_bound_eft(&meta.effect, "", *caster, None, action);
+                            roots.push((meta.effect.clone(), String::new()));
                         }
                         if !meta.target_ef.is_empty() {
                             last_spell_target_ef =
@@ -1534,20 +1553,20 @@ impl CombatPresentation {
                     }
                     if stunt_skill_id > 0 {
                         if let Some(vfx) = catalog.skill_vfx.get(&stunt_skill_id) {
-                            if !played_eft && !vfx.ef.is_empty() {
-                                played_eft =
-                                    self.play_bound_eft(&vfx.ef, &vfx.bind, *caster, None, action);
+                            if !vfx.ef.is_empty() {
+                                roots.push((vfx.ef.clone(), vfx.bind.clone()));
                             }
                         }
                     }
-                    if !played_eft {
+                    let has_root = !roots.is_empty();
+                    if !has_root {
                         self.play_sfx_first(&["WE050", "WB012", "WA07", "WA08", "WA04"]);
                         self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.25);
                     }
-                    self.register_cast(id, *caster, clip, played_eft);
+                    self.register_cast(id, *caster, clip, roots);
                     last_spell_caster = Some(*caster);
                     last_action_hit_delay = stunt_run_out
-                        + self.amf_atk_tick(*caster, clip).unwrap_or(if played_eft {
+                        + self.amf_atk_tick(*caster, clip).unwrap_or(if has_root {
                             0.55
                         } else {
                             0.30
@@ -2355,9 +2374,14 @@ impl CombatPresentation {
 
         // Advance authored .eft timelines, 3D billboard quads, sound cues, camera track, and WobbleTask quake.
         let (cam_right, cam_up, _) = self.camera_axes();
-        ready_amf_efts.sort_by_key(|(slot, _)| slot.action.0);
-        for (slot, cue) in ready_amf_efts {
-            self.dispatch_amf_eft(slot, cue);
+        ready_amf_efts.sort_by_key(|cue| cue.action().0);
+        for event in ready_amf_efts {
+            match event {
+                AmfEftEvent::Slot(slot, cue) => {
+                    self.dispatch_amf_eft(slot, cue);
+                }
+                AmfEftEvent::Launch(action) => self.launch_cast(action),
+            }
         }
         self.update_boss_aura_anchors();
         self.update_weapon_effects();
@@ -2378,12 +2402,16 @@ impl CombatPresentation {
         };
         self.eft_player
             .update_with_camera(raw_dt, cam_right, cam_up, Some(current_view));
-        let eft_atk_actions: Vec<_> = self
-            .eft_player
-            .pending_messages
-            .drain(..)
-            .filter_map(|(what, action)| action.filter(|_| what.eq_ignore_ascii_case("ATK")))
-            .collect();
+        let mut eft_atk_actions = Vec::new();
+        for (what, owner) in std::mem::take(&mut self.eft_player.pending_messages) {
+            if what.eq_ignore_ascii_case("ATK") {
+                match owner {
+                    Some(EftActionOwner::Cast(action)) => eft_atk_actions.push(action),
+                    Some(EftActionOwner::Attachment(action)) => self.launch_cast(action),
+                    None => {}
+                }
+            }
+        }
         let mut ready_hit_cues = Vec::new();
         self.pending_hit_cues.retain_mut(|cue| {
             cue.delay_sec -= dt;
@@ -2517,13 +2545,40 @@ impl CombatPresentation {
         }
     }
 
-    fn register_cast(&mut self, id: EftActionId, caster: CombatantId, clip: &str, has_root: bool) {
+    fn register_cast(
+        &mut self,
+        id: EftActionId,
+        caster: CombatantId,
+        clip: &str,
+        roots: Vec<(String, String)>,
+    ) {
         self.active_casts.push(ActiveCast {
             id,
             caster,
             clip: clip.to_owned(),
-            latched: !has_root,
+            latched: true,
+            roots: Some(roots),
         });
+    }
+
+    fn launch_cast(&mut self, id: EftActionId) {
+        let Some(index) = self.active_casts.iter().position(|cast| cast.id == id) else {
+            return;
+        };
+        let cast = &mut self.active_casts[index];
+        let caster = cast.caster;
+        let Some(roots) = cast.roots.take() else {
+            return;
+        };
+        let played = roots
+            .into_iter()
+            .any(|(effect, bind)| self.play_bound_eft(&effect, &bind, caster, None, Some(id)));
+        self.active_casts[index].latched = !played;
+        for cue in &mut self.pending_hit_cues {
+            if cue.eft_action == Some(id) {
+                cue.delay_sec = if played { cue.delay_sec.max(0.55) } else { 0.0 };
+            }
+        }
     }
 
     fn poll_cast_completion(&mut self) {
@@ -5879,16 +5934,17 @@ mod tests {
         publish(1.1);
         let cues = playback.drain(0);
         assert_eq!(
-            cues.iter().map(|(slot, _)| slot.index).collect::<Vec<_>>(),
-            [2, 1, 3]
-        );
-        assert!(
             cues.iter()
-                .all(|(_, cue)| matches!(cue, AmfEftCue::Play { .. }))
+                .filter_map(|cue| match cue {
+                    AmfEftEvent::Slot(slot, AmfEftCue::Play { .. }) => Some(slot.index),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [2, 1, 3]
         );
         publish(0.1);
         assert!(
-            matches!(playback.drain(0).as_slice(), [(slot, AmfEftCue::Stop)] if slot.index == 1)
+            matches!(playback.drain(0).as_slice(), [AmfEftEvent::Slot(slot, AmfEftCue::Stop)] if slot.index == 1)
         );
 
         let actor = pres.actors.get_mut(&0).unwrap();
@@ -5962,7 +6018,8 @@ mod tests {
         let action = pres.allocate_eft_action_id();
         let owner = pres.amf_eft_owner(Some(action));
         pres.play_actor_clip_with_efts(0, "J01", Pal4ActorAnimationConfig::OneTime, Some(owner));
-        pres.register_cast(action, 0, "j01", true);
+        pres.register_cast(action, 0, "j01", Vec::new());
+        pres.active_casts[0].latched = false;
         pres.eft_player
             .completed_casts
             .push(EftActionId(action.0 + 1));
@@ -5983,7 +6040,7 @@ mod tests {
             let action = pres.allocate_eft_action_id();
             let slot = AmfEftSlot { action, index };
             // No cast root was registered; only the occupied slot may delay release.
-            pres.register_cast(action, 0, "replaced_clip", false);
+            pres.register_cast(action, 0, "replaced_clip", Vec::new());
             assert!(pres.dispatch_amf_eft(
                 slot,
                 AmfEftCue::Play {
@@ -6036,6 +6093,7 @@ mod tests {
             },
         );
         let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
         pres.on_events(
             &[
                 CombatEvent::MagicCast {
@@ -6053,10 +6111,16 @@ mod tests {
             &sim,
             &sim.catalog,
         );
+        assert_eq!(pres.eft_player.active_count(), 0);
+        let launch_tick = pres
+            .amf_atk_tick(0, "Z07")
+            .expect("cast clip must have ATK");
         pres.pending_hit_cues[0].delay_sec = 5.0;
         let second = pres.allocate_eft_action_id();
         let fallback = pres.allocate_eft_action_id();
-        for (action, delay_sec, damage) in [(second, 5.0, "-38"), (fallback, 0.45, "-48")] {
+        for (action, delay_sec, damage) in
+            [(second, 5.0, "-38"), (fallback, launch_tick + 0.65, "-48")]
+        {
             pres.pending_hit_cues.push(PendingHitCue {
                 delay_sec,
                 eft_action: Some(action),
@@ -6072,15 +6136,30 @@ mod tests {
         }
 
         pres.eft_player.pending_messages.push(("atk".into(), None));
-        pres.update(0.1, false, &sim);
+        pres.update(0.0, false, &sim);
         assert!(pres.popups.is_empty());
+        let mut before_launch = 0.0;
+        while before_launch + 0.05 < launch_tick {
+            pres.update(0.05, false, &sim);
+            before_launch += 0.05;
+            assert_eq!(pres.eft_player.active_count(), 0);
+        }
         let before = *pres.scene.camera().transform().matrix();
-        pres.update(0.1, false, &sim);
+        assert!((0..30).any(|_| {
+            pres.update(0.05, false, &sim);
+            !pres.popups.is_empty()
+        }));
         assert_eq!(pres.pending_hit_cues.len(), 2);
         assert_eq!(pres.popups[0].text, "-28");
         assert_eq!(
             pres.scene.camera().transform().matrix().floats(),
             before.floats()
+        );
+        pres.register_cast(
+            second,
+            0,
+            "Z04",
+            vec![("H_401_X01_1".into(), String::new())],
         );
         assert!(pres.dispatch_amf_eft(
             AmfEftSlot {
@@ -6097,10 +6176,20 @@ mod tests {
         pres.update(0.1, false, &sim);
         assert_eq!(pres.pending_hit_cues.len(), 2);
         pres.update(0.1, false, &sim);
-        assert_eq!(pres.pending_hit_cues.len(), 1);
+        assert_eq!(
+            pres.pending_hit_cues.len(),
+            2,
+            "attachment ATK launches, not impacts"
+        );
+        assert!((0..4).any(|_| {
+            pres.update(0.05, false, &sim);
+            pres.popups.iter().any(|popup| popup.text == "-38")
+        }));
         assert_eq!(pres.popups[1].text, "-38");
-        pres.update(0.1, false, &sim);
-        assert!(pres.pending_hit_cues.is_empty());
+        assert!((0..10).any(|_| {
+            pres.update(0.05, false, &sim);
+            pres.pending_hit_cues.is_empty()
+        }));
         assert_eq!(pres.popups[2].text, "-48");
     }
 
@@ -6158,16 +6247,30 @@ mod tests {
             ] {
                 let mut pres =
                     CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
-                pres.on_events(&[event], &sim, &catalog);
+                pres.scene.load();
+                pres.on_events(std::slice::from_ref(&event), &sim, &catalog);
                 if effect.is_empty() {
                     pres.update(0.1, false, &sim);
                     assert!(Vec3::sub(&pres.cam_target, &pres.overview_cam_target).norm() < 1e-4);
                 }
-                let camera_started = (0..20).any(|_| {
-                    pres.eft_player.update(0.1);
+                let camera_started = (0..40).any(|_| {
+                    pres.update(0.1, false, &sim);
                     pres.eft_player.active_camera.is_some()
                 });
                 assert_eq!(camera_started, !effect.is_empty());
+
+                if !effect.is_empty() {
+                    let mut interrupted =
+                        CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+                    interrupted.scene.load();
+                    interrupted.on_events(&[event], &sim, &catalog);
+                    interrupted.play_actor_clip(0, "Z01", Pal4ActorAnimationConfig::Looping);
+                    for _ in 0..20 {
+                        interrupted.update(0.1, false, &sim);
+                        assert!(interrupted.eft_player.active_camera.is_none());
+                        assert_eq!(interrupted.eft_player.active_count(), 0);
+                    }
+                }
             }
         }
     }

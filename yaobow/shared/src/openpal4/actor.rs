@@ -377,7 +377,7 @@ impl IPal4ActorAnimationControllerExt for ComRc<IPal4ActorAnimationController> {
 impl IAnimationEventObserverImpl for Pal4ActorAnimationController {
     fn on_animation_event(&self, event_name: &str) {
         let lower = event_name.to_ascii_lowercase();
-        if lower.starts_with("ef")
+        if (lower.starts_with("ef") || lower.starts_with("atk"))
             && let Some(markers) = self.combat_events.borrow().as_ref()
         {
             markers.borrow_mut().push(event_name.to_owned());

@@ -8650,10 +8650,6 @@ branches set the latch and invoke the area impact handler immediately
 (`0x00558d28`, `0x0055b7bc`), rather than waiting for a nonexistent
 play-end. The per-target branches have their own fallback writes; the
 shared latch is not a count of unfinished cast roots.
-Yaobow currently initializes the latch as satisfied when no cast root
-started. The original's deferred root launch and per-target impact
-callbacks remain separate parity work.
-
 Native magic and stunt actions start with the latch set
 (`0x00564fd9`/`0x00565032`/`0x00565083` and
 `0x00569172`/`0x005691f0`/`0x0056923e`). Their animation marker
@@ -8667,6 +8663,14 @@ impact. A primary `cbCast` effect's `ATK` uses the area's impact path
 for `hook_area`; otherwise it reads the effect's `cbTarget` pointer
 and impacts only that actor (`0x0055942a..0x00559454`,
 `0x0055beb7..0x0055bedf`).
+
+Yaobow queues the root candidates on cast entry and starts them from
+the live AMF cue or the owning numbered attachment's `ATK`. A replaced
+clip cannot deliver its queued animation cue. If no root starts, the
+matching pending hits are released at that cue. The host currently
+consumes the launch once, keeps its timeout for missing impact cues,
+and routes primary `ATK` to the cast's pending hits as a group; native
+repeat-launch and per-target root registration are not yet modeled.
 
 The stunt vtable also uses `0x00558a40` for completion. Basic attack,
 magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared
