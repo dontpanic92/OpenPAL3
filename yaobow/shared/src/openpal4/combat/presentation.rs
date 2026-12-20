@@ -2826,37 +2826,21 @@ impl CombatPresentation {
                 up: Some(up),
             }
         };
-        self.eft_player
-            .update_with_camera(raw_dt, cam_right, cam_up, Some(current_view));
+        let mut eft_player = std::mem::take(&mut self.eft_player);
+        eft_player.update_with_camera_notifier(
+            raw_dt,
+            cam_right,
+            cam_up,
+            Some(current_view),
+            &mut |player, notification| {
+                std::mem::swap(player, &mut self.eft_player);
+                revived |= self.deliver_eft_notification(notification, access, events);
+                std::mem::swap(player, &mut self.eft_player);
+            },
+        );
+        self.eft_player = eft_player;
         for notification in std::mem::take(&mut self.eft_player.pending_notifications) {
-            let (what, owner) = match notification {
-                EftNotification::PlayEnd(action) => {
-                    self.latch_cast(action);
-                    continue;
-                }
-                EftNotification::Message(what, owner) => (what, owner),
-            };
-            if what.eq_ignore_ascii_case("ATK") {
-                match owner {
-                    Some(EftActionOwner::Cast(action, target))
-                        if self.active_casts.iter().any(|cast| cast.id == action) =>
-                    {
-                        revived |= self.deliver_cast_impact(action, target, access, events);
-                    }
-                    Some(EftActionOwner::Attachment(action))
-                        if !self.timed_cast.as_ref().is_some_and(|cast| {
-                            cast.action == action && cast.item_clock.is_some()
-                        }) =>
-                    {
-                        revived |= self.deliver_cast_launch(action, access, events);
-                    }
-                    _ => {}
-                }
-            } else if what.eq_ignore_ascii_case("ENDACT")
-                && let Some(EftActionOwner::Cast(action, _)) = owner
-            {
-                self.latch_cast(action);
-            }
+            revived |= self.deliver_eft_notification(notification, access, events);
         }
         let timed_out: Vec<_> = self
             .pending_hit_cues
@@ -3763,6 +3747,44 @@ impl CombatPresentation {
             result.revived |= self.fire_hit_cue(cue, sim);
         }
         result
+    }
+
+    fn deliver_eft_notification(
+        &mut self,
+        notification: EftNotification,
+        access: &mut SimulationAccess<'_>,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
+        let (what, owner) = match notification {
+            EftNotification::PlayEnd(action) => {
+                self.latch_cast(action);
+                return false;
+            }
+            EftNotification::Message(what, owner) => (what, owner),
+        };
+        if what.eq_ignore_ascii_case("ATK") {
+            match owner {
+                Some(EftActionOwner::Cast(action, target))
+                    if self.active_casts.iter().any(|cast| cast.id == action) =>
+                {
+                    return self.deliver_cast_impact(action, target, access, events);
+                }
+                Some(EftActionOwner::Attachment(action))
+                    if !self
+                        .timed_cast
+                        .as_ref()
+                        .is_some_and(|cast| cast.action == action && cast.item_clock.is_some()) =>
+                {
+                    return self.deliver_cast_launch(action, access, events);
+                }
+                _ => {}
+            }
+        } else if what.eq_ignore_ascii_case("ENDACT")
+            && let Some(EftActionOwner::Cast(action, _)) = owner
+        {
+            self.latch_cast(action);
+        }
+        false
     }
 
     fn latch_cast(&mut self, action: EftActionId) {

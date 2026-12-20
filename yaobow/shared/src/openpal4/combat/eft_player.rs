@@ -159,6 +159,8 @@ fn notify_play_end(notifications: &mut Vec<EftNotification>, owner: Option<EftAc
 }
 
 struct ActiveEftInstance {
+    // Stable during the manager scan even if a callback shifts the active vector.
+    poll_order: usize,
     tag: Option<String>,
     action: Option<EftActionOwner>,
     cached_root: Option<(
@@ -739,6 +741,15 @@ enum EftCameraWrite {
     Translate(Vec3),
 }
 
+enum RootTaskPoll {
+    Skip,
+    Objects { check_estimated_end: bool },
+    Retire(Option<EftActionOwner>),
+    Message(usize, EftNotification),
+}
+
+type EftNotifier<'a> = dyn FnMut(&mut EftCombatPlayer, EftNotification) + 'a;
+
 struct EftUpdateOutputs<'a> {
     active_camera: &'a mut Option<EftCameraPose>,
     previous_camera: Option<EftCameraPose>,
@@ -909,6 +920,7 @@ pub struct EftCombatPlayer {
     next_particle_order: u64,
     clip_distance: f32,
     active: Vec<ActiveEftInstance>,
+    next_poll_order: usize,
     // Refreshed after AMF pose publication; only bypasses the estimated cutoff.
     pub(super) live_amf_stop_tags: HashSet<String>,
     active_trails: Vec<ActiveWeaponTrail>,
@@ -939,6 +951,7 @@ impl Default for EftCombatPlayer {
             next_particle_order: 0,
             clip_distance: 1200.0,
             active: Vec::new(),
+            next_poll_order: 0,
             live_amf_stop_tags: HashSet::new(),
             active_trails: Vec::new(),
             task_random_seed: 1,
@@ -1605,6 +1618,8 @@ impl EftCombatPlayer {
         }
         let frame = root_effect_frame(&instance);
         preroll_particles(&mut instance, &frame, &mut loader.crt_random().state());
+        instance.poll_order = self.next_poll_order;
+        self.next_poll_order += 1;
         self.active.push(instance);
         true
     }
@@ -2128,6 +2143,7 @@ impl EftCombatPlayer {
             drain: None,
             parent_drain_latched: false,
             nested_objects_pending: false,
+            poll_order: 0,
         }
     }
 
@@ -2157,14 +2173,38 @@ impl EftCombatPlayer {
         previous_camera: Option<EftCameraPose>,
         wobble_ticks: fn() -> u32,
     ) {
-        // The battle frame samples the scale before either EFT group starts its tasks.
-        let dt = dt * self.time_scale;
-        let shared_random = self.shared_random.clone();
-        let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
-        self.active_camera = self.pending_camera_restore.take();
-        let mut finished_indices = Vec::new();
-        let mut object_ticks = Vec::new();
-        let mut out = EftUpdateOutputs {
+        self.update_frame(dt, cam_right, cam_up, previous_camera, wobble_ticks, None);
+    }
+
+    pub(super) fn update_with_camera_notifier(
+        &mut self,
+        dt: f32,
+        cam_right: Vec3,
+        cam_up: Vec3,
+        previous_camera: Option<EftCameraPose>,
+        notify: &mut EftNotifier<'_>,
+    ) {
+        self.update_frame(
+            dt,
+            cam_right,
+            cam_up,
+            previous_camera,
+            wobble_ticks,
+            Some(notify),
+        );
+    }
+
+    fn frame_outputs<'a>(
+        &'a mut self,
+        previous_camera: Option<EftCameraPose>,
+        wobble_ticks: fn() -> u32,
+        shared_seed: Option<&'a mut u32>,
+    ) -> (
+        &'a mut Vec<ActiveEftInstance>,
+        &'a HashSet<String>,
+        EftUpdateOutputs<'a>,
+    ) {
+        let out = EftUpdateOutputs {
             active_camera: &mut self.active_camera,
             previous_camera,
             next_camera_order: &mut self.next_camera_order,
@@ -2176,58 +2216,132 @@ impl EftCombatPlayer {
             pending_sounds: &mut self.pending_sounds,
             load_sound: self.load_sound.as_deref(),
             pending_notifications: &mut self.pending_notifications,
-            task_random_seed: match shared_state.as_mut() {
-                Some(seed) => &mut **seed,
-                None => &mut self.task_random_seed,
-            },
+            task_random_seed: shared_seed.unwrap_or(&mut self.task_random_seed),
             bias_random: self.bias_random.as_deref(),
         };
+        (&mut self.active, &self.live_amf_stop_tags, out)
+    }
 
-        for (inst_idx, inst) in self.active.iter_mut().enumerate() {
+    fn update_frame(
+        &mut self,
+        dt: f32,
+        cam_right: Vec3,
+        cam_up: Vec3,
+        previous_camera: Option<EftCameraPose>,
+        wobble_ticks: fn() -> u32,
+        mut notify: Option<&mut EftNotifier<'_>>,
+    ) {
+        // The battle frame samples the scale before either EFT group starts its tasks.
+        let dt = dt * self.time_scale;
+        let shared_random = self.shared_random.clone();
+        self.active_camera = self.pending_camera_restore.take();
+        for (order, root) in self.active.iter_mut().enumerate() {
+            root.poll_order = order;
+        }
+        self.next_poll_order = self.active.len();
+        let mut attached_ticks = Vec::new();
+        let mut index = 0;
+        let mut first_task = 0;
+        while let Some(root) = self.active.get(index) {
+            let order = root.poll_order;
+            let poll = {
+                let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
+                let (active, _, mut out) =
+                    self.frame_outputs(previous_camera, wobble_ticks, shared_state.as_deref_mut());
+                poll_attached_root(
+                    &mut active[index],
+                    dt,
+                    &mut out,
+                    first_task,
+                    notify.is_some(),
+                )
+            };
+            first_task = 0;
+            match poll {
+                RootTaskPoll::Skip => {
+                    index += 1;
+                    continue;
+                }
+                RootTaskPoll::Objects {
+                    check_estimated_end,
+                } => {
+                    attached_ticks.push((order, check_estimated_end));
+                    index += 1;
+                    continue;
+                }
+                RootTaskPoll::Retire(owner) => {
+                    if let Some(EftActionOwner::Cast(action, _)) = owner {
+                        if let Some(notify) = notify.as_deref_mut() {
+                            self.notify_during_frame(notify, EftNotification::PlayEnd(action));
+                        } else {
+                            self.pending_notifications
+                                .push(EftNotification::PlayEnd(action));
+                        }
+                    }
+                    if let Ok(index) = self
+                        .active
+                        .binary_search_by_key(&order, |inst| inst.poll_order)
+                    {
+                        let inst = self.active.remove(index);
+                        self.release_instance(inst);
+                    }
+                }
+                RootTaskPoll::Message(next_task, cue) => {
+                    self.notify_during_frame(
+                        notify
+                            .as_deref_mut()
+                            .expect("message yield needs a notifier"),
+                        cue,
+                    );
+                    if let Ok(current) = self
+                        .active
+                        .binary_search_by_key(&order, |inst| inst.poll_order)
+                    {
+                        index = current;
+                        first_task = next_task;
+                        continue;
+                    }
+                }
+            }
+            // The callback can remove roots or append a new successor to the live scan.
+            index = self.active.partition_point(|inst| inst.poll_order <= order);
+        }
+
+        let mut finished_indices = Vec::new();
+        let mut object_ticks = Vec::new();
+        let mut attached_ticks = attached_ticks.into_iter().peekable();
+        let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
+        let (active, live_amf_stop_tags, mut out) =
+            self.frame_outputs(previous_camera, wobble_ticks, shared_state.as_deref_mut());
+        for (inst_idx, inst) in active.iter().enumerate() {
             if let Some(drain) = inst.drain.as_ref() {
                 // Native manager polls the stored countdown before the object pass.
                 if drain.duration <= 0.0 {
                     finished_indices.push(inst_idx);
-                    continue;
+                } else {
+                    object_ticks.push((inst_idx, false));
                 }
-                object_ticks.push((inst_idx, false));
-                continue;
-            }
-            let poll_group = has_finite_task_group(inst);
-            if poll_group {
-                if !inst.prepared {
-                    if inst.looping {
-                        restart_instance(inst);
-                        register_instance_sources(
-                            inst,
-                            out.next_draw_order,
-                            out.next_particle_order,
-                        );
-                        prepare_playback(inst, out.task_random_seed, out.bias_random);
-                        let frame = root_effect_frame(inst);
-                        preroll_particles(inst, &frame, out.task_random_seed);
-                    } else {
-                        finished_indices.push(inst_idx);
-                        notify_play_end(out.pending_notifications, inst.action);
-                    }
-                    continue;
+            } else {
+                while attached_ticks
+                    .peek()
+                    .is_some_and(|(order, _)| *order < inst.poll_order)
+                {
+                    attached_ticks.next();
                 }
-                if task_group_finished(inst) {
-                    complete_task_group(inst, out.active_camera);
-                    continue;
+                if let Some((_, check)) =
+                    attached_ticks.next_if(|(order, _)| *order == inst.poll_order)
+                {
+                    object_ticks.push((inst_idx, check));
                 }
             }
-
-            update_instance_tasks(inst, dt, &mut out, None);
-            object_ticks.push((inst_idx, !poll_group));
         }
 
         // The native wrapper pass advances child task groups before object updates.
         for &(inst_idx, _) in &object_ticks {
-            let inst = &mut self.active[inst_idx];
+            let inst = &mut active[inst_idx];
             if let Some(drain) = inst.drain.as_mut() {
                 drain.duration -= dt;
-                update_instance_tasks(inst, dt, &mut out, None);
+                update_instance_tasks(inst, dt, &mut out, None, None);
             }
             let frame = root_effect_frame(inst);
             update_nested_groups(inst, dt, &mut out, &frame);
@@ -2235,14 +2349,14 @@ impl EftCombatPlayer {
 
         let mut camera_writes = Vec::new();
         for &(inst_idx, check_estimated_end) in &object_ticks {
-            let inst = &mut self.active[inst_idx];
+            let inst = &mut active[inst_idx];
             if check_estimated_end
                 && !inst.looping
                 && inst.age >= inst.duration
                 && !inst
                     .tag
                     .as_ref()
-                    .is_some_and(|tag| self.live_amf_stop_tags.contains(tag))
+                    .is_some_and(|tag| live_amf_stop_tags.contains(tag))
                 && !(inst.non_blocking
                     && (inst.duration <= 0.0
                         || inst.effect.tasks.iter().any(|task| {
@@ -2277,7 +2391,7 @@ impl EftCombatPlayer {
         // Standard particles tick in manager registration order, even without draw resources.
         let mut particles = Vec::new();
         let mut ticks = object_ticks.iter().peekable();
-        for (idx, inst) in self.active.iter_mut().enumerate() {
+        for (idx, inst) in active.iter_mut().enumerate() {
             if ticks.next_if(|(tick_idx, _)| *tick_idx == idx).is_some() {
                 let frame = root_effect_frame(inst);
                 collect_particle_updates(inst, &frame, &mut particles);
@@ -2300,7 +2414,7 @@ impl EftCombatPlayer {
             .or(out.previous_camera);
         for (inst_idx, _) in object_ticks {
             update_instance_objects(
-                &mut self.active[inst_idx],
+                &mut active[inst_idx],
                 dt,
                 cam_right,
                 cam_up,
@@ -2406,6 +2520,13 @@ impl EftCombatPlayer {
     }
 
     /// Collects all live particles and visible billboards, without camera clipping.
+    fn notify_during_frame(&mut self, notify: &mut EftNotifier<'_>, cue: EftNotification) {
+        notify(self, cue);
+        if let Some(restore) = self.pending_camera_restore.take() {
+            self.active_camera = Some(restore);
+        }
+    }
+
     pub fn collect_sprites(&self) -> Vec<EftParticleSprite> {
         self.collect_sprites_with_view(None)
     }
@@ -2985,6 +3106,42 @@ fn preroll_particles(inst: &mut ActiveEftInstance, world_frame: &Mat44, random_s
     }
 }
 
+fn poll_attached_root(
+    inst: &mut ActiveEftInstance,
+    dt: f32,
+    out: &mut EftUpdateOutputs<'_>,
+    first_task: usize,
+    yield_messages: bool,
+) -> RootTaskPoll {
+    if inst.drain.is_some() {
+        return RootTaskPoll::Skip;
+    }
+    let finite = has_finite_task_group(inst);
+    if finite && first_task == 0 {
+        if !inst.prepared {
+            if !inst.looping {
+                return RootTaskPoll::Retire(inst.action);
+            }
+            restart_instance(inst);
+            register_instance_sources(inst, out.next_draw_order, out.next_particle_order);
+            prepare_playback(inst, out.task_random_seed, out.bias_random);
+            let frame = root_effect_frame(inst);
+            preroll_particles(inst, &frame, out.task_random_seed);
+            return RootTaskPoll::Skip;
+        }
+        if task_group_finished(inst) {
+            complete_task_group(inst, out.active_camera);
+            return RootTaskPoll::Skip;
+        }
+    }
+    match update_instance_tasks(inst, dt, out, None, yield_messages.then_some(first_task)) {
+        Some((next_task, cue)) => RootTaskPoll::Message(next_task, cue),
+        None => RootTaskPoll::Objects {
+            check_estimated_end: !finite,
+        },
+    }
+}
+
 fn update_nested_groups(
     inst: &mut ActiveEftInstance,
     dt: f32,
@@ -3032,31 +3189,26 @@ fn update_nested_groups(
             complete_task_group(child, out.active_camera);
             continue;
         }
-        update_instance_tasks(child, dt, out, Some((&local, &world)));
+        update_instance_tasks(child, dt, out, Some((&local, &world)), None);
         child.nested_objects_pending = true;
         update_nested_groups(child, dt, out, &world);
     }
 }
 
-fn update_instance_tasks(
+fn begin_instance_task_tick(
     inst: &mut ActiveEftInstance,
     dt: f32,
     out: &mut EftUpdateOutputs<'_>,
-    parent_frame: Option<(&Mat44, &Mat44)>,
+    modeling_frame: Option<&Mat44>,
+    world_frame: &Mat44,
 ) {
     inst.age += dt;
-    let t = inst.age;
-    let draining = inst.drain.is_some();
     if let Some(drain) = inst.drain.as_mut() {
         drain.elapsed += dt;
     }
-    let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
-    // An embedded Effect has its own identity modeling frame below the wrapper.
-    let socket_parent = matches!(&inst.attachment_socket, Some((Some(_), _)));
-    let track_modeling = (parent_frame.is_none() && !socket_parent).then_some(&world_frame);
 
     // Native setup prerolls initialized emitters before the first task-group tick.
-    preroll_particles(inst, &world_frame, out.task_random_seed);
+    preroll_particles(inst, world_frame, out.task_random_seed);
 
     // Reset legacy interpolated channels before applying active tasks, and age
     // any existing `RumpShahdowTask` afterimages on non-Particle objects before
@@ -3115,8 +3267,8 @@ fn update_instance_tasks(
                         obj.cam_base_look_at,
                         reference,
                         live,
-                        &world_frame,
-                        parent_frame.map(|(local, _)| local),
+                        world_frame,
+                        modeling_frame,
                     );
                 }
             }
@@ -3132,8 +3284,35 @@ fn update_instance_tasks(
             obj.particles.retain(|p| p.age < p.life);
         }
     }
+}
 
-    for (task_idx, task) in inst.effect.tasks.iter().enumerate().filter(|_| !draining) {
+fn update_instance_tasks(
+    inst: &mut ActiveEftInstance,
+    dt: f32,
+    out: &mut EftUpdateOutputs<'_>,
+    parent_frame: Option<(&Mat44, &Mat44)>,
+    message_cursor: Option<usize>,
+) -> Option<(usize, EftNotification)> {
+    let first_task = message_cursor.unwrap_or(0);
+    let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
+    if first_task == 0 {
+        begin_instance_task_tick(
+            inst,
+            dt,
+            out,
+            parent_frame.map(|(local, _)| local),
+            &world_frame,
+        );
+    }
+    if inst.drain.is_some() {
+        return None;
+    }
+    let t = inst.age;
+    // An embedded Effect has its own identity modeling frame below the wrapper.
+    let socket_parent = matches!(&inst.attachment_socket, Some((Some(_), _)));
+    let track_modeling = (parent_frame.is_none() && !socket_parent).then_some(&world_frame);
+
+    for (task_idx, task) in inst.effect.tasks.iter().enumerate().skip(first_task) {
         let Some(obj_rt) = inst.objects.get_mut(task.object_index) else {
             continue;
         };
@@ -3805,8 +3984,11 @@ fn update_instance_tasks(
             }
             EftTaskKind::Message { what } => {
                 if just_started && !what.is_empty() {
-                    out.pending_notifications
-                        .push(EftNotification::Message(what.clone(), inst.action));
+                    let cue = EftNotification::Message(what.clone(), inst.action);
+                    if message_cursor.is_some() && inst.action.is_some() {
+                        return Some((task_idx + 1, cue));
+                    }
+                    out.pending_notifications.push(cue);
                 }
             }
             EftTaskKind::Track {
@@ -3990,6 +4172,7 @@ fn update_instance_tasks(
             _ => {}
         }
     }
+    None
 }
 
 fn collect_particle_updates<'a>(
@@ -7071,6 +7254,7 @@ mod tests {
             drain: None,
             parent_drain_latched: false,
             nested_objects_pending: false,
+            poll_order: 0,
         });
 
         // Wobble starts alongside the interpolated camera, particles and sound.
@@ -7303,6 +7487,7 @@ mod tests {
             drain: None,
             parent_drain_latched: false,
             nested_objects_pending: false,
+            poll_order: 0,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -7351,6 +7536,89 @@ mod tests {
         assert!((sprites[0].rgba[0] - 128.0 / 255.0).abs() < 1e-3);
         assert!((sprites[0].rgba[2] - 1.0).abs() < 1e-3);
         assert_eq!(sprites[0].rgba[3], 1.0);
+    }
+
+    #[test]
+    fn owned_message_resumes_tasks_and_visits_callback_roots_in_the_same_scan() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let effect = |messages: &[(&str, f32)]| {
+            Some(Rc::new(EftEffect {
+                camera_start: 1.0,
+                distance_clip: 0.0,
+                objects: vec![EftObject {
+                    label: "fixture".into(),
+                    kind: EftObjectKind::Billboard(EftBillboard::default()),
+                }],
+                tasks: messages
+                    .iter()
+                    .map(|&(what, wait_time)| EftTask {
+                        object_index: 0,
+                        wait_mode: 2,
+                        wait_time,
+                        expect_time: 0.0,
+                        kind: EftTaskKind::Message { what: what.into() },
+                    })
+                    .collect(),
+                targets: vec![],
+            }))
+        };
+        let mut player = EftCombatPlayer::new();
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        player.shared_random = Some(loader.crt_random().clone());
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        let delta = 0.125;
+        for (name, messages) in [
+            ("EARLIER", &[("earlier", 0.0)][..]),
+            ("PARENT", &[("ATK", delta), ("after", delta)]),
+            ("REMOVED", &[("removed", 0.0)]),
+            ("LATER", &[("later", 0.0)]),
+            ("BORN", &[("born", delta)]),
+        ] {
+            player.cache.insert(name.into(), effect(messages));
+        }
+        let spawn = |player: &mut EftCombatPlayer, name, id| {
+            assert!(player.play_amf_attachment(
+                name,
+                Some(EftActionId(id)),
+                false,
+                name,
+                origin,
+                origin,
+                EftRootPlacement::Facing,
+                &scene,
+                &loader,
+            ));
+        };
+        for (name, id) in [("EARLIER", 1), ("PARENT", 2), ("REMOVED", 3), ("LATER", 4)] {
+            spawn(&mut player, name, id);
+        }
+        let mut cues = Vec::new();
+        player.update_with_camera_notifier(
+            delta,
+            Vec3::EAST,
+            Vec3::UP,
+            None,
+            &mut |player, cue| {
+                let EftNotification::Message(what, Some(EftActionOwner::Attachment(_))) = cue
+                else {
+                    panic!("unexpected notification: {cue:?}");
+                };
+                if what == "ATK" {
+                    player.stop_tag("EARLIER");
+                    player.stop_tag("REMOVED");
+                    spawn(player, "BORN", 5);
+                }
+                cues.push(what);
+            },
+        );
+        assert_eq!(cues, ["earlier", "ATK", "after", "later", "born"]);
+        assert!(player.pending_notifications.is_empty());
+        for tag in ["PARENT", "LATER", "BORN"] {
+            assert_eq!(player.tag_age(tag), Some(delta), "{tag}");
+        }
     }
 
     #[test]
@@ -7408,6 +7676,7 @@ mod tests {
             drain: None,
             parent_drain_latched: false,
             nested_objects_pending: false,
+            poll_order: 0,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -7848,6 +8117,7 @@ mod tests {
             drain: None,
             parent_drain_latched: false,
             nested_objects_pending: false,
+            poll_order: 0,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -7972,6 +8242,7 @@ mod tests {
             drain: None,
             parent_drain_latched: false,
             nested_objects_pending: false,
+            poll_order: 0,
             objects: vec![],
         });
 
@@ -8883,6 +9154,7 @@ mod tests {
             drain: None,
             parent_drain_latched: false,
             nested_objects_pending: false,
+            poll_order: 0,
             objects: vec![EftObjectRuntime {
                 visible: true,
                 base_pos: Vec3::new(-5.0, 58.0, -74.0),
@@ -9008,6 +9280,7 @@ mod tests {
             drain: None,
             parent_drain_latched: false,
             nested_objects_pending: false,
+            poll_order: 0,
             objects: vec![EftObjectRuntime {
                 visible: true,
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -9634,6 +9907,7 @@ mod tests {
             drain: None,
             parent_drain_latched: false,
             nested_objects_pending: false,
+            poll_order: 0,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 base_pos: Vec3::new(0.0, 10.0, 0.0),
@@ -9699,6 +9973,7 @@ mod tests {
             drain: None,
             parent_drain_latched: false,
             nested_objects_pending: false,
+            poll_order: 0,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 base_pos: Vec3::new(5.0, 0.0, 0.0),

@@ -10330,14 +10330,13 @@ occupied slot, and an empty handle list. Yaobow checks those gates at
 the action level. A matching cast root's `ENDACT` or retirement sets
 the latch; a numbered attachment or unregistered root cannot set it.
 The manager calls play-end (`0x00631012`, `0x00631097`) before advancing
-its root iterator. Yaobow queues a distinct play-end notification at the
-retirement decision, not at finite task teardown or reverse-order resource
-removal. Play-end and authored `ENDACT` share the cue order, so neither
+its root iterator. Yaobow delivers finite-root play-end at retirement,
+not at task teardown. Play-end and authored `ENDACT` share the cue order, so neither
 overwrites the latch reset from a later attachment `ATK` in the same tick.
 Retirement still uses the existing host fallback where an indefinite
 effect's native stop owner is unknown.
 
-There is a separate dispatch-phase gap. Native `MessageTask::Start`
+Native `MessageTask::Start`
 (`0x0061d920`) calls the manager synchronously, and the magic attachment
 receiver can register a cast root before returning (`0x00558bf1`).
 Registration assigns an increasing root ID (`0x006303a5..0x006303d2`).
@@ -10346,10 +10345,13 @@ the task-group callback returns (`0x0063123d..0x0063127d`). In both
 builds, substituting only the task-group update to insert a ready root
 while visiting ID 10 yielded updates `10, 11` in the same scan for a new
 ID 11; inserting ID 9 instead yielded only `10`. The visited new root
-received the full frame delta. Yaobow still delivers notifications after
-the manager pass, so a root launched by an attachment message gets its
-first task poll on the next tick. Exact parity requires delivering the
-callback at the task boundary, not running a second full manager pass.
+received the full frame delta. Combat now delivers owned root messages
+at the task boundary, resumes the emitting root if it survived, then
+follows the live registration order. A cast root started by an attachment
+message receives the same frame's delta without re-ticking existing roots.
+The regression removes roots on both sides of the cursor and verifies
+that the interrupted task list resumes before the appended root is polled.
+Unowned messages still cannot reach the combat receivers.
 
 The base animation check (`0x00555ae0`) is not an elapsed timer. It
 accepts a different current clip name (case-insensitive), or a positive
