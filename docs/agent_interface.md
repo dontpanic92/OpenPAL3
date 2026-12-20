@@ -777,8 +777,14 @@ scene, five native role models and selected flag, freezes adventure, waits until
 Escape, and restores the previous scene. The native wheel/gameplay UI remains
 partly implemented: shipped Remark/TurnTable/Pointer and role-head artwork now
 render, with rotated pointer visuals and present-party role sampling. The native
-role-dependent resource rewards are wired; exact native wheel and confirmation
-layout still need comparison.
+role-dependent resource rewards are wired. Native UI setup `0x52beb0` gives
+Remark `[125,172,675,428]`, TurnTable `[200,160,618,578]`, Pointer
+`[383,272,431,464]` (pivot `407,368`), and four 78×78 role heads at
+`[370,160]`, `[202,336]`, `[370,496]`, `[538,336]`. The native reward
+confirmation control is `[246,245,446,345]`; Rust centers its existing numeric
+notice there, not the native full dialog artwork/text. The separate initial
+confirmation prompt is `[250,200,550,328]` (`0x2d38`); Rust does not yet
+present that prompt.
 `Specify_Compos` calls `0x47e030` with its operand, queues the UI wait object
 at `0xdc0de8+0x48`, and on selection sets a skill bit and displays the localized
 `AddSkill` notice with the role and item names. The Rust PAL3 handlers now
@@ -804,8 +810,9 @@ M04/M05 stage scenes and NAV grids, advances on grid flag 3, and exits on flag
 recovery. Row now applies native 83–116 collision damage, 2-second cooldown,
 1000 HP, and retry at the entry stage; the host HUD shows the native `hp/1000`
 format. Row obstacle roles now trigger native ordinary encounters from their
-shipped palettes and captured role ownership. Remaining local screen work is
-bounded: Encampment's exact wheel/confirmation geometry. PAL3A handbook
+shipped palettes and captured role ownership. Encampment's wheel and role-head
+geometry and confirmation control bounds now follow native setup; its full
+confirmation dialog remains a host numeric notice. PAL3A handbook
 records now use shipped GDB role names/descriptions and native category mapping;
 defeated enemy roles in slots 5–10 unlock records persistently. The combat
 ledger also retains unsupported synthetic resource/status profiles; those

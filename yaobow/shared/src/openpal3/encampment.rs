@@ -34,6 +34,25 @@ pub(crate) struct WheelSprites {
     heads: [ComRc<ISprite>; 5],
 }
 
+struct WheelLayout;
+
+impl WheelLayout {
+    const REMARK: [f32; 4] = [125., 172., 675., 428.];
+    const TABLE: [f32; 4] = [200., 160., 618., 578.];
+    const POINTER: [f32; 4] = [383., 272., 431., 464.];
+    const HEADS: [[f32; 4]; 4] = [
+        [370., 160., 448., 238.],
+        [202., 336., 280., 414.],
+        [370., 496., 448., 574.],
+        [538., 336., 616., 414.],
+    ];
+    const CONFIRMATION: [f32; 4] = [246., 245., 446., 345.];
+
+    fn center(rect: [f32; 4]) -> [f32; 2] {
+        [(rect[0] + rect[2]) * 0.5, (rect[1] + rect[3]) * 0.5]
+    }
+}
+
 impl WheelSprites {
     fn load(assets: &AssetManager, uploader: &SpriteUploader) -> anyhow::Result<Self> {
         let load = |name| -> anyhow::Result<ComRc<ISprite>> {
@@ -166,25 +185,28 @@ impl Encampment {
             ui.get_background_draw_list().add_image(texture, [rect[0], rect[1]], [rect[2], rect[3]]).build();
             Ok(())
         };
-        draw(&sprites.remark, [125., 172., 675., 428.])?;
-        draw(&sprites.table, [300., 200., 500., 400.])?;
+        draw(&sprites.remark, WheelLayout::REMARK)?;
+        draw(&sprites.table, WheelLayout::TABLE)?;
         for (index, role) in self.wheel.roles.iter().enumerate() {
             if let Ok(role) = usize::try_from(*role) && let Some(head) = sprites.heads.get(role) {
-                let x = 300. + index as f32 * 50.;
-                draw(head, [x, 420., x + 40., 460.])?;
+                draw(head, WheelLayout::HEADS[index])?;
             }
         }
         let radians = self.wheel.angle().to_radians();
-        let pivot = [400., 300.];
+        let pivot = WheelLayout::center(WheelLayout::POINTER);
         let point = |x: f32, y: f32| [pivot[0] + (x - pivot[0]) * radians.cos() - (y - pivot[1]) * radians.sin(),
             pivot[1] + (x - pivot[0]) * radians.sin() + (y - pivot[1]) * radians.cos()];
         let pointer = textures.resolve(i64::from(sprites.pointer.com_id()))
             .ok_or_else(|| anyhow::anyhow!("Encampment pointer texture unavailable"))?;
-        ui.get_background_draw_list().add_image_quad(pointer, point(370., 170.), point(430., 170.), point(430., 230.), point(370., 230.))
+        let [left, top, right, bottom] = WheelLayout::POINTER;
+        ui.get_background_draw_list().add_image_quad(pointer, point(left, top), point(right, top), point(right, bottom), point(left, bottom))
             .uv([sprites.pointer.u0(), sprites.pointer.v0()], [sprites.pointer.u1(), sprites.pointer.v0()],
                 [sprites.pointer.u1(), sprites.pointer.v1()], [sprites.pointer.u0(), sprites.pointer.v1()]).build();
         if self.wheel.completed {
-            ui.get_background_draw_list().add_text([360., 430.], [1., 1., 1., 1.], format!("{}", self.wheel.reward()));
+            let text = format!("{}", self.wheel.reward());
+            let [x, y] = WheelLayout::center(WheelLayout::CONFIRMATION);
+            let size = ui.calc_text_size(&text);
+            ui.get_background_draw_list().add_text([x - size[0] * 0.5, y - size[1] * 0.5], [1., 1., 1., 1.], text);
         }
         Ok(())
     }
@@ -203,6 +225,19 @@ impl Encampment {
 mod tests {
     use super::*;
     use radiance::scene::{CoreScene, DefaultSceneManager};
+
+    #[test]
+    fn encampment_native_wheel_head_pointer_and_confirmation_geometry() {
+        assert_eq!(WheelLayout::REMARK, [125., 172., 675., 428.]);
+        assert_eq!(WheelLayout::TABLE, [200., 160., 618., 578.]);
+        assert_eq!(WheelLayout::POINTER, [383., 272., 431., 464.]);
+        assert_eq!(WheelLayout::center(WheelLayout::POINTER), [407., 368.]);
+        assert_eq!(WheelLayout::HEADS, [
+            [370., 160., 448., 238.], [202., 336., 280., 414.],
+            [370., 496., 448., 574.], [538., 336., 616., 414.],
+        ]);
+        assert_eq!(WheelLayout::center(WheelLayout::CONFIRMATION), [346., 295.]);
+    }
 
     #[test]
     fn encampment_wheel_start_click_decay_and_native_reward_thresholds() {
