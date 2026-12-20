@@ -202,29 +202,32 @@ pub struct Pal4VmContext {
     /// values the scripts pass (`giTimeScript(180, "func9001")` =
     /// every 3 seconds).
     time_script: Option<TimeScript>,
-    player_blends: HashMap<usize, PlayerBlend>,
+    actor_blends: Vec<ActorBlend>,
     pub(super) object_blends: Vec<super::object_blend::ObjectBlend>,
     pub(super) obstacle_damage: super::obstacle::ObstacleDamageState,
     pub(super) obstacle_damage_labels: Vec<super::obstacle::ObstacleDamageLabel>,
     obstacle_damage_font: OnceCell<Option<super::combat::ui::CombatChromeAtlas>>,
 }
 
-struct PlayerBlend {
+struct ActorBlend {
     entity: ComRc<IEntity>,
-    remaining: f32,
+    duration: f32,
+    elapsed: f32,
     visible: bool,
     completed: Rc<Cell<bool>>,
 }
 
-impl PlayerBlend {
-    fn advance(&mut self, delta_sec: f32) -> bool {
-        if !delta_sec.is_finite() || delta_sec <= 0. {
+impl ActorBlend {
+    fn advance(&mut self, scene: &Pal4Scene, delta_sec: f32) -> bool {
+        if !delta_sec.is_finite() || delta_sec < 0. {
             return false;
         }
-        self.remaining -= delta_sec;
-        if self.remaining <= 0. {
-            self.entity.set_visible(self.visible);
-            self.entity.set_enabled(self.visible);
+        let elapsed = f64::from(self.elapsed) + f64::from(delta_sec);
+        self.elapsed = elapsed as f32;
+        if elapsed >= f64::from(self.duration) {
+            if !self.visible {
+                scene.set_script_actor_visible(&self.entity, false);
+            }
             self.completed.set(true);
             true
         } else {
@@ -233,7 +236,7 @@ impl PlayerBlend {
     }
 }
 
-impl Drop for PlayerBlend {
+impl Drop for ActorBlend {
     fn drop(&mut self) {
         self.completed.set(true);
     }
@@ -395,7 +398,7 @@ impl Pal4VmContext {
             session,
             active_reward: None,
             time_script: None,
-            player_blends: HashMap::new(),
+            actor_blends: Vec::new(),
             object_blends: vec![],
             obstacle_damage: super::obstacle::ObstacleDamageState::default(),
             obstacle_damage_labels: Vec::new(),
@@ -415,8 +418,10 @@ impl Pal4VmContext {
             return None;
         }
         self.tick_object_blends(notice_dt);
-        self.player_blends
-            .retain(|_, blend| !blend.advance(notice_dt));
+        let scene = self.scene.borrow();
+        self.actor_blends
+            .retain_mut(|blend| !blend.advance(&scene, notice_dt));
+        drop(scene);
         let leader = self.session.borrow().state().leader();
         self.scene.borrow().prepare_platform_rider(leader);
         self.tick_object_motions(notice_dt);
@@ -725,27 +730,44 @@ impl Pal4VmContext {
     ) -> Rc<Cell<bool>> {
         let player = self.map_player(player);
         let entity = self.scene.borrow().get_player(player);
+        self.blend_actor(entity, duration, visible)
+    }
+
+    pub(crate) fn blend_npc(
+        &mut self,
+        name: &str,
+        duration: f32,
+        visible: bool,
+    ) -> Option<Rc<Cell<bool>>> {
+        let entity = self.scene.borrow().get_npc(name)?;
+        Some(self.blend_actor(entity, duration, visible))
+    }
+
+    fn blend_actor(
+        &mut self,
+        entity: ComRc<IEntity>,
+        duration: f32,
+        visible: bool,
+    ) -> Rc<Cell<bool>> {
         let completed = Rc::new(Cell::new(false));
-        self.player_blends.remove(&player);
+        self.actor_blends
+            .retain(|blend| blend.entity.ptr_value() != entity.ptr_value());
         if visible {
-            entity.set_visible(true);
-            entity.set_enabled(true);
+            self.scene.borrow().set_script_actor_visible(&entity, true);
         }
         if !duration.is_finite() || duration <= 0. || self.fast_forward() {
-            entity.set_visible(visible);
-            entity.set_enabled(visible);
+            if !visible {
+                self.scene.borrow().set_script_actor_visible(&entity, false);
+            }
             completed.set(true);
         } else {
-            // Per-entity alpha is unavailable; preserve the native timing and endpoint.
-            self.player_blends.insert(
-                player,
-                PlayerBlend {
-                    entity,
-                    remaining: duration,
-                    visible,
-                    completed: completed.clone(),
-                },
-            );
+            self.actor_blends.push(ActorBlend {
+                entity,
+                duration,
+                elapsed: 0.,
+                visible,
+                completed: completed.clone(),
+            });
         }
         completed
     }
@@ -903,14 +925,6 @@ impl Pal4VmContext {
         let player = self.scene.borrow().get_player(player);
         player.set_visible(enable);
         player.set_enabled(enable);
-    }
-
-    pub fn enable_npc(&mut self, npc: &str, enable: bool) {
-        let npc = self.scene.borrow().get_npc(npc);
-        if let Some(npc) = npc {
-            npc.set_visible(enable);
-            npc.set_enabled(enable);
-        }
     }
 
     pub fn enable_object(&mut self, object: &str, enable: bool) {
@@ -1926,7 +1940,7 @@ impl Pal4VmContext {
         self.camera_queue = None;
         self.camera_data = None;
         self.persistent_state_mut().set_camera_target(None);
-        self.player_blends.clear();
+        self.actor_blends.clear();
         self.object_blends.clear();
         self.clear_obstacle_status();
         if self.actdrop.color() == [1.; 3] {
@@ -5572,37 +5586,46 @@ mod tests {
         }
     }
     #[test]
-    fn player_blend_keeps_visibility_until_completion_and_cancel_does_not_apply_endpoint() {
-        use super::{Cell, PlayerBlend, Rc};
+    fn actor_blend_out_hides_at_completion_but_blend_in_does_not_reinsert() {
+        use super::{ActorBlend, Cell, Pal4Scene, Rc};
         use radiance::scene::CoreEntity;
+        let scene = Pal4Scene::new_empty();
         let entity = CoreEntity::create("player".into(), true);
         let completed = Rc::new(Cell::new(false));
-        let mut blend = PlayerBlend {
+        let mut blend = ActorBlend {
             entity: entity.clone(),
-            remaining: 0.5,
+            duration: 0.5,
+            elapsed: 0.,
             visible: false,
             completed: completed.clone(),
         };
-        assert!(!blend.advance(0.2));
+        assert!(!blend.advance(&scene, 0.25));
         assert!(entity.visible());
         assert!(entity.enabled());
         assert!(!completed.get());
-        assert!(!blend.advance(0.));
-        assert!(blend.advance(0.3));
+        assert!(!blend.advance(&scene, 0.));
+        assert!(blend.advance(&scene, 0.25));
         assert!(!entity.visible());
         assert!(!entity.enabled());
         assert!(completed.get());
         let cancelled = Rc::new(Cell::new(false));
-        let mut blend = PlayerBlend {
+        let blend_in = || ActorBlend {
             entity: entity.clone(),
-            remaining: 0.5,
+            duration: 0.5,
+            elapsed: 0.,
             visible: true,
             completed: cancelled.clone(),
         };
-        assert!(!blend.advance(0.2));
+        let mut blend = blend_in();
+        assert!(!blend.advance(&scene, 0.25));
         drop(blend);
         assert!(cancelled.get());
-        assert!(!entity.visible());
+        assert!(
+            !entity.visible(),
+            "cancellation must not reinsert the actor"
+        );
+        assert!(blend_in().advance(&scene, 0.5));
+        assert!(!entity.visible(), "completion must not reinsert the actor");
     }
 
     #[test]

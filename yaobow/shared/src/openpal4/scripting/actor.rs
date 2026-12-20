@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use radiance::math::Vec3;
 
 use crate::{
@@ -547,7 +549,14 @@ fn player_blend(
     visible: bool,
 ) -> Pal4FunctionState {
     let completed = vm.vm_context.blend_player(player, duration, visible);
-    if sync == 1 && !completed.get() {
+    wait_actor_blend(Some(completed), sync)
+}
+
+fn wait_actor_blend(completed: Option<Rc<Cell<bool>>>, sync: i32) -> Pal4FunctionState {
+    if sync as u8 != 0
+        && let Some(completed) = completed
+        && !completed.get()
+    {
         Pal4FunctionState::Yield(Box::new(move |_, _| {
             if completed.get() {
                 ContinuationState::Completed
@@ -745,53 +754,18 @@ pub(super) fn npc_face_to_player(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
 }
 
 pub(super) fn npc_blend_out(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, npc_file_str: i32, blend_out_time: f32, sync: i32);
-    let name = get_str(vm, npc_file_str as usize).unwrap_or_default();
-
-    // The engine has no per-entity alpha, so a true visual fade isn't
-    // possible. Approximate the blend by keeping the NPC visible for the
-    // requested duration and then hiding it — the end-state (hidden)
-    // matches the original behaviour, which is what scripts rely on.
-    // `sync == 1` blocks the script until the blend finishes (mirrors the
-    // `flash_*` sync flag); otherwise hide immediately and continue.
-    if sync == 1 {
-        let mut time = blend_out_time;
-        Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
-            if time <= 0.0 || vm.vm_context().fast_forward() {
-                vm.vm_context.enable_npc(&name, false);
-                ContinuationState::Completed
-            } else {
-                time -= delta_sec;
-                ContinuationState::Loop
-            }
-        }))
-    } else {
-        vm.vm_context.enable_npc(&name, false);
-        Pal4FunctionState::Completed
-    }
+    npc_blend(vm, false)
 }
 
 pub(super) fn npc_blend_in(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, npc_file_str: i32, blend_in_time: f32, sync: i32);
-    let name = get_str(vm, npc_file_str as usize).unwrap_or_default();
+    npc_blend(vm, true)
+}
 
-    // No per-entity alpha: show the NPC up front so it's present for the
-    // whole "fade in", then optionally hold the script for the duration.
-    vm.vm_context.enable_npc(&name, true);
-
-    if sync == 1 {
-        let mut time = blend_in_time;
-        Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
-            if time <= 0.0 || vm.vm_context().fast_forward() {
-                ContinuationState::Completed
-            } else {
-                time -= delta_sec;
-                ContinuationState::Loop
-            }
-        }))
-    } else {
-        Pal4FunctionState::Completed
-    }
+fn npc_blend(vm: &mut ScriptVm<Pal4VmContext>, visible: bool) -> Pal4FunctionState {
+    as_params!(vm, npc_file_str: i32, duration: f32, sync: i32);
+    let completed = get_str(vm, npc_file_str as usize)
+        .and_then(|name| vm.vm_context.blend_npc(&name, duration, visible));
+    wait_actor_blend(completed, sync)
 }
 
 pub(super) fn npc_face_to_current_player(

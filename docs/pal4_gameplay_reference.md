@@ -14845,6 +14845,18 @@ there is no stock hand-effect overlap demonstrated for these five
 dynamic NPCs. Their create/delete handlers remain separate work,
 as does rendered comparison.
 
+Player and NPC blend-in remove and reinsert their actor at registration
+(`0x005e2516`, `0x005e3827`); blend-out removes the actor when the
+accumulated time reaches its duration (`0x005e23d3`, `0x005e36c3`).
+These calls use the same hand cleanup as explicit visibility. The
+original schedules blend-out even when the script does not wait.
+Yaobow now shares the timed actor visibility path for both actor
+types, keeps hand effects mounted until blend-out finishes, and
+doesn't reinsert an actor when blend-in finishes. The low byte of
+the sync argument controls the script wait (`0x007dbc50`). This
+matches hand ownership and timed visibility, not the native actor
+mesh alpha ramp or all overlapping blend-task behavior.
+
 ### Authored field GOB effect coverage
 
 `cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`
