@@ -684,7 +684,8 @@ impl BattleSimulation {
             self.resolve_automatic_attack(actor, target, &mut events);
             return events;
         }
-        if self.has_pending_action() || delta_ms <= 0.0 {
+        let automatic_rail = self.config.automatic_entry && !self.config.quick_combat;
+        if self.has_pending_action() || (!automatic_rail && delta_ms <= 0.0) {
             return events;
         }
 
@@ -694,7 +695,15 @@ impl BattleSimulation {
             return events;
         }
 
-        // Advance ATB for all alive combatants (`cbActionSequence::advanceActor`, `0x00527c40`).
+        let delta_ms = if automatic_rail {
+            let Some(delta_ms) = self.automatic_rail_advance_ms() else {
+                return events;
+            };
+            delta_ms
+        } else {
+            delta_ms
+        };
+        // Advance ATB for all eligible combatants (`cbActionSequence::advanceActor`, `0x00527c40`).
         for c in &mut self.combatants {
             if !c.can_fill_atb() {
                 continue;
@@ -703,28 +712,31 @@ impl BattleSimulation {
             c.atb_progress = (c.atb_progress + delta_ms / dur).min(1.0);
         }
 
-        // Find the ready combatant with the highest ATB (tie-break: higher speed, lower id),
-        // matching `cbActionSequence::takeActionForMaxSpeed` (`0x00527cb0`).
         while matches!(self.phase, BattlePhase::AtbRunning) && !self.has_pending_action() {
-            let next_ready = self
+            let mut ready = self
                 .combatants
                 .iter()
-                .filter(|c| c.can_fill_atb() && c.atb_progress >= 1.0)
-                .max_by(|a, b| {
+                .filter(|c| c.can_fill_atb() && c.atb_progress >= 1.0);
+            let next_ready = if automatic_rail {
+                // Native max selection keeps the first entry on equal progress.
+                ready.next()
+            } else {
+                ready.max_by(|a, b| {
                     a.atb_progress
                         .total_cmp(&b.atb_progress)
                         .then_with(|| a.effective_speed().cmp(&b.effective_speed()))
                         .then_with(|| b.id.cmp(&a.id))
                 })
-                .map(|c| {
-                    (
-                        c.id,
-                        c.side,
-                        c.cannot_act(),
-                        c.has_status(StatusKind::Mad),
-                        c.has_status(StatusKind::Disorder),
-                    )
-                });
+            }
+            .map(|c| {
+                (
+                    c.id,
+                    c.side,
+                    c.cannot_act(),
+                    c.has_status(StatusKind::Mad),
+                    c.has_status(StatusKind::Disorder),
+                )
+            });
 
             let Some((actor_id, side, cannot_act, is_mad, is_disordered)) = next_ready else {
                 break;
@@ -782,6 +794,9 @@ impl BattleSimulation {
                     self.phase = BattlePhase::Ended(outcome);
                     events.push(CombatEvent::BattleEnded { outcome });
                 }
+                if automatic_rail {
+                    break;
+                }
                 continue;
             }
 
@@ -820,9 +835,28 @@ impl BattleSimulation {
                     actor.atb_progress = 0.0;
                 }
             }
+            if automatic_rail {
+                break;
+            }
         }
 
         events
+    }
+
+    fn automatic_rail_advance_ms(&self) -> Option<f32> {
+        // 0x00527ad0 searches for one ready actor in 20 ms steps, regardless of frame time.
+        // Jump by the equivalent number of steps instead of rescanning each quantum.
+        const STEP_MS: f32 = 20.0;
+        let until_ready = self
+            .combatants
+            .iter()
+            .filter(|c| c.can_fill_atb())
+            .map(|c| {
+                let duration = atb_duration_ms(&self.catalog.formulas, c.effective_speed() as f32);
+                (1.0 - c.atb_progress) * duration
+            })
+            .min_by(f32::total_cmp)?;
+        Some((until_ready / STEP_MS).ceil().max(1.0) * STEP_MS)
     }
 
     /// Submits a player command when `self.phase == AwaitingPlayerCommand(actor_id)`.
@@ -4568,6 +4602,42 @@ mod tests {
                 outcome: BattleOutcome::Victory
             }
         )));
+    }
+
+    #[test]
+    fn automatic_rail_jumps_to_one_ready_actor_in_fixed_quanta() {
+        for frame_ms in [0.0, 1000.0] {
+            let catalog = Rc::new(CombatCatalog::default());
+            let mut first = make_combatant(0, CombatSide::Player, 30, 500, 20);
+            let mut faster = make_combatant(1, CombatSide::Enemy, 50, 500, 20);
+            for (actor, remaining) in [(&mut first, 37.0), (&mut faster, 31.0)] {
+                let duration = atb_duration_ms(&catalog.formulas, actor.effective_speed() as f32);
+                actor.atb_progress = 1.0 - remaining / duration;
+            }
+            let mut slower = make_combatant(2, CombatSide::Enemy, 20, 500, 20);
+            slower.atb_progress = 0.0;
+            let duration = atb_duration_ms(&catalog.formulas, slower.effective_speed() as f32);
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                catalog,
+                vec![first, faster, slower],
+                BattleConfig {
+                    automatic_entry: true,
+                    ..Default::default()
+                },
+            );
+            let events = sim.tick(frame_ms);
+            let ready: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    CombatEvent::TurnReady { actor } => Some(*actor),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ready, [0]);
+            assert_eq!(sim.combatant(1).unwrap().atb_progress, 1.0);
+            assert!((sim.combatant(2).unwrap().atb_progress - 40.0 / duration).abs() < 1e-6);
+        }
     }
 
     #[test]

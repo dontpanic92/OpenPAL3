@@ -11601,6 +11601,13 @@ phase again at `0x005752c0`; the active-phase branch runs the action
 scheduler at `0x0057532c..0x00575333`
 (`0x00529790` → `0x00562d20`). Thus a timer-driven phase change is
 visible before dispatch, not after one last active-phase action scan.
+After the action scheduler, the automatic action rail (`0x00527a90` →
+`0x00527ad0`) advances in 20 ms quanta until it can select one
+ready actor, instead of passing the frame delta to the ordinary rail.
+If several bars reach full on that quantum, the native max scan
+keeps the first (`0x00527cb0..0x00527cfe`). Yaobow jumps to the first
+such quantum using the combatant list as rail order; the 20-second
+timeout still uses frame time.
 
 The `quick_end` event is wired to `0x0057aa30`
 (`0x005798e8..0x00579909`), which clears the action pipeline and defeats
