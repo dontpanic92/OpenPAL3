@@ -4205,12 +4205,28 @@ nonempty (`0x00421be3`–`0x00421c1d`). The shipped walk/run clips for the four
 party actors author both markers at clip-specific times: for actor `101`,
 walk `C02` uses `FR` at 0.172414 s and `FL` at 0.758621 s, while run `C04`
 uses `FL` at 0.379310 s and `FR` at 0.896552 s. Do not replace these authored
-markers with a uniform interval. A separate movement path calls a
-0.2-second timer after submitting movement (`0x005a40ec`–`0x005a4100`,
-`0x005a41fa`–`0x005a420e`, `0x005a4282`–`0x005a4296`). That timer emits once
-and clears the accumulator on a nonempty path, and does not clear it when
-the path is empty (`0x00426120`–`0x004261c5`). Its full scene-route scope and
-the consumers of the separate alpha attribute remain unverified.
+markers with a uniform interval.
+
+The separate timed step is driven by GOB class 10 (`OBSTACLE`), not by
+ordinary locomotion or floating-platform carry. The registration at
+`0x005b6581`–`0x005b6595` assigns constructor `0x005a3dc0` to type 10;
+vtable `0x0084a1a0` selects update `0x005a3fd0`. Suction, active thrust,
+and decaying thrust each submit a displacement and then advance the
+same leader-controller accumulator (`0x005a40ec`–`0x005a4100`,
+`0x005a41fa`–`0x005a420e`, `0x005a4282`–`0x005a4296`). The timer advances
+on each submission even if the movement is rejected; it emits once
+at or above 0.2 seconds and resets to zero only when the cached path
+is nonempty (`0x00426120`–`0x004261c5`).
+
+Obstacle displacement itself (`0x00427e30`) sweeps through the active
+support's collision function (`0x00428930`), then resolves floor support.
+It publishes movement, minimap, and floor attributes only when the floor
+query succeeds (`0x00427f78`–`0x00427fde`), before that submission's
+timer call. OpenPAL4 currently accumulates all obstacle displacements
+from the same starting position and translates once without that floor
+gate. Advancing the timer once per aggregate frame would miss cases such
+as suction and thrust both submitting in the same update. The consumers
+of the separate alpha attribute remain unverified.
 
 OpenPAL4 carries raw prelight with the winning support hit. It refreshes
 the cached RGB after ordinary movement accepts that support, without
