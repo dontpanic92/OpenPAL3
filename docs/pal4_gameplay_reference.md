@@ -6048,7 +6048,12 @@ predecessor-free wait mode 1 compares the clock and zero wait inclusively
 (`0x005ebeb5`–`0x005ebed3`). The startup scan does not advance interpolation.
 Reaching the endpoint leaves the playback queue busy until a distinct scan
 recognizes the finished shot (`0x005ec0f2`, `0x005ec175`); Task 11 then
-observes completion on the following GOB scan, including at zero delta.
+observes completion on the GOB pass of that same frame, including at zero
+delta. Retail scans shared camera playback first (`0x0058e109` →
+`0x005e9ea1`), then enters the field update (`0x0058e13f`). Task 11
+starts or completes at its own position in the ordered GOB registry
+(`0x005a6498`–`0x005a64a8`), so obstacles before and after it can see
+different controller states on the same scan.
 A weak, transient session input lease blocks manual movement,
 camera adjustments, gameplay menus, save/load hotkeys and new interactions,
 without changing durable script locks or the follow mask. Completion reselects

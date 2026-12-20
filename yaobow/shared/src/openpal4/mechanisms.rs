@@ -2161,7 +2161,6 @@ impl ScriptVm<Pal4VmContext> {
                 scene.module.clone(),
             )
         };
-        let controller_active = !app.is_player_locked() && !app.session().camera_input_blocked();
         let leader = app.session_handle().borrow().state().leader();
 
         let random = app.loader.crt_random();
@@ -2189,6 +2188,9 @@ impl ScriptVm<Pal4VmContext> {
                     self.vm_context_mut()
                         .tick_object_links(&entity, links, delta_sec);
                 }
+            }
+            if valid_world_delta && component.camera.is_some() {
+                self.vm_context_mut().tick_object_camera(&entity);
             }
             let Some(obstacle) = &component.obstacle else {
                 if let Some(module) = &module {
@@ -2247,7 +2249,7 @@ impl ScriptVm<Pal4VmContext> {
             let effect_active = tag
                 .as_deref()
                 .is_some_and(|tag| app.update_obstacle_effect(tag, &entity));
-            if !controller_active {
+            if app.is_player_locked() || app.session().camera_input_blocked() {
                 return;
             }
 
@@ -2304,8 +2306,9 @@ impl ScriptVm<Pal4VmContext> {
             }
         });
 
-        if valid_world_delta && controller_active {
-            let app = self.vm_context_mut();
+        let app = self.vm_context_mut();
+        let controller_active = !app.is_player_locked() && !app.session().camera_input_blocked();
+        if valid_world_delta && (controller_active || !triggered_effects.is_empty()) {
             let session_handle = app.session_handle();
             let mut session = session_handle.borrow_mut();
             let player_state = session.state_mut().player_mut(leader);
@@ -2325,8 +2328,10 @@ impl ScriptVm<Pal4VmContext> {
                         .trigger(effect, &mut player_state.hp, max_hp);
                 }
             }
-            app.obstacle_damage
-                .advance(delta_sec, &mut player_state.hp, max_hp);
+            if controller_active {
+                app.obstacle_damage
+                    .advance(delta_sec, &mut player_state.hp, max_hp);
+            }
         }
     }
 }

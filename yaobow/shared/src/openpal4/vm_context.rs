@@ -303,12 +303,18 @@ impl ScriptVm<Pal4VmContext> {
 
     pub(crate) fn update_world(&mut self, delta_sec: f32, task_dt: f32, script_present: bool) {
         let _timer = radiance::perf::timer("pal4.app_context.update_total_ns");
-        let world_dt = self.vm_context_mut().begin_world_update(delta_sec);
+        let app = self.vm_context_mut();
+        let standalone_camera = app.object_camera.is_some();
+        if standalone_camera {
+            // Task 11 polls the shared queue during the later, ordered GOB pass.
+            app.tick_camera_run(delta_sec);
+        }
+        let world_dt = app.begin_world_update(delta_sec);
         if let Some(world_dt) = world_dt {
             self.tick_world_gobs(world_dt, delta_sec, task_dt, script_present);
         }
         let app = self.vm_context_mut();
-        app.finish_world_update(delta_sec, world_dt.is_some());
+        app.finish_world_update(delta_sec, world_dt.is_some(), standalone_camera);
         // The scene's EFT manager runs after the GOB updates (0x519930 -> 0x5199a8).
         app.tick_world_effects(delta_sec);
     }
@@ -416,7 +422,7 @@ impl Pal4VmContext {
         Some(notice_dt)
     }
 
-    fn finish_world_update(&mut self, delta_sec: f32, advance_world: bool) {
+    fn finish_world_update(&mut self, delta_sec: f32, advance_world: bool, camera_scanned: bool) {
         if advance_world {
             self.tick_traversal_controller(delta_sec);
             self.scene.borrow().carry_platform_rider();
@@ -446,7 +452,12 @@ impl Pal4VmContext {
         // visuals don't go pathological if a fast-forwarded scene is
         // paused partway through (the planner can still see the visual
         // state in `/v1/screenshot`).
-        if !self.tick_object_camera(delta_sec) {
+        if !camera_scanned
+            && self
+                .object_camera
+                .as_ref()
+                .is_none_or(|task| task.generation.is_none())
+        {
             self.tick_camera_run(delta_sec);
         }
         self.tick_camera_quake(delta_sec);
@@ -2340,12 +2351,12 @@ impl Pal4VmContext {
         }
     }
 
-    fn tick_object_camera(&mut self, delta_sec: f32) -> bool {
-        if !delta_sec.is_finite() || delta_sec < 0. {
-            return false;
-        }
-        let Some(mut task) = self.object_camera.take() else {
-            return false;
+    pub(crate) fn tick_object_camera(&mut self, owner: &ComRc<IEntity>) {
+        let Some(mut task) = self
+            .object_camera
+            .take_if(|task| task.owner.ptr_value() == owner.ptr_value())
+        else {
+            return;
         };
         let component = super::scene::object_component(&task.owner);
         let program = component.as_ref().and_then(|component| {
@@ -2358,7 +2369,7 @@ impl Pal4VmContext {
                 self.camera_queue = None;
             }
             self.restore_object_camera_collision(&task);
-            return false;
+            return;
         };
         if task.generation.is_some() {
             // Task 11 polls the shared playback queue, including replacement shots.
@@ -2370,13 +2381,13 @@ impl Pal4VmContext {
                     self.session.borrow_mut().select_camera_mode(mode);
                     self.seek_camera_to(self.leader_pos());
                 }
-                return false;
+                return;
             }
             self.object_camera = Some(task);
-            return false;
+            return;
         }
         let Some(run) = self.orbit_camera_run(task.target, task.duration) else {
-            return false;
+            return;
         };
         if let Some(catalog) = task.pending_catalog.take() {
             self.camera_data = Some(catalog);
@@ -2395,8 +2406,6 @@ impl Pal4VmContext {
             session.set_camera_collide_enabled(false);
         }
         self.object_camera = Some(task);
-        // The root starts at zero wait; only the next camera scan advances it.
-        true
     }
 
     fn orbit_camera_run(
@@ -3790,7 +3799,13 @@ mod tests {
             platforms::tests::UnrenderedFactory, scene::WorldGob, scripting::create_script_vm,
         };
         use common::store_ext::StoreExt2;
-        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        use fileformats::{
+            binrw::BinRead,
+            pal4::gob::{
+                GobFile, GobObjectType, GobObstacleProperty as Obstacle, GobProperty,
+                GobPropertyF32, GobPropertyI32,
+            },
+        };
         use radiance::{
             application::Platform,
             audio::SoftwareAudioEngine,
@@ -3840,6 +3855,35 @@ mod tests {
         };
         let controller = camera_entity("camera2");
         let camera1 = camera_entity("camera1");
+        let scan = |ctx: Pal4VmContext, dt: f32| {
+            let mut vm = create_script_vm(ctx);
+            vm.update_world(dt, dt, false);
+            vm.vm_context
+        };
+        let obstacles = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M17/1/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let mut obstacle = obstacles
+            .entries
+            .into_iter()
+            .find(|entry| entry.name.to_string().unwrap() == "cookie01_2")
+            .unwrap();
+        obstacle.active = 1;
+        obstacle.trigger_distance = 50.;
+        obstacle.parameters = vec![
+            GobProperty::GobPropertyF32(GobPropertyF32 {
+                ty: 2,
+                name: Obstacle::THRUST.into(),
+                value: 2.,
+            }),
+            GobProperty::GobPropertyI32(GobPropertyI32 {
+                ty: 1,
+                name: Obstacle::EFF_TYPE.into(),
+                value: 1,
+            }),
+        ];
         let settle = |ctx: Pal4VmContext, entity: &ComRc<IEntity>| {
             let mut vm = create_script_vm(ctx);
             assert!(!vm.vm_context.start_object_camera(entity));
@@ -3931,7 +3975,7 @@ mod tests {
                     .get_camera_data(&name)
                     .is_some()
             );
-            ctx.finish_world_update(0., false);
+            ctx = scan(ctx, 0.);
             assert!(ctx.object_camera.as_ref().unwrap().auto_seek);
             assert!(ctx.session.borrow().camera_input_blocked());
             assert!(!ctx.session.borrow().camera_collide_enabled());
@@ -3942,7 +3986,7 @@ mod tests {
             } else {
                 ctx.start_camera_run("restoreMode5")
             });
-            ctx.finish_world_update(0.125, false);
+            ctx = scan(ctx, 0.125);
             assert!(ctx.camera_running() && ctx.object_camera_running());
             assert!(ctx.session.borrow().camera_input_blocked());
             assert!(!ctx.session.borrow().camera_collide_enabled());
@@ -3950,13 +3994,12 @@ mod tests {
             if circle {
                 ctx.prepare_camera("viewfloor").unwrap();
             } else {
-                ctx.finish_world_update(10., false);
+                ctx = scan(ctx, 10.);
                 assert!(ctx.camera_running() && ctx.object_camera_running());
-                ctx.finish_world_update(0.125, false);
             }
-            assert!(!ctx.camera_running());
             assert!(ctx.session.borrow().camera_input_blocked());
-            ctx.finish_world_update(0., false);
+            ctx = scan(ctx, 0.);
+            assert!(!ctx.camera_running());
             assert!(!ctx.object_camera_running());
             assert!(!ctx.session.borrow().camera_input_blocked());
             assert_eq!(ctx.persistent_state().camera_mode(), Some(preset));
@@ -3976,19 +4019,17 @@ mod tests {
             assert!(ctx.start_object_camera(&controller));
             // These stock controllers autoseek; isolate the restore-only branch.
             ctx.object_camera.as_mut().unwrap().auto_seek = false;
-            assert!(ctx.tick_object_camera(0.125));
+            ctx = scan(ctx, 0.125);
             assert!(!ctx.session.borrow().camera_collide_enabled());
             ctx.session
                 .borrow()
                 .set_camera_collide_enabled(!saved_collision);
-            ctx.finish_world_update(10., false);
+            ctx = scan(ctx, 10.);
             assert!(ctx.camera_run.is_none());
             assert!(ctx.camera_running() && ctx.object_camera_running());
-            ctx.finish_world_update(0., false);
-            assert!(!ctx.camera_running());
-            assert!(ctx.object_camera_running());
             assert!(ctx.session.borrow().camera_input_blocked());
-            ctx.finish_world_update(0., false);
+            ctx = scan(ctx, 0.);
+            assert!(!ctx.camera_running());
             assert!(!ctx.object_camera_running());
             assert_eq!(
                 ctx.session.borrow().camera_collide_enabled(),
@@ -3997,12 +4038,70 @@ mod tests {
             ctx = settle(ctx, &controller);
         }
 
+        let early = "a-obstacle";
+        let late = "z-obstacle";
+        {
+            let mut scene = ctx.scene.borrow_mut();
+            scene.player_interaction_diameters[0] = 80.;
+            scene
+                .get_player(0)
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(10., 0., 0.));
+            for (name, hurt) in [(early, 25.), (late, 50.)] {
+                let entity = CoreEntity::create(name.into(), true);
+                let mut entry = obstacle.clone();
+                entry
+                    .parameters
+                    .push(GobProperty::GobPropertyF32(GobPropertyF32 {
+                        ty: 2,
+                        name: Obstacle::EFF_HURT.into(),
+                        value: hurt,
+                    }));
+                let component = Pal4ObjectComponent::create(
+                    entry,
+                    GobObjectType::OBSTACLE,
+                    Mat44::new_identity(),
+                );
+                entity.add_component(
+                    IPal4ObjectComponent::uuid(),
+                    component.query_interface::<IComponent>().unwrap(),
+                );
+                scene
+                    .world_gobs
+                    .insert((name.as_bytes().to_vec(), 0), WorldGob::Object(entity));
+            }
+        }
+        {
+            let mut state = ctx.persistent_state_mut();
+            state.set_player_locked(false);
+            let leader = state.player_mut(0);
+            leader.hp = 10;
+            leader.max_hp = 10;
+        }
+        ctx.seek_camera_to(ctx.leader_pos());
+        assert!(ctx.start_object_camera(&controller));
+        ctx = scan(ctx, 0.);
+        assert_eq!(ctx.persistent_state().player(0).unwrap().hp, 8);
+        ctx = scan(ctx, 10.);
+        assert_eq!(ctx.persistent_state().player(0).unwrap().hp, 8);
+        ctx = scan(ctx, 0.);
+        assert!(!ctx.object_camera_running());
+        assert_eq!(ctx.persistent_state().player(0).unwrap().hp, 4);
+        {
+            let mut scene = ctx.scene.borrow_mut();
+            for name in [early, late] {
+                scene.world_gobs.remove(&(name.as_bytes().to_vec(), 0));
+            }
+        }
+        ctx = settle(ctx, &controller);
+
         for replace_state in [false, true] {
             ctx.session.borrow_mut().select_camera_mode(1);
             ctx.seek_camera_to(ctx.leader_pos());
             ctx.session.borrow().set_camera_collide_enabled(true);
             assert!(ctx.start_object_camera(&controller));
-            assert!(ctx.tick_object_camera(0.125));
+            ctx = scan(ctx, 0.125);
             let frame = ctx.camera_transform().unwrap();
             if replace_state {
                 let state = ctx.persistent_state().clone();
