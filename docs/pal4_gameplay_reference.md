@@ -10128,7 +10128,10 @@ Native insertion (`0x007dc490`) suspends the current context and puts
 the new one on top. The next manager tick executes only that context.
 After return its name remains reserved until the following tick, when
 the manager removes it and resumes the older context in that same tick
-(`0x007dcb70`). Yaobow now follows that priority. Native queue execution
+if it is runnable (`0x007dcb70`). The removal path at `0x007dcbf5`–
+`0x007dcc9c` retires only one entry: if a new event preempted an already
+completed callback, that older callback is still reserved for one more
+tick. Yaobow follows this priority and retirement order. Native queue execution
 with stubbed script bodies and an interleaved Yaobow regression both
 produce script rolls 41, 34, 24 around three world draws from CRT seed 1.
 Yaobow applies the periodic dispatch gate and keeps `TimeScript` and

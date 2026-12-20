@@ -318,9 +318,8 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
 
     /// Returns whether a context was selected, even if it returned this tick.
     pub fn execute_script_tick(&mut self, delta_sec: f32) -> bool {
-        // palScriptExe removes the previously finished top entry on the
-        // next tick, then resumes only the newest remaining context.
-        while self
+        // palScriptExe retires at most one finished entry per tick.
+        if self
             .task_scripts
             .last()
             .is_some_and(|task| task.state.finished())
@@ -332,6 +331,10 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
             self.execute(delta_sec);
             return selected;
         };
+        if task.state.finished() {
+            self.task_scripts.push(task);
+            return true;
+        }
         let index = self.task_scripts.len();
         self.executing_task = true;
         self.swap_task_state(&mut task.state);

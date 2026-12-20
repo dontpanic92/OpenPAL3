@@ -602,7 +602,7 @@ fn scene_event_keys_span_block_modules_and_preempt_a_suspended_field_context() {
     assert!(vm.queue_scene_event("Q05", first_module, "entry"));
     assert!(vm.queue_scene_event("Q05", second_module.clone(), "entry"));
     assert!(vm.queue_scene_event("Q06", second_module.clone(), "entry"));
-    assert!(vm.start_task_script(second_module, "entry"));
+    assert!(vm.start_task_script(second_module.clone(), "entry"));
     vm.clear_world_task_scripts();
     assert_eq!(vm.active_scene_events("Q05"), ["entry"]);
     assert_eq!(vm.active_scene_events("Q06"), ["entry"]);
@@ -616,8 +616,16 @@ fn scene_event_keys_span_block_modules_and_preempt_a_suspended_field_context() {
     assert_eq!(vm.vm_context(), &[0, 2, 1]);
     vm.execute_script_tick(0.1);
     assert_eq!(vm.vm_context(), &[0, 2, 1]);
+    assert!(vm.queue_scene_event("Q06", second_module, "entry"));
     vm.execute_script_tick(0.1);
-    assert_eq!(vm.vm_context(), &[0, 2, 1, 3]);
+    vm.execute_script_tick(0.1);
+    assert_eq!(vm.vm_context(), &[0, 2, 1, 2]);
+    vm.execute_script_tick(0.1);
+    assert!(vm.active_scene_events("Q06").is_empty());
+    assert_eq!(vm.active_scene_events("Q05"), ["entry"]);
+    assert_eq!(vm.vm_context(), &[0, 2, 1, 2]);
+    vm.execute_script_tick(0.1);
+    assert_eq!(vm.vm_context(), &[0, 2, 1, 2, 3]);
     assert!(vm.is_idle());
 }
 
