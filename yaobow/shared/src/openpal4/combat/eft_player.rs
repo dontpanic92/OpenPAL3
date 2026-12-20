@@ -262,9 +262,15 @@ pub(crate) enum EftCameraPlayback {
 pub(super) enum EftRootPlacement {
     Facing,
     Yaw(f32),
-    Orientation { basis: Mat44, scale: f32 },
+    Orientation {
+        basis: Mat44,
+        scale: f32,
+    },
     Scaled(f32),
-    Socket(Option<ComRc<IEntity>>, Vec3),
+    Socket {
+        entity: Option<ComRc<IEntity>>,
+        scale: f32,
+    },
 }
 
 pub(in crate::openpal4) fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
@@ -1622,7 +1628,9 @@ impl EftCombatPlayer {
             _ => 0.0,
         };
         let scale = match placement {
-            EftRootPlacement::Scaled(scale) | EftRootPlacement::Orientation { scale, .. } => scale,
+            EftRootPlacement::Scaled(scale)
+            | EftRootPlacement::Orientation { scale, .. }
+            | EftRootPlacement::Socket { scale, .. } => scale,
             _ => 1.0,
         };
 
@@ -1650,8 +1658,8 @@ impl EftCombatPlayer {
             instance.duration = f32::INFINITY;
         }
         match placement {
-            EftRootPlacement::Socket(socket, offset) => {
-                instance.attachment_socket = Some((socket, offset));
+            EftRootPlacement::Socket { entity, .. } => {
+                instance.attachment_socket = Some((entity, Vec3::new(0.0, 1.0, 1.0)));
             }
             EftRootPlacement::Orientation { basis, .. } => instance.root_orientation = Some(basis),
             _ => {}
@@ -3118,7 +3126,8 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
             .map_or_else(Transform::new, |socket| socket.world_transform());
         frame
             .translate_local(offset)
-            .rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2);
+            .rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2)
+            .scale_local(&inst.parent_scale);
         return *frame.matrix();
     }
     let mut frame = inst.root_orientation.map_or_else(
@@ -15857,7 +15866,10 @@ mod tests {
             "fixture",
             origin,
             origin,
-            EftRootPlacement::Socket(Some(socket.clone()), Vec3::new(0.0, 1.0, 1.0)),
+            EftRootPlacement::Socket {
+                entity: Some(socket.clone()),
+                scale: 1.0,
+            },
             &scene,
             &loader,
         ));

@@ -629,7 +629,10 @@ fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame>
         Some((
             anchor,
             anchor,
-            EftRootPlacement::Socket(socket, Vec3::new(0.0, 1.0, 1.0)),
+            EftRootPlacement::Socket {
+                entity: socket,
+                scale: 1.0,
+            },
         ))
     } else {
         None
@@ -1972,12 +1975,7 @@ impl CombatPresentation {
                             == sim.combatant(*target).map(|t| t.side);
                         if !same_side && !last_offensive_item_hit_targets.contains(target) {
                             last_offensive_item_hit_targets.push(*target);
-                            let _ = self.play_authored_eft_at_bind(
-                                item_ef,
-                                item_bind,
-                                caster,
-                                Some(*target),
-                            );
+                            let _ = self.play_item_impact_eft(item_ef, item_bind, *target, None);
                         }
                     }
                     if *delta > 0 {
@@ -3489,15 +3487,14 @@ impl CombatPresentation {
             })
             .filter(|(action, _, _)| self.active_casts.iter().any(|cast| cast.id == *action));
         let Some((action, selected, waits_for_use_effect)) = owner else {
-            self.play_authored_eft_at_bind("EFF14", "hook_ef_chest", caster, Some(target));
+            self.play_item_impact_eft("EFF14", "hook_ef_chest", target, None);
             return;
         };
         let id = self.allocate_eft_action_id();
-        let registered = self.play_bound_eft(
+        let registered = self.play_item_impact_eft(
             "EFF14",
             "hook_ef_chest",
-            caster,
-            Some(target),
+            target,
             Some(EftActionOwner::Cast(id, Some(target))),
         );
         if selected && registered {
@@ -3518,6 +3515,25 @@ impl CombatPresentation {
                 active.item_use_effect = registered.then_some(id);
             }
         }
+    }
+
+    fn play_item_impact_eft(
+        &mut self,
+        effect_name: &str,
+        bind: &str,
+        target: CombatantId,
+        owner: Option<EftActionOwner>,
+    ) -> bool {
+        let Some(actor) = self.actors.get(&target) else {
+            return false;
+        };
+        let Some((anchor, facing, mut placement)) = cast_root_placement(actor, bind) else {
+            return false;
+        };
+        if let EftRootPlacement::Socket { scale, .. } = &mut placement {
+            *scale = self.monster_eft_scale(actor);
+        }
+        self.play_placed_eft(effect_name, (anchor, facing, placement), owner)
     }
 
     fn deliver_cast_impact(
@@ -3832,10 +3848,10 @@ impl CombatPresentation {
                         scale: 1.0,
                     }
                 } else {
-                    EftRootPlacement::Socket(
-                        find_named_child(model, &bind),
-                        Vec3::new(0.0, 1.0, 1.0),
-                    )
+                    EftRootPlacement::Socket {
+                        entity: find_named_child(model, &bind),
+                        scale: 1.0,
+                    }
                 };
                 drop(transform);
                 let owner_stops = self.timed_cast.as_ref().is_some_and(|playback| {
@@ -3966,6 +3982,15 @@ impl CombatPresentation {
                 .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
             (c_pos, facing, EftRootPlacement::Facing)
         };
+        self.play_placed_eft(effect_name, (anchor_pos, target_pos, placement), action)
+    }
+
+    fn play_placed_eft(
+        &mut self,
+        effect_name: &str,
+        (anchor_pos, target_pos, placement): CastRootFrame,
+        action: Option<EftActionOwner>,
+    ) -> bool {
         if let Some(action) = action {
             self.eft_player.play_for_action(
                 action,
@@ -4130,6 +4155,17 @@ impl CombatPresentation {
             .map(|(id, _)| id)
     }
 
+    fn monster_eft_scale(&self, actor: &ActorVisual) -> f32 {
+        if actor.side == CombatSide::Enemy {
+            let diameter = self.loader.actor_interaction_diameter(&actor.model_name);
+            if diameter > 0.0 {
+                // Native `0x52e380` uses the merged clump sphere radius.
+                return (diameter * 0.5) * 0.025;
+            }
+        }
+        1.0
+    }
+
     fn update_target_ring(&mut self) {
         const TARGET_PICK_TAG: &str = "target_pick";
         const TARGET_CURSOR_TAG: &str = "target_om03";
@@ -4156,19 +4192,10 @@ impl CombatPresentation {
             self.highlighted_eft_target = Some(target_id);
             self.eft_player.drain_tag(TARGET_PICK_TAG);
             self.eft_player.stop_tag(TARGET_CURSOR_TAG);
-            let diameter = if actor.side == CombatSide::Enemy {
-                self.loader.actor_interaction_diameter(&actor.model_name)
-            } else {
-                0.0
-            };
-            // Native `0x52e380` uses the merged clump sphere radius.
-            let scale = if diameter > 0.0 {
-                (diameter * 0.5) * 0.025
-            } else {
-                1.0
-            };
-            let (pick_pos, pick_target, placement) =
-                eft_ground_frame(&actor.active_model().0.transform().borrow(), scale);
+            let (pick_pos, pick_target, placement) = eft_ground_frame(
+                &actor.active_model().0.transform().borrow(),
+                self.monster_eft_scale(actor),
+            );
             let _ = self.eft_player.play_owner_managed_placed(
                 TARGET_PICK_TAG,
                 "pick",
@@ -4236,7 +4263,10 @@ impl CombatPresentation {
                     &effect.name,
                     anchor,
                     anchor,
-                    EftRootPlacement::Socket(Some(actor.entity.clone()), Vec3::new(0.0, 1.0, 1.0)),
+                    EftRootPlacement::Socket {
+                        entity: Some(actor.entity.clone()),
+                        scale: 1.0,
+                    },
                     &self.scene,
                     &self.loader,
                 );
@@ -8885,13 +8915,19 @@ mod tests {
             let [frame] = pres.eft_player.cast_root_frames(effect).try_into().unwrap();
             let model = &pres.actors[&1].entity;
             let socket = find_named_child(model, "hook_ef_chest").expect("shipped chest socket");
+            let scale = loader.actor_interaction_diameter(&pres.actors[&1].model_name) * 0.0125;
+            assert!(scale > 0.0 && (scale - 1.0).abs() > 0.01);
             let assert_socket_frame = |actual: Mat44| {
                 let mut expected = socket.world_transform();
                 expected.translate_local(&Vec3::new(0.0, 1.0, 1.0));
                 expected.rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2);
                 for row in 0..3 {
                     for col in 0..4 {
-                        assert!((actual[row][col] - expected.matrix()[row][col]).abs() < 1e-5);
+                        let local_scale = if col == 3 { 1.0 } else { scale };
+                        assert!(
+                            (actual[row][col] - expected.matrix()[row][col] * local_scale).abs()
+                                < 1e-5
+                        );
                     }
                 }
             };

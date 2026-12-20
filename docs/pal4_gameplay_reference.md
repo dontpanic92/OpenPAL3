@@ -10604,7 +10604,11 @@ and parents the effect frame to the target's live chest socket
 (`0x0052e1df..0x0052e1fc`, `0x0052e2b6..0x0052e2cb`,
 `0x00662e6e..0x00662e8d`). The root keeps its reset local offset
 `(0, 1, 1)`; if the named frame is absent, the root stays unparented.
-The bind does not change which registration owns item completion.
+Both impact branches set local scale after binding (`0x0055c675` →
+`0x0055c788`, `0x0055c82f` → `0x0055c959`): the target monster's merged
+clump sphere radius times 0.025, or unit scale for a party target. This
+scales the effect basis, not the offset. Neither transform changes the
+registration that owns item completion.
 
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
