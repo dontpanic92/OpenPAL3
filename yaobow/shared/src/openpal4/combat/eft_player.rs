@@ -150,7 +150,7 @@ struct ActiveEftInstance {
     effect: Rc<EftEffect>,
     anchor_pos: Vec3,
     target_pos: Vec3,
-    attachment_socket: Option<(ComRc<IEntity>, Vec3)>,
+    attachment_socket: Option<(Option<ComRc<IEntity>>, Vec3)>,
     camera_target: Option<ComRc<IEntity>>,
     camera_allowed: bool,
     prepared: bool,
@@ -218,7 +218,7 @@ pub(super) enum EftRootPlacement {
     Facing,
     Yaw(f32),
     Scaled(f32),
-    Socket(ComRc<IEntity>, Vec3),
+    Socket(Option<ComRc<IEntity>>, Vec3),
 }
 
 #[derive(Clone, Default)]
@@ -1207,6 +1207,14 @@ impl EftCombatPlayer {
             .map(|inst| inst.age)
     }
 
+    #[cfg(test)]
+    pub(super) fn tag_root_frame(&self, tag: &str) -> Option<Mat44> {
+        self.active
+            .iter()
+            .find(|inst| inst.tag.as_deref() == Some(tag))
+            .map(root_effect_frame)
+    }
+
     /// Returns `true` if at least one active instance with `tag` actually owns renderable
     /// 3D geometry (clump/strip/thunder entity, particle quad mesh, or nested `SubEffect`).
     pub fn has_visible_tag_geometry(&self, tag: &str) -> bool {
@@ -1350,9 +1358,10 @@ impl EftCombatPlayer {
         if lifetime == EftLifetime::Owned {
             instance.duration = f32::INFINITY;
         }
-        if let EftRootPlacement::Socket(socket, offset) = placement {
-            instance.attachment_socket = Some((socket, offset));
-        }
+        instance.attachment_socket = match placement {
+            EftRootPlacement::Socket(socket, offset) => Some((socket, offset)),
+            _ => None,
+        };
         let frame = root_effect_frame(&instance);
         preroll_particles(&mut instance, &frame, &mut loader.crt_random().state());
         self.active.push(instance);
@@ -2508,7 +2517,9 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
         return frame;
     }
     if let Some((socket, offset)) = &inst.attachment_socket {
-        let mut frame = socket.world_transform();
+        let mut frame = socket
+            .as_ref()
+            .map_or_else(Transform::new, |socket| socket.world_transform());
         frame
             .translate_local(offset)
             .rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2);
@@ -2557,8 +2568,8 @@ fn update_instance(
     }
     let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
     // An embedded Effect has its own identity modeling frame below the wrapper.
-    let track_modeling =
-        (parent_frame.is_none() && inst.attachment_socket.is_none()).then_some(&world_frame);
+    let socket_parent = matches!(&inst.attachment_socket, Some((Some(_), _)));
+    let track_modeling = (parent_frame.is_none() && !socket_parent).then_some(&world_frame);
 
     // Native setup prerolls initialized emitters before the first task-group tick.
     preroll_particles(inst, &world_frame, out.task_random_seed);
@@ -14420,7 +14431,7 @@ mod tests {
             "fixture",
             origin,
             origin,
-            EftRootPlacement::Socket(socket.clone(), Vec3::new(0.0, 1.0, 1.0)),
+            EftRootPlacement::Socket(Some(socket.clone()), Vec3::new(0.0, 1.0, 1.0)),
             &scene,
             &loader,
         ));
@@ -14459,7 +14470,7 @@ mod tests {
         };
         publish(Vec3::new(1.0, 2.0, 3.0));
         player.active[0].tag = Some("slot".into());
-        player.active[0].attachment_socket = Some((socket.clone(), Vec3::new(0.0, 0.0, 0.0)));
+        player.active[0].attachment_socket = Some((Some(socket.clone()), Vec3::new(0.0, 0.0, 0.0)));
         let initial = root_effect_frame(&player.active[0]);
         publish(Vec3::new(5.0, 7.0, 9.0));
         let last = root_effect_frame(&player.active[0]);

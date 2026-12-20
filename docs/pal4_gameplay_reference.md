@@ -8660,11 +8660,16 @@ The numbered attachment handler has two placement branches.
 from the separate direct bind API. For a resolved named hook, the
 handler applies local X+90 and parents the effect frame to the model
 socket (`0x005564da..0x0055652c`, `0x00662e6e..0x00662e8d`).
+The root reset (`0x0062882e`) sets local translation `(0, 1, 1)`.
+Executing the reset and the rotation setter (`0x00627f90`) confirmed
+that rotation preserves this translation. With no matching frame
+the lookup returns without parenting (`0x00662e36..0x00662f00`), so
+the root stays at `(0, 1, 1)` in world space, not on the caster.
 Yaobow uses the visible action model and follows resolved sockets.
 The smooth-stop path copies the full root world matrix before drain
 (`0x00639bc0..0x00639bf0`); the detached tail keeps that position and
-basis when the socket moves. The fallback for unresolved names and
-live event/pose phase ordering remain unverified.
+basis when the socket moves. Live event/pose phase ordering remains
+unverified.
 
 `SlowMotionTask` accepts signed integers and floats, storing an unclamped
 float (default 0). Targeted emulation of the reader (`0x006231f0`)

@@ -2466,9 +2466,10 @@ impl CombatPresentation {
                 let placement = if bind.eq_ignore_ascii_case("hook_ef_pos") {
                     EftRootPlacement::Facing
                 } else {
-                    find_named_child(model, &bind).map_or(EftRootPlacement::Facing, |socket| {
-                        EftRootPlacement::Socket(socket, Vec3::new(0.0, 0.0, 0.0))
-                    })
+                    EftRootPlacement::Socket(
+                        find_named_child(model, &bind),
+                        Vec3::new(0.0, 1.0, 1.0),
+                    )
                 };
                 drop(transform);
                 self.eft_player.play_amf_attachment(
@@ -2829,7 +2830,7 @@ impl CombatPresentation {
                     &effect.name,
                     anchor,
                     anchor,
-                    EftRootPlacement::Socket(actor.entity.clone(), Vec3::new(0.0, 1.0, 1.0)),
+                    EftRootPlacement::Socket(Some(actor.entity.clone()), Vec3::new(0.0, 1.0, 1.0)),
                     &self.scene,
                     &self.loader,
                 );
@@ -2964,7 +2965,7 @@ impl CombatPresentation {
             actor
                 .inner::<CoreEntity>()
                 .update_world_transform(&Transform::new());
-            EftRootPlacement::Socket(socket, Vec3::new(0.0, 0.0, 0.0))
+            EftRootPlacement::Socket(Some(socket), Vec3::new(0.0, 0.0, 0.0))
         });
         let _ = self.eft_player.play_owner_managed_placed(
             &tag,
@@ -5683,6 +5684,24 @@ mod tests {
         pres.dispatch_amf_eft(second_slot, AmfEftCue::Stop);
         assert!(!pres.eft_player.has_blocking_effect());
         assert_eq!(pres.eft_player.active_count(), 2);
+
+        pres.actors[&0]
+            .entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(10.0, 20.0, 30.0));
+        assert!(pres.dispatch_amf_eft(
+            first_slot,
+            AmfEftCue::Play {
+                effect_name: "H_TH04.2".into(),
+                bind: "missing_test_socket".into(),
+                caster: 0,
+                action: Some(action),
+            }
+        ));
+        let frame = pres.eft_player.tag_root_frame(&first_tag).unwrap();
+        assert_eq!([frame[0][3], frame[1][3], frame[2][3]], [0.0, 1.0, 1.0]);
+        assert!((frame[2][1] - 1.0).abs() < 1e-5);
 
         pres.pending_amf_efts.clear();
         let actor = pres.actors.get_mut(&0).unwrap();
