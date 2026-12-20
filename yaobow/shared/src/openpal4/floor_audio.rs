@@ -79,8 +79,9 @@ struct ObstacleFootClock(f32);
 
 impl ObstacleFootClock {
     fn submit(&mut self, delta: f32, surface: Option<&str>) -> Option<&'static str> {
-        self.0 += delta;
-        if self.0 < 0.2 {
+        let elapsed = f64::from(self.0) + f64::from(delta);
+        self.0 = elapsed as f32;
+        if elapsed < f64::from(0.2_f32) {
             return None;
         }
         let surface = surface?;
@@ -243,6 +244,17 @@ mod tests {
         assert_eq!(clock.submit(0.02, Some("WF019")), None);
         assert_eq!(clock.submit(0.02, Some("WF023")), None);
         assert_eq!(clock.submit(0.2, Some("WF023")), Some("foot_1"));
+    }
+
+    #[test]
+    fn obstacle_foot_clock_dispatches_only_after_the_wider_sum_reaches_threshold() {
+        let mut clock = ObstacleFootClock::default();
+        let just_below = f32::from_bits(0.2_f32.to_bits() - 1);
+        let three_quarters_ulp = (0.2_f32 - just_below) * 0.75;
+        assert_eq!(clock.submit(just_below, Some("WF023")), None);
+        assert_eq!(clock.submit(three_quarters_ulp, Some("WF023")), None);
+        assert_eq!(clock.submit(0.0, Some("WF023")), Some("foot_1"));
+        assert_eq!(clock.submit(0.0, Some("WF023")), None);
     }
 
     #[test]

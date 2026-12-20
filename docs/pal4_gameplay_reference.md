@@ -4242,7 +4242,10 @@ same leader-controller accumulator (`0x005a40ec`–`0x005a4100`,
 `0x005a41fa`–`0x005a420e`, `0x005a4282`–`0x005a4296`). The timer advances
 on each submission even if the movement is rejected. At or above
 0.2 seconds with a nonempty cached path, it resets to zero and dispatches
-`0x00424ef0` (`0x00426120`–`0x004261c5`). That dispatcher uses the path
+`0x00424ef0` (`0x00426120`–`0x004261c5`). The comparison uses the unrounded
+sum, not the float just written back to the accumulator. If the stored
+clock rounds up to the threshold, the next submission can dispatch even
+at zero delta. That dispatcher uses the path
 as an effect selector; it does not play the WAV. It selects `foot_2` for
 `WF011`, `WF013`, `WF015`, or `WF017`; `foot_1` for `WF023`, `WF041`, or
 `WF037`; `foot_0` for `WF021` or `WF039`; otherwise it starts no effect.
