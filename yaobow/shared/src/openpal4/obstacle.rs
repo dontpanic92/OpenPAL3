@@ -149,7 +149,7 @@ impl ObstacleDamageState {
 
     /// Advances active DoT and stun timers and returns any DoT HP loss this tick.
     pub(crate) fn advance(&mut self, delta_sec: f32, hp: &mut i32, max_hp: i32) -> i32 {
-        if !delta_sec.is_finite() || delta_sec <= 0.0 {
+        if !delta_sec.is_finite() || delta_sec < 0.0 {
             return 0;
         }
         if self.stun_remaining > 0.0 {
@@ -1205,8 +1205,29 @@ mod tests {
             eff_hurt: 10.0,
         };
         assert_eq!(state.trigger(spec, &mut hp, 100), 9);
+        assert_eq!(state.advance(0.0, &mut hp, 100), 9);
         assert_eq!(state.advance(0.25, &mut hp, 100), 9);
         assert_eq!(state.advance(0.75, &mut hp, 100), 0);
+        assert_eq!(state.advance(0.0, &mut hp, 100), 0);
+    }
+
+    #[test]
+    fn obstacle_dot_can_reach_its_interval_after_rounding_on_the_previous_scan() {
+        let mut state = ObstacleDamageState::default();
+        let mut hp = 100;
+        let interval = 0.2_f32;
+        let below = f32::from_bits(interval.to_bits() - 1);
+        let spec = ObstacleEffectSpec {
+            eff_type: 2,
+            eff_time: 1.0,
+            eff_duration: interval,
+            eff_hurt: 10.0,
+        };
+        assert_eq!(state.trigger(spec, &mut hp, 100), 9);
+        assert_eq!(state.advance(below, &mut hp, 100), 0);
+        assert_eq!(state.advance((interval - below) * 0.75, &mut hp, 100), 0);
+        assert_eq!(state.advance(0.0, &mut hp, 100), 9);
+        assert_eq!(state.advance(0.0, &mut hp, 100), 0);
     }
 
     #[test]

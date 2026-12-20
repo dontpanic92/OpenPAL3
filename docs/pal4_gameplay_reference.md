@@ -8750,8 +8750,10 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   clocks or applying another initial hit (`0x004262c0`). The update checks
   expiry first, including exact equality, then submits at most one periodic
   hit and clears the interval clock without carrying any excess delta
-  (`0x004263e0`–`0x00426450`). A zero interval still ticks on each update
-  before expiry.
+  (`0x004263e0`–`0x00426450`). A zero interval ticks on each update before
+  expiry, including real zero-delta scans. A positive interval can also
+  tick on a zero-delta scan if the prior scan rounded its stored clock up
+  to the threshold without reaching it in the wider comparison.
   Direct thrust captures the frame's complete forward basis, including its
   Y component and scale, multiplied by horizontal distance at first contact
   (`0x005a414a`–`0x005a4189`). The latched vector is used even if distance or
