@@ -262,7 +262,7 @@ pub(crate) enum EftCameraPlayback {
 pub(super) enum EftRootPlacement {
     Facing,
     Yaw(f32),
-    Orientation(Mat44),
+    Orientation { basis: Mat44, scale: f32 },
     Scaled(f32),
     Socket(Option<ComRc<IEntity>>, Vec3),
 }
@@ -1622,7 +1622,7 @@ impl EftCombatPlayer {
             _ => 0.0,
         };
         let scale = match placement {
-            EftRootPlacement::Scaled(scale) => scale,
+            EftRootPlacement::Scaled(scale) | EftRootPlacement::Orientation { scale, .. } => scale,
             _ => 1.0,
         };
 
@@ -1653,7 +1653,7 @@ impl EftCombatPlayer {
             EftRootPlacement::Socket(socket, offset) => {
                 instance.attachment_socket = Some((socket, offset));
             }
-            EftRootPlacement::Orientation(basis) => instance.root_orientation = Some(basis),
+            EftRootPlacement::Orientation { basis, .. } => instance.root_orientation = Some(basis),
             _ => {}
         }
         let frame = root_effect_frame(&instance);

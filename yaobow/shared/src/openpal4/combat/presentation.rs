@@ -620,16 +620,7 @@ fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame>
     } else if bind.eq_ignore_ascii_case("hook_ef_pos") {
         let (model, _) = actor.active_model();
         let transform = model.transform();
-        let transform = transform.borrow();
-        let mut anchor = transform.position();
-        anchor.y = 2.0;
-        let frame = transform.matrix();
-        let facing = Vec3::add(&anchor, &Vec3::new(frame[0][2], 0.0, frame[2][2]));
-        Some((
-            anchor,
-            facing,
-            EftRootPlacement::Orientation(effect_rotation_snapshot(frame)),
-        ))
+        Some(eft_ground_frame(&transform.borrow(), 1.0))
     } else if !bind.is_empty() {
         let socket = find_named_child(actor.active_model().0, bind);
         let anchor = socket.as_ref().map_or_else(Vec3::new_zeros, |socket| {
@@ -3830,7 +3821,10 @@ impl CombatPresentation {
                 let frame = transform.matrix();
                 let facing = Vec3::add(&anchor, &Vec3::new(frame[0][2], 0.0, frame[2][2]));
                 let placement = if bind.eq_ignore_ascii_case("hook_ef_pos") {
-                    EftRootPlacement::Orientation(effect_rotation_snapshot(frame))
+                    EftRootPlacement::Orientation {
+                        basis: effect_rotation_snapshot(frame),
+                        scale: 1.0,
+                    }
                 } else {
                     EftRootPlacement::Socket(
                         find_named_child(model, &bind),
@@ -4156,15 +4150,19 @@ impl CombatPresentation {
             self.highlighted_eft_target = Some(target_id);
             self.eft_player.drain_tag(TARGET_PICK_TAG);
             self.eft_player.stop_tag(TARGET_CURSOR_TAG);
-            let (pick_pos, pick_target) = eft_ground_frame(&transform);
-            let mut placement = EftRootPlacement::Facing;
-            if actor.side == CombatSide::Enemy {
-                let diameter = self.loader.actor_interaction_diameter(&actor.model_name);
-                if diameter > 0. {
-                    // Native `0x52e380` uses the merged clump sphere radius.
-                    placement = EftRootPlacement::Scaled((diameter * 0.5) * 0.025);
-                }
-            }
+            let diameter = if actor.side == CombatSide::Enemy {
+                self.loader.actor_interaction_diameter(&actor.model_name)
+            } else {
+                0.0
+            };
+            // Native `0x52e380` uses the merged clump sphere radius.
+            let scale = if diameter > 0.0 {
+                (diameter * 0.5) * 0.025
+            } else {
+                1.0
+            };
+            let (pick_pos, pick_target, placement) =
+                eft_ground_frame(&actor.active_model().0.transform().borrow(), scale);
             let _ = self.eft_player.play_owner_managed_placed(
                 TARGET_PICK_TAG,
                 "pick",
@@ -6035,14 +6033,19 @@ fn pick_ray_intersects_bounds(origin: Vec3, dir: Vec3, lo: Vec3, hi: Vec3, lengt
     true
 }
 
-fn eft_ground_frame(transform: &Transform) -> (Vec3, Vec3) {
+fn eft_ground_frame(transform: &Transform, scale: f32) -> CastRootFrame {
     let pos = transform.position();
     let anchor = Vec3::new(pos.x, 2., pos.z);
-    let facing = Vec3::add(
-        &anchor,
-        &Vec3::new(transform.matrix()[0][2], 0., transform.matrix()[2][2]),
-    );
-    (anchor, facing)
+    let frame = transform.matrix();
+    let facing = Vec3::add(&anchor, &Vec3::new(frame[0][2], 0., frame[2][2]));
+    (
+        anchor,
+        facing,
+        EftRootPlacement::Orientation {
+            basis: effect_rotation_snapshot(frame),
+            scale,
+        },
+    )
 }
 
 fn world_aabb_upper_y(transform: &Transform, (min, max): (Vec3, Vec3)) -> f32 {
@@ -10697,6 +10700,7 @@ mod tests {
         let mut overlapping = actor.clone();
         overlapping.id = 2;
         overlapping.slot = 1;
+        overlapping.side = CombatSide::Enemy;
         let sim = BattleSimulation::from_combatants(
             Rc::new(GameplayCatalog::default()),
             Rc::new(CombatCatalog::default()),
@@ -10798,6 +10802,32 @@ mod tests {
         presentation.update_target_ring();
         assert!(!cursor.visible());
         assert_eq!(presentation.eft_player.active_count(), 1);
+
+        let mut tilted = Transform::new();
+        tilted
+            .rotate_axis_angle_local(&Vec3::EAST, 0.31)
+            .rotate_axis_angle_local(&Vec3::new(0.0, 0.0, 1.0), -0.27)
+            .set_position(&Vec3::new(45., 100., 80.));
+        presentation.actors[&2]
+            .active_model()
+            .0
+            .transform()
+            .borrow_mut()
+            .set_matrix(*tilted.matrix());
+        presentation.set_highlighted_target(Some(2));
+        presentation.update_target_ring();
+        let pick = presentation
+            .eft_player
+            .tag_root_frame("target_pick")
+            .unwrap();
+        let scale = (loader.actor_interaction_diameter("101") * 0.5) * 0.025;
+        assert!(scale > 0.0);
+        for row in 0..3 {
+            for col in 0..3 {
+                assert!((pick[row][col] - tilted.matrix()[row][col] * scale).abs() < 1e-6);
+            }
+        }
+        assert_eq!([pick[0][3], pick[1][3], pick[2][3]], [45., 2., 80.]);
     }
 
     #[test]

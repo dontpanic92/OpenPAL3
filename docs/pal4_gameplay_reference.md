@@ -10896,8 +10896,8 @@ The shipped root indefinitely plays `pick_1`, which owns three
 before selecting the new one (`0x0053b7f9`, `0x0053b805`).
 The `hook_ef_pos` bind publishes `(actor.x, 2, actor.z)` and actor
 rotation at registration (`0x0052e0f9..0x0052e1c7`), and binds the
-actor to `T1`. Yaobow snapshots the marker's base position and yaw
-rather than moving the root with the actor every frame.
+actor to `T1`. Yaobow snapshots the marker's base position and full
+model orientation rather than moving the root with the actor every frame.
 For monsters, `0x0052e380` multiplies the model's load-time clump sphere
 radius by 0.025 and `0x00629cc0`'s effect-transform path applies that
 uniform scale. Party actors use unit scale. Selector exit
