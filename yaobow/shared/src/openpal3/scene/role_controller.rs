@@ -68,6 +68,14 @@ struct ScriptScale {
     elapsed: f32,
 }
 
+#[derive(Clone, Copy)]
+struct HyFlight {
+    from: Vec3,
+    target: Vec3,
+    elapsed: f32,
+    duration: f32,
+}
+
 pub fn create_mv3_entity(
     asset_mgr: Rc<AssetManager>,
     role_name: &str,
@@ -172,7 +180,11 @@ pub struct RoleController {
     script_pending_removal: Cell<bool>,
     // Native [ecx + 0x4f4] (authored ScnRole::dw58); mode 3 skips non-presence restore.
     native_movement_mode: Cell<u32>,
+    // RoleCtrl sets +0x4f0 independently of the authored +0x4f4.
+    native_control_mode: Cell<u32>,
+    previous_native_control_mode: Cell<u32>,
     hy_work: Cell<bool>,
+    hy_flight: Cell<Option<HyFlight>>,
     player_slide_direction: Cell<Vec3>,
 }
 
@@ -296,7 +308,10 @@ impl RoleController {
             script_overlap: Cell::new(None),
             script_pending_removal: Cell::new(false),
             native_movement_mode: Cell::new(0),
+            native_control_mode: Cell::new(0),
+            previous_native_control_mode: Cell::new(0),
             hy_work: Cell::new(false),
+            hy_flight: Cell::new(None),
             player_slide_direction: Cell::new(Vec3::new_zeros()),
         };
         if asset_mgr.game().is_pal3_family() {
@@ -586,6 +601,10 @@ impl RoleController {
         self.native_movement_mode.set(mode);
     }
 
+    pub(crate) fn set_native_control_mode(&self, mode: u32) {
+        self.native_control_mode.set(mode);
+    }
+
     pub(crate) fn apply_hy_mode(&self, mode: i32) {
         match mode {
             0 => {
@@ -603,6 +622,62 @@ impl RoleController {
                 self.hy_work.set(true);
             }
             _ => {}
+        }
+    }
+
+    pub(crate) fn start_hy_flight(&self, target: Vec3) {
+        let from = self.entity.transform().borrow().position();
+        let duration = Vec3::sub(&target, &from).norm() / 144.;
+        self.hy_flight.set(Some(HyFlight {
+            from,
+            target,
+            elapsed: 0.,
+            duration,
+        }));
+        self.set_native_movement_mode(11);
+        let direction = Vec3::new(target.x - from.x, 0., target.z - from.z);
+        if direction.norm2() > 0.000001 {
+            self.entity
+                .transform()
+                .borrow_mut()
+                .look_at(&Vec3::add(&from, &direction));
+            self.reapply_script_scale();
+        }
+        self.run();
+    }
+
+    fn advance_hy_flight(&self, delta: f32) {
+        let Some(mut flight) = self.hy_flight.get() else {
+            return;
+        };
+        if self.native_movement_mode.get() != 11 {
+            self.hy_flight.set(None);
+            return;
+        }
+        flight.elapsed += delta.max(0.);
+        let finished = flight.elapsed >= flight.duration;
+        let position = if finished {
+            flight.target
+        } else {
+            let t = flight.elapsed / flight.duration;
+            let eased = (1. - (f64::from(t) * std::f64::consts::PI).cos()) * 0.5;
+            Vec3::lerp(&flight.from, &flight.target, eased as f32)
+        };
+        if let Some(mut pose) = self.script_pose.get() {
+            pose.logical = position;
+            pose.physical.x = position.x;
+            pose.physical.z = position.z;
+            pose.previous = pose.physical;
+            self.set_script_pose(pose);
+        } else {
+            self.entity.transform().borrow_mut().set_position(&position);
+        }
+        if finished {
+            self.set_native_movement_mode(0);
+            self.hy_flight.set(None);
+            self.idle();
+        } else {
+            self.hy_flight.set(Some(flight));
         }
     }
 
@@ -795,6 +870,9 @@ impl RoleController {
     }
 
     pub(crate) fn script_task_active(&self) -> bool {
+        if self.hy_flight.get().is_some() {
+            return true;
+        }
         if !self.is_active() {
             return false;
         }
@@ -1231,6 +1309,11 @@ impl RoleController {
         self.cancel_script_movement();
         self.script_facing_reversed.set(None);
         self.script_pending_removal.set(false);
+        if self.native_control_mode.get() == 4 {
+            let previous = self.previous_native_control_mode.get();
+            self.native_control_mode
+                .set(if previous == 4 { 1 } else { previous });
+        }
         if let Some(mut pose) = self.script_pose.get() {
             pose.previous = pose.physical;
             self.script_pose.set(Some(pose));
@@ -1244,7 +1327,7 @@ impl RoleController {
 
     pub(crate) fn select_script_control(&self) {
         self.stop_script_work();
-        self.set_native_movement_mode(2);
+        self.set_native_control_mode(2);
     }
 
     pub(crate) fn select_script_locomotion(&self, mode: i32) -> bool {
@@ -1828,6 +1911,7 @@ impl IComponentImpl for RoleController {
     fn on_updating(&self, delta_sec: f32) -> crosscom::Void {
         if self.asset_mgr.game().is_pal3_family() {
             self.advance_script_scale(delta_sec);
+            self.advance_hy_flight(delta_sec);
         }
         if self.is_active() {
             let native = {

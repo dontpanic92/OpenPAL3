@@ -1032,10 +1032,52 @@ fn script_role_control_stops_incoming_work_and_auto_stand_accepts_any_nonzero_va
         assert!(role.script_movement.borrow().as_ref().unwrap().active());
         role.select_script_control();
         assert!(!role.script_movement.borrow().as_ref().unwrap().active());
-        assert_eq!(role.native_movement_mode.get(), 2);
+        assert_eq!(role.native_movement_mode.get(), 10);
+        assert_eq!(role.native_control_mode.get(), 2);
         assert_eq!(role.state(), RoleState::Idle);
         assert_eq!(role.active_animation_name(), "attack");
         assert!(!role.auto_play_idle());
+        role.set_native_control_mode(4);
+        role.previous_native_control_mode.set(4);
+        role.stop_script_work();
+        assert_eq!(role.native_control_mode.get(), 1);
+        role.set_native_control_mode(4);
+        role.previous_native_control_mode.set(2);
+        role.stop_script_work();
+        assert_eq!(role.native_control_mode.get(), 2);
+    }
+}
+
+#[test]
+fn hy_flight_eases_over_native_speed_and_waits_for_the_role_in_both_titles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let entity = CoreEntity::create("hy-flight".into(), true);
+        let (controller, _) = fixture_for_game(entity.clone(), game);
+        let role = controller.inner::<RoleController>();
+        role.start_hy_flight(Vec3::new(144., 0., 0.));
+        assert_eq!(role.native_movement_mode.get(), 11);
+        assert!(role.script_task_active());
+        assert!(
+            Vec3::sub(&entity.transform().borrow().position(), &Vec3::new_zeros()).norm() < 0.001
+        );
+        role.on_updating(0.25);
+        assert!((entity.transform().borrow().position().x - 21.08831).abs() < 0.001);
+        role.on_updating(0.25);
+        assert!((entity.transform().borrow().position().x - 72.).abs() < 0.001);
+        role.on_updating(0.5);
+        assert!(
+            Vec3::sub(
+                &entity.transform().borrow().position(),
+                &Vec3::new(144., 0., 0.)
+            )
+            .norm()
+                < 0.001
+        );
+        assert_eq!(role.native_movement_mode.get(), 0);
+        assert!(!role.script_task_active());
+        role.start_hy_flight(Vec3::new(144., 0., 0.));
+        role.on_updating(0.);
+        assert!(!role.script_task_active());
     }
 }
 

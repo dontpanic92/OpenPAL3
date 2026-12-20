@@ -554,7 +554,7 @@ All four wait for the issued role movements.
 both titles. `RoleOverlap` (205) stores the native collision flag; an explicit
 zero enables separation for that role, while a nonzero value suppresses it.
 `RoleCtrl` (204) now stops the incoming role's scripted work and selects native
-movement mode 2 in both titles. PAL3A's special operand 5 selects role 2.
+control mode 2 in both titles. PAL3A's special operand 5 selects role 2.
 `RoleActAutoStand` (207) treats any nonzero operand as enabled in both titles,
 not just 1 (native PAL3 `0x4350f0` / PAL3A `0x43dd34`).
 `GiveCloth` (149) checks items 6308/6309/6310 in that order, removes the
@@ -630,8 +630,10 @@ the PAL3A archive lacks it, so its flag still persists and clears without drawin
 role-5 side effects in both titles: mode 0 clears presence and movement, mode 1
 sets presence 1 and movement 10 with texture `109` (PAL3) or `106` (PAL3A),
 and mode 2 sets presence 1, movement 0 and the work flag. Modes outside 0–2
-change only the raw value. The mode-10/11 special movement update is not yet
-implemented; this does not claim that behavior.
+change only the raw value. `HY_FLY` (89) now starts role-5 movement mode 11
+and waits for the native 144-unit/second cosine-eased flight to its target in
+both titles (native PAL3 `0x419790` / PAL3A `0x41763e`). The mode-10 special
+movement update is not yet implemented.
 `ScrEft` (141) now clears both native screen-effect flags, then selects effect
 0 or frame 1; other values leave both off. The flags persist independently
 across save/load. The frame uses the native fullscreen `EffectScn/Frame.Tga`
