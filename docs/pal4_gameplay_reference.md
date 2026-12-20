@@ -8093,6 +8093,10 @@ containing group from completing on a finite expectation. Combat polls
 finite roots even when they contain a looping Track or have a zero
 nominal duration. A repeating root prepares again only on group
 completion; indefinite and empty groups do not wrap an estimate.
+`TrackTask::Stop` (`0x006250e0`) clears the task's active byte and
+does not write a new position. The fallback path sampler likewise
+publishes the final update but must not keep moving the receiver while
+other tasks keep its group alive.
 
 The DynamicStrip Track adapter (`0x0060e7f0`) replaces the emitter
 translation and rebuilds its modeling frame (`0x00649450`). Combat uses

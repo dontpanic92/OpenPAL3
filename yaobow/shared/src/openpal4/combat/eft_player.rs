@@ -3291,6 +3291,9 @@ fn update_instance(
                 autoface,
                 ..
             } => {
+                if !active_window {
+                    continue;
+                }
                 let native_points = sampled_points.as_deref().or_else(|| {
                     (!sampled
                         && *track_type == 1
@@ -3321,14 +3324,12 @@ fn update_instance(
                         let points = clock.modeled_track_points.as_deref().unwrap_or(points);
                         clock.linear_track = Some(EftLinearTrack::new(points, *track_time));
                         Some(vec3_from(points[0]))
-                    } else if active_window {
+                    } else {
                         let points = clock.modeled_track_points.as_deref().unwrap_or(points);
                         clock
                             .linear_track
                             .as_mut()
                             .and_then(|track| track.advance(points, *looping, dt))
-                    } else {
-                        None
                     }
                 } else if let Some(sampled) = sample_track_points(
                     points,
@@ -7432,6 +7433,37 @@ mod tests {
                 assert!(player.active[0].task_clocks[0].elapsed.is_none());
             }
         }
+    }
+
+    #[test]
+    fn eft_fallback_track_stops_publishing_after_its_final_update() {
+        let mut player = nested_sub_effect_player();
+        let root = &mut player.active[0];
+        *root = *root.objects[0].sub_instance.take().unwrap();
+        Rc::make_mut(&mut root.effect).tasks.push(EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 0.0,
+            expect_time: 0.25,
+            kind: EftTaskKind::Track {
+                points: vec![[0.0; 3], [10.0, 0.0, 0.0]],
+                track_time: 1.0,
+                looping: false,
+                result_relative: false,
+                track_type: 1,
+                sampled: false,
+                sampled_points: None,
+                min_time: 0.0,
+                autoface: false,
+            },
+        });
+        root.task_clocks.push(EftTaskClock::default());
+
+        player.update(0.0);
+        player.update(0.25);
+        assert_eq!(player.collect_sprites()[0].world_pos.x, 2.5);
+        player.update(0.25);
+        assert_eq!(player.collect_sprites()[0].world_pos.x, 2.5);
     }
 
     #[test]
