@@ -3923,9 +3923,10 @@ Read-only native evidence:
   which plays `we199` once.
 - The task group (`0x005ec0b0`) marks that script task running on startup
   and records its finish time on the next scan. The handle action's mode-1
-  wait is zero, so it still needs a strictly later group clock. OpenPAL4
-  keeps interaction-time callback dispatch but stages the handle playback
-  through these task scans instead of playing it on interaction.
+  wait is zero, so it still needs a strictly later group clock. Touch only
+  admits the program. The key queues its callback at task startup in the
+  raw-name-ordered world-object scan, through the same gate as other GOB
+  script tasks; the callback runs on the next VM tick.
 - Action-task update `0x005927a8` observes animation completion, decrements
   its action count, and holds the final pose when the count reaches zero.
   The selected keys use action `B`, count 1.

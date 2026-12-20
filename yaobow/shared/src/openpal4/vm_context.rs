@@ -413,7 +413,6 @@ impl Pal4VmContext {
         let leader = self.session.borrow().state().leader();
         self.scene.borrow().prepare_platform_rider(leader);
         self.tick_object_motions(notice_dt);
-        self.tick_object_switches(notice_dt);
         Some(notice_dt)
     }
 
@@ -610,7 +609,8 @@ impl Pal4VmContext {
                 None
             }
             Some(super::scene::SceneInteraction::Switch(entity)) => {
-                self.start_object_switch(&entity)
+                self.start_object_switch(&entity);
+                None
             }
             None => None,
         }

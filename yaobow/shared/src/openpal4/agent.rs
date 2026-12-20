@@ -743,24 +743,17 @@ impl OpenPAL4Director {
                 })
         };
         if let Some(entity) = switch {
-            let Some(module) = self.vm.borrow().vm_context.scene.borrow().module.clone() else {
-                return AgentResponse::err(AgentError::conflict(
-                    "no scene script module is loaded",
-                ));
-            };
-            let Some(function) = self
+            if self
                 .vm
                 .borrow_mut()
                 .vm_context_mut()
                 .start_object_switch(&entity)
-            else {
+                .is_none()
+            {
                 return AgentResponse::err(AgentError::conflict(
                     "switch is unavailable or its linked program is unsupported",
                 ));
-            };
-            self.vm
-                .borrow_mut()
-                .set_function_by_name2(module, &function);
+            }
             return AgentResponse::Ok;
         }
         let native_object = {

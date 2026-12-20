@@ -1437,6 +1437,7 @@ impl Pal4SceneLoader {
                         || object.timer.is_some()
                         || object.platform_script.is_some()
                         || object.item_activation.is_some()
+                        || object.switch.is_some()
                     {
                         self.world_gobs.insert(
                             (gob_name_key(&entry.name), i),

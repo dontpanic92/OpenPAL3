@@ -1323,6 +1323,7 @@ enum SwitchPhase {
 
 #[derive(Debug, PartialEq, Eq)]
 enum SwitchEvent {
+    RunCallback,
     PlayHandle,
     TouchTarget,
 }
@@ -2050,13 +2051,13 @@ impl ObjectSwitch {
         self.remaining != 0 && self.phase == SwitchPhase::Idle
     }
 
-    fn start(&mut self) -> Option<String> {
+    fn start(&mut self) -> Option<()> {
         if !self.available() {
             return None;
         }
         self.remaining -= 1;
         self.phase = SwitchPhase::ScriptStart;
-        Some(self.script.clone())
+        Some(())
     }
 
     fn advance(
@@ -2069,7 +2070,10 @@ impl ObjectSwitch {
             return None;
         }
         match &mut self.phase {
-            SwitchPhase::ScriptStart => self.phase = SwitchPhase::ScriptRetire(delta_sec),
+            SwitchPhase::ScriptStart => {
+                self.phase = SwitchPhase::ScriptRetire(delta_sec);
+                return Some(SwitchEvent::RunCallback);
+            }
             SwitchPhase::ScriptRetire(clock) => {
                 let finished_at = *clock + delta_sec;
                 self.phase = SwitchPhase::ActionPending {
@@ -2166,6 +2170,15 @@ impl ScriptVm<Pal4VmContext> {
             };
             let component = component.inner::<Pal4ObjectComponent>();
             if entity.enabled() {
+                if let Some(switch) = &component.switch {
+                    self.tick_object_switch(
+                        &entity,
+                        switch,
+                        module.as_ref(),
+                        delta_sec,
+                        script_present,
+                    );
+                }
                 if let Some(links) = &component.links {
                     self.vm_context_mut()
                         .tick_object_links(&entity, links, delta_sec);
@@ -2288,7 +2301,7 @@ impl Pal4VmContext {
         Some(completed)
     }
 
-    pub(crate) fn start_object_switch(&mut self, entity: &ComRc<IEntity>) -> Option<String> {
+    pub(crate) fn start_object_switch(&mut self, entity: &ComRc<IEntity>) -> Option<()> {
         let component = object_component(entity)?;
         let component = component.inner::<Pal4ObjectComponent>();
         let switch = component.switch.as_ref()?;
@@ -2345,69 +2358,78 @@ impl Pal4VmContext {
             log::warn!("PAL4 switch '{}' has no armature", entity.name());
             return None;
         }
-        let callback = switch.start()?;
+        switch.start()?;
         switch.handle_clip = Some(animation);
         log::debug!(
             "PAL4 switch started: {} -> {}",
             entity.name(),
             switch.target
         );
-        Some(callback)
+        Some(())
     }
+}
 
-    pub(crate) fn tick_object_switches(&mut self, delta_sec: f32) {
-        let entities = self.scene.borrow().scene.find_entities_by_tag(TAG_OBJECT);
-        for entity in entities {
-            if !entity.enabled() {
-                continue;
+impl ScriptVm<Pal4VmContext> {
+    fn tick_object_switch(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        switch: &RefCell<ObjectSwitch>,
+        module: Option<&Rc<RefCell<ScriptModule>>>,
+        delta_sec: f32,
+        script_present: bool,
+    ) {
+        let mut switch = switch.borrow_mut();
+        if switch.phase == SwitchPhase::Idle {
+            return;
+        }
+        let target_running = switch.phase == SwitchPhase::Target
+            && self
+                .vm_context()
+                .scene
+                .borrow()
+                .get_object(&switch.target)
+                .is_some_and(|target| {
+                    target.enabled()
+                        && object_component(&target).is_some_and(|c| {
+                            c.inner::<Pal4ObjectComponent>()
+                                .motion
+                                .as_ref()
+                                .is_some_and(|motion| motion.borrow().running())
+                        })
+                });
+        let animation_running = object_armature(entity)
+            .is_some_and(|armature| armature.animation_state() == AnimationState::Playing);
+        match switch.advance(delta_sec, animation_running, target_running) {
+            Some(SwitchEvent::RunCallback) => {
+                let Some(module) = module else {
+                    log::warn!("PAL4 switch '{}' lost its script module", entity.name());
+                    switch.cancel();
+                    return;
+                };
+                self.start_gob_task_script(module.clone(), &switch.script, script_present);
             }
-            let Some(component) = object_component(&entity) else {
-                continue;
-            };
-            let Some(switch) = component.inner::<Pal4ObjectComponent>().switch.as_ref() else {
-                continue;
-            };
-            let mut switch = switch.borrow_mut();
-            if switch.phase == SwitchPhase::Idle {
-                continue;
-            }
-            let target_running =
-                self.scene
-                    .borrow()
-                    .get_object(&switch.target)
-                    .is_some_and(|target| {
-                        target.enabled()
-                            && object_component(&target).is_some_and(|c| {
-                                c.inner::<Pal4ObjectComponent>()
-                                    .motion
-                                    .as_ref()
-                                    .is_some_and(|motion| motion.borrow().running())
-                            })
-                    });
-            let animation_running = object_armature(&entity)
-                .is_some_and(|armature| armature.animation_state() == AnimationState::Playing);
-            match switch.advance(delta_sec, animation_running, target_running) {
-                Some(SwitchEvent::PlayHandle) => {
-                    let Some(clip) = switch.handle_clip.take() else {
-                        log::warn!("PAL4 switch '{}' lost its handle clip", entity.name());
-                        switch.cancel();
-                        continue;
-                    };
-                    if !play_object_animation(&entity, clip.keyframes, clip.events, false, true) {
-                        switch.cancel();
-                    }
+            Some(SwitchEvent::PlayHandle) => {
+                let Some(clip) = switch.handle_clip.take() else {
+                    log::warn!("PAL4 switch '{}' lost its handle clip", entity.name());
+                    switch.cancel();
+                    return;
+                };
+                if !play_object_animation(entity, clip.keyframes, clip.events, false, true) {
+                    switch.cancel();
                 }
-                Some(SwitchEvent::TouchTarget) => {
-                    let target = switch.target.clone();
-                    drop(switch);
-                    self.touch_object_motion(&target);
-                    log::debug!("PAL4 switch activated: {} -> {}", entity.name(), target);
-                }
-                None => {}
             }
+            Some(SwitchEvent::TouchTarget) => {
+                let target = switch.target.clone();
+                drop(switch);
+                self.vm_context_mut().touch_object_motion(&target);
+                log::debug!("PAL4 switch activated: {} -> {}", entity.name(), target);
+            }
+            None => {}
         }
     }
+}
 
+impl Pal4VmContext {
     pub(crate) fn touch_object_motion(&mut self, name: &str) -> bool {
         let Some(entity) = self.scene.borrow().get_object(name) else {
             return false;

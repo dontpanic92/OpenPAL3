@@ -1440,7 +1440,10 @@ fn switch(wait_target: bool) -> ObjectSwitch {
 fn linked_switch_starts_handle_after_script_retires_and_clock_advances() {
     let mut switch = switch(true);
     assert!(switch.start().is_some());
-    assert_eq!(switch.advance(0.125, false, false), None);
+    assert_eq!(
+        switch.advance(0.125, false, false),
+        Some(SwitchEvent::RunCallback)
+    );
     assert_eq!(switch.advance(0.125, false, false), None);
     assert_eq!(switch.advance(0., false, false), None);
     assert_eq!(
@@ -1455,7 +1458,7 @@ fn linked_switch_orders_animation_delay_and_optional_target_wait() {
     for wait in [false, true] {
         let mut switch = switch(wait);
         switch.delay = 0.25;
-        assert_eq!(switch.start().as_deref(), Some("callback"));
+        assert!(switch.start().is_some());
         assert!(switch.start().is_none());
         switch.phase = SwitchPhase::Animation(0.);
         assert_eq!(switch.advance(10., true, false), None);
@@ -1573,7 +1576,10 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
 
             let mut cursor = switch.borrow_mut();
             assert!(cursor.start().is_some());
-            assert_eq!(cursor.advance(0., false, false), None);
+            assert_eq!(
+                cursor.advance(0., false, false),
+                Some(SwitchEvent::RunCallback)
+            );
             assert_eq!(cursor.advance(0., false, false), None);
             assert_eq!(
                 cursor.advance(1., false, false),
@@ -1644,6 +1650,15 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
         }
     }
     assert_eq!(found, 14);
+}
+
+#[test]
+fn resetting_linked_switch_before_startup_suppresses_callback() {
+    let mut switch = switch(true);
+    assert!(switch.start().is_some());
+    switch.cancel();
+    assert_eq!(switch.advance(1., false, false), None);
+    assert!(!switch.available());
 }
 
 #[test]
