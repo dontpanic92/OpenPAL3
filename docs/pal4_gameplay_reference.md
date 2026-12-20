@@ -8825,6 +8825,11 @@ Magic and stunt Stop also unregister their effect event listeners
 render after the shared latch releases the action, but its late `ATK`
 no longer drives that action. Yaobow retains the separate presentation
 timeout for simulation events it has already resolved.
+The base physical attack task dispatches impact from the live `atk`
+AMF prefix (`0x005574ec..0x00557518`). Its presentation cue uses the
+matching animation owner, not another attack's marker. A timer remains
+as a fallback for missing or interrupted playback; simulation damage
+is still resolved before the presentation cue.
 AttackActionTask uses the base five-slot completion predicate
 (`0x00846a0c` → `0x005566d0`). Yaobow retains the action owner through
 the melee hold so run-back also waits for those registrations. A

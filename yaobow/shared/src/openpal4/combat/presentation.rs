@@ -394,6 +394,7 @@ struct ActorLunge {
 struct PendingHitCue {
     /// Fallback countdown (seconds) before firing.
     delay_sec: f32,
+    attack_impact: Option<EftActionId>,
     /// Cast and root target whose ATK can fire the cue before its fallback timeout.
     cast_impact: Option<(EftActionId, CombatantId)>,
     target_id: CombatantId,
@@ -666,11 +667,12 @@ impl AmfEftPlayback {
             .take()
             .into_iter()
             .filter_map(|name| {
-                if name
-                    .get(..3)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("atk"))
-                {
-                    return self.owner.cast.map(AmfEftEvent::Launch);
+                if Self::is_attack_marker(&name) {
+                    return Some(
+                        self.owner
+                            .cast
+                            .map_or(AmfEftEvent::Attack(self.owner.slots), AmfEftEvent::Launch),
+                    );
                 }
                 let (index, stop) = Self::marker(&name)?;
                 let cue = if stop {
@@ -697,18 +699,24 @@ impl AmfEftPlayback {
             })
             .collect()
     }
+
+    fn is_attack_marker(name: &str) -> bool {
+        name.get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("atk"))
+    }
 }
 
 enum AmfEftEvent {
     Slot(AmfEftSlot, AmfEftCue),
     Launch(EftActionId),
+    Attack(EftActionId),
 }
 
 impl AmfEftEvent {
     fn action(&self) -> EftActionId {
         match self {
             Self::Slot(slot, _) => slot.action,
-            Self::Launch(action) => *action,
+            Self::Launch(action) | Self::Attack(action) => *action,
         }
     }
 }
@@ -1350,13 +1358,13 @@ impl CombatPresentation {
                     // Native `RunTask` (`0x559b60`: `Z02` at 360 u/s) -> `AttackActionTask`
                     // (`0x5574fc`: `Z03` + `.amf` `"atk"` cue) -> `RunTask` return (`Z02`).
                     let is_ranged = self.actors.get(attacker).is_some_and(|a| a.ranged_weapon);
-                    let owner = Some(self.amf_eft_owner(None));
+                    let owner = self.amf_eft_owner(None);
                     let run_out_dur = if is_ranged {
                         self.play_actor_clip_with_efts(
                             *attacker,
                             "Z03",
                             Pal4ActorAnimationConfig::OneTime,
-                            owner,
+                            Some(owner),
                         );
                         self.spawn_3d_effect_between(
                             Effect3DKind::SpellOrb,
@@ -1368,10 +1376,10 @@ impl CombatPresentation {
                         );
                         0.0
                     } else {
-                        self.trigger_lunge(*attacker, effective_target, "Z03", owner)
+                        self.trigger_lunge(*attacker, effective_target, "Z03", Some(owner))
                     };
-                    let atk_tick = self.amf_atk_tick(*attacker, "Z03").unwrap_or(0.26);
-                    let hit_delay = run_out_dur + atk_tick;
+                    let atk_tick = self.amf_atk_tick(*attacker, "Z03");
+                    let hit_delay = run_out_dur + atk_tick.map_or(0.26, |tick| tick + 0.2);
 
                     let mut sfx = Vec::new();
                     if let Some(s) = self.resolve_attack_impact_sfx(*attacker, sim, catalog) {
@@ -1381,6 +1389,7 @@ impl CombatPresentation {
                         // Native `MissTask` (`0x5686bf`: `Z06`) & `ae_attack_missed` (`0x53f649`: `zi0/luokong`).
                         self.pending_hit_cues.push(PendingHitCue {
                             delay_sec: hit_delay,
+                            attack_impact: Some(owner.slots),
                             cast_impact: None,
                             target_id: effective_target,
                             react_clip: Some(native_reaction_clip(false, false)),
@@ -1419,6 +1428,7 @@ impl CombatPresentation {
                         };
                         self.pending_hit_cues.push(PendingHitCue {
                             delay_sec: hit_delay,
+                            attack_impact: Some(owner.slots),
                             cast_impact: None,
                             target_id: effective_target,
                             react_clip: Some(native_reaction_clip(true, *blocked)),
@@ -2528,6 +2538,15 @@ impl CombatPresentation {
                     self.dispatch_amf_eft(slot, cue);
                 }
                 AmfEftEvent::Launch(action) => revived |= self.launch_cast(action, sim),
+                AmfEftEvent::Attack(action) => {
+                    let ready: Vec<_> = self
+                        .pending_hit_cues
+                        .extract_if(.., |cue| cue.attack_impact == Some(action))
+                        .collect();
+                    for cue in ready {
+                        revived |= self.fire_hit_cue(cue, sim);
+                    }
+                }
             }
         }
         self.update_boss_aura_anchors();
@@ -3506,13 +3525,7 @@ impl CombatPresentation {
         self.loader
             .load_amf(model, clip)
             .into_iter()
-            .find(|ev| {
-                let b = ev.name.as_bytes();
-                b.len() >= 3
-                    && b[0].eq_ignore_ascii_case(&b'a')
-                    && b[1].eq_ignore_ascii_case(&b't')
-                    && b[2].eq_ignore_ascii_case(&b'k')
-            })
+            .find(|ev| AmfEftPlayback::is_attack_marker(&ev.name))
             .map(|ev| ev.tick.max(0.0))
     }
 
@@ -4013,10 +4026,10 @@ impl CombatPresentation {
     ) -> Option<AmfEftPlayback> {
         if let Some(owner) = owner
             && (owner.cast.is_some()
-                || animation
-                    .events
-                    .iter()
-                    .any(|event| AmfEftPlayback::marker(&event.name).is_some()))
+                || animation.events.iter().any(|event| {
+                    AmfEftPlayback::marker(&event.name).is_some()
+                        || AmfEftPlayback::is_attack_marker(&event.name)
+                }))
         {
             let descriptors = loader.load_amd(model, clip);
             let markers = Rc::new(RefCell::new(Vec::new()));
@@ -6431,6 +6444,70 @@ mod tests {
             alternate.inner::<ArmatureComponent>().animation_state(),
             AnimationState::Paused
         );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn physical_attack_impact_follows_its_live_animation_marker() {
+        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            Rc::new(Default::default()),
+            vec![
+                Combatant::from_monster(0, 0, &def, 0.0),
+                Combatant::from_monster(1, 1, &def, 0.0),
+            ],
+            BattleConfig::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        pres.actors.get_mut(&0).unwrap().ranged_weapon = true;
+        pres.on_events(
+            &[CombatEvent::AttackPerformed {
+                attacker: 0,
+                target: 1,
+                protected_by: None,
+                hit: false,
+                blocked: false,
+                crit: false,
+                damage: 0,
+                reflect_damage: 0,
+            }],
+            &sim,
+            &sim.catalog,
+        );
+        let marker = pres.amf_atk_tick(0, "Z03").unwrap();
+        assert!(marker > 0.0);
+        let unrelated = pres.allocate_eft_action_id();
+        pres.pending_hit_cues.push(PendingHitCue {
+            delay_sec: 10.0,
+            attack_impact: Some(unrelated),
+            ..Default::default()
+        });
+        let model = pres.actors[&0].entity.clone();
+        let publish = |dt| {
+            model
+                .inner::<CoreEntity>()
+                .publish_animation_before_scene(dt)
+        };
+        publish(marker * 0.5);
+        pres.update(0.0, false, &sim);
+        assert!(pres.popups.is_empty());
+        publish(marker * 0.6);
+        pres.update(0.0, false, &sim);
+        assert_eq!(pres.popups.len(), 1);
+        assert_eq!(pres.pending_hit_cues.len(), 1);
+        assert_eq!(pres.pending_hit_cues[0].attack_impact, Some(unrelated));
+        publish(10.0);
+        pres.update(0.0, false, &sim);
+        assert_eq!(pres.popups.len(), 1);
     }
 
     #[test]
