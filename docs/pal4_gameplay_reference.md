@@ -13192,8 +13192,16 @@ combat mesh regression using the shipped EFT and DDS confirmed these
 behaviors. Like same-instance restart, named released-root reuse
 rewinds the cell but preserves the partial clock. The shipped
 `H_B06_X02.1` advances to cell one after a 62.5 ms update when the
-released root already had 62.5 ms accumulated. Live visual comparison
-remains open.
+released root already had 62.5 ms accumulated. The constructor keeps
+signed truncated cell counts, including zero on an oversized axis, and
+saves its initial UVs separately from stepped UVs. Both original builds
+restore the saved rectangle at `0x00618b19..0x00618b62` without clearing
+the clock. With an 11-by-33 atlas and 11-by-5 cells, the initial bottom
+UV has bits `0x3f68ba2e` under all probed x87 precision modes. The
+wrapped value can differ by one bit with wider precision; the live
+original precision mode is not established. The stock 64-by-64 cells
+divide evenly, so the signed-grid and initial-UV cases use synthetic
+inputs. Live visual comparison remains open.
 
 Combat `RumpShahdowTask` now loads the original defaults (0.5 seconds,
 24 FPS, five copies) and preserves authored positive values without the

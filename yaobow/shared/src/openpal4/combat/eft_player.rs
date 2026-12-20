@@ -2135,7 +2135,7 @@ impl EftCombatPlayer {
                             straight,
                         );
                         if straight && let Some(atlas) = &s.straight_atlas {
-                            sequence = EftSequencePlayback::new(dims, atlas.cell_size);
+                            sequence = EftSequencePlayback::from_atlas(dims, atlas.cell_size);
                         }
                         (Some(entity), cap)
                     } else {
@@ -2178,7 +2178,7 @@ impl EftCombatPlayer {
                 EftObjectKind::SequenceAnim(sa) => {
                     let atlas = resolve_eft_texture(loader, &sa.texture);
                     if let Some((texture, dims)) = atlas {
-                        sequence = EftSequencePlayback::new_sequence_anim(
+                        sequence = EftSequencePlayback::from_atlas(
                             dims,
                             [sa.sub_tex_width, sa.sub_tex_height],
                         );
@@ -6359,20 +6359,7 @@ impl EftSequencePlayback {
         (!self.atlas_missing && fps >= 0).then(|| (1.0 / f64::from(fps)) as f32)
     }
 
-    fn new((width, height): (u32, u32), [cell_width, cell_height]: [f32; 2]) -> Self {
-        let width = width.max(1) as f32;
-        let height = height.max(1) as f32;
-        Self {
-            grid: (
-                ((f64::from(width) / f64::from(cell_width)) as i32).max(1),
-                ((f64::from(height) / f64::from(cell_height)) as i32).max(1),
-            ),
-            uv_step: (cell_width / width, cell_height / height),
-            ..Self::default()
-        }
-    }
-
-    fn new_sequence_anim((width, height): (u32, u32), [cell_width, cell_height]: [f32; 2]) -> Self {
+    fn from_atlas((width, height): (u32, u32), [cell_width, cell_height]: [f32; 2]) -> Self {
         let (width, height) = (
             f64::from(width.max(1) as f32),
             f64::from(height.max(1) as f32),
@@ -14176,7 +14163,7 @@ mod tests {
             let object = &mut instance.objects[0];
             object.base_color = eft_initial_color(&kind);
             object.cur_color = object.base_color;
-            object.sequence = EftSequencePlayback::new_sequence_anim((16, 12), [8.0, 6.0]);
+            object.sequence = EftSequencePlayback::from_atlas((16, 12), [8.0, 6.0]);
             object.quad_capacity = 1;
             let entity = CoreEntity::create("quad-color".into(), false);
             let draw = capture_quad_mesh(&entity, 1);
@@ -16384,7 +16371,7 @@ mod tests {
             ..Default::default()
         };
         let object = &mut instance.objects[0];
-        object.sequence = EftSequencePlayback::new_sequence_anim((100, 80), [40.0, 30.0]);
+        object.sequence = EftSequencePlayback::from_atlas((100, 80), [40.0, 30.0]);
         Rc::make_mut(&mut instance.effect).objects[0].kind = EftObjectKind::SequenceAnim(spec);
         let entity = CoreEntity::create("sequence-atlas".into(), false);
         let draw = capture_quad_mesh(&entity, 1);
@@ -16453,7 +16440,7 @@ mod tests {
             ..Default::default()
         });
         instance.objects[0].visible = true;
-        instance.objects[0].sequence = EftSequencePlayback::new_sequence_anim((16, 8), [8.0, 8.0]);
+        instance.objects[0].sequence = EftSequencePlayback::from_atlas((16, 8), [8.0, 8.0]);
         player.active[0] = *instance;
         let native_period = f32::from_bits(0x337f_ffff);
         let just_below = f32::from_bits(native_period.to_bits() - 1);
@@ -16470,8 +16457,7 @@ mod tests {
     fn eft_sequence_atlas_restart_restores_initial_uv_not_wrapped_uv() {
         let mut player = nested_sub_effect_player();
         let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
-        instance.objects[0].sequence =
-            EftSequencePlayback::new_sequence_anim((11, 33), [11.0, 5.0]);
+        instance.objects[0].sequence = EftSequencePlayback::from_atlas((11, 33), [11.0, 5.0]);
         let playback = &mut instance.objects[0].sequence;
         let uv_bits = |state: &EftSequencePlayback| state.uv_rect().map(f32::to_bits);
         let initial = [0, 0x3f41_f07c, 0x3f80_0000, 0x3f68_ba2e];
@@ -16485,6 +16471,42 @@ mod tests {
         );
         restart_instance(&mut instance);
         assert_eq!(uv_bits(&instance.objects[0].sequence), initial);
+    }
+
+    #[test]
+    fn eft_straight_atlas_replays_saved_uvs_and_retains_partial_time() {
+        use fileformats::pal4::eft::EftStripAtlas;
+
+        let mut player = nested_sub_effect_player();
+        let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
+        Rc::make_mut(&mut instance.effect).objects[0].kind = EftObjectKind::Strip(EftStrip {
+            straight_creator: true,
+            straight_atlas: Some(EftStripAtlas {
+                cell_size: [11.0, 5.0],
+                fps: 8.0,
+            }),
+            ..Default::default()
+        });
+        instance.objects[0].sequence = EftSequencePlayback::from_atlas((11, 33), [11.0, 5.0]);
+        let playback = &mut instance.objects[0].sequence;
+        let initial = [0, 0x3f41_f07c, 0x3f80_0000, 0x3f68_ba2e];
+        assert_eq!(playback.uv_rect().map(f32::to_bits), initial);
+        playback.advance(0.125, 0.125);
+        assert_ne!(playback.uv_rect().map(f32::to_bits), initial);
+        playback.advance(0.0625, 0.125);
+
+        restart_instance(&mut instance);
+        let playback = &mut instance.objects[0].sequence;
+        assert_eq!(playback.uv_rect().map(f32::to_bits), initial);
+        playback.advance(0.0625, 0.125);
+        assert_ne!(playback.uv_rect().map(f32::to_bits), initial);
+
+        let mut oversized = EftSequencePlayback::from_atlas((11, 33), [20.0, 40.0]);
+        let [u0, v0, u1, v1] = oversized.uv_rect();
+        assert_eq!([u0, v0, u1], [0.0, -40.0 / 33.0, 20.0 / 11.0]);
+        assert!(v1.abs() < f32::EPSILON);
+        oversized.advance(0.125, 0.125);
+        assert_eq!(oversized.uv_rect(), [u0, v0, u1, 0.0]);
     }
 
     #[test]
@@ -16506,7 +16528,7 @@ mod tests {
                 [0, 0xbf9b_26ca, 0x3fe8_ba2f, 0],
             ),
         ] {
-            let mut playback = EftSequencePlayback::new_sequence_anim((11, 33), cell);
+            let mut playback = EftSequencePlayback::from_atlas((11, 33), cell);
             for expected in [first_tick, second_tick] {
                 playback.advance(0.125, 0.125);
                 assert_eq!(playback.uv_rect().map(f32::to_bits), expected);
@@ -16537,7 +16559,7 @@ mod tests {
                 sub_tex_height: cell[1],
                 ..Default::default()
             };
-            let mut playback = EftSequencePlayback::new_sequence_anim((11, 33), cell);
+            let mut playback = EftSequencePlayback::from_atlas((11, 33), cell);
             assert_eq!(playback.uv_rect().map(f32::to_bits), first);
             playback.advance(0.125, 0.125);
             assert_eq!(playback.uv_rect().map(f32::to_bits), next);
@@ -16594,7 +16616,7 @@ mod tests {
         instance.duration = 0.0;
         instance.task_clocks.clear();
         let object = &mut instance.objects[0];
-        object.sequence = EftSequencePlayback::new((width, height), atlas.cell_size);
+        object.sequence = EftSequencePlayback::from_atlas((width, height), atlas.cell_size);
         object.quad_capacity = strip_quad_count(spec);
         let entity = CoreEntity::create("strip-atlas".into(), false);
         let draw = capture_quad_mesh(&entity, object.quad_capacity);
