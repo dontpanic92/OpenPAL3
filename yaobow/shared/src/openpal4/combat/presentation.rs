@@ -427,7 +427,11 @@ struct CastLaunch {
     authored: Option<(String, String)>,
     targets: Vec<CombatantId>,
     fallback: Vec<(String, String)>,
+    first_launch_frames: BTreeMap<CombatantId, CastRootFrame>,
+    launched: bool,
 }
+
+type CastRootFrame = (Vec3, Vec3, EftRootPlacement);
 
 impl ActiveCast {
     fn finished(&self, actor: Option<&ActorVisual>, effects: &EftCombatPlayer) -> bool {
@@ -518,7 +522,7 @@ fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
     rotation
 }
 
-fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<(Vec3, Vec3, EftRootPlacement)> {
+fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame> {
     if bind.eq_ignore_ascii_case("hook_area") {
         // Native monster/role vtable +0x1c0 returns the middle formation position.
         let anchor = match actor.side {
@@ -2678,8 +2682,15 @@ impl CombatPresentation {
         id: EftActionId,
         caster: CombatantId,
         clip: &str,
-        launch: CastLaunch,
+        mut launch: CastLaunch,
     ) {
+        if let Some((_, bind)) = &launch.authored {
+            launch.first_launch_frames = launch
+                .targets
+                .iter()
+                .filter_map(|id| Some((*id, cast_root_placement(self.actors.get(id)?, bind)?)))
+                .collect();
+        }
         self.active_casts.push(ActiveCast {
             id,
             caster,
@@ -2695,28 +2706,37 @@ impl CombatPresentation {
         };
         let cast = &mut self.active_casts[index];
         let caster = cast.caster;
-        let Some(launch) = cast.launch.take() else {
+        let Some(mut launch) = cast.launch.take() else {
             return;
         };
+        let first_launch = !std::mem::replace(&mut launch.launched, true);
+        let mut first_launch_frames = std::mem::take(&mut launch.first_launch_frames);
         let mut failed = false;
         let mut live_targets = Vec::new();
         let area_live = if let Some((effect, bind)) = &launch.authored {
             let area_live = if bind.eq_ignore_ascii_case("hook_area") {
-                self.play_bound_eft(
+                self.play_authored_cast_root(
                     effect,
                     bind,
                     caster,
                     launch.targets.first().copied(),
-                    Some(EftActionOwner::Cast(id, None)),
+                    EftActionOwner::Cast(id, None),
+                    &mut first_launch_frames,
                 )
             } else {
                 for &target in &launch.targets {
-                    if self.play_bound_eft(
+                    if !self.actors.contains_key(&target)
+                        && !first_launch_frames.contains_key(&target)
+                    {
+                        continue;
+                    }
+                    if self.play_authored_cast_root(
                         effect,
                         bind,
                         caster,
                         Some(target),
-                        Some(EftActionOwner::Cast(id, Some(target))),
+                        EftActionOwner::Cast(id, Some(target)),
+                        &mut first_launch_frames,
                     ) {
                         live_targets.push(target);
                     } else {
@@ -2739,6 +2759,9 @@ impl CombatPresentation {
             })
         };
         self.active_casts[index].latched = failed || (!area_live && live_targets.is_empty());
+        if !first_launch {
+            return;
+        }
         for cue in &mut self.pending_hit_cues {
             if let Some((action, target)) = cue.cast_impact
                 && action == id
@@ -2846,6 +2869,35 @@ impl CombatPresentation {
         let id = EftActionId(self.next_eft_action_id);
         self.next_eft_action_id += 1;
         id
+    }
+
+    fn play_authored_cast_root(
+        &mut self,
+        effect_name: &str,
+        bind: &str,
+        caster: CombatantId,
+        target: Option<CombatantId>,
+        owner: EftActionOwner,
+        first_launch_frames: &mut BTreeMap<CombatantId, CastRootFrame>,
+    ) -> bool {
+        // Synchronous simulation can remove a target before its first animation cue.
+        if let Some(target) = target
+            && !self.actors.contains_key(&target)
+        {
+            let Some((anchor, facing, placement)) = first_launch_frames.remove(&target) else {
+                return false;
+            };
+            return self.eft_player.play_for_action(
+                owner,
+                effect_name,
+                anchor,
+                facing,
+                placement,
+                &self.scene,
+                &self.loader,
+            );
+        }
+        self.play_bound_eft(effect_name, bind, caster, target, Some(owner))
     }
 
     fn play_bound_eft(
@@ -6548,6 +6600,130 @@ mod tests {
             pres.pending_hit_cues.is_empty()
         }));
         assert_eq!(pres.popups[2].text, "-48");
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn first_cast_launch_keeps_the_replaced_targets_frame_and_owner() {
+        use super::super::catalog::{CombatMagicMeta, MonsterDefinition};
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            id: 101,
+            model: "101".into(),
+            ..Default::default()
+        };
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(def.id, def.clone());
+        catalog.magic_meta.insert(
+            1,
+            CombatMagicMeta {
+                target_ef: "H_401_X01_1".into(),
+                target_bind: "hook_ef_pos".into(),
+                ..Default::default()
+            },
+        );
+        let catalog = Rc::new(catalog);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            catalog.clone(),
+            (0..=2)
+                .map(|id| {
+                    let mut actor = Combatant::from_monster(id, id as usize, &def, 0.0);
+                    actor.hp = 100;
+                    actor.stats.max_hp = 100;
+                    actor
+                })
+                .collect(),
+            Default::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        let mut outgoing_frame = Transform::new();
+        outgoing_frame
+            .rotate_axis_angle_local(&Vec3::EAST, 0.31)
+            .set_position(&Vec3::new(27.0, 18.0, -93.0));
+        pres.actors[&1]
+            .entity
+            .transform()
+            .borrow_mut()
+            .set_matrix(*outgoing_frame.matrix());
+        sim.reserve_enemies.push_back(def.id);
+        let mut events = vec![CombatEvent::MagicCast {
+            caster: 0,
+            magic_id: 1,
+            mp_cost: 0,
+            targets: vec![1, 2],
+        }];
+        assert!(sim.apply_damage(1, 100, Some(0), &mut events));
+        let event_count = events.len() - 1;
+        events.insert(
+            1,
+            CombatEvent::CastTargetImpact {
+                target: 1,
+                event_count,
+            },
+        );
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            CombatEvent::ReserveEnemyEntered {
+                replaced_id: 1,
+                spawned_id: 3,
+                ..
+            }
+        )));
+        pres.on_events(&events, &sim, &catalog);
+        assert!(!pres.actors.contains_key(&1));
+        assert!(pres.actors.contains_key(&3));
+        pres.actors[&2]
+            .entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(-17.0, 8.0, -63.0));
+
+        let id = pres.active_casts[0].id;
+        pres.launch_cast(id);
+        let frames = pres.eft_player.cast_root_frames(id);
+        assert_eq!(frames.len(), 2);
+        outgoing_frame.set_position(&Vec3::new(27.0, 2.0, -93.0));
+        for (actual, expected) in frames[0]
+            .floats()
+            .iter()
+            .flatten()
+            .zip(outgoing_frame.matrix().floats().iter().flatten())
+        {
+            assert!((actual - expected).abs() < 1e-5);
+        }
+        assert_eq!(
+            [frames[1][0][3], frames[1][1][3], frames[1][2][3]],
+            [-17.0, 2.0, -63.0]
+        );
+        pres.launch_cast(id);
+        let frames = pres.eft_player.cast_root_frames(id);
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[2].floats(), frames[1].floats());
+        assert!(!pres.active_casts[0].latched);
+        assert!(
+            pres.pending_hit_cues
+                .iter()
+                .any(|cue| { cue.cast_impact == Some((id, 1)) && cue.delay_sec >= 0.55 })
+        );
+        pres.eft_player.update(0.2);
+        let targets: Vec<_> = pres
+            .eft_player
+            .pending_messages
+            .iter()
+            .filter_map(|(what, owner)| match owner {
+                Some(EftActionOwner::Cast(action, Some(target)))
+                    if *action == id && what == "ATK" =>
+                {
+                    Some(*target)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(targets, [1, 2, 2]);
     }
 
     #[test]

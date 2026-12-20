@@ -8722,6 +8722,14 @@ or current position. `hook_ef_pos` instead copies live target X/Z,
 writes Y=2 (`0x0052e116`), and copies the target's Euler rotation
 (`0x0052e1bd..0x0052e1c7`). Yaobow uses both position paths and
 snapshots the full rotation for `hook_ef_pos`.
+The original creates the target root before its impact can retire
+that actor (`0x0055902c`, `0x0055bac2`; knockout replacement
+`0x0057a490..0x0057a75a`). Since Yaobow resolves the knockout and
+reserve entry synchronously, the first launch can use the selected
+actor's pre-removal bind frame if the model is gone. It keeps the
+original target ID, never binds to the reserve, and uses live frames
+for actors still present. Repeat cues cannot reuse retired snapshots
+or release a pending impact ahead of its first root's cue.
 
 The stunt vtable also uses `0x00558a40` for completion. Basic attack,
 magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared
