@@ -10660,7 +10660,10 @@ The asset regression covers the missing descriptor on `104/J01`,
 independent slots 1–3 on `104/T02`, and two zero-time starts on `104/T04`.
 Failed replacement preserves the prior attachment; successful
 replacement or `efsN` detaches only its slot and allows the visual
-tail to drain without blocking the action. An attachment's `ENDACT`
+tail to drain without blocking the action. The asset regression also
+checks that replacing an active slot with `H_215` leaves the old
+attachment's age and frame intact when required-clump preparation
+fails. An attachment's `ENDACT`
 cannot stand in for cast completion. Numbered effects now use live
 markers from the selected clip's controller, not a separate countdown.
 The clip owns its marker queue and releases it on replacement. Attack

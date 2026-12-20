@@ -10996,10 +10996,41 @@ mod tests {
             assert!(!player.has_tag(effect));
         }
         assert_eq!(player.active_count(), 0);
-        assert!(
-            player.play_owner_managed_tagged("cursor", "OM03", origin, origin, &scene, &loader)
+        let action = EftActionId(7);
+        let slot = AmfEftSlot { action, index: 2 };
+        let register = |player: &mut EftCombatPlayer, effect, anchor| {
+            player.play_amf_attachment(
+                slot,
+                Some(action),
+                true,
+                effect,
+                anchor,
+                anchor,
+                EftRootPlacement::Facing,
+                &scene,
+                &loader,
+            )
+        };
+        assert!(register(&mut player, "OM03", origin));
+        player.update(0.1);
+        let tag = slot.tag();
+        let old_age = player.tag_age(&tag).unwrap();
+        let old_frame = player.tag_root_frame(&tag).unwrap();
+        let replacement_anchor = Vec3::new(40.0, 0.0, 10.0);
+        assert!(!register(&mut player, "H_215", replacement_anchor));
+        assert_eq!(player.active_count(), 1);
+        assert_eq!(player.tag_age(&tag), Some(old_age));
+        assert_eq!(
+            player.tag_root_frame(&tag).unwrap().floats(),
+            old_frame.floats()
         );
-        assert!(player.has_tag("cursor"));
+        assert!(register(&mut player, "OM03", replacement_anchor));
+        assert_eq!(player.tag_age(&tag), Some(0.0));
+        let new_frame = player.tag_root_frame(&tag).unwrap();
+        assert_eq!(
+            [new_frame[0][3], new_frame[1][3], new_frame[2][3]],
+            [40.0, 0.0, 10.0]
+        );
     }
 
     #[test]
