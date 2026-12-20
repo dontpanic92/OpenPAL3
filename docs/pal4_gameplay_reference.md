@@ -11484,6 +11484,10 @@ The label comparison is case-sensitive (`0x0040947a`); a miss supplies a
 null definition to the object factory and aborts preparation. Yaobow
 keeps the unresolved slot for task indexing but fails preparation there,
 without substituting the same-position definition or publishing drawables.
+The native parser enumerates only `Object` children of `ObjectList` and
+only `TASK` children of `TaskList` (first match at `0x005f5060`, subsequent
+same-tag sibling at `0x005f5110`). Other nodes do not allocate object
+slots or consume a position in the parallel task parameter list.
 Named and embedded playback both enforce these requirements. Combat
 checks the named root before caching the definition. A wrong-tag
 script does not register an active root or fall through to a casing

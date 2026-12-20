@@ -1104,6 +1104,7 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
         obj_list
             .children
             .iter()
+            .filter(|entry| entry.name == "Object")
             .map(|entry| {
                 let obj_id = prop_str(entry, "ObjectId");
                 oxn_objects
@@ -1126,7 +1127,11 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
         root.get_child_by_name("TaskParamList"),
     ) {
         let mut previous_timing = None;
-        for (t_node, p_node) in task_list.children.iter().zip(param_list.children.iter()) {
+        let task_entries = task_list
+            .children
+            .iter()
+            .filter(|entry| entry.name == "TASK");
+        for (t_node, p_node) in task_entries.zip(&param_list.children) {
             let Ok(obj_idx) = usize::try_from(prop_native_i32(t_node, "TaskId", 0)) else {
                 continue;
             };
@@ -2765,6 +2770,7 @@ mod tests {
                     "ObjectList",
                     vec![],
                     vec![
+                        node("object", vec![str_prop("ObjectId", "ignored")], vec![]),
                         node("Object", vec![str_prop("ObjectId", "cam")], vec![]),
                         node("Object", vec![str_prop("ObjectId", "mesh")], vec![]),
                     ],
@@ -2773,6 +2779,7 @@ mod tests {
                     "TaskList",
                     vec![],
                     vec![
+                        node("Task", vec![integer("TaskId", 1)], vec![]),
                         node("TASK", vec![integer("TaskId", 0)], vec![]),
                         node("TASK", vec![integer("TaskId", 0)], vec![]),
                         node("TASK", vec![integer("TaskId", 1)], vec![]),
@@ -2853,6 +2860,7 @@ mod tests {
         assert_eq!(eft.objects.len(), 2);
         assert!(matches!(eft.objects[0].kind, EftObjectKind::Camera(_)));
         assert!(matches!(eft.objects[1].kind, EftObjectKind::Clump(_)));
+        assert_eq!(eft.tasks[0].object_index, 0);
         assert!(matches!(
             eft.tasks[0].kind,
             EftTaskKind::Position {
@@ -3797,7 +3805,7 @@ mod tests {
             vec![float_prop("TaskId", -1.75)],
             vec![integer("TaskId", 2)],
         ]
-        .map(|properties| node("Task", properties, vec![]));
+        .map(|properties| node("TASK", properties, vec![]));
         let effect = node(
             "Effect",
             vec![],
@@ -3921,7 +3929,7 @@ mod tests {
         tasks.push(params("PositionTask", 0.75, authored));
         tasks.push(params("ShowobjTask", 1.75, (3, 5.0, 6.0)));
         let bindings = (0..tasks.len())
-            .map(|i| node("Task", vec![integer("TaskId", i32::from(i == 1))], vec![]))
+            .map(|i| node("TASK", vec![integer("TaskId", i32::from(i == 1))], vec![]))
             .collect();
         let bytes = encode(&[node(
             "Effect",
