@@ -1408,7 +1408,7 @@ impl Menu {
                 self.sword_skill_hidden = true;
                 return;
             } else {
-                self.feedback = "当前状态无法使用".into();
+                self.feedback = game.sword_skill_notice().to_owned();
             }
         }
         for (name, x, y, w, h) in [

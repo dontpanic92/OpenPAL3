@@ -663,8 +663,9 @@ for disabled tabs.
 PAL3 persists the flag and gates the Sword-menu skill button; PAL3A's native
 helper is a no-op. PAL3's button now handles the native scene/status gate and
 selects the native hidden Sword subpage when allowed. Native `wa002` plays on
-rejection and `wa001` on acceptance; downstream progression after that
-transition remains unimplemented.
+rejection and `wa001` on acceptance. The native notices are `Lang373`
+(`迷宫中不可使用`) in scene mode 2 and `Lang108` (`不可使用`) in Q14;
+downstream progression after that transition remains unimplemented.
 `SetBigMapElement` (125) now stores each world-map option and sets its runtime
 flag for every nonzero value in both titles. PAL3 has 38 entries; PAL3A has 16.
 Native saves retain only each option's low byte; the runtime flags are not

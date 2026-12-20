@@ -693,6 +693,16 @@ impl IPal3MenuStateImpl for Pal3MenuState {
         allowed
     }
 
+    fn sword_skill_notice(&self) -> &str {
+        if self.adventure_scene.get() {
+            "迷宫中不可使用"
+        } else if self.state.borrow().scene_name().is_some_and(|name| name.eq_ignore_ascii_case("Q14")) {
+            "不可使用"
+        } else {
+            ""
+        }
+    }
+
     fn controlled_role(&self) -> i32 {
         self.state.borrow().role_controlled()
     }

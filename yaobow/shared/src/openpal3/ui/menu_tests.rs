@@ -664,13 +664,15 @@ fn pal3_sword_skill_click_applies_native_scene_gate_and_hides_its_page() {
     click(&mut menu);
     assert!(art("ui/GameMainUI/Sword/SwordFrame.tga"));
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
-        UiCall::TextAt { s, .. } if s == "当前状态无法使用")));
+        UiCall::TextAt { s, .. } if s == "不可使用")));
     assert!(!menu.sword_skill_hidden);
     assert_eq!(native.game.inner::<Pal3MenuState>().take_menu_sounds(), ["wa002"]);
     native.state.borrow_mut().set_scene_name("M22".into(), "".into());
     native.game.inner::<Pal3MenuState>().set_earth_pearl_context(2, "M22", false);
     click(&mut menu);
     assert!(!menu.sword_skill_hidden);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TextAt { s, .. } if s == "迷宫中不可使用")));
     assert_eq!(native.game.inner::<Pal3MenuState>().take_menu_sounds(), ["wa002"]);
     native.game.inner::<Pal3MenuState>().set_earth_pearl_context(1, "M22", false);
     click(&mut menu);
