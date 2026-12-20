@@ -4424,7 +4424,7 @@ impl CombatPresentation {
             let active = self
                 .actors
                 .get(&actor_id)
-                .is_some_and(|a| !a.dead && !a.fled && a.entity.visible());
+                .is_some_and(|a| !a.dead && !a.fled);
             if !active {
                 self.eft_player.drain_tag(&boss_aura_tag(actor_id, idx));
             }
@@ -6652,6 +6652,15 @@ mod tests {
             assert_eq!(pres.eft_player.tag_age(tag), Some(16.0), "{tag}");
         }
         assert!(!pres.eft_player.has_blocking_effect());
+
+        let hidden_model = pres.actors[&0].entity.clone();
+        hidden_model.set_visible(false);
+        pres.prune_boss_aura_owners();
+        hidden_model.set_visible(true);
+        pres.sync_boss_auras(&sim);
+        for tag in &tags[..2] {
+            assert_eq!(pres.eft_player.tag_age(tag), Some(16.0), "{tag}");
+        }
 
         let registered = pres.eft_player.active_count();
         sim.combatants[0].hp = 0;

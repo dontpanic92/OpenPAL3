@@ -11396,6 +11396,8 @@ the three stored handles (`0x0052dc4c..0x0052dc68` → `0x00639b60`)
 in both originals, unlike the hard stops for status effects. Combat
 unregisters the aura immediately and lets the old tail drain at its last
 socket frame, even if a fresh aura is admitted before the tail expires.
+Model visibility alone does not release the stored handles: hiding and
+showing the model is not a new aura registration.
 Ordinary monster knockout reaches actor teardown in the hit callback
 with or without reserve entry (`0x0057a518..0x0057a520`, `0x0057a751`).
 Combat keeps the old aura when a simulation snapshot is already
