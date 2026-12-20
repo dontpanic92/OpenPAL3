@@ -9107,7 +9107,7 @@ the complete `M14/3` floating-platform controllers:
 
 - **`H_187` particle walls (`effect_particles.rs`, `world_effect.rs`):**
   `ParticleSpec` supports cylinder emission (`EmitAreaKind::Cylinder`),
-  additive blending (`BlendMode::Additive`), XZ velocity axis (`axis_xz`),
+  additive blending (`BlendMode::Additive`), camera-facing PTank quads,
   vertical gravity (`gravity`), `emit_gap >= 0`, and optional rotation/color
   keys. `WallHost` hosts the two continuous `H_187` emitters (`lz1`, `lz2`,
   `HY\spark2.dds`, `STORE=1`, `EFFECT_TIMES=-1`) with pre-allocated billboard
@@ -14826,6 +14826,15 @@ when rounding the ratio too early, and 132 instead of 133 when rounding
 the product too early. Combat quad and overlay publication now share
 those rounding boundaries. The shipped mode 1 facing adapters are
 described below.
+
+`Attr_Prt_Axis_XZ` is stored at emitter `+0x90` (`0x6130d2..0x6130fe`,
+`0x6443b7`). In both owned builds, the point-mode initializer reads it
+when constructing per-particle geometry (`0x645568`, `0x645588`);
+the PTank initializer and draw callback (`0x6453c0`, `0x6465a0`) do not.
+The bounded `H_187` emitters `lz2` and `lz2.1` author this flag but use
+PTank. Their quads now remain in the camera plane instead of locking
+to world up. The shipped wall fixture checks both meshes with a
+pitched camera.
 
 ### Shipped point-mode particle orientation flags
 

@@ -3119,9 +3119,6 @@ pub(super) mod tests {
         assert!(definition.particles.iter().all(|p| {
             p.emitter_shape == EmitterShape::Cylinder && p.additive && p.emit_gap == 0.
         }));
-        assert!(definition.particles[0].axis_xz);
-        assert!(definition.particles[1].axis_xz);
-        assert!(!definition.particles[2].axis_xz);
         assert_eq!(definition.particles[0].gravity, -60.);
         assert_eq!(definition.particles[1].gravity, -60.);
         assert_eq!(definition.particles[2].gravity, -250.);
@@ -3239,6 +3236,19 @@ pub(super) mod tests {
                         && !slot.runtime.particles().is_empty()
                 })
         );
+        let pitched_up = Vec3::new(0., 0.6, 0.8);
+        effect.publish_particle_meshes(&owner, &FieldEffectView::unclipped(Vec3::EAST, pitched_up));
+        // lz2 and lz2.1 author Axis_XZ, but both still use the PTank camera plane.
+        for mesh in &factory.0.borrow()[..2] {
+            let vertices = mesh.0.borrow();
+            let corner = vertices.position(0).unwrap();
+            let a = Vec3::sub(&vertices.position(1).unwrap(), &corner);
+            let b = Vec3::sub(&vertices.position(2).unwrap(), &corner);
+            assert!(a.z.abs().max(b.z.abs()) > 1e-3);
+            for edge in [a, b] {
+                assert!((edge.y * pitched_up.z - edge.z * pitched_up.y).abs() < 1e-4);
+            }
+        }
         effect.publish_particle_meshes(&owner, &FieldEffectView::unclipped(cut_right, Vec3::UP));
         let captured = factory.0.borrow()[2].0.borrow().clone();
         let mut expected = captured.clone();
