@@ -1364,6 +1364,9 @@ impl CombatPresentation {
                     }
                 }
                 CombatEvent::TurnReady { .. } => {
+                    // An ATB tick can contain several turns in one event batch.
+                    last_eft_action = None;
+                    last_action_hit_delay = 0.0;
                     // Original PAL4 `StaticActionSequence` (`pal4_dump.exe` `0x54cd8d..0x54cdfc`):
                     // unprojects virtual 800x600 UI point `(750.0, 110.0)` at depth `300.1`
                     // and plays one-shot non-blocking `jdg.eft`.
@@ -7162,7 +7165,20 @@ mod tests {
         assert_eq!(pres.popups.len(), 2);
 
         sim.combatant_mut(2).unwrap().statuses.clear();
-        pres.on_events(&[expired(2, 7447)], &sim, &catalog);
+        pres.on_events(
+            &[
+                CombatEvent::MagicCast {
+                    caster: 0,
+                    magic_id: 1,
+                    mp_cost: 0,
+                    targets: vec![1],
+                },
+                CombatEvent::TurnReady { actor: 2 },
+                expired(2, 7447),
+            ],
+            &sim,
+            &catalog,
+        );
         assert!(!pres.eft_player.has_tag(&new));
     }
 
