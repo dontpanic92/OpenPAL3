@@ -18,7 +18,7 @@ pub struct Pal3StatusRenderer {
     atlas: ComRc<IPal3UiAtlas>,
     sprites: ComRc<ISpriteService>,
     background: Option<ComRc<ISprite>>,
-    game_over: Option<ComRc<ISprite>>,
+    game_over: RefCell<Option<ComRc<ISprite>>>,
     game_over_elapsed: Cell<Option<f32>>,
     hp: Option<ComRc<ISprite>>,
     mp: Option<ComRc<ISprite>>,
@@ -54,7 +54,7 @@ impl Pal3StatusRenderer {
             atlas,
             sprites: sprites.clone(),
             background: sprites.load_sprite(&format!("{face}bk.tga")),
-            game_over: sprites.load_sprite("/basedata/basedata/ui/GameOver/di.tga"),
+            game_over: RefCell::new(None),
             game_over_elapsed: Cell::new(None),
             hp: sprites.load_sprite(&format!("{face}mp.tga")),
             mp: sprites.load_sprite(&format!("{face}hp.tga")),
@@ -98,7 +98,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             ui.fill_rect(
                 0., 0., lw as f32, lh as f32, 243. / 255., 245. / 255., 253. / 255., alpha,
             );
-            if let Some(sprite) = &self.game_over {
+            if let Some(sprite) = self.game_over.borrow().as_ref() {
                 let x = ((lw - 256.) * 0.5) as f32;
                 ui.image_rect_tinted(
                     sprite.com_id(), x, 0., x + 256., lh as f32,
@@ -316,6 +316,10 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         if open {
             self.set_menu_open(false);
             self.game_over_elapsed.set(Some(0.));
+            if self.game_over.borrow().is_none() {
+                *self.game_over.borrow_mut() =
+                    self.sprites.load_sprite("/basedata/basedata/ui/GameOver/di.tga");
+            }
         } else {
             self.game_over_elapsed.set(None);
         }
