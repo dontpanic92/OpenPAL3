@@ -872,11 +872,17 @@ pub enum CombatEvent {
         caster: CombatantId,
         magic_id: i32,
         mp_cost: i32,
+        targets: Vec<CombatantId>,
+    },
+    MagicMissed {
+        caster: CombatantId,
+        target: CombatantId,
     },
     StuntUsed {
         caster: CombatantId,
         stunt_id: i32,
         rage_cost: i32,
+        targets: Vec<CombatantId>,
     },
     ItemUsed {
         actor: CombatantId,

@@ -140,7 +140,7 @@ pub(super) struct EftActionId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EftActionOwner {
-    Cast(EftActionId),
+    Cast(EftActionId, Option<super::state::CombatantId>),
     Attachment(EftActionId),
 }
 
@@ -944,7 +944,7 @@ impl EftCombatPlayer {
 
     pub(super) fn play_for_action(
         &mut self,
-        action: EftActionId,
+        owner: EftActionOwner,
         effect_name: &str,
         anchor_pos: Vec3,
         target_pos: Vec3,
@@ -954,7 +954,7 @@ impl EftCombatPlayer {
         if !self.play(effect_name, anchor_pos, target_pos, scene, loader) {
             return false;
         }
-        self.active.last_mut().unwrap().action = Some(EftActionOwner::Cast(action));
+        self.active.last_mut().unwrap().action = Some(owner);
         true
     }
 
@@ -2009,7 +2009,7 @@ impl EftCombatPlayer {
 
         for idx in finished_indices.into_iter().rev() {
             let inst = self.active.remove(idx);
-            if let Some(EftActionOwner::Cast(action)) = inst.action {
+            if let Some(EftActionOwner::Cast(action, _)) = inst.action {
                 self.completed_casts.push(action);
             }
             self.release_instance(inst);
@@ -2128,9 +2128,9 @@ impl EftCombatPlayer {
 
     /// Cast roots use action-level completion instead of blocking independently.
     pub fn has_blocking_effect(&self) -> bool {
-        self.active
-            .iter()
-            .any(|inst| !inst.non_blocking && !matches!(inst.action, Some(EftActionOwner::Cast(_))))
+        self.active.iter().any(|inst| {
+            !inst.non_blocking && !matches!(inst.action, Some(EftActionOwner::Cast(..)))
+        })
     }
 
     fn acquire_clump(
@@ -3324,7 +3324,7 @@ fn update_instance(
             }
             EftTaskKind::Message { what } => {
                 if just_started && !what.is_empty() {
-                    if let Some(EftActionOwner::Cast(action)) = inst.action
+                    if let Some(EftActionOwner::Cast(action, _)) = inst.action
                         && what.eq_ignore_ascii_case("ENDACT")
                     {
                         out.completed_casts.push(action);
@@ -6942,13 +6942,13 @@ mod tests {
         player.pending_messages.clear();
         restart_instance(&mut player.active[0]);
         let action = EftActionId(17);
-        player.active[0].action = Some(EftActionOwner::Cast(action));
+        player.active[0].action = Some(EftActionOwner::Cast(action, None));
         player.update(0.9);
         assert_eq!(
             player.pending_messages,
             [
-                ("ATK".into(), Some(EftActionOwner::Cast(action))),
-                ("ENDACT".into(), Some(EftActionOwner::Cast(action)))
+                ("ATK".into(), Some(EftActionOwner::Cast(action, None))),
+                ("ENDACT".into(), Some(EftActionOwner::Cast(action, None)))
             ]
         );
         assert!(!player.has_blocking_effect());
@@ -6969,7 +6969,7 @@ mod tests {
         assert!(player.completed_casts.is_empty());
 
         player.pending_messages.clear();
-        player.active[0].action = Some(EftActionOwner::Cast(action));
+        player.active[0].action = Some(EftActionOwner::Cast(action, None));
         player.active[0].tag = None;
         for _ in 0..4 {
             player.update(0.1);

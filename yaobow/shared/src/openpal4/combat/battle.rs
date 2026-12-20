@@ -2071,6 +2071,7 @@ impl BattleSimulation {
             caster: caster_id,
             magic_id,
             mp_cost: magic.consumed_mp,
+            targets: self.cast_root_targets(caster_id, target, magic.target),
         });
 
         let mut targets = self.action_targets(caster_id, target);
@@ -2109,15 +2110,9 @@ impl BattleSimulation {
                     &mut self.rng,
                 )
             {
-                events.push(CombatEvent::AttackPerformed {
-                    attacker: caster_id,
+                events.push(CombatEvent::MagicMissed {
+                    caster: caster_id,
                     target: tid,
-                    protected_by: None,
-                    hit: false,
-                    blocked: false,
-                    crit: false,
-                    damage: 0,
-                    reflect_damage: 0,
                 });
                 continue;
             }
@@ -2185,6 +2180,7 @@ impl BattleSimulation {
             caster: caster_id,
             stunt_id,
             rage_cost: stunt.consumed_rage,
+            targets: self.cast_root_targets(caster_id, target, stunt.target),
         });
 
         let mut targets = self.action_targets(caster_id, target);
@@ -2316,6 +2312,27 @@ impl BattleSimulation {
             CombatTarget::AllAllies => ActionTargets::group(side),
             CombatTarget::SelfOnly => ActionTargets::Single(Some(actor_id)),
         }
+    }
+
+    fn cast_root_targets(
+        &self,
+        caster: CombatantId,
+        target: CombatTarget,
+        target_kind: i32,
+    ) -> Vec<CombatantId> {
+        if let CombatTarget::Single(id) = target {
+            return self
+                .combatant(id)
+                .filter(|actor| !actor.fled && (actor.alive() || target_kind == 5))
+                .map(|actor| vec![actor.id])
+                .unwrap_or_default();
+        }
+        let mut targets = self.action_targets(caster, target);
+        let mut ids = Vec::new();
+        while let Some(id) = targets.next(self) {
+            ids.push(id);
+        }
+        ids
     }
 
     /// Delegates to the full 30-function PAL4 skill engine in `skills.rs`.
@@ -4361,16 +4378,18 @@ mod tests {
         events.clear();
         sim.resolve_magic(0, 902, CombatTarget::Single(1), &mut events)
             .unwrap();
+        assert!(matches!(
+            events.first(),
+            Some(CombatEvent::MagicCast { targets, .. }) if targets == &[1]
+        ));
         assert_eq!(sim.combatant(1).unwrap().hp, 490);
         assert_eq!(sim.combatant(1).unwrap().mp, 105);
         assert_eq!(sim.combatant(0).unwrap().hp, 485);
         assert!(events.iter().any(|e| matches!(
             e,
-            CombatEvent::AttackPerformed {
-                attacker: 0,
+            CombatEvent::MagicMissed {
+                caster: 0,
                 target: 1,
-                hit: false,
-                ..
             }
         )));
 

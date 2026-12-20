@@ -8668,9 +8668,7 @@ Yaobow queues the root candidates on cast entry and starts them from
 the live AMF cue or the owning numbered attachment's `ATK`. A replaced
 clip cannot deliver its queued animation cue. If no root starts, the
 matching pending hits are released at that cue. The host currently
-consumes the launch once, keeps its timeout for missing impact cues,
-and routes primary `ATK` to the cast's pending hits as a group; native
-repeat-launch and per-target root registration are not yet modeled.
+consumes the launch once and keeps its timeout for missing impact cues.
 
 The shipped primary cast inputs are `TARGET_EF` and `TARGET_BIND`,
 not `EFFECT`: the native magic launch reads the pair at `+0x78/+0x88`
@@ -8678,10 +8676,15 @@ and stunt at `+0xb0/+0xc0` in both area and per-target branches.
 The local database has 126 populated magic pairs (31 `hook_area`,
 95 `hook_ef_pos`) and 121 stunt pairs (16 `hook_area`, 105
 `hook_ef_pos`). `EFFECT` is empty in all 143 magic and 218 stunt rows.
-Yaobow still plays the `TARGET_EF` from HP events rather than
-registering it as the primary root; fixing that requires carrying
-the selected target independently of HP events, including misses
-and non-damaging actions.
+Yaobow carries the selected roster independently of HP changes and
+registers one area root or a separate root per selected actor. An
+area root's `ATK` releases that cast's queued impacts; a per-target
+root releases only its target's. A magic miss no longer starts a
+physical lunge that would interrupt the cast. The simulation still
+resolves gameplay synchronously; the presentation uses a snapshot of
+the launch roster rather than re-running the native live iterator.
+Area anchor selection, repeat launch, and callback timing for healing
+and status presentation remain open.
 
 The stunt vtable also uses `0x00558a40` for completion. Basic attack,
 magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared
