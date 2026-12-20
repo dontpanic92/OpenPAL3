@@ -2051,6 +2051,27 @@ impl ObjectSwitch {
         self.remaining != 0 && self.phase == SwitchPhase::Idle
     }
 
+    fn can_touch(
+        &self,
+        entry: &GobEntry,
+        entity: &ComRc<IEntity>,
+        player_height: Option<(f32, f32)>,
+    ) -> bool {
+        if entry.active == 0 || !entity.enabled() || !entity.visible() || !self.available() {
+            return false;
+        }
+        let height_limited = entry
+            .get_property(Fixed::HEIGHT_LIMIT)
+            .and_then(GobProperty::value_i32)
+            .unwrap_or(0)
+            != 0;
+        !height_limited
+            || player_height.is_none_or(|(player_y, tolerance)| {
+                let object_y = entity.world_transform().position().y;
+                object_y > player_y - tolerance && object_y < player_y + tolerance
+            })
+    }
+
     fn start(&mut self) -> Option<()> {
         if !self.available() {
             return None;
@@ -2302,32 +2323,28 @@ impl Pal4VmContext {
     }
 
     pub(crate) fn start_object_switch(&mut self, entity: &ComRc<IEntity>) -> Option<()> {
+        let leader = self.session_handle().borrow().state().leader();
+        let player_height = {
+            let scene = self.scene.borrow();
+            (
+                scene.get_player(leader).world_transform().position().y,
+                scene.player_interaction_diameters[leader],
+            )
+        };
+        self.admit_object_switch(entity, Some(player_height))
+    }
+
+    fn admit_object_switch(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        player_height: Option<(f32, f32)>,
+    ) -> Option<()> {
         let component = object_component(entity)?;
         let component = component.inner::<Pal4ObjectComponent>();
         let switch = component.switch.as_ref()?;
         let mut switch = switch.borrow_mut();
-        if component.entry().active == 0
-            || !entity.enabled()
-            || !entity.visible()
-            || !switch.available()
-        {
+        if !switch.can_touch(component.entry(), entity, player_height) {
             return None;
-        }
-        let height_limited = component
-            .entry()
-            .get_property(Fixed::HEIGHT_LIMIT)
-            .and_then(GobProperty::value_i32)
-            .unwrap_or(0)
-            != 0;
-        if height_limited {
-            let leader = self.session_handle().borrow().state().leader();
-            let scene = self.scene.borrow();
-            let player_y = scene.get_player(leader).world_transform().position().y;
-            let object_y = entity.world_transform().position().y;
-            let tolerance = scene.player_interaction_diameters[leader];
-            if !(object_y > player_y - tolerance && object_y < player_y + tolerance) {
-                return None;
-            }
         }
         let module = self.scene.borrow().module.clone()?;
         if !module
@@ -2438,6 +2455,9 @@ impl Pal4VmContext {
             return false;
         };
         let component = component.inner::<Pal4ObjectComponent>();
+        if component.switch.is_some() {
+            return self.admit_object_switch(&entity, None).is_some();
+        }
         if component.item_activation.is_some() {
             return self.start_item_activation(&entity);
         }

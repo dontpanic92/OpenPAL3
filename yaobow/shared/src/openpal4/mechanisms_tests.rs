@@ -1538,6 +1538,7 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
     let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
     let vfs = packfs::init_virtual_fs(&root, None);
     let mut found = 0;
+    let mut height_limited = 0;
     for block in ["2", "3", "4", "5", "8", "10a", "10b", "10c", "11a", "11b"] {
         let bytes = vfs
             .read_to_end(&format!("/gamedata/scenedata/M07/{block}/GameObjs.gob"))
@@ -1617,12 +1618,21 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
                 .and_then(GobProperty::value_i32)
                 == Some(1)
             {
+                height_limited += 1;
                 entity
                     .transform()
                     .borrow_mut()
                     .set_position(&Vec3::new(0., 100., 0.));
                 entity.update_world_transform(&Transform::new());
                 assert!(scene.test_interaction(input(), 0).is_none());
+                let switch = component
+                    .inner::<Pal4ObjectComponent>()
+                    .switch
+                    .as_ref()
+                    .unwrap()
+                    .borrow();
+                assert!(!switch.can_touch(entry, &entity, Some((0., 80.))));
+                assert!(switch.can_touch(entry, &entity, None));
                 entity
                     .transform()
                     .borrow_mut()
@@ -1635,6 +1645,14 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
             let component = component.inner::<Pal4ObjectComponent>();
             component.switch.as_ref().unwrap().borrow_mut().start();
             assert!(scene.test_interaction(input(), 0).is_none());
+            assert!(
+                !component
+                    .switch
+                    .as_ref()
+                    .unwrap()
+                    .borrow()
+                    .can_touch(entry, &entity, None)
+            );
             assert!(scene.reset_object(&entity.name()));
             for _ in 0..2 {
                 assert!(
@@ -1650,6 +1668,7 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
         }
     }
     assert_eq!(found, 14);
+    assert!(height_limited > 0);
 }
 
 #[test]

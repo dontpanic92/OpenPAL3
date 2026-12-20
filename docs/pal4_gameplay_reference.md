@@ -3955,8 +3955,12 @@ partially execute a key program.
 
 Hidden/disabled/exhausted keys are ineligible. Physical input applies the
 existing nearest-object distance and height checks; named interaction
-bypasses distance but preserves height eligibility. Delay/cursor progression
-uses the simulation gate; armatures retain the existing engine animation
+bypasses distance but preserves height eligibility. `giGOMTouch` resolves
+the object and invokes its touch virtual at `0x005d3f10`. The machine touch
+handler at `0x005a1400` does not use the caller position, so scripted touches
+of supported keys bypass both distance and height. They still admit the same
+one-shot program and queue its callback only when task 2 starts.
+Delay/cursor progression uses the simulation gate; armatures retain the existing engine animation
 clock. Reset cancels a pending link without recharging the consumed key or
 rewinding an already-activated door. Scene replacement discards pending
 non-stored key programs. Native store flags still govern door persistence:
@@ -3964,9 +3968,8 @@ the M07/2 `door02` and `door03` motions are non-stored and reset on reload.
 
 This does not implement stored switch cursors, inventory-conditioned
 activators, task 15 controllers, arbitrary compound/parallel script tasks,
-platforms/riding, or script-driven `giGOMTouch` activation of keys. Direct
-`giGOMTouch` and the supported task 17 links currently activate movement
-programs; key scripts enter through the idle player/agent interaction path.
+or platforms/riding. The supported key programs still require a supported
+movement target for their outgoing task 17 link.
 
 Validation: 66 PAL4 tests pass with original assets, including all 14 key
 records, linked movement targets and animation assets, physical eligibility,
