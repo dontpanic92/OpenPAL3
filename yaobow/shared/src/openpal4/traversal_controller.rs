@@ -345,6 +345,18 @@ impl TraversalController {
         self.progress.camera = Some(orbit);
     }
 
+    pub(super) fn finish_camera_playback(&mut self) {
+        if let Some((_, duration)) = self.camera_spec
+            && let Some(tasks) = &mut self.progress.tasks
+            && tasks[3].phase == TaskPhase::Running
+        {
+            let task = &mut tasks[3];
+            task.elapsed = duration;
+            task.finished_at = task.clock;
+            task.phase = TaskPhase::Finished;
+        }
+    }
+
     pub fn sound_ready(&self) -> bool {
         self.progress.tasks.as_ref().is_some_and(|tasks| {
             if self.sound_looping {
@@ -667,6 +679,26 @@ mod tests {
 
     fn tick(controller: &mut TraversalController, entity: &ComRc<IEntity>) -> Vec<u8> {
         tick_with(controller, entity, false)
+    }
+
+    #[test]
+    fn clearing_camera_playback_finishes_only_the_camera_child() {
+        let (mut controller, entity) = fixture();
+        assert!(controller.start());
+        assert!((0..32).any(|_| tick(&mut controller, &entity).contains(&3)));
+        assert!(controller.camera_running());
+        controller.finish_camera_playback();
+        assert!(!controller.camera_running());
+        assert!(controller.running());
+        assert!(controller.input.get());
+        let snapshot = controller.snapshot(&entity, true);
+        let (mut restored, restored_entity) = fixture();
+        assert!(restored.restore(&restored_entity, snapshot));
+        let events: Vec<_> = (0..32)
+            .flat_map(|_| tick(&mut restored, &restored_entity))
+            .collect();
+        assert_eq!(events, [4, 5, 6]);
+        assert!(!restored.input.get());
     }
 
     fn exercise(mut controller: TraversalController, entity: ComRc<IEntity>) {

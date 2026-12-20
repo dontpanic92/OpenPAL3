@@ -6036,6 +6036,14 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   (`0x005e3ae5`), even if it completes immediately. The continuation
   uses the sync argument's low byte (`0x007dbc50`–`0x007dbc58`)
   and waits when that byte is nonzero (`0x007dbd00`–`0x007dbd12`).
+- **`giCameraPrepare(string)` (`0x005e3950`):** clears active and queued
+  playback before opening the requested file (`0x005e3952`–`0x005e3961`),
+  without seeking or applying a new pose. An open failure returns `0`
+  and leaves the previous named records available; an open success
+  clears and replaces the catalog (`0x00524faf`–`0x00524fc3`). A mechanism
+  waiting on camera playback observes the cleared queue and proceeds
+  through the normal task-11 completion path (`0x0059337e`–`0x005933d0`);
+  preparing a camera does not cancel its enclosing mechanism group.
 
 
 Final-release live checks pass all four original M08 programs with20

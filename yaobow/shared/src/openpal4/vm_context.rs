@@ -1840,6 +1840,7 @@ impl Pal4VmContext {
     }
 
     pub fn prepare_camera(&mut self, name: &str) -> anyhow::Result<()> {
+        self.clear_camera_playback();
         let data = self.loader.load_camera_data(
             name,
             self.session.borrow().state().scene_name(),
@@ -2319,6 +2320,28 @@ impl Pal4VmContext {
         self.camera_run_queue.clear();
         self.camera_run_generation = self.camera_run_generation.wrapping_add(1);
         self.camera_run = run;
+    }
+
+    fn clear_camera_playback(&mut self) {
+        let previous = self.camera_run_generation;
+        self.camera_run_queue.clear();
+        self.camera_run_generation = previous.wrapping_add(1);
+        self.camera_run = None;
+        // Let the owning mechanism see normal camera completion on its next tick.
+        if let Some(task) = &mut self.object_camera
+            && task.generation == Some(previous)
+        {
+            task.generation = Some(self.camera_run_generation);
+        }
+        if let Some(run) = &self.traversal_controller
+            && let Some(component) = super::scene::object_component(&run.owner)
+            && let Some(controller) = &component
+                .inner::<super::object_component::Pal4ObjectComponent>()
+                .traversal
+        {
+            controller.borrow_mut().finish_camera_playback();
+            self.persist_traversal_controller(&run.owner);
+        }
     }
 
     pub fn start_camera_circle(&mut self) -> bool {
@@ -3151,7 +3174,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn missing_named_camera_preserves_the_active_shot() {
+    fn named_camera_lookup_and_prepare_have_distinct_cancellation_rules() {
         use super::*;
         use crate::openpal4::platforms::tests::UnrenderedFactory;
         use radiance::{
@@ -3214,6 +3237,22 @@ mod tests {
         let generation = ctx.camera_run_generation();
         assert_eq!(ctx.start_camera_run("missing"), None);
         assert!(ctx.camera_generation_running(generation));
+
+        assert!(ctx.prepare_camera("missing").is_err());
+        assert!(!ctx.camera_generation_running(generation));
+        assert_eq!(ctx.start_camera_run(&name), Some(true));
+
+        let generation = ctx.camera_run_generation();
+        ctx.camera_run_queue.push_back(name.clone());
+        let pose = *ctx.camera_transform().unwrap().matrix();
+        ctx.prepare_camera("restoreMode5").unwrap();
+        assert!(!ctx.camera_generation_running(generation));
+        assert!(ctx.camera_run_queue.is_empty());
+        assert_eq!(
+            ctx.camera_transform().unwrap().matrix().floats(),
+            pose.floats()
+        );
+        assert_eq!(ctx.start_camera_run(&name), None);
     }
 
     #[test]
