@@ -8834,6 +8834,22 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   accumulator, then truncates (`0x00426576`–`0x00426592`). Thus 10% of
   200 max HP removes 19 HP, and an admitted zero-percent hit still removes
   one HP.
+  **Remaining field feedback gap:** Retail also creates a `RoleHpDec` bitmap
+  number for each admitted damage tick. It skips both HP mutation and the
+  label if the role's HP is already at or below 1. The `"%d"` label formats
+  the negated computed damage, not the actual HP lost after the clamp
+  (`0x00426561`–`0x004265b8`, `0x004266a6`–`0x004266d2`). Its screen
+  anchor is captured at impact by projecting the actor's position with
+  its cached clump Y bound (`+0xf4`) and 20 world units added
+  (`0x004265b8`–`0x004266e3`).
+  The widget is owned by the hit actor (`0x00426722`–`0x00426732`).
+  An isolated execution of the label updater (`0x004270a0`) and finish
+  predicate (`0x004c23c0`) confirmed 80 UI units/second upward, a brief
+  right/left offset at 5 units/second in each direction, and retirement at
+  0.5 seconds, not the combat popup's normal fade. At 1/16-second steps,
+  offsets at 0.125 and 0.25 seconds were respectively `(+0.625, -10)`
+  and `(0, -20)`, with full opacity at all pre-expiry steps. OpenPAL4
+  currently changes field HP without drawing this label.
   An active damage-over-time effect rejects a new one without refreshing its
   clocks or applying another initial hit (`0x004262c0`). The update checks
   expiry first, including exact equality, then submits at most one periodic
