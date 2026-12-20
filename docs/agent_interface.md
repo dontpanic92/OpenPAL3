@@ -704,7 +704,9 @@ Appraisal remains opcode 104/mode 8.
 PAL3 mode 9 and opcode 105 enter the KillFlyer UI: shipped `Kill`, `Kill_pa`,
 and `Flyer_gold` artwork are wired, with the native start control and three
 initial fly positions. Opcode 105 waits for screen exit; Escape is a host exit
-fallback. Full fly movement/scoring is not implemented.
+fallback. Initial fly speed, gold/normal score ranges, hit artwork, and
+fall-to-score behavior are wired; exact target selection and full settlement
+remain open.
 PAL3 mode 14 is the native loading screen: it now keeps the shipped loading
 artwork visible at zero progress, alternates its fairy every 0.3 seconds, and
 clears when another `SwitchRS` mode is requested. PAL3 mode 1 is the native

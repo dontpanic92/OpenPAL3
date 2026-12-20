@@ -7,6 +7,7 @@ use radiance_scripting::comdef::services::{IInputService, ISprite, ISpriteServic
 use super::{
     canvas::{Canvas, Pointer},
     loading::LoadingScreen,
+    kill_flyer::KillFlyer,
     menu::{Menu, description_lines, resource_fraction},
     save_load::BrowserKeys,
 };
@@ -26,7 +27,9 @@ pub struct Pal3StatusRenderer {
     faces: [Option<ComRc<ISprite>>; 15],
     menu: RefCell<Menu>,
     loading: RefCell<LoadingScreen>,
-    kill_flyer: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>)>>,
+    kill_flyer: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>)>>,
+    kill_flyer_state: RefCell<KillFlyer>,
+    kill_flyer_started: Cell<bool>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
     menu_page: Cell<Option<i32>>,
@@ -70,6 +73,8 @@ impl Pal3StatusRenderer {
             menu: RefCell::new(Menu::default()),
             loading: RefCell::new(LoadingScreen::new(&sprites)),
             kill_flyer: RefCell::new(None),
+            kill_flyer_state: RefCell::new(KillFlyer::default()),
+            kill_flyer_started: Cell::new(false),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
             menu_page: Cell::new(None),
@@ -86,21 +91,43 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         let mut cache = self.kill_flyer.borrow_mut();
         if cache.is_none() {
             let load = |name| self.sprites.load_sprite(&format!("/basedata/basedata/SubGame/KillFlyer/{name}.tga"));
-            if let (Some(kill), Some(pressed), Some(gold)) = (load("Kill"), load("Kill_pa"), load("Flyer_gold")) {
-                *cache = Some((kill, pressed, gold));
+            if let (Some(kill), Some(pressed), Some(gold), Some(normal), Some(die)) =
+                (load("Kill"), load("Kill_pa"), load("Flyer_gold"), load("Flyer_nor"), load("FlyerDie")) {
+                *cache = Some((kill, pressed, gold, normal, die));
+                let mut random = rand::thread_rng();
+                use rand::Rng;
+                self.kill_flyer_state.borrow_mut().reset(&mut |limit| random.gen_range(0..limit));
             }
         }
-        let Some((kill, pressed, gold)) = cache.as_ref() else { return false };
+        let Some((kill, pressed, gold, normal, die)) = cache.as_ref() else { return false };
         let x = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let y = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
         let over = (0. .. 64.).contains(&x) && (0. .. 58.).contains(&y);
         c.fill([0., 0., 800., 600.], [0., 0., 0., 1.]);
+        let mut state = self.kill_flyer_state.borrow_mut();
+        if !started && self.kill_flyer_started.replace(false) {
+            let mut random = rand::thread_rng();
+            use rand::Rng;
+            state.reset(&mut |limit| random.gen_range(0..limit));
+        }
         if !started {
             c.sprite(Some(if over { pressed } else { kill }), [0., 0., 64., 58.]);
-            for _ in 0..3 { c.sprite(Some(gold), [384., 284., 416., 316.]); }
+            for fly in &state.flies {
+                c.sprite(Some(if fly.gold { gold } else { normal }), [fly.x as f64 - 16., fly.y as f64 - 16., fly.x as f64 + 16., fly.y as f64 + 16.]);
+            }
             return over && ui.mouse_clicked(0);
         }
-        for _ in 0..3 { c.sprite(Some(gold), [384., 284., 416., 316.]); }
+        self.kill_flyer_started.set(true);
+        let mut random = rand::thread_rng();
+        use rand::Rng;
+        state.step(&mut |limit| random.gen_range(0..limit));
+        if ui.mouse_clicked(0) { state.click(x as f32, y as f32); }
+        for fly in &state.flies {
+            if fly.gone { continue; }
+            c.sprite(Some(if fly.hit { die } else if fly.gold { gold } else { normal }),
+                [fly.x as f64 - 16., fly.y as f64 - 16., fly.x as f64 + 16., fly.y as f64 + 16.]);
+        }
+        c.text(300., 158., 24., [1., 1., 1., 1.], &format!("{} / {}", state.hits, state.score));
         false
     }
 
