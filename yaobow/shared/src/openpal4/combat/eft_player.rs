@@ -3035,19 +3035,26 @@ fn update_instance(
                         continue;
                     }
                 }
+                let kind = &inst.effect.objects[task.object_index].kind;
+                let start_from_position = !is_scale && matches!(kind, EftObjectKind::Particle(_));
                 let current = if is_scale {
                     &mut obj_rt.cur_scale
                 } else {
                     &mut obj_rt.cur_rot
                 };
                 if just_started {
+                    // The native particle Rotate getter reads translation; its setter writes angles.
+                    let start: &Vec3 = if start_from_position {
+                        &obj_rt.cur_pos
+                    } else {
+                        current
+                    };
                     clock.vector = Some(EftVectorTaskState::new(
                         &params,
-                        current,
+                        start,
                         out.task_random_seed,
                     ));
                 } else if active_window {
-                    let kind = &inst.effect.objects[task.object_index].kind;
                     let is_clump = matches!(kind, EftObjectKind::Clump(_));
                     let planar_scale = is_scale
                         && matches!(
@@ -10772,6 +10779,47 @@ mod tests {
         restart_instance(&mut player.active[0]);
         assert_eq!(player.active[0].objects[0].cur_rot.y, 10.0);
         assert!(player.active[0].task_clocks[0].vector.is_none());
+    }
+
+    #[test]
+    fn eft_particle_rotation_reads_live_position_but_writes_angles() {
+        for rollback in [false, true] {
+            let mut player = rotation_task_player(EftTaskKind::Rotate {
+                angle: [51.0, -61.0, 71.0],
+                add_velocity: false,
+                end_velocity: [90.0, 180.0, -90.0],
+                rollback,
+                locked_look_at: false,
+                time_bias: 0.0,
+                interval: 0.0,
+                interval2: 0.0,
+                is_absolute_target: true,
+            });
+            let instance = &mut player.active[0];
+            Rc::make_mut(&mut instance.effect).objects[0].kind =
+                EftObjectKind::Particle(Default::default());
+            instance.objects[0].cur_pos = Vec3::new(31.0, -41.0, 51.0);
+            instance.objects[0].cur_rot = Vec3::new(-2.0, 370.0, -725.0);
+
+            let mut check_tick = |dt, expected: [f32; 3]| {
+                player.update(dt);
+                let obj = &player.active[0].objects[0];
+                assert_eq!([obj.cur_rot.x, obj.cur_rot.y, obj.cur_rot.z], expected);
+                assert_eq!(
+                    [obj.cur_pos.x, obj.cur_pos.y, obj.cur_pos.z],
+                    [31.0, -41.0, 51.0]
+                );
+            };
+            check_tick(0.0, [-2.0, 370.0, -725.0]);
+            check_tick(0.5, [8.0, 360.0, -715.0]);
+            if rollback {
+                check_tick(0.5, [51.0, -61.0, 71.0]);
+                check_tick(0.5, [41.0, -51.0, 61.0]);
+                check_tick(0.5, [31.0, -41.0, 51.0]);
+            } else {
+                check_tick(0.5, [90.0, 180.0, -90.0]);
+            }
+        }
     }
 
     #[test]

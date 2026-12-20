@@ -10122,6 +10122,17 @@ The getters always return zero for Z; the setters never write it.
 Combat keeps signed XY and zero Z across authored initialization,
 task writes and restart. This does not alter quad width or height.
 
+The standard particle RotateTask getter (`0x613620`) reads emitter
+translation, not rotation. RotateTask Start calls it at `0x620a38`,
+so absolute interpolation derives its delta from live position and
+rollback restores that captured position as Euler angles. The setter
+(`0x613740`) instead adds to or replaces the actual rotation, then
+rebuilds the frame (`0x6466c0`). Native execution with translation
+`(31, -41, 51)` returned that translation after both an absolute
+angle write `(-2, 370, -725)` and an additive write `(1, -20, 5)`;
+the stored angles became `(-1, 350, -720)`. Scale continues to read
+and write its own signed XYZ channels.
+
 Nested Clumps also inherit the complete parent frame. Group preparation
 attaches the Clump's object frame to the group root (`0x006296fe`).
 EffectObject attaches that child group root to its own frame on both
