@@ -8187,6 +8187,9 @@ color writes preserve straight RGB and enforce the same cap; the delayed
 task consequently captures254. A combined original-graph/cylinder test
 checks the delayed fade's intermediate alpha190 and final0, with RGB
 unchanged and the independent relative scale task still advancing.
+The bounded field host applies the cap on later task writes as well as
+on construction; stock H_077 fades down, so the field regression injects
+alpha 255 at the task adapter and checks the retained color and draw mesh.
 
 Native draw `0x00643a30` uses SRC_ALPHA / INV_SRC_ALPHA for this cylinder,
 depth testing without depth writes and no culling. It does not force the

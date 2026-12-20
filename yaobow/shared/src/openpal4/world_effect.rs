@@ -802,7 +802,8 @@ impl CylinderSlot {
             .set_matrix(Mat44::multiplied(owner, local.matrix()));
     }
 
-    fn set_color(&mut self, color: [u8; 4]) {
+    fn set_color(&mut self, mut color: [u8; 4]) {
+        color[3] = color[3].min(254);
         if self.color != color {
             self.entity
                 .get_rendering_component()
@@ -2941,6 +2942,24 @@ pub(super) mod tests {
         effect.set_active(&scene, &owner, true);
         assert!(effect.dust().active.is_some());
         assert_eq!(factory.0.borrow().len(), 3);
+
+        let EffectKind::Dust(host) = &mut effect.kind else {
+            unreachable!();
+        };
+        let objects = &mut host.active.as_mut().unwrap().objects;
+        let original = objects.color(2);
+        objects.set_color(2, [20, 40, 80, 255]);
+        assert_eq!(objects.color(2), [20, 40, 80, 254]);
+        {
+            let draws = factory.0.borrow();
+            let vertices = draws[2].0.borrow();
+            let offset = vertices
+                .layout()
+                .get_offset(VertexComponents::DIFFUSE_ARGB)
+                .unwrap();
+            assert_eq!(&vertices.data()[offset..offset + 4], &[80, 40, 20, 254]);
+        }
+        objects.set_color(2, original);
 
         let mut saw_particles = false;
         let mut saw_cylinder = false;
