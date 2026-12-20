@@ -1116,6 +1116,33 @@ impl Pal4VmContext {
         }
     }
 
+    pub(super) fn leap_hud_state(&self) -> super::leap_hud::LeapHudState {
+        let scene = self.scene.borrow();
+        let Some(game) = scene.game_context.as_ref() else {
+            return Default::default();
+        };
+        let game = game.inner::<super::game_context::Pal4GameContext>();
+        let leader = self.map_player(-1);
+        let (grounded, charge) = game.leaps[leader].borrow().hud_preview();
+        let hint = if grounded && game.leap_zone_contact(leader) {
+            let player = scene.get_player(leader);
+            let metadata = scene.get_player_metadata(leader);
+            self.loader
+                .actor_local_bounds(metadata.actor_name())
+                .and_then(|(_, max)| {
+                    let anchor = Vec3::new(
+                        player.position_x(),
+                        player.position_y() + max.y + 20.,
+                        player.position_z(),
+                    );
+                    super::leap_hud::project_hint(&scene.scene.camera(), anchor)
+                })
+        } else {
+            None
+        };
+        super::leap_hud::LeapHudState { hint, charge }
+    }
+
     pub(super) fn reset_leap(&mut self) {
         let leader = self.map_player(-1);
         let origin = self.scene.borrow().game_context.as_ref().and_then(|game| {

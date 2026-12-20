@@ -38,6 +38,7 @@ mod item_actions;
 #[cfg(feature = "agent")]
 pub mod launch;
 mod leap;
+mod leap_hud;
 mod loading_overlay;
 mod magic_menu;
 mod mechanisms;

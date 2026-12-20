@@ -1272,12 +1272,17 @@ impl IUiLayerImpl for OpenPAL4Director {
                 );
             }
         }
-        let menu = self
-            .game_menu
-            .borrow()
-            .as_ref()
-            .map(|(_, menu)| menu.clone());
-        if let Some(menu) = menu {
+        let menu = self.game_menu.borrow().clone();
+        if let Some((state, menu)) = menu {
+            let leap_hud = if state.available() {
+                self.vm.borrow().vm_context.leap_hud_state()
+            } else {
+                Default::default()
+            };
+            state
+                .inner::<super::menu_state::Pal4MenuState>()
+                .leap_hud
+                .set(leap_hud);
             menu.render(ui.clone(), dt);
         }
         if self.vm.borrow().vm_context.session().menu_tab().is_some() {

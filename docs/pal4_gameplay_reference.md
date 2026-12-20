@@ -4815,7 +4815,8 @@ at `+0x18b8`, `+0x18c0` and `+0x18c4`. Preview requires a positive held
 count and a nonzero low nibble of the press state (`0x0042250f`).
 Release requires zero held count, a retained pulse and the previously
 set preview flag (`0x004226c8`). The pulse is not a one-frame key-up
-event: the input scanner keeps it for up to 100 ms after release.
+event: controlled execution of `0x00407fa0` preserved it at exactly
+100 ms after the first up sample and cleared it at 101 ms.
 
 The preview opens the charge widget at zero. The field actor update reads
 the current widget value before the UI tick advances it by `0.4 * dt`
@@ -4868,9 +4869,7 @@ clock, keep vertical displacement separate from horizontal collision
 response, and leave ordinary platform carry until landing. A descending
 support hit starts `C06_2` before locomotion resumes. A failed jump
 queues `danger` on the next field executor tick; the script can reset the
-leader to the launch point with `giResetPlayerToJumpStart`. The projected
-hint, charge/landing preview visuals, and retail retained-pulse window
-are not yet modeled.
+leader to the launch point with `giResetPlayerToJumpStart`.
 
 An OpenPAL4 fixed-step replay on the shipped M03/1 `leaping_area0`
 matched the retail short leap's first 0.05-second displacement on a
@@ -4878,6 +4877,33 @@ clear path: 5.534 forward and 13.282 up. The descending segment landed
 105.515 units forward on the authored floor at the launch height. A
 second approach over unsupported terrain started M03's original `danger`
 script, which restored the exact recorded origin through the reset hook.
+
+The exploration HUD uses `portrait.xml`'s 56×42 `ImgJumpHint`, cycling
+the three `tiaoyuetishi` frames at the shipped 0.2/0.2/0.4-second
+intervals. Retail adds the leader's cached clump-local maximum Y
+(`0x00666cf0` → `0x00666e20` → `0x006a52f0`) and another 20 world
+units to the origin before projecting and setting the widget position
+(`0x00422e7b`–`0x00422eed`, `0x00478aa0`). OpenPAL4 uses the loaded
+actor's cached local mesh bounds for that maximum. The prompt requires
+class-2 contact, not merely `giAlwaysJump`, and can remain visible during
+charge. The charge widget uses `JumpHintWindow.xml`: the black cover's
+left edge advances with charge while its right edge stays fixed
+(`0x004b4f70`). Both are hidden outside the exploration HUD.
+An OpenPAL4 M03/1 screenshot replay matched the hint against its
+shipped sprites, saw the bar fill from the left during a held Space,
+and found no hint in flight, in the role menu, or after leaving class-2
+contact.
+
+The world marker is separate from the HUD: retail initializes
+`ACTCTRL-JDumy` (`0x004221d0`–`0x00422250`). A valid preview ground
+result supplies the clump's position and advances its yaw by
+`200 × dt` degrees (`0x004225eb`–`0x00422695`, `0x00665800`,
+`0x00665990`); a miss removes it. The marker's loader enables the
+companion `.eff` path (`0x00665287`–`0x00665294`, `0x00666960`).
+The shipped `palobject.cpk` includes `JDumy.dff`, `jg.png`, and
+`JDumy_jg.eff`; the latter enables the material setup at `0x00666bcb`
+and references `MatFX\ReflectionTexture\008.png`. OpenPAL4 does not
+yet draw that marker or model the retained Space pulse.
 
 OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1.
 They scan in registration order with class 3. In retail, the class-1

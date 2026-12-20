@@ -42,6 +42,10 @@ pub(super) enum LeapStep {
 }
 
 impl Leap {
+    pub fn hud_preview(&self) -> (bool, Option<f32>) {
+        (matches!(self.phase, Phase::Grounded), self.charge)
+    }
+
     pub fn in_flight(&self) -> bool {
         matches!(self.phase, Phase::Flying(_) | Phase::Failed)
     }

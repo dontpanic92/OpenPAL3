@@ -100,6 +100,7 @@ pub(crate) struct Pal4GameMenu {
     input: ComRc<IInputService>,
     layouts: [Option<ComRc<IUiLayoutHandle>>; 7],
     hud: ComRc<super::comdef::IPal4GameHud>,
+    leap_hud: super::leap_hud::LeapHud,
     shell: ComRc<super::comdef::IPal4MenuShell>,
     system: ComRc<super::comdef::IPal4SystemMenu>,
     actions: ComRc<super::comdef::IPal4ItemActions>,
@@ -133,6 +134,10 @@ impl Pal4GameMenu {
         let hud = game.create_game_hud();
         hud.install(layouts[3].clone());
         hud.install_minimap(layout("minimap"));
+        let leap_hud = super::leap_hud::LeapHud::new(
+            &NativeLayout(layouts[3].clone()),
+            NativeLayout(layout("JumpHintWindow")),
+        );
         let shell = game.create_menu_shell();
         shell.install(layouts[0].clone(), layouts[1].clone(), layouts[2].clone());
         let system = game.create_system_menu(input.clone());
@@ -176,6 +181,7 @@ impl Pal4GameMenu {
             input,
             layouts,
             hud,
+            leap_hud,
             shell,
             system,
             actions,
@@ -1162,6 +1168,9 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
     fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
         let tab = self.game.active_tab();
         let help = self.help.active();
+        if tab >= 0 || !self.game.available() || help {
+            self.leap_hud.reset();
+        }
         if tab < 0 && !self.game.available() && !help {
             return;
         }
@@ -1181,6 +1190,14 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
                     press,
                     release,
                     state.minimap,
+                );
+                self.leap_hud.paint(
+                    &ui,
+                    self.game
+                        .inner::<super::menu_state::Pal4MenuState>()
+                        .leap_hud
+                        .get(),
+                    dt,
                 );
                 if event == 1 && self.game.open(0) {
                     state.role = self.game.leader();

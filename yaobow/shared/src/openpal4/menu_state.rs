@@ -38,6 +38,7 @@ pub struct Pal4MenuState {
     minimap_actor_icon:
         RefCell<Option<Option<ComRc<radiance_scripting::comdef::services::ISprite>>>>,
     leader_world_xz: Cell<(f32, f32)>,
+    pub(super) leap_hud: Cell<super::leap_hud::LeapHudState>,
     scratch: RefCell<String>,
     audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
     persist_audio: Cell<bool>,
@@ -208,6 +209,7 @@ impl Pal4MenuState {
             minimap_textures: RefCell::new(HashMap::new()),
             minimap_actor_icon: RefCell::new(None),
             leader_world_xz: Cell::new((0.0, 0.0)),
+            leap_hud: Cell::default(),
             scratch: RefCell::new(String::new()),
             audio_mix,
             persist_audio: Cell::new(persist_audio),
