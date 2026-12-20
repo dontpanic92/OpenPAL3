@@ -3063,6 +3063,47 @@ mod assignment_tests {
     }
 
     #[test]
+    fn role_control_commands_decode_for_both_titles() {
+        for pal3a in [false, true] {
+            for (opcode, operands, expected) in [
+                (204, vec![2i32], "SceCommandRoleCtrl { role_id: 2 }"),
+                (
+                    207,
+                    vec![-7, 2],
+                    "SceCommandRoleActAutoStand { role_id: 2, auto_play_idle: -7 }",
+                ),
+            ] {
+                let mut inst = vec![opcode, 0, 0, 0];
+                for operand in operands {
+                    inst.extend(operand.to_le_bytes());
+                }
+                let sce = Rc::new(SceFile {
+                    proc_num: 1,
+                    proc_headers: vec![SceProcHeader {
+                        id: 1,
+                        offset: 0,
+                        name: "role".into(),
+                    }],
+                    procs: HashMap::from([(
+                        1,
+                        SceProc {
+                            id: 1,
+                            name: "role".into(),
+                            local_vars: vec![],
+                            inst,
+                        },
+                    )]),
+                });
+                let mut context = SceProcContext::new_from_id(sce, 1);
+                let command = context.decode_next_cmd(pal3a).unwrap();
+                assert_eq!(command.debug(), expected);
+                assert!(!command.blocks_script());
+                assert!(context.proc_completed());
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
     fn shipped_role_scale_and_overlap_decode_for_both_titles() {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;

@@ -1,5 +1,5 @@
 use crate::{
-    openpal3::directors::SceneManagerExtensions,
+    openpal3::{directors::SceneManagerExtensions, scene::RoleController},
     scripting::sce::{SceCommand, SceState},
 };
 
@@ -22,7 +22,7 @@ impl SceCommand for SceCommandRoleActAutoStand {
         _delta_sec: f32,
     ) -> bool {
         scene_manager.resolve_role_mut_do(state, self.role_id, |_e, r| {
-            r.set_auto_play_idle(self.auto_play_idle == 1);
+            Self::apply(r, self.auto_play_idle);
         });
 
         true
@@ -35,5 +35,9 @@ impl SceCommandRoleActAutoStand {
             role_id,
             auto_play_idle,
         }
+    }
+
+    pub(crate) fn apply(role: &RoleController, auto_play_idle: i32) {
+        role.set_auto_play_idle(auto_play_idle != 0);
     }
 }

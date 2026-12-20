@@ -1242,6 +1242,11 @@ impl RoleController {
         self.state.replace(RoleState::Idle);
     }
 
+    pub(crate) fn select_script_control(&self) {
+        self.stop_script_work();
+        self.set_native_movement_mode(2);
+    }
+
     pub(crate) fn select_script_locomotion(&self, mode: i32) -> bool {
         let model = self.model_name();
         let kind = self.script_kind.get();

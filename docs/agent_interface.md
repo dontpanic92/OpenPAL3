@@ -553,6 +553,10 @@ All four wait for the issued role movements.
 `RoleScale` (206) now eases a role's uniform model scale over two seconds in
 both titles. `RoleOverlap` (205) stores the native collision flag; an explicit
 zero enables separation for that role, while a nonzero value suppresses it.
+`RoleCtrl` (204) now stops the incoming role's scripted work and selects native
+movement mode 2 in both titles. PAL3A's special operand 5 selects role 2.
+`RoleActAutoStand` (207) treats any nonzero operand as enabled in both titles,
+not just 1 (native PAL3 `0x4350f0` / PAL3A `0x43dd34`).
 `GiveCloth` (149) checks items 6308/6309/6310 in that order, removes the
 entire first matching stack, and writes its zero-based index to a variable
 operand. Both titles use the native `loseitem` notice and `wa007` sound.

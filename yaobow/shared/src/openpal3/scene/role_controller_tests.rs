@@ -1005,6 +1005,40 @@ fn scripted_load_act_prepares_cached_clip_without_switching_playback_in_both_tit
     }
 }
 
+#[test]
+fn script_role_control_stops_incoming_work_and_auto_stand_accepts_any_nonzero_value() {
+    use crate::scripting::sce::commands::SceCommandRoleActAutoStand;
+
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let entity = CoreEntity::create("role-control".into(), true);
+        let (controller, _) = fixture_for_game(entity, game);
+        let role = controller.inner::<RoleController>();
+        assert!(!role.auto_play_idle());
+        for (value, expected) in [
+            (0, false),
+            (1, true),
+            (-1, true),
+            (2, true),
+            (i32::MIN, true),
+        ] {
+            SceCommandRoleActAutoStand::apply(role, value);
+            assert_eq!(role.auto_play_idle(), expected);
+        }
+        SceCommandRoleActAutoStand::apply(role, 0);
+        assert!(!role.auto_play_idle());
+
+        role.set_native_movement_mode(10);
+        role.start_script_back_step(10.);
+        assert!(role.script_movement.borrow().as_ref().unwrap().active());
+        role.select_script_control();
+        assert!(!role.script_movement.borrow().as_ref().unwrap().active());
+        assert_eq!(role.native_movement_mode.get(), 2);
+        assert_eq!(role.state(), RoleState::Idle);
+        assert_eq!(role.active_animation_name(), "attack");
+        assert!(!role.auto_play_idle());
+    }
+}
+
 fn clock_clip(entity: ComRc<IEntity>) -> ComRc<IAnimatedMeshComponent> {
     let (_, clip) = fixture_for_entity(entity);
     clip.inner::<AnimatedMeshComponent>()
