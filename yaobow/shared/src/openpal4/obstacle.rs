@@ -1015,7 +1015,7 @@ impl ObjectObstacle {
                 Vec3::new(dx, 0., dz)
             };
             if self.suction > 0.0 && outside_stop_radius {
-                impact.submissions[0] = Some(Vec3::scalar_mul(self.suction * delta_sec, &toward));
+                impact.submissions[0] = Some(force_step(&toward, f64::from(self.suction), delta_sec));
             }
 
             // Thrust pushes player along object forward (applyDirect) or radially outward.
@@ -1033,20 +1033,19 @@ impl ObjectObstacle {
                     };
                 }
                 if self.active_thrust > 0.0 {
-                    impact.submissions[1] = Some(Vec3::scalar_mul(
-                        self.active_thrust * delta_sec,
+                    impact.submissions[1] = Some(force_step(
                         &self.thrust_basis,
+                        f64::from(self.active_thrust),
+                        delta_sec,
                     ));
                 }
             }
         } else {
             if self.active_thrust > 0.0 {
-                self.active_thrust = (self.active_thrust - THRUST_DECAY_PER_SCAN).max(0.0);
-                if self.active_thrust > 0.0 {
-                    impact.submissions[1] = Some(Vec3::scalar_mul(
-                        self.active_thrust * delta_sec,
-                        &self.thrust_basis,
-                    ));
+                let strength = f64::from(self.active_thrust) - f64::from(THRUST_DECAY_PER_SCAN);
+                self.active_thrust = strength.max(0.0) as f32;
+                if strength > 0.0 {
+                    impact.submissions[1] = Some(force_step(&self.thrust_basis, strength, delta_sec));
                 }
             }
             if self.active_thrust == 0.0 {
@@ -1056,6 +1055,16 @@ impl ObjectObstacle {
 
         impact
     }
+}
+
+fn force_step(basis: &Vec3, strength: f64, delta: f32) -> Vec3 {
+    // Retail keeps the time-scaled strength in the FPU until each component is stored.
+    let scale = strength * f64::from(delta);
+    Vec3::new(
+        (f64::from(basis.x) * scale) as f32,
+        (f64::from(basis.y) * scale) as f32,
+        (f64::from(basis.z) * scale) as f32,
+    )
 }
 
 fn entity_forward(entity: &ComRc<IEntity>) -> Vec3 {
@@ -1866,6 +1875,43 @@ mod tests {
         assert_eq!(scan(500., 1.), (Some(0.015625), false));
         assert_eq!(scan(500., 0.5), (None, false));
         assert_eq!(scan(-10., 1.), (Some(-1.515625), true));
+    }
+
+    #[test]
+    fn force_components_match_retail_rounding_on_contact_and_decay() {
+        let entry = sample_obstacle_entry(vec![
+            prop_f32(Obstacle::SUCTION, 35.),
+            prop_f32(Obstacle::THRUST, 35.),
+        ]);
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        let mut suction = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let pull = suction
+            .apply_player_interaction(&entity, Vec3::new(-1., 0., -1.), 0., 50., 1. / 60.)
+            .submissions[0]
+            .unwrap();
+        assert_eq!([pull.x.to_bits(), pull.z.to_bits()], [0x3ed3_3070; 2]);
+
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let hit = obstacle.apply_player_interaction(
+            &entity,
+            Vec3::new(5., 0., 0.),
+            10.,
+            50.,
+            1. / 60.,
+        );
+        assert_eq!(hit.submissions[1].unwrap().x.to_bits(), 0x403a_aaab);
+        let decay = obstacle.apply_player_interaction(
+            &entity,
+            Vec3::new(500., 0., 0.),
+            10.,
+            50.,
+            1. / 60.,
+        );
+        assert_eq!(decay.submissions[1].unwrap().x.to_bits(), 0x4036_aaab);
     }
 
     #[test]

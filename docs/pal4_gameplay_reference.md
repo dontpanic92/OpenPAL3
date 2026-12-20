@@ -8798,8 +8798,14 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   (`0x005a4105`–`0x005a4133`).
   The contact callback at `0x005a412e` dispatches instant damage, starts
   DoT, or starts slowdown synchronously (`0x005a4550`–`0x005a45ad`),
-  so later GOBs observe the new status in the same pass. The periodic DoT
-  scan is separate and runs after GOB dispatch.
+  after suction has been submitted and before thrust is submitted. Later
+  GOBs observe the new status in the same pass. The periodic DoT scan is
+  separate and runs after GOB dispatch. Suction and thrust retain the
+  time-scaled strength in the FPU until storing each binary32 component
+  (`0x005a40c1`–`0x005a40e8`, `0x005a41c5`–`0x005a41f4`).
+  Decaying thrust similarly uses the unrounded subtraction for that
+  scan's submission while storing the strength for the next scan
+  (`0x005a4232`–`0x005a427c`).
   An isolated retail probe confirmed that the exact horizontal boundary is
   inside, while the exact vertical boundary is outside above and below the
   obstacle (`0x005a4044`–`0x005a407c`). The height getter is the same one

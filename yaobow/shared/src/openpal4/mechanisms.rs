@@ -2279,17 +2279,17 @@ impl ScriptVm<Pal4VmContext> {
                 diameter,
                 delta_sec,
             );
-            if let Some(game) = &game {
-                let game = game.inner::<super::game_context::Pal4GameContext>();
-                for step in impact.submissions.into_iter().flatten() {
-                    game.submit_obstacle_force(leader, &player, step, delta_sec);
-                }
+            let game = game
+                .as_ref()
+                .map(|g| g.inner::<super::game_context::Pal4GameContext>());
+            let [suction, thrust] = impact.submissions;
+            if let (Some(game), Some(step)) = (game, suction) {
+                game.submit_obstacle_force(leader, &player, step, delta_sec);
             }
             if let Some(effect) = impact.triggered_effect {
                 if effect.eff_type == 3 {
-                    if let Some(game) = &game {
-                        game.inner::<super::game_context::Pal4GameContext>()
-                            .apply_obstacle_slow(effect.eff_time);
+                    if let Some(game) = game {
+                        game.apply_obstacle_slow(effect.eff_time);
                     }
                 } else {
                     let session_handle = app.session_handle();
@@ -2298,6 +2298,9 @@ impl ScriptVm<Pal4VmContext> {
                     app.obstacle_damage
                         .trigger(effect, &mut player.hp, player.max_hp);
                 }
+            }
+            if let (Some(game), Some(step)) = (game, thrust) {
+                game.submit_obstacle_force(leader, &player, step, delta_sec);
             }
             let launch = obstacle
                 .borrow_mut()
