@@ -14268,6 +14268,25 @@ against the post-cut axes and confirms publication draws no CRT
 random numbers. Unified task and particle scheduling across both
 effect populations, and rendered original comparison, remain open.
 
+### Authored field GOB effect coverage
+
+`cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`
+inventories type-8 GOBs independently of runtime admission. The local
+copy has 1,329 entries in 173 of 362 enumerated blocks, with 144 authored
+names. Repeat counts are `-1` on 1,173 entries, `1` on 155, and `2` on
+one. The three bounded adapter names (`H_077`, `H_168`, `H_187`) account
+for 16 entries before applying their metadata gates. The remaining
+entries are not admitted by the bounded world host. The most common is
+`H_075` (102 entries), including `M16/1`'s `effect002`.
+
+All but two entries have a matching EFT basename in the two script
+directories; the exceptions are `M15/1`'s `effect01` and `effect02`,
+which both name `066`. This inventory does not establish full resource
+resolution inside each EFT. GOB registration differs from the
+position-only script path: native activation sets a live frame on the
+deferred handle (`0x0059bc83..0x0059bc93`) before starting it. Disabling
+the GOB smooth-stops that handle (`0x0059bca0..0x0059bcb3`).
+
 ### Weapon HEF strips
 
 Yaobow's strip reader now requires the native tag and a positive authored

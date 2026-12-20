@@ -43,6 +43,10 @@ struct Cli {
     #[arg(long)]
     mechanisms: bool,
 
+    /// Emit EFFECT8 object metadata across all blocks as JSON.
+    #[arg(long, conflicts_with = "mechanisms")]
+    effects: bool,
+
     /// Inspect every object in one GOB file by VFS path, including
     /// non-machine targets omitted from the mechanism census.
     #[arg(long)]
@@ -110,7 +114,7 @@ fn main() -> Result<()> {
     blocks.sort();
     eprintln!("Discovered {} (scene, block) pairs", blocks.len());
 
-    if cli.mechanisms {
+    if cli.mechanisms || cli.effects {
         let mut entries = Vec::new();
         for (scene, block) in &blocks {
             let path = format!("/gamedata/scenedata/{scene}/{block}/GameObjs.gob");
@@ -126,12 +130,16 @@ fn main() -> Result<()> {
                     .get(index)
                     .copied()
                     .unwrap_or(u32::MAX);
-                if kind == GobObjectType::MACHINE
-                    || entry
-                        .parameters
-                        .iter()
-                        .any(|property| property.name().starts_with("PAL4_GAMEOBJECT_float"))
-                {
+                let selected = if cli.effects {
+                    kind == GobObjectType::EFFECT
+                } else {
+                    kind == GobObjectType::MACHINE
+                        || entry
+                            .parameters
+                            .iter()
+                            .any(|property| property.name().starts_with("PAL4_GAMEOBJECT_float"))
+                };
+                if selected {
                     entries.push(serde_json::json!({
                         "scene": scene,
                         "block": block,
