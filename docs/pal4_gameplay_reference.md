@@ -12621,9 +12621,14 @@ one row. The Thunder reset callback (`0x0061b3d0`) also leaves the partial
 refresh clock and cached world-space rows intact. A native probe ran
 this reset with a seeded clock and two cached rows; only object state
 such as transform and color was restored. Combat preserves the cache
-through completion and restart of the same instance and waits for the
-next refresh before replacing it or consuming CRT samples. Fresh
-instances still start with an empty cache and zero elapsed time.
+through completion and restart of the same instance and on a named
+released-root cache hit: the native cache returns the same object tree
+(`0x0062c2e0`, `0x0062c0d3..0x0062c120`) and runs object reset during
+preparation. Yaobow restores the gameplay-side clock and world-space
+rows, not the previous scene's mesh. The shipped `H_188` fixture
+checks the nested bolt after hard stop and reuse at a different anchor.
+The next refresh replaces the rows and consumes CRT samples; a cache
+miss starts with an empty ribbon and zero elapsed time.
 
 Billboard, Clump, Cylinder, SequenceAnim and Strip use the same
 visible-update byte fade. Native setup/update pairs are

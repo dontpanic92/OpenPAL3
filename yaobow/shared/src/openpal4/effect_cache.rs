@@ -1,8 +1,15 @@
 use std::collections::{HashMap, VecDeque};
 
+use radiance::math::Vec3;
+
+pub(super) enum ReleasedEffectObject {
+    ClumpColor([u8; 4]),
+    Thunder { elapsed: f32, rows: Vec<[Vec3; 2]> },
+}
+
 #[derive(Default)]
 pub(super) struct ReleasedEffectRoot {
-    pub(super) clump_colors: Vec<[u8; 4]>,
+    pub(super) objects: Vec<ReleasedEffectObject>,
 }
 
 #[derive(Default)]

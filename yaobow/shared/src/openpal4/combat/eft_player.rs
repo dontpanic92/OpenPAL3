@@ -30,7 +30,7 @@ use radiance::{
 
 use crate::openpal4::{
     asset_loader::AssetLoader,
-    effect_cache::ReleasedEffectRoot,
+    effect_cache::{ReleasedEffectObject, ReleasedEffectRoot},
     effect_particles::{
         GRAVITATE_EPS, ParticleEmissionControl, native_ftol_i32, next_effect_rand,
         normalize_eft_direction, particle_emitter_matrix, sample_particle_burst,
@@ -1580,17 +1580,8 @@ impl EftCombatPlayer {
             0,
             released.is_some(),
         );
-        if let Some(released) = released.filter(|root| !root.clump_colors.is_empty()) {
-            let mut clumps = 0;
-            visit_clump_colors(&mut instance, &mut |_| clumps += 1);
-            if clumps == released.clump_colors.len() {
-                let mut colors = released.clump_colors.into_iter();
-                visit_clump_colors(&mut instance, &mut |color| {
-                    *color = rgba_u8_to_f32(colors.next().expect("clump count was checked"));
-                });
-            } else {
-                log::warn!("EFT {key}: cached clump colors do not match the loaded effect");
-            }
+        if let Some(released) = released {
+            restore_released_objects(&mut instance, released, &key);
         }
         instance.cached_root = Some((cache.clone(), key));
         if lifetime == EftLifetime::Owned {
@@ -2415,9 +2406,17 @@ impl EftCombatPlayer {
         // The native name cache retains the whole object tree, including nested emitters.
         if let Some((cache, key)) = inst.cached_root.take() {
             let mut root = ReleasedEffectRoot::default();
-            visit_clump_colors(&mut inst, &mut |color| {
-                root.clump_colors
-                    .push(color.map(|channel| (channel * 255.0).round() as u8));
+            visit_reusable_objects(&mut inst, &mut |obj, kind| {
+                let saved = match kind {
+                    ReusableObject::Clump => ReleasedEffectObject::ClumpColor(
+                        obj.cur_color.map(|channel| (channel * 255.0).round() as u8),
+                    ),
+                    ReusableObject::Thunder => ReleasedEffectObject::Thunder {
+                        elapsed: obj.thunder_timer,
+                        rows: std::mem::take(&mut obj.thunder_points),
+                    },
+                };
+                root.objects.push(saved);
             });
             cache.borrow_mut().release_root(key, root);
         }
@@ -2458,15 +2457,61 @@ impl EftCombatPlayer {
     }
 }
 
-fn visit_clump_colors(inst: &mut ActiveEftInstance, visit: &mut impl FnMut(&mut [f32; 4])) {
+enum ReusableObject {
+    Clump,
+    Thunder,
+}
+
+fn visit_reusable_objects(
+    inst: &mut ActiveEftInstance,
+    visit: &mut impl FnMut(&mut EftObjectRuntime, ReusableObject),
+) {
     for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
-        if matches!(&def.kind, EftObjectKind::Clump(clump) if !clump.dummy) {
-            visit(&mut obj.cur_color);
+        match &def.kind {
+            EftObjectKind::Clump(clump) if !clump.dummy => visit(obj, ReusableObject::Clump),
+            EftObjectKind::Thunder(_) => visit(obj, ReusableObject::Thunder),
+            _ => {}
         }
         if let Some(sub) = obj.sub_instance.as_deref_mut() {
-            visit_clump_colors(sub, visit);
+            visit_reusable_objects(sub, visit);
         }
     }
+}
+
+fn restore_released_objects(inst: &mut ActiveEftInstance, root: ReleasedEffectRoot, key: &str) {
+    if root.objects.is_empty() {
+        return;
+    }
+    let mut objects = root.objects.iter();
+    let mut compatible = true;
+    visit_reusable_objects(inst, &mut |_, kind| {
+        compatible &= matches!(
+            (kind, objects.next()),
+            (
+                ReusableObject::Clump,
+                Some(ReleasedEffectObject::ClumpColor(_))
+            ) | (
+                ReusableObject::Thunder,
+                Some(ReleasedEffectObject::Thunder { .. })
+            )
+        );
+    });
+    if !compatible || objects.next().is_some() {
+        log::warn!("EFT {key}: cached objects do not match the loaded effect");
+        return;
+    }
+
+    let mut objects = root.objects.into_iter();
+    visit_reusable_objects(inst, &mut |obj, _| match objects
+        .next()
+        .expect("cached object shape was checked")
+    {
+        ReleasedEffectObject::ClumpColor(color) => obj.cur_color = rgba_u8_to_f32(color),
+        ReleasedEffectObject::Thunder { elapsed, rows } => {
+            obj.thunder_timer = elapsed;
+            obj.thunder_points = rows;
+        }
+    });
 }
 
 fn stop_camera(obj: &mut EftObjectRuntime, view: &mut Option<EftCameraPose>) {
@@ -16100,6 +16145,88 @@ mod tests {
         play(&mut next_player, "cold overlap", &next_scene);
         let clump = ice_clump(next_player.active.last_mut().unwrap()).unwrap();
         assert_eq!(clump.cur_color, clump.base_color);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_188.eft; set PAL4_ASSET_ROOT"]
+    fn eft_released_thunder_reuses_cached_world_rows_without_resampling() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        fn thunder(
+            inst: &mut ActiveEftInstance,
+            play_nested: bool,
+        ) -> Option<&mut EftObjectRuntime> {
+            inst.effect
+                .objects
+                .iter()
+                .zip(&mut inst.objects)
+                .find_map(|(def, obj)| {
+                    if matches!(def.kind, EftObjectKind::Thunder(_)) {
+                        Some(obj)
+                    } else {
+                        let bolt = thunder(obj.sub_instance.as_deref_mut()?, play_nested)?;
+                        if play_nested {
+                            obj.sub_playing = true;
+                        }
+                        Some(bolt)
+                    }
+                })
+        }
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let origin = Vec3::new_zeros();
+        assert!(player.play_looping_tagged("bolt", "H_188", origin, origin, &scene, &loader));
+        let bolt = thunder(&mut player.active[0], false).unwrap();
+        bolt.thunder_points = vec![
+            [Vec3::new(1.0, 2.0, 0.0), Vec3::new(3.0, 2.0, 0.0)],
+            [Vec3::new(1.0, 4.0, 0.0), Vec3::new(3.0, 4.0, 0.0)],
+        ];
+        bolt.thunder_timer = 0.01;
+        player.stop_tag("bolt");
+
+        let next_scene = CoreScene::create();
+        let mut next_player = EftCombatPlayer::new();
+        let moved = Vec3::new(10.0, 0.0, 0.0);
+        assert!(next_player.play_looping_tagged(
+            "bolt",
+            "H_188",
+            moved,
+            moved,
+            &next_scene,
+            &loader
+        ));
+        let bolt = thunder(&mut next_player.active[0], true).unwrap();
+        assert_eq!(bolt.thunder_timer, 0.01);
+        assert_eq!(bolt.thunder_points.len(), 2);
+        assert!(!bolt.visible);
+        bolt.visible = true;
+        let seed = next_player.task_random_seed;
+        next_player.prepare_effect_draws(origin);
+        assert_eq!(next_player.task_random_seed, seed);
+        let bolt = thunder(&mut next_player.active[0], false).unwrap();
+        assert!(bolt.quad_entity.as_ref().unwrap().visible());
+        assert_eq!(bolt.thunder_points[0][0].x, 1.0);
+        assert_eq!(bolt.thunder_points[1][1].y, 4.0);
+
+        assert!(next_player.play_looping_tagged(
+            "cold",
+            "H_188",
+            moved,
+            moved,
+            &next_scene,
+            &loader
+        ));
+        let cold = thunder(&mut next_player.active[1], false).unwrap();
+        assert_eq!(cold.thunder_timer, 0.0);
+        assert!(cold.thunder_points.is_empty());
     }
 
     #[test]
