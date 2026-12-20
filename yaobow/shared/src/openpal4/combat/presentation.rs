@@ -2518,6 +2518,11 @@ impl CombatPresentation {
                     Some(EftActionOwner::Attachment(action)) => self.launch_cast(action),
                     None => {}
                 }
+            } else if what.eq_ignore_ascii_case("ENDACT")
+                && let Some(EftActionOwner::Cast(action, _)) = owner
+                && let Some(cast) = self.active_casts.iter_mut().find(|cast| cast.id == action)
+            {
+                cast.latched = true;
             }
         }
         let timed_out: Vec<_> = self
@@ -6821,10 +6826,15 @@ mod tests {
                 assert_eq!(translations, [[70.0, 2.0, -99.0], [-44.0, 2.0, -70.0]]);
             }
             let first_frames = pres.eft_player.cast_root_frames(id);
-            pres.active_casts[0].latched = true;
-            pres.eft_player
-                .pending_messages
-                .push(("ATK".into(), Some(EftActionOwner::Attachment(id))));
+            pres.eft_player.pending_messages.extend([
+                ("ENDACT".into(), Some(EftActionOwner::Cast(id, expected[0]))),
+                ("ATK".into(), Some(EftActionOwner::Attachment(id))),
+                ("ENDACT".into(), Some(EftActionOwner::Attachment(id))),
+                (
+                    "ENDACT".into(),
+                    Some(EftActionOwner::Cast(EftActionId(id.0 + 1), None)),
+                ),
+            ]);
             pres.update(0.0, false, &sim);
             assert!(!pres.active_casts[0].latched);
             let frames = pres.eft_player.cast_root_frames(id);
@@ -6846,6 +6856,11 @@ mod tests {
                     .collect::<Vec<_>>(),
                 expected.repeat(2)
             );
+            pres.eft_player
+                .pending_messages
+                .push(("ENDACT".into(), Some(EftActionOwner::Cast(id, expected[0]))));
+            pres.update(0.0, false, &sim);
+            assert!(pres.active_casts[0].latched);
 
             let mut impacts = messages.into_iter().filter(|(what, _)| what == "ATK");
             pres.eft_player.pending_messages.extend(impacts.next());

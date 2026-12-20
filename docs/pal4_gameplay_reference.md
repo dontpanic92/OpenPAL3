@@ -8630,6 +8630,9 @@ predicate fixtures covered both latch and base-action values, each
 occupied slot, and an empty handle list. Yaobow checks those gates at
 the action level. A matching cast root's `ENDACT` or retirement sets
 the latch; a numbered attachment or unregistered root cannot set it.
+`ENDACT` is applied in message order, so an earlier root's notification
+does not overwrite the latch reset from a later attachment `ATK`
+launch in the same tick. Natural retirement ordering is separate.
 Retirement still uses the existing host fallback where an indefinite
 effect's native stop owner is unknown.
 

@@ -714,7 +714,6 @@ struct EftUpdateOutputs<'a> {
     pending_sounds: &'a mut Vec<String>,
     load_sound: Option<&'a EftSoundLoader>,
     pending_messages: &'a mut Vec<(String, Option<EftActionOwner>)>,
-    completed_casts: &'a mut Vec<EftActionId>,
     task_random_seed: &'a mut u32,
     bias_random: Option<&'a crate::openpal4::random::EftBiasRandom>,
 }
@@ -1961,7 +1960,6 @@ impl EftCombatPlayer {
             pending_sounds: &mut self.pending_sounds,
             load_sound: self.load_sound.as_deref(),
             pending_messages: &mut self.pending_messages,
-            completed_casts: &mut self.completed_casts,
             task_random_seed: match shared_state.as_mut() {
                 Some(seed) => &mut **seed,
                 None => &mut self.task_random_seed,
@@ -3358,11 +3356,6 @@ fn update_instance(
             }
             EftTaskKind::Message { what } => {
                 if just_started && !what.is_empty() {
-                    if let Some(EftActionOwner::Cast(action, _)) = inst.action
-                        && what.eq_ignore_ascii_case("ENDACT")
-                    {
-                        out.completed_casts.push(action);
-                    }
                     out.pending_messages.push((what.clone(), inst.action));
                 }
             }
@@ -6989,11 +6982,10 @@ mod tests {
             ]
         );
         assert!(!player.has_blocking_effect());
-        assert_eq!(player.completed_casts, [action]);
+        assert!(player.completed_casts.is_empty());
         assert_eq!(player.active_count(), 1);
 
         player.pending_messages.clear();
-        player.completed_casts.clear();
         restart_instance(&mut player.active[0]);
         player.active[0].action = Some(EftActionOwner::Attachment(action));
         player.active[0].tag = Some("slot".into());
