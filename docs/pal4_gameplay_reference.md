@@ -8662,7 +8662,10 @@ effect's `ATK` can also invoke attach-cast; it is not itself a per-target
 impact. A primary `cbCast` effect's `ATK` uses the area's impact path
 for `hook_area`; otherwise it reads the effect's `cbTarget` pointer
 and impacts only that actor (`0x0055942a..0x00559454`,
-`0x0055beb7..0x0055bedf`).
+`0x0055beb7..0x0055bedf`). Both receivers apply the impact inline.
+Yaobow drains delivered `ATK` messages in emitted order, keeping
+simulation event order within a single impact and checking safety
+timeouts only after authored messages.
 
 Yaobow queues the root candidates on cast entry and starts them from
 the live AMF cue or the owning numbered attachment's `ATK`. A replaced

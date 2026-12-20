@@ -398,7 +398,6 @@ struct PendingHitCue {
     target_id: CombatantId,
     react_clip: Option<&'static str>,
     popup: Option<(String, PopupKind)>,
-    vfx: Option<(VfxKind, [f32; 4], f32)>,
     effect_3d: Option<(Effect3DKind, f32, f32)>,
     authored_eft: Option<(String, String, CombatantId)>,
     screen_flash: Option<([f32; 4], f32)>,
@@ -1325,7 +1324,6 @@ impl CombatPresentation {
                             target_id: effective_target,
                             react_clip: Some(native_reaction_clip(false, false)),
                             popup: Some(("落空".to_string(), PopupKind::Miss)),
-                            vfx: None,
                             effect_3d: None,
                             authored_eft: None,
                             screen_flash: None,
@@ -1336,11 +1334,6 @@ impl CombatPresentation {
                         if let Some(w) = self.resolve_wounded_sfx(effective_target, sim, catalog) {
                             sfx.push(w);
                         }
-                        let slash_rgba = if *crit {
-                            [1.0, 0.85, 0.25, 0.95]
-                        } else {
-                            [1.0, 0.95, 0.85, 0.85]
-                        };
                         let popup = show_damage.then(|| {
                             (
                                 format!("-{}", damage),
@@ -1369,7 +1362,6 @@ impl CombatPresentation {
                             target_id: effective_target,
                             react_clip: Some(native_reaction_clip(true, *blocked)),
                             popup,
-                            vfx: Some((VfxKind::SlashImpact, slash_rgba, 0.38)),
                             effect_3d: Some((Effect3DKind::ImpactRing, 36.0, 0.45)),
                             authored_eft,
                             screen_flash,
@@ -1424,7 +1416,6 @@ impl CombatPresentation {
                         target_id: *target,
                         react_clip: Some(native_reaction_clip(true, false)),
                         popup: None,
-                        vfx: Some((VfxKind::ElementalRing, [1.0, 0.78, 0.24, 0.95], 0.65)),
                         effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.65)),
                         authored_eft: None,
                         screen_flash: Some(([1.0, 0.75, 0.25, 0.25], 0.2)),
@@ -1458,7 +1449,6 @@ impl CombatPresentation {
                         target_id: *target,
                         react_clip: Some(native_reaction_clip(true, false)),
                         popup: None,
-                        vfx: Some((VfxKind::SlashImpact, [1.0, 0.82, 0.45, 0.88], 0.38)),
                         effect_3d: None,
                         authored_eft: None,
                         screen_flash: None,
@@ -1559,7 +1549,6 @@ impl CombatPresentation {
                         target_id: *target,
                         react_clip: Some(native_reaction_clip(false, false)),
                         popup: Some(("落空".into(), PopupKind::Miss)),
-                        vfx: None,
                         effect_3d: None,
                         authored_eft: None,
                         screen_flash: None,
@@ -1794,7 +1783,6 @@ impl CombatPresentation {
                                 target_id: *target,
                                 react_clip: Some(self.hurt_clip_for(*target)),
                                 popup: Some((format!("{}", delta), PopupKind::Damage)),
-                                vfx: Some((VfxKind::SlashImpact, [1.0, 0.38, 0.28, 0.85], 0.42)),
                                 effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.58)),
                                 authored_eft: None,
                                 screen_flash: None,
@@ -2509,48 +2497,37 @@ impl CombatPresentation {
         };
         self.eft_player
             .update_with_camera(raw_dt, cam_right, cam_up, Some(current_view));
-        let mut eft_atk_actions = Vec::new();
+        let mut revived = false;
         for (what, owner) in std::mem::take(&mut self.eft_player.pending_messages) {
             if what.eq_ignore_ascii_case("ATK") {
                 match owner {
                     Some(EftActionOwner::Cast(action, target)) => {
-                        eft_atk_actions.push((action, target))
+                        let ready: Vec<_> = self
+                            .pending_hit_cues
+                            .extract_if(.., |cue| {
+                                cue.cast_impact.is_some_and(|(id, impact_target)| {
+                                    id == action
+                                        && target.is_none_or(|target| target == impact_target)
+                                })
+                            })
+                            .collect();
+                        for cue in ready {
+                            revived |= self.fire_hit_cue(cue, sim);
+                        }
                     }
                     Some(EftActionOwner::Attachment(action)) => self.launch_cast(action),
                     None => {}
                 }
             }
         }
-        let mut ready_hit_cues = Vec::new();
-        self.pending_hit_cues.retain_mut(|cue| {
-            cue.delay_sec -= dt;
-            if cue.delay_sec <= 0.0
-                || cue.cast_impact.is_some_and(|(id, impact_target)| {
-                    eft_atk_actions.iter().any(|&(action, target)| {
-                        action == id && target.is_none_or(|target| target == impact_target)
-                    })
-                })
-            {
-                ready_hit_cues.push(PendingHitCue {
-                    delay_sec: 0.0,
-                    cast_impact: None,
-                    target_id: cue.target_id,
-                    react_clip: cue.react_clip,
-                    popup: cue.popup.take(),
-                    vfx: cue.vfx.take(),
-                    effect_3d: cue.effect_3d.take(),
-                    authored_eft: cue.authored_eft.take(),
-                    screen_flash: cue.screen_flash.take(),
-                    sfx_candidates: std::mem::take(&mut cue.sfx_candidates),
-                    status_change: cue.status_change.take(),
-                });
-                false
-            } else {
-                true
-            }
-        });
-        let mut revived = false;
-        for cue in ready_hit_cues {
+        let timed_out: Vec<_> = self
+            .pending_hit_cues
+            .extract_if(.., |cue| {
+                cue.delay_sec -= dt;
+                cue.delay_sec <= 0.0
+            })
+            .collect();
+        for cue in timed_out {
             revived |= self.fire_hit_cue(cue, sim);
         }
         if revived {
@@ -3438,7 +3415,6 @@ impl CombatPresentation {
             target_id: target,
             react_clip: None,
             popup: Some((format!("+{amount}"), kind)),
-            vfx: None,
             effect_3d: None,
             authored_eft: None,
             screen_flash: None,
@@ -6538,7 +6514,6 @@ mod tests {
                 target_id: 0,
                 react_clip: None,
                 popup: Some((damage.into(), PopupKind::Damage)),
-                vfx: None,
                 effect_3d: None,
                 authored_eft: None,
                 screen_flash: None,
@@ -6888,6 +6863,25 @@ mod tests {
             assert_eq!(pres.popups[2].kind, PopupKind::MpHeal);
             assert_eq!(pres.popups[2].text, "+7");
             assert!(pres.pending_hit_cues.is_empty());
+            if bind == "hook_ef_pos" {
+                for target in [1, 2] {
+                    pres.pending_hit_cues.push(PendingHitCue {
+                        delay_sec: 5.0,
+                        cast_impact: Some((id, target)),
+                        target_id: target,
+                        popup: Some((format!("-{target}"), PopupKind::Damage)),
+                        ..Default::default()
+                    });
+                }
+                // Deliver the second pair in the opposite order within one tick.
+                let mut remaining: Vec<_> = impacts.collect();
+                remaining.reverse();
+                pres.eft_player.pending_messages.extend(remaining);
+                pres.update(0.0, false, &sim);
+                assert_eq!(pres.popups[3].text, "-2");
+                assert_eq!(pres.popups[4].text, "-1");
+                assert!(pres.pending_hit_cues.is_empty());
+            }
         }
     }
 
