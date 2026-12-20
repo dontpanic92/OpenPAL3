@@ -14944,6 +14944,14 @@ the product too early. Combat quad and overlay publication now share
 those rounding boundaries. The shipped mode 1 facing adapters are
 described below.
 
+The PTank writer uses the low byte of `trunc(channel * 255 + 0.5)`,
+not a clamp (`0x6459a8..0x645ac8`). Both original builds returned
+`[63, 193, 128, 254]` for synthetic RGBA `[1.25, -0.25, 0.5, 2.0]`
+at 24-, 53-, and 64-bit x87 precision. The bounded field PTank now uses
+the same byte conversion as combat; the regression checks the packed
+color on all four vertices. The probe does not establish a live x87
+precision mode or a stock color outside the bounded adapters' range.
+
 `Attr_Prt_Axis_XZ` is stored at emitter `+0x90` (`0x6130d2..0x6130fe`,
 `0x6443b7`). In both owned builds, the point-mode initializer reads it
 when constructing per-particle geometry (`0x645568`, `0x645588`);

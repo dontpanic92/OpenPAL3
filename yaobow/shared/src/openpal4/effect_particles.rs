@@ -27,6 +27,18 @@ pub(crate) fn sample_particle_scalar(base: f32, bias: f32, draw: u32) -> f32 {
     sample_particle_scalar_wide(base, bias, draw) as f32
 }
 
+pub(crate) fn eft_color_bytes(color: [f32; 4]) -> [u8; 4] {
+    color.map(|c| {
+        let integer = (c * 255.0 + 0.5).trunc();
+        if (i32::MIN as f32..2147483648.0).contains(&integer) {
+            integer as i32 as u8
+        } else {
+            // Masked x87 FISTP invalid conversion produces 0x80000000.
+            0
+        }
+    })
+}
+
 fn sample_particle_scalar_wide(base: f32, bias: f32, draw: u32) -> f64 {
     draw as f64 * (bias as f64 - -(bias as f64)) * (1.0f32 / 32767.) as f64 + base as f64
         - bias as f64
@@ -982,7 +994,7 @@ impl ParticleRuntime {
                     Vec2::new(1., 1.),
                 ),
             ];
-            let [r, g, b, a] = particle.color.map(|c| (c.clamp(0., 1.) * 255. + 0.5) as u8);
+            let [r, g, b, a] = eft_color_bytes(particle.color);
             let argb = u32::from_be_bytes([a, r, g, b]);
             let base = i * 4;
             for (corner, (pos, uv)) in corners.into_iter().enumerate() {
@@ -1788,6 +1800,32 @@ mod tests {
         assert!(!runtime.particles().is_empty());
         for particle in runtime.particles() {
             assert_eq!([particle.vel.x, particle.vel.y, particle.vel.z], [0.; 3]);
+        }
+    }
+
+    #[test]
+    fn bounded_ptank_publishes_native_color_bytes_instead_of_clamping() {
+        let mut node = fixture();
+        set_prop(&mut node, "Attr_Prt_PrtEmit", 1.);
+        let mut runtime = ParticleRuntime::new(ParticleDefinition::from_node(&node).unwrap(), 1);
+        runtime.show();
+        runtime.update(0., &Mat44::new_identity());
+        runtime.particles[0].color = [1.25, -0.25, 0.5, 2.0];
+        let (vertices, _) =
+            runtime.build_billboard_mesh(Vec3::new(1., 0., 0.), Vec3::new(0., 1., 0.));
+        assert_eq!(vertices.count(), 4);
+        let offset = vertices
+            .layout()
+            .get_offset(VertexComponents::DIFFUSE_ARGB)
+            .unwrap();
+        for vertex in vertices
+            .data()
+            .chunks_exact(vertices.data().len() / vertices.count())
+        {
+            assert_eq!(
+                u32::from_ne_bytes(vertex[offset..offset + 4].try_into().unwrap()),
+                u32::from_be_bytes([254, 63, 193, 128]),
+            );
         }
     }
 
