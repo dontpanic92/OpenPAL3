@@ -2701,26 +2701,24 @@ fn update_instance(
                 }
             }
             EftTaskKind::PlayEffect { looping } => {
-                if just_started && !obj_rt.sub_playing {
+                if just_started
+                    && !obj_rt.sub_playing
+                    && let Some(sub) = obj_rt.sub_instance.as_deref_mut()
+                {
                     obj_rt.visible = true;
                     obj_rt.sub_playing = true;
                     obj_rt.sub_looping = *looping;
-                    if let Some(ref mut sub) = obj_rt.sub_instance {
-                        stop_instance_cameras(sub, out.active_camera);
-                        restart_instance(sub);
+                    stop_instance_cameras(sub, out.active_camera);
+                    restart_instance(sub);
+                    if !sub.prepared {
                         register_instance_sources(sub, out.next_draw_order);
-                        if !sub.prepared {
-                            prepare_playback(sub, out.task_random_seed, out.bias_random);
-                        }
-                        sub.camera_allowed = inst.camera_allowed;
-                        let local = particle_emitter_matrix(
-                            obj_rt.cur_pos,
-                            obj_rt.cur_rot,
-                            obj_rt.cur_scale,
-                        );
-                        let frame = Mat44::multiplied(&world_frame, &local);
-                        preroll_particles(sub, &frame, out.task_random_seed);
+                        prepare_playback(sub, out.task_random_seed, out.bias_random);
                     }
+                    sub.camera_allowed = inst.camera_allowed;
+                    let local =
+                        particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, obj_rt.cur_scale);
+                    let frame = Mat44::multiplied(&world_frame, &local);
+                    preroll_particles(sub, &frame, out.task_random_seed);
                 }
             }
             EftTaskKind::HideObj => {
@@ -9659,6 +9657,19 @@ mod tests {
     }
 
     #[test]
+    fn eft_nested_play_does_not_activate_an_unavailable_child() {
+        let mut player = nested_sub_effect_player();
+        player.active[0].objects[0].sub_instance = None;
+
+        player.update(0.0);
+
+        let wrapper = &player.active[0].objects[0];
+        assert!(!wrapper.visible);
+        assert!(!wrapper.sub_playing);
+        assert!(!wrapper.sub_looping);
+    }
+
+    #[test]
     fn eft_hard_stop_completion_stops_a_child_replayed_during_its_expectation() {
         let mut player = nested_sub_effect_player();
         let parent = &mut player.active[0];
@@ -12737,7 +12748,7 @@ mod tests {
 
     #[test]
     #[cfg(not(vita))]
-    fn eft_nested_play_reregisters_sources_before_new_copy_slots() {
+    fn eft_nested_play_keeps_prepared_source_order_and_reregisters_after_stop() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use fileformats::pal4::eft::EftSubEffect;
         use radiance::scene::CoreScene;
@@ -12831,11 +12842,11 @@ mod tests {
         assert_eq!(order(), [Some((255, 0)), None, None]);
         player.active.push(instance);
         player.update(0.0);
-        assert_eq!(order(), [Some((255, 2)), Some((255, 3)), Some((255, 4))]);
+        assert_eq!(order(), [Some((255, 0)), Some((255, 2)), Some((255, 3))]);
         player.update(0.625);
-        assert_eq!(order(), [Some((255, 2)), None, None]);
+        assert_eq!(order(), [Some((255, 0)), None, None]);
         player.update(0.5);
-        assert_eq!(order(), [Some((255, 5)), Some((255, 6)), Some((255, 7))]);
+        assert_eq!(order(), [Some((255, 4)), Some((255, 5)), Some((255, 6))]);
         assert_eq!(sibling.transparent_order(0), Some((255, 1)));
     }
 

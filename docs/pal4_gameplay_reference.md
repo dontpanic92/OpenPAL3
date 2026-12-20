@@ -10323,13 +10323,17 @@ before the global lists (`0x0062f55e..0x0062f566`), but the wrapper
 does not recursively draw a second copy of the child lists: its
 call at `0x0060fc77` ends at the no-op `0x0057a850`.
 
-Nested Play resets the child group and prepares it again
-(`0x0060f9a5..0x0060f9d4`). Group reset unregisters source objects
+The wrapper reset callback (`0x0060f930`), not Play, resets and prepares
+the child (`0x0060f9a5..0x0060f9d4`). Play (`0x0060fc90`) prepares
+only if no task runtime exists, then activates it through `0x00629880`.
+Executing Play with a Cylinder callback confirmed that an already-prepared
+child activates without another preparation, while a stopped child
+prepares before activation. Group reset unregisters source objects
 (`0x00629b3e`); preparation appends them again (`0x0062969b`,
-`0x006296dd`). Yaobow reassigns source keys on child Play and
-finite group loop restart; copy keys are assigned at the next trail
-task Start. A stop/replay regression verifies the child source moves
-behind an already registered sibling and ahead of its new copies.
+`0x006296dd`). Combat keeps the prepared source key on the first Play
+and assigns fresh keys on replay after Stop or finite loop retirement.
+The child starts ahead of its later sibling, then moves behind it on
+replay and ahead of its new copies.
 
 Cylinder's constructor calls the common initializer, which clears
 the final-list byte at `+0x08` (`0x0060b1ef`, `0x0063cf30`). Its
