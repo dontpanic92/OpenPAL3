@@ -1197,7 +1197,8 @@ impl IDirectorImpl for OpenPAL4Director {
                 session,
                 return_director,
                 request,
-            );
+            )
+            .with_field_entry(self.scene.clone());
             return Some(ComRc::<radiance::comdef::IDirector>::from_object(battle));
         }
 

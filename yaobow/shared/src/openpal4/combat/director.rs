@@ -27,6 +27,7 @@ use radiance::{
 use crate::openpal4::{
     asset_loader::AssetLoader,
     comdef::IPal4BattleDirectorImpl,
+    scene::Pal4Scene,
     session::{Pal4Session, PendingBattleRequest},
 };
 
@@ -39,10 +40,28 @@ use super::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BattleDirectorPhase {
+    AwaitingEntryChoice,
     Fighting,
     Ending,
     GameOverScreen,
     Done,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BattleEntry {
+    Ask,
+    Automatic,
+    Manual,
+}
+
+impl BattleEntry {
+    fn from_option(option: i32, force_manual: bool) -> Self {
+        match (option, force_manual) {
+            (1, false) => Self::Automatic,
+            (2, false) => Self::Ask,
+            _ => Self::Manual,
+        }
+    }
 }
 
 impl BattleDirectorPhase {
@@ -64,6 +83,9 @@ pub struct Pal4BattleDirector {
     return_director: ComRc<IDirector>,
     source_monster_names: Vec<String>,
     bgm_name: Option<String>,
+    field_scene: Option<Rc<RefCell<Pal4Scene>>>,
+    entry: Cell<BattleEntry>,
+    automatic_elapsed: Cell<f32>,
 
     sim: RefCell<BattleSimulation>,
     settlement: RefCell<Option<BattleSettlement>>,
@@ -85,6 +107,18 @@ ComObject_Pal4BattleDirector!(super::Pal4BattleDirector);
 
 impl Pal4BattleDirector {
     fn prepare_effect_draws(&self) {
+        if matches!(self.entry.get(), BattleEntry::Ask | BattleEntry::Automatic) {
+            if matches!(
+                self.phase.get(),
+                BattleDirectorPhase::AwaitingEntryChoice
+                    | BattleDirectorPhase::Fighting
+                    | BattleDirectorPhase::Ending
+            ) && let Some(field) = &self.field_scene
+            {
+                field.borrow().prepare_frozen_field_effect_draws();
+            }
+            return;
+        }
         if self.phase.get().runs_battle_presentation()
             && let Some(presentation) = self.presentation.borrow_mut().as_mut()
         {
@@ -147,6 +181,9 @@ impl Pal4BattleDirector {
             return_director,
             source_monster_names: request.source_monster_names,
             bgm_name,
+            field_scene: None,
+            entry: Cell::new(BattleEntry::Manual),
+            automatic_elapsed: Cell::new(0.0),
             sim: RefCell::new(sim),
             settlement: RefCell::new(None),
             phase: Cell::new(BattleDirectorPhase::Fighting),
@@ -162,6 +199,15 @@ impl Pal4BattleDirector {
             presentation: RefCell::new(None),
             hud: RefCell::new(CombatHudState::default()),
         }
+    }
+
+    pub(crate) fn with_field_entry(mut self, field: Rc<RefCell<Pal4Scene>>) -> Self {
+        self.entry.set(BattleEntry::from_option(
+            self.session.borrow().state().gameplay_setting(0),
+            self.sim.borrow().config.force_manual_entry,
+        ));
+        self.field_scene = Some(field);
+        self
     }
 
     pub fn sim(&self) -> std::cell::Ref<'_, BattleSimulation> {
@@ -181,6 +227,11 @@ impl Pal4BattleDirector {
     }
 
     pub fn submit_command(&self, actor_id: CombatantId, cmd: CombatCommand) -> bool {
+        if self.phase.get() != BattleDirectorPhase::Fighting
+            || self.entry.get() != BattleEntry::Manual
+        {
+            return false;
+        }
         let res = self.sim.borrow_mut().submit_command(actor_id, cmd);
         match res {
             Ok(events) => {
@@ -239,6 +290,11 @@ impl Pal4BattleDirector {
     }
 
     pub fn run_quick_combat(&self) {
+        if self.phase.get() != BattleDirectorPhase::Fighting
+            || self.entry.get() != BattleEntry::Manual
+        {
+            return;
+        }
         if self.sim.borrow().has_pending_action() {
             return;
         }
@@ -272,6 +328,11 @@ impl Pal4BattleDirector {
     }
 
     pub fn toggle_auto_fight(&self) {
+        if self.phase.get() != BattleDirectorPhase::Fighting
+            || self.entry.get() != BattleEntry::Manual
+        {
+            return;
+        }
         let mut sim = self.sim.borrow_mut();
         sim.config.auto_fight = !sim.config.auto_fight;
         if sim.config.auto_fight {
@@ -435,6 +496,9 @@ impl Pal4BattleDirector {
             BattleDirectorPhase::Fighting => {
                 if confirm && self.sim.borrow().active_dialogue.is_some() {
                     self.sim.borrow_mut().dismiss_dialogue();
+                    return;
+                }
+                if self.entry.get() == BattleEntry::Automatic {
                     return;
                 }
                 if auto_toggle {
@@ -644,7 +708,7 @@ impl Pal4BattleDirector {
                     }
                 }
             }
-            BattleDirectorPhase::Done => {}
+            BattleDirectorPhase::AwaitingEntryChoice | BattleDirectorPhase::Done => {}
         }
     }
 
@@ -703,6 +767,24 @@ impl Pal4BattleDirector {
             .borrow()
             .finish_battle(outcome, settlement, self.source_monster_names.clone());
     }
+
+    fn enter_battle(&self) {
+        self.phase.set(BattleDirectorPhase::Fighting);
+        if self.entry.get() == BattleEntry::Automatic {
+            self.sim.borrow_mut().config.automatic_entry = true;
+            return;
+        }
+
+        let pres =
+            CombatPresentation::build(&self.sim.borrow(), self.loader.clone(), self.audio.clone());
+        let scene = pres.scene();
+        self.sim.borrow_mut().enable_timed_actions();
+        *self.presentation.borrow_mut() = Some(pres);
+        self.scene_manager.push_scene(scene);
+        self.pushed_scene.set(true);
+        self.play_encounter_sfx();
+        self.start_bgm();
+    }
 }
 
 impl IPal4BattleDirectorImpl for Pal4BattleDirector {}
@@ -722,23 +804,31 @@ impl IDirectorImpl for Pal4BattleDirector {
                 .borrow_mut()
                 .init_portraits(self.loader.vfs(), &cache);
         }
-
-        // Build 3D CombatWorld arena + party/monster actors and push on top
-        // of the preserved world scene.
-        let pres = {
-            let sim = self.sim.borrow();
-            CombatPresentation::build(&sim, self.loader.clone(), self.audio.clone())
-        };
-        let scene = pres.scene();
-        self.sim.borrow_mut().enable_timed_actions();
-        *self.presentation.borrow_mut() = Some(pres);
-        self.scene_manager.push_scene(scene);
-        self.pushed_scene.set(true);
-        self.play_encounter_sfx();
-        self.start_bgm();
+        if self.entry.get() == BattleEntry::Ask {
+            self.phase.set(BattleDirectorPhase::AwaitingEntryChoice);
+        } else {
+            self.enter_battle();
+        }
     }
 
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        if self.phase.get() == BattleDirectorPhase::AwaitingEntryChoice {
+            if self.entry.get() == BattleEntry::Ask {
+                let input = self.input.borrow();
+                if input.get_key_state(Key::Escape).pressed() {
+                    self.entry.set(BattleEntry::Manual);
+                } else if input.get_key_state(Key::Enter).pressed()
+                    || input.get_key_state(Key::Space).pressed()
+                {
+                    self.entry.set(BattleEntry::Automatic);
+                }
+            }
+            if self.entry.get() != BattleEntry::Ask {
+                self.enter_battle();
+            }
+            self.prepare_effect_draws();
+            return None;
+        }
         self.handle_keyboard();
 
         let phase = self.phase.get();
@@ -776,6 +866,7 @@ impl IDirectorImpl for Pal4BattleDirector {
         }
 
         let next = match phase {
+            BattleDirectorPhase::AwaitingEntryChoice => unreachable!("entry choice handled above"),
             BattleDirectorPhase::Fighting => {
                 // While `quickCombat.xml` (`xiaoyouxikuang` + animated `tianhea`/`tianheb`)
                 // is playing, hold the transition into `CombatEndingWindow` until it finishes.
@@ -799,7 +890,19 @@ impl IDirectorImpl for Pal4BattleDirector {
                         .as_ref()
                         .is_some_and(|p| p.is_action_busy());
                 if !action_busy {
-                    let events = self.sim.borrow_mut().tick(delta_sec * time_scale * 1000.0);
+                    let mut sim = self.sim.borrow_mut();
+                    let mut events = Vec::new();
+                    if self.entry.get() == BattleEntry::Automatic
+                        && sim.outcome() == BattleOutcome::Ongoing
+                    {
+                        let elapsed = self.automatic_elapsed.get() + delta_sec.max(0.0);
+                        self.automatic_elapsed.set(elapsed);
+                        if elapsed >= 20.0 {
+                            events.extend(sim.automatic_entry_timeout());
+                        }
+                    }
+                    events.extend(sim.tick(delta_sec * time_scale * 1000.0));
+                    drop(sim);
                     self.push_events(events);
                 }
                 let outcome = self.sim.borrow().outcome();
@@ -821,6 +924,12 @@ impl IDirectorImpl for Pal4BattleDirector {
                         self.ending_timer.set(0.0);
                         self.ending_sfx_stage.set(0);
                         self.phase.set(BattleDirectorPhase::Ending);
+                        if self.entry.get() == BattleEntry::Automatic
+                            && outcome == BattleOutcome::Defeat
+                        {
+                            // Automatic non-victory bypasses the normal settlement panel.
+                            self.dismiss_ending();
+                        }
                     }
                 }
                 None
@@ -912,6 +1021,44 @@ impl IDirectorImpl for Pal4BattleDirector {
 
 impl IUiLayerImpl for Pal4BattleDirector {
     fn render(&self, ui: ComRc<IUiHost>, _dt: f32) {
+        if self.phase.get() == BattleDirectorPhase::AwaitingEntryChoice {
+            let sim = self.sim.borrow();
+            let text = sim
+                .gameplay
+                .game_strings
+                .get(&110)
+                .map_or("是否自动战斗？", String::as_str);
+            if let Some(automatic) = super::ui::render_automatic_entry_prompt(&ui, text) {
+                self.entry.set(if automatic {
+                    BattleEntry::Automatic
+                } else {
+                    BattleEntry::Manual
+                });
+            }
+            return;
+        }
+        if self.entry.get() == BattleEntry::Automatic {
+            let action = super::ui::render_automatic_battle_hud(
+                &ui,
+                &self.sim.borrow(),
+                &self.hud.borrow(),
+                self.settlement.borrow().as_ref(),
+                self.phase.get(),
+                self.ending_timer.get(),
+                self.game_over_timer.get() / GAME_OVER_SCREEN_DURATION,
+            );
+            match action {
+                Some(CombatUiAction::DismissDialogue) => self.sim.borrow_mut().dismiss_dialogue(),
+                Some(CombatUiAction::DismissEnding)
+                    if self.phase.get() == BattleDirectorPhase::GameOverScreen
+                        || self.ending_timer.get() >= 0.75 =>
+                {
+                    self.dismiss_ending()
+                }
+                _ => {}
+            }
+            return;
+        }
         let ui_action = {
             let mut pres_guard = self.presentation.borrow_mut();
             let Some(ref mut pres) = *pres_guard else {
@@ -1073,7 +1220,7 @@ mod tests {
     use super::*;
     use common::store_ext::StoreExt2;
     use radiance::{
-        input::{Axis, AxisState, KeyState},
+        input::{Axis, AxisState, KeyState, SyntheticInputBridge},
         math::Vec3,
         scene::DefaultSceneManager,
     };
@@ -1094,20 +1241,20 @@ mod tests {
         fn render(&self, _: ComRc<IUiHost>, _: f32) {}
     }
 
-    #[test]
-    #[ignore = "requires original PAL4 database and H_190.eft; set PAL4_ASSET_ROOT"]
-    fn leaving_settlement_keeps_effects_for_group_teardown() {
-        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+    struct NoInput;
 
-        struct NoInput;
-        impl InputEngine for NoInput {
-            fn get_key_state(&self, _: Key) -> KeyState {
-                KeyState::default()
-            }
-            fn get_axis_state(&self, _: Axis) -> AxisState {
-                AxisState::default()
-            }
+    impl InputEngine for NoInput {
+        fn get_key_state(&self, _: Key) -> KeyState {
+            KeyState::default()
         }
+
+        fn get_axis_state(&self, _: Axis) -> AxisState {
+            AxisState::default()
+        }
+    }
+
+    fn battle_entry_fixture_loader() -> Rc<AssetLoader> {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
 
         let assets = std::env::var("PAL4_ASSET_ROOT").unwrap();
         let stock = packfs::init_virtual_fs(&assets, None);
@@ -1116,16 +1263,145 @@ mod tests {
             "Pal4db.db",
             stock.read_to_end("/gamedata/database/Pal4db.db").unwrap(),
         );
-        let loader = eft_fixture_loader(
+        eft_fixture_loader(
             mini_fs::MiniFs::new(false)
                 .mount("/gamedata/database", database)
                 .mount(
-                    "/gamedata/effect/Effect/script",
+                    "/gamedata/effect/Effect",
                     mini_fs::LocalFs::new(
-                        std::path::Path::new(&assets).join("gamedata/effect/Effect/script"),
+                        std::path::Path::new(&assets).join("gamedata/effect/Effect"),
                     ),
                 ),
-        );
+        )
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 database and H_190.eft; set PAL4_ASSET_ROOT"]
+    fn automatic_entry_keeps_the_field_group_frozen_until_return() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        for (option, param, answer, expected_manual) in [
+            (0, None, None, true),
+            (1, Some(false), None, true),
+            (2, Some(true), None, true),
+            (1, None, None, false),
+            (2, None, Some(Key::Escape), true),
+            (2, None, Some(Key::Enter), false),
+        ] {
+            let loader = battle_entry_fixture_loader();
+            let field = Rc::new(RefCell::new(Pal4Scene::new_empty()));
+            let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+                RefCell::new(NoInput),
+            ))));
+            let session = Rc::new(RefCell::new(Pal4Session::new()));
+            session
+                .borrow_mut()
+                .state_mut()
+                .set_gameplay_setting(0, option);
+            session.borrow().add_staged_combat_monster(2501, 0);
+            if let Some(must_win) = param {
+                session
+                    .borrow()
+                    .config_staged_combat_param(must_win, 0, 0, 1);
+            }
+            session.borrow().start_staged_combat("M01".into());
+            let request = session.borrow().take_pending_battle().unwrap();
+            let battle = Pal4BattleDirector::new(
+                loader.clone(),
+                ComRc::from_object(DefaultSceneManager::new()),
+                input.clone(),
+                loader.audio_engine(),
+                session.clone(),
+                ComRc::from_object(ReturnDirector),
+                request,
+            )
+            .with_field_entry(field.clone());
+
+            let random = loader.crt_random();
+            let thunder_seed = 0x18d70e33;
+            let thunder_after_draw = answer.map(|_| {
+                let field = field.borrow();
+                field.play_script_effect(&loader, "HW_XS013", 1, Vec3::new_zeros());
+                (0..20)
+                    .find_map(|_| {
+                        field.advance_field_effects(0.025, &session.borrow());
+                        *random.state() = thunder_seed;
+                        field.prepare_frozen_field_effect_draws();
+                        let after = *random.state();
+                        (after != thunder_seed).then_some(after)
+                    })
+                    .expect("stock Thunder must reach a draw-only refresh")
+            });
+            field
+                .borrow()
+                .play_script_effect(&loader, "H_190", 0, Vec3::new_zeros());
+            battle.activate();
+            if let Some(key) = answer {
+                assert_eq!(battle.phase(), BattleDirectorPhase::AwaitingEntryChoice);
+                let message = battle.sim().gameplay.game_strings[&110].clone();
+                let (recorder, ui) = RecordingUiHost::create();
+                recorder.set_display_size(800, 600);
+                battle.render(ui.clone(), 0.0);
+                assert!(
+                    recorder
+                        .calls
+                        .borrow()
+                        .iter()
+                        .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == &message))
+                );
+                *random.state() = thunder_seed;
+                assert!(battle.update(21.0).is_none());
+                assert_eq!(Some(*random.state()), thunder_after_draw);
+                assert_eq!(battle.automatic_elapsed.get(), 0.0);
+                assert!(!battle.pushed_scene.get());
+                if key == Key::Enter {
+                    *recorder.mouse_pos.borrow_mut() = (320.0, 384.0);
+                    recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+                    battle.render(ui, 0.0);
+                } else {
+                    input.borrow().tap(key);
+                }
+                assert!(battle.update(0.5).is_none());
+                input.borrow().end_frame();
+            }
+            assert_eq!(battle.phase(), BattleDirectorPhase::Fighting);
+            assert_eq!(battle.pushed_scene.get(), expected_manual);
+            assert_eq!(battle.sim().config.automatic_entry, !expected_manual);
+            if !expected_manual {
+                battle.run_quick_combat();
+                battle.toggle_auto_fight();
+                assert!(!battle.sim().config.quick_combat);
+                assert!(!battle.sim().config.auto_fight);
+                assert!(battle.presentation.borrow().is_none());
+                if answer.is_some() {
+                    battle.automatic_elapsed.set(19.0);
+                    battle.sim_mut().rng = super::super::rng::CombatRng::new(1);
+                    assert!(battle.update(0.5).is_none());
+                    assert_eq!(battle.sim().outcome(), BattleOutcome::Ongoing);
+                    battle.sim_mut().rng = super::super::rng::CombatRng::new(1);
+                    assert!(battle.update(0.5).is_none());
+                    assert_eq!(battle.sim().outcome(), BattleOutcome::Fled);
+                } else {
+                    battle.sim_mut().phase = BattlePhase::Ended(BattleOutcome::Defeat);
+                    assert!(battle.update(0.0).is_none());
+                    assert_eq!(battle.phase(), BattleDirectorPhase::GameOverScreen);
+                    assert!(battle.update(GAME_OVER_SCREEN_DURATION).is_none());
+                }
+                assert!(battle.update(0.0).is_some());
+                assert_eq!(session.borrow().combat_generation(), 1);
+            }
+            assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+            battle.deactivate();
+            drop(field);
+            drop(battle);
+            assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 database and H_190.eft; set PAL4_ASSET_ROOT"]
+    fn leaving_settlement_keeps_effects_for_group_teardown() {
+        let loader = battle_entry_fixture_loader();
         for outcome in [BattleOutcome::Victory, BattleOutcome::Defeat] {
             let session = Rc::new(RefCell::new(Pal4Session::new()));
             let battle = Pal4BattleDirector::new(

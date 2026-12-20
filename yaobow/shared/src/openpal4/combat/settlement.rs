@@ -234,7 +234,7 @@ impl BattleSettlement {
 
         // Strict `>` thresholds match `pal4_dump.exe` `CombatPrize::GetGrade` (0x573800).
         // Quick combat (`isQuickCombat`, `0x5746d0`) always clamps grade to Fourth (0x573813).
-        let grade = if sim.config.quick_combat {
+        let grade = if sim.config.quick_combat || sim.config.automatic_entry {
             CombatGrade::Fourth
         } else if score > prize.threshold_s {
             CombatGrade::Special

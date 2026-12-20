@@ -967,6 +967,7 @@ impl Pal4Session {
             round_limit: staged.round_limit,
             round_limit_monster_id: staged.round_limit_monster_id,
             round_limit_outcome: staged.round_limit_outcome,
+            force_manual_entry: staged.must_win.is_some(),
             allow_defeat_continue: staged.must_win == Some(false),
             forbidden_skills: self.state().forbidden_skills().clone(),
             ..BattleConfig::default()

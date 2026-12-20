@@ -628,6 +628,119 @@ impl CombatHudState {
 
 /// Renders the full PAL4 combat HUD onto `ui` and returns any player-triggered action.
 #[allow(clippy::too_many_arguments)]
+pub(super) fn render_automatic_entry_prompt(ui: &ComRc<IUiHost>, text: &str) -> Option<bool> {
+    let w = ui.display_size_x().max(640) as f32;
+    let h = ui.display_size_y().max(480) as f32;
+    let x = w * 0.3;
+    let y = h * 0.3;
+    ui.fill_rect(x, y, w - x, h * 0.7, 0.08, 0.08, 0.12, 0.95);
+    ui.text_at_size(x + 24.0, y + 28.0, 20.0, 1.0, 1.0, 1.0, 1.0, text);
+    let mx = ui.mouse_pos_x();
+    let my = ui.mouse_pos_y();
+    let by = h * 0.7 - 52.0;
+    for (automatic, label, bx) in [(true, "是", w * 0.4 - 40.0), (false, "否", w * 0.6 - 40.0)] {
+        let hovered = (bx..bx + 80.0).contains(&mx) && (by..by + 32.0).contains(&my);
+        let shade = if hovered { 0.38 } else { 0.23 };
+        ui.fill_rect(bx, by, bx + 80.0, by + 32.0, shade, shade, shade, 1.0);
+        ui.text_at_size(bx + 31.0, by + 5.0, 18.0, 1.0, 1.0, 1.0, 1.0, label);
+        if hovered && ui.mouse_clicked(0) {
+            return Some(automatic);
+        }
+    }
+    None
+}
+
+pub(super) fn render_automatic_battle_hud(
+    ui: &ComRc<IUiHost>,
+    sim: &BattleSimulation,
+    hud: &CombatHudState,
+    settlement: Option<&BattleSettlement>,
+    phase: super::director::BattleDirectorPhase,
+    ending_elapsed: f32,
+    game_over_alpha: f32,
+) -> Option<CombatUiAction> {
+    use super::director::BattleDirectorPhase;
+
+    let w = ui.display_size_x().max(640) as f32;
+    let h = ui.display_size_y().max(480) as f32;
+    let mx = ui.mouse_pos_x();
+    let my = ui.mouse_pos_y();
+    let clicked = ui.mouse_clicked(0);
+    match phase {
+        BattleDirectorPhase::Fighting => {
+            render_atb_bar(
+                ui,
+                sim,
+                hud.portraits.as_ref(),
+                hud.chrome.as_ref(),
+                hud.role_hp_dec.as_ref(),
+                hud.layouts.as_ref(),
+                w,
+                h,
+            );
+            if let Some((speaker, text)) = &sim.active_dialogue
+                && render_mid_battle_dialogue(
+                    ui,
+                    hud.chrome.as_ref(),
+                    speaker,
+                    text,
+                    w,
+                    h,
+                    mx,
+                    my,
+                    clicked,
+                )
+            {
+                return Some(CombatUiAction::DismissDialogue);
+            }
+        }
+        BattleDirectorPhase::Ending => {
+            if let Some(sett) = settlement
+                && render_settlement_overlay(
+                    ui,
+                    sim,
+                    sett,
+                    ending_elapsed,
+                    hud.chrome.as_ref(),
+                    hud.defeat_banner.as_ref(),
+                    hud.layouts.as_ref(),
+                    w,
+                    h,
+                    mx,
+                    my,
+                    clicked,
+                )
+            {
+                return Some(CombatUiAction::DismissEnding);
+            }
+        }
+        BattleDirectorPhase::GameOverScreen => {
+            return render_game_over(ui, hud, w, h, game_over_alpha, clicked);
+        }
+        BattleDirectorPhase::AwaitingEntryChoice | BattleDirectorPhase::Done => {}
+    }
+    None
+}
+
+fn render_game_over(
+    ui: &ComRc<IUiHost>,
+    hud: &CombatHudState,
+    w: f32,
+    h: f32,
+    alpha: f32,
+    clicked: bool,
+) -> Option<CombatUiAction> {
+    let a = alpha.clamp(0.0, 1.0);
+    ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 1.0);
+    if let Some(co) = hud.combat_over.as_ref() {
+        co.draw(ui, "full", 0.0, 0.0, w, h);
+    }
+    if a < 0.999 {
+        ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 1.0 - a);
+    }
+    clicked.then_some(CombatUiAction::DismissEnding)
+}
+
 pub fn render_combat_hud(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
@@ -650,19 +763,7 @@ pub fn render_combat_hud(
     // Native `CombatOver` Game Over screen (`pal4_dump.exe` `0x58a4d0..0x58a5be`):
     // full-screen `gamedata/UI/CombatOver.PNG` fading from opaque to black over 5.0s.
     if let Some(alpha) = game_over_alpha {
-        let a = alpha.clamp(0.0, 1.0);
-        ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 1.0);
-        if let Some(co) = hud.combat_over.as_ref() {
-            co.draw(ui, "full", 0.0, 0.0, w, h);
-        }
-        if a < 0.999 {
-            ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 1.0 - a);
-        }
-        return if clicked {
-            Some(CombatUiAction::DismissEnding)
-        } else {
-            None
-        };
+        return render_game_over(ui, hud, w, h, alpha, clicked);
     }
 
     let waiting_actor = if pres.is_action_busy() {

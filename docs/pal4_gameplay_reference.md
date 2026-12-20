@@ -11533,6 +11533,10 @@ Rendering the adventure scene is not evidence that the field GOB or EFT
 clock advances. Both originals select `QuickAttack` rather than
 `CheckProtect` at `0x00565c0b`, and the same flag returns Fourth grade
 before the ordinary score thresholds (`0x00573800..0x00573819`).
+`QuickAttack` still checks for a protector inline (`0x005645c1` →
+`0x00562e90`) and passes the interception flag to the physical strike
+at `0x0056464d`; skipping the animated protection step does not skip
+the damage rule.
 
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw
@@ -11561,9 +11565,17 @@ manual Quick Combat command. The automatic `combat_over` listener
 enters phase 6 and takes a distinct result-1 settlement branch; other
 results schedule `0x005756b0` (`0x00579ddd..0x00579e4a`). That callback
 restores roster state, sets phase 7 and the result (`0x00574920`),
-runs cleanup, and emits `close_system`. Skipping the battle EFT tick
-alone would not reproduce this mode. Yaobow stores the setting but
-does not yet use it at battle entry.
+runs cleanup, and emits `close_system`.
+
+Yaobow applies the setting at story-to-battle handoff. Ask leaves the
+field scene active before either choice starts combat; an explicit
+`giConfigCombatParam` skips the prompt and takes ordinary entry.
+Ask and Automatic Battle run the frozen field draw path, while only
+ordinary entry pushes an arena and starts timed presentation actions.
+Automatic Battle uses the combat MT timeout and Fourth grade without
+changing the manual Quick Combat or in-battle auto switches. Its prompt
+and HUD use Yaobow UI drawing, and the automatic action and settlement
+paths still need comparison against the native pipelines and layout.
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap

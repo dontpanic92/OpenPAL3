@@ -1767,12 +1767,8 @@ impl Pal4Scene {
     pub(super) fn advance_field_effects(&self, dt: f32, session: &Pal4Session) {
         // Standalone save draws the field group without advancing it; Property draws its own.
         if session.menu_tab().is_some() {
-            if session.field_save_active()
-                && let Some(effects) = self.field_effects.borrow().as_ref()
-            {
-                let mut player = effects.player.borrow_mut();
-                player.set_clip_distance(self.applied_clip_distance.get());
-                player.prepare_effect_draws(self.scene.camera().transform().position());
+            if session.field_save_active() {
+                self.prepare_frozen_field_effect_draws();
             }
             return;
         }
@@ -1795,6 +1791,14 @@ impl Pal4Scene {
             &self.effect_playback_seq,
             |advance_objects| self.tick_field_effects(dt, advance_objects),
         );
+    }
+
+    pub(super) fn prepare_frozen_field_effect_draws(&self) {
+        if let Some(effects) = self.field_effects.borrow().as_ref() {
+            let mut player = effects.player.borrow_mut();
+            player.set_clip_distance(self.applied_clip_distance.get());
+            player.prepare_effect_draws(self.scene.camera().transform().position());
+        }
     }
 
     fn tick_field_effects(

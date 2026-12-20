@@ -763,6 +763,10 @@ pub struct BattleConfig {
     pub ground_camera: Option<String>,
     pub vip_monster_id: Option<i32>,
     pub auto_fight: bool,
+    /// An explicit `giConfigCombatParam` bypasses the Automatic Battle option.
+    pub force_manual_entry: bool,
+    /// Adventure-rendered Automatic Battle, distinct from the in-battle controls.
+    pub automatic_entry: bool,
     /// `giConfigCombatParam` (`pal4_dump.exe` `0x0057b5e0`): when `> 0`, once enemy
     /// `round_limit_monster_id` reaches `action_count == round_limit`, end battle with
     /// `round_limit_outcome` (`0 = Defeat`, `1 = Victory`, `2 = Fled`).
@@ -814,6 +818,8 @@ impl Default for BattleConfig {
             ground_camera: None,
             vip_monster_id: None,
             auto_fight: false,
+            force_manual_entry: false,
+            automatic_entry: false,
             round_limit: 0,
             round_limit_monster_id: 0,
             round_limit_outcome: 1,
@@ -992,6 +998,9 @@ pub enum CombatEvent {
     FleeAttempt {
         actor: CombatantId,
         succeeded: bool,
+    },
+    ActorFled {
+        actor: CombatantId,
     },
     MemberSwapped {
         slot: usize,

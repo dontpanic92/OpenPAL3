@@ -782,7 +782,12 @@ impl BattleSimulation {
                 })
                 .unwrap_or((is_mad, is_disordered));
 
-            if side == CombatSide::Player && !self.config.auto_fight && !is_mad && !is_disordered {
+            if side == CombatSide::Player
+                && !self.config.auto_fight
+                && !self.config.automatic_entry
+                && !is_mad
+                && !is_disordered
+            {
                 self.phase = BattlePhase::AwaitingPlayerCommand(actor_id);
                 break;
             }
@@ -998,11 +1003,8 @@ impl BattleSimulation {
 
     /// Runs automatic combat until the battle ends (`速战` / `quickCombat`).
     ///
-    /// Mirrors original PAL4 `cbQuickEnd` (`0x575210..0x5752c0`) +
-    /// `cbStageDirectCenter::onQuickEnd` (`0x57aa30`): runs quick-sim ticks up
-    /// to `max_steps`, and if the budget expires while players are still alive,
-    /// finishes off any remaining monsters cleanly (`HP -= HP`) so Quick Combat
-    /// never stalls.
+    /// Manual Quick Combat has its own simulation budget and shares the
+    /// `cbStageDirectCenter::onQuickEnd` (`0x57aa30`) finish with Automatic Battle.
     pub fn run_quick_combat(&mut self, max_steps: usize) -> Vec<CombatEvent> {
         if self.has_pending_action() || !self.can_quick_combat() {
             return Vec::new();
@@ -1021,9 +1023,35 @@ impl BattleSimulation {
             all_events.extend(self.tick(250.0));
         }
 
-        // Original PAL4 `cbStageDirectCenter::onQuickEnd` (`0x57aa30`): when the
-        // quick-combat time/step budget expires with enemies still standing,
-        // deal `-HP` to all remaining enemies so Quick Combat terminates cleanly.
+        self.finish_quick_end(&mut all_events);
+        all_events
+    }
+
+    pub(super) fn automatic_entry_timeout(&mut self) -> Vec<CombatEvent> {
+        let mut events = Vec::new();
+        if matches!(self.phase, BattlePhase::Ended(_)) {
+            return events;
+        }
+        // The native timeout samples once, then takes the first joined role.
+        if self.rng.next_u32() % 1000 >= 500
+            && let Some(actor) = self
+                .combatants
+                .iter_mut()
+                .find(|c| c.side == CombatSide::Player)
+        {
+            actor.fled = true;
+            events.push(CombatEvent::ActorFled { actor: actor.id });
+            let outcome = BattleOutcome::Fled;
+            self.phase = BattlePhase::Ended(outcome);
+            events.push(CombatEvent::BattleEnded { outcome });
+        } else {
+            self.finish_quick_end(&mut events);
+        }
+        events
+    }
+
+    // `cbStageDirectCenter::onQuickEnd` (0x57aa30) defeats the remaining enemies.
+    fn finish_quick_end(&mut self, events: &mut Vec<CombatEvent>) {
         while !matches!(self.phase, BattlePhase::Ended(_)) {
             let players = self.alive_ids(CombatSide::Player);
             if players.is_empty() {
@@ -1040,15 +1068,15 @@ impl BattleSimulation {
             }
             let attacker_id = players.first().copied();
             for (enemy_id, hp) in remaining_enemies {
-                self.apply_damage(enemy_id, hp, attacker_id, &mut all_events);
+                self.apply_damage(enemy_id, hp, attacker_id, events);
             }
-            self.process_reserve_replacements(&mut all_events);
+            self.process_reserve_replacements(events);
             let outcome = self.outcome();
             if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
-                self.advance_chain_wave(&mut all_events);
+                self.advance_chain_wave(events);
             } else if outcome != BattleOutcome::Ongoing {
                 self.phase = BattlePhase::Ended(outcome);
-                all_events.push(CombatEvent::BattleEnded { outcome });
+                events.push(CombatEvent::BattleEnded { outcome });
             } else if !self
                 .combatants
                 .iter()
@@ -1057,7 +1085,6 @@ impl BattleSimulation {
                 break;
             }
         }
-        all_events
     }
 
     fn execute_command(
@@ -4433,6 +4460,50 @@ mod tests {
                 outcome: BattleOutcome::Victory
             }
         )));
+    }
+
+    #[test]
+    fn automatic_entry_timeout_uses_combat_rng_and_the_raw_joined_party_order() {
+        use super::super::{BattleSettlement, CombatGrade};
+
+        for (seed, expected) in [(1, BattleOutcome::Fled), (2, BattleOutcome::Victory)] {
+            let mut first_role = make_combatant(10, CombatSide::Player, 50, 500, 10);
+            first_role.slot = 2;
+            first_role.hp = 0;
+            let mut second_role = make_combatant(11, CombatSide::Player, 50, 500, 10);
+            second_role.slot = 0;
+            let enemy = make_combatant(12, CombatSide::Enemy, 10, 99_999, 5);
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                Rc::new(CombatCatalog::default()),
+                vec![first_role, second_role, enemy],
+                BattleConfig {
+                    automatic_entry: true,
+                    rng_seed: seed,
+                    ..Default::default()
+                },
+            );
+            let mut expected_rng = CombatRng::new(seed);
+            let events = sim.automatic_entry_timeout();
+            assert_eq!(sim.outcome(), expected);
+            if expected == BattleOutcome::Fled {
+                assert!(expected_rng.next_u32() % 1000 >= 500);
+                assert!(sim.combatant(10).unwrap().fled);
+                assert!(sim.combatant(11).unwrap().alive());
+                assert_eq!(sim.combatant(12).unwrap().hp, 99_999);
+                assert!(matches!(events[0], CombatEvent::ActorFled { actor: 10 }));
+                assert_eq!(sim.rng.next_u32(), expected_rng.next_u32());
+            } else {
+                assert!(expected_rng.next_u32() % 1000 < 500);
+                assert_eq!(sim.combatant(12).unwrap().hp, 0);
+                assert_eq!(
+                    BattleSettlement::compute(&mut sim).grade,
+                    CombatGrade::Fourth
+                );
+            }
+            assert!(!sim.config.quick_combat);
+            assert!(!sim.config.auto_fight);
+        }
     }
 
     #[test]
