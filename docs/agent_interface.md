@@ -715,13 +715,13 @@ categories with level/strategy weights and the shipped `source.txt`
 exclusions, applies `BuyDiscount`, and purchases selected items for money.
 DealIn now selects the four shipped HSL strategies, regenerates Buy stock
 when changed, and invokes opcode 103's continuation on confirmation;
-MelonCutting previews the native dividend formula and profit
+MelonCutting previews the native dividend formula and payout
 and pays on parent activation when `HockShop_Gut` (SCS global 49) is positive.
-The native payout truncates `principal * BaseDividend` before applying
-`(1 + modifiers)`, clears
+The native payout (`0x51f130`, parent activation `0x523b90`) truncates
+`principal * BaseDividend` before applying `(1 + modifiers)`, clears
 the cadence global only on positive payout, and adds that total to money.
 Exhibit displays a native per-grade random subset of the Buy stock; Rest
-is B/A gated and exits the shop without invoking the opcode continuation.
+(`0x51fc83`) is B/A gated and exits the shop without invoking the opcode continuation.
 The parent children and dedicated opcode 103 continuation are wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait on their corresponding visual entry
@@ -808,7 +808,8 @@ shipped palettes and captured role ownership. Remaining local screen work is
 bounded: PAL3A handbook record data and Encampment's exact wheel/confirmation
 geometry. The combat
 ledger also retains the unverified scripted phase-4 handoff and unsupported
-synthetic resource/status profiles; the shipped action audit has no failures.
+synthetic resource/status profiles; those profiles are controlled rejection
+gates, while the shipped action audit has no failures.
 Original Windows GPU/audio and extended story playthrough checks are separate
 in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
 `XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional

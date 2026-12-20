@@ -4,7 +4,7 @@ use rand::Rng;
 use crate::openpal3::states::persistent_state::PersistentState;
 
 // init.scs record 49; native 0x523bc1 checks it on parent activation.
-pub(crate) const HOCKSHOP_GUT: i16 = -32719;
+const HOCKSHOP_GUT: i16 = -32719;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HockShopLevel {
@@ -240,6 +240,12 @@ mod tests {
         assert_eq!(state.hockshop_investment(), 6_667);
         assert_eq!(state.get_global(HOCKSHOP_GUT), Some(0));
         assert_eq!(levels.claim_payout(&mut state, 0, 1, 1, 1), None);
+        let mut state = PersistentState::new("test".to_owned());
+        state.add_money(100);
+        assert!(state.invest_hockshop(100));
+        state.set_global(HOCKSHOP_GUT, 1);
+        assert_eq!(levels.claim_payout(&mut state, 0, 1, 1, 1), None);
+        assert_eq!(state.get_global(HOCKSHOP_GUT), Some(1));
     }
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
