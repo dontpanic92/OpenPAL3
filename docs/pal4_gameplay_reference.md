@@ -6054,8 +6054,11 @@ camera adjustments, gameplay menus, save/load hotkeys and new interactions,
 without changing durable script locks or the follow mask. Completion reselects
 the current preset (native default0 if none has been selected), discards
 previous manual orbit adjustments as the native selector does, seeks the
-leader and releases the lease. Unlimited controllers can then be activated
-again. Agent `script_running` includes pending/running object-camera tasks.
+leader and releases the lease. The same unlimited controller still rejects
+touch on that scan and on the next GOB scan, which recognizes the finished
+primary group. The following machine update clears busy (`0x0059f065`);
+touch checks that flag at `0x005a141c`. Agent `script_running` includes
+pending/running object-camera tasks, not the machine's settlement scans.
 
 Reset, activation changes, disable/unload, explicit seek/transform restoration,
 and scene replacement cancel ownership without a completion autoseek.

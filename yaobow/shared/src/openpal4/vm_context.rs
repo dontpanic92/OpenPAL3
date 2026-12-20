@@ -2347,23 +2347,23 @@ impl Pal4VmContext {
         let Some(mut task) = self.object_camera.take() else {
             return false;
         };
-        let active = super::scene::object_component(&task.owner).is_some_and(|component| {
-            component
-                .inner::<super::object_component::Pal4ObjectComponent>()
-                .active
-                .get()
+        let component = super::scene::object_component(&task.owner);
+        let program = component.as_ref().and_then(|component| {
+            let component = component.inner::<super::object_component::Pal4ObjectComponent>();
+            component.camera.as_ref().filter(|_| component.active.get())
         });
-        if !task.active.get() || !active || !task.owner.enabled() {
+        let Some(program) = program.filter(|_| task.active.get() && task.owner.enabled()) else {
             if task.generation == Some(self.camera_run_generation) {
                 self.camera_run = None;
                 self.camera_queue = None;
             }
             self.restore_object_camera_collision(&task);
             return false;
-        }
+        };
         if task.generation.is_some() {
             // Task 11 polls the shared playback queue, including replacement shots.
             if self.camera_run.is_none() && self.camera_queue.is_none() {
+                program.finish_task();
                 self.restore_object_camera_collision(&task);
                 if task.auto_seek {
                     let mode = self.persistent_state().camera_mode().unwrap_or(0);
@@ -3772,7 +3772,7 @@ mod tests {
         use super::*;
         use crate::openpal4::{
             comdef::IPal4ObjectComponent, object_component::Pal4ObjectComponent,
-            platforms::tests::UnrenderedFactory,
+            platforms::tests::UnrenderedFactory, scene::WorldGob, scripting::create_script_vm,
         };
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
@@ -3824,8 +3824,32 @@ mod tests {
             entity
         };
         let controller = camera_entity("camera2");
+        let camera1 = camera_entity("camera1");
+        let settle = |ctx: Pal4VmContext, entity: &ComRc<IEntity>| {
+            let mut vm = create_script_vm(ctx);
+            assert!(!vm.vm_context.start_object_camera(entity));
+            vm.tick_world_gobs(0., 0., 0., false);
+            assert!(!vm.vm_context.start_object_camera(entity));
+            vm.tick_world_gobs(0., 0., 0., false);
+            let component = super::super::scene::object_component(entity).unwrap();
+            assert!(
+                component
+                    .inner::<Pal4ObjectComponent>()
+                    .camera
+                    .as_ref()
+                    .unwrap()
+                    .available()
+            );
+            vm.vm_context
+        };
         let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
-        let scene = Pal4Scene::new_empty();
+        let mut scene = Pal4Scene::new_empty();
+        for (index, entity) in [&camera1, &controller].into_iter().enumerate() {
+            scene.world_gobs.insert(
+                (entity.name().as_bytes().to_vec(), index),
+                WorldGob::Object(entity.clone()),
+            );
+        }
         let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
         scene
             .scene
@@ -3926,9 +3950,10 @@ mod tests {
             let catalog = ctx.camera_data.as_ref().unwrap();
             assert_eq!(catalog.get_camera_data(&name).is_some(), circle);
             assert_eq!(catalog.get_camera_data("restoreMode5").is_some(), !circle);
+            ctx = settle(ctx, &controller);
         }
 
-        let controller = camera_entity("camera1");
+        let controller = camera1;
         for saved_collision in [true, false] {
             ctx.session
                 .borrow()
@@ -3954,6 +3979,7 @@ mod tests {
                 ctx.session.borrow().camera_collide_enabled(),
                 saved_collision
             );
+            ctx = settle(ctx, &controller);
         }
 
         for replace_state in [false, true] {

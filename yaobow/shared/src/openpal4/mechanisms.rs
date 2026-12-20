@@ -2152,7 +2152,7 @@ impl ScriptVm<Pal4VmContext> {
         task_delta_sec: f32,
         script_present: bool,
     ) {
-        let scan_obstacles = delta_sec.is_finite() && delta_sec >= 0.0;
+        let valid_world_delta = delta_sec.is_finite() && delta_sec >= 0.0;
         let app = self.vm_context();
         let (objects, module) = {
             let scene = app.scene.borrow();
@@ -2173,6 +2173,9 @@ impl ScriptVm<Pal4VmContext> {
             };
             let component = component.inner::<Pal4ObjectComponent>();
             if entity.enabled() {
+                if valid_world_delta && let Some(camera) = &component.camera {
+                    camera.advance_settlement();
+                }
                 if let Some(switch) = &component.switch {
                     self.tick_object_switch(
                         &entity,
@@ -2223,7 +2226,7 @@ impl ScriptVm<Pal4VmContext> {
                     app.sync_obstacle_motion_effect(&entity, &mut obstacle);
                     return;
                 }
-                if !scan_obstacles {
+                if !valid_world_delta {
                     return;
                 }
                 if obstacle.should_scan_tasks(delta_sec) {
@@ -2301,7 +2304,7 @@ impl ScriptVm<Pal4VmContext> {
             }
         });
 
-        if scan_obstacles && !player_locked {
+        if valid_world_delta && !player_locked {
             let app = self.vm_context_mut();
             let session_handle = app.session_handle();
             let mut session = session_handle.borrow_mut();

@@ -12,6 +12,7 @@ pub(crate) struct ObjectCamera {
     pub filename: String,
     pub auto_seek: bool,
     running: RefCell<Option<Rc<Cell<bool>>>>,
+    settlement_scans: Cell<u8>,
 }
 
 impl ObjectCamera {
@@ -82,11 +83,13 @@ impl ObjectCamera {
             filename: filename.to_string(),
             auto_seek,
             running: RefCell::new(None),
+            settlement_scans: Cell::new(0),
         })
     }
 
     pub fn available(&self) -> bool {
-        self.running.borrow().as_ref().is_none_or(|run| !run.get())
+        self.settlement_scans.get() == 0
+            && self.running.borrow().as_ref().is_none_or(|run| !run.get())
     }
 
     pub fn begin(&self) -> Option<Rc<Cell<bool>>> {
@@ -99,9 +102,20 @@ impl ObjectCamera {
     }
 
     pub fn cancel(&self) {
+        self.settlement_scans.set(0);
         if let Some(run) = self.running.take() {
             run.set(false);
         }
+    }
+
+    pub(super) fn finish_task(&self) {
+        // The group recognizes completion first; the next machine scan clears busy.
+        self.settlement_scans.set(2);
+    }
+
+    pub(super) fn advance_settlement(&self) {
+        self.settlement_scans
+            .set(self.settlement_scans.get().saturating_sub(1));
     }
 }
 
