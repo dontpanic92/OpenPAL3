@@ -29,7 +29,7 @@ use super::{
     melee_presentation::MeleePresentation,
     movement::{apply_heading, attack_contact_point, attack_contact_point_with_bonus},
     target_picking::PickRay,
-    timeline::ACTOR_SLOTS,
+    timeline::{ACTOR_SLOTS, Opening},
 };
 
 /// Native PAL3 `0x50a520` (slot 1 `-10`) / PAL3A `0x4fd952` (slot 3 `-10`)
@@ -71,6 +71,12 @@ fn contact_radius(slot: usize, min: Vec3, max: Vec3) -> Result<f32> {
 
 pub(super) fn rest_yaw(slot: usize) -> f32 {
     if slot < 5 { 45. } else { -135. }
+}
+
+pub(super) fn rest_yaw_for_opening(slot: usize, opening: Opening) -> f32 {
+    let reversed = (slot < 5 && opening == Opening::EnemiesReady)
+        || (slot >= 5 && opening == Opening::PartyReady);
+    rest_yaw(slot) + if reversed { 180. } else { 0. }
 }
 
 /// Native PAL3 `0x509540` and PAL3A `0x4fc853..0x4fc894` choose fixed battle
@@ -443,6 +449,7 @@ pub struct BattleArena {
     pub scene: ComRc<IScene>,
     pub selection: ArenaSelection,
     pub rest_positions: [Option<Vec3>; ACTOR_SLOTS],
+    opening: Opening,
     game_type: crate::GameType,
     party_positions: [Vec3; 6],
     enemy_positions: [Vec3; 6],
@@ -467,6 +474,7 @@ impl BattleArena {
                 element: 0,
             },
             rest_positions: [None; ACTOR_SLOTS],
+            opening: Opening::Normal,
             game_type: crate::GameType::PAL3,
             party_positions: [Vec3::new(0., 0., 0.); 6],
             enemy_positions: [Vec3::new(0., 0., 0.); 6],
@@ -622,6 +630,7 @@ impl BattleArena {
             scene,
             selection,
             rest_positions,
+            opening: Opening::Normal,
             game_type: assets.game(),
             party_positions,
             enemy_positions,
@@ -769,7 +778,7 @@ impl BattleArena {
                 let transform = entity.transform();
                 let mut transform = transform.borrow_mut();
                 transform.clear_rotation().set_position(&pos);
-                apply_heading(&mut transform, rest_yaw(slot));
+                apply_heading(&mut transform, rest_yaw_for_opening(slot, battle.opening()));
             }
         }
         let mut hid_slot10 = false;
@@ -814,7 +823,7 @@ impl BattleArena {
                 let transform = entity.transform();
                 let mut transform = transform.borrow_mut();
                 transform.clear_rotation().set_position(&pos);
-                apply_heading(&mut transform, rest_yaw(slot));
+                apply_heading(&mut transform, rest_yaw_for_opening(slot, battle.opening()));
             }
         }
         if unhide_slot10
@@ -834,6 +843,16 @@ impl BattleArena {
 
     /// Install an ordinary-entry role in its real resting loop and native pose.
     pub fn add_actor(&mut self, slot: usize, entity: ComRc<IEntity>) -> Result<()> {
+        self.add_actor_with_opening(slot, entity, self.opening)
+    }
+
+    pub(super) fn add_actor_with_opening(
+        &mut self,
+        slot: usize,
+        entity: ComRc<IEntity>,
+        opening: Opening,
+    ) -> Result<()> {
+        self.opening = opening;
         let position = self
             .rest_positions
             .get(slot)
@@ -858,15 +877,14 @@ impl BattleArena {
             .animation_bounds(clip)
             .context("Missing battle rest collision bounds")?;
         contact_radius_for_game(self.game_type, slot, min, max)?;
-        // Ordinary native 0x5096d0 captures this yaw before any reversed-entry
-        // facing adjustment. Special entry modes are not implemented here.
+        // Native `0x509903..0x509950` adds 180 to the side caught from behind.
         role.set_auto_play_idle(false);
         role.set_active(true);
         role.play_anim(clip, RoleAnimationRepeatMode::Loop);
         let transform = entity.transform();
         let mut transform = transform.borrow_mut();
         transform.clear_rotation().set_position(&position);
-        apply_heading(&mut transform, rest_yaw(slot));
+        apply_heading(&mut transform, rest_yaw_for_opening(slot, opening));
         drop(transform);
         self.install_actor_shadow(slot, &entity, Some((min, max)));
         self.scene.add_entity(entity.clone());
@@ -1083,7 +1101,7 @@ impl BattleArena {
                 entity,
                 contact,
                 self.rest_positions[source].context("Missing source rest position")?,
-                rest_yaw(source),
+                rest_yaw_for_opening(source, commands.battle().opening()),
                 tasks,
             )
         })();
@@ -1649,6 +1667,22 @@ mod tests {
                 case["yaw"].as_f64().unwrap() as f32
             );
             assert_eq!(case["position"], case["rest"]);
+        }
+    }
+
+    #[test]
+    fn reversed_opening_faces_the_caught_side_away_and_preserves_restoration() {
+        for (opening, party, enemy) in [
+            (Opening::Normal, 45., -135.),
+            (Opening::PartyReady, 45., 45.),
+            (Opening::EnemiesReady, 225., -135.),
+        ] {
+            for slot in 0..5 {
+                assert_eq!(rest_yaw_for_opening(slot, opening), party);
+            }
+            for slot in 5..ACTOR_SLOTS {
+                assert_eq!(rest_yaw_for_opening(slot, opening), enemy);
+            }
         }
     }
 

@@ -1222,6 +1222,17 @@ fn run_shipped_ordinary_world_encounter_trial(
     assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
     assert_eq!(driver.active.as_ref().unwrap().id, id);
     assert!(!adventure.is_active());
+    let opening = driver.active.as_ref().unwrap().host.commands().battle().opening();
+    for slot in 0..ACTOR_SLOTS {
+        let Some(entity) = driver.active.as_ref().unwrap().host.arena().actor(slot) else {
+            continue;
+        };
+        let matrix = entity.transform().borrow().matrix().floats().to_owned();
+        let yaw = matrix[0][2].atan2(matrix[2][2]).to_degrees();
+        let expected = super::super::arena::rest_yaw_for_opening(slot, opening);
+        let delta = (yaw - expected + 180.).rem_euclid(360.) - 180.;
+        assert!(delta.abs() < 0.01, "{game_name} slot {slot} opening {opening:?}: {yaw} vs {expected}");
+    }
 
     // Drive battle to Victory via melee attacks.
     for _ in 0..16000 {

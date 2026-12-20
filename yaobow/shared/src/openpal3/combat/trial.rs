@@ -266,7 +266,7 @@ impl ActiveTrial {
                 )
             };
             *name = model.clone();
-            arena.add_actor(
+            arena.add_actor_with_opening(
                 slot,
                 create_mv3_entity(
                     Rc::clone(&assets),
@@ -276,6 +276,7 @@ impl ActiveTrial {
                     true,
                 )
                 .map_err(|error| anyhow::anyhow!("Cannot load battle actor {model}: {error:?}"))?,
+                setup.battle.opening(),
             )?;
             if slot < 5 {
                 let weapon = state

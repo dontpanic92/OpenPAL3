@@ -1147,6 +1147,8 @@ story continuation are not independently verified; ordinary `CombatBoss`
 request/result continuation is wired and tested. Party members entering combat
 at zero HP now retain a disabled, revivable actor and display the native dead
 pose instead of blocking battle preparation; revival restores their live idle.
+Ordinary surprise openings now face the caught side away from the attacker
+and preserve that yaw through melee, guard, casting and ending restoration.
 
 Player HP-spell arithmetic now matches 756 original-dispatcher actions using
 nine shipped single/dual-element records, all five party source slots, three

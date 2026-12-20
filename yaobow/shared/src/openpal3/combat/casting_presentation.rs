@@ -13,7 +13,7 @@ use crate::openpal3::{
 
 use super::{
     actor_tasks::{ActorTaskCallback, ActorTaskMode, ActorTaskQueue},
-    arena::rest_yaw,
+    arena::rest_yaw_for_opening,
     casting::{CastingAnimation, SpellAnimationSignals, SpellPresentationPlan},
     commands::{ActionId, BattleCommands, CastingReport},
     ending_group::EndingGroup,
@@ -231,7 +231,7 @@ impl CastingPresentation {
                             bail!("Cannot restore casting idle");
                         }
                         if index == 3 {
-                            apply_heading(&mut entity.transform().borrow_mut(), rest_yaw(source));
+                            apply_heading(&mut entity.transform().borrow_mut(), rest_yaw_for_opening(source, commands.battle().opening()));
                         }
                         *initialized = true;
                     }
