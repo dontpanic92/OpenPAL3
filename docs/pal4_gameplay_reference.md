@@ -11197,6 +11197,14 @@ same-name completions do not swap their retained state on the next
 acquisition. Within the detached phase the original keys its tree by
 root pointer (`0x00639c58..0x00639c61`); no allocator-order parity is
 claimed.
+The same group update ticks all attached root task groups
+(`0x00630fc8` → `0x00629c50`) before its registered object passes
+(`0x0062f473`, `0x0062f484`, `0x0062f495`). Combat now keeps these
+phases separate. An earlier root's visible, full particle emitter
+still consumes a gap draw, but it no longer takes the draw for a later
+root's Scale task. From CRT seed 1 the task takes 41 and the emitter
+takes 18467. This checks top-level root task versus regular particle
+update ordering, not nested or cross-host object registration order.
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap

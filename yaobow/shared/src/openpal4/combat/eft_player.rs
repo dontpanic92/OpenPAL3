@@ -2151,6 +2151,7 @@ impl EftCombatPlayer {
         let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
         self.active_camera = self.pending_camera_restore.take();
         let mut finished_indices = Vec::new();
+        let mut object_ticks = Vec::new();
         let mut out = EftUpdateOutputs {
             active_camera: &mut self.active_camera,
             previous_camera,
@@ -2171,14 +2172,13 @@ impl EftCombatPlayer {
         };
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
-            if let Some(drain) = inst.drain.as_mut() {
+            if let Some(drain) = inst.drain.as_ref() {
                 // Native manager polls the stored countdown before the object pass.
                 if drain.duration <= 0.0 {
                     finished_indices.push(inst_idx);
                     continue;
                 }
-                drain.duration -= dt;
-                update_instance(inst, dt, cam_right, cam_up, &mut out, None);
+                object_ticks.push((inst_idx, false));
                 continue;
             }
             let poll_group = has_finite_task_group(inst);
@@ -2202,10 +2202,21 @@ impl EftCombatPlayer {
                 }
             }
 
-            let camera_start = out.camera_writes.len();
-            update_instance(inst, dt, cam_right, cam_up, &mut out, None);
+            update_instance_tasks(inst, dt, &mut out, None);
+            object_ticks.push((inst_idx, !poll_group));
+        }
 
-            if !poll_group
+        // The native manager polls all attached root tasks before updating objects.
+        for (inst_idx, check_estimated_end) in object_ticks {
+            let inst = &mut self.active[inst_idx];
+            if let Some(drain) = inst.drain.as_mut() {
+                drain.duration -= dt;
+                update_instance_tasks(inst, dt, &mut out, None);
+            }
+            let camera_start = out.camera_writes.len();
+            update_instance_objects(inst, dt, cam_right, cam_up, &mut out, None);
+
+            if check_estimated_end
                 && !inst.looping
                 && inst.age >= inst.duration
                 && !inst
@@ -2242,6 +2253,7 @@ impl EftCombatPlayer {
             }
         }
 
+        finished_indices.sort_unstable();
         let (detached, attached): (Vec<_>, Vec<_>) = finished_indices
             .into_iter()
             .rev()
@@ -2921,6 +2933,16 @@ fn update_instance(
     dt: f32,
     cam_right: Vec3,
     cam_up: Vec3,
+    out: &mut EftUpdateOutputs<'_>,
+    parent_frame: Option<(&Mat44, &Mat44)>,
+) {
+    update_instance_tasks(inst, dt, out, parent_frame);
+    update_instance_objects(inst, dt, cam_right, cam_up, out, parent_frame);
+}
+
+fn update_instance_tasks(
+    inst: &mut ActiveEftInstance,
+    dt: f32,
     out: &mut EftUpdateOutputs<'_>,
     parent_frame: Option<(&Mat44, &Mat44)>,
 ) {
@@ -3866,8 +3888,18 @@ fn update_instance(
             _ => {}
         }
     }
+}
 
-    // Update 3D Clump entities, particle emitters, nested SubEffects, and camera track.
+fn update_instance_objects(
+    inst: &mut ActiveEftInstance,
+    dt: f32,
+    cam_right: Vec3,
+    cam_up: Vec3,
+    out: &mut EftUpdateOutputs<'_>,
+    parent_frame: Option<(&Mat44, &Mat44)>,
+) {
+    let draining = inst.drain.is_some();
+    let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
     for (obj_idx, obj_rt) in inst.objects.iter_mut().enumerate() {
         let def = &inst.effect.objects[obj_idx];
         let scale = obj_rt.clump_retained_scale.unwrap_or(obj_rt.cur_scale);
@@ -11224,6 +11256,30 @@ mod tests {
             assert_eq!(player.active[0].objects[0].cur_scale.x, 2.5);
             assert!(player.active[0].task_clocks[0].finished_at.is_none());
         }
+    }
+
+    #[test]
+    fn eft_root_tasks_draw_before_an_earlier_roots_particle_updates() {
+        let mut player = particle_color_task_player(false);
+        let emitter = &mut player.active[0];
+        emitter.particle_preroll_pending = false;
+        // A full emitter still samples its next gap without taking birth draws.
+        let EftObjectKind::Particle(spec) = &mut Rc::make_mut(&mut emitter.effect).objects[0].kind
+        else {
+            unreachable!();
+        };
+        spec.max_prt = 0;
+        spec.emit_gap = 2.0;
+        spec.emit_gap_bias = 0.25;
+        let mut scale = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
+        player.active.push(scale.active.remove(0));
+        player.task_random_seed = 1;
+        player.update(0.0);
+
+        let duration = player.active[1].task_clocks[0].vector.unwrap().duration;
+        assert!((duration - (0.75 + 0.5 * (41.0 / 32767.0))).abs() < 1e-6);
+        let gap = player.active[0].objects[0].particle_emission.next_gap();
+        assert!((gap - (1.75 + 0.5 * (18467.0 / 32767.0))).abs() < 1e-6);
     }
 
     #[test]
