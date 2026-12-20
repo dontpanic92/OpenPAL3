@@ -4396,7 +4396,7 @@ impl CombatPresentation {
         for (actor_id, idx) in stale {
             self.active_boss_auras.remove(&(actor_id, idx));
             let tag = boss_aura_tag(actor_id, idx);
-            self.eft_player.stop_tag(&tag);
+            self.eft_player.drain_tag(&tag);
         }
         for ((actor_id, idx), (ef, bind)) in desired {
             if self.active_boss_auras.contains_key(&(actor_id, idx)) {
@@ -4451,7 +4451,7 @@ impl CombatPresentation {
             let tag = boss_aura_tag(actor_id, idx);
             if !active {
                 self.active_boss_auras.remove(&(actor_id, idx));
-                self.eft_player.stop_tag(&tag);
+                self.eft_player.drain_tag(&tag);
                 continue;
             }
             if let Some(anchor) = self.resolve_bind_pos(actor_id, bind) {
@@ -6658,18 +6658,31 @@ mod tests {
         }
         assert!(!pres.eft_player.has_blocking_effect());
 
+        let registered = pres.eft_player.active_count();
         sim.combatants[0].hp = 0;
         pres.sync_boss_auras(&sim);
         for tag in &tags[..2] {
             assert!(!pres.eft_player.has_tag(tag), "{tag}");
         }
         assert_eq!(pres.eft_player.tag_age(&tags[2]), Some(16.0));
+        assert_eq!(
+            pres.eft_player.active_count(),
+            registered,
+            "the old auras drain"
+        );
+        assert!(!pres.eft_player.has_blocking_effect());
 
         sim.combatants[0].hp = 1;
         pres.sync_boss_auras(&sim);
+        assert_eq!(
+            pres.eft_player.active_count(),
+            registered + 2,
+            "fresh registrations coexist with the old tails"
+        );
         for _ in 0..32 {
             pres.eft_player.update(0.5);
         }
+        assert_eq!(pres.eft_player.active_count(), registered);
         for tag in &tags[..2] {
             assert_eq!(pres.eft_player.tag_age(tag), Some(16.0), "{tag}");
         }

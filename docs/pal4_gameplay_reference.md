@@ -11382,8 +11382,12 @@ indefinitely. The boss setup switches (`0x0052ce48`, `0x00531e17`)
 invoke actor vtable slot `+0x180`; the actor tables use `0x0052dff0`,
 which passes repeat `1` and flags `0` (`0x0052e041..0x0052e05d`).
 A native dispatch probe captured those arguments for all seven names
-with context and group lookup substituted. Actor teardown releases
-the stored attachment handles (`0x0052dc4c..0x0052dc68`).
+with context and group lookup substituted. Actor teardown smooth-stops
+the three stored handles (`0x0052dc4c..0x0052dc68` → `0x00639b60`)
+in both originals, unlike the hard stops for status effects. Combat
+unregisters the aura immediately and lets the old tail drain at its last
+socket frame, even if a fresh aura is admitted before the tail expires.
+This matches the stop type, not the native knockout-to-teardown timing.
 Yaobow starts each aura once and keeps its root clock running until
 owner cleanup rather than wrapping at the estimated visual duration.
 The original-asset regression covers hand `EFF22` and ground `H_B20`
