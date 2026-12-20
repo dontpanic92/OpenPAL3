@@ -11382,6 +11382,10 @@ under `gamedata\effect\script\` and appends `.eft`
 requested relative path in both lookup and cache identity. It no
 longer trims the name, substitutes a same-named root in a different
 directory, or strips an explicit suffix before appending `.eft`.
+The original only inserts the parsed definition after opening and
+reading succeed (`0x0062e57b`, `0x0062e5d8`, `0x0062e627`). A failed
+lookup no longer poisons subsequent explicit starts of that name.
+This does not add retries to existing status/attachment owners.
 
 Native effect-group teardown (`0x0062f260` → `0x00630920`) returns
 attached roots (`0x006309f8`) and then outstanding detach tails

@@ -934,7 +934,7 @@ fn sample_weapon_trail(
 
 /// Manages decoded `.eft` caches and active playback instances in a combat scene.
 pub struct EftCombatPlayer {
-    cache: HashMap<String, Option<Rc<EftEffect>>>,
+    cache: HashMap<String, Rc<EftEffect>>,
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     rump_clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
@@ -1628,14 +1628,14 @@ impl EftCombatPlayer {
             return false;
         };
         let key = name.to_ascii_uppercase();
-        let cached = self
-            .cache
-            .entry(key.clone())
-            .or_insert_with(|| loader.load_effect_script(&name).map(Rc::new))
-            .clone();
-
-        let Some(effect) = cached else {
-            return false;
+        let effect = match self.cache.entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let Some(effect) = loader.load_effect_script(&name) else {
+                    return false;
+                };
+                entry.insert(Rc::new(effect)).clone()
+            }
         };
 
         let dx = target_pos.x - anchor_pos.x;
@@ -7632,7 +7632,7 @@ mod tests {
         use radiance::scene::CoreScene;
 
         let effect = |messages: &[(&str, f32)]| {
-            Some(Rc::new(EftEffect {
+            Rc::new(EftEffect {
                 camera_start: 1.0,
                 distance_clip: 0.0,
                 objects: vec![EftObject {
@@ -7650,7 +7650,7 @@ mod tests {
                     })
                     .collect(),
                 targets: vec![],
-            }))
+            })
         };
         let mut player = EftCombatPlayer::new();
         let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
@@ -10851,9 +10851,7 @@ mod tests {
                     .map(|_| (CoreEntity::create("cached clump".into(), true), false))
                     .collect(),
             );
-            player
-                .cache
-                .insert("INCOMPLETE".into(), Some(Rc::new(effect)));
+            player.cache.insert("INCOMPLETE".into(), Rc::new(effect));
             assert!(!player.play_amf_attachment(
                 slot,
                 Some(action),
@@ -10892,10 +10890,10 @@ mod tests {
             };
             player.cache.insert(
                 "COMPLETE".into(),
-                Some(Rc::new(EftEffect {
+                Rc::new(EftEffect {
                     objects: vec![cylinder(), wrapper(Some(Box::new(child)))],
                     ..Default::default()
-                })),
+                }),
             );
             assert!(player.play_amf_attachment(
                 slot,
@@ -10927,7 +10925,7 @@ mod tests {
             .effect;
         Rc::make_mut(&mut effect).objects[0].kind = EftObjectKind::Thunder(Default::default());
         let mut player = EftCombatPlayer::new();
-        player.cache.insert("SAME".into(), Some(effect));
+        player.cache.insert("SAME".into(), effect);
         let origin = Vec3::new_zeros();
         let slot = |action, index| AmfEftSlot {
             action: EftActionId(action),
@@ -13384,6 +13382,50 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn missing_named_effect_can_be_retried_after_the_asset_appears() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use mini_fs::{Entries, RamFile, RamFs, Store};
+        use radiance::scene::CoreScene;
+
+        struct GatedEftStore(Rc<Cell<bool>>, RamFs);
+
+        impl Store for GatedEftStore {
+            type File = RamFile;
+
+            fn open_path(&self, path: &Path) -> std::io::Result<Self::File> {
+                if self.0.get() {
+                    self.1.open_path(path)
+                } else {
+                    Err(std::io::ErrorKind::NotFound.into())
+                }
+            }
+
+            fn entries_path(&self, path: &Path) -> std::io::Result<Entries<'_>> {
+                self.1.entries_path(path)
+            }
+        }
+
+        let script = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/TX2.eft");
+        let mut files = RamFs::new();
+        files.touch("TX2.eft", std::fs::read(script).unwrap());
+        let available = Rc::new(Cell::new(false));
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/effect/Effect/script",
+            GatedEftStore(available.clone(), files),
+        ));
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        let mut player = EftCombatPlayer::new();
+        assert!(!player.play_non_blocking("TX2", origin, origin, &scene, &loader));
+        assert_eq!(player.active_count(), 0);
+        available.set(true);
+        assert!(player.play_non_blocking("TX2", origin, origin, &scene, &loader));
+        assert_eq!(player.active_count(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn named_effect_lookup_preserves_subpaths_and_suffixes() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance::scene::CoreScene;
@@ -13443,7 +13485,7 @@ mod tests {
         assert!(loader.load_effect_clump_rel("HY\\SJ\\SJ.dff").is_none());
         player.cache.insert(
             "CLUMP".into(),
-            Some(Rc::new(EftEffect {
+            Rc::new(EftEffect {
                 camera_start: 1.0,
                 objects: vec![EftObject {
                     label: String::new(),
@@ -13453,7 +13495,7 @@ mod tests {
                     }),
                 }],
                 ..Default::default()
-            })),
+            }),
         );
         let origin = Vec3::new_zeros();
         let play = |player: &mut EftCombatPlayer, tag| {
@@ -16109,7 +16151,7 @@ mod tests {
             max_prt: 1,
             ..Default::default()
         });
-        player.cache.insert("FIXTURE".into(), Some(effect));
+        player.cache.insert("FIXTURE".into(), effect);
         let socket = CoreEntity::create("fixture-socket".into(), true);
         socket
             .transform()
