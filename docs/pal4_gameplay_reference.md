@@ -14315,9 +14315,10 @@ matrix and drains, and object teardown hard-stops an attached handle
 of the separate `effect-saver` callback.
 
 The stock M16 `H_075` test observes geometry, live translation/rotation/
-scale, replacement, detached retirement and scene teardown. This does
-not verify all 144 resource graphs or unify the bounded host's task and
-particle scheduling with the general player.
+scale, replacement, detached retirement and scene teardown. The stock
+M07/4 and M14/3 regressions cover mixed bounded/general scheduling.
+These cases do not verify all 144 resource graphs or replace rendered
+comparisons against the original.
 
 ### Field save-point interaction
 
