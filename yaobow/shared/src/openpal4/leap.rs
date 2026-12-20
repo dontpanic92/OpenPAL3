@@ -189,7 +189,7 @@ impl Leap {
             self.origin = Some(from);
             let platform = game.leap_start_support(leader);
             let end = Vec3::add(&from, &Vec3::scalar_mul(range, &facing));
-            let walls = game.leap_needs_walls(platform.as_ref(), end, height);
+            let walls = game.leap_needs_walls(platform.is_some(), end, height);
             self.phase = Phase::Flying(Flight::new(from, facing, range, height, walls, platform));
             return LeapStep::Takeoff;
         }

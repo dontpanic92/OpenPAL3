@@ -204,20 +204,17 @@ impl Pal4GameContext {
 
     pub(super) fn leap_needs_walls(
         &self,
-        platform: Option<&ComRc<IEntity>>,
+        floating_support: bool,
         end: Vec3,
         height: f32,
     ) -> bool {
         let world = self.scene.collision_world();
         let world = world.inner::<CollisionWorldComponent>();
         let origin = Vec3::new(end.x, end.y + 100., end.z);
-        let depth = match platform {
-            Some(platform) => world
-                .dynamic_floor_hit_filtered(&origin, |entity| {
-                    entity.ptr_value() == platform.ptr_value()
-                })
-                .map(|(_, depth)| depth),
-            None => world.static_floor_depth(&origin),
+        let depth = if floating_support {
+            floating_floor_hit(world, &origin).map(|(_, depth)| depth)
+        } else {
+            world.static_floor_depth(&origin)
         };
         !depth.is_some_and(|depth| depth <= 200. && 100. - depth <= height)
     }

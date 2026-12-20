@@ -1162,6 +1162,32 @@ fn support_prefers_static_floor_then_selects_an_eligible_higher_deck() {
         .inner::<Pal4ObjectComponent>()
         .platform
         .set(true);
+    upper
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 4., 100.));
+    let leap_end = Vec3::new(0., 3., 100.);
+    assert!(!context.leap_needs_walls(true, leap_end, 15.));
+    assert!(context.leap_needs_walls(false, leap_end, 15.));
+    let mut flight_support = Some(platform.clone());
+    let landing = context
+        .leap_landing(
+            0,
+            Vec3::new(0., 12., 98.),
+            Vec3::new(0., 6., 100.),
+            &mut flight_support,
+            true,
+        )
+        .expect("leap lands on the newly selected deck");
+    assert_eq!(landing.y, 7.);
+    assert_eq!(flight_support.unwrap().ptr_value(), upper.ptr_value());
+    upper.set_visible(false);
+    assert!(context.leap_needs_walls(true, leap_end, 15.));
+    upper.set_visible(true);
+    upper
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 4., 0.));
     // At equal heights static support still wins.
     scene.prepare_platform_rider(0);
     assert!(scene.platform_rider.borrow().is_none());

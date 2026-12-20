@@ -4869,7 +4869,9 @@ exceeds `1.0`. Controlled execution of the retail selector
 
 Preview accepts the first ground result from the static/floating query
 (`0x00428ad0`); release queries only the current support implementation
-(`0x00428a90`). Both use 100-unit rise/drop bounds. Missing release ground
+(`0x00428a90`). The floating implementation enumerates the registered
+decks (`0x00428ea0`); the release destination need not lie on the deck
+that launched the actor. Both use 100-unit rise/drop bounds. Missing release ground
 or a result higher than the launch position by more than the selected
 height parameter enables the static-wall stage; neither cancels launch.
 The airborne sweep goes through the normal ordered dispatcher
