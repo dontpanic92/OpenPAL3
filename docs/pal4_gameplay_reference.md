@@ -4774,10 +4774,11 @@ The retail factory table (`0x005b63f0`) distinguishes ordinary EVFs:
 - **Class 2** uses a separate contact/exit pair (`0x005a85a0`, `0x005a85c0`).
   Both call the player controller's `0x00422e30`: contact writes 0 to
   the leap-controller field at `+0x80`; exit writes 1. When the
-  controller's `+0x70` field is clear, contact also projects an
-  actor-relative point through the active camera and sends
-  `show_jump_hint(true, point)` to the UI frame manager. Exit hides the
-  hint. The actor dispatcher (`0x00424b41`–`0x00424b65`) calls the
+  controller's `+0x70` field is clear, contact projects the actor origin
+  plus the actor's `+0xf4` height offset and another 20 world units
+  (`0x00422e7b`–`0x00422e87`). It sends the resulting point through the
+  active camera and UI coordinate conversion to `show_jump_hint(true, point)`.
+  Exit hides the hint. The actor dispatcher (`0x00424b41`–`0x00424b65`) calls the
   leap controller's `0x00422f70` query and attempts its update only when
   the query returns zero. Controlled execution confirms that contact
   admits the attempt, and that either `+0x78` or `+0x84` also admits it
@@ -4796,8 +4797,8 @@ OpenPAL4 registers class-2 atomic geometry in the same ordered movement
 scan as classes 0, 1, and 3. Contact and exit update the selected leader's
 leap-volume latch without blocking movement or queuing a scene callback.
 Removing a volume does not synthesize exit. The state is exposed as
-`leap_zone_contact` for contact replays; the jump hint, takeoff/landing
-controller, and script override are not yet modeled.
+`leap_zone_contact` for contact replays; it does not report whether the
+leader has taken off.
 
 In a live M03/1 replay the latch was clear at `(1576,-23,2400)`,
 set at `(1576,-23,2205)` and `(1579,-22,2203)`, and cleared on return
@@ -4848,15 +4849,35 @@ vertically. The integrator (`0x005fabf0`) uses the old velocity for
 displacement, then subtracts gravity times delta from vertical velocity.
 It marks descent when that new velocity is zero or below.
 
-Airborne support selection (`0x00428980`) is separate from the landing
-segment intersection and snap (`0x00422cd2`–`0x00422d33`), which starts
-`C06_2`. The descending failure check compares the current position with
-the last ascending position and enters the `danger` branch beyond 600
+Airborne support selection (`0x00428980`) allows a rise of `0.35 × actor
+diameter` and a drop of 2000, without the walk handoff-height check. The
+separate landing sweep intersects only the selected support along the
+old-to-new position segment and snaps to that hit
+(`0x00422cd2`–`0x00422d33`), starting `C06_2`. The descending failure check
+compares the current position with the last ascending position and enters
+the `danger` branch beyond 600
 units of displacement. The script reset (`0x00422f90`) restores the
 recorded origin, selects `C01`, and clears the active/preview/in-flight
 flags without writing either the volume-contact or override flag.
 These are controlled routine and disassembly observations, not an
 end-to-end retail jump replay.
+
+OpenPAL4 admits Space charge through the leader's class-2 contact latch
+or `giAlwaysJump`. Release starts `C06_1`; airborne steps use the field
+clock, keep vertical displacement separate from horizontal collision
+response, and leave ordinary platform carry until landing. A descending
+support hit starts `C06_2` before locomotion resumes. A failed jump
+queues `danger` on the next field executor tick; the script can reset the
+leader to the launch point with `giResetPlayerToJumpStart`. The projected
+hint, charge/landing preview visuals, and retail retained-pulse window
+are not yet modeled.
+
+An OpenPAL4 fixed-step replay on the shipped M03/1 `leaping_area0`
+matched the retail short leap's first 0.05-second displacement on a
+clear path: 5.534 forward and 13.282 up. The descending segment landed
+105.515 units forward on the authored floor at the launch height. A
+second approach over unsupported terrain started M03's original `danger`
+script, which restored the exact recorded origin through the reset hook.
 
 OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1.
 They scan in registration order with class 3. In retail, the class-1

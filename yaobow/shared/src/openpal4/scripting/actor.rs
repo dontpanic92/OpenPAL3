@@ -239,8 +239,9 @@ pub(super) fn player_set_pos_rot_npc(
 
 pub(super) fn reset_player_to_jump_start(
     _: &str,
-    _vm: &mut ScriptVm<Pal4VmContext>,
+    vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
+    vm.vm_context.reset_leap();
     Pal4FunctionState::Completed
 }
 

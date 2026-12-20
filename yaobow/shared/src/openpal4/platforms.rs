@@ -511,6 +511,10 @@ pub(super) fn ground_hit(
 }
 
 impl PlatformRide {
+    pub(super) fn platform(&self) -> &ComRc<IEntity> {
+        &self.platform
+    }
+
     pub(super) fn belongs_to(&self, leader: usize) -> bool {
         self.leader == leader && self.platform.enabled() && self.platform.visible()
     }
@@ -541,6 +545,12 @@ impl Pal4Scene {
     }
     pub(crate) fn prepare_platform_rider(&self, leader: usize) {
         let previous = self.platform_rider.borrow_mut().take();
+        if self.game_context.as_ref().is_some_and(|game| {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .leap_in_flight(leader)
+        }) {
+            return;
+        }
         let Some(player) = self.players.get(leader) else {
             return;
         };

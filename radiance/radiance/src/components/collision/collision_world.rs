@@ -90,6 +90,28 @@ impl CollisionWorldComponent {
             .cast_aaray(origin, AARayDirection::NY)
     }
 
+    /// Sweep only the selected platform, or only authored static floor geometry.
+    pub fn cast_support_segment(
+        &self,
+        platform: Option<&ComRc<IEntity>>,
+        start: &Vec3,
+        end: &Vec3,
+    ) -> Option<Vec3> {
+        let delta = Vec3::sub(end, start);
+        let t = if let Some(platform) = platform {
+            self.dynamic_colliders
+                .borrow()
+                .iter()
+                .find(|collider| collider.entity.ptr_value() == platform.ptr_value())?
+                .cast_ray(start, &delta)
+        } else {
+            self.static_floor.borrow().cast_ray(start, &delta)
+        }?;
+        (0.0..=1.0)
+            .contains(&t)
+            .then(|| Vec3::add(start, &Vec3::scalar_mul(t, &delta)))
+    }
+
     /// Register a rigid mesh subtree whose root transform may change.
     /// Unlike static floor geometry, disabled dynamic entities do not collide.
     pub fn attach_dynamic_collider(&self, entity: &ComRc<IEntity>) -> bool {
@@ -414,6 +436,41 @@ mod tests {
         fn create_render_target(&self, _: u32, _: u32) -> Box<dyn RenderTarget> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn support_segment_uses_only_the_selected_mesh_and_stops_at_its_endpoint() {
+        let world = CollisionWorldComponent::create();
+        let world = world.inner::<CollisionWorldComponent>();
+        let floor = crate::debug::create_box_entity(Rc::new(UnrenderedFactory));
+        world.attach_static_floor(&floor);
+        let platform = crate::debug::create_box_entity(Rc::new(UnrenderedFactory));
+        platform.set_position(0., 10., 0.);
+        assert!(world.attach_dynamic_collider(&platform));
+        let start = Vec3::new(0., 20., 0.);
+        let end = Vec3::new(0., 0., 0.);
+        assert_eq!(
+            world.cast_support_segment(None, &start, &end).unwrap().y,
+            3.
+        );
+        assert_eq!(
+            world
+                .cast_support_segment(Some(&platform), &start, &end)
+                .unwrap()
+                .y,
+            13.
+        );
+        assert!(
+            world
+                .cast_support_segment(None, &start, &Vec3::new(0., 4., 0.))
+                .is_none()
+        );
+        platform.set_position(20., 10., 0.);
+        assert!(
+            world
+                .cast_support_segment(Some(&platform), &start, &end)
+                .is_none()
+        );
     }
 
     #[test]

@@ -843,18 +843,15 @@ impl IDirectorImpl for OpenPAL4Director {
         #[cfg(not(feature = "agent"))]
         let (advance, effective_dt) = (true, delta_sec);
         // Scene components still get a render tick when the story clock is paused.
-        // Follow-camera recovery uses the same step clock as authored camera runs.
+        // Leaps and cameras use the step clock; a camera run owns only the camera.
         {
             let vm = self.vm.borrow();
             let context = vm.vm_context();
             if let Some(game) = context.scene.borrow().game_context.as_ref() {
-                let dt = if advance && !context.camera_running() {
-                    effective_dt
-                } else {
-                    0.
-                };
-                game.inner::<super::game_context::Pal4GameContext>()
-                    .set_camera_tick_delta(dt);
+                let game = game.inner::<super::game_context::Pal4GameContext>();
+                let dt = if advance { effective_dt } else { 0. };
+                game.set_field_tick_delta(dt);
+                game.set_camera_tick_delta(if context.camera_running() { 0. } else { dt });
             }
         }
         {

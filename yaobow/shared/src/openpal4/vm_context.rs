@@ -1107,6 +1107,28 @@ impl Pal4VmContext {
         self.session.borrow().state().player_locked()
     }
 
+    pub(super) fn set_leap_override(&self, enabled: bool) {
+        let leader = self.map_player(-1);
+        if let Some(game) = &self.scene.borrow().game_context {
+            game.inner::<super::game_context::Pal4GameContext>().leaps[leader]
+                .borrow_mut()
+                .override_enabled = enabled;
+        }
+    }
+
+    pub(super) fn reset_leap(&mut self) {
+        let leader = self.map_player(-1);
+        let origin = self.scene.borrow().game_context.as_ref().and_then(|game| {
+            game.inner::<super::game_context::Pal4GameContext>().leaps[leader]
+                .borrow_mut()
+                .reset()
+        });
+        if let Some(origin) = origin {
+            self.set_player_pos(leader as i32, &origin);
+            self.player_play_animation(leader as i32, Pal4ActorAnimation::Idle);
+        }
+    }
+
     pub fn set_player_ang(&mut self, player: i32, ang: f32) {
         let player = self.map_player(player);
 

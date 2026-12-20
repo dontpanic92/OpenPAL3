@@ -6,6 +6,68 @@ use radiance::rendering::{
 use radiance::{math::Transform, scene::CoreEntity};
 use std::rc::Rc;
 
+#[test]
+fn leap_needs_a_descending_support_crossing_before_landing_animation_can_unlock_walk() {
+    use crate::openpal4::{
+        game_context::Pal4GameContext,
+        leap::{Leap, LeapStep},
+    };
+
+    let scene = Pal4Scene::new_empty();
+    let context = Pal4GameContext::create(scene.scene.clone());
+    let game = context.inner::<Pal4GameContext>();
+    game.set_player_diameters([80.; 4]);
+    let floor = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
+    floor
+        .transform()
+        .borrow_mut()
+        .scale_local(&Vec3::new(100., 1., 100.));
+    scene
+        .scene
+        .collision_world()
+        .inner::<CollisionWorldComponent>()
+        .attach_static_floor(&floor);
+
+    let mut leap = Leap::default();
+    leap.override_enabled = true;
+    let start = Vec3::new(0., 3., 0.);
+    let forward = Vec3::new(0., 0., 1.);
+    assert!(matches!(
+        leap.step(game, 0, start, forward, 0.05, true, || false),
+        LeapStep::Walk
+    ));
+    assert!(matches!(
+        leap.step(game, 0, start, forward, 0.05, false, || false),
+        LeapStep::Takeoff
+    ));
+    assert!(matches!(
+        leap.step(game, 0, start, forward, 0., false, || false),
+        LeapStep::Hold
+    ));
+    let mut pos = start;
+    for frame in 1..=20 {
+        match leap.step(game, 0, pos, forward, 0.05, false, || false) {
+            LeapStep::Airborne(to) => pos = to,
+            LeapStep::Land(hit) => {
+                assert!(frame >= 18, "should not land while passing above the floor");
+                assert!((hit.y - start.y).abs() < 0.001);
+                assert!((100.0..110.0).contains(&hit.z));
+                assert!(matches!(
+                    leap.step(game, 0, hit, forward, 0.05, false, || false),
+                    LeapStep::Hold
+                ));
+                assert!(matches!(
+                    leap.step(game, 0, hit, forward, 0.05, false, || true),
+                    LeapStep::Walk
+                ));
+                return;
+            }
+            _ => panic!("unexpected leap phase before landing"),
+        }
+    }
+    panic!("did not sweep onto the floor");
+}
+
 pub(in crate::openpal4) struct UnrenderedFactory(pub bool);
 impl ComponentFactory for UnrenderedFactory {
     fn supports_camera_clip(&self) -> bool {

@@ -249,7 +249,8 @@ pub(super) fn world_map_set_state(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> 
 }
 
 pub(super) fn always_jump(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _jump: i32);
+    as_params!(vm, jump: i32);
+    vm.vm_context.set_leap_override(jump as u8 != 0);
     Pal4FunctionState::Completed
 }
 

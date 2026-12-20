@@ -9,7 +9,7 @@ use std::{
 };
 
 use crosscom::ComRc;
-use radiance::comdef::IScene;
+use radiance::comdef::{IEntity, IScene};
 use radiance::components::collision::CollisionWorldComponent;
 use radiance::math::Vec3;
 use radiance::scene::ISceneExt;
@@ -32,9 +32,11 @@ pub struct Pal4GameContext {
     active_events: RefCell<Vec<String>>,
     ignore_static_walls: Cell<bool>,
     leap_zone_contact: [Cell<bool>; 4],
+    pub(super) leaps: [RefCell<super::leap::Leap>; 4],
     camera_collision: RefCell<CameraCollision>,
     follow_camera_collision: RefCell<FollowCameraCollision>,
     camera_tick_delta: Cell<Option<f32>>,
+    field_tick_delta: Cell<Option<f32>>,
 }
 
 pub(super) enum MovementEvfKind {
@@ -66,9 +68,11 @@ impl Pal4GameContext {
             active_events: RefCell::default(),
             ignore_static_walls: Cell::new(false),
             leap_zone_contact: Default::default(),
+            leaps: Default::default(),
             camera_collision: RefCell::new(CameraCollision::default()),
             follow_camera_collision: RefCell::new(FollowCameraCollision::default()),
             camera_tick_delta: Cell::new(None),
+            field_tick_delta: Cell::new(None),
         })
     }
 
@@ -88,6 +92,14 @@ impl Pal4GameContext {
 
     pub(super) fn camera_tick_delta(&self, fallback: f32) -> f32 {
         self.camera_tick_delta.get().unwrap_or(fallback)
+    }
+
+    pub(super) fn set_field_tick_delta(&self, dt: f32) {
+        self.field_tick_delta.set(Some(dt));
+    }
+
+    pub(super) fn field_tick_delta(&self, fallback: f32) -> f32 {
+        self.field_tick_delta.get().unwrap_or(fallback)
     }
 
     pub(super) fn follow_camera_radius(&self, axes: &CameraAxes, desired: f32, dt: f32) -> f32 {
@@ -131,9 +143,77 @@ impl Pal4GameContext {
         self.active_events.replace(events);
     }
 
-    #[cfg(any(feature = "agent", test))]
     pub(super) fn leap_zone_contact(&self, leader: usize) -> bool {
         self.leap_zone_contact[leader].get()
+    }
+
+    pub(super) fn leap_in_flight(&self, leader: usize) -> bool {
+        self.leaps[leader].borrow().in_flight()
+    }
+
+    pub(super) fn queue_movement_event(&self, function: &str) -> bool {
+        let mut pending = self.pending_events.borrow_mut();
+        if self
+            .active_events
+            .borrow()
+            .iter()
+            .any(|key| key == function)
+            || pending.iter().any(|key| key == function)
+        {
+            return false;
+        }
+        pending.push(function.to_owned());
+        true
+    }
+
+    pub(super) fn leap_start_support(&self, leader: usize) -> Option<ComRc<IEntity>> {
+        let mut ride = self.platform_rider.borrow_mut();
+        if ride.as_ref().is_some_and(|ride| ride.belongs_to(leader)) {
+            ride.take().map(|ride| ride.platform().clone())
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn leap_landing(
+        &self,
+        leader: usize,
+        from: Vec3,
+        to: Vec3,
+        platform: &mut Option<ComRc<IEntity>>,
+        descending: bool,
+    ) -> Option<Vec3> {
+        let world = self.scene.collision_world();
+        let world = world.inner::<CollisionWorldComponent>();
+        let rise = 0.35 * self.player_diameters.get()[leader];
+        if let Some(support) = ground_hit(world, to, rise, 2000.) {
+            *platform = support.platform;
+        }
+        if descending {
+            world.cast_support_segment(platform.as_ref(), &from, &to)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn leap_needs_walls(
+        &self,
+        platform: Option<&ComRc<IEntity>>,
+        end: Vec3,
+        height: f32,
+    ) -> bool {
+        let world = self.scene.collision_world();
+        let world = world.inner::<CollisionWorldComponent>();
+        let origin = Vec3::new(end.x, end.y + 100., end.z);
+        let depth = match platform {
+            Some(platform) => world
+                .dynamic_floor_hit_filtered(&origin, |entity| {
+                    entity.ptr_value() == platform.ptr_value()
+                })
+                .map(|(_, depth)| depth),
+            None => world.static_floor_depth(&origin),
+        };
+        !depth.is_some_and(|depth| depth <= 200. && 100. - depth <= height)
     }
 
     pub(super) fn detach_movement_evf(&self, id: usize) {
@@ -210,11 +290,7 @@ impl Pal4GameContext {
             let was_contacting = std::mem::replace(&mut region.contacting, contacting);
             match &region.kind {
                 MovementEvfKind::Script(function) if contacting && !was_contacting => {
-                    let mut pending = self.pending_events.borrow_mut();
-                    if !self.active_events.borrow().contains(function)
-                        && !pending.contains(function)
-                    {
-                        pending.push(function.clone());
+                    if self.queue_movement_event(function) {
                         break;
                     }
                 }
@@ -231,15 +307,26 @@ impl Pal4GameContext {
     }
 
     pub(super) fn resolve_movement_step(&self, leader: usize, from: Vec3, step: Vec3) -> Vec3 {
+        self.resolve_collision_step(leader, from, step, true)
+    }
+
+    pub(super) fn resolve_collision_step(
+        &self,
+        leader: usize,
+        from: Vec3,
+        step: Vec3,
+        static_walls: bool,
+    ) -> Vec3 {
         let diameter = self.player_diameters.get()[leader];
         let world = self.scene.collision_world();
         let world = world.inner::<CollisionWorldComponent>();
         let valid_diameter = diameter.is_finite() && diameter > 0.;
-        let (resolved, wall_responded) = if valid_diameter && !self.ignore_static_walls.get() {
-            resolve_static_walls(&world.static_colliders(), from, step, diameter)
-        } else {
-            (step, false)
-        };
+        let (resolved, wall_responded) =
+            if valid_diameter && static_walls && !self.ignore_static_walls.get() {
+                resolve_static_walls(&world.static_colliders(), from, step, diameter)
+            } else {
+                (step, false)
+            };
         // Native navigation enters the EVF stage only if the wall stage did
         // not respond, including when a wall response still allows sliding.
         if wall_responded || !valid_diameter {

@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use crosscom::ComRc;
-use radiance::comdef::{ICameraControl, IComponentImpl, IEntity};
+use radiance::comdef::{ICameraControl, IComponentImpl, IEntity, IEntityExt};
 use radiance::math::Vec3;
 use radiance_scripting::comdef::services::IInputService;
 
@@ -10,7 +10,9 @@ use super::comdef::{
     IPal4ActorAnimationController, IPal4ActorController, IPal4ActorControllerImpl, IPal4GameContext,
 };
 use super::game_context::Pal4GameContext;
+use super::leap::LeapStep;
 
+const KEY_SPACE: i32 = 0;
 const KEY_A: i32 = 1;
 const KEY_D: i32 = 4;
 const KEY_E: i32 = 5;
@@ -159,19 +161,58 @@ impl IComponentImpl for Pal4PartyController {
     fn on_unloading(&self) {}
 
     fn on_updating(&self, dt: f32) {
+        let Some(leader) = self.leader() else { return };
+        let game = self.game.inner::<Pal4GameContext>();
         if self.locked.get()
             || self.game.menu_input_blocked()
             || self.input.key_pressed(38)
             || self.input.key_pressed(43)
         {
+            game.leaps[leader].borrow_mut().cancel_preview();
             return;
         }
-        let Some(leader) = self.leader() else { return };
         let entity = &self.entities[leader];
         let anim = &self.animations[leader];
         let cx = entity.position_x();
         let cy = entity.position_y();
         let cz = entity.position_z();
+        let from = Vec3::new(cx, cy, cz);
+        let facing = {
+            let transform = entity.transform();
+            let transform = transform.borrow();
+            let matrix = transform.matrix();
+            Vec3::normalized(&Vec3::new(matrix[0][2], 0., matrix[2][2]))
+        };
+        let leap = game.leaps[leader].borrow_mut().step(
+            game,
+            leader,
+            from,
+            facing,
+            game.field_tick_delta(dt),
+            self.input.key_down(KEY_SPACE),
+            || anim.animation_completed(),
+        );
+        if !matches!(leap, LeapStep::Walk) {
+            self.speed.set(0.);
+            let mut position = from;
+            match leap {
+                LeapStep::Takeoff | LeapStep::Land(_) => {
+                    let name = if let LeapStep::Land(hit) = leap {
+                        position = hit;
+                        "C06_2"
+                    } else {
+                        "C06_1"
+                    };
+                    anim.inner::<super::actor::Pal4ActorAnimationController>()
+                        .play_action(name, super::actor::Pal4ActorAnimationConfig::OneTime);
+                }
+                LeapStep::Airborne(to) | LeapStep::Fall(to) => position = to,
+                LeapStep::Hold | LeapStep::Walk => {}
+            }
+            entity.set_position(position.x, position.y, position.z);
+            self.update_camera(position.x, position.y, position.z, dt);
+            return;
+        }
 
         let mut lx = 0.;
         let mut lz = 0.;
@@ -253,8 +294,6 @@ impl IComponentImpl for Pal4PartyController {
         self.speed.set(speed);
         let moving = speed > MOVE_EPSILON;
         let step = speed * dt;
-        let game = self.game.inner::<Pal4GameContext>();
-        let from = Vec3::new(cx, cy, cz);
         let resolved =
             game.resolve_movement_step(leader, from, Vec3::new(step * fx, 0., step * fz));
         let mut accepted = [cx, cy, cz];
@@ -283,7 +322,9 @@ impl IPal4ActorControllerImpl for Pal4PartyController {
             self.facing_seeded.set(false);
             if let Some(leader) = self.leader() {
                 let anim = &self.animations[leader];
-                if anim.current_id() != ANIM_IDLE {
+                if !self.game.inner::<Pal4GameContext>().leap_in_flight(leader)
+                    && anim.current_id() != ANIM_IDLE
+                {
                     anim.play_by_id(ANIM_IDLE, ANIM_CFG_LOOPING);
                 }
             }
