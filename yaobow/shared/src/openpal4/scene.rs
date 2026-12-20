@@ -38,6 +38,7 @@ use super::{
     },
     game_context::{MovementEvfKind, Pal4GameContext},
     object_component::Pal4ObjectComponent,
+    obstacle::{ObjectObstacle, ObstacleLaunch},
     party_controller::Pal4PartyController,
     random::Pal4CrtRandom,
     session::Pal4Session,
@@ -477,6 +478,63 @@ const SHOW_TRIGGER_POINT: bool = false;
 /// the fallback used for GOB entries with an unset `trigger_distance`.
 
 impl Pal4Scene {
+    pub(super) fn advance_obstacle_launch(
+        &self,
+        loader: &Rc<AssetLoader>,
+        owner: &ComRc<IEntity>,
+        obstacle: &RefCell<ObjectObstacle>,
+        dt: f32,
+        random: &Pal4CrtRandom,
+    ) -> Option<ComRc<IEntity>> {
+        if obstacle.borrow().launch_name.is_empty() {
+            return None;
+        }
+        let tag = format!("obstacle-launch:{:p}", owner.ptr_value());
+        let effect_active = self
+            .field_effects
+            .borrow()
+            .as_ref()
+            .is_some_and(|group| group.player.borrow().has_tag(&tag));
+        let launch = obstacle
+            .borrow_mut()
+            .advance_launch(owner, dt, effect_active);
+        match launch {
+            Some(ObstacleLaunch::Effect(name)) => {
+                let mut effects = self.field_effects.borrow_mut();
+                let group = effects.get_or_insert_with(|| {
+                    FieldEffects::new(loader, self.effect_playback_seq.clone())
+                });
+                if !group.player.borrow_mut().play_gob_effect(
+                    &tag,
+                    &name,
+                    1,
+                    false,
+                    owner,
+                    &self.scene,
+                    loader,
+                ) {
+                    log::warn!("Could not play launch EFT {name:?} for {}", owner.name());
+                }
+            }
+            Some(ObstacleLaunch::Projectile(name, position)) => {
+                if let Some(projectile) = self.get_object(&name) {
+                    projectile.transform().borrow_mut().set_position(&position);
+                    projectile.set_enabled(true);
+                    if let Some(component) = object_component(&projectile)
+                        && let Some(projectile_motion) =
+                            &component.inner::<Pal4ObjectComponent>().obstacle
+                    {
+                        projectile_motion.borrow_mut().relaunch(&projectile, random);
+                    }
+                    obstacle.borrow_mut().sample_launch_interval(random);
+                    return Some(projectile);
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
     const ID_YUN_TIANHE: usize = 0;
     const ID_HAN_LINGSHA: usize = 1;
     const ID_LIU_MENGLI: usize = 2;
@@ -3906,6 +3964,76 @@ mod tests {
         assert_eq!(
             old_winner.inner::<TriggerVolumeComponent>().tag(),
             "func7006"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original M17 GameObjs.gob and H_167.eft; set PAL4_ASSET_ROOT"]
+    fn stock_cookie_launcher_waits_for_its_own_launch_effect() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M17/1/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let loader = field_script_effect_fixture("H_167");
+        let scene = Pal4Scene::new_empty();
+        let rng = Pal4CrtRandom::new();
+        rng.set_seed_override(Some(1));
+        let make_launcher = |name: &str| {
+            let entry = gob
+                .entries
+                .iter()
+                .find(|e| e.name.to_string().unwrap() == name)
+                .unwrap();
+            let state = ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE).unwrap();
+            state.borrow_mut().sample_launch_interval(&rng);
+            (CoreEntity::create(name.into(), true), state)
+        };
+        let (owner, state) = make_launcher("cookie01_1");
+        let (other, other_state) = make_launcher("cookie02_1");
+        let projectile = CoreEntity::create("cookie01_2".into(), false);
+        add_test_object(&scene, projectile.clone(), Mat44::new_identity());
+        projectile.set_enabled(false);
+        let position = Vec3::new(40., 20., -17.);
+        owner.transform().borrow_mut().set_position(&position);
+        owner.update_world_transform(&Transform::new());
+
+        scene.advance_obstacle_launch(&loader, &owner, &state, 10.0, &rng);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let tag = format!("obstacle-launch:{:p}", owner.ptr_value());
+        assert!(group.player.borrow().has_tag(&tag));
+        let frame = group.player.borrow().tag_root_frame(&tag).unwrap();
+        let mut expected = owner.world_transform();
+        expected.translate_local(&Vec3::new(0., 1., 1.));
+        assert_eq!(frame.floats(), expected.matrix().floats());
+        scene.advance_obstacle_launch(&loader, &owner, &state, 10.0, &rng);
+        assert!(!projectile.enabled());
+        for _ in 0..600 {
+            if !group.player.borrow().has_tag(&tag) {
+                break;
+            }
+            scene.tick_field_effects(1. / 30., &mut |_| {});
+        }
+        assert!(!group.player.borrow().has_tag(&tag));
+        assert!(
+            !projectile.enabled(),
+            "retirement is observed on the next GOB tick"
+        );
+
+        scene.advance_obstacle_launch(&loader, &other, &other_state, 10.0, &rng);
+        let other_tag = format!("obstacle-launch:{:p}", other.ptr_value());
+        assert!(group.player.borrow().has_tag(&other_tag));
+        scene.advance_obstacle_launch(&loader, &owner, &state, 1. / 30., &rng);
+        assert!(projectile.enabled());
+        let launched_at = projectile.transform().borrow().position();
+        assert_eq!(
+            (launched_at.x, launched_at.y, launched_at.z),
+            (position.x, position.y, position.z)
         );
     }
 

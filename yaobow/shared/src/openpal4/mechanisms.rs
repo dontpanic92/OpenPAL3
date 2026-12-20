@@ -23,7 +23,7 @@ use super::{
     asset_loader::Animation,
     flat_motion::{FlatMotion, FlatMotionProgress},
     object_component::Pal4ObjectComponent,
-    obstacle::{ObjectObstacle, ObstacleLaunch},
+    obstacle::ObjectObstacle,
     platform_motion::{SequentialMotion, SequentialProgress},
     quake_motion::{QuakeMotion, QuakeMotionProgress},
     random::Pal4CrtRandom,
@@ -2274,12 +2274,6 @@ impl ScriptVm<Pal4VmContext> {
             for target in linked_touches {
                 app.touch_object_motion(&target);
             }
-            // The warning stays attached even when the launcher clock is gated.
-            let tag = (!obstacle.borrow().launch_eff.is_empty())
-                .then(|| format!("obstacle-launch:{}", entity.name()));
-            let effect_active = tag
-                .as_deref()
-                .is_some_and(|tag| app.update_obstacle_effect(tag, &entity));
             if app.player_controller_inactive() {
                 return;
             }
@@ -2326,31 +2320,16 @@ impl ScriptVm<Pal4VmContext> {
             if let (Some(game), Some(step)) = (game, thrust) {
                 game.submit_obstacle_force(leader, &player, step, delta_sec);
             }
-            let launch = obstacle
-                .borrow_mut()
-                .advance_launch(&entity, delta_sec, effect_active);
-            let (launch_name, pos) = match launch {
-                Some(ObstacleLaunch::Effect(name)) => {
-                    if let Some(tag) = tag {
-                        app.play_obstacle_effect(&tag, &name, &entity, false);
-                    }
-                    return;
-                }
-                Some(ObstacleLaunch::Projectile(name, pos)) => (name, pos),
-                None => return,
-            };
-            let proj = app.scene.borrow().get_object(&launch_name);
+            let proj = app.scene.borrow().advance_obstacle_launch(
+                &app.loader, &entity, obstacle, delta_sec, &random,
+            );
             if let Some(proj) = proj {
-                proj.transform().borrow_mut().set_position(&pos);
-                proj.set_enabled(true);
                 if let Some(comp) = object_component(&proj) {
                     if let Some(obs) = comp.inner::<Pal4ObjectComponent>().obstacle.as_ref() {
                         let mut obs = obs.borrow_mut();
-                        obs.relaunch(&proj, &random);
                         app.sync_obstacle_motion_effect(&proj, &mut obs);
                     }
                 }
-                obstacle.borrow_mut().sample_launch_interval(&random);
             }
         });
 

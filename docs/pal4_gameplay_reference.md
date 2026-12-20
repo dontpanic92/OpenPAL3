@@ -9466,6 +9466,11 @@ interleaved sequence. Until it can be matched against the port, both
   warning root is parented to the launcher frame (`0x005a4393` →
   `0x00639710` → `0x00628070`), so an active warning follows the moving
   launcher even while the release gate is closed.
+  The stock regression runs two launchers and checks that one launch
+  can proceed after its own effect retires even while the other plays.
+  Native immediate registration precedes frame attachment; Yaobow
+  uses its existing GOB frame placement from registration. The first
+  rendered frame and original device timing are not compared here.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored

@@ -854,7 +854,7 @@ impl ObjectObstacle {
         self.finish_group(entity);
     }
 
-    pub(crate) fn advance_launch(
+    pub(super) fn advance_launch(
         &mut self,
         entity: &ComRc<IEntity>,
         delta_sec: f32,
@@ -2970,7 +2970,7 @@ mod tests {
                     ));
                     assert!(obstacle.advance_launch(&entity, duration, true).is_none());
                     assert!(matches!(
-                        obstacle.advance_launch(&entity, duration, false),
+                        obstacle.advance_launch(&entity, 0.0, false),
                         Some(ObstacleLaunch::Projectile(name, _)) if name == "cookie01_2"
                     ));
                 }
