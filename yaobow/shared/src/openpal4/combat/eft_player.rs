@@ -1402,7 +1402,8 @@ impl EftCombatPlayer {
                 let capacity = DYNAMIC_STRIP_INITIAL_SEGMENTS;
                 let rendering = allocate(capacity);
                 rendering.set_transparent_order(0, weapon_trail_draw_key(sequence, pair_index));
-                let entity = add_eft_quad_entity(scene, &cfg.texture, rendering);
+                let entity = create_eft_quad_entity(&cfg.texture, rendering);
+                scene.add_entity(entity.clone());
                 let mut history = EftDynamicStripTrail::new(dims);
                 history.allocate_mesh = Some(Box::new(allocate));
                 self.active_trails.push(ActiveWeaponTrail {
@@ -1652,6 +1653,7 @@ impl EftCombatPlayer {
         ) else {
             return false;
         };
+        publish_instance_quads(&instance, scene);
         if let Some(released) = released {
             restore_released_objects(&mut instance, released, &key);
         }
@@ -1876,7 +1878,6 @@ impl EftCombatPlayer {
                     let emitter_plane = PointParticleFacing::uses_emitter_plane(p);
                     let ent = build_texturable_eft_quad_entity(
                         loader,
-                        scene,
                         &p.texture,
                         p.additive,
                         cap,
@@ -1894,7 +1895,6 @@ impl EftCombatPlayer {
                     let cap = 1 + rump_capacity();
                     let ent = build_texturable_eft_quad_entity(
                         loader,
-                        scene,
                         &b.texture,
                         b.alpha_blend,
                         cap,
@@ -1929,7 +1929,7 @@ impl EftCombatPlayer {
                                     })
                                     .collect(),
                             );
-                            Some(add_eft_quad_entity(scene, &c.texture, mesh))
+                            Some(create_eft_quad_entity(&c.texture, mesh))
                         };
                         #[cfg(vita)]
                         let entity = None;
@@ -1950,7 +1950,6 @@ impl EftCombatPlayer {
                         let straight = !s.cylinder_creator;
                         let entity = build_eft_quad_entity(
                             loader,
-                            scene,
                             &s.texture,
                             texture,
                             s.alpha_blend,
@@ -1989,7 +1988,7 @@ impl EftCombatPlayer {
                             let factory = loader.component_factory();
                             let allocate =
                                 move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
-                            let entity = add_eft_quad_entity(scene, &ds.texture, allocate(cap));
+                            let entity = create_eft_quad_entity(&ds.texture, allocate(cap));
                             trail.allocate_mesh = Some(Box::new(allocate));
                             Some(entity)
                         };
@@ -2016,7 +2015,7 @@ impl EftCombatPlayer {
                             let material = eft_quad_material(texture, sa.alpha_blend);
                             let factory = loader.component_factory();
                             let rendering = eft_quad_rendering(factory.as_ref(), &material, 1);
-                            Some(add_eft_quad_entity(scene, &sa.texture, rendering))
+                            Some(create_eft_quad_entity(&sa.texture, rendering))
                         };
                         #[cfg(vita)]
                         let entity = {
@@ -2037,7 +2036,7 @@ impl EftCombatPlayer {
                             let factory = loader.component_factory();
                             let rendering =
                                 eft_quad_rendering(factory.as_ref(), &material, THUNDER_SEGMENTS);
-                            Some(add_eft_quad_entity(scene, &th.texture, rendering))
+                            Some(create_eft_quad_entity(&th.texture, rendering))
                         };
                         #[cfg(vita)]
                         let entity = {
@@ -4670,7 +4669,6 @@ fn unlocked_camera_pose(eye: Vec3, rotation: Vec3, parent: &Mat44, distance: f32
 #[allow(clippy::too_many_arguments)]
 fn build_texturable_eft_quad_entity(
     loader: &AssetLoader,
-    scene: &ComRc<IScene>,
     texture_rel: &str,
     additive: bool,
     quad_capacity: usize,
@@ -4682,7 +4680,6 @@ fn build_texturable_eft_quad_entity(
     {
         let _ = (
             loader,
-            scene,
             texture_rel,
             additive,
             quad_capacity,
@@ -4697,7 +4694,6 @@ fn build_texturable_eft_quad_entity(
         let texture = load_eft_texture_or_untextured(loader, texture_rel);
         Some(build_eft_quad_entity(
             loader,
-            scene,
             texture_rel,
             texture,
             additive,
@@ -4713,7 +4709,6 @@ fn build_texturable_eft_quad_entity(
 #[allow(clippy::too_many_arguments)]
 fn build_eft_quad_entity(
     loader: &AssetLoader,
-    scene: &ComRc<IScene>,
     texture_rel: &str,
     texture: std::sync::Arc<radiance::rendering::TextureDef>,
     additive: bool,
@@ -4736,7 +4731,7 @@ fn build_eft_quad_entity(
     } else {
         eft_quad_rendering_with_winding(factory.as_ref(), &material, quad_capacity, reverse_winding)
     };
-    add_eft_quad_entity(scene, texture_rel, rendering)
+    create_eft_quad_entity(texture_rel, rendering)
 }
 
 #[cfg(not(vita))]
@@ -4826,16 +4821,22 @@ fn eft_quad_rendering_with_winding(
 }
 
 #[cfg(not(vita))]
-fn add_eft_quad_entity(
-    scene: &ComRc<IScene>,
-    texture_rel: &str,
-    rendering: RenderingComponent,
-) -> ComRc<IEntity> {
+fn create_eft_quad_entity(texture_rel: &str, rendering: RenderingComponent) -> ComRc<IEntity> {
     let entity = CoreEntity::create(format!("eft-quads-{texture_rel}"), false);
     entity.set_rendering_component(Some(Rc::new(rendering)));
     entity.set_visible(false);
-    scene.add_entity(entity.clone());
     entity
+}
+
+fn publish_instance_quads(instance: &ActiveEftInstance, scene: &ComRc<IScene>) {
+    for object in &instance.objects {
+        if let Some(entity) = &object.quad_entity {
+            scene.add_entity(entity.clone());
+        }
+        if let Some(child) = &object.sub_instance {
+            publish_instance_quads(child, scene);
+        }
+    }
 }
 
 fn try_load_eft_texture(
@@ -10787,7 +10788,7 @@ mod tests {
     fn missing_required_resources_recycle_partial_build_without_registering_slot() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use fileformats::pal4::eft::{EftClump, EftObject, EftSubEffect};
-        use radiance::scene::CoreScene;
+        use radiance::scene::{CoreScene, ISceneExt};
 
         let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
         let scene = CoreScene::create();
@@ -10808,13 +10809,20 @@ mod tests {
                 ..Default::default()
             }),
         };
+        let cylinder = || EftObject {
+            label: String::new(),
+            kind: EftObjectKind::Cylinder(EftCylinder {
+                sides: 5,
+                ..Default::default()
+            }),
+        };
         for (depth, broken_object) in [
             (0, clump("MISSING")),
             (2, clump("MISSING")),
             (1, wrapper(None)),
         ] {
             let mut effect = EftEffect {
-                objects: vec![clump("CACHED"), broken_object],
+                objects: vec![clump("CACHED"), cylinder(), broken_object],
                 ..Default::default()
             };
             for _ in 0..depth {
@@ -10846,6 +10854,7 @@ mod tests {
             ));
             assert!(!player.has_tag(&slot.tag()));
             assert_eq!(player.active_count(), 0);
+            assert!(scene.root_entities().is_empty());
             assert!(
                 player.clump_pool["CACHED"]
                     .iter()
@@ -10860,6 +10869,33 @@ mod tests {
                     .take_root("INCOMPLETE")
                     .is_none()
             );
+        }
+        #[cfg(not(vita))]
+        {
+            let mut player = EftCombatPlayer::new();
+            let child = EftEffect {
+                objects: vec![cylinder()],
+                ..Default::default()
+            };
+            player.cache.insert(
+                "COMPLETE".into(),
+                Some(Rc::new(EftEffect {
+                    objects: vec![cylinder(), wrapper(Some(Box::new(child)))],
+                    ..Default::default()
+                })),
+            );
+            assert!(player.play_amf_attachment(
+                slot,
+                Some(action),
+                true,
+                "COMPLETE",
+                origin,
+                origin,
+                EftRootPlacement::Facing,
+                &scene,
+                &loader,
+            ));
+            assert_eq!(scene.root_entities().len(), 2);
         }
     }
 

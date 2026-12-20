@@ -12268,7 +12268,9 @@ false (`0x0060f888..0x0060f8a8`). Both original builds take this same
 path, so a missing required clump in a decoded child rejects the
 enclosing registration, not just the child's mesh. Combat propagates
 that failure through the enclosing wrappers and recycles acquired
-clump slots at each level.
+clump slots at each level. Quad entities are only added to the battle
+scene after the entire effect tree has prepared successfully, so a
+failed build leaves no hidden quad entities behind.
 The same reader also rejects a wrapper with no child node: the
 index-zero lookup returns null (`0x005f5040`, called at `0x0060f858`),
 and `0x0060f86b` branches to the same teardown. A wrapper with no
