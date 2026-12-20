@@ -5468,6 +5468,14 @@ mode 5 with following enabled at `0x0656`, before unlocking at `0x0690`.
 This is a fixed shot during scripted traversal, not evidence of an
 unlocked, persistently fixed subscene camera.
 
+A live OpenPAL4 replay fired the original M07/6 EVF callback and let its
+unchanged script enter block 7. While the leader moved from approximately
+`(-1290.14, 177.57, 1698.21)` to `(-1265.38, -0.43, 1548.47)`, the
+camera held eye `(-1235.89, 285.86, 1218.18)` and target
+`(-1293.33, 0, 1814.74)`, matching the shipped camera record. The
+script's final mode-5 call returned the target to the leader. This
+compares against the retail script and asset, not a live retail frame capture.
+
 ### Native preset geometry and durable gameplay orbits
 
 This slice supersedes the earlier missing-preset-geometry and free-orbit-reset
