@@ -2343,7 +2343,9 @@ pub(crate) fn live_admission_host_with_hp(
         (5, "B06", "z1"),
         (10, "B06", "z1"),
     ] {
-        let idle = if slot == source && slot < 5 && hp < 2500 {
+        let idle = if slot == source && slot < 5 && hp <= 0 {
+            "z18"
+        } else if slot == source && slot < 5 && hp < 2500 {
             "z17"
         } else {
             idle

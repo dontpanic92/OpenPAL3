@@ -759,7 +759,7 @@ impl BattlePresentationHost {
             match (commands.battle().actor(slot), arena.actor(slot)) {
                 (None, None) => continue,
                 (Some(actor), Some(entity)) => {
-                    if actor.vitals.current.hp <= 0 {
+                    if actor.vitals.current.hp <= 0 && slot >= 5 {
                         bail!("Unsupported initial actor state");
                     }
                     if actor.unsupported_turn_effects {
@@ -767,10 +767,22 @@ impl BattlePresentationHost {
                     }
                     MeleePresentation::preflight_actor(commands.battle(), slot, &entity)?;
                     HitReaction::preflight(commands.battle(), slot, &entity)?;
+                    if slot < 5 && actor.vitals.current.hp <= 0 {
+                        let controller = RoleController::get_role_controller(entity)
+                            .context("Missing initial KO role controller")?;
+                        let role = controller.inner::<RoleController>();
+                        if !role.try_play_anim(
+                            commands.battle().action_clips().dead,
+                            RoleAnimationRepeatMode::Loop,
+                        ) {
+                            bail!("Missing initial KO animation");
+                        }
+                    }
                 }
                 _ => bail!("Battle scalar/arena actor mismatch at slot {slot}"),
             }
         }
+        commands.battle_mut().normalize_resources();
         let time = commands.battle().timeline().time();
         let opening = commands.battle().opening();
         entry.update_camera(&mut arena.scene.camera_mut(), time)?;

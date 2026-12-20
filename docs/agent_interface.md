@@ -1143,7 +1143,10 @@ Must-fail encounters now enter the trial with finite round limits. At the
 limit, new turns stop and the terminal stays `Fighting` while living enemies
 remain; pending effects can still drain. Enemy defeat still selects victory,
 and party defeat still selects defeat. The scripted phase-4 handoff and its
-story continuation are not implemented.
+story continuation are not independently verified; ordinary `CombatBoss`
+request/result continuation is wired and tested. Party members entering combat
+at zero HP now retain a disabled, revivable actor and display the native dead
+pose instead of blocking battle preparation.
 
 Player HP-spell arithmetic now matches 756 original-dispatcher actions using
 nine shipped single/dual-element records, all five party source slots, three

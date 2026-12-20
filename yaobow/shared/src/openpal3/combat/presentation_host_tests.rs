@@ -8,6 +8,48 @@ use std::rc::Rc;
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH for shipped combat animations"]
+fn shipped_initial_party_ko_uses_dead_pose_and_stays_revivable() {
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let mut host = live_admission_host_with_hp(assets, 0, 0, 0);
+    let actor = host.commands.battle().actor(0).unwrap();
+    assert!(!actor.vitals.enabled);
+    assert_eq!(actor.vitals.current.hp, 0);
+    assert!(!host.commands.ready_actors().any(|slot| slot == 0));
+    assert_eq!(
+        RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap()
+            .inner::<RoleController>().active_animation_name(),
+        "z18",
+    );
+    let mut spell = fileformats::pal3::gdb::MagicDefinition {
+        id: 318, kind: 3, target_mode: 1, usable_by: [true; 5],
+        elements: [true, false, false, false, false], prerequisite: -1,
+        ..Default::default()
+    };
+    spell.conditions[24] = 2;
+    spell.resource_amounts[0] = 25;
+    let data = crate::openpal3::loaders::stats::test_data_with_magic(&[spell]);
+    let mut magic = crate::openpal3::states::magic::MagicState::default();
+    assert!(magic.learn(4, 318, &data));
+    let battle = host.commands.battle_mut_for_test();
+    *battle = BattleState::new(
+        std::array::from_fn(|slot| battle.actor(slot).cloned()), Opening::Normal, 1, 0,
+    ).with_party_magic(magic);
+    host.commands.battle_mut_for_test()
+        .resolve_player_spell(4, 318, SpellTargets::Single(0), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert!(host.commands.battle().actor(0).unwrap().vitals.enabled);
+    assert!(host.commands.battle().actor(0).unwrap().vitals.current.hp > 0);
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH for shipped combat animations"]
 fn shipped_enemy_escape_finishes_before_victory_during_a_party_attack() {
     let assets = Rc::new(AssetManager::new(
         Rc::new(UnusedFactory),
