@@ -676,8 +676,11 @@ The agent endpoint accepts a zero-based element ID, native procedure ID, label,
 or `cancel` in `scene`; `block` is ignored for PAL3/PAL3A.
 `SwitchRS` (102) now decodes literals and variables in both titles. Mode 0
 returns to adventure by closing the status menu; mode 4 opens that menu in
-PAL3, while mode 3 opens it in PAL3A. Mode 13 opens the world map in both
-titles. Other native modes are still unsupported and reported explicitly.
+PAL3, while mode 3 opens it in PAL3A. PAL3 mode 5 selects the Sword tab when
+its native menu feature is enabled. PAL3 mode 15 shows the native Game Over
+artwork with a five-second fade; input after 4.5 seconds returns to the status
+menu. Mode 13 opens the world map in both titles. Other native modes are still
+unsupported and reported explicitly.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.

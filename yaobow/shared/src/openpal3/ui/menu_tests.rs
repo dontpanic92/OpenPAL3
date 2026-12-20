@@ -512,6 +512,107 @@ fn switch_rs_opens_the_title_menu_and_returns_to_adventure() {
 }
 
 #[test]
+fn switch_rs_pal3_sword_selects_the_enabled_page_and_status_returns_to_status() {
+    use crate::scripting::sce::commands::SceCommandSwitchRs;
+    let data = Rc::new(menu_data());
+    let native = StatusHarness::new(Some(data), &[]);
+    native.recorder.set_display_size(800, 600);
+    native.state.borrow_mut().set_menu_features(
+        crate::openpal3::states::persistent_state::MenuFeatures {
+            sword: true,
+            handbook: false,
+        },
+    );
+    assert!(SceCommandSwitchRs::apply(
+        &native.renderer,
+        crate::GameType::PAL3,
+        5
+    ));
+    native.frame(0., 0., false, 0);
+    native.frame(0., 0., false, 16);
+    assert!(
+        native
+            .recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("ui/GameMainUI/Sword/SwordFrame.tga")))
+    );
+    assert!(SceCommandSwitchRs::apply(
+        &native.renderer,
+        crate::GameType::PAL3,
+        4
+    ));
+    native.frame(0., 0., false, 32);
+    assert!(
+        native
+            .recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("ui/GameMainUI/State/Frame.tga")))
+    );
+    native.state.borrow_mut().set_menu_features(
+        crate::openpal3::states::persistent_state::MenuFeatures {
+            sword: false,
+            handbook: false,
+        },
+    );
+    assert!(SceCommandSwitchRs::apply(
+        &native.renderer,
+        crate::GameType::PAL3,
+        5
+    ));
+    native.frame(0., 0., false, 48);
+    assert!(
+        native
+            .recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("ui/GameMainUI/State/Frame.tga")))
+    );
+}
+
+#[test]
+fn switch_rs_pal3_game_over_fades_and_returns_to_status_after_native_delay() {
+    use crate::scripting::sce::commands::SceCommandSwitchRs;
+    let native = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
+    native.recorder.set_display_size(800, 600);
+    assert!(SceCommandSwitchRs::apply(&native.renderer, crate::GameType::PAL3, 15));
+    assert!(native.renderer.is_game_over());
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    native.renderer.render_status(native.ui.clone(), 4.0, native.game.clone(), 0xffffff);
+    assert!(native.renderer.is_game_over());
+    assert!(!native.renderer.is_menu_open());
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::FillRect { r, g, b, a, .. }
+            if [*r, *g, *b, *a] == [243. / 255., 245. / 255., 253. / 255., 0.8])));
+    native.renderer.render_status(native.ui.clone(), 0.5, native.game.clone(), 0xffffff);
+    assert!(!native.renderer.is_game_over());
+    assert!(native.renderer.is_menu_open());
+    native.frame(0., 0., false, 0);
+    native.frame(0., 0., false, 16);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("ui/GameMainUI/State/Frame.tga"))));
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_game_over_artwork_exists() {
+    use mini_fs::StoreExt;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    assert!(vfs.open("/basedata/basedata/ui/GameOver/di.tga").is_ok());
+}
+
+#[test]
 fn pal3a_native_tabs_exclude_pal3_sword_and_handbook() {
     let data = Rc::new(
         menu_data_with_items(&[(7000, "PAL3A cloth", 7)])

@@ -136,6 +136,17 @@ impl Menu {
         self.cancel_item();
     }
 
+    pub fn select_page(&mut self, game: &ComRc<IPal3MenuState>, page: i32) {
+        if (0..=7).contains(&page) && game.menu_page_available(page) {
+            self.tab = page;
+            self.enter_panel(game);
+            self.feedback.clear();
+            if page == 7 {
+                self.browser.begin(game.save_slots(), true);
+            }
+        }
+    }
+
     fn cancel_item(&mut self) {
         self.using_item = 0;
         self.native_targeting = false;

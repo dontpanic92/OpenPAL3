@@ -1837,7 +1837,8 @@ impl AdventureDirectorProps {
         // transforms all hold their pose; we also skip the world sim
         // below so movement/triggers stop too.
         let adv_enabled = self.sce_vm.global_state().adv_input_enabled();
-        let menu_open = self.sce_vm.state().status_renderer().is_menu_open();
+        let renderer = self.sce_vm.state().status_renderer();
+        let menu_open = renderer.is_menu_open() || renderer.is_game_over();
         let freeze = (adv_enabled && menu_open) || was_loading || self.sce_vm.is_loading();
         if let Some(scene) = self.scene_manager.scene() {
             scene.set_active(!freeze);

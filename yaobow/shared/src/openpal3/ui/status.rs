@@ -18,6 +18,8 @@ pub struct Pal3StatusRenderer {
     atlas: ComRc<IPal3UiAtlas>,
     sprites: ComRc<ISpriteService>,
     background: Option<ComRc<ISprite>>,
+    game_over: Option<ComRc<ISprite>>,
+    game_over_elapsed: Cell<Option<f32>>,
     hp: Option<ComRc<ISprite>>,
     mp: Option<ComRc<ISprite>>,
     notes: [Option<ComRc<ISprite>>; 9],
@@ -26,6 +28,7 @@ pub struct Pal3StatusRenderer {
     loading: RefCell<LoadingScreen>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
+    menu_page: Cell<Option<i32>>,
     prev_down: Cell<bool>,
     menu_needs_refresh: Cell<bool>,
     input: Option<ComRc<IInputService>>,
@@ -51,6 +54,8 @@ impl Pal3StatusRenderer {
             atlas,
             sprites: sprites.clone(),
             background: sprites.load_sprite(&format!("{face}bk.tga")),
+            game_over: sprites.load_sprite("/basedata/basedata/ui/GameOver/di.tga"),
+            game_over_elapsed: Cell::new(None),
             hp: sprites.load_sprite(&format!("{face}mp.tga")),
             mp: sprites.load_sprite(&format!("{face}hp.tga")),
             notes: std::array::from_fn(|i| {
@@ -65,6 +70,7 @@ impl Pal3StatusRenderer {
             loading: RefCell::new(LoadingScreen::new(&sprites)),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
+            menu_page: Cell::new(None),
             prev_down: Cell::new(false),
             menu_needs_refresh: Cell::new(false),
             input,
@@ -76,13 +82,35 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     fn render_status(
         &self,
         ui: ComRc<IUiHost>,
-        _dt: f32,
+        dt: f32,
         game: ComRc<IPal3MenuState>,
         portrait_rgb: i32,
     ) {
         let lw = f64::from(ui.display_size_x());
         let lh = f64::from(ui.display_size_y());
         if lw <= 0. || lh <= 0. {
+            return;
+        }
+        if let Some(elapsed) = self.game_over_elapsed.get() {
+            let elapsed = elapsed + dt.max(0.);
+            self.game_over_elapsed.set(Some(elapsed));
+            let alpha = (elapsed * 0.2).clamp(0., 1.);
+            ui.fill_rect(
+                0., 0., lw as f32, lh as f32, 243. / 255., 245. / 255., 253. / 255., alpha,
+            );
+            if let Some(sprite) = &self.game_over {
+                let x = ((lw - 256.) * 0.5) as f32;
+                ui.image_rect_tinted(
+                    sprite.com_id(), x, 0., x + 256., lh as f32,
+                    sprite.u0(), sprite.v0(), sprite.u1(), sprite.v1(),
+                    1., 1., 1., alpha,
+                );
+            }
+            if elapsed >= 4.5 && (ui.mouse_clicked(0) || ui.mouse_clicked(1)) {
+                self.set_game_over(false);
+                self.set_menu_page(0);
+            }
+            self.prev_down.set(ui.mouse_down(0));
             return;
         }
         if !self.menu_open.get() {
@@ -168,10 +196,14 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             );
         }
         if was_open {
-            if self.menu_needs_refresh.get() {
+            let refreshed = self.menu_needs_refresh.replace(false);
+            if refreshed {
                 self.menu.borrow_mut().on_open(&game);
-                self.menu_needs_refresh.set(false);
-            } else if let Some(c) = Canvas::fitted(&ui, Some(&self.atlas)) {
+            }
+            if let Some(page) = self.menu_page.take() {
+                self.menu.borrow_mut().select_page(&game, page);
+            }
+            if !refreshed && let Some(c) = Canvas::fitted(&ui, Some(&self.atlas)) {
                 let mut menu = self.menu.borrow_mut();
                 menu.keys = self
                     .input
@@ -268,6 +300,29 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         self.menu_open.set(open);
         self.menu_needs_refresh.set(open);
         self.hud_pressed.set(false);
+        if !open {
+            self.menu_page.set(None);
+        }
+    }
+
+    fn set_menu_page(&self, page: i32) {
+        if !self.menu_open.get() {
+            self.set_menu_open(true);
+        }
+        self.menu_page.set(Some(page));
+    }
+
+    fn set_game_over(&self, open: bool) {
+        if open {
+            self.set_menu_open(false);
+            self.game_over_elapsed.set(Some(0.));
+        } else {
+            self.game_over_elapsed.set(None);
+        }
+    }
+
+    fn is_game_over(&self) -> bool {
+        self.game_over_elapsed.get().is_some()
     }
 
     fn is_menu_open(&self) -> bool {

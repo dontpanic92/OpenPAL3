@@ -7,7 +7,7 @@ use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
 
-use super::{ScalarOperand, SceCommandSwitch2Menu};
+use super::ScalarOperand;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SceCommandSwitchRs(pub(crate) ScalarOperand);
@@ -16,6 +16,8 @@ pub(crate) struct SceCommandSwitchRs(pub(crate) ScalarOperand);
 enum SwitchAction {
     Adventure,
     Menu,
+    Sword,
+    GameOver,
     WorldMap,
     Unsupported,
 }
@@ -25,6 +27,10 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::Adventure
     } else if (game == GameType::PAL3 && mode == 4) || (game == GameType::PAL3A && mode == 3) {
         SwitchAction::Menu
+    } else if game == GameType::PAL3 && mode == 5 {
+        SwitchAction::Sword
+    } else if game == GameType::PAL3 && mode == 15 {
+        SwitchAction::GameOver
     } else if game.is_pal3_family() && mode == 13 {
         SwitchAction::WorldMap
     } else {
@@ -36,13 +42,24 @@ impl SceCommandSwitchRs {
     pub(crate) fn apply(renderer: &ComRc<IPal3StatusRenderer>, game: GameType, mode: i32) -> bool {
         match action(game, mode) {
             SwitchAction::Adventure => {
+                renderer.set_game_over(false);
                 if renderer.is_menu_open() {
                     renderer.set_menu_open(false);
                 }
                 true
             }
             SwitchAction::Menu => {
-                SceCommandSwitch2Menu::open(renderer);
+                renderer.set_game_over(false);
+                renderer.set_menu_page(0);
+                true
+            }
+            SwitchAction::Sword => {
+                renderer.set_game_over(false);
+                renderer.set_menu_page(5);
+                true
+            }
+            SwitchAction::GameOver => {
+                renderer.set_game_over(true);
                 true
             }
             SwitchAction::WorldMap | SwitchAction::Unsupported => false,
@@ -72,7 +89,7 @@ impl SceCommand for SceCommandSwitchRs {
         if action(game, mode) == SwitchAction::Adventure {
             state.close_world_map();
         }
-        if action(game, mode) == SwitchAction::Menu {
+        if matches!(action(game, mode), SwitchAction::Menu | SwitchAction::Sword | SwitchAction::GameOver) {
             state.close_world_map();
         }
         if !Self::apply(&state.status_renderer(), game, mode) {
@@ -95,7 +112,11 @@ mod tests {
         }
         assert_eq!(action(GameType::PAL3, 4), SwitchAction::Menu);
         assert_eq!(action(GameType::PAL3A, 3), SwitchAction::Menu);
+        assert_eq!(action(GameType::PAL3, 5), SwitchAction::Sword);
+        assert_eq!(action(GameType::PAL3, 15), SwitchAction::GameOver);
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 5), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 15), SwitchAction::Unsupported);
     }
 }

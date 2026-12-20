@@ -336,6 +336,13 @@ interface IPal3StatusRenderer: IUnknown {
     // synthetic avatar click. Idempotent.
     void set_menu_open(bool open);
 
+    // Open the character menu on a native tab (5 is PAL3's Sword page).
+    void set_menu_page(int page);
+
+    // Native PAL3 Game Over screen; a click after the fade opens the status menu.
+    void set_game_over(bool open);
+    bool is_game_over();
+
     // Whether the character-status menu overlay is currently open. The
     // adventure director reads this each frame to freeze the game world
     // (scene entity updates + world simulation) while the menu is up.
