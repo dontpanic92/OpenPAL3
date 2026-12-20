@@ -11578,8 +11578,13 @@ scan without starting arena presentation. For a strike that knocks
 no one out and leaves combat ongoing, the child retires on the following
 scan and the actor's turn completes on the next one, when the rail can
 choose again (`0x005ec0ef..0x005ec129`, `0x00562d55..0x00562dc4`).
-Follow-up strikes and knockout handling still use the eager resolver
-rather than their native task boundaries.
+If the actor has a combo count, that continuation consumes one count
+and starts another strike instead; the repeated impact waits for the
+next child scan. Automatic Battle does not run the normal joint-check
+child (`0x005642f8` → `0x00564340`) or the `EndAttack` counter check
+(`0x005643e6`). Equipment and innate damage reactions still run in
+`cbAttackEffect`. Knockout handling still uses the eager resolver and
+does not yet reproduce `QuickDead` task boundaries.
 
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw

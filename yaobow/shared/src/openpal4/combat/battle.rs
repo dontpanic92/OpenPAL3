@@ -122,6 +122,7 @@ struct PendingPhysical {
 enum AutomaticAttackTarget {
     Group(CombatantId),
     Single {
+        original: CombatantId,
         target: CombatantId,
         protected_by: Option<CombatantId>,
     },
@@ -135,10 +136,12 @@ enum AutomaticAttack {
     Retiring {
         actor: CombatantId,
         side: CombatSide,
+        target: CombatantId,
     },
-    EndAction {
+    Continue {
         actor: CombatantId,
         side: CombatSide,
+        target: CombatantId,
     },
 }
 
@@ -700,12 +703,35 @@ impl BattleSimulation {
                 self.resolve_automatic_attack(actor, target, &mut events);
                 return events;
             }
-            Some(AutomaticAttack::Retiring { actor, side }) => {
+            Some(AutomaticAttack::Retiring {
+                actor,
+                side,
+                target,
+            }) => {
                 // The child marks itself finished one scan before its parent continues.
-                self.pending_automatic_attack = Some(AutomaticAttack::EndAction { actor, side });
+                self.pending_automatic_attack = Some(AutomaticAttack::Continue {
+                    actor,
+                    side,
+                    target,
+                });
                 return events;
             }
-            Some(AutomaticAttack::EndAction { actor, side }) => {
+            Some(AutomaticAttack::Continue {
+                actor,
+                side,
+                target,
+            }) => {
+                if let Some(source) = self.combatant_mut(actor)
+                    && source.alive()
+                    && source.pending_extra_attacks > 0
+                {
+                    // QuickAttack consumes one repeat at a time (0x005646f2).
+                    source.pending_extra_attacks -= 1;
+                    self.start_automatic_attack(actor, side, target);
+                    if self.pending_automatic_attack.is_some() {
+                        return events;
+                    }
+                }
                 self.finish_turn(actor, side, &mut events);
                 if self.phase != BattlePhase::AtbRunning {
                     return events;
@@ -1550,11 +1576,12 @@ impl BattleSimulation {
         let target = if targeting == 1 {
             AutomaticAttackTarget::Group(raw_target)
         } else {
-            let Some(target) = self.select_physical_target(side, raw_target) else {
+            let Some(original) = self.select_physical_target(side, raw_target) else {
                 return;
             };
-            let (target, protected_by) = self.check_protect(side, targeting, target);
+            let (target, protected_by) = self.check_protect(side, targeting, original);
             AutomaticAttackTarget::Single {
+                original,
                 target,
                 protected_by,
             }
@@ -1576,6 +1603,10 @@ impl BattleSimulation {
             log::warn!("PAL4 Automatic Battle strike lost attacker {actor}");
             return;
         };
+        let next_target = match target {
+            AutomaticAttackTarget::Group(target) => target,
+            AutomaticAttackTarget::Single { original, .. } => original,
+        };
         if attacker.alive() {
             let result = match target {
                 AutomaticAttackTarget::Group(target) => {
@@ -1584,14 +1615,15 @@ impl BattleSimulation {
                 AutomaticAttackTarget::Single {
                     target,
                     protected_by,
+                    ..
                 } => self.resolve_prepared_basic_attack(
                     &attacker,
                     target,
                     protected_by,
                     1.0,
-                    true,
-                    true,
-                    true,
+                    false,
+                    false,
+                    false,
                     false,
                     events,
                 ),
@@ -1608,8 +1640,12 @@ impl BattleSimulation {
             self.pending_automatic_attack = Some(AutomaticAttack::Retiring {
                 actor,
                 side: attacker.side,
+                target: next_target,
             });
         } else {
+            if let Some(actor) = self.combatant_mut(actor) {
+                actor.pending_extra_attacks = 0;
+            }
             self.finish_turn(actor, attacker.side, events);
         }
     }
@@ -1835,6 +1871,9 @@ impl BattleSimulation {
             .combatant(attacker_id)
             .map(|c| (c.side, c.physical_atk_target == 1))
             .ok_or_else(|| anyhow::anyhow!("missing attacker {attacker_id}"))?;
+        // QuickAttack schedules its own repeats and has neither the normal
+        // joint-check child (0x005642f8) nor EndAttack's counter (0x005643e6).
+        let normal_follow_ups = !self.config.automatic_entry || self.config.quick_combat;
 
         // `pal4_dump.exe` `0x00556fa8..0x00557065`:
         // When `cbActor::vtable[+0x1a4]()` (`PHYSICAL_ATK_TARGET(T)`) == 1 (e.g. Liu Mengli's
@@ -1861,10 +1900,10 @@ impl BattleSimulation {
                     attacker_id,
                     tid,
                     rage_factor,
+                    normal_follow_ups,
+                    normal_follow_ups,
                     true,
-                    true,
-                    true,
-                    true,
+                    normal_follow_ups,
                     false,
                     events,
                 )?;
@@ -1875,10 +1914,10 @@ impl BattleSimulation {
                 attacker_id,
                 raw_target_id,
                 1.0,
+                normal_follow_ups,
+                normal_follow_ups,
                 true,
-                true,
-                true,
-                true,
+                normal_follow_ups,
                 false,
                 events,
             )
@@ -4734,6 +4773,78 @@ mod tests {
         );
         assert!(sim.combatant(2).unwrap().atb_progress < 0.1);
         assert_eq!(sim.combatant(1).unwrap().hp, 499);
+    }
+
+    #[test]
+    fn automatic_combo_repeats_on_separate_scans_without_joint_or_counter() {
+        let make_battle = |aoe, automatic_entry| {
+            let mut catalog = CombatCatalog::default();
+            catalog.formulas.values[15] = 1.0;
+            catalog.formulas.values[16] = 0.75;
+            let mut hero = make_combatant(0, CombatSide::Player, 50, 5000, 20);
+            hero.physical_atk_target = aoe;
+            hero.stats.additional_hitting = 10.0;
+            let mut partner = make_combatant(1, CombatSide::Player, 40, 5000, 20);
+            partner.atb_progress = 0.9;
+            let mut enemy = make_combatant(2, CombatSide::Enemy, 20, 5000, 20);
+            enemy.stats.counterpunch_rate = 1.0;
+            enemy.stats.fend_off = -10.0;
+            BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                Rc::new(catalog),
+                vec![hero, partner, enemy],
+                BattleConfig {
+                    automatic_entry,
+                    ..Default::default()
+                },
+            )
+        };
+        let attack = CombatCommand::Attack { target: 2 };
+        for aoe in [0, 1] {
+            let mut ordinary = make_battle(aoe, false);
+            let events = ordinary.execute_command(0, attack.clone()).unwrap();
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, CombatEvent::JointAttackTriggered { .. }))
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, CombatEvent::CounterAttack { .. }))
+            );
+
+            let mut automatic = make_battle(aoe, true);
+            automatic.combatant_mut(0).unwrap().pending_extra_attacks = 2;
+            assert!(
+                automatic
+                    .execute_command(0, attack.clone())
+                    .unwrap()
+                    .is_empty()
+            );
+            for remaining in [2, 1, 0] {
+                let events = automatic.tick(0.0);
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|e| matches!(e, CombatEvent::AttackPerformed { .. }))
+                        .count(),
+                    1
+                );
+                assert!(!events.iter().any(|e| matches!(
+                    e,
+                    CombatEvent::JointAttackTriggered { .. } | CombatEvent::CounterAttack { .. }
+                )));
+                assert_eq!(
+                    automatic.combatant(0).unwrap().pending_extra_attacks,
+                    remaining
+                );
+                if remaining > 0 {
+                    assert!(automatic.tick(0.0).is_empty()); // Strike retires.
+                    assert!(automatic.tick(0.0).is_empty()); // Continuation starts the repeat.
+                }
+            }
+        }
     }
 
     #[test]
