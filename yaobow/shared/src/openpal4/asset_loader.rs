@@ -11,7 +11,7 @@ use crosscom::ComRc;
 use fileformats::{
     binrw::BinRead,
     npc::NpcInfoFile,
-    pal4::{cam::CameraDataFile, evf::EvfFile, gob::GobFile, ltmap::LtMapCfg},
+    pal4::{amf::AmdFile, cam::CameraDataFile, evf::EvfFile, gob::GobFile, ltmap::LtMapCfg},
     rwbs::{clump::Clump, read_dff, uva::UvAnimDict},
 };
 use mini_fs::{MiniFs, StoreExt};
@@ -699,6 +699,11 @@ impl AssetLoader {
     pub fn load_amf(&self, actor_name: &str, act_name: &str) -> Vec<AnimationEvent> {
         let amf_path = format!("/gamedata/PALActor/{}/{}.amf", actor_name, act_name);
         load_amf(&self.vfs, &amf_path).unwrap_or(vec![])
+    }
+
+    pub(crate) fn load_amd(&self, actor_name: &str, act_name: &str) -> Option<AmdFile> {
+        let path = format!("/gamedata/PALActor/{actor_name}/{act_name}.amd");
+        AmdFile::read(&mut BufReader::new(self.vfs.open(&path).ok()?)).ok()
     }
 
     /// Whether `/gamedata/scenedata/<scene>/<block>/<file_name>` exists.

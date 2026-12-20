@@ -8632,25 +8632,27 @@ predicate fixtures covered both latch and base-action values, each
 occupied slot, and an empty handle list. The remaining handle lifetime
 and per-target callbacks are not modeled by this cue filter.
 
-The stunt vtable also uses `0x00558a40` for completion. Magic, stunt,
-and item animation callbacks pass non-`ATK` messages to the shared
+The stunt vtable also uses `0x00558a40` for completion. Basic attack,
+magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared
 handler at `0x00556170`. `efN` starts an attachment from the event
 data and installs it in slot `N` (`action + 0x60 + N * 0x18`); a
 successful replacement stops the previous live handle. `efsN` stops
 the currently registered handle in that same slot (`0x00556222`).
 The temporary `cbCast` handles registered by the cast callback are
-distinct from these numbered animation-attachment slots. Combat now
-gates the table-backed secondary `EF1` on a real `ef1` event, retaining an
-authored zero tick and measuring a running stunt's cue from the action
-clip, not the approach clip. The asset regression distinguishes
-`104/J01` (no cue), `104/T02` (positive tick), and `104/T04` (zero).
-For the table-backed `EF1` slot, the host now dispatches `ef1` and
-`efs1` in timestamp order. Failed replacement preserves the prior
-attachment; successful replacement or `efs1` detaches it and allows
-its visual tail to drain without blocking the action. An attachment's
-`ENDACT` cannot stand in for cast completion. The host still uses
-authored timestamps rather than live animation callbacks and does not
-yet bind the remaining numbered slots.
+distinct from these numbered animation-attachment slots. Combat reads
+the companion AMD descriptor's `ef` and `bind` strings by cue name
+rather than substituting the skill table's `EF1`. All 131 shipped AMDs
+share the same layout: a four-byte signature followed by counted marker
+records with length-prefixed string keys and values. Combat pairs
+these with AMF timestamps, retaining zero and measuring a running
+stunt's cue from the action clip rather than the approach clip.
+The asset regression covers the missing descriptor on `104/J01`,
+independent slots 1–3 on `104/T02`, and two zero-time starts on `104/T04`.
+Failed replacement preserves the prior attachment; successful
+replacement or `efsN` detaches only its slot and allows the visual
+tail to drain without blocking the action. An attachment's `ENDACT`
+cannot stand in for cast completion. The host still uses authored
+timestamps rather than live animation callbacks.
 
 `SlowMotionTask` accepts signed integers and floats, storing an unclamped
 float (default 0). Targeted emulation of the reader (`0x006231f0`)
