@@ -145,6 +145,12 @@ enum AutomaticAttack {
     },
 }
 
+struct AutomaticKnockout {
+    target: CombatantId,
+    attacker: CombatantId,
+    scans_remaining: u8,
+}
+
 /// Deterministic PAL4 ATB battle simulation core.
 pub struct BattleSimulation {
     pub gameplay: Rc<GameplayCatalog>,
@@ -184,6 +190,7 @@ pub struct BattleSimulation {
     pending_cast: Option<CastImpact>,
     pending_physical: Option<PendingPhysical>,
     pending_automatic_attack: Option<AutomaticAttack>,
+    pending_automatic_knockouts: VecDeque<AutomaticKnockout>,
     pending_item: Option<ItemImpact>,
 }
 
@@ -469,6 +476,7 @@ impl BattleSimulation {
             pending_cast: None,
             pending_physical: None,
             pending_automatic_attack: None,
+            pending_automatic_knockouts: VecDeque::new(),
             pending_item: None,
         };
         let mut init_events = Vec::new();
@@ -599,6 +607,7 @@ impl BattleSimulation {
             pending_cast: None,
             pending_physical: None,
             pending_automatic_attack: None,
+            pending_automatic_knockouts: VecDeque::new(),
             pending_item: None,
         };
         let mut init_events = Vec::new();
@@ -641,6 +650,10 @@ impl BattleSimulation {
             && (c.alive()
                 || c.side == CombatSide::Player
                 || self
+                    .pending_automatic_knockouts
+                    .iter()
+                    .any(|d| d.target == c.id)
+                || self
                     .config
                     .vip_monster_id
                     .is_some_and(|vip| c.monster_id == Some(vip)))
@@ -649,6 +662,9 @@ impl BattleSimulation {
     pub fn outcome(&self) -> BattleOutcome {
         if let BattlePhase::Ended(o) = self.phase {
             return o;
+        }
+        if !self.pending_automatic_knockouts.is_empty() {
+            return BattleOutcome::Ongoing;
         }
         let players_alive = self
             .combatants
@@ -698,6 +714,23 @@ impl BattleSimulation {
         if !matches!(self.phase, BattlePhase::AtbRunning) {
             return events;
         }
+        for death in &mut self.pending_automatic_knockouts {
+            // The second child requires positive elapsed time since the first retired.
+            if death.scans_remaining > 1 || delta_ms > 0.0 {
+                death.scans_remaining -= 1;
+            }
+        }
+        while let Some(death) = self
+            .pending_automatic_knockouts
+            .pop_front_if(|death| death.scans_remaining == 0)
+        {
+            self.finish_knockout(
+                death.target,
+                Some(death.attacker),
+                Some(PhysicalImpact::Direct),
+                &mut events,
+            );
+        }
         match self.pending_automatic_attack.take() {
             Some(AutomaticAttack::Strike { actor, target }) => {
                 self.resolve_automatic_attack(actor, target, &mut events);
@@ -721,7 +754,16 @@ impl BattleSimulation {
                 side,
                 target,
             }) => {
-                if let Some(source) = self.combatant_mut(actor)
+                if !self.pending_automatic_knockouts.is_empty() {
+                    self.pending_automatic_attack = Some(AutomaticAttack::Continue {
+                        actor,
+                        side,
+                        target,
+                    });
+                    return events;
+                }
+                if self.outcome() == BattleOutcome::Ongoing
+                    && let Some(source) = self.combatant_mut(actor)
                     && source.alive()
                     && source.pending_extra_attacks > 0
                 {
@@ -1144,13 +1186,49 @@ impl BattleSimulation {
                 .iter_mut()
                 .find(|c| c.side == CombatSide::Player)
         {
+            self.pending_automatic_knockouts.clear();
             actor.fled = true;
             events.push(CombatEvent::ActorFled { actor: actor.id });
             let outcome = BattleOutcome::Fled;
             self.phase = BattlePhase::Ended(outcome);
             events.push(CombatEvent::BattleEnded { outcome });
         } else {
-            self.finish_quick_end(&mut events);
+            // QuickEnd cancels the queued actions, kills the monsters directly, and emits victory.
+            let cancelled = std::mem::take(&mut self.pending_automatic_knockouts);
+            let mut first_pass = true;
+            loop {
+                let enemies: Vec<_> = self
+                    .combatants
+                    .iter()
+                    .filter(|c| {
+                        c.side == CombatSide::Enemy
+                            && (c.alive()
+                                || (first_pass && cancelled.iter().any(|d| d.target == c.id)))
+                    })
+                    .map(|c| c.id)
+                    .collect();
+                if enemies.is_empty() {
+                    break;
+                }
+                first_pass = false;
+                for id in enemies {
+                    if let Some(enemy) = self.combatant_mut(id) {
+                        let delta = enemy.apply_hp_delta(-enemy.hp);
+                        if delta != 0 {
+                            events.push(CombatEvent::HpChanged {
+                                target: id,
+                                delta,
+                                new_hp: enemy.hp,
+                                attack_impact: None,
+                            });
+                        }
+                    }
+                    self.finish_knockout(id, None, None, &mut events);
+                }
+            }
+            let outcome = BattleOutcome::Victory;
+            self.phase = BattlePhase::Ended(outcome);
+            events.push(CombatEvent::BattleEnded { outcome });
         }
         events
     }
@@ -1428,7 +1506,13 @@ impl BattleSimulation {
         if self.reserve_enemies.is_empty()
             || self.config.vip_monster_id.is_some_and(|vip_id| {
                 self.combatants.iter().any(|c| {
-                    c.side == CombatSide::Enemy && c.monster_id == Some(vip_id) && !c.alive()
+                    c.side == CombatSide::Enemy
+                        && c.monster_id == Some(vip_id)
+                        && !c.alive()
+                        && !self
+                            .pending_automatic_knockouts
+                            .iter()
+                            .any(|d| d.target == c.id)
                 })
             })
         {
@@ -1632,10 +1716,12 @@ impl BattleSimulation {
                 log::warn!("PAL4 Automatic Battle strike failed: {err:#}");
             }
         }
-        if self.outcome() == BattleOutcome::Ongoing
-            && !events
-                .iter()
-                .any(|event| matches!(event, CombatEvent::CombatantDefeated { .. }))
+        let awaiting_knockout = !self.pending_automatic_knockouts.is_empty();
+        if awaiting_knockout
+            || (self.outcome() == BattleOutcome::Ongoing
+                && !events
+                    .iter()
+                    .any(|event| matches!(event, CombatEvent::CombatantDefeated { .. })))
         {
             self.pending_automatic_attack = Some(AutomaticAttack::Retiring {
                 actor,
@@ -2815,6 +2901,7 @@ impl BattleSimulation {
         self.pending_cast.is_some()
             || self.pending_physical.is_some()
             || self.pending_automatic_attack.is_some()
+            || !self.pending_automatic_knockouts.is_empty()
             || self.pending_item.is_some()
     }
 
@@ -3262,56 +3349,90 @@ impl BattleSimulation {
         let was_alive = tgt.alive();
         let delta = tgt.apply_hp_delta(delta);
         let new_hp = tgt.hp;
-        let side = tgt.side;
         events.push(CombatEvent::HpChanged {
             target: target_id,
             delta,
             new_hp,
             attack_impact,
         });
-        if was_alive && new_hp <= 0 {
-            if self.try_auto_revive(target_id, attack_impact, events) {
-                return false;
+        if !was_alive || new_hp > 0 {
+            if !was_alive && new_hp > 0 {
+                self.pending_automatic_knockouts
+                    .retain(|death| death.target != target_id);
             }
-            if let Some(tgt) = self.combatant_mut(target_id) {
-                // Knockout (0x52bef0 -> 0x5889b0) drains timed rows, then
-                // everlasting rows, before rebuilding equipment passives.
-                for everlasting in [false, true] {
-                    for status in &tgt.statuses {
-                        if (status.remaining_turns < 0) == everlasting {
-                            events.push(super::skills::status_expired(target_id, status));
-                        }
-                    }
-                }
-                tgt.statuses.clear();
-                tgt.atb_progress = 0.0;
-                tgt.defending = false;
-            }
-            super::skills::rebuild_knockout_passives(self, target_id, events);
-            if side == CombatSide::Enemy {
-                self.prize_tracker.record(PrizeCategory::MonsterDead);
-                self.last_hit_actor = attacker_id;
-                if let Some(aid) = attacker_id {
-                    self.killer_actors.push(aid);
-                }
-            } else {
-                self.prize_tracker.record(PrizeCategory::RoleDead);
-            }
-            events.push(CombatEvent::CombatantDefeated {
-                id: target_id,
-                by: attacker_id,
-                attack_impact,
-            });
-            if side == CombatSide::Enemy {
-                // The knockout subscriber enters the reserve before returning
-                // to the current action (0x52bf40 -> 0x57a513 -> 0x57a75a).
-                self.promote_reserve_enemy(target_id, events);
-            } else {
-                self.promote_reserve_party_on_wipe(events);
-            }
-            return true;
+            return false;
         }
-        false
+        if self.try_auto_revive(target_id, attack_impact, events) {
+            return false;
+        }
+        if self.config.automatic_entry
+            && !self.config.quick_combat
+            && attack_impact == Some(PhysicalImpact::Direct)
+            && let Some(attacker) = attacker_id
+            && attacker != target_id
+        {
+            // QuickWounded/QuickFendOff hands off to QuickDead in the strike's successor pass.
+            // FireEventTask starts and retires before ShowWoundedTask publishes the death.
+            self.pending_automatic_knockouts
+                .push_back(AutomaticKnockout {
+                    target: target_id,
+                    attacker,
+                    scans_remaining: 3,
+                });
+        } else {
+            self.finish_knockout(target_id, attacker_id, attack_impact, events);
+        }
+        true
+    }
+
+    fn finish_knockout(
+        &mut self,
+        target_id: CombatantId,
+        attacker_id: Option<CombatantId>,
+        attack_impact: Option<PhysicalImpact>,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        let Some(tgt) = self
+            .combatant_mut(target_id)
+            .filter(|c| c.hp == 0 && !c.fled)
+        else {
+            return;
+        };
+        let side = tgt.side;
+        // Knockout (0x52bef0 -> 0x5889b0) drains timed rows, then
+        // everlasting rows, before rebuilding equipment passives.
+        for everlasting in [false, true] {
+            for status in &tgt.statuses {
+                if (status.remaining_turns < 0) == everlasting {
+                    events.push(super::skills::status_expired(target_id, status));
+                }
+            }
+        }
+        tgt.statuses.clear();
+        tgt.atb_progress = 0.0;
+        tgt.defending = false;
+        super::skills::rebuild_knockout_passives(self, target_id, events);
+        if side == CombatSide::Enemy {
+            self.prize_tracker.record(PrizeCategory::MonsterDead);
+            self.last_hit_actor = attacker_id;
+            if let Some(aid) = attacker_id {
+                self.killer_actors.push(aid);
+            }
+        } else {
+            self.prize_tracker.record(PrizeCategory::RoleDead);
+        }
+        events.push(CombatEvent::CombatantDefeated {
+            id: target_id,
+            by: attacker_id,
+            attack_impact,
+        });
+        if side == CombatSide::Enemy {
+            // The knockout subscriber enters the reserve before returning
+            // to the current action (0x52bf40 -> 0x57a513 -> 0x57a75a).
+            self.promote_reserve_enemy(target_id, events);
+        } else {
+            self.promote_reserve_party_on_wipe(events);
+        }
     }
 
     fn tick_actor_statuses(&mut self, actor_id: CombatantId, events: &mut Vec<CombatEvent>) {
@@ -4845,6 +4966,167 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn automatic_direct_knockout_publishes_hp_before_death_and_reserve_entry() {
+        for with_reserve in [false, true] {
+            let mut sim = automatic_knockout_fixture(with_reserve);
+            let impact = sim.tick(16.0);
+            assert!(impact.iter().any(|e| matches!(
+                e,
+                CombatEvent::HpChanged {
+                    target: 1,
+                    new_hp: 0,
+                    ..
+                }
+            )));
+            assert!(
+                !impact
+                    .iter()
+                    .any(|e| matches!(e, CombatEvent::CombatantDefeated { .. }))
+            );
+            assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+            assert!(sim.tick(16.0).is_empty()); // Fire event starts.
+            assert!(sim.tick(16.0).is_empty()); // Fire event retires.
+            assert!(sim.tick(0.0).is_empty()); // Its successor requires positive elapsed time.
+            assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+            assert!(sim.combatant(1).is_some());
+
+            let death = sim.tick(16.0);
+            assert!(matches!(
+                death.first(),
+                Some(CombatEvent::CombatantDefeated {
+                    id: 1,
+                    by: Some(0),
+                    ..
+                })
+            ));
+            if with_reserve {
+                assert!(
+                    death.iter().any(|e| matches!(
+                        e,
+                        CombatEvent::ReserveEnemyEntered { replaced_id: 1, .. }
+                    ))
+                );
+                assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+            } else {
+                assert!(matches!(
+                    death.last(),
+                    Some(CombatEvent::BattleEnded {
+                        outcome: BattleOutcome::Victory
+                    })
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_group_strike_publishes_each_knockout_before_its_reserve_handoff() {
+        let mut sim = automatic_knockout_fixture(true);
+        sim.pending_automatic_attack = Some(AutomaticAttack::Strike {
+            actor: 0,
+            target: AutomaticAttackTarget::Group(1),
+        });
+        sim.combatant_mut(0).unwrap().physical_atk_target = 1;
+        let mut vip = sim.combatant(1).unwrap().clone();
+        vip.id = 2;
+        vip.slot = 1;
+        vip.monster_id = Some(2008);
+        sim.combatants.push(vip);
+        sim.next_combatant_id = 3;
+        sim.config.vip_monster_id = Some(2008);
+
+        sim.tick(16.0);
+        assert_eq!(sim.combatant(1).unwrap().hp, 0);
+        assert_eq!(sim.combatant(2).unwrap().hp, 0);
+        sim.tick(16.0);
+        sim.tick(16.0);
+        let events = sim.tick(16.0);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                CombatEvent::CombatantDefeated { id: 1, .. },
+                CombatEvent::ReserveEnemyEntered { replaced_id: 1, .. },
+                CombatEvent::CombatantDefeated { id: 2, .. },
+                CombatEvent::BattleEnded {
+                    outcome: BattleOutcome::Victory
+                },
+            ]
+        ));
+    }
+
+    #[test]
+    fn automatic_timeout_interrupts_the_delayed_death_action() {
+        for (seed, expected) in [(1, BattleOutcome::Fled), (2, BattleOutcome::Victory)] {
+            let mut sim = automatic_knockout_fixture(false);
+            sim.tick(16.0);
+            assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+            sim.rng = CombatRng::new(seed);
+            let events = sim.automatic_entry_timeout();
+            assert_eq!(sim.outcome(), expected);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, CombatEvent::CombatantDefeated { id: 1, .. }))
+                    .count(),
+                usize::from(expected == BattleOutcome::Victory)
+            );
+            assert!(sim.tick(16.0).is_empty());
+        }
+    }
+
+    #[test]
+    fn automatic_quick_end_wins_even_with_a_pending_player_knockout() {
+        let mut sim = automatic_knockout_fixture(false);
+        sim.combatant_mut(0).unwrap().side = CombatSide::Enemy;
+        sim.combatant_mut(1).unwrap().side = CombatSide::Player;
+        sim.tick(16.0);
+        assert_eq!(sim.combatant(1).unwrap().hp, 0);
+        assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+
+        sim.rng = CombatRng::new(2);
+        let events = sim.automatic_entry_timeout();
+        assert_eq!(sim.outcome(), BattleOutcome::Victory);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CombatEvent::CombatantDefeated {
+                id: 0,
+                by: None,
+                ..
+            }
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 1, .. }))
+        );
+    }
+
+    fn automatic_knockout_fixture(with_reserve: bool) -> BattleSimulation {
+        let mut catalog = CombatCatalog::default();
+        let mut reserve = super::super::catalog::MonsterDefinition::default();
+        reserve.stats.integers.insert("CA_MAX_HP".to_owned(), 500);
+        catalog.monsters.insert(2007, reserve);
+        let mut hero = make_combatant(0, CombatSide::Player, 50, 5000, 1000);
+        hero.stats.additional_hitting = 10.0;
+        let mut enemy = make_combatant(1, CombatSide::Enemy, 20, 1, 20);
+        enemy.stats.fend_off = -10.0;
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(catalog),
+            vec![hero, enemy],
+            BattleConfig {
+                automatic_entry: true,
+                ..Default::default()
+            },
+        );
+        if with_reserve {
+            sim.reserve_enemies.push_back(2007);
+        }
+        sim.execute_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        sim
     }
 
     #[test]

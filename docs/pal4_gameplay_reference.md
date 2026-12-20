@@ -11583,8 +11583,7 @@ and starts another strike instead; the repeated impact waits for the
 next child scan. Automatic Battle does not run the normal joint-check
 child (`0x005642f8` → `0x00564340`) or the `EndAttack` counter check
 (`0x005643e6`). Equipment and innate damage reactions still run in
-`cbAttackEffect`. Knockout handling still uses the eager resolver and
-does not yet reproduce the native death actions.
+`cbAttackEffect`.
 
 The strike's defender reaction is not a direct `QuickDead` enqueue.
 Both normal and critical damage paths call the wounded-action factory
@@ -11599,6 +11598,14 @@ from the attacker's Dying branch in `QuickAttack` itself. The global
 `quick_end` handler bypasses both death actions: after clearing the
 action list, it subtracts HP and invokes actor `+0x220` directly
 (`0x0057aa76..0x0057aae5`) before emitting victory (`0x0057aafd`).
+Blocked hits use a separate `QuickFendOff` action (`0x0055744f` →
+`0x005673f0`), with the same Dying-to-`QuickDead` continuation
+(`0x005684e0`). Yaobow publishes direct strike HP loss immediately
+but defers the defeat notification, reserve entry and settlement.
+The first `QuickDead` child starts and retires on separate scans; the
+second needs positive elapsed time past that retirement (`0x005ebed4`
+→ `0x005ebec9`). Timeout can still interrupt those scans. Reflected
+or triggered knockouts are not yet scheduled through native tasks.
 
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw
