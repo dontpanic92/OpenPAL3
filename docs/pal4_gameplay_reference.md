@@ -8699,10 +8699,17 @@ The shipped corpus makes multiple callbacks a gameplay requirement:
 51 of 499 root EFT definitions contain more than one `ATK` message
 (`H_XS011.eft` has six; `H_TM04_3.eft` has seven). Fourteen unpacked
 actor AMFs likewise have multiple `atk`-prefix markers, including the
-eight on `103/T06` and the two on `104/Z03`. Each received physical
-marker calls `0x00556f20` (`0x0055750d..0x00557518`); that routine calls
-the attack resolver for the target at `0x00557061` or for each admitted
-group member at `0x00557012`. The magic and stunt receivers call the
+eight on `103/T06` and the two on `104/Z03` (`ATK` at 0.275862 s,
+`ATK2` at 0.620690 s). Each received physical marker calls `0x00556f20`
+(`0x0055750d..0x00557518`). The single-target branch passes the task's
+stored target (`+0x40`) directly to the resolver at `0x00557061`;
+it does not run target selection again between markers. The group
+branch opens a fresh iterator from that target's side on each callback
+and checks virtual life state via `0x005844e0` before invoking the
+resolver at `0x00557012`. This outer check rejects state 3; Conceal
+is handled inside the attack path, not by choosing a replacement.
+Counter admission begins separately in EndAttack (`0x005643e6`).
+The magic and stunt receivers call the
 skill application on each accepted primary-root message, not just the
 first. Queuing separate combo strikes does not implement these
 multiple impacts inside a single action.
