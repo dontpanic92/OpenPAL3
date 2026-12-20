@@ -10174,6 +10174,12 @@ the rolled up vector along with the unchanged eye and target.
 The original ground cameras `CA12`–`CA14` exercise the authored
 180-degree roll.
 
+The camera visitor copies the private frame's world matrix into the stage
+camera (`0x00607074..0x00607093`). A locked frame therefore inherits its
+parent's up axis as well as its eye and aim. Combat preserves that basis
+for embedded effects, oriented roots and socket attachments, rather
+than rebuilding a tilted root or socket shot against world up.
+
 Inherited cameras save the live view at Start (`0x006070a0`) without
 applying the authored Euler frame. Update (`0x00607020`) translates that
 view in world space, consuming the current position write and resetting

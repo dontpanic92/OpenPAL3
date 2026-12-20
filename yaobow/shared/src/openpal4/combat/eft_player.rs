@@ -4219,19 +4219,26 @@ fn collect_instance_camera_writes(
             } else {
                 0.0
             };
+            let has_oriented_parent = parent_frame.is_some()
+                || inst.root_orientation.is_some()
+                || inst.attachment_socket.is_some();
             EftCameraPose {
                 eye,
                 look_at,
-                up: (parent_frame.is_some() || roll != 0.0).then(|| {
-                    let forward =
-                        Vec3::normalized(&Vec3::sub(&object.cam_cur_look_at, &object.cam_cur_pos));
-                    let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
-                    let up = Vec3::cross(&forward, &right);
-                    let (sin, cos) = roll.to_radians().sin_cos();
-                    let rolled_up =
-                        Vec3::sub(&Vec3::scalar_mul(cos, &up), &Vec3::scalar_mul(sin, &right));
-                    transform_particle_vector(&world_frame, rolled_up)
-                }),
+                up: (has_oriented_parent || roll != 0.0)
+                    .then(|| {
+                        let forward = Vec3::normalized(&Vec3::sub(
+                            &object.cam_cur_look_at,
+                            &object.cam_cur_pos,
+                        ));
+                        let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
+                        let up = Vec3::cross(&forward, &right);
+                        let (sin, cos) = roll.to_radians().sin_cos();
+                        let rolled_up =
+                            Vec3::sub(&Vec3::scalar_mul(cos, &up), &Vec3::scalar_mul(sin, &right));
+                        transform_particle_vector(&world_frame, rolled_up)
+                    })
+                    .filter(|up| up.norm2() > 0.0),
             }
         } else {
             continue;
@@ -8610,6 +8617,47 @@ mod tests {
                 [pose.look_at.x, pose.look_at.y, pose.look_at.z],
                 [4.0 + separation, 5.0, 6.0]
             );
+        }
+    }
+
+    #[test]
+    fn locked_camera_keeps_the_up_axis_of_a_tilted_root_or_socket() {
+        for socket_bound in [false, true] {
+            let mut player = camera_adapter_player(
+                EftCamera {
+                    position: [0.0; 3],
+                    look_at: [0.0, 0.0, 10.0],
+                    pitch: 0.0,
+                    yaw: 0.0,
+                    roll: 0.0,
+                    lock_look_at: true,
+                    inherit_current: false,
+                    target_mode: 0,
+                    target_name: String::new(),
+                },
+                vec![],
+            );
+            let mut tilt = Transform::new();
+            tilt.rotate_axis_angle_local(&Vec3::new(0.0, 0.0, 1.0), std::f32::consts::FRAC_PI_2);
+            let root = &mut player.active[0];
+            let (expected_up, expected_forward) = if socket_bound {
+                let socket = CoreEntity::create("camera fixture socket".into(), true);
+                socket.transform().borrow_mut().set_matrix(*tilt.matrix());
+                socket
+                    .inner::<CoreEntity>()
+                    .update_world_transform(&Transform::new());
+                root.attachment_socket = Some((Some(socket), Vec3::new_zeros()));
+                (Vec3::new(0.0, 0.0, 1.0), Vec3::EAST)
+            } else {
+                root.root_orientation = Some(*tilt.matrix());
+                (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))
+            };
+            player.update(0.0);
+            let pose = player.active_camera.unwrap();
+            let up = pose.up.expect("tilted parent supplies camera up");
+            let forward = Vec3::normalized(&Vec3::sub(&pose.look_at, &pose.eye));
+            assert!(Vec3::sub(&up, &expected_up).norm() < 1e-5);
+            assert!(Vec3::sub(&forward, &expected_forward).norm() < 1e-5);
         }
     }
 
