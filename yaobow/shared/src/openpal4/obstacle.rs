@@ -227,7 +227,7 @@ pub(crate) struct ObjectObstacle {
     motion_effect_changed: bool,
     projectile_scan: Option<ProjectileScan>,
     compound_scan: Option<CompoundScan>,
-    touching: bool,
+    thrust_latched: bool,
     active_thrust: f32,
     thrust_basis: Vec3,
 }
@@ -445,7 +445,7 @@ impl ObjectObstacle {
             motion_effect_changed: false,
             projectile_scan,
             compound_scan,
-            touching: false,
+            thrust_latched: false,
             active_thrust: 0.0,
             thrust_basis: Vec3::new(0.0, 0.0, 0.0),
         }))
@@ -495,7 +495,7 @@ impl ObjectObstacle {
         self.start_pending = false;
         self.running = false;
         self.rolling_back = false;
-        self.touching = false;
+        self.thrust_latched = false;
         self.active_thrust = 0.0;
     }
 
@@ -994,13 +994,6 @@ impl ObjectObstacle {
         let in_range = dist <= self.touch_radius && height_gap < f64::from(player_height);
 
         if in_range {
-            let was_touching = self.touching;
-            self.touching = true;
-
-            if !was_touching && self.effect.eff_type > 0 {
-                impact.triggered_effect = Some(self.effect);
-            }
-
             // Suction pulls player toward obstacle center until within 0.8 * combined radius.
             let stop_dist = (player_radius + self.touch_radius * 0.25) * SUCTION_STOP_RATIO;
             if self.suction > 0.0 && dist > stop_dist && dist > 1e-4 {
@@ -1010,7 +1003,11 @@ impl ObjectObstacle {
 
             // Thrust pushes player along object forward (applyDirect) or radially outward.
             if self.thrust > 0.0 {
-                if !was_touching {
+                if !self.thrust_latched {
+                    self.thrust_latched = true;
+                    if self.effect.eff_type > 0 {
+                        impact.triggered_effect = Some(self.effect);
+                    }
                     self.active_thrust = self.thrust;
                     self.thrust_basis = if self.apply_direct {
                         Vec3::scalar_mul(dist, &entity_forward(entity))
@@ -1038,7 +1035,7 @@ impl ObjectObstacle {
                 }
             }
             if self.active_thrust == 0.0 {
-                self.touching = false;
+                self.thrust_latched = false;
             }
         }
 
@@ -1589,6 +1586,31 @@ mod tests {
             .borrow_mut()
             .set_matrix(*Transform::new().matrix());
         assert_eq!(scan(1., 0.5), (0., -3., 12.));
+    }
+
+    #[test]
+    fn suction_only_contact_does_not_consume_the_thrust_effect() {
+        let entry = sample_obstacle_entry(vec![
+            prop_f32(Obstacle::SUCTION, 2.0),
+            prop_i32(Obstacle::EFF_TYPE, 1),
+        ]);
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        let player_pos = Vec3::new(0., 0., 30.);
+        for (thrust, has_thrust, has_effect) in [
+            (0., false, false),
+            (-1., false, false),
+            (2., true, true),
+            (2., true, false),
+        ] {
+            obstacle.thrust = thrust;
+            let hit = obstacle.apply_player_interaction(&entity, player_pos, 10., 50., 0.5);
+            assert!(hit.submissions[0].is_some());
+            assert_eq!(hit.submissions[1].is_some(), has_thrust);
+            assert_eq!(hit.triggered_effect.is_some(), has_effect);
+        }
     }
 
     #[test]

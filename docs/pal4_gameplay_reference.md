@@ -8722,9 +8722,12 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
 - **Proximity physics & damage (`0x005a3fd0`, `0x00426500`):** Horizontal range
   `<= trigger_distance` and vertical `|player.y - obj.y| < player_height`
   applies `suction` pull (stopping within `0.8 * combined_radius`), `thrust`
-  push (`applyDirect` forward or radial outward), and `effType` 1 (instant),
-  2 (DoT ticking every `effDuration` for `effTime` with immediate initial tick),
-  or 3 (stun/slow).
+  push (`applyDirect` forward or radial outward). Only positive thrust sets
+  the contact latch and dispatches `effType` 1 (instant), 2 (DoT ticking
+  every `effDuration` for `effTime` with immediate initial tick), or 3
+  (stun/slow). Suction without positive thrust still submits its pull,
+  but neither dispatches the effect nor sets the latch
+  (`0x005a4105`–`0x005a4133`).
   An isolated retail probe confirmed that the exact horizontal boundary is
   inside, while the exact vertical boundary is outside above and below the
   obstacle (`0x005a4044`–`0x005a407c`).
