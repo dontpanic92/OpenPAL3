@@ -18,13 +18,9 @@ impl CameraDataFile {
     }
 
     pub fn get_camera_data(&self, name: &str) -> Option<&CameraData> {
-        self.data.iter().find(|d| {
-            if d.name.data().last() == Some(&0) {
-                &d.name.data()[..d.name.data().len() - 1] == name.as_bytes()
-            } else {
-                d.name.data() == name.as_bytes()
-            }
-        })
+        self.data
+            .iter()
+            .find(|entry| entry.name_bytes() == name.as_bytes())
     }
 }
 
@@ -55,13 +51,15 @@ pub struct CameraOrbitTarget {
 }
 
 impl CameraData {
+    pub fn name_bytes(&self) -> &[u8] {
+        let bytes = self.name.data();
+        &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())]
+    }
+
     pub fn name(&self) -> Option<String> {
-        let bytes = if self.name.data().last() == Some(&0) {
-            &self.name.data()[..self.name.data().len() - 1]
-        } else {
-            self.name.data()
-        };
-        std::str::from_utf8(bytes).ok().map(str::to_owned)
+        std::str::from_utf8(self.name_bytes())
+            .ok()
+            .map(str::to_owned)
     }
 
     pub fn get_look_at(&self) -> [f32; 3] {

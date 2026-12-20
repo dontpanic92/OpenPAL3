@@ -151,7 +151,7 @@ pub struct Pal4VmContext {
     voice_source: Option<Box<dyn AudioMemorySource>>,
     camera_data: Option<CameraDataFile>,
     camera_run: Option<CameraRun>,
-    camera_run_queue: std::collections::VecDeque<String>,
+    camera_circle: Option<CameraCircle>,
     camera_run_generation: u64,
     object_camera: Option<ObjectCameraTask>,
     traversal_controller: Option<TraversalRun>,
@@ -375,7 +375,7 @@ impl Pal4VmContext {
             voice_source: None,
             camera_data: None,
             camera_run: None,
-            camera_run_queue: std::collections::VecDeque::new(),
+            camera_circle: None,
             camera_run_generation: 0,
             object_camera: None,
             traversal_controller: None,
@@ -1087,6 +1087,7 @@ impl Pal4VmContext {
     pub fn set_camera_transform(&mut self, transform: &Transform) {
         self.object_camera = None;
         self.camera_run = None;
+        self.camera_circle = None;
         self.session.borrow().reset_camera_obstruction();
         self.persistent_state_mut().set_camera_target(None);
         if let Some(scene) = self.scene_manager.scene() {
@@ -1101,6 +1102,7 @@ impl Pal4VmContext {
     pub fn seek_camera_to_leader(&mut self) {
         self.object_camera = None;
         self.camera_run = None;
+        self.camera_circle = None;
         self.seek_camera_to(self.leader_pos());
     }
 
@@ -1722,6 +1724,7 @@ impl Pal4VmContext {
         self.cancel_traversal_controller();
         self.object_camera = None;
         self.camera_run = None;
+        self.camera_circle = None;
         self.camera_data = None;
         self.persistent_state_mut().set_camera_target(None);
         self.player_blends.clear();
@@ -2317,14 +2320,14 @@ impl Pal4VmContext {
     fn replace_camera_run(&mut self, run: Option<CameraRun>) {
         self.cancel_traversal_controller();
         self.object_camera = None;
-        self.camera_run_queue.clear();
+        self.camera_circle = None;
         self.camera_run_generation = self.camera_run_generation.wrapping_add(1);
         self.camera_run = run;
     }
 
     fn clear_camera_playback(&mut self) {
         let previous = self.camera_run_generation;
-        self.camera_run_queue.clear();
+        self.camera_circle = None;
         self.camera_run_generation = previous.wrapping_add(1);
         self.camera_run = None;
         // Let the owning mechanism see normal camera completion on its next tick.
@@ -2345,51 +2348,32 @@ impl Pal4VmContext {
     }
 
     pub fn start_camera_circle(&mut self) -> bool {
-        let names: Vec<String> = self
-            .camera_data
-            .as_ref()
-            .map(|data| {
-                data.entries()
-                    .iter()
-                    .filter_map(|entry| entry.name())
-                    .filter(|name| !name.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if names.is_empty() {
+        let Some(circle) = self.camera_data.as_ref().and_then(CameraCircle::new) else {
             return false;
-        }
+        };
         self.replace_camera_run(None);
-        self.camera_run_queue.extend(names);
-        self.advance_camera_run_queue();
+        self.camera_circle = Some(circle);
         true
-    }
-
-    fn advance_camera_run_queue(&mut self) {
-        while let Some(name) = self.camera_run_queue.pop_front() {
-            if self.start_camera_run_inner(&name, false) == Some(true) {
-                return;
-            }
-        }
     }
 
     /// Begin a named camera run. `None` means the name was not found;
     /// a found record reports whether playback continues over later frames.
     pub fn start_camera_run(&mut self, name: &str) -> Option<bool> {
-        self.start_camera_run_inner(name, true)
-    }
-
-    fn start_camera_run_inner(&mut self, name: &str, replace_generation: bool) -> Option<bool> {
-        log::debug!("start_camera_run: {}", name);
-        let Some(camera_data) = self
-            .camera_data
-            .as_ref()
-            .and_then(|data| data.get_camera_data(name))
-        else {
+        let index = self.camera_data.as_ref().and_then(|data| {
+            data.entries()
+                .iter()
+                .position(|entry| entry.name_bytes() == name.as_bytes())
+        });
+        let Some(index) = index else {
             log::warn!("Requested camera data '{}' not found", name);
             return None;
         };
+        Some(self.start_camera_record(index, true))
+    }
 
+    fn start_camera_record(&mut self, index: usize, replace_generation: bool) -> bool {
+        let camera_data = &self.camera_data.as_ref().unwrap().entries()[index];
+        let name = String::from_utf8_lossy(camera_data.name_bytes());
         let look_at_arr = camera_data.get_look_at();
         let look_at = Vec3::new(look_at_arr[0], look_at_arr[1], look_at_arr[2]);
         let raw_duration = camera_data.duration();
@@ -2402,7 +2386,7 @@ impl Pal4VmContext {
             } else {
                 self.camera_run = Some(run);
             }
-            return Some(true);
+            return true;
         }
         let mut keyframes: Vec<Vec3> = camera_data
             .keyframes()
@@ -2428,13 +2412,13 @@ impl Pal4VmContext {
                 .chain(keyframes.iter().flat_map(|v| [v.x, v.y, v.z]))
                 .all(f32::is_finite)
         {
+            log::warn!("Camera data '{}' has no usable keyframes or timing", name);
             if replace_generation {
                 self.replace_camera_run(None);
             } else {
                 self.camera_run = None;
             }
-            log::warn!("Camera data '{}' has no usable keyframes or timing", name);
-            return Some(false);
+            return false;
         }
 
         if camera_data.is_instant() || raw_duration <= 0.0 {
@@ -2444,7 +2428,7 @@ impl Pal4VmContext {
             } else {
                 self.camera_run = None;
             }
-            return Some(false);
+            return false;
         }
 
         // PAL4 cam entries often record only the destination keyframe; in that
@@ -2504,11 +2488,12 @@ impl Pal4VmContext {
         } else {
             self.camera_run = Some(run);
         }
-        Some(true)
+        true
     }
 
     pub fn camera_running(&self) -> bool {
         self.camera_run.is_some()
+            || self.camera_circle.is_some()
             || self.traversal_controller.as_ref().is_some_and(|run| {
                 super::scene::object_component(&run.owner).is_some_and(|component| {
                     component
@@ -2521,6 +2506,34 @@ impl Pal4VmContext {
     }
 
     fn tick_camera_run(&mut self, delta_sec: f32) {
+        if !delta_sec.is_finite() || delta_sec < 0. {
+            return;
+        }
+        let Some(mut circle) = self.camera_circle.take() else {
+            self.tick_camera_shot(delta_sec);
+            return;
+        };
+        circle.elapsed += delta_sec;
+        match circle.phase {
+            CameraCirclePhase::Playing => {
+                self.tick_camera_shot(delta_sec);
+                if self.camera_run.is_none() {
+                    circle.phase = CameraCirclePhase::Finished(circle.elapsed);
+                }
+            }
+            CameraCirclePhase::Finished(_) if circle.pending.is_empty() => return,
+            // Mode 1 waits for time strictly after the predecessor's finish scan.
+            CameraCirclePhase::Finished(at) if circle.elapsed <= at => {}
+            CameraCirclePhase::Pending | CameraCirclePhase::Finished(_) => {
+                let index = circle.pending.pop_front().unwrap();
+                self.start_camera_record(index, false);
+                circle.phase = CameraCirclePhase::Playing;
+            }
+        }
+        self.camera_circle = Some(circle);
+    }
+
+    fn tick_camera_shot(&mut self, delta_sec: f32) {
         let Some(run) = self.camera_run.as_mut() else {
             return;
         };
@@ -2542,7 +2555,6 @@ impl Pal4VmContext {
 
         if run.elapsed >= run.duration {
             self.camera_run = None;
-            self.advance_camera_run_queue();
         }
     }
 
@@ -2662,6 +2674,32 @@ impl Drop for ObjectCameraTask {
     fn drop(&mut self) {
         self.active.set(false);
         self.input.set(false);
+    }
+}
+
+struct CameraCircle {
+    pending: std::collections::VecDeque<usize>,
+    elapsed: f32,
+    phase: CameraCirclePhase,
+}
+
+enum CameraCirclePhase {
+    Pending,
+    Playing,
+    Finished(f32),
+}
+
+impl CameraCircle {
+    fn new(data: &CameraDataFile) -> Option<Self> {
+        let mut catalog = std::collections::BTreeMap::new();
+        for (index, entry) in data.entries().iter().enumerate() {
+            catalog.entry(entry.name_bytes()).or_insert(index);
+        }
+        (!catalog.is_empty()).then(|| Self {
+            pending: catalog.into_values().collect(),
+            elapsed: 0.,
+            phase: CameraCirclePhase::Pending,
+        })
     }
 }
 
@@ -3164,6 +3202,30 @@ mod tests {
     }
 
     #[test]
+    fn camera_circle_uses_byte_sorted_first_records() {
+        use super::{CameraCircle, CameraDataFile};
+        use fileformats::binrw::BinRead;
+        use std::io::Cursor;
+
+        let names: &[&[u8]] = &[b"b", b"a\0", b"B", b"a\0ignored", b"a0", b"\x81"];
+        let mut bytes = (names.len() as u32).to_le_bytes().to_vec();
+        for &name in names {
+            bytes.extend((name.len() as u32).to_le_bytes());
+            bytes.extend(name);
+            bytes.extend([0; 52]);
+            bytes.extend(2_u32.to_le_bytes());
+            bytes.extend(2_u32.to_le_bytes());
+        }
+        let data = CameraDataFile::read(&mut Cursor::new(bytes)).unwrap();
+        let circle = CameraCircle::new(&data).unwrap();
+        assert_eq!(circle.pending, [2, 1, 4, 0, 5]);
+        assert!(std::ptr::eq(
+            data.get_camera_data("a").unwrap(),
+            &data.entries()[1]
+        ));
+    }
+
+    #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn named_camera_lookup_and_prepare_have_distinct_cancellation_rules() {
@@ -3235,16 +3297,58 @@ mod tests {
         assert!(!ctx.camera_running());
         assert_eq!(ctx.start_camera_run(&name), Some(true));
 
-        ctx.camera_run_queue.push_back(name.clone());
+        assert!(ctx.start_camera_circle());
         let pose = *ctx.camera_transform().unwrap().matrix();
         ctx.prepare_camera("restoreMode5").unwrap();
         assert!(!ctx.camera_running());
-        assert!(ctx.camera_run_queue.is_empty());
         assert_eq!(
             ctx.camera_transform().unwrap().matrix().floats(),
             pose.floats()
         );
         assert_eq!(ctx.start_camera_run(&name), None);
+
+        ctx.persistent_state_mut()
+            .set_scene("M01".into(), "1".into());
+        ctx.prepare_camera("MC002").unwrap();
+        let target = |name| {
+            ctx.camera_data
+                .as_ref()
+                .unwrap()
+                .get_camera_data(name)
+                .unwrap()
+                .get_look_at()
+        };
+        let targets = ["001", "002", "003", "004"].map(target);
+        let current_target = |ctx: &Pal4VmContext| {
+            ctx.persistent_state()
+                .camera_target()
+                .map(|v| [v.x, v.y, v.z])
+        };
+        let before = current_target(&ctx);
+        assert!(ctx.start_camera_circle());
+        assert_eq!(current_target(&ctx), before);
+        for (index, (target, duration)) in targets.into_iter().zip([0., 3., 0., 2.]).enumerate() {
+            ctx.tick_camera_run(0.125);
+            assert_eq!(current_target(&ctx), Some(target));
+            assert_eq!(
+                ctx.camera_run
+                    .as_ref()
+                    .map(|run| (run.elapsed, run.duration)),
+                (duration > 0.).then_some((0., duration))
+            );
+            ctx.tick_camera_run(duration);
+            assert!(ctx.camera_running());
+            assert!(ctx.camera_run.is_none());
+            if index < targets.len() - 1 {
+                ctx.tick_camera_run(0.);
+                assert_eq!(current_target(&ctx), Some(target));
+                assert!(ctx.camera_running());
+            }
+        }
+        ctx.tick_camera_run(0.);
+        assert!(!ctx.camera_running());
+        ctx.persistent_state_mut()
+            .set_scene("M08".into(), "2".into());
 
         use crate::scripting::angelscript::{ContinuationState, GlobalFunctionState};
         let bindings = super::super::scripting::create_context();

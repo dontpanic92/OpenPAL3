@@ -6024,10 +6024,17 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   `enable & 0xff` to `[render_ctx + 4]`. Stored in transient session state
   (enabled by default). This flag does not gate follow-camera collision.
 - **`giCameraRunCircle(bool)` (`0x005e3bc0..0x005e3d37`):** returns `0` if no
-  prepared `.cam` entry exists; otherwise clears the camera queue, enqueues
-  every `CameraData` entry in file order, starts playback, returns `1`, and
-  yields until the shared playback queue completes when the low byte of
-  `sync` is nonzero.
+  prepared `.cam` entry exists; otherwise clears and arms the camera queue.
+  It enumerates the name tree in order (`0x00524e40`, `0x00524e60`): names
+  compare as case-sensitive unsigned bytes up to the first NUL, and the
+  first record for each name wins (`0x00525039`, `0x00525f90`, `0x00526197`).
+  The first shot starts on the next camera scan. Each successor uses
+  wait mode 1 with zero delay: it starts only after the predecessor has
+  finished and its wait clock is strictly past that finish time
+  (`0x005ebed4`–`0x005ebeec`). The start scan does not advance the shot,
+  even for instant shots; the last shot's finish is counted on the
+  following scan (`0x005ec0b0`–`0x005ec17e`). A nonempty circle returns
+  `1` and waits for queue completion when the low byte of `sync` is nonzero.
 - **`giCameraRunSingle(string, bool)` (`0x005e39a0`):** a missing named
   record returns `0` before changing the playback queue (`0x005e39d0`–
   `0x005e39db`, `0x005e3afa`). A found record returns `1`
