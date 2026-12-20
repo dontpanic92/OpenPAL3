@@ -639,6 +639,10 @@ for disabled tabs.
 `Enable_SwordSkill` (138) now decodes literals and variables in both titles.
 PAL3 persists the flag and gates the Sword-menu skill button; PAL3A's native
 helper is a no-op. The button's downstream skill action is not implemented.
+`SetBigMapElement` (125) now stores each world-map option and sets its runtime
+flag for every nonzero value in both titles. PAL3 has 38 entries; PAL3A has 16.
+Native saves retain only each option's low byte; the runtime flags are not
+serialized. The world-map UI itself remains unimplemented.
 
 ### PAL3 / PAL3A ordinary movement and camera
 
@@ -7184,7 +7188,7 @@ Differences from PAL4:
 | `quest_percentage`   | Always `0` (not modeled)                                    |
 | `inventory`          | Always `[]` (not modeled)                                   |
 | `dialog`             | Always default — PAL3's SCE dialog state is not yet exposed |
-| `world_map_open`     | Always `false` (PAL3 has no world map)                      |
+| `world_map_open`     | Always `false` (PAL3/PAL3A world-map UI is unimplemented) |
 | `script_running`     | `true` when `!adv_input_enabled` or the SCE proc stack is non-empty |
 | `current_script_fn`  | Name of the proc on top of the SCE call stack, when running |
 | `movie_playing`      | Always `false` for now (no SceVm hook yet)                  |

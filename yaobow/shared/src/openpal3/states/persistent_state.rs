@@ -43,6 +43,22 @@ pub struct MenuFeatures {
     pub handbook: bool,
 }
 
+fn serialize_big_map_options<S: serde::Serializer>(
+    options: &[i32],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    options.iter().map(|value| *value as u8).collect::<Vec<_>>().serialize(serializer)
+}
+
+fn deserialize_big_map_options<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<i32>, D::Error> {
+    Ok(Vec::<u8>::deserialize(deserializer)?
+        .into_iter()
+        .map(i32::from)
+        .collect())
+}
+
 /// Native PAL3 `0x410580` / `0x40c541..0x40c57c` exploration helper flags
 /// (`6402..=6406`) and their shared 60-second timer (`0xc10cd0`, limit `0x56a6e0`).
 /// PAL3A `0x40f1b9` / `0x40bf9a..0x40bfd9` uses the same flags and timer.
@@ -229,6 +245,15 @@ pub struct PersistentState {
     menu_features: MenuFeatures,
     #[serde(default)]
     sword_skill: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "serialize_big_map_options",
+        deserialize_with = "deserialize_big_map_options"
+    )]
+    big_map_options: Vec<i32>,
+    #[serde(skip)]
+    big_map_flags: Vec<bool>,
     /// Native PAL3 `0xDBA250..=0xDBA252` (`S_GAME_A/B/C`) minigame unlock flags saved at `0x538a8c..0x538aa6`.
     #[serde(default)]
     minigame_unlocks: [bool; 3],
@@ -309,6 +334,8 @@ impl PersistentState {
             screen_effects: ScreenEffects::default(),
             menu_features: MenuFeatures::default(),
             sword_skill: false,
+            big_map_options: Vec::new(),
+            big_map_flags: Vec::new(),
             minigame_unlocks: [false; 3],
             hide_and_seek_wins: 0,
             appraisal_attempted: false,
@@ -558,6 +585,42 @@ impl PersistentState {
 
     pub fn set_sword_skill(&mut self, enabled: bool) {
         self.sword_skill = enabled;
+    }
+
+    pub fn big_map_option(&self, id: i32) -> Option<i32> {
+        usize::try_from(id)
+            .ok()
+            .and_then(|id| self.big_map_options.get(id).copied())
+    }
+
+    pub fn big_map_flag(&self, id: i32) -> bool {
+        usize::try_from(id)
+            .ok()
+            .and_then(|id| self.big_map_flags.get(id).copied())
+            .unwrap_or(false)
+    }
+
+    pub fn set_big_map_element(&mut self, game: crate::GameType, id: i32, option: i32) -> bool {
+        let slots = match game {
+            crate::GameType::PAL3 => 38,
+            crate::GameType::PAL3A => 16,
+            _ => return false,
+        };
+        let Ok(id) = usize::try_from(id) else {
+            return false;
+        };
+        if id >= slots {
+            return false;
+        }
+        if self.big_map_options.len() < slots {
+            self.big_map_options.resize(slots, 0);
+        }
+        if self.big_map_flags.len() < slots {
+            self.big_map_flags.resize(slots, false);
+        }
+        self.big_map_options[id] = option;
+        self.big_map_flags[id] = option != 0;
+        true
     }
 
     pub fn position(&mut self) -> Vec3 {
@@ -1210,6 +1273,32 @@ mod gameplay_tests {
         states::stats::{Attributes, Resources},
     };
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    fn big_map_options_use_native_title_bounds_and_only_save_low_bytes() {
+        for (game, slots) in [(crate::GameType::PAL3, 38), (crate::GameType::PAL3A, 16)] {
+            let mut state = PersistentState::new(game.app_name().into());
+            assert_eq!(state.big_map_option(0), None);
+            assert!(!state.big_map_flag(0));
+            assert!(!state.set_big_map_element(game, -1, 1));
+            assert!(!state.set_big_map_element(game, slots, 1));
+            assert!(state.set_big_map_element(game, 0, 2));
+            assert!(state.set_big_map_element(game, slots - 1, -1));
+            assert_eq!(state.big_map_option(0), Some(2));
+            assert_eq!(state.big_map_option(slots - 1), Some(-1));
+            assert!(state.big_map_flag(slots - 1));
+            let restored: PersistentState =
+                serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+            assert_eq!(restored.big_map_option(0), Some(2));
+            assert_eq!(restored.big_map_option(slots - 1), Some(255));
+            assert!(!restored.big_map_flag(slots - 1));
+            let mut restored = restored;
+            assert!(restored.set_big_map_element(game, 0, 1));
+            assert!(restored.big_map_flag(0));
+            assert!(state.set_big_map_element(game, 0, 0));
+            assert!(!state.big_map_flag(0));
+        }
+    }
 
     #[test]
     fn sword_skill_defaults_off_and_roundtrips() {

@@ -3,6 +3,8 @@ use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
 
+use super::ScalarOperand;
+
 /*
  * q05 唐家堡
  * q06 德阳
@@ -19,11 +21,10 @@ use radiance::comdef::ISceneManager;
  * m25 新仙界
  */
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct SceCommandSetBigMapElement {
-    id: i32,
-    option: i32,
+    id: ScalarOperand,
+    option: ScalarOperand,
 }
 
 impl SceCommand for SceCommandSetBigMapElement {
@@ -31,15 +32,41 @@ impl SceCommand for SceCommandSetBigMapElement {
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
         _ui: &Ui,
-        _state: &mut SceState,
+        state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
+        let game = state.asset_mgr().game();
+        if !game.is_pal3_family() {
+            return true;
+        }
+        let resolve = |operand, state: &SceState| match operand {
+            ScalarOperand::Literal(value) => value,
+            ScalarOperand::Variable(var) if var < 0 => state
+                .global_state()
+                .persistent_state()
+                .get_global(var)
+                .unwrap_or(0),
+            ScalarOperand::Variable(var) => state.context().get_local(var).unwrap_or(0),
+        };
+        let id = resolve(self.id, state);
+        let option = resolve(self.option, state);
+        if !state
+            .global_state_mut()
+            .persistent_state_mut()
+            .set_big_map_element(game, id, option)
+        {
+            log::warn!("SetBigMapElement: invalid PAL3-family map element {id}");
+        }
         true
     }
 }
 
 impl SceCommandSetBigMapElement {
     pub fn new(id: i32, option: i32) -> Self {
+        Self::from_operands(ScalarOperand::Literal(id), ScalarOperand::Literal(option))
+    }
+
+    pub(crate) fn from_operands(id: ScalarOperand, option: ScalarOperand) -> Self {
         Self { id, option }
     }
 }
