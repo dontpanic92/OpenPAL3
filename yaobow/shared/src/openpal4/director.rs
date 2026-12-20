@@ -988,6 +988,7 @@ impl IDirectorImpl for OpenPAL4Director {
         // EFT updates. GOB task callbacks queued below wait for the next tick.
         let (can_start_scene_script, script_present) = {
             let mut vm = self.vm.borrow_mut();
+            vm.queue_pending_scene_events();
             let was_idle = vm.is_idle();
             let selected = !was_idle
                 && radiance::perf::time("pal4.vm.execute_total_ns", || {
@@ -1037,7 +1038,7 @@ impl IDirectorImpl for OpenPAL4Director {
             } else {
                 let function =
                     radiance::perf::time("pal4.director.event_triggered_total_ns", || {
-                        self.vm.borrow_mut().vm_context_mut().event_triggered()
+                        self.vm.borrow_mut().vm_context_mut().interact_with_scene()
                     });
                 if let Some(function) = function {
                     let module = self
@@ -1071,6 +1072,7 @@ impl IDirectorImpl for OpenPAL4Director {
             if can_start_scene_script {
                 vm.execute(effective_dt);
             }
+            vm.publish_active_scene_events();
         });
 
         {

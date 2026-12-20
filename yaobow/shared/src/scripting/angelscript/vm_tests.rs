@@ -552,6 +552,76 @@ fn newest_task_runs_first_without_advancing_older_continuations() {
 }
 
 #[test]
+fn scene_event_keys_span_block_modules_and_preempt_a_suspended_field_context() {
+    use super::super::{ContinuationState, GlobalFunctionState, ScriptGlobalFunction};
+
+    let mut globals = ScriptGlobalContext::<Vec<u32>>::new();
+    let operand = -(globals.functions().len() as i32) - 1;
+    globals.register_function(ScriptGlobalFunction::new(
+        "record",
+        Box::new(|_, vm| {
+            let value = vm.stack_pop::<u32>();
+            vm.vm_context_mut().push(value);
+            if value == 0 {
+                GlobalFunctionState::Yield(Box::new(|vm, _| {
+                    vm.vm_context_mut().push(3);
+                    ContinuationState::Completed
+                }))
+            } else {
+                GlobalFunctionState::Completed
+            }
+        }),
+    ));
+    let function = |name, value: u32| {
+        ScriptFunction::test_function(
+            name,
+            assemble(&[
+                &op(2),
+                &value.to_le_bytes(),
+                &op(97),
+                &operand.to_le_bytes(),
+                &op(13),
+                &0u16.to_le_bytes(),
+            ]),
+        )
+    };
+    let first_module = Rc::new(RefCell::new(ScriptModule::test_module(vec![
+        function("main", 0),
+        function("entry", 1),
+    ])));
+    let second_module = Rc::new(RefCell::new(ScriptModule::test_module(vec![function(
+        "entry", 2,
+    )])));
+    let mut vm = ScriptVm::new(
+        Rc::new(RefCell::new(globals)),
+        first_module.clone(),
+        0,
+        vec![],
+    );
+    vm.execute_script_tick(0.1);
+    assert!(vm.queue_scene_event("Q05", first_module, "entry"));
+    assert!(vm.queue_scene_event("Q05", second_module.clone(), "entry"));
+    assert!(vm.queue_scene_event("Q06", second_module.clone(), "entry"));
+    assert!(vm.start_task_script(second_module, "entry"));
+    vm.clear_world_task_scripts();
+    assert_eq!(vm.active_scene_events("Q05"), ["entry"]);
+    assert_eq!(vm.active_scene_events("Q06"), ["entry"]);
+    assert_eq!(vm.vm_context(), &[0]);
+    vm.execute_script_tick(0.1);
+    assert_eq!(vm.vm_context(), &[0, 2]);
+    vm.execute_script_tick(0.1);
+    assert_eq!(vm.active_scene_events("Q06"), ["entry"]);
+    assert_eq!(vm.vm_context(), &[0, 2]);
+    vm.execute_script_tick(0.1);
+    assert_eq!(vm.vm_context(), &[0, 2, 1]);
+    vm.execute_script_tick(0.1);
+    assert_eq!(vm.vm_context(), &[0, 2, 1]);
+    vm.execute_script_tick(0.1);
+    assert_eq!(vm.vm_context(), &[0, 2, 1, 3]);
+    assert!(vm.is_idle());
+}
+
+#[test]
 fn periodic_and_gob_callbacks_with_the_same_function_have_separate_identities() {
     use super::super::{GlobalFunctionState, ScriptGlobalFunction};
 

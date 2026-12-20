@@ -52,10 +52,11 @@ struct ScriptCallFrame {
 }
 
 // Native lookup prefixes the function name with its source.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum QueuedScriptKind {
     GobTask,
     Periodic,
+    SceneEvent(String),
 }
 
 struct TaskScript<T: 'static> {
@@ -223,6 +224,11 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         self.task_scripts.clear();
     }
 
+    pub(crate) fn clear_world_task_scripts(&mut self) {
+        self.task_scripts
+            .retain(|task| matches!(task.kind, QueuedScriptKind::SceneEvent(_)));
+    }
+
     pub fn clear_contexts_but_current(&mut self) {
         self.clear_task_scripts();
         if self.executing_task {
@@ -238,6 +244,31 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
 
     pub(crate) fn queue_time_script(&mut self, module: Rc<RefCell<ScriptModule>>, name: &str) {
         self.queue_script(QueuedScriptKind::Periodic, module, name);
+    }
+
+    pub(crate) fn queue_scene_event(
+        &mut self,
+        scene: &str,
+        module: Rc<RefCell<ScriptModule>>,
+        name: &str,
+    ) -> bool {
+        self.queue_script(QueuedScriptKind::SceneEvent(scene.into()), module, name)
+    }
+
+    pub(crate) fn active_scene_events(&self, scene: &str) -> Vec<String> {
+        self.task_scripts
+            .iter()
+            .filter_map(|task| {
+                let QueuedScriptKind::SceneEvent(key) = &task.kind else {
+                    return None;
+                };
+                (key == scene).then(|| {
+                    task.module.borrow().functions[task.function_index]
+                        .name
+                        .clone()
+                })
+            })
+            .collect()
     }
 
     fn queue_script(
@@ -256,8 +287,11 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         };
         if self.task_scripts.iter().any(|task| {
             task.kind == kind
-                && Rc::ptr_eq(&module, &task.module)
-                && task.function_index == function_index
+                && if matches!(kind, QueuedScriptKind::SceneEvent(_)) {
+                    task.module.borrow().functions[task.function_index].name == name
+                } else {
+                    Rc::ptr_eq(&module, &task.module) && task.function_index == function_index
+                }
         }) {
             return true;
         }
@@ -364,7 +398,18 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
     /// `None` when the VM is idle between scripts (e.g. waiting for
     /// the director to load the next entry).
     pub fn current_function_name(&self) -> Option<String> {
-        let ctx = self.context.as_ref()?;
+        let scene_event = (!self.executing_task)
+            .then(|| {
+                self.task_scripts.iter().rev().find_map(|task| {
+                    if matches!(task.kind, QueuedScriptKind::SceneEvent(_)) {
+                        task.state.context.as_ref()
+                    } else {
+                        None
+                    }
+                })
+            })
+            .flatten();
+        let ctx = scene_event.or(self.context.as_ref())?;
         let module = ctx.module.borrow();
         module
             .functions

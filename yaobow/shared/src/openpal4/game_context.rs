@@ -28,7 +28,8 @@ pub struct Pal4GameContext {
     player_diameters: Cell<[f32; 4]>,
     platform_rider: Rc<RefCell<Option<PlatformRide>>>,
     movement_evfs: RefCell<Vec<MovementEvf>>,
-    pending_event: Cell<Option<usize>>,
+    pending_events: RefCell<Vec<String>>,
+    active_events: RefCell<Vec<String>>,
     ignore_static_walls: Cell<bool>,
     leap_zone_contact: [Cell<bool>; 4],
     camera_collision: RefCell<CameraCollision>,
@@ -36,10 +37,9 @@ pub struct Pal4GameContext {
     camera_tick_delta: Cell<Option<f32>>,
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum MovementEvfKind {
     Barrier,
-    Script,
+    Script(String),
     WallBypass,
     LeapZone,
 }
@@ -62,7 +62,8 @@ impl Pal4GameContext {
             player_diameters: Cell::new([0.; 4]),
             platform_rider: Rc::new(RefCell::new(None)),
             movement_evfs: RefCell::new(Vec::new()),
-            pending_event: Cell::new(None),
+            pending_events: RefCell::default(),
+            active_events: RefCell::default(),
             ignore_static_walls: Cell::new(false),
             leap_zone_contact: Default::default(),
             camera_collision: RefCell::new(CameraCollision::default()),
@@ -122,8 +123,12 @@ impl Pal4GameContext {
         self.platform_rider.clone()
     }
 
-    pub(super) fn take_pending_event(&self) -> Option<usize> {
-        self.pending_event.take()
+    pub(super) fn take_pending_events(&self) -> Vec<String> {
+        self.pending_events.take()
+    }
+
+    pub(super) fn set_active_events(&self, events: Vec<String>) {
+        self.active_events.replace(events);
     }
 
     #[cfg(any(feature = "agent", test))]
@@ -135,9 +140,6 @@ impl Pal4GameContext {
         self.movement_evfs
             .borrow_mut()
             .retain(|region| region.id != id);
-        if self.pending_event.get() == Some(id) {
-            self.pending_event.set(None);
-        }
     }
 
     pub(super) fn attach_wall_bypass(&self, id: usize, vertices: Vec<Vec3>) {
@@ -206,10 +208,15 @@ impl Pal4GameContext {
                 .cast_ray(&centers[0], &feet_ray)
                 .is_some_and(|t| t <= 1.);
             let was_contacting = std::mem::replace(&mut region.contacting, contacting);
-            match region.kind {
-                MovementEvfKind::Script if contacting && !was_contacting => {
-                    self.pending_event.set(Some(region.id));
-                    break;
+            match &region.kind {
+                MovementEvfKind::Script(function) if contacting && !was_contacting => {
+                    let mut pending = self.pending_events.borrow_mut();
+                    if !self.active_events.borrow().contains(function)
+                        && !pending.contains(function)
+                    {
+                        pending.push(function.clone());
+                        break;
+                    }
                 }
                 MovementEvfKind::WallBypass if contacting || was_contacting => {
                     self.ignore_static_walls.set(contacting);
@@ -570,7 +577,7 @@ mod tests {
         let world = world.inner::<CollisionWorldComponent>();
         game.attach_movement_evf(
             7,
-            MovementEvfKind::Script,
+            MovementEvfKind::Script("entry".into()),
             vec![
                 Vec3::new(4., 0., -40.),
                 Vec3::new(4., 20., -40.),
@@ -585,10 +592,10 @@ mod tests {
             UnrenderedFactory(false),
         )));
         assert_eq!(game.resolve_movement_step(0, from, step).norm2(), 0.);
-        assert_eq!(game.take_pending_event(), None);
+        assert!(game.take_pending_events().is_empty());
 
         game.resolve_movement_step(0, Vec3::new(-24., 0., 30.), step);
-        assert_eq!(game.take_pending_event(), Some(7));
+        assert_eq!(game.take_pending_events(), ["entry"]);
     }
 
     #[test]
@@ -610,20 +617,51 @@ mod tests {
             );
         };
         attach(0, MovementEvfKind::Barrier);
-        attach(1, MovementEvfKind::Script);
+        attach(1, MovementEvfKind::Script("entry".into()));
         let from = Vec3::new(-24., 0., 0.);
         let crossing = Vec3::new(28., 0., 0.);
         assert_eq!(game.resolve_movement_step(0, from, crossing).norm2(), 0.);
-        assert_eq!(game.take_pending_event(), None);
+        assert!(game.take_pending_events().is_empty());
         let slide = game.resolve_movement_step(0, from, Vec3::new(12., 0., 20.));
         assert!((slide.x - 6.).abs() < 0.001 && slide.z == 20.);
 
         game.detach_movement_evf(0);
         attach(0, MovementEvfKind::Barrier);
         assert_eq!(game.resolve_movement_step(0, from, crossing).x, crossing.x);
-        assert_eq!(game.take_pending_event(), Some(1));
+        assert_eq!(game.take_pending_events(), ["entry"]);
         assert_eq!(game.resolve_movement_step(0, from, crossing).norm2(), 0.);
-        assert_eq!(game.take_pending_event(), None);
+        assert!(game.take_pending_events().is_empty());
+    }
+
+    #[test]
+    fn duplicate_scene_key_does_not_stop_later_evf_and_still_latches_contact() {
+        let context = Pal4GameContext::create(CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        for (i, function) in ["active", "other"].into_iter().enumerate() {
+            game.attach_movement_evf(
+                i,
+                MovementEvfKind::Script(function.into()),
+                vec![
+                    Vec3::new(0., -10., -100.),
+                    Vec3::new(0., 100., -100.),
+                    Vec3::new(0., 100., 100.),
+                    Vec3::new(0., -10., 100.),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            );
+        }
+        let outside = Vec3::new(-40., 0., 0.);
+        let crossing = Vec3::new(40., 0., 0.);
+        game.set_active_events(vec!["active".into()]);
+        game.resolve_movement_step(0, outside, crossing);
+        assert_eq!(game.take_pending_events(), ["other"]);
+        game.set_active_events(vec![]);
+        game.resolve_movement_step(0, outside, crossing);
+        assert!(game.take_pending_events().is_empty());
+        game.resolve_movement_step(0, outside, Vec3::new(0., 0., 0.));
+        game.resolve_movement_step(0, outside, crossing);
+        assert_eq!(game.take_pending_events(), ["active"]);
     }
 
     #[test]

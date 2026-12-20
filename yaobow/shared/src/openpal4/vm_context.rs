@@ -266,6 +266,38 @@ impl TimeScript {
 }
 
 impl ScriptVm<Pal4VmContext> {
+    pub(crate) fn queue_pending_scene_events(&mut self) {
+        if self.is_idle() && self.vm_context.pending_music_scene.is_some() {
+            return;
+        }
+        let (scene_name, module, pending) = {
+            let scene = self.vm_context.scene.borrow();
+            let (Some(module), Some(game)) = (&scene.module, &scene.game_context) else {
+                return;
+            };
+            let pending = game
+                .inner::<super::game_context::Pal4GameContext>()
+                .take_pending_events();
+            if pending.is_empty() {
+                return;
+            }
+            (scene.scene_name.clone(), module.clone(), pending)
+        };
+        for function in pending {
+            if !self.queue_scene_event(&scene_name, module.clone(), &function) {
+                log::warn!("PAL4 scene event {scene_name}[{function}] could not be prepared");
+            }
+        }
+    }
+
+    pub(crate) fn publish_active_scene_events(&self) {
+        let scene = self.vm_context.scene.borrow();
+        if let Some(game) = &scene.game_context {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .set_active_events(self.active_scene_events(&scene.scene_name));
+        }
+    }
+
     pub(crate) fn update_world(&mut self, delta_sec: f32, task_dt: f32, script_present: bool) {
         let _timer = radiance::perf::timer("pal4.app_context.update_total_ns");
         let world_dt = self.vm_context_mut().begin_world_update(delta_sec);
@@ -496,7 +528,7 @@ impl Pal4VmContext {
             .contains_key(&ActorId::Npc(name.to_string()))
     }
 
-    pub fn event_triggered(&mut self) -> Option<String> {
+    pub fn interact_with_scene(&mut self) -> Option<String> {
         if self.active_reward.is_some()
             || self.session.borrow().camera_input_blocked()
             || self.item_activation_running()
@@ -505,12 +537,7 @@ impl Pal4VmContext {
         }
         let leader = self.session.borrow().state().leader();
         let scene = self.scene.borrow();
-        let from_trigger = scene
-            .test_event_triggers()
-            .and_then(|event| event.function.function.to_string().ok())
-            .map(super::scene::SceneInteraction::Script);
-        let from_scene =
-            from_trigger.or_else(|| scene.test_interaction(self.input.clone(), leader));
+        let from_scene = scene.test_interaction(self.input.clone(), leader);
         drop(scene);
 
         match from_scene {

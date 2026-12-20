@@ -4872,13 +4872,20 @@ at `0x0051993a`–`0x00519941`, which updates its actors at `0x00440d33`.
 A callback prepared by that movement pass cannot run in the field's
 already completed executor tick; it becomes eligible on the next one.
 
-OpenPAL4 queues valid entries for the field director and excludes missing
-scene callbacks from passive registration so they cannot suppress later
-collision responses. Its normal idle path likewise runs the entry on the
-next director tick. It does not yet match retail's active-key lookup or
-stack scheduling while another script is active. The Q05/N06 fixture
-checks pre-crossing contact, no repeat while touching, re-entry, visibility
-reset, and an overlapping entry with a missing callback.
+OpenPAL4 queues valid movement entries for the next field executor tick,
+even when another script is active. A matching passive `scene[function]`
+key remains reserved until the executor removes its context. Rejected
+duplicates still latch contact and let collision scanning continue;
+a distinct entry runs ahead of the older context without replacing its
+operand stack or continuation. These event contexts can finish across a
+block transition, unlike outgoing GOB and periodic tasks. Removing an EVF
+does not undo a callback already admitted during collision.
+
+Missing functions are excluded from passive registration, so they cannot
+suppress a later collision response. The Q05/N06 fixture checks contact,
+no repeat while touching, re-entry, visibility reset, and an overlapping
+missing callback. A separate overlap regression checks rejection of an
+active key and admission of a distinct callback later in the scan.
 
 EVF clump boundaries are now computed from the nested RenderWare chunk
 headers. Atomic plugin headers are serialized, but their declared payloads

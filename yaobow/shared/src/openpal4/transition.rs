@@ -362,7 +362,7 @@ impl Pal4SceneSwap {
                     (state.leader(), state.player_locked())
                 };
                 let mut vm = self.vm.borrow_mut();
-                vm.clear_task_scripts();
+                vm.clear_world_task_scripts();
                 let app = vm.vm_context_mut();
                 app.set_leader(leader as i32);
                 app.lock_player(player_locked);
@@ -372,6 +372,7 @@ impl Pal4SceneSwap {
                 // `swap_pal4_scene`; this async staged swap is the path
                 // taken by menu-driven loads and in-game scene changes.
                 app.note_block_loaded(&self.scene_name);
+                vm.publish_active_scene_events();
 
                 self.finished = true;
                 (1.0, true)
@@ -755,7 +756,7 @@ pub(crate) fn swap_pal4_scene(
         (state.leader(), state.player_locked())
     };
     let mut vm = vm.borrow_mut();
-    vm.clear_task_scripts();
+    vm.clear_world_task_scripts();
     let app = vm.vm_context_mut();
     app.set_leader(leader as i32);
     app.lock_player(player_locked);
@@ -763,6 +764,7 @@ pub(crate) fn swap_pal4_scene(
     // reset script-music ownership for the freshly loaded block. The
     // director runs the config function at the next idle VM frame.
     app.note_block_loaded(scene_name);
+    vm.publish_active_scene_events();
     Ok(())
 }
 

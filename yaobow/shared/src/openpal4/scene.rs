@@ -583,7 +583,7 @@ fn register_movement_evf(
     }
 
     let result = (|| {
-        if event.is_script_trigger() {
+        let kind = if event.is_script_trigger() {
             let function = event.function.function.to_string()?;
             anyhow::ensure!(
                 !function.is_empty()
@@ -592,7 +592,12 @@ fn register_movement_evf(
                     }),
                 "missing scene callback {function:?}"
             );
-        }
+            MovementEvfKind::Script(function)
+        } else if event.event_class == 2 {
+            MovementEvfKind::LeapZone
+        } else {
+            MovementEvfKind::Barrier
+        };
         let mesh = event.movement_mesh()?;
         let Some(mesh) = mesh else {
             return Ok(());
@@ -617,11 +622,6 @@ fn register_movement_evf(
                 .all(|v| [v.x, v.y, v.z].into_iter().all(f32::is_finite)),
             "invalid EVF vertex"
         );
-        let kind = match event.event_class {
-            1 => MovementEvfKind::Script,
-            2 => MovementEvfKind::LeapZone,
-            _ => MovementEvfKind::Barrier,
-        };
         game.attach_movement_evf(id, kind, vertices, indices);
         Ok(())
     })();
@@ -2105,15 +2105,6 @@ impl Pal4Scene {
             .query_interface::<IPal4ActorAnimationController>()
     }
 
-    pub fn test_event_triggers(&self) -> Option<&EvfEvent> {
-        let event_index = self
-            .game_context
-            .as_ref()?
-            .inner::<Pal4GameContext>()
-            .take_pending_event()?;
-        self.events.get(event_index)
-    }
-
     pub(crate) fn set_event_volume_visible(&self, name: &str, visible: bool) {
         let Some((id, event)) = self
             .events
@@ -3222,7 +3213,7 @@ mod tests {
         let from = Vec3::new(0., 160., 2715.);
         let step = Vec3::new(45., 0., 0.);
         assert_eq!(game.resolve_movement_step(0, from, step).norm2(), 0.);
-        assert_eq!(game.take_pending_event(), None);
+        assert!(game.take_pending_events().is_empty());
         game.detach_movement_evf(0);
         assert_eq!(game.resolve_movement_step(0, from, step).x, step.x);
     }
@@ -3263,7 +3254,7 @@ mod tests {
         assert_eq!(game.resolve_movement_step(2, under_probe, step).x, step.x);
         assert!(game.leap_zone_contact(2));
         assert!(!game.leap_zone_contact(0));
-        assert_eq!(game.take_pending_event(), None);
+        assert!(game.take_pending_events().is_empty());
         game.resolve_movement_step(2, outside, step);
         assert!(!game.leap_zone_contact(2));
     }
@@ -3302,11 +3293,7 @@ mod tests {
                 step.z
             );
         };
-        let fired = || {
-            scene
-                .test_event_triggers()
-                .map(|event| event.function.function.to_string().unwrap())
-        };
+        let fired = || game.take_pending_events();
         let first = scene.events[0].name.to_string().unwrap();
         // An overlapping volume whose function is absent must not suppress the real entry.
         game.detach_movement_evf(0);
@@ -3324,18 +3311,18 @@ mod tests {
         scene.set_event_volume_visible(&first, true);
         contact();
         scene.set_event_volume_visible(&first.to_ascii_uppercase(), false);
-        assert_eq!(fired().as_deref(), Some("func1022"));
+        assert_eq!(fired(), ["func1022"]);
         contact();
-        assert_eq!(fired(), None);
+        assert!(fired().is_empty());
         game.resolve_movement_step(0, Vec3::new(0., 0., 70.), Vec3::new(0., 0., 1.));
         contact();
         scene.set_event_volume_visible(&first, true);
-        assert_eq!(fired(), None);
+        assert_eq!(fired(), ["func1022"]);
         contact();
-        assert_eq!(fired().as_deref(), Some("func1022"));
+        assert_eq!(fired(), ["func1022"]);
         scene.set_event_volume_visible(&first, false);
         contact();
-        assert_eq!(fired(), None);
+        assert!(fired().is_empty());
     }
 
     #[test]
