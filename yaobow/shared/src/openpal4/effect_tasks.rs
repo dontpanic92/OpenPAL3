@@ -4,6 +4,8 @@
 use fileformats::utils::{Pal4Node, Pal4NodeProperty};
 use radiance::math::Mat44;
 
+use super::random::next_effect_rand;
+
 #[derive(Clone, Debug)]
 pub struct EffectObjectBinding {
     pub label: String,
@@ -365,7 +367,9 @@ struct ColorPulse {
 }
 
 impl ColorPulse {
-    fn new(color: [u8; 4], alpha: u8) -> Self {
+    fn new(color: [u8; 4], alpha: u8, seed: &mut u32) -> Self {
+        // The native rollback draws a duration even with the required zero bias.
+        next_effect_rand(seed);
         let initial = color[3] as f32 * (1. / 255.);
         Self {
             color,
@@ -377,7 +381,7 @@ impl ColorPulse {
         }
     }
 
-    fn advance(&mut self, delta: f32, duration: f32) -> [u8; 4] {
+    fn advance(&mut self, delta: f32, duration: f32, seed: &mut u32) -> [u8; 4] {
         let step = delta.min(duration - self.elapsed);
         let (start, end) = if self.returning {
             (self.target, self.initial)
@@ -391,6 +395,9 @@ impl ColorPulse {
         if self.elapsed >= duration {
             self.value = end;
             self.elapsed = 0.;
+            if self.returning {
+                next_effect_rand(seed);
+            }
             self.returning = !self.returning;
         }
         self.color[3] = (self.value as f64 * 255. + 0.5) as f32 as u8;
@@ -419,7 +426,12 @@ impl EffectTaskRuntime {
         }
     }
 
-    pub fn advance(&mut self, delta: f32, objects: &mut impl EffectTaskObjects) -> bool {
+    pub fn advance(
+        &mut self,
+        delta: f32,
+        objects: &mut impl EffectTaskObjects,
+        seed: &mut u32,
+    ) -> bool {
         let rotation = self.plan.rotation.map(|velocity| velocity * delta);
         if self.stopped
             || !delta.is_finite()
@@ -432,12 +444,15 @@ impl EffectTaskRuntime {
             objects.show(0);
             objects.show(1);
             self.colors = Some(std::array::from_fn(|index| {
-                ColorPulse::new(objects.color(index), self.plan.colors[index].alpha)
+                ColorPulse::new(objects.color(index), self.plan.colors[index].alpha, seed)
             }));
             return true;
         };
         objects.rotate(0, rotation);
-        objects.set_color(0, colors[0].advance(delta, self.plan.colors[0].duration));
+        objects.set_color(
+            0,
+            colors[0].advance(delta, self.plan.colors[0].duration, seed),
+        );
         // Native samples once at strict interval expiry and discards overshoot.
         let clock = self.sample_clock as f64 + delta as f64;
         self.sample_clock = clock as f32;
@@ -466,7 +481,10 @@ impl EffectTaskRuntime {
                 * (1. - sample.age as f64 / self.plan.trail.life as f64)
                 * sample.alpha as f64) as u8;
         }
-        objects.set_color(1, colors[1].advance(delta, self.plan.colors[1].duration));
+        objects.set_color(
+            1,
+            colors[1].advance(delta, self.plan.colors[1].duration, seed),
+        );
         true
     }
 
@@ -711,12 +729,13 @@ pub(super) mod tests {
         assert_eq!(plan.objects[1].definition_index, 1);
         let mut objects = Objects::new(&plan);
         let mut runtime = EffectTaskRuntime::new(plan);
-        assert!(runtime.advance(0.25, &mut objects));
+        let mut seed = 1;
+        assert!(runtime.advance(0.25, &mut objects, &mut seed));
         assert_eq!(objects.shown, [true; 2]);
         assert_eq!(objects.rotation, [0.; 3]);
         assert_eq!(objects.colors[0], [32, 64, 96, 100]);
         assert!(runtime.trails().is_empty());
-        assert!(runtime.advance(0.25, &mut objects));
+        assert!(runtime.advance(0.25, &mut objects, &mut seed));
         assert_eq!(objects.events, ["rotate", "color0", "color1"]);
         assert_eq!(objects.rotation, [0., 0., 50.]);
         assert_eq!(objects.colors, [[32, 64, 96, 88]; 2]);
@@ -730,15 +749,16 @@ pub(super) mod tests {
         let mut objects = Objects::new(&plan);
         objects.colors[0] = [12, 34, 56, 150];
         let mut runtime = EffectTaskRuntime::new(plan);
-        runtime.advance(0., &mut objects);
+        let mut seed = 1;
+        runtime.advance(0., &mut objects, &mut seed);
         for expected in [125, 100, 75, 50, 75, 100, 125, 150] {
-            runtime.advance(0.25, &mut objects);
+            runtime.advance(0.25, &mut objects, &mut seed);
             assert_eq!(objects.colors[0], [12, 34, 56, expected]);
         }
         assert_eq!(objects.colors[1], [32, 64, 96, 50]);
-        runtime.advance(1.75, &mut objects);
+        runtime.advance(1.75, &mut objects, &mut seed);
         assert_eq!(objects.colors[0], [12, 34, 56, 50]);
-        runtime.advance(0.25, &mut objects);
+        runtime.advance(0.25, &mut objects, &mut seed);
         assert_eq!(objects.colors[0], [12, 34, 56, 75]);
         assert!(runtime.trails().iter().all(|sample| sample.color[3] <= 150));
     }
@@ -749,9 +769,10 @@ pub(super) mod tests {
         plan.colors[0].alpha = 115;
         let mut objects = Objects::new(&plan);
         let mut runtime = EffectTaskRuntime::new(plan);
-        runtime.advance(0., &mut objects);
+        let mut seed = 1;
+        runtime.advance(0., &mut objects, &mut seed);
         for _ in 0..6 {
-            runtime.advance(1. / 60., &mut objects);
+            runtime.advance(1. / 60., &mut objects, &mut seed);
         }
         assert_eq!(objects.colors[0], [32, 64, 96, 102]);
     }
@@ -762,20 +783,21 @@ pub(super) mod tests {
         let interval = plan.trail.interval;
         let mut objects = Objects::new(&plan);
         let mut runtime = EffectTaskRuntime::new(plan);
-        runtime.advance(0., &mut objects);
-        runtime.advance(interval, &mut objects);
+        let mut seed = 1;
+        runtime.advance(0., &mut objects, &mut seed);
+        runtime.advance(interval, &mut objects, &mut seed);
         assert!(runtime.trails().is_empty(), "equality does not sample");
         objects.frame[0][3] = 123.;
-        runtime.advance(0.001, &mut objects);
+        runtime.advance(0.001, &mut objects, &mut seed);
         assert_eq!(runtime.trails().len(), 1);
         assert_eq!(runtime.trails()[0].frame[0][3], 123.);
         assert!(runtime.trails()[0].color[3] < objects.colors[0][3]);
         objects.frame[0][3] = 456.;
-        runtime.advance(interval, &mut objects);
+        runtime.advance(interval, &mut objects, &mut seed);
         assert_eq!(runtime.trails().len(), 1, "sampling drops remainder");
         assert_eq!(runtime.trails()[0].frame[0][3], 123.);
         for _ in 0..7 {
-            runtime.advance(0.1, &mut objects);
+            runtime.advance(0.1, &mut objects, &mut seed);
         }
         assert_eq!(runtime.trails().len(), 4);
         assert_eq!(runtime.trails()[0].frame[0][3], 456.);
@@ -785,7 +807,7 @@ pub(super) mod tests {
         let expected =
             ((1. - 3. / 4.) * (1. - oldest.age as f64 / 0.5) * oldest.alpha as f64) as u8;
         assert_eq!(oldest.color[3], expected);
-        runtime.advance(10., &mut objects);
+        runtime.advance(10., &mut objects, &mut seed);
         assert_eq!(
             runtime.trails().len(),
             4,
@@ -799,14 +821,15 @@ pub(super) mod tests {
         let plan = EffectTaskPlan::from_root(&fixture()).unwrap();
         let mut objects = Objects::new(&plan);
         let mut runtime = EffectTaskRuntime::new(plan);
-        runtime.advance(0., &mut objects);
-        runtime.advance(0.25, &mut objects);
+        let mut seed = 1;
+        runtime.advance(0., &mut objects, &mut seed);
+        runtime.advance(0.25, &mut objects, &mut seed);
         let state = format!("{runtime:?}");
         let colors = objects.colors;
         let rotation = objects.rotation;
         let events = objects.events.clone();
         for delta in [-1., f32::NAN, f32::INFINITY, f32::MAX] {
-            assert!(!runtime.advance(delta, &mut objects));
+            assert!(!runtime.advance(delta, &mut objects, &mut seed));
             assert_eq!(format!("{runtime:?}"), state);
             assert_eq!(objects.colors, colors);
             assert_eq!(objects.rotation, rotation);
@@ -815,7 +838,7 @@ pub(super) mod tests {
         runtime.stop();
         runtime.stop();
         assert!(runtime.trails().is_empty());
-        assert!(!runtime.advance(1., &mut objects));
+        assert!(!runtime.advance(1., &mut objects, &mut seed));
         assert_eq!(objects.shown, [true; 2]);
         assert_eq!(objects.colors, colors);
         assert_eq!(objects.rotation, rotation);
@@ -895,9 +918,10 @@ pub(super) mod tests {
         let mut objects = Objects::new(&plan);
         let rgb = objects.colors.map(|color| [color[0], color[1], color[2]]);
         let mut runtime = EffectTaskRuntime::new(plan);
-        runtime.advance(0., &mut objects);
+        let mut seed = 1;
+        runtime.advance(0., &mut objects, &mut seed);
         for tick in 1..=8 {
-            runtime.advance(0.25, &mut objects);
+            runtime.advance(0.25, &mut objects, &mut seed);
             for (index, color) in objects.colors.iter().enumerate() {
                 assert_eq!(&color[..3], rgb[index]);
             }

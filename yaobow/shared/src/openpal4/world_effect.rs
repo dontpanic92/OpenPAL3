@@ -492,10 +492,10 @@ impl Instance {
         }
     }
 
-    fn advance(&mut self, delta: f32, owner: Mat44, sequence: Option<&Cell<u64>>) {
+    fn advance(&mut self, delta: f32, owner: Mat44, sequence: Option<&Cell<u64>>, seed: &mut u32) {
         self.objects.attach(owner);
         let started = self.tasks.started();
-        self.tasks.advance(delta, &mut self.objects);
+        self.tasks.advance(delta, &mut self.objects, seed);
         if !started
             && self.tasks.started()
             && let Some(sequence) = sequence
@@ -1422,6 +1422,7 @@ impl WallHost {
 struct StripHost {
     definition: Rc<Definition>,
     factory: Rc<dyn ComponentFactory>,
+    random: Rc<super::random::Pal4CrtRandom>,
     active: Option<Instance>,
     retiring: Vec<Instance>,
     idle: Vec<Instance>,
@@ -1637,6 +1638,7 @@ impl ObjectEffect {
                 kind: EffectKind::Strip(Box::new(StripHost {
                     definition: Rc::new(definition),
                     factory: loader.component_factory(),
+                    random: loader.crt_random(),
                     active: None,
                     retiring: Vec::new(),
                     idle: Vec::new(),
@@ -1819,7 +1821,12 @@ impl ObjectEffect {
         match &mut self.kind {
             EffectKind::Strip(host) => {
                 if let Some(instance) = &mut host.active {
-                    instance.advance(delta, gob_effect_frame(owner), sequence);
+                    instance.advance(
+                        delta,
+                        gob_effect_frame(owner),
+                        sequence,
+                        &mut host.random.state(),
+                    );
                 }
             }
             EffectKind::Dust(host) => host.advance_tasks(delta, owner, &self.released_roots),
@@ -2095,6 +2102,7 @@ pub(super) mod tests {
                     trail_count: 4,
                 }),
                 factory: factory.clone(),
+                random: Rc::new(super::super::random::Pal4CrtRandom::new()),
                 active: None,
                 retiring: vec![],
                 idle: vec![],
@@ -2115,6 +2123,30 @@ pub(super) mod tests {
                 assert!((left[row][column] - right[row][column]).abs() < 0.0001);
             }
         }
+    }
+
+    #[test]
+    fn strip_color_rollbacks_share_crt_draws_at_start_and_return_only() {
+        let (mut effect, scene, owner, _) = fixture();
+        let random = effect.strip().random.clone();
+        random.set_seed_override(Some(1));
+        let state = || *random.state();
+        effect.set_active(&scene, &owner, true);
+        assert_eq!(state(), 1);
+        effect.advance(0., &owner);
+        assert_eq!(state(), 0xc823_f683); // Two ChangeColor task starts.
+        effect.advance(1.25, &owner);
+        assert_eq!(state(), 0xc823_f683); // Outbound completion reuses duration.
+        effect.advance(0.75, &owner);
+        assert_eq!(state(), 0xc823_f683); // Outbound overshoot was discarded.
+        effect.advance(0.25, &owner);
+        assert_eq!(state(), 0xe784_7115); // Both pulses have completed their return.
+        effect.set_active(&scene, &owner, false);
+        effect.advance(1., &owner);
+        assert_eq!(state(), 0xe784_7115);
+        effect.set_active(&scene, &owner, true);
+        effect.advance(0., &owner);
+        assert_eq!(state(), 0x3d6c_1037); // Recycled playback starts two fresh tasks.
     }
 
     #[test]

@@ -7797,6 +7797,14 @@ store; introducing a float32 product store can change a displayed byte.
 Both original strips consequently pulse between alpha100 and50 while
 keeping their authored RGB.
 
+Despite zero authored time bias, each pulse advances the shared CRT
+stream at task startup (`0x0061c453`) and at the return-to-outbound
+boundary (`0x0061ca65`). The outbound-to-return boundary reuses the
+duration without a draw. Both original builds advance the seed in
+these zero-bias duration blocks without changing the one-second result.
+The bounded field host uses the loader's shared CRT stream for these
+draws; a detached source fade does not restart its color tasks.
+
 Trail reader `0x006213a0` converts FPS to its reciprocal. Update
 `0x00621910` samples only when its accumulated time is **strictly greater**
 than that interval, emits at most one sample, and resets the sampling
