@@ -14913,7 +14913,11 @@ byte and removes on zero (`0x005d47b8`–`0x005d4860`). Its insert
 path does not drain hands. `giMonsterSetVisible` removes in both
 branches and reinserts only on nonzero (`0x005d5209`, `0x005d5281`,
 `0x005d5291`), so both branches drain hands. Both commands resolve
-field monsters, not NPCs.
+field monsters, not NPCs. Both show paths request the same `C01`
+then `Z01` idle, but only when neither is already selected
+(`0x005d47cb`–`0x005d4816`, `0x005d5214`–`0x005d525f`).
+Yaobow keeps the current idle clock on explicit show; fade-in
+requests a fresh idle.
 
 `giPetShow` writes the requested visibility on the dedicated pet and
 removes it through `0x0051c270`, which drains its hand slots at
