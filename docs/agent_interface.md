@@ -695,7 +695,12 @@ reported explicitly.
 Native PAL3 mode 2 uses `UI/Assistant/Deal`; mode 3 uses
 `UI/GameMainUI/Communal/Smelt_word.tga`; mode 7 owns the HockShop/Invest
 and Appraisal screens; mode 9 uses `SubGame/KillFlyer`. These do not yet
-have standalone Rust screen routing.
+all have standalone Rust screen routing. Native opcode 100 (`0x436c00`)
+loads Deal data from operand through `0x457490`/`0x457f00`, switches to mode 2
+and waits. Opcode 146 (`0x436a10`) stores the smelting operand at `0xdba240`,
+switches to mode 3 and waits. Opcode 103 (`0x436c60`) stores the HockShop
+operand at `0xdba244`, switches to parent mode 7 and waits; standalone
+Appraisal remains opcode 104/mode 8.
 PAL3 mode 9 and opcode 105 enter the KillFlyer UI: shipped `Kill`, `Kill_pa`,
 and `Flyer_gold` artwork are wired, with the native start control and three
 initial fly positions. Opcode 105 waits for screen exit; Escape is a host exit
