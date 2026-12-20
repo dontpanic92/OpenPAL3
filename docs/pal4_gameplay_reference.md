@@ -10654,10 +10654,12 @@ Yaobow agrees within one `f32` rounding step.
 The monster item regression injects the action; stock monster AI does
 not issue it.
 
-When a turned-back role recovers, the ally scan only restores actors
-playing the default `z01` clip (`0x00539045..0x005390dc`;
-the default name is initialized from `0x008b77b0`). Allies still
-playing an action such as Z09 keep their own facing until recovery.
+When a turned-back actor recovers, the role and monster ally scans
+restore the formation position and yaw of allies in the default `z01`
+clip, even if an ally's turned-back flag is already clear
+(`0x00539045..0x005390dc`, `0x005317ba..0x00531851`; the default name
+is initialized from `0x008b77b0`). Allies still playing an action
+such as Z09 keep their own facing until recovery.
 
 Offensive throws start `EFF13` and a single projectile on the first
 owned `Z09 atk*` (`0x0055d990..0x0055da31`). The model and texture come

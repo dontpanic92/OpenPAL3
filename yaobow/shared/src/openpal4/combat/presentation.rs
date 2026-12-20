@@ -675,6 +675,21 @@ fn monster_idle_yaw_degrees(home: Vec3) -> Option<f32> {
 }
 
 impl ActorVisual {
+    fn restore_formation_pose(&self, slot: Option<usize>) {
+        let transform = self.entity.transform();
+        let mut transform = transform.borrow_mut();
+        transform.set_position(&self.home_pos);
+        let yaw = match self.side {
+            CombatSide::Player => slot.map(|slot| if slot == 2 { 206.0_f32 } else { 180.0 }),
+            CombatSide::Enemy => monster_idle_yaw_degrees(self.home_pos),
+        };
+        if let Some(yaw) = yaw {
+            transform
+                .clear_rotation()
+                .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians());
+        }
+    }
+
     fn restore_base_model(&mut self) {
         if let Some((_, ref alt_ent, _)) = self.alt_model {
             if alt_ent.visible() {
@@ -2712,37 +2727,19 @@ impl CombatPresentation {
                 }
                 if actor.action_recover_timer <= 0.0 && !actor.dead && !actor.fled {
                     actor.restore_base_model();
-                    if offensive_owner.is_some() {
-                        actor
-                            .entity
-                            .transform()
-                            .borrow_mut()
-                            .set_position(&actor.home_pos);
-                    }
                     if actor.turned_back {
                         actor.turned_back = false;
                         cleared_turned_back_side = Some(actor.side);
-                        orient_actor_toward(
-                            &mut actor.entity.transform().borrow_mut(),
-                            actor.home_pos,
-                            actor.facing_target,
-                        );
+                        if offensive_owner.is_none() {
+                            orient_actor_toward(
+                                &mut actor.entity.transform().borrow_mut(),
+                                actor.home_pos,
+                                actor.facing_target,
+                            );
+                        }
                     }
                     if offensive_owner.is_some() {
-                        let yaw = match actor.side {
-                            CombatSide::Player => sim
-                                .combatant(actor_id)
-                                .map(|role| if role.slot == 2 { 206.0_f32 } else { 180.0 }),
-                            CombatSide::Enemy => monster_idle_yaw_degrees(actor.home_pos),
-                        };
-                        if let Some(yaw) = yaw {
-                            actor
-                                .entity
-                                .transform()
-                                .borrow_mut()
-                                .clear_rotation()
-                                .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians());
-                        }
+                        actor.restore_formation_pose(sim.combatant(actor_id).map(|c| c.slot));
                     }
                     let desired_idle = sim
                         .combatant(actor_id)
@@ -2792,22 +2789,16 @@ impl CombatPresentation {
 
             finished_death |= actor.advance_death_hide(dt) && actor.dead;
         }
-        // Native `cbActor::updateIdlePose` (`pal4_dump.exe` `0x539045..0x5390dc`):
-        // The ally scan compares the current clip with the authored default `z01`.
+        // The native ally scan matches the current `z01` clip, not the ally's turned-back flag.
         if let Some(side) = cleared_turned_back_side {
-            for actor in self.actors.values_mut() {
+            for (&id, actor) in &mut self.actors {
                 if actor.side == side
-                    && actor.turned_back
                     && !actor.dead
                     && !actor.fled
                     && (actor.last_clip.is_empty() || actor.last_clip.eq_ignore_ascii_case("Z01"))
                 {
                     actor.turned_back = false;
-                    orient_actor_toward(
-                        &mut actor.entity.transform().borrow_mut(),
-                        actor.home_pos,
-                        actor.facing_target,
-                    );
+                    actor.restore_formation_pose(sim.combatant(id).map(|c| c.slot));
                 }
             }
         }
@@ -11739,7 +11730,8 @@ mod tests {
         };
         let party = (0..3)
             .map(|id| {
-                let mut actor = Combatant::from_monster(id, id as usize, &def, 0.0);
+                let slot = if id == 0 { 0 } else { 3 - id as usize };
+                let mut actor = Combatant::from_monster(id, slot, &def, 0.0);
                 actor.side = CombatSide::Player;
                 actor
             })
@@ -11760,6 +11752,12 @@ mod tests {
                 effective_facing_target(actor.home_pos, actor.facing_target, true),
             );
         }
+        let ally = pres.actors.get_mut(&1).unwrap();
+        ally.turned_back = false;
+        ally.entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0.0, 0.0, 75.0));
         pres.actors.get_mut(&0).unwrap().action_recover_timer = 0.01;
         pres.play_actor_clip(2, "Z09", Pal4ActorAnimationConfig::OneTime);
         let facing = pres.actors[&2].entity.transform().borrow().matrix()[2][2];
@@ -11767,6 +11765,11 @@ mod tests {
 
         assert!(!pres.actors[&0].turned_back);
         assert!(!pres.actors[&1].turned_back);
+        let ally = &pres.actors[&1];
+        let transform = ally.entity.transform();
+        let idle = transform.borrow();
+        assert_eq!(Vec3::sub(&idle.position(), &ally.home_pos).norm(), 0.0);
+        assert!((idle.matrix()[0][2] - 206.0_f32.to_radians().sin()).abs() < 1e-6);
         assert!(pres.actors[&2].turned_back);
         assert_eq!(pres.actors[&2].last_clip, "Z09");
         assert_eq!(
