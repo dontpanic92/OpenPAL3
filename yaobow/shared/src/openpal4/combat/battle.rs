@@ -71,6 +71,7 @@ struct ItemImpact {
     actor: CombatantId,
     side: CombatSide,
     item: i32,
+    anchor: CombatantId,
     target: CombatTarget,
     skill: i32,
 }
@@ -2691,17 +2692,18 @@ impl BattleSimulation {
         let side = self
             .combatant(actor_id)
             .map_or(CombatSide::Enemy, |actor| actor.side);
+        let anchor = self
+            .item_action_anchor(actor_id, side, target)
+            .ok_or_else(|| anyhow::anyhow!("item {item_id} has no opposing roster anchor"))?;
         let impact = ItemImpact {
             actor: actor_id,
             side,
             item: item_id,
+            anchor,
             target,
             skill: prop.skill_id,
         };
         if self.timed_actions && !self.config.quick_combat {
-            let anchor = self
-                .item_action_anchor(actor_id, side, target)
-                .ok_or_else(|| anyhow::anyhow!("item {item_id} has no opposing roster anchor"))?;
             self.pending_item = Some(impact);
             events.push(CombatEvent::ItemStarted {
                 actor: actor_id,
@@ -2769,16 +2771,18 @@ impl BattleSimulation {
             item_id: impact.item,
         });
 
+        // UsePropertyTask checks the stored anchor, not each actor in the group iterator.
+        if !self
+            .combatant(impact.anchor)
+            .is_some_and(|anchor| !anchor.fled && !anchor.has_status(StatusKind::Conceal))
+        {
+            return;
+        }
         let mut targets = self.action_targets(impact.actor, impact.target);
-        // `pal4_dump.exe` `cbItemAction` (`0x55c602..0x55c656`): checks `canBeTargeted` (`Conceal`),
-        // calls `vtable[+0x1f0]` -> `0x52bae0` (cross-team Sleep wake-up), then runs `skill_id`.
         while let Some(tid) = targets.next(self) {
             let Some(tgt) = self.combatant(tid) else {
                 continue;
             };
-            if tgt.fled || tgt.has_status(StatusKind::Conceal) {
-                continue;
-            }
             if timed {
                 events.push(CombatEvent::ItemTargetImpact {
                     actor: impact.actor,
@@ -5358,12 +5362,24 @@ mod tests {
             .unwrap();
         assert!(!sim.combatant(2).unwrap().has_status(StatusKind::Sleep));
 
-        // Cross-team Item wakes Sleep (`vtable[+0x1f0]` -> `0x52bae0`) and skips Conceal (`0x55c602`).
+        // The group reaches a concealed non-anchor's item hook; skill 9118
+        // independently rejects its damage. A concealed anchor blocks both.
         sim.combatant_mut(2).unwrap().statuses.push(mk_sleep());
+        sim.combatant_mut(3).unwrap().statuses.push(mk_sleep());
         sim.resolve_item(0, 5001, CombatTarget::AllEnemies, &mut events)
             .unwrap();
         assert!(!sim.combatant(2).unwrap().has_status(StatusKind::Sleep));
-        assert_eq!(sim.combatant(3).unwrap().hp, 500, "Conceal skips item");
+        assert!(!sim.combatant(3).unwrap().has_status(StatusKind::Sleep));
+        assert_eq!(sim.combatant(3).unwrap().hp, 500);
+
+        let concealed = sim.combatant(3).unwrap().statuses[0].clone();
+        sim.combatant_mut(3).unwrap().statuses = vec![mk_sleep()];
+        sim.combatant_mut(2).unwrap().statuses.push(concealed);
+        sim.resolve_item(0, 5001, CombatTarget::AllEnemies, &mut events)
+            .unwrap();
+        assert!(sim.combatant(3).unwrap().has_status(StatusKind::Sleep));
+        assert_eq!(sim.combatant(3).unwrap().hp, 500);
+        assert_eq!(sim.live_item_count(2, 5001), 0);
     }
 
     #[test]

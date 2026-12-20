@@ -8811,6 +8811,13 @@ the item task (`0x00569cc2`, `0x00569d59`), which uses it to select
 the `EFF14` callback and, for throws, the projectile destination.
 The native AI item pipeline instead passes its selected candidate
 (`0x0056185e`, `0x00561897`); Yaobow's AI does not yet issue item commands.
+At impact, `UsePropertyTask` consumes inventory before querying
+targetability on that same stored actor (`0x0055c5f7..0x0055c609`).
+Conceal rejects the query (`0x0052b220`, `0x0056d770`, `0x0056d000`).
+If the anchor passes, the group loop checks each member's life state
+but does not repeat the Conceal query (`0x0055c7ae..0x0055c80b`).
+That allows the item hook and `EFF14` on a concealed non-anchor even
+if the individual skill rejects the resulting HP delta (e.g. `9118`).
 
 Offensive item completion also checks the nested `UsePropertyTask`
 handle (`0x0055c590`, `0x0055dacd`, `0x0055e3d9`). A single-target
