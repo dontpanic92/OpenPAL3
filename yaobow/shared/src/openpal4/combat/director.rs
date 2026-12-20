@@ -117,7 +117,8 @@ impl BattleDirectorPhase {
 }
 
 const QUICK_COMBAT_OVERLAY_DURATION: f32 = 0.85;
-pub(super) const DEFEAT_BANNER_DURATION: f32 = 4.0;
+const DEFEAT_CLOSE_DELAY: f32 = 4.0;
+const DEFEAT_BANNER_DELAY: f32 = 2.0;
 /// Native `CombatOver` state (`pal4_dump.exe` `0x58a4df`: `mov eax, 0x40a00000` = `5.0f`).
 const GAME_OVER_SCREEN_DURATION: f32 = 5.0;
 
@@ -140,6 +141,7 @@ pub struct Pal4BattleDirector {
     settlement: RefCell<Option<BattleSettlement>>,
     phase: Cell<BattleDirectorPhase>,
     ending_timer: Cell<f32>,
+    defeat_banner_elapsed: Cell<f32>,
     ending_sfx_stage: Cell<u8>,
     game_over_timer: Cell<f32>,
     quick_combat_overlay_timer: Cell<f32>,
@@ -240,6 +242,7 @@ impl Pal4BattleDirector {
             settlement: RefCell::new(None),
             phase: Cell::new(BattleDirectorPhase::Fighting),
             ending_timer: Cell::new(0.0),
+            defeat_banner_elapsed: Cell::new(0.0),
             ending_sfx_stage: Cell::new(0),
             game_over_timer: Cell::new(0.0),
             quick_combat_overlay_timer: Cell::new(0.0),
@@ -512,12 +515,11 @@ impl Pal4BattleDirector {
     fn play_ending_music(&self, outcome: BattleOutcome) {
         self.stop_bgm();
         // Original PAL4 ending music (`pal4_dump.exe` `0x00578f70`):
-        // Victory (result 1) and the Automatic Battle flee event (result 2) → `wa15.mp3`,
+        // Victory (result 1) and flee (result 2) → `wa15.mp3`,
         // Defeat (result 0) → `wa16.mp3` (`gamedata/Music/wa16.smp`),
         // other results → no ending track.
         let candidates: &[&str] = match outcome {
-            BattleOutcome::Victory => &["wa15", "WA15"],
-            BattleOutcome::Fled if self.entry.get() == BattleEntry::Automatic => &["wa15", "WA15"],
+            BattleOutcome::Victory | BattleOutcome::Fled => &["wa15", "WA15"],
             BattleOutcome::Defeat => &["wa16", "WA16"],
             _ => return,
         };
@@ -952,13 +954,20 @@ impl IDirectorImpl for Pal4BattleDirector {
             }
             self.phase.set(BattleDirectorPhase::Done);
         } else if self.phase.get() == BattleDirectorPhase::Ending {
-            let elapsed = self.ending_timer.get() + delta_sec.max(0.0);
+            let dt = delta_sec.max(0.0);
+            let elapsed = self.ending_timer.get() + dt;
             self.ending_timer.set(elapsed);
-            // The stage timer dispatches the defeat close before the EFT update.
-            if self.has_timed_defeat_banner() && elapsed >= DEFEAT_BANNER_DURATION {
-                self.finish_ending();
-                if self.phase.get() == BattleDirectorPhase::GameOverScreen {
-                    return None;
+            if self.has_timed_defeat_banner() {
+                // The stage timer dispatches the defeat close before the EFT update.
+                if elapsed >= DEFEAT_CLOSE_DELAY {
+                    self.finish_ending();
+                    if self.phase.get() == BattleDirectorPhase::GameOverScreen {
+                        return None;
+                    }
+                } else if elapsed > DEFEAT_BANNER_DELAY {
+                    // The delayed banner consumes the entire crossing frame.
+                    self.defeat_banner_elapsed
+                        .set(self.defeat_banner_elapsed.get() + dt);
                 }
             }
         }
@@ -1046,9 +1055,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                 if outcome != BattleOutcome::Ongoing && !still_busy {
                     self.finalize_battle_settlement();
                     if outcome == BattleOutcome::Fled {
-                        if self.entry.get() == BattleEntry::Automatic {
-                            self.play_ending_music(outcome);
-                        }
+                        self.play_ending_music(outcome);
                         self.phase.set(BattleDirectorPhase::Done);
                     } else {
                         if let Some(ref mut pres) = *self.presentation.borrow_mut() {
@@ -1056,6 +1063,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                         }
                         self.play_ending_music(outcome);
                         self.ending_timer.set(0.0);
+                        self.defeat_banner_elapsed.set(0.0);
                         self.ending_sfx_stage.set(0);
                         self.phase.set(BattleDirectorPhase::Ending);
                         if self.entry.get() == BattleEntry::Automatic
@@ -1205,6 +1213,11 @@ impl IUiLayerImpl for Pal4BattleDirector {
             } else {
                 None
             };
+            let ending_elapsed = if sim.outcome() == BattleOutcome::Defeat {
+                self.defeat_banner_elapsed.get()
+            } else {
+                self.ending_timer.get()
+            };
             let act = render_combat_hud(
                 &ui,
                 &sim,
@@ -1212,7 +1225,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 sess.state(),
                 sett.as_ref(),
                 self.phase.get() == BattleDirectorPhase::Ending,
-                self.ending_timer.get(),
+                ending_elapsed,
                 quick_combat_elapsed,
                 &mut hud,
             );
@@ -1427,6 +1440,7 @@ mod tests {
             (2, Some(true), None, None, true),
             (1, None, None, Some(BattleOutcome::Defeat), false),
             (1, None, None, Some(BattleOutcome::Victory), false),
+            (0, None, None, Some(BattleOutcome::Fled), true),
             (2, None, Some(Key::Escape), None, true),
             (2, None, Some(Key::Enter), None, false),
         ] {
@@ -1519,7 +1533,23 @@ mod tests {
             assert_eq!(field_bgm_pauses.get(), usize::from(expected_manual));
             audio.mixer().render_stereo_f32(&mut cue_pcm);
             assert!(cue_pcm.iter().any(|&sample| sample != 0.0));
-            if !expected_manual {
+            if expected_manual && forced_outcome == Some(BattleOutcome::Fled) {
+                battle.stop_bgm();
+                battle.sim_mut().phase = BattlePhase::Ended(BattleOutcome::Fled);
+                for _ in 0..128 {
+                    if battle.phase() != BattleDirectorPhase::Fighting {
+                        break;
+                    }
+                    assert!(battle.update(0.0625).is_none());
+                }
+                assert_eq!(battle.phase(), BattleDirectorPhase::Done);
+                assert!(battle.bgm_source.borrow().is_some(), "flee starts WA15");
+                assert!(battle.update(0.0).is_some());
+                assert_eq!(
+                    session.borrow().last_battle_outcome(),
+                    Some(BattleOutcome::Fled)
+                );
+            } else if !expected_manual {
                 assert!(battle.bgm_source.borrow().is_none());
                 battle.run_quick_combat();
                 battle.toggle_auto_fight();
@@ -1629,7 +1659,10 @@ mod tests {
             assert!(returned_root(), "settlement still ticks battle EFT");
 
             if outcome == BattleOutcome::Defeat {
-                assert!(battle.update(2.375).is_none());
+                assert!(battle.update(1.875).is_none());
+                assert_eq!(battle.defeat_banner_elapsed.get(), 0.0);
+                assert!(battle.update(0.5).is_none());
+                assert_eq!(battle.defeat_banner_elapsed.get(), 0.5);
                 assert_eq!(battle.phase(), BattleDirectorPhase::Ending);
                 assert!(!battle.dismiss_ending());
                 input.borrow().tap(Key::Space);

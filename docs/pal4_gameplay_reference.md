@@ -11760,9 +11760,12 @@ frozen field backdrop and Fourth-grade settlement until confirmation.
 
 Ordinary result 0 creates the `zi0` / `zhangdoushibai` defeat banner
 (`0x00579fc8..0x0057a13a`) and schedules the common close callback at
-four seconds (`0x0057a12b..0x0057a135`). The banner holds full opacity
-for two seconds, then fades linearly to zero at expiry (`0x004c2370`,
-`0x004c2390`). The stage dispatches the timer before its group update
+four seconds (`0x0057a12b..0x0057a135`). The banner is initially opaque
+(`0x004c1b74`). Its own two-second delay (`0x0057a010`, `0x004c2400`)
+freezes the age until the countdown goes negative, then forwards the
+entire crossing frame's delta. At banner age one it starts a linear
+fade, reaching zero at age two (`0x00579ffd..0x0057a017`, `0x004c2390`).
+The stage dispatches the close timer before its group update
 (`0x0057538c`); expiry includes equality (`0x005ec548..0x005ec570`).
 Yaobow does not accept confirmation or the victory auto-dismiss policy
 for this banner and closes the battle EFT group without another live
@@ -11784,10 +11787,11 @@ during Ask and active Automatic Battle. Ordinary entry pauses it for
 the arena, and an Automatic Battle ending track pauses it only when
 that track starts. The native result audio callback is bound separately
 to `combat_over` (`0x00578d59..0x00578d6f` → `0x00578f70`); skipping
-combat BGM at prepare does not bypass that callback. In particular,
-the Automatic Battle flee branch dispatches result `2` (`0x0057a9b5`),
-which also selects `wa15.mp3` (`0x00578fa6..0x00578fef`) even though it
-does not open the victory settlement.
+combat BGM at prepare does not bypass that callback. Result `2` selects
+`wa15.mp3` (`0x00578fa6..0x00578fef`) regardless of entry mode.
+Automatic Battle dispatches that result at `0x0057a9b5`; ordinary flee
+also queues close with no positive delay (`0x0057a13f..0x0057a1c4`).
+Neither entry opens a victory settlement for flee.
 Automatic Battle uses the combat MT timeout and Fourth grade without
 changing the manual Quick Combat or in-battle auto switches. Ask uses
 the native `CommonDialog.xml` presenter when artwork is available and

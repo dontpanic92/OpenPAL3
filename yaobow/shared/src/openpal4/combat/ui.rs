@@ -3345,8 +3345,7 @@ fn render_settlement_overlay(
         let bh = 465.0 * scale;
         let bx0 = (w - bw) * 0.5;
         let by0 = (h - bh) * 0.5 - 12.0;
-        let alpha =
-            ((super::director::DEFEAT_BANNER_DURATION - ending_elapsed) / 2.0).clamp(0.0, 1.0);
+        let alpha = (2.0 - ending_elapsed).clamp(0.0, 1.0);
         let drew_banner = defeat_banner.is_some_and(|db| {
             db.draw_tinted(
                 ui,
