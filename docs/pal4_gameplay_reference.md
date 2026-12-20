@@ -4186,9 +4186,18 @@ from the active support atomic's selected triangle. It updates the RGB-derived
 attribute only when two vertices agree on a value different from the current
 one. Separately, the majority of the original vertex alpha bytes selects
 another attribute; three distinct alpha values select the configured default.
-The floor processor initializes surface sound resources, including
-`WF011.wav`, `WF013.wav` and `WF015.wav`. The exact authored color-to-behavior
-mapping and an OpenPAL4 route exercising it remain to be verified.
+The floor processor forces alpha to `255` for the RGB lookup
+(`0x00420829`–`0x00420862`, format `0x500`), then resolves the sound path at
+`0x00420960`. A missing key selects the empty path, not a generic step
+sound. Confirmed registrations include RGB `(255,204,153)` → `WF011.wav`,
+`(153,51,0)` → `WF013.wav`, `(255,153,0)` → `WF015.wav`, and
+`(150,150,150)` → `WF017.wav` (`0x0041fb82`–`0x0041fe30`). All four colors
+occur in the shipped Q01/Q01 support mesh `Q01_floor.dff`, alongside slightly
+different neighboring values; do not round those values to a palette
+entry without evidence. The player callback at `0x00421b80` reads the cached
+path and emits it at the actor's current position only when nonempty
+(`0x00421be3`–`0x00421c1d`). The exact playback timing and the consumers of
+the separate alpha attribute remain unverified.
 
 The native evidence distinguishes controllers from rollback scheduling:
 
