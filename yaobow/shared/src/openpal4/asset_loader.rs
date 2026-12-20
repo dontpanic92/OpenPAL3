@@ -1504,6 +1504,13 @@ impl AssetLoader {
         Ok(data)
     }
 
+    pub(crate) fn load_eft_sound(&self, file_name: &str) -> anyhow::Result<Vec<u8>> {
+        let file_name = file_name.replace('\\', "/");
+        Ok(self
+            .vfs
+            .read_to_end(format!("/gamedata/PALSound/{file_name}"))?)
+    }
+
     pub fn load_camera_data(
         &self,
         camera_data_name: &str,

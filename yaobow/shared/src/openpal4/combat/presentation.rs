@@ -998,9 +998,14 @@ impl CombatPresentation {
         let mut eft_player = EftCombatPlayer::new();
         let sound_loader = loader.clone();
         let sound_engine = audio_engine.clone();
-        eft_player.set_sound_loader(move |wav| {
-            let stem = wav.trim().trim_end_matches(".wav").trim_end_matches(".WAV");
-            let data = sound_loader.load_sound(stem, "wav").ok()?;
+        eft_player.set_sound_loader(move |file_name| {
+            let data = match sound_loader.load_eft_sound(file_name) {
+                Ok(data) => data,
+                Err(error) => {
+                    log::warn!("Failed to load PAL4 EFT sound {file_name:?}: {error}");
+                    return None;
+                }
+            };
             let mut source = sound_engine.create_source();
             source.set_data(data, Codec::Wav);
             Some(source)
@@ -6368,6 +6373,24 @@ mod tests {
                     packfs::cpk::CpkFs::new(gamedata.join("palobject.cpk")).unwrap(),
                 ),
         )
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_eft_sound_uses_the_authored_filename() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALSound",
+            mini_fs::LocalFs::new(&data.join("gamedata/PALSound")),
+        ));
+        let sound = loader.load_eft_sound("WE223.wav").unwrap();
+        assert_eq!(&sound[..4], b"RIFF");
+        assert_eq!(&sound[8..12], b"WAVE");
+        for unmatched in ["WE223", " WE223.wav", "WE223.wav ", r"missing\WE223.wav"] {
+            assert!(loader.load_eft_sound(unmatched).is_err(), "{unmatched:?}");
+        }
     }
 
     #[test]

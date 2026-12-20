@@ -9833,6 +9833,16 @@ the source is still playing. Combat one-shots therefore no longer go
 through the shared UI sound ring, which could evict them independently
 of their owner.
 
+Both original builds prepend `gamedata\PALSound\` and append the
+unmodified `Attr_Sound3D_SoundFile` value (`0x0061663b..0x006166b4`).
+Play passes that filename to the audio backend, which opens it unchanged
+(`0x00616de2..0x00616e08`, `0x00659620..0x00659643`). Combat now opens that
+authored path, translating only path separators for the VFS; it no longer
+trims whitespace or supplies a `.wav` suffix. The 622 sound objects in
+the local 499-effect corpus all author `.wav` filenames. `H_B19_X05` names
+`type.wav`, which is absent from the local sound directory; a failed sound
+open does not reject the EFT root.
+
 Despite its name, `Attr_Sound3D_2D` selects positional playback when
 its native integer conversion is positive (`0x00616761..0x00616771`).
 The native Play wrapper (`0x00616d80`) passes the current world-frame

@@ -3530,7 +3530,7 @@ fn update_instance_tasks(
                     && obj_rt.sound.is_none()
                     && let EftObjectKind::Sound3D(snd) =
                         &inst.effect.objects[task.object_index].kind
-                    && !snd.sound_file.trim().is_empty()
+                    && !snd.sound_file.is_empty()
                 {
                     #[cfg(test)]
                     if !looping {
