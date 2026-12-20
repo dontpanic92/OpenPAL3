@@ -8810,9 +8810,13 @@ stops it at about 1.828s. Yaobow suppresses the estimated cutoff only
 while the current clip can still deliver that slot's stop; finite
 groups can still retire naturally. The authored stop keeps its smooth
 tail. Clip interruption or a missing stop leaves the host fallback in
-place. The native base-action destructor (`0x00556030`) instead
-hard-stops all five handles (`0x00556063..0x0055607a`) when the action
-is destroyed, not simply when its clip is replaced.
+place. Smooth stop removes the registered handle (`0x00639c02..0x00639c2b`)
+and transfers the effect to the detached countdown queue. Expiry there
+does not dispatch PlayEnd (`0x006312bd..0x006312fc`), unlike retirement
+in the attached pass. The native base-action destructor (`0x00556030`)
+and task Stop virtual (`0x005566a0`) instead hard-stop all five handles.
+The task runner calls Stop after the completion predicate succeeds
+(`0x005ec114..0x005ec129`); changing the clip alone is not destruction.
 
 The numbered attachment handler has two placement branches.
 `hook_ef_pos` copies the actor's current position and rotation

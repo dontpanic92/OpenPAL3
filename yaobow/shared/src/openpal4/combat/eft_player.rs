@@ -1349,6 +1349,7 @@ impl EftCombatPlayer {
         for inst in &mut self.active {
             if inst.tag.as_deref() == Some(tag) {
                 inst.tag = None;
+                inst.action = None;
                 inst.non_blocking = true;
                 stop_instance_cameras(inst, &mut self.pending_camera_restore);
                 begin_instance_drain(inst);
@@ -2037,7 +2038,6 @@ impl EftCombatPlayer {
                 // Native manager polls the stored countdown before the object pass.
                 if drain.duration <= 0.0 {
                     finished_indices.push(inst_idx);
-                    notify_play_end(out.pending_notifications, inst.action);
                     continue;
                 }
                 drain.duration -= dt;
@@ -14722,6 +14722,25 @@ mod tests {
         publish(Vec3::new(20.0, 30.0, 40.0));
         assert_eq!(root_effect_frame(&player.active[0]).floats(), last.floats());
         assert!(!player.has_blocking_effect());
+    }
+
+    #[test]
+    fn eft_smooth_stop_releases_ownership_without_notifying_on_drain_expiry() {
+        let mut player = nested_sub_effect_player();
+        let root = &mut player.active[0];
+        root.tag = Some("old".into());
+        root.action = Some(EftActionOwner::Cast(EftActionId(17), None));
+        player.drain_tag("old");
+        assert!(!player.has_tag("old"));
+        assert!(player.active[0].action.is_none());
+
+        let duration = player.active[0].drain.as_ref().unwrap().duration;
+        assert!(duration > 0.0);
+        player.update(duration);
+        assert_eq!(player.active_count(), 1);
+        player.update(0.0);
+        assert_eq!(player.active_count(), 0);
+        assert!(player.pending_notifications.is_empty());
     }
 
     #[test]
