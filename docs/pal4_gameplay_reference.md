@@ -10238,7 +10238,11 @@ waits for the exact registered root before starting EFF6 and the
 The defeated model stays available even after a reserve enters. EFF6
 snapshots its live translation and uses uniform scale equal to the
 load-time merged clump sphere radius times 0.025 (`0x0055a7d6..0x0055a83c`,
-`0x0052a846..0x0052a865`). FadeOff
+`0x0052a846..0x0052a865`). `DeadEffectTask` starts EFF6, discards the
+local handle and returns success in the same call
+(`0x0055a845..0x0055a86b`), so the effect does not add a separate action
+gate. The final-hit camera's wait and the FadeOff task remain independent.
+FadeOff
 waits 1.5 seconds, then writes white with alpha starting at 255 and
 falling by 510 units per second (clamped at zero, truncated to a byte;
 `0x0055a560..0x0055a617`). The model is fully transparent for the second

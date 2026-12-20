@@ -4672,7 +4672,7 @@ impl CombatPresentation {
             let anchor = actor.active_model().0.transform().borrow().position();
             // DeadEffectTask scales EFF6 by the model's merged clump sphere radius.
             let radius = self.loader.actor_interaction_diameter(&actor.model_name) * 0.5;
-            self.eft_player.play_placed(
+            self.eft_player.play_non_blocking_placed(
                 "EFF6",
                 anchor,
                 anchor,
@@ -9879,6 +9879,11 @@ mod tests {
             pres.on_events(&events, &sim, &catalog);
             assert!(pres.screen_flash.is_none());
             assert_eq!(pres.eft_player.active_count(), 1);
+            assert_eq!(
+                pres.eft_player.has_blocking_effect(),
+                has_final_hit,
+                "EFF6 plays without owning a separate gate; the final-hit camera still owns one"
+            );
             assert_eq!(pres.actors[&1].final_hit.is_some(), has_final_hit);
             assert_eq!(
                 pres.actors[&1].death_hide_timer,
