@@ -28,6 +28,7 @@ use radiance_scripting::services::InputService;
 use crate::scripting::angelscript::ScriptModule;
 
 use super::{
+    actor::Pal4ActorAnimationController,
     asset_loader::{self, AssetLoader},
     camera_collision::CameraCollision,
     combat::eft_player::{EftCameraPose, EftCombatPlayer},
@@ -1830,6 +1831,18 @@ impl Pal4Scene {
             .find(|monster| monster.entity.ptr_value() == actor.ptr_value())
         {
             monster.ai_state = FieldMonsterAiState::Idle;
+        }
+    }
+
+    pub(super) fn start_monster_fade_in_animation(&self, actor: &ComRc<IEntity>) {
+        if actor.has_tag(TAG_MONSTER)
+            && let Some(controller) = actor
+                .get_component(IPal4ActorAnimationController::uuid())
+                .and_then(|component| component.query_interface::<IPal4ActorAnimationController>())
+        {
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .start_field_monster_idle();
         }
     }
 

@@ -14887,9 +14887,12 @@ the duration (`0x005e6a10`); fade-in removes and reinserts at registration
 before publishing zero alpha (`0x005e6b10`). Monster removal drains
 both hand slots via `0x0051c710` → `0x004430b0`. Yaobow runs these
 visibility, alpha and ownership transitions in the scene even if the
-script doesn't wait. The original additionally requests a startup
-animation on fade-in (`C01`, then `Z01` on lookup failure); that
-animation selection is separate from the fade implementation.
+script doesn't wait. Fade-in requests `C01`, falling back to `Z01`
+(`0x005e6be6`–`0x005e6c1f`). The M14 targets `m14-08-01` and
+`m14-08-02` share actor model `466`, whose animation table has
+`Z01` but no `C01`. Yaobow starts the selected idle at fade-in
+registration. This matches clip selection, not the native animation
+transition that receives a `0.5` argument.
 The generic monster attach/detach commands have no calls in the
 37 shipped CSB modules inspected.
 

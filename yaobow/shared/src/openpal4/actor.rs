@@ -296,6 +296,27 @@ impl Pal4ActorAnimationController {
         self.current.borrow().clone()
     }
 
+    pub(super) fn start_field_monster_idle(&self) {
+        let animation = self
+            .asset_loader
+            .load_animation(&self.actor_name, "C01")
+            .or_else(|_| self.asset_loader.load_animation(&self.actor_name, "Z01"));
+        match animation {
+            Ok(animation) => {
+                self.play_animation(
+                    animation.keyframes,
+                    animation.events,
+                    Pal4ActorAnimationConfig::Looping,
+                );
+                self.current.replace(Pal4ActorAnimation::Idle);
+            }
+            Err(error) => log::warn!(
+                "Could not start field monster idle (C01 or Z01) for '{}': {error:#}",
+                self.actor_name
+            ),
+        }
+    }
+
     /// Play a custom action by name (e.g. "C03"). Mirrors `play()` but
     /// loads the keyframes and AMF events for `act_name` instead of a
     /// hard-coded animation enum. Used by NPC scripts (`giNpcDoAction`

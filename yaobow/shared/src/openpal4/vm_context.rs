@@ -261,6 +261,7 @@ impl ActorBlend {
     fn start(&mut self, scene: &mut Pal4Scene) {
         if self.visible {
             scene.set_actor_visible_with_removal(&self.entity, true);
+            scene.start_monster_fade_in_animation(&self.entity);
         }
         self.publish_alpha(if self.visible { 0 } else { 255 });
     }
@@ -5717,6 +5718,41 @@ mod tests {
             FieldMonsterAiState::Idle
         ));
         assert!(blends.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actor model 466; set PAL4_ASSET_ROOT"]
+    fn stock_monster_fade_in_starts_the_fallback_idle_clip() {
+        use super::{ActorBlend, Pal4Scene, object_armature};
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene::TAG_MONSTER};
+        use radiance::{comdef::IEntityExt, components::mesh::skinned_mesh::ArmatureComponent};
+
+        let actors = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/PALActor");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actors)),
+        );
+        let monster = loader.load_actor("m14-08-01", "466", None).unwrap();
+        monster.add_tag(TAG_MONSTER);
+        monster.set_visible(false);
+        let idle = loader.load_animation("466", "Z01").unwrap();
+        let mut scene = Pal4Scene::new_empty();
+        let mut blends = Vec::new();
+        let armature = object_armature(&monster).unwrap();
+        let armature = armature.inner::<ArmatureComponent>();
+        assert_eq!(armature.animation_length(), 0.0);
+        let completion =
+            ActorBlend::schedule(&mut blends, &mut scene, monster.clone(), 1., true, false);
+        assert!(monster.visible());
+        assert!(!completion.get());
+        assert!(armature.animation_looping());
+        let expected_length = idle
+            .keyframes
+            .iter()
+            .filter_map(|track| track.last().map(|frame| frame.timestamp))
+            .fold(0.0_f32, f32::max);
+        assert!(expected_length > 0.0);
+        assert_eq!(armature.animation_length(), expected_length);
     }
 
     #[test]
