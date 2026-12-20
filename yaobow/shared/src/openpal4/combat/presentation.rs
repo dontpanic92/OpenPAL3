@@ -3472,7 +3472,7 @@ impl CombatPresentation {
                     return;
                 };
                 let advanced = f64::from(previous) + f64::from(dt);
-                let reached = advanced >= f64::from(*delay);
+                let reached = advanced > f64::from(*delay);
                 *elapsed = (!reached).then_some(advanced as f32);
                 reached
             }
@@ -8737,6 +8737,9 @@ mod tests {
                 assert_eq!(model.transform().borrow().position().z, 0.0);
                 assert_eq!(model.transform().borrow().position().x, destination.x);
                 assert!(pres.update_live(step, false, &mut sim).1.is_empty());
+            } else {
+                assert!(pres.update_live(step, false, &mut sim).1.is_empty());
+                assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
             }
             assert_eq!(sim.combatant(1).unwrap().hp, 50);
             assert_eq!(sim.live_item_count(2, item), 2);

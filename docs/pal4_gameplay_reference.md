@@ -8794,8 +8794,10 @@ replaced clip with an authored marker does not consume an item or
 apply its skill. Headless and Quick Combat still apply it immediately.
 Offensive cast items arm their clock and launch `EFF15` on `Z09`'s
 `atk` prefix (`0x0055e234..0x0055e2d2`). The task accumulates delta only
-after arming and applies the item once at elapsed `>= PA_ATK_DELAY`
-(`0x0055e369..0x0055e3b1`); `EFF15` messages do not apply it. A
+after arming and applies the item once at elapsed `> PA_ATK_DELAY`.
+Both local builds compare the unrounded x87 sum, rejecting equality
+(`0x0055e37d..0x0055e3b1`), unlike the throw's inclusive flight
+deadline. `EFF15` messages do not apply the item. A
 cross-side impact launches `EFF14` on `hook_ef_chest`. The native
 registration filters by effect and selected actor, stores the exact
 handle, and matches it in the completion callbacks
@@ -8959,6 +8961,25 @@ in the attached pass. The native base-action destructor (`0x00556030`)
 and task Stop virtual (`0x005566a0`) instead hard-stop all five handles.
 The task runner calls Stop after the completion predicate succeeds
 (`0x005ec114..0x005ec129`); changing the clip alone is not destruction.
+That Stop marks the task finished. A later group poll counts tasks
+already finished and deletes the child list via `0x005ec190` once all
+have retired. This differs from early pipeline deletion: the
+`RemoveMutexPipeline` branch of action admission (`0x00562bc0`)
+marks an active pipeline with the same locked actor inactive
+(`0x00562c9e..0x00562ca1`). The scheduler then skips its task poll
+and invokes its deleting destructor without the normal continuation
+(`0x00562d32..0x00562d47`, `0x00562d5f..0x00562da9`).
+Combat start, QuickEnd, and combat-system release explicitly disable
+and clear the main pipeline list (`0x00574984/0x00574993`,
+`0x0057aa80/0x0057aa8f`, `0x00574829/0x00574838`). Release clears the
+effect group separately afterward (`0x00574843` → `0x0053dbc0` →
+`0x0062f260`). Both local builds agree on these paths. The verified
+mid-battle path requires admitting a replacement pipeline for the
+same actor; no original path has been established from a generic
+clip change, knockout, or roster removal alone. Yaobow serializes
+ordinary live commands behind the pending action and does not have
+a corresponding replacement admission to hook. Do not equate its
+Quick Combat toggle with the original's separate QuickEnd handler.
 Magic and stunt Stop also unregister their effect event listeners
 (`0x005589a0`, `0x0055b540` → `0x00558790`). A primary root can still
 render after the shared latch releases the action, but its late `ATK`
