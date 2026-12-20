@@ -8653,8 +8653,11 @@ The magic and stunt attach-cast callbacks clear the latch on entry
 `0x00558c4d`, `0x00558ca7`). If that root fails to start, those
 branches set the latch and invoke the area impact handler immediately
 (`0x00558d28`, `0x0055b7bc`), rather than waiting for a nonexistent
-play-end. The per-target branches have their own fallback writes; the
-shared latch is not a count of unfinished cast roots.
+play-end. The magic group branch invokes its target impact before
+advancing the roster iterator (`0x005591b5..0x005591e0`). Yaobow
+delivers pending impacts without a live root at the launch cue, before
+later EFT notifications and independently of the safety timeout.
+The shared latch is not a count of unfinished cast roots.
 Native magic and stunt actions start with the latch set
 (`0x00564fd9`/`0x00565032`/`0x00565083` and
 `0x00569172`/`0x005691f0`/`0x0056923e`). Their animation marker

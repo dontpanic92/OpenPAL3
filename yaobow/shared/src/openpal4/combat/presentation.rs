@@ -2480,13 +2480,14 @@ impl CombatPresentation {
 
         // Advance authored .eft timelines, 3D billboard quads, sound cues, camera track, and WobbleTask quake.
         let (cam_right, cam_up, _) = self.camera_axes();
+        let mut revived = false;
         ready_amf_efts.sort_by_key(|cue| cue.action().0);
         for event in ready_amf_efts {
             match event {
                 AmfEftEvent::Slot(slot, cue) => {
                     self.dispatch_amf_eft(slot, cue);
                 }
-                AmfEftEvent::Launch(action) => self.launch_cast(action, sim),
+                AmfEftEvent::Launch(action) => revived |= self.launch_cast(action, sim),
             }
         }
         self.update_boss_aura_anchors();
@@ -2508,7 +2509,6 @@ impl CombatPresentation {
         };
         self.eft_player
             .update_with_camera(raw_dt, cam_right, cam_up, Some(current_view));
-        let mut revived = false;
         for notification in std::mem::take(&mut self.eft_player.pending_notifications) {
             let (what, owner) = match notification {
                 EftNotification::PlayEnd(action) => {
@@ -2533,7 +2533,9 @@ impl CombatPresentation {
                             revived |= self.fire_hit_cue(cue, sim);
                         }
                     }
-                    Some(EftActionOwner::Attachment(action)) => self.launch_cast(action, sim),
+                    Some(EftActionOwner::Attachment(action)) => {
+                        revived |= self.launch_cast(action, sim);
+                    }
                     None => {}
                 }
             } else if what.eq_ignore_ascii_case("ENDACT")
@@ -2683,14 +2685,14 @@ impl CombatPresentation {
         });
     }
 
-    fn launch_cast(&mut self, id: EftActionId, sim: &BattleSimulation) {
+    fn launch_cast(&mut self, id: EftActionId, sim: &BattleSimulation) -> bool {
         let Some(index) = self.active_casts.iter().position(|cast| cast.id == id) else {
-            return;
+            return false;
         };
         let cast = &mut self.active_casts[index];
         let caster = cast.caster;
         let Some(mut launch) = cast.launch.take() else {
-            return;
+            return false;
         };
         let first_launch = !std::mem::replace(&mut launch.launched, true);
         let mut first_launch_frames = std::mem::take(&mut launch.first_launch_frames);
@@ -2754,16 +2756,29 @@ impl CombatPresentation {
         };
         self.active_casts[index].latched = failed || (!area_live && live_targets.is_empty());
         if !first_launch {
-            return;
+            return false;
         }
-        for cue in &mut self.pending_hit_cues {
-            if let Some((action, target)) = cue.cast_impact
-                && action == id
-            {
-                let played = area_live || live_targets.contains(&target);
-                cue.delay_sec = if played { cue.delay_sec.max(0.55) } else { 0.0 };
-            }
+        let fallback: Vec<_> = self
+            .pending_hit_cues
+            .extract_if(.., |cue| {
+                let Some((action, target)) = cue.cast_impact else {
+                    return false;
+                };
+                if action != id {
+                    return false;
+                }
+                if area_live || live_targets.contains(&target) {
+                    cue.delay_sec = cue.delay_sec.max(0.55);
+                    return false;
+                }
+                true
+            })
+            .collect();
+        let mut revived = false;
+        for cue in fallback {
+            revived |= self.fire_hit_cue(cue, sim);
         }
+        revived
     }
 
     fn latch_cast(&mut self, action: EftActionId) {
@@ -6959,6 +6974,45 @@ mod tests {
             ]);
             pres.update(0.0, false, &sim);
             assert!(pres.active_casts[0].latched);
+
+            let failed = pres.allocate_eft_action_id();
+            pres.register_cast(
+                failed,
+                0,
+                "Z07",
+                CastLaunch {
+                    authored: Some(("missing_test_cast_root".into(), bind.into())),
+                    targets: vec![1],
+                    ..Default::default()
+                },
+            );
+            for (action, delay_sec, text) in [
+                (Some(id), 5.0, "-11"),
+                (None, 0.0, "-12"),
+                (Some(failed), 5.0, "-13"),
+            ] {
+                pres.pending_hit_cues.push(PendingHitCue {
+                    cast_impact: action.map(|action| (action, 1)),
+                    delay_sec,
+                    target_id: 1,
+                    popup: Some((text.into(), PopupKind::Damage)),
+                    ..Default::default()
+                });
+            }
+            pres.eft_player.pending_notifications.extend([
+                EftNotification::Message("ATK".into(), Some(EftActionOwner::Attachment(failed))),
+                EftNotification::Message("ATK".into(), Some(EftActionOwner::Cast(id, Some(1)))),
+            ]);
+            let start = pres.popups.len();
+            pres.update(0.0, false, &sim);
+            assert_eq!(
+                pres.popups[start..]
+                    .iter()
+                    .map(|popup| popup.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["-13", "-11", "-12"]
+            );
+            assert!(pres.pending_hit_cues.is_empty());
         }
     }
 
