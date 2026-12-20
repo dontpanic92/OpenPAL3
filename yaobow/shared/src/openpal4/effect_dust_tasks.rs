@@ -326,9 +326,10 @@ impl DustTaskRuntime {
                         Action::Decrease { time } => objects.decrease(task.object, time),
                         Action::Alpha { target } => {
                             clock.color = objects.color(task.object);
-                            clock.alpha = clock.color[3] as f32;
-                            clock.alpha_velocity = ((target as f64 - clock.alpha as f64)
-                                / task.duration as f64)
+                            clock.alpha = f32::from(clock.color[3]) * (1. / 255.);
+                            let target = f32::from(target) * (1. / 255.);
+                            clock.alpha_velocity = ((f64::from(target) - f64::from(clock.alpha))
+                                / f64::from(task.duration))
                                 as f32;
                         }
                         Action::Scale { .. } => {}
@@ -346,13 +347,13 @@ impl DustTaskRuntime {
                     objects.set_scale(task.object, scale);
                 }
                 Action::Alpha { target } => {
-                    let step = delta.min(task.duration - elapsed);
-                    clock.alpha =
-                        (clock.alpha as f64 + clock.alpha_velocity as f64 * step as f64) as f32;
+                    clock.alpha = (f64::from(clock.alpha)
+                        + f64::from(clock.alpha_velocity) * f64::from(delta))
+                        as f32;
                     clock.color[3] = if next >= task.duration {
                         target
                     } else {
-                        clock.alpha as u8
+                        (f64::from(clock.alpha) * 255. + 0.5) as f32 as u8
                     };
                     objects.set_color(task.object, clock.color);
                 }
@@ -639,6 +640,19 @@ mod tests {
         let completed_scale = objects.scale;
         runtime.advance(0.1, &mut objects);
         assert_eq!(objects.scale, completed_scale);
+    }
+
+    #[test]
+    fn dust_alpha_rounds_the_halfway_byte_before_snapping_to_target() {
+        let mut runtime = runtime();
+        let mut objects = Objects::default();
+        runtime.advance(0.25, &mut objects);
+        runtime.advance(0.25, &mut objects);
+
+        runtime.advance(0.1, &mut objects);
+        assert_eq!(objects.color, [251, 238, 0, 128]);
+        runtime.advance(0.25, &mut objects);
+        assert_eq!(objects.color, [251, 238, 0, 0]);
     }
 
     #[test]

@@ -487,7 +487,7 @@ mod tests {
         assert!(tasks.advance(0.3, &mut objects));
         assert_eq!(objects.0.color(), [251, 238, 0, 254]);
         assert!(tasks.advance(0.05, &mut objects));
-        assert_eq!(objects.0.color(), [251, 238, 0, 190]);
+        assert_eq!(objects.0.color(), [251, 238, 0, 191]);
         assert!(tasks.advance(0.15, &mut objects));
         assert_eq!(objects.0.color(), [251, 238, 0, 0]);
         for (actual, expected) in objects.0.scale.into_iter().zip([10.2, 2.7, 10.2]) {

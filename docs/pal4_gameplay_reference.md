@@ -12546,6 +12546,10 @@ selects truncation for a 32-bit x87 `FISTP`
 (`0x0061c66f..0x0061c719`); wrapping is distinct from saturation. Invalid
 masked conversions produce `0x80000000`, whose low byte is zero.
 Ordinary transitions use the full final delta before completion Stop.
+The bounded `H_077` cylinder's alpha-only task also uses the normalized
+accumulator and rounded byte write. From alpha 255 to 0 over 0.2 seconds,
+both original builds publish 128 at the 0.1-second midpoint, not 127;
+completion still snaps to the authored target.
 Rollback clamps movement to the remaining full leg and discards overshoot:
 the outbound boundary snaps the accumulator and display to the effective
 target and negates velocity; the return boundary restores the capture,
