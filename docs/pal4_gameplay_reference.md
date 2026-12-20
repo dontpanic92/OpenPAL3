@@ -10213,8 +10213,17 @@ applies this rule to explicit Stop, hiding a visible camera, tagged
 interruption, nested shutdown, and effect retirement.
 
 Locked target-mode cameras use the live named target and its authored
-reference position separately (`0x00628190` and `0x00628110`). The
-target delta is `live - parent_world_translation + LookAt - reference`.
+reference position separately (`0x00628190` and `0x00628110`).
+
+The `TargetList`, CameraObject, and ThunderObject readers share the native
+string-conversion path (`0x00432170` → `0x005f3660`). It keeps the encoded
+bytes before the first NUL, converts integers to decimal, and formats
+floats with the legacy CRT's six-decimal `%f`. Both original formatters
+produce `0.007813` for the exactly representable tie `0.0078125` and
+`0.000000` for negative zero. Playback compares encoded keys, so
+different byte names cannot alias through lossy UTF-8 conversion.
+
+The target delta is `live - parent_world_translation + LookAt - reference`.
 Before constructing a nested camera's local frame, native maps
 `live - parent_world_translation` as a point (`0x00607bb9`) and
 `reference - LookAt` as a vector (`0x00607c31`) through inverse

@@ -27,7 +27,8 @@ pub struct EftEffect {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EftTarget {
-    pub name: String,
+    #[serde(serialize_with = "serialize_target_key")]
+    pub name: Vec<u8>,
     pub position: [f32; 3],
 }
 
@@ -236,7 +237,8 @@ pub struct EftThunder {
     pub rotate: [f32; 3],
     pub scale: [f32; 3],
     pub target: [f32; 3],
-    pub target_name: String,
+    #[serde(serialize_with = "serialize_target_key")]
+    pub target_name: Vec<u8>,
     pub local_model: bool,
     pub lock_target: bool,
     pub fps: f32,
@@ -262,7 +264,8 @@ pub struct EftCamera {
     pub roll: f32,
     pub inherit_current: bool,
     pub target_mode: i32,
-    pub target_name: String,
+    #[serde(serialize_with = "serialize_target_key")]
+    pub target_name: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -584,6 +587,52 @@ fn property_cstr_bytes<'a>(node: &'a Pal4Node, property: &str) -> &'a [u8] {
         .unwrap_or_default()
 }
 
+fn target_key(node: &Pal4Node, name: &str) -> Vec<u8> {
+    match node.get_property_by_name(name) {
+        Some(Pal4NodeProperty::Int(property)) => property.value.to_string().into_bytes(),
+        Some(Pal4NodeProperty::Float(property)) => {
+            let value = property.value;
+            let sign = if value.is_sign_negative() { "-" } else { "" };
+            if !value.is_finite() {
+                let text = if value.is_infinite() {
+                    "1.#INF00"
+                } else if value.to_bits() == 0xffc0_0000 {
+                    "1.#IND00"
+                } else {
+                    "1.#QNAN0"
+                };
+                return format!("{sign}{text}").into_bytes();
+            }
+            let value = f64::from(value);
+            if value.abs() >= 1e17 {
+                // The old CRT produces at most 17 significant decimal digits.
+                let whole = value.abs() as u128;
+                let unit = 10_u128.pow(whole.ilog10() - 16);
+                let nearest = (whole / unit + u128::from(whole % unit >= unit / 2)) * unit;
+                return format!("{sign}{nearest}.000000").into_bytes();
+            }
+            let scaled = value * 1_000_000.0;
+            // The original CRT %f rounds ties away from zero and prints -0 as 0.
+            let value = if value == 0.0 {
+                0.0
+            } else if scaled.fract().abs() == 0.5 {
+                scaled.round() / 1_000_000.0
+            } else {
+                value
+            };
+            format!("{value:.6}").into_bytes()
+        }
+        _ => property_cstr_bytes(node, name).to_vec(),
+    }
+}
+
+fn serialize_target_key<S: serde::Serializer>(
+    bytes: &[u8],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&String::from_utf8_lossy(bytes))
+}
+
 fn prop_native_rgba_bytes(node: &Pal4Node, prefix: &str, default: u8) -> [u8; 4] {
     ["Red", "Green", "Blue", "Alpha"]
         .map(|channel| prop_native_i32(node, &format!("{prefix}_{channel}"), default as i32) as u8)
@@ -772,7 +821,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
             roll: prop_native_f32(node, "Attr_Camera_Roll", 0.0),
             inherit_current: prop_positive_flag(node, "Attr_Camera_Inherit_Current"),
             target_mode: i32::from(prop_positive_flag(node, "Attr_Camera_Target_Mode")),
-            target_name: prop_str(node, "Attr_Camera_Target_Name"),
+            target_name: target_key(node, "Attr_Camera_Target_Name"),
         }),
         "Sound3DObject" => EftObjectKind::Sound3D(EftSound3D {
             sound_file: prop_str(node, "Attr_Sound3D_SoundFile"),
@@ -887,7 +936,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
             rotate: prop_native_vec3_lowercase(node, "Attr_Thunder_Rotate", 0.0),
             scale: prop_native_vec3_lowercase(node, "Attr_Thunder_Scale", 1.0),
             target: prop_native_vec3_lowercase(node, "Attr_Thunder_Target", 0.0),
-            target_name: prop_str(node, "Attr_Thunder_Target_Name"),
+            target_name: target_key(node, "Attr_Thunder_Target_Name"),
             local_model: prop_positive_flag(node, "Attr_Thunder_Local_Model"),
             lock_target: prop_positive_flag(node, "Attr_Thunder_Lock_Target"),
             fps: prop_native_f32(node, "Attr_Thunder_Fps", 0.0),
@@ -1232,7 +1281,7 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
             list.children
                 .iter()
                 .map(|n| EftTarget {
-                    name: prop_str(n, "TargetName"),
+                    name: target_key(n, "TargetName"),
                     position: [
                         prop_native_f32(n, "TargetPosX", 0.0),
                         prop_native_f32(n, "TargetPosY", 0.0),
@@ -1469,6 +1518,71 @@ mod tests {
             decode_effect_node(&effect).targets[0].position,
             [-3.0, 0.5, 0.0]
         );
+    }
+
+    #[test]
+    fn eft_target_keys_preserve_native_bytes_and_convert_numeric_properties() {
+        let string_key = |name: &str, bytes: &[u8]| {
+            Pal4NodeProperty::String(Pal4NodePropertyValue {
+                name: name.into(),
+                value: SizedString::from_bytes(bytes.to_vec()),
+            })
+        };
+        let root = node(
+            "Effect",
+            vec![],
+            vec![node(
+                "TargetList",
+                vec![],
+                vec![
+                    node("Target", vec![string_key("TargetName", b"\x81\0x")], vec![]),
+                    node("Target", vec![string_key("TargetName", b"\x82")], vec![]),
+                    node("Target", vec![integer("TargetName", -42)], vec![]),
+                    node("Target", vec![float_prop("TargetName", 0.0078125)], vec![]),
+                    node("Target", vec![float_prop("TargetName", -0.0)], vec![]),
+                    node(
+                        "Target",
+                        vec![float_prop("TargetName", 1.375_463_1e17)],
+                        vec![],
+                    ),
+                ],
+            )],
+        );
+        let effect = decode_effect_node(&root);
+        let keys: Vec<_> = effect
+            .targets
+            .iter()
+            .map(|target| target.name.as_slice())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                b"\x81".as_slice(),
+                b"\x82",
+                b"-42",
+                b"0.007813",
+                b"0.000000",
+                b"137546310474530820.000000",
+            ]
+        );
+        let camera = node(
+            "CameraObject",
+            vec![string_key("Attr_Camera_Target_Name", b"\x81\0y")],
+            vec![],
+        );
+        let EftObjectKind::Camera(camera) = decode_oxn_object(&camera).kind else {
+            panic!("expected CameraObject");
+        };
+        assert_eq!(camera.target_name, effect.targets[0].name);
+        let thunder = node(
+            "ThunderObject",
+            vec![float_prop("Attr_Thunder_Target_Name", 0.0078125)],
+            vec![],
+        );
+        let EftObjectKind::Thunder(thunder) = decode_oxn_object(&thunder).kind else {
+            panic!("expected ThunderObject");
+        };
+        assert_eq!(thunder.target_name, effect.targets[3].name);
     }
 
     fn encode(nodes: &[Pal4Node]) -> Vec<u8> {

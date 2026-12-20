@@ -3364,7 +3364,7 @@ fn begin_instance_task_tick(
                         .find(|t| t.name == camera.target_name);
                     let reference =
                         reference.map_or(Vec3::new(0.0, 0.0, 0.0), |t| vec3_from(t.position));
-                    let live = if camera.target_name == "T1" {
+                    let live = if camera.target_name == b"T1" {
                         inst.bound_t1
                             .as_ref()
                             .map_or(reference, |entity| entity.transform().borrow().position())
@@ -6246,7 +6246,7 @@ fn resolve_thunder_end(
     }
     // The draw wrapper (0x61b590) samples again into a zero-initialized point.
     let live = bound_t1
-        .filter(|_| spec.target_name == "T1")
+        .filter(|_| spec.target_name == b"T1")
         .map(|entity| entity.transform().borrow().position());
     let point = live.unwrap_or_else(|| {
         targets
@@ -8601,7 +8601,7 @@ mod tests {
             lock_look_at: true,
             inherit_current: true,
             target_mode: 0,
-            target_name: String::new(),
+            target_name: Vec::new(),
         };
         let mut player = camera_adapter_player(
             camera,
@@ -8707,7 +8707,7 @@ mod tests {
                 lock_look_at: true,
                 inherit_current,
                 target_mode: 0,
-                target_name: String::new(),
+                target_name: Vec::new(),
             };
             let position = |target, expect_time, is_absolute_target| EftTask {
                 object_index: 0,
@@ -8761,7 +8761,7 @@ mod tests {
                 lock_look_at: true,
                 inherit_current: false,
                 target_mode: 0,
-                target_name: String::new(),
+                target_name: Vec::new(),
             },
             vec![EftTask {
                 object_index: 0,
@@ -8799,7 +8799,7 @@ mod tests {
                     lock_look_at: true,
                     inherit_current,
                     target_mode: 0,
-                    target_name: String::new(),
+                    target_name: Vec::new(),
                 },
                 vec![EftTask {
                     object_index: 0,
@@ -8883,7 +8883,7 @@ mod tests {
                     lock_look_at: true,
                     inherit_current: false,
                     target_mode: 0,
-                    target_name: String::new(),
+                    target_name: Vec::new(),
                 },
                 vec![],
             )
@@ -8909,7 +8909,7 @@ mod tests {
             lock_look_at: true,
             inherit_current: false,
             target_mode: 1,
-            target_name: "T1".into(),
+            target_name: b"T1".to_vec(),
         };
         let mut player = camera_adapter_player(camera, vec![]);
         let target = CoreEntity::create("camera anchor".into(), false);
@@ -8922,7 +8922,7 @@ mod tests {
         instance.anchor_pos = Vec3::new(50.0, 5.0, 80.0);
         instance.yaw_rad = 1.0;
         Rc::make_mut(&mut instance.effect).targets.push(EftTarget {
-            name: "T1".into(),
+            name: b"T1".to_vec(),
             position: [8.0, 0.0, 156.0],
         });
 
@@ -8984,7 +8984,7 @@ mod tests {
             look_at: [-6.0, 45.0, -3.0],
             lock_look_at: true,
             target_mode: 1,
-            target_name: "T1".into(),
+            target_name: b"T1".to_vec(),
             ..Default::default()
         };
         let mut player = camera_adapter_player(camera, vec![]);
@@ -9006,7 +9006,7 @@ mod tests {
         root.attachment_socket = Some((Some(socket), Vec3::new(0.0, 1.0, 1.0)));
         root.bound_t1 = Some(target);
         Rc::make_mut(&mut root.effect).targets.push(EftTarget {
-            name: "T1".into(),
+            name: b"T1".to_vec(),
             position: [8.0, 0.0, 156.0],
         });
         player.update(0.0);
@@ -9025,7 +9025,7 @@ mod tests {
             lock_look_at: true,
             inherit_current: false,
             target_mode: 0,
-            target_name: String::new(),
+            target_name: Vec::new(),
         };
         let initial = EftCameraPose {
             eye: Vec3::new(1.0, 2.0, 3.0),
@@ -9087,7 +9087,7 @@ mod tests {
             lock_look_at: true,
             inherit_current: false,
             target_mode: 0,
-            target_name: String::new(),
+            target_name: Vec::new(),
         };
         let initial = EftCameraPose {
             eye: Vec3::new(1.0, 2.0, 3.0),
@@ -9138,7 +9138,7 @@ mod tests {
                     lock_look_at: true,
                     inherit_current: false,
                     target_mode: 0,
-                    target_name: String::new(),
+                    target_name: Vec::new(),
                 },
                 vec![],
             );
@@ -9165,7 +9165,7 @@ mod tests {
                     lock_look_at: true,
                     inherit_current: false,
                     target_mode: 0,
-                    target_name: String::new(),
+                    target_name: Vec::new(),
                 },
                 vec![],
             );
@@ -9233,7 +9233,7 @@ mod tests {
                     lock_look_at: true,
                     inherit_current: false,
                     target_mode: 0,
-                    target_name: String::new(),
+                    target_name: Vec::new(),
                 },
                 vec![EftTask {
                     object_index: 0,
@@ -9286,7 +9286,7 @@ mod tests {
                 lock_look_at: true,
                 inherit_current: false,
                 target_mode: 0,
-                target_name: String::new(),
+                target_name: Vec::new(),
             },
             vec![EftTask {
                 object_index: 0,
@@ -9340,7 +9340,7 @@ mod tests {
                     lock_look_at: true,
                     inherit_current: false,
                     target_mode: 0,
-                    target_name: String::new(),
+                    target_name: Vec::new(),
                 }),
             }],
             tasks: vec![
@@ -9914,14 +9914,14 @@ mod tests {
         frame[1] = [0.0, 2.0, 0.0, 10.0];
         frame[2] = [-3.0, 0.0, 0.0, 200.0];
         let targets = [EftTarget {
-            name: "T1".into(),
+            name: b"T1".to_vec(),
             position: [999.0; 3],
         }];
         let bound_t1 = CoreEntity::create("thunder target".into(), false);
         for lock_target in [false, true] {
             let spec = EftThunder {
                 target: [5.0, -8.0, 3.0],
-                target_name: "T1".into(),
+                target_name: b"T1".to_vec(),
                 local_model: true,
                 lock_target,
                 ..Default::default()
@@ -9949,11 +9949,11 @@ mod tests {
         local[2][3] = 4.0;
         let spec = EftThunder {
             target: [5.0, -8.0, 3.0],
-            target_name: "T1".into(),
+            target_name: b"T1".to_vec(),
             ..Default::default()
         };
         let named = [EftTarget {
-            name: "T1".into(),
+            name: b"T1".to_vec(),
             position: [112.0, 24.0, 46.0],
         }];
         let bound_t1 = CoreEntity::create("thunder target".into(), false);
