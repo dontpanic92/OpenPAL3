@@ -2080,11 +2080,11 @@ mod tests {
             );
         }
         let tag = "obstacle-launch:cookie01_1";
-        assert!(player.play_field_launch_effect(tag, "H_167", &pose, &scene, &loader));
+        assert!(player.play_field_obstacle_effect(tag, "H_167", &pose, false, &scene, &loader));
         assert!(!player.has_blocking_effect());
         let mut shown = false;
         for _ in 0..36 {
-            assert!(player.update_field_launch_effect(tag, &pose));
+            assert!(player.update_field_obstacle_effect(tag, &pose));
             player.update(1. / 60.);
             shown |= scene.root_entities().iter().any(|quad| quad.visible());
         }
@@ -2093,8 +2093,26 @@ mod tests {
         for _ in 0..144 {
             player.update(1. / 60.);
         }
-        assert!(!player.update_field_launch_effect(tag, &pose));
+        assert!(!player.update_field_obstacle_effect(tag, &pose));
         assert!(scene.root_entities().is_empty(), "H_167 leaked scene quads");
+
+        let tag = "obstacle-motion:cookie01_2";
+        assert!(player.play_field_obstacle_effect(tag, "H_168", &pose, true, &scene, &loader));
+        let mut shown = false;
+        for step in 1..=120 {
+            pose.set_position(&Vec3::new(step as f32 * 2., 0., 0.));
+            assert!(player.update_field_obstacle_effect(tag, &pose));
+            player.update(1. / 60.);
+            shown |= scene.root_entities().iter().any(|quad| quad.visible());
+        }
+        assert!(shown, "H_168 did not show any quads");
+        player.drain_tag(tag);
+        assert!(!player.update_field_obstacle_effect(tag, &pose));
+        assert!(scene.root_entities().iter().any(|quad| quad.visible()));
+        for _ in 0..60 {
+            player.update(1. / 60.);
+        }
+        assert!(scene.root_entities().is_empty(), "H_168 leaked scene quads");
     }
 
     #[test]

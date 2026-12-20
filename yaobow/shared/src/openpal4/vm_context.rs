@@ -523,38 +523,46 @@ impl Pal4VmContext {
         }
     }
 
-    pub(super) fn play_obstacle_launch_effect(
+    pub(super) fn play_obstacle_effect(
         &mut self,
         tag: &str,
         name: &str,
         entity: &ComRc<IEntity>,
+        looping: bool,
     ) {
         let scene = self.scene.borrow().scene.clone();
         let effects = self
             .field_effects
             .get_or_insert_with(|| EftCombatPlayer::new_field(scene.clone()));
-        if !effects.play_field_launch_effect(
+        if !effects.play_field_obstacle_effect(
             tag,
             name,
             &entity.transform().borrow(),
+            looping,
             &scene,
             &self.loader,
         ) {
             log::warn!(
-                "PAL4 obstacle '{}' could not load launch effect '{name}'",
+                "PAL4 obstacle '{}' could not load effect '{name}'",
                 entity.name()
             );
         }
     }
 
-    pub(super) fn obstacle_launch_effect_active(
+    pub(super) fn update_obstacle_effect(
         &mut self,
         tag: &str,
         entity: &ComRc<IEntity>,
     ) -> bool {
         self.field_effects.as_mut().is_some_and(|effects| {
-            effects.update_field_launch_effect(tag, &entity.transform().borrow())
+            effects.update_field_obstacle_effect(tag, &entity.transform().borrow())
         })
+    }
+
+    pub(super) fn drain_obstacle_effect(&mut self, tag: &str) {
+        if let Some(effects) = &mut self.field_effects {
+            effects.drain_tag(tag);
+        }
     }
 
     pub fn player_rotate_to(&mut self, player: i32, target_deg: f32) {

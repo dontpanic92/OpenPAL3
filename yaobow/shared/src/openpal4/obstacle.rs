@@ -52,6 +52,7 @@ pub(crate) enum ObstacleTask {
         direct: bool,
         direct_dist: f32,
         duration: f32,
+        effect: Option<String>,
     },
     Rollback,
 }
@@ -188,6 +189,8 @@ pub(crate) struct ObjectObstacle {
     rollback_elapsed: f32,
     saved_starts: Vec<Vec3>,
     launch_countdown: Option<f32>,
+    motion_effect: Option<String>,
+    motion_effect_changed: bool,
     touching: bool,
     active_thrust: f32,
     thrust_dir: Vec3,
@@ -305,6 +308,13 @@ impl ObjectObstacle {
                     }
                     22 => {
                         let duration = tf(Task::EXPT_TIME, 0.0).max(0.0);
+                        let effect = task
+                            .get_property(Task::MOVE_SELF_ROT_EFFECT_NAME)
+                            .and_then(GobProperty::value_string)
+                            .filter(|name| {
+                                !name.is_empty() && ti(Task::MOVE_SELF_ROT_EFFECT_TIME, 0) == -1
+                            })
+                            .map(str::to_owned);
                         tasks.push(ObstacleTask::MoveAndSelfRot {
                             target: Vec3::new(
                                 tf(Task::MOVE_SELF_ROT_TARGET_X, entry.position[0]),
@@ -319,6 +329,7 @@ impl ObjectObstacle {
                             direct: ti(Task::MOVE_SELF_ROT_DIRECT, 0) != 0,
                             direct_dist: tf(Task::MOVE_SELF_ROT_DIRECT_DIST, 0.0),
                             duration,
+                            effect,
                         });
                     }
                     6 => tasks.push(ObstacleTask::Rollback),
@@ -374,6 +385,8 @@ impl ObjectObstacle {
             rollback_elapsed: 0.0,
             saved_starts: Vec::new(),
             launch_countdown: None,
+            motion_effect: None,
+            motion_effect_changed: false,
             touching: false,
             active_thrust: 0.0,
             thrust_dir: Vec3::new(0.0, 0.0, 0.0),
@@ -414,6 +427,7 @@ impl ObjectObstacle {
     }
 
     pub(crate) fn cancel(&mut self) {
+        self.set_motion_effect(None);
         self.start_pending = false;
         self.running = false;
         self.rolling_back = false;
@@ -437,7 +451,7 @@ impl ObjectObstacle {
     fn begin_current_task(&mut self, entity: &ComRc<IEntity>) {
         self.task_elapsed = 0.0;
         let Some(task) = self.tasks.get(self.task_index).cloned() else {
-            self.running = false;
+            self.finish_group();
             return;
         };
         let pos = entity.transform().borrow().position();
@@ -447,6 +461,13 @@ impl ObjectObstacle {
             self.saved_starts.resize(self.task_index + 1, pos);
         }
         self.saved_starts[self.task_index] = pos;
+        if !matches!(task, ObstacleTask::Rollback) {
+            let effect = match &task {
+                ObstacleTask::MoveAndSelfRot { effect, .. } => effect.clone(),
+                _ => None,
+            };
+            self.set_motion_effect(effect);
+        }
         match task {
             ObstacleTask::StartPose { pos, rot_deg } => {
                 apply_pose(entity, pos, rot_deg);
@@ -485,11 +506,13 @@ impl ObjectObstacle {
                     self.rollback_speed_deg = Vec3::new(0.0, 0.0, 0.0);
                     self.rollback_duration = *duration;
                     self.rollback_elapsed = 0.0;
+                    self.set_motion_effect(None);
                     return;
                 }
                 ObstacleTask::MoveAndSelfRot {
                     speed_deg,
                     duration,
+                    effect,
                     ..
                 } => {
                     self.rollback_start_pos = entity.transform().borrow().position();
@@ -497,6 +520,7 @@ impl ObjectObstacle {
                     self.rollback_speed_deg = Vec3::new(-speed_deg.x, -speed_deg.y, -speed_deg.z);
                     self.rollback_duration = *duration;
                     self.rollback_elapsed = 0.0;
+                    self.set_motion_effect(effect.clone());
                     return;
                 }
                 ObstacleTask::StartPose { pos, rot_deg } => {
@@ -505,6 +529,7 @@ impl ObjectObstacle {
                 ObstacleTask::Wait { .. } => {
                     self.rollback_duration = self.sampled_waits[idx];
                     self.rollback_elapsed = 0.0;
+                    self.set_motion_effect(None);
                     return;
                 }
                 ObstacleTask::TouchOther { .. } | ObstacleTask::Rollback => {}
@@ -576,7 +601,7 @@ impl ObjectObstacle {
                 break;
             }
             let Some(task) = self.tasks.get(self.task_index).cloned() else {
-                self.running = false;
+                self.finish_group();
                 break;
             };
             match task {
@@ -716,8 +741,21 @@ impl ObjectObstacle {
     }
 
     fn finish_group(&mut self) {
+        self.set_motion_effect(None);
         self.running = false;
         self.start_pending = self.repeat && self.research_remaining != 0;
+    }
+
+    fn set_motion_effect(&mut self, effect: Option<String>) {
+        self.motion_effect_changed |= self.motion_effect.is_some() || effect.is_some();
+        self.motion_effect = effect;
+    }
+
+    pub(crate) fn motion_effect(&mut self) -> (bool, Option<&str>) {
+        (
+            std::mem::take(&mut self.motion_effect_changed),
+            self.motion_effect.as_deref(),
+        )
     }
 
     /// Evaluates proximity suction, thrust (with 0.75 decay), and effect triggers
@@ -936,13 +974,15 @@ mod tests {
     fn task22_clamps_travel_but_spins_for_the_whole_final_scan_and_reverses_on_rollback() {
         let direct_task = GobObject {
             name: "PAL4-GOMTask-[ 0 ]".to_owned(),
-            prop_count: 5,
+            prop_count: 7,
             properties: vec![
                 prop_i32(Task::TYPE, 22),
                 prop_i32(Task::MOVE_SELF_ROT_DIRECT, 1),
                 prop_f32(Task::MOVE_SELF_ROT_DIRECT_DIST, 100.0),
                 prop_f32(Task::MOVE_SELF_ROT_SPEED_Z, 80.0),
                 prop_f32(Task::EXPT_TIME, 1.0),
+                prop_str(Task::MOVE_SELF_ROT_EFFECT_NAME, "H_168"),
+                prop_i32(Task::MOVE_SELF_ROT_EFFECT_TIME, -1),
             ],
         };
         let rollback = GobObject {
@@ -959,6 +999,7 @@ mod tests {
         let entity = CoreEntity::create("proj".to_owned(), true);
         let random = Pal4CrtRandom::new();
         assert!(obs.start(&entity, &random));
+        assert_eq!(obs.motion_effect(), (true, Some("H_168")));
         let assert_pose = |z: f32, spin_deg: f32| {
             let transform = entity.transform();
             let transform = transform.borrow();
@@ -967,13 +1008,16 @@ mod tests {
         };
         obs.advance_tasks(&entity, 0.75, &random);
         assert_pose(75.0, 60.0);
+        assert_eq!(obs.motion_effect(), (false, Some("H_168")));
         obs.advance_tasks(&entity, 0.5, &random);
         assert_pose(100.0, 100.0);
+        assert_eq!(obs.motion_effect(), (true, Some("H_168")));
         obs.advance_tasks(&entity, 0.5, &random);
         assert_pose(50.0, 60.0);
         obs.advance_tasks(&entity, 0.75, &random);
         assert_pose(0.0, 0.0);
         assert!(!obs.running());
+        assert_eq!(obs.motion_effect(), (true, None));
     }
 
     #[test]
@@ -988,6 +1032,7 @@ mod tests {
             direct: false,
             direct_dist: 0.0,
             duration: 1.0,
+            effect: None,
         });
         let entity = CoreEntity::create("proj".to_owned(), true);
         let random = Pal4CrtRandom::new();
@@ -1157,6 +1202,7 @@ mod tests {
         ];
         let mut total = 0usize;
         let mut launch_effects = 0;
+        let mut motion_effects = 0;
         let mut saw_cookie_launcher = false;
         let mut saw_wait = false;
         let random = Pal4CrtRandom::new();
@@ -1178,6 +1224,12 @@ mod tests {
                 if !obstacle.launch_name.is_empty() && !obstacle.launch_eff.is_empty() {
                     assert_eq!(obstacle.launch_eff, "H_167");
                     launch_effects += 1;
+                }
+                for task in &obstacle.tasks {
+                    if let ObstacleTask::MoveAndSelfRot { effect: Some(effect), .. } = task {
+                        assert_eq!(effect, "H_168");
+                        motion_effects += 1;
+                    }
                 }
                 *random.state() = 0x1234_5678;
                 obstacle.sample_launch_interval(&random);
@@ -1215,6 +1267,7 @@ mod tests {
         }
         assert_eq!(total, 237);
         assert_eq!(launch_effects, 20);
+        assert_eq!(motion_effects, 20);
         assert!(saw_cookie_launcher);
         assert!(saw_wait);
     }

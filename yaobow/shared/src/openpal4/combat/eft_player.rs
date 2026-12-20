@@ -1093,11 +1093,12 @@ impl EftCombatPlayer {
         )
     }
 
-    pub(in crate::openpal4) fn play_field_launch_effect(
+    pub(in crate::openpal4) fn play_field_obstacle_effect(
         &mut self,
         tag: &str,
         effect_name: &str,
         frame: &Transform,
+        looping: bool,
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
@@ -1108,14 +1109,18 @@ impl EftCombatPlayer {
             origin,
             origin,
             true,
-            EftLifetime::Once,
+            if looping {
+                EftLifetime::Loop
+            } else {
+                EftLifetime::Once
+            },
             EftRootPlacement::Orientation(*frame.matrix()),
             scene,
             loader,
         )
     }
 
-    pub(in crate::openpal4) fn update_field_launch_effect(
+    pub(in crate::openpal4) fn update_field_obstacle_effect(
         &mut self,
         tag: &str,
         frame: &Transform,

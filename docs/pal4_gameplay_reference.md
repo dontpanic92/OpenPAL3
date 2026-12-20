@@ -8656,6 +8656,12 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   position uses the stored float. The final update clamps translation but
   still multiplies the angular speed by the full update delta at `0x00595ecc`.
   The rollback constructor at `0x00595f58` negates all three angular speeds.
+  The 20 moving M17 projectiles also author `H_168` with effect count `-1`.
+  Task startup attaches and plays it (`0x00595cd3`–`0x00595d3b`), while a
+  completion update stops the handle through `0x00639b60`, detaching it
+  to fade at its last frame. A return leg inherits the effect rather than
+  carrying the outgoing instance into rollback. OpenPAL4 uses the field
+  EFT player's looping and drain paths for this authored family.
 - **Launcher RNG:** `ReadProperties` samples `[launch_tMin, launch_tMax]`
   (defaults `0, 1`) via the shared CRT at `0x005a4c42`, even without a launch
   name. For the direct launch path (`0x005a4454`), a positive countdown can

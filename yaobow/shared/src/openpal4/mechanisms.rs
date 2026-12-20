@@ -23,6 +23,7 @@ use super::{
     asset_loader::Animation,
     flat_motion::{FlatMotion, FlatMotionProgress},
     object_component::Pal4ObjectComponent,
+    obstacle::{ObjectObstacle, ObstacleLaunch},
     platform_motion::{SequentialMotion, SequentialProgress},
     quake_motion::{QuakeMotion, QuakeMotionProgress},
     random::Pal4CrtRandom,
@@ -2235,12 +2236,20 @@ impl ScriptVm<Pal4VmContext> {
                 return;
             };
             if !entity.enabled() || !advance_obstacles {
+                if !entity.enabled() {
+                    self.vm_context_mut()
+                        .sync_obstacle_motion_effect(&entity, &mut obstacle.borrow_mut());
+                }
                 return;
             }
             let app = self.vm_context_mut();
-            let linked_touches = obstacle
-                .borrow_mut()
-                .advance_tasks(&entity, delta_sec, &random);
+            let linked_touches = {
+                let mut obstacle = obstacle.borrow_mut();
+                app.sync_obstacle_motion_effect(&entity, &mut obstacle);
+                let linked_touches = obstacle.advance_tasks(&entity, delta_sec, &random);
+                app.sync_obstacle_motion_effect(&entity, &mut obstacle);
+                linked_touches
+            };
             for target in linked_touches {
                 app.touch_object_motion(&target);
             }
@@ -2271,19 +2280,18 @@ impl ScriptVm<Pal4VmContext> {
                     triggered_effects.push(effect);
                 }
             }
-            use super::obstacle::ObstacleLaunch;
             let tag = (!obstacle.borrow().launch_eff.is_empty())
                 .then(|| format!("obstacle-launch:{}", entity.name()));
             let effect_active = tag
                 .as_deref()
-                .is_some_and(|tag| app.obstacle_launch_effect_active(tag, &entity));
+                .is_some_and(|tag| app.update_obstacle_effect(tag, &entity));
             let launch = obstacle
                 .borrow_mut()
                 .advance_launch(&entity, delta_sec, effect_active);
             let (launch_name, pos) = match launch {
                 Some(ObstacleLaunch::Effect(name)) => {
                     if let Some(tag) = tag {
-                        app.play_obstacle_launch_effect(&tag, &name, &entity);
+                        app.play_obstacle_effect(&tag, &name, &entity, false);
                     }
                     return;
                 }
@@ -2296,7 +2304,9 @@ impl ScriptVm<Pal4VmContext> {
                 proj.set_enabled(true);
                 if let Some(comp) = object_component(&proj) {
                     if let Some(obs) = comp.inner::<Pal4ObjectComponent>().obstacle.as_ref() {
-                        obs.borrow_mut().relaunch(&proj, &random);
+                        let mut obs = obs.borrow_mut();
+                        obs.relaunch(&proj, &random);
+                        app.sync_obstacle_motion_effect(&proj, &mut obs);
                     }
                 }
                 obstacle.borrow_mut().sample_launch_interval(&random);
@@ -2320,6 +2330,22 @@ impl ScriptVm<Pal4VmContext> {
 }
 
 impl Pal4VmContext {
+    fn sync_obstacle_motion_effect(&mut self, entity: &ComRc<IEntity>, obstacle: &mut ObjectObstacle) {
+        let (changed, effect) = obstacle.motion_effect();
+        if !changed && effect.is_none() {
+            return;
+        }
+        let tag = format!("obstacle-motion:{}", entity.name());
+        if changed || !entity.enabled() {
+            self.drain_obstacle_effect(&tag);
+            if let Some(effect) = effect.filter(|_| entity.enabled()) {
+                self.play_obstacle_effect(&tag, effect, entity, true);
+            }
+        } else {
+            self.update_obstacle_effect(&tag, entity);
+        }
+    }
+
     pub(crate) fn move_script_object(
         &self,
         name: &str,
