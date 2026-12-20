@@ -11584,7 +11584,21 @@ next child scan. Automatic Battle does not run the normal joint-check
 child (`0x005642f8` → `0x00564340`) or the `EndAttack` counter check
 (`0x005643e6`). Equipment and innate damage reactions still run in
 `cbAttackEffect`. Knockout handling still uses the eager resolver and
-does not yet reproduce `QuickDead` task boundaries.
+does not yet reproduce the native death actions.
+
+The strike's defender reaction is not a direct `QuickDead` enqueue.
+Both normal and critical damage paths call the wounded-action factory
+(`0x00557283` and `0x005573d3` → `0x00566ff0`). In automatic mode it
+constructs `QuickWounded` (`0x00846c08`) and the strike inserts it in
+the action list during the child scan (`0x00565bb0` → `0x00562bc0`).
+`QuickWounded` has no start work and its continuation reads the
+defender's state (`0x0056ad60`): only Dying (3) advances to `QuickDead`.
+That `QuickDead` is inserted in the successor pass, so its children
+do not start in the scan that spawned the successor. This is separate
+from the attacker's Dying branch in `QuickAttack` itself. The global
+`quick_end` handler bypasses both death actions: after clearing the
+action list, it subtracts HP and invokes actor `+0x220` directly
+(`0x0057aa76..0x0057aae5`) before emitting victory (`0x0057aafd`).
 
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw
