@@ -4441,7 +4441,7 @@ fn update_instance_tasks(
                     && min_time.is_finite()
                     && (!autoface || ignores_facing || camera.is_some())
                     && track_time.is_finite()
-                    && *track_time > 0.0
+                    && *track_time != 0.0
                     && points.len() >= 2
                 {
                     let position = if just_started {
@@ -8347,6 +8347,33 @@ mod tests {
                 let position = player.active[0].objects[0].cur_pos;
                 assert_eq!([position.x, position.y, position.z], expected);
             }
+        }
+    }
+
+    #[test]
+    fn eft_track_with_negative_duration_moves_away_from_its_next_point() {
+        let mut player = nested_sub_effect_player();
+        let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+        let effect = Rc::make_mut(&mut root.effect);
+        effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip::default());
+        effect.tasks[0].kind = EftTaskKind::Track {
+            points: vec![[0.0; 3], [10.0, 0.0, 0.0], [10.0, 20.0, 0.0]],
+            track_time: -3.0,
+            looping: false,
+            result_relative: false,
+            track_type: 1,
+            autoface: false,
+            sampled: false,
+            sampled_points: None,
+            min_time: 0.0,
+        };
+        effect.tasks[0].expect_time = 2.0;
+        root.duration = 2.0;
+        player.active[0] = root;
+        for (dt, x) in [(0.0, 0.0), (0.5, -5.0), (0.75, -12.5)] {
+            player.update(dt);
+            let position = player.active[0].objects[0].cur_pos;
+            assert_eq!([position.x, position.y, position.z], [x, 0.0, 0.0]);
         }
     }
 

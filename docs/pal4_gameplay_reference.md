@@ -9769,6 +9769,13 @@ does not write a new position. The fallback path sampler likewise
 publishes the final update but must not keep moving the receiver while
 other tasks keep its group alive.
 
+Start divides by the signed Track duration at `0x00624b6e`. With duration
+`-3` and an initial ten-unit X segment followed by a twenty-unit Y
+segment, both originals published X positions `0`, `-5`, and `-12.5`
+on Start and subsequent `0.5` and `0.75` second updates. Native stepping
+now accepts finite negative durations; zero duration still does not
+enter the point stepper, avoiding nonfinite draw coordinates.
+
 The raw-point reader (`0x0062495b..0x006249c7`) copies authored points
 when sampling is off. Type 2 appends the first point even if Loop is
 off; other types do not. Execution in both originals with vector
