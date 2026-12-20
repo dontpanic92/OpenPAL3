@@ -2320,17 +2320,9 @@ impl ScriptVm<Pal4VmContext> {
             if let (Some(game), Some(step)) = (game, thrust) {
                 game.submit_obstacle_force(leader, &player, step, delta_sec);
             }
-            let proj = app.scene.borrow().advance_obstacle_launch(
+            app.scene.borrow().advance_obstacle_launch(
                 &app.loader, &entity, obstacle, delta_sec, &random,
             );
-            if let Some(proj) = proj {
-                if let Some(comp) = object_component(&proj) {
-                    if let Some(obs) = comp.inner::<Pal4ObjectComponent>().obstacle.as_ref() {
-                        let mut obs = obs.borrow_mut();
-                        app.sync_obstacle_motion_effect(&proj, &mut obs);
-                    }
-                }
-            }
         });
 
         let app = self.vm_context_mut();
@@ -2354,19 +2346,7 @@ impl ScriptVm<Pal4VmContext> {
 
 impl Pal4VmContext {
     fn sync_obstacle_motion_effect(&mut self, entity: &ComRc<IEntity>, obstacle: &mut ObjectObstacle) {
-        let (changed, effect) = obstacle.motion_effect();
-        if !changed && effect.is_none() {
-            return;
-        }
-        let tag = format!("obstacle-motion:{}", entity.name());
-        if changed || !entity.enabled() {
-            self.drain_obstacle_effect(&tag);
-            if let Some(effect) = effect.filter(|_| entity.enabled()) {
-                self.play_obstacle_effect(&tag, effect, entity, true);
-            }
-        } else {
-            self.update_obstacle_effect(&tag, entity);
-        }
+        self.scene.borrow().sync_obstacle_task_effect(&self.loader, entity, obstacle);
     }
 
     pub(crate) fn move_script_object(
@@ -2546,7 +2526,12 @@ impl Pal4VmContext {
         }
         if let Some(obstacle) = component.obstacle.as_ref() {
             let mut obstacle = obstacle.borrow_mut();
-            return entity.enabled() && obstacle.start(&entity, &self.loader.crt_random());
+            return entity.enabled()
+                && obstacle.start(&entity, &self.loader.crt_random(), &mut |effect| {
+                    self.scene
+                        .borrow()
+                        .apply_obstacle_task_effect(&self.loader, &entity, effect);
+                });
         }
         if component.object_type() == GobObjectType::FLOAT && !component.platform.get() {
             return false;

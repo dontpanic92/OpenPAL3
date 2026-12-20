@@ -9497,7 +9497,7 @@ interleaved sequence. Until it can be matched against the port, both
   detached tails. The subsequent GOB cleanup cannot smooth-stop a handle
   already cleared by this step. Yaobow likewise releases the scene-owned
   roots on replacement rather than carrying launcher tails to the new map.
-- **Task 22 projectile EFT (not implemented):** The M17/1 and M17/3
+- **Task 22 projectile EFT:** The M17/1 and M17/3
   cookie projectiles author 11 and 9 `H_168` movement effects respectively,
   all with `CSTR_GOMTask_moveAndSelfRot_effect_time = -1`. This is separate
   from the launcher-owned `H_167` gate and from stored GOB `H_168` hosts.
@@ -9507,7 +9507,16 @@ interleaved sequence. Until it can be matched against the port, both
   (`0x00595cb8`–`0x00595d3b`). The running callback stops it on reaching
   the duration **before** publishing the final transform
   (`0x00595d8d`–`0x00595dde`). Task destruction also smooth-stops it
-  (`0x00595a4c`–`0x00595a6b`). Both builds have the same callbacks.
+  (`0x00595a4c`–`0x00595a6b`); the activation slot `0x005a1990`
+  clears the task lists through `0x005ec190`, unlike the independent
+  launcher handle. Both builds have the same callbacks.
+  Yaobow starts the task-owned effect with the authored repeat and object
+  clip flag, and smooth-stops it on task completion, reactivation or
+  projectile relaunch. The stock regression verifies that `H_168` follows
+  the projectile, detaches at the pre-final-write frame, and does not
+  stop the other launcher's `H_167` when the projectile is hidden.
+  This does not verify native initial rendered-frame timing or reproduce
+  the full GOM task scheduler.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored

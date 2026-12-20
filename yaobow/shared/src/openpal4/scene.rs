@@ -478,6 +478,67 @@ const SHOW_TRIGGER_POINT: bool = false;
 /// the fallback used for GOB entries with an unset `trigger_distance`.
 
 impl Pal4Scene {
+    fn play_obstacle_effect(
+        &self,
+        loader: &Rc<AssetLoader>,
+        owner: &ComRc<IEntity>,
+        tag: &str,
+        name: &str,
+        repeats: i32,
+        distance_clip: bool,
+    ) {
+        let mut effects = self.field_effects.borrow_mut();
+        let group = effects
+            .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
+        if !group.player.borrow_mut().play_gob_effect(
+            tag,
+            name,
+            repeats,
+            distance_clip,
+            owner,
+            &self.scene,
+            loader,
+        ) {
+            log::warn!("Could not play obstacle EFT {name:?} for {}", owner.name());
+        }
+    }
+
+    fn obstacle_task_effect_tag(owner: &ComRc<IEntity>) -> String {
+        format!("obstacle-task:{:p}", owner.ptr_value())
+    }
+
+    fn stop_obstacle_task_effect(&self, owner: &ComRc<IEntity>) {
+        if let Some(group) = self.field_effects.borrow().as_ref() {
+            group
+                .player
+                .borrow_mut()
+                .drain_tag(&Self::obstacle_task_effect_tag(owner));
+        }
+    }
+
+    pub(super) fn sync_obstacle_task_effect(
+        &self,
+        loader: &Rc<AssetLoader>,
+        owner: &ComRc<IEntity>,
+        obstacle: &mut ObjectObstacle,
+    ) {
+        let (changed, effect) = obstacle.take_motion_effect_change();
+        if !changed {
+            return;
+        }
+        self.stop_obstacle_task_effect(owner);
+        if let Some((name, repeats, distance_clip)) = effect.filter(|_| owner.enabled()) {
+            self.play_obstacle_effect(
+                loader,
+                owner,
+                &Self::obstacle_task_effect_tag(owner),
+                name,
+                repeats,
+                distance_clip,
+            );
+        }
+    }
+
     pub(super) fn advance_obstacle_launch(
         &self,
         loader: &Rc<AssetLoader>,
@@ -485,9 +546,9 @@ impl Pal4Scene {
         obstacle: &RefCell<ObjectObstacle>,
         dt: f32,
         random: &Pal4CrtRandom,
-    ) -> Option<ComRc<IEntity>> {
+    ) {
         if obstacle.borrow().launch_name.is_empty() {
-            return None;
+            return;
         }
         let tag = format!("obstacle-launch:{:p}", owner.ptr_value());
         let effect_active = self
@@ -500,24 +561,11 @@ impl Pal4Scene {
             .advance_launch(owner, dt, effect_active);
         match launch {
             Some(ObstacleLaunch::Effect(name)) => {
-                let mut effects = self.field_effects.borrow_mut();
-                let group = effects.get_or_insert_with(|| {
-                    FieldEffects::new(loader, self.effect_playback_seq.clone())
-                });
-                if !group.player.borrow_mut().play_gob_effect(
-                    &tag,
-                    &name,
-                    1,
-                    false,
-                    owner,
-                    &self.scene,
-                    loader,
-                ) {
-                    log::warn!("Could not play launch EFT {name:?} for {}", owner.name());
-                }
+                self.play_obstacle_effect(loader, owner, &tag, &name, 1, false);
             }
             Some(ObstacleLaunch::Projectile(name, position)) => {
                 if let Some(projectile) = self.get_object(&name) {
+                    self.stop_obstacle_task_effect(&projectile);
                     projectile.transform().borrow_mut().set_position(&position);
                     projectile.set_enabled(true);
                     if let Some(component) = object_component(&projectile) {
@@ -527,15 +575,14 @@ impl Pal4Scene {
                             let mut motion = projectile_motion.borrow_mut();
                             projectile.set_visible(motion.self_visible);
                             motion.relaunch(&projectile, random);
+                            self.sync_obstacle_task_effect(loader, &projectile, &mut motion);
                         }
                     }
                     obstacle.borrow_mut().sample_launch_interval(random);
-                    return Some(projectile);
                 }
             }
             None => {}
         }
-        None
     }
 
     const ID_YUN_TIANHE: usize = 0;
@@ -2720,6 +2767,7 @@ impl Pal4Scene {
                 timer.borrow_mut().set_active(enable);
             }
             if let Some(obstacle) = &component.obstacle {
+                self.stop_obstacle_task_effect(&entity);
                 obstacle.borrow_mut().set_active(&entity, enable);
             }
             if let Some(motion) = &component.motion {
@@ -3773,15 +3821,16 @@ mod tests {
         s.scene.add_entity(entity);
     }
 
-    fn field_script_effect_fixture(name: &str) -> Rc<AssetLoader> {
+    fn field_script_effect_fixture(names: &[&str]) -> Rc<AssetLoader> {
         use super::super::object_blend::tests::eft_fixture_loader;
 
-        let filename = format!("{name}.eft");
-        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
-            .join("gamedata/effect/Effect/script")
-            .join(&filename);
+        let directory = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script");
         let mut files = mini_fs::RamFs::new();
-        files.touch(&filename, std::fs::read(file).unwrap());
+        for name in names {
+            let filename = format!("{name}.eft");
+            files.touch(&filename, std::fs::read(directory.join(&filename)).unwrap());
+        }
         eft_fixture_loader(
             mini_fs::MiniFs::new(false).mount("/gamedata/effect/Effect/script", files),
         )
@@ -3971,7 +4020,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original M17 GameObjs.gob and H_167.eft; set PAL4_ASSET_ROOT"]
+    #[ignore = "requires original M17 GameObjs.gob and H_167/H_168; set PAL4_ASSET_ROOT"]
     fn stock_cookie_launcher_waits_for_its_own_launch_effect() {
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
@@ -3983,7 +4032,7 @@ mod tests {
                 .unwrap(),
         ))
         .unwrap();
-        let loader = field_script_effect_fixture("H_167");
+        let loader = field_script_effect_fixture(&["H_167", "H_168"]);
         let scene = Pal4Scene::new_empty();
         let rng = Pal4CrtRandom::new();
         rng.set_seed_override(Some(1));
@@ -4054,21 +4103,66 @@ mod tests {
         assert!(projectile.enabled());
         assert!(scene.object_active(projectile_name));
         assert!(!projectile.visible());
-        assert!(
-            projectile_component
-                .inner::<Pal4ObjectComponent>()
-                .obstacle
-                .as_ref()
-                .unwrap()
-                .borrow()
-                .running()
-        );
+        let motion = projectile_component
+            .inner::<Pal4ObjectComponent>()
+            .obstacle
+            .as_ref()
+            .unwrap();
+        assert!(motion.borrow().running());
         let launched_at = projectile.transform().borrow().position();
         assert_eq!(
             (launched_at.x, launched_at.y, launched_at.z),
             (position.x, position.y, position.z)
         );
 
+        let task_tag = Pal4Scene::obstacle_task_effect_tag(&projectile);
+        assert!(group.player.borrow().has_tag(&task_tag));
+        assert!(group.player.borrow().effect_root_frame("H_168").is_some());
+        let advance = |dt| {
+            let mut motion = motion.borrow_mut();
+            motion.advance_tasks(&projectile, dt, &rng);
+            scene.sync_obstacle_task_effect(&loader, &projectile, &mut motion);
+        };
+        let assert_task_frame = || {
+            let expected = super::super::world_effect::gob_effect_frame(&projectile);
+            assert_eq!(
+                group
+                    .player
+                    .borrow()
+                    .tag_root_frame(&task_tag)
+                    .unwrap()
+                    .floats(),
+                expected.floats()
+            );
+            expected
+        };
+        let initial = assert_task_frame();
+        scene.tick_field_effects(0.1, &mut |_| {});
+        advance(0.2);
+        let before_finish = assert_task_frame();
+        assert_ne!(before_finish.floats(), initial.floats());
+        scene.tick_field_effects(0.1, &mut |_| {});
+        advance(0.2);
+        assert!(!group.player.borrow().has_tag(&task_tag));
+        assert_eq!(
+            group
+                .player
+                .borrow()
+                .effect_root_frame("H_168")
+                .unwrap()
+                .floats(),
+            before_finish.floats()
+        );
+        assert_ne!(
+            super::super::world_effect::gob_effect_frame(&projectile).floats(),
+            before_finish.floats()
+        );
+
+        motion.borrow_mut().relaunch(&projectile, &rng);
+        scene.sync_obstacle_task_effect(&loader, &projectile, &mut motion.borrow_mut());
+        assert!(group.player.borrow().has_tag(&task_tag));
+        scene.enable_object(projectile_name, false).unwrap();
+        assert!(!group.player.borrow().has_tag(&task_tag));
         assert!(group.player.borrow().has_tag(&other_tag));
         drop(group);
         assert!(!loader.released_effect_roots.borrow_mut().take("H_167"));
@@ -4080,7 +4174,7 @@ mod tests {
     #[test]
     #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
     fn field_script_effect_root_returns_to_cache_when_scene_is_replaced() {
-        let loader = field_script_effect_fixture("H_190");
+        let loader = field_script_effect_fixture(&["H_190"]);
         let scene = Pal4Scene::new_empty();
         scene.play_script_effect(&loader, "H_190", -1, Vec3::new_zeros());
         scene.tick_field_effects(1.0, &mut |_| {});
@@ -4223,7 +4317,7 @@ mod tests {
     #[test]
     #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
     fn field_effects_pause_under_property_and_save_until_adventure_resumes() {
-        let loader = field_script_effect_fixture("H_190");
+        let loader = field_script_effect_fixture(&["H_190"]);
         for field_save in [true, false] {
             let scene = Pal4Scene::new_empty();
             let mut session = Pal4Session::new();
@@ -4663,7 +4757,7 @@ mod tests {
     #[test]
     #[ignore = "requires extracted original H_082.eft; set PAL4_ASSET_ROOT"]
     fn field_script_effect_inherits_and_restores_the_live_scene_camera() {
-        let loader = field_script_effect_fixture("H_082");
+        let loader = field_script_effect_fixture(&["H_082"]);
         let scene = Pal4Scene::new_empty();
         let mut initial = Transform::new();
         initial

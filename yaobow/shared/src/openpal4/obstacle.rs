@@ -57,7 +57,7 @@ pub(crate) enum ObstacleTask {
         direct: bool,
         direct_dist: f32,
         duration: f32,
-        effect: Option<String>,
+        effect: Option<(String, i32)>,
     },
     Rollback,
 }
@@ -384,7 +384,8 @@ pub(crate) struct ObjectObstacle {
     rollback_elapsed: f32,
     saved_starts: Vec<Vec3>,
     launch_countdown: Option<f32>,
-    motion_effect: Option<String>,
+    motion_effect: Option<(String, i32)>,
+    effect_distance_clip: bool,
     motion_effect_changed: bool,
     lava_move_effects: LavaMoveEffects,
     projectile_scan: Option<ProjectileScan>,
@@ -538,10 +539,8 @@ impl ObjectObstacle {
                         let effect = task
                             .get_property(Task::MOVE_SELF_ROT_EFFECT_NAME)
                             .and_then(GobProperty::value_string)
-                            .filter(|name| {
-                                !name.is_empty() && ti(Task::MOVE_SELF_ROT_EFFECT_TIME, 0) == -1
-                            })
-                            .map(str::to_owned);
+                            .filter(|name| !name.is_empty())
+                            .map(|name| (name.to_owned(), ti(Task::MOVE_SELF_ROT_EFFECT_TIME, 0)));
                         tasks.push(ObstacleTask::MoveAndSelfRot {
                             target: Vec3::new(
                                 tf(Task::MOVE_SELF_ROT_TARGET_X, entry.position[0]),
@@ -654,6 +653,11 @@ impl ObjectObstacle {
             saved_starts: Vec::new(),
             launch_countdown: None,
             motion_effect: None,
+            effect_distance_clip: entry
+                .get_property(GobFixedProperty::CLIP)
+                .and_then(GobProperty::value_i32)
+                .unwrap_or(1)
+                != 0,
             motion_effect_changed: false,
             lava_move_effects: LavaMoveEffects::default(),
             projectile_scan,
@@ -1355,16 +1359,24 @@ impl ObjectObstacle {
         }
     }
 
-    fn set_motion_effect(&mut self, effect: Option<String>) {
+    fn set_motion_effect(&mut self, effect: Option<(String, i32)>) {
         self.motion_effect_changed |= self.motion_effect.is_some() || effect.is_some();
         self.motion_effect = effect;
     }
 
-    pub(crate) fn motion_effect(&mut self) -> (bool, Option<&str>) {
+    pub(super) fn take_motion_effect_change(&mut self) -> (bool, Option<(&str, i32, bool)>) {
         (
             std::mem::take(&mut self.motion_effect_changed),
-            self.motion_effect.as_deref(),
+            self.motion_effect
+                .as_ref()
+                .map(|(name, repeats)| (name.as_str(), *repeats, self.effect_distance_clip)),
         )
+    }
+
+    #[cfg(test)]
+    fn motion_effect(&mut self) -> (bool, Option<&str>) {
+        let (changed, effect) = self.take_motion_effect_change();
+        (changed, effect.map(|(name, _, _)| name))
     }
 
     pub(super) fn has_lava_move_effects(&self) -> bool {
@@ -2904,7 +2916,7 @@ mod tests {
                 }
                 for task in &obstacle.tasks {
                     if let ObstacleTask::MoveAndSelfRot {
-                        effect: Some(effect),
+                        effect: Some((effect, -1)),
                         ..
                     } = task
                     {
