@@ -29,7 +29,7 @@ use radiance::{
 };
 
 use crate::openpal4::{
-    asset_loader::{AssetLoader, eft_script_name},
+    asset_loader::AssetLoader,
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot},
     effect_particles::{
         GRAVITATE_EPS, ParticleEmissionControl, native_ftol_i32, next_effect_rand,
@@ -1624,14 +1624,11 @@ impl EftCombatPlayer {
     ) -> bool {
         self.shared_random = Some(loader.crt_random());
         self.bias_random = Some(loader.eft_bias_random.clone());
-        let Some(name) = eft_script_name(effect_name) else {
-            return false;
-        };
-        let key = name.to_ascii_uppercase();
+        let key = effect_name.to_ascii_uppercase();
         let effect = match self.cache.entry(key.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let Some(effect) = loader.load_effect_script(&name) else {
+                let Some(effect) = loader.load_effect_script(effect_name) else {
                     return false;
                 };
                 entry.insert(Rc::new(effect)).clone()
@@ -13449,7 +13446,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn named_effect_lookup_preserves_subpaths_and_suffixes() {
+    fn named_effect_lookup_preserves_subpaths_suffixes_and_cache_separators() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance::scene::CoreScene;
 
@@ -13478,14 +13475,23 @@ mod tests {
         assert!(!play(&mut player, r"missing\FX"));
         assert!(!play(&mut player, " FX"));
         assert!(play(&mut player, r"variant\FX"));
+        assert!(play(&mut player, "variant/FX"));
+        assert!(play(&mut player, r"VARIANT\FX"));
         assert!(play(&mut player, "FX.eft"));
-        let [base, variant, suffixed] = player.active.as_slice() else {
-            panic!("expected three distinct roots");
+        let [base, variant, slash, upper, suffixed] = player.active.as_slice() else {
+            panic!("expected five roots");
         };
         assert_ne!(base.effect.tasks.len(), variant.effect.tasks.len());
         assert_ne!(base.effect.tasks.len(), suffixed.effect.tasks.len());
-        assert_eq!(variant.cached_root.as_ref().unwrap().1, "VARIANT/FX");
-        assert_eq!(suffixed.cached_root.as_ref().unwrap().1, "FX.EFT");
+        assert_eq!(variant.effect.tasks.len(), slash.effect.tasks.len());
+        assert!(!Rc::ptr_eq(&variant.effect, &slash.effect));
+        assert!(Rc::ptr_eq(&variant.effect, &upper.effect));
+        player.release_group();
+        let mut roots = loader.released_effect_roots.borrow_mut();
+        assert!(roots.take_root(r"VARIANT\FX").is_some());
+        assert!(roots.take_root(r"VARIANT\FX").is_some());
+        assert!(roots.take_root(r"VARIANT\FX").is_none());
+        assert!(roots.take_root("VARIANT/FX").is_some());
     }
 
     #[test]

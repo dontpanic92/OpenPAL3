@@ -11463,6 +11463,11 @@ under `gamedata\effect\script\` and appends `.eft`
 requested relative path in both lookup and cache identity. It no
 longer trims the name, substitutes a same-named root in a different
 directory, or strips an explicit suffix before appending `.eft`.
+The original manager uppercases the name (`0x00630224` →
+`0x00641550` → `0x00673b5a`) but passes its separator bytes unchanged
+to the parsed and released-root trees (`0x00520260`, `0x0062d100`).
+Yaobow keeps those keys distinct while resolving both slash styles to
+the same VFS path.
 The original only inserts the parsed definition after opening and
 reading succeed (`0x0062e57b`, `0x0062e5d8`, `0x0062e627`). A failed
 lookup no longer poisons subsequent explicit starts of that name.

@@ -46,7 +46,7 @@ use super::{
     uv_anim::attach_uv_anim,
 };
 
-pub(super) fn eft_script_name(name: &str) -> Option<String> {
+fn eft_script_name(name: &str) -> Option<String> {
     let path = name.replace('\\', "/");
     path.split('/')
         .all(|part| !matches!(part, "" | "." | "..") && !part.contains(':'))
