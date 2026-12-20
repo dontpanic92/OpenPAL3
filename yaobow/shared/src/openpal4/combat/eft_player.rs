@@ -10173,7 +10173,7 @@ mod tests {
 
     #[test]
     #[cfg(not(vita))]
-    fn thunder_draw_uses_final_camera_and_shared_crt_in_registration_order() {
+    fn thunder_draw_follows_task_and_particle_updates_on_the_shared_crt() {
         use radiance::scene::CoreScene;
 
         let loader = sequence_atlas_fixture_loader();
@@ -10260,6 +10260,22 @@ mod tests {
         assert_eq!(missing.thunder_timer, 0.0);
         assert_eq!(missing.cur_color[3], 1.0);
 
+        let mut emitter = particle_color_task_player(false).active.remove(0);
+        emitter.particle_preroll_pending = false;
+        let EftObjectKind::Particle(spec) = &mut Rc::make_mut(&mut emitter.effect).objects[0].kind
+        else {
+            unreachable!();
+        };
+        spec.max_prt = 0;
+        spec.emit_gap = 2.0;
+        spec.emit_gap_bias = 0.25;
+        player.active.push(emitter);
+        player.active.push(
+            scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0)
+                .active
+                .remove(0),
+        );
+        *random.state() = 0xd3397030;
         player.update_with_camera(
             0.02,
             Vec3::EAST,
@@ -10270,8 +10286,11 @@ mod tests {
                 up: None,
             }),
         );
-        assert_eq!(*random.state(), 0x18d70e33);
-        random.script_integer(0, 100);
+        let duration = player.active[4].task_clocks[0].vector.unwrap().duration;
+        let gap = player.active[3].objects[0].particle_emission.next_gap();
+        assert!((duration - (0.75 + 0.5 * (6359.0 / 32767.0))).abs() < 1e-6);
+        assert_eq!(gap, 1.75);
+        assert_eq!(*random.state(), 42, "Thunder must not draw during update");
         player.prepare_effect_draws(near);
         assert_eq!(*random.state(), 0xf406f662);
         assert!(player.active[2].objects[0].thunder_points.is_empty());

@@ -13367,11 +13367,14 @@ The locked last row skips center jitter and gradual range draws; non-gradual
 range still draws before that decision. The native Thunder list traverses
 registered objects FIFO (`0x006317b0..0x006317c9`). Yaobow advances timers in
 EFT update, then visits visible bolts by draw key at the end of the battle
-director tick, using the final camera and shared CRT. A two-bolt regression
-reverses active-instance order and verifies both meshes and a following
-script draw against a native CRT–ribbon–ribbon–CRT fixture. This is a
-battle submission phase, not a verification of mixed field/battle ordering
-or of skipped frames in the original renderer.
+director tick, using the final camera and shared CRT. A mixed-frame
+regression reverses active-instance order and verifies that a later
+root's Scale task samples first, an earlier root's meshless particle
+emitter samples second, and only then do the two bolts consume their
+draw samples in registration order. Both ribbons and a following
+script draw match the existing native ribbon fixture from the same
+pre-draw CRT state. This does not establish order between sibling
+wrappers, mixed field/battle ordering, or skipped renderer frames.
 
 Thunder also checks distance before generating ribbon geometry. The group
 reader enables `DistanceClip` for positive integers and defaults it on
