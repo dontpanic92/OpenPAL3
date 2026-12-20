@@ -2192,21 +2192,21 @@ impl CombatPresentation {
                         self.play_actor_clip(*actor, flee_clip, Pal4ActorAnimationConfig::OneTime);
                     }
                     self.play_sfx_first(&["WA12", "WA10"]);
-                    if *succeeded {
-                        if let Some(v) = self.actors.get_mut(actor) {
-                            if v.side == CombatSide::Enemy {
-                                v.fled = true;
-                                v.death_hide_timer = 1.0;
-                            }
-                        }
-                        if self
-                            .actors
-                            .get(actor)
-                            .is_some_and(|v| v.side == CombatSide::Enemy)
-                        {
-                            // Original PAL4 `ae_fleed` (`0x53d470`) plays `EFF6.eft` when an enemy flees.
-                            self.play_authored_eft("EFF6", *actor, Some(*actor));
-                        }
+                    if *succeeded
+                        && let Some(v) = self.actors.get_mut(actor)
+                        && v.side == CombatSide::Enemy
+                    {
+                        v.fled = true;
+                        v.death_hide_timer = 1.0;
+                        // ae_fleed starts EFF6 at the live model position and discards its handle.
+                        let anchor = v.active_model().0.transform().borrow().position();
+                        self.eft_player.play_non_blocking(
+                            "EFF6",
+                            anchor,
+                            anchor,
+                            &self.scene,
+                            &self.loader,
+                        );
                     }
                     // Native `ae_fleeing` (`0x53f710`: `GameString[259]`) & `ae_flee_fail`
                     // (`0x53f790`: `GameString[269]`): hide `Combathint2Window` and display
@@ -10833,6 +10833,51 @@ mod tests {
             }
         }
         assert_eq!([pick[0][3], pick[1][3], pick[2][3]], [45., 2., 80.]);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_enemy_flee_burst_snapshots_live_position_without_an_action_gate() {
+        use super::super::state::BattleConfig;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let mut enemy = Combatant::from_monster(1, 0, &Default::default(), 0.0);
+        enemy.model = "101".into();
+        enemy.hp = 100;
+        enemy.stats.max_hp = 100;
+        let catalog = Rc::new(CombatCatalog::default());
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            catalog.clone(),
+            vec![enemy],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let actor = pres.actors[&1].entity.clone();
+        actor
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(33.0, 24.0, -19.0));
+        pres.on_events(
+            &[CombatEvent::FleeAttempt {
+                actor: 1,
+                succeeded: true,
+            }],
+            &sim,
+            &catalog,
+        );
+        actor
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(45.0, 2.0, 55.0));
+        let frame = pres.eft_player.effect_root_frame("EFF6").unwrap();
+        assert_eq!([frame[0][3], frame[1][3], frame[2][3]], [33.0, 24.0, -19.0]);
+        assert!(!pres.eft_player.has_blocking_effect());
     }
 
     #[test]

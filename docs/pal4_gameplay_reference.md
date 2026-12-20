@@ -10242,14 +10242,18 @@ load-time merged clump sphere radius times 0.025 (`0x0055a7d6..0x0055a83c`,
 local handle and returns success in the same call
 (`0x0055a845..0x0055a86b`), so the effect does not add a separate action
 gate. The final-hit camera's wait and the FadeOff task remain independent.
-FadeOff
-waits 1.5 seconds, then writes white with alpha starting at 255 and
+FadeOff waits 1.5 seconds, then writes white with alpha starting at 255 and
 falling by 510 units per second (clamped at zero, truncated to a byte;
 `0x0055a560..0x0055a617`). The model is fully transparent for the second
 half of the one-second task before its visual is hidden or removed.
 The task does not set a separate time scale. CA43–CA45 contain
 camera tasks, while `EFF6` does not. Yaobow no longer overlays a
 generic last-knockout close-up, shake, flash, or slow-motion timer.
+
+On successful monster flee, `ae_fleed` (`0x0053d470..0x0053d51e`) starts a
+separate one-shot EFF6 at the model's live position rather than its formation
+position. It keeps default orientation and scale and discards the handle
+without waiting for playback.
 
 The manager updates root task groups (`0x0062f451` → `0x00630e50`)
 before the camera-object pass (`0x0062f484` → `0x00631350`). Camera
