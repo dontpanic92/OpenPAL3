@@ -1474,35 +1474,9 @@ impl CombatPresentation {
                         &self.loader,
                     );
                 }
-                CombatEvent::JointAttackTriggered {
-                    leader,
-                    partner,
-                    target,
-                    ..
-                } => {
-                    let run_a = self.trigger_lunge(*leader, *target, "Z03", None);
-                    let run_b = self.trigger_lunge(*partner, *target, "Z03", None);
-                    let atk_tick = self.amf_atk_tick(*leader, "Z03").unwrap_or(0.26);
-                    let hit_delay = run_a.max(run_b) + atk_tick;
-                    self.play_sfx_first(&["WE060", "WB015", "WA07", "WA01"]);
-                    self.spawn_3d_effect(Effect3DKind::MagicCircle, *leader, 2.0, 0.95);
+                CombatEvent::JointAttackTriggered { .. } => {
+                    // The partner's QuickAttack is already presented by `AttackPerformed`.
                     self.joint_attack_hint_timer = 1.2;
-                    let mut sfx = Vec::new();
-                    if let Some(w) = self.resolve_wounded_sfx(*target, sim, catalog) {
-                        sfx.push(w);
-                    }
-                    self.pending_hit_cues.push(PendingHitCue {
-                        delay_sec: hit_delay,
-                        cast_impact: None,
-                        target_id: *target,
-                        react_clip: Some(native_reaction_clip(true, false)),
-                        popup: None,
-                        effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.65)),
-                        authored_eft: None,
-                        screen_flash: Some(([1.0, 0.75, 0.25, 0.25], 0.2)),
-                        sfx_candidates: sfx,
-                        ..Default::default()
-                    });
                 }
                 CombatEvent::CounterAttack { attacker, .. } => {
                     // `AttackPerformed` already owns the counter's clip and impact.
@@ -6053,6 +6027,17 @@ mod tests {
                 ],
                 &sim,
                 &catalog,
+            );
+            assert!(presentation.actors[&0].lunge.is_none());
+            let owner = presentation.actors[&1]
+                .lunge
+                .as_ref()
+                .and_then(|lunge| lunge.amf_owner)
+                .unwrap();
+            assert_eq!(presentation.pending_hit_cues.len(), 1);
+            assert_eq!(
+                presentation.pending_hit_cues[0].attack_impact,
+                Some(owner.slots)
             );
             let numbers: Vec<_> = presentation
                 .pending_hit_cues

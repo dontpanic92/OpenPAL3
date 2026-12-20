@@ -9157,8 +9157,8 @@ HP damage number on the actor. The counter notification separately
 queues the `fangji` sprite (`0x0053fe50..0x0053ff34`); it does not
 queue a damage number. The joint notification records the participants
 (`0x0054c250`) and its continuation starts a QuickAttack
-(`0x0054c2f0..0x0054c311`), not another numeric popup. Yaobow retains
-the follow-up cues but no longer repeats the attack number in them.
+(`0x0054c2f0..0x0054c311`), not another hit or numeric popup. Yaobow
+uses the partner's physical attack event for both clip and impact.
 The ordinary physical hit and its reflect are separate HP adjustments
 (`0x005571ef`, `0x00557223`); a protection/block hit similarly adjusts
 the protector's HP at `0x00557440`. The resource listener creates one
@@ -9233,7 +9233,8 @@ notification boundaries stubbed; it made no camera request.
 The QuickAttack start path creates the physical strike
 (`0x005645b0`), and the joint event's subscribers are a no-op and
 the settlement counter (`0x0057a850`, `0x00573a70`). Yaobow retains
-its joint hint and hit cues without adding a camera cut or shake.
+its joint UI hint, but the summary adds no lunges, sounds, or impact
+effects of its own.
 The spell and stunt event subscriptions reference banner handlers
 (`0x0053f900`, `0x0053f9e0`) and settlement counters
 (`0x00573910`, `0x005738c0`), not the camera manager. With UI calls
