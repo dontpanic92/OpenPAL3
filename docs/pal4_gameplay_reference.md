@@ -8695,6 +8695,18 @@ Yaobow drains delivered `ATK` messages in emitted order, keeping
 simulation event order within a single impact and checking safety
 timeouts only after authored messages.
 
+The shipped corpus makes multiple callbacks a gameplay requirement:
+51 of 499 root EFT definitions contain more than one `ATK` message
+(`H_XS011.eft` has six; `H_TM04_3.eft` has seven). Fourteen unpacked
+actor AMFs likewise have multiple `atk`-prefix markers, including the
+eight on `103/T06` and the two on `104/Z03`. Each received physical
+marker calls `0x00556f20` (`0x0055750d..0x00557518`); that routine calls
+the attack resolver for the target at `0x00557061` or for each admitted
+group member at `0x00557012`. The magic and stunt receivers call the
+skill application on each accepted primary-root message, not just the
+first. Queuing separate combo strikes does not implement these
+multiple impacts inside a single action.
+
 Yaobow queues the root candidates on cast entry and starts them from
 the live AMF cue or the owning numbered attachment's `ATK`. A replaced
 clip cannot deliver its queued animation cue. Both original marker
