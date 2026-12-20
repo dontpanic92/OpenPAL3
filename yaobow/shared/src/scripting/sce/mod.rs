@@ -200,6 +200,8 @@ pub struct SceState {
     deal: bool,
     hockshop: bool,
     assistant_operand: Option<(i32, i32)>,
+    deal_path: Option<String>,
+    deal_config: Option<commands::DealConfig>,
 }
 
 #[derive(Clone, Debug)]
@@ -319,6 +321,8 @@ impl SceState {
             deal: false,
             hockshop: false,
             assistant_operand: None,
+            deal_path: None,
+            deal_config: None,
         }
     }
 
@@ -341,6 +345,11 @@ impl SceState {
             _ => {}
         }
     }
+    pub(crate) fn set_deal_entry(&mut self, path: String) {
+        self.deal_path = Some(path);
+        self.set_deal(true);
+    }
+    pub(crate) fn set_deal_config(&mut self, config: commands::DealConfig) { self.deal_config = Some(config); }
     pub(crate) fn assistant_active(&self, mode: i32) -> bool {
         match mode { 2 => self.deal, 3 => self.smelting, 7 => self.hockshop, _ => false }
     }

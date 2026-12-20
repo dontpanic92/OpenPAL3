@@ -1134,7 +1134,7 @@ impl SceProcContext {
                 // FadeInWhite
                 command!(self, SceCommandFadeInWhite)
             }
-            100 if !pal3a => Some(Box::new(SceCommandAssistantEntry::new(2, data_read::i32(self)))),
+            100 if !pal3a => Some(Box::new(SceCommandAssistantEntry::deal(data_read::string(self)))),
             102 => {
                 let operand = if access_local_var & 1 != 0 {
                     ScalarOperand::Variable(data_read::i16(self))
@@ -1759,11 +1759,12 @@ mod assignment_tests {
     #[test]
     fn assistant_entry_opcodes_preserve_native_operands_and_wait() {
         let mut inst = vec![];
-        for (opcode, operand) in [(100u16, 17i32), (103, 23), (146, 31)] {
+        for (opcode, operand) in [(103u16, 23i32), (146, 31)] {
             inst.extend_from_slice(&opcode.to_le_bytes());
             inst.extend_from_slice(&0u16.to_le_bytes());
             inst.extend_from_slice(&operand.to_le_bytes());
         }
+        inst.splice(0..0, [100, 0, 0, 0, 6, 0, b'd', b'e', b'a', b'l', b'!', 0]);
         inst.extend_from_slice(&156u16.to_le_bytes());
         inst.extend_from_slice(&0u16.to_le_bytes());
         let sce = Rc::new(SceFile {
@@ -1773,9 +1774,9 @@ mod assignment_tests {
         });
         let mut context = SceProcContext::new_from_id(sce, 1);
         for expected in [
-            "SceCommandAssistantEntry { mode: 2, operand: 17, requested: false }",
-            "SceCommandAssistantEntry { mode: 7, operand: 23, requested: false }",
-            "SceCommandAssistantEntry { mode: 3, operand: 31, requested: false }",
+            "SceCommandAssistantEntry { mode: 2, operand: 0, path: Some(\"deal!\"), requested: false }",
+            "SceCommandAssistantEntry { mode: 7, operand: 23, path: None, requested: false }",
+            "SceCommandAssistantEntry { mode: 3, operand: 31, path: None, requested: false }",
         ] {
             let command = context.decode_next_cmd(false).unwrap();
             assert_eq!(command.debug(), expected);

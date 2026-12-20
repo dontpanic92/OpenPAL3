@@ -706,7 +706,9 @@ PAL3 `SwitchRS` mode 7 now opens the HockShop parent dialog shell at
 The parent children and dedicated opcode 103 operand/gameplay are not wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait on their corresponding visual entry
-until Escape. Their data parsing and gameplay remain unimplemented.
+until Escape. Deal opcode 100 uses a native string path (parameter type 3);
+its `sec1` ST/DK/M_ID/M_Name/MC/Patience and text fields are parsed from
+GBK. Full Deal data and gameplay, and smelting/HockShop gameplay, remain open.
 PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
 at their original rectangles; Escape closes this visual entry. Full smelting
 gameplay and opcode 146 operand handling are not implemented.
