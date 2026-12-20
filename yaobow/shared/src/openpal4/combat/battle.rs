@@ -159,6 +159,7 @@ enum AutomaticCastStage {
 struct AutomaticCast {
     caster: CombatantId,
     side: CombatSide,
+    target_side: Option<CombatSide>,
     stage: AutomaticCastStage,
 }
 
@@ -212,6 +213,7 @@ pub struct BattleSimulation {
     pending_automatic_cast: Option<AutomaticCast>,
     automatic_cast_source: Option<CombatantId>,
     pending_automatic_knockouts: VecDeque<AutomaticKnockout>,
+    unswept_automatic_knockouts: Vec<CombatantId>,
     automatic_round_start_actor: Option<CombatantId>,
     automatic_hit_trigger_actors: Option<(CombatantId, CombatantId)>,
     pending_item: Option<ItemImpact>,
@@ -502,6 +504,7 @@ impl BattleSimulation {
             pending_automatic_cast: None,
             automatic_cast_source: None,
             pending_automatic_knockouts: VecDeque::new(),
+            unswept_automatic_knockouts: Vec::new(),
             automatic_round_start_actor: None,
             automatic_hit_trigger_actors: None,
             pending_item: None,
@@ -637,6 +640,7 @@ impl BattleSimulation {
             pending_automatic_cast: None,
             automatic_cast_source: None,
             pending_automatic_knockouts: VecDeque::new(),
+            unswept_automatic_knockouts: Vec::new(),
             automatic_round_start_actor: None,
             automatic_hit_trigger_actors: None,
             pending_item: None,
@@ -684,6 +688,7 @@ impl BattleSimulation {
                     .pending_automatic_knockouts
                     .iter()
                     .any(|d| d.target == c.id)
+                || self.is_unswept_automatic_knockout(c.id)
                 || self
                     .config
                     .vip_monster_id
@@ -700,12 +705,12 @@ impl BattleSimulation {
         let players_alive = self
             .combatants
             .iter()
-            .any(|c| c.side == CombatSide::Player && c.alive());
+            .any(|c| c.side == CombatSide::Player && self.counts_for_automatic_settlement(c));
         let reserve_players_alive = self.reserve.iter().any(|r| r.hp > 0);
         let enemies_alive = self
             .combatants
             .iter()
-            .any(|c| c.side == CombatSide::Enemy && c.alive());
+            .any(|c| c.side == CombatSide::Enemy && self.counts_for_automatic_settlement(c));
         if !players_alive && !reserve_players_alive {
             return BattleOutcome::Defeat;
         }
@@ -716,10 +721,11 @@ impl BattleSimulation {
                 .combatants
                 .iter()
                 .any(|c| c.side == CombatSide::Enemy && c.monster_id == Some(vip_id));
-            let vip_alive = self
-                .combatants
-                .iter()
-                .any(|c| c.side == CombatSide::Enemy && c.monster_id == Some(vip_id) && c.alive());
+            let vip_alive = self.combatants.iter().any(|c| {
+                c.side == CombatSide::Enemy
+                    && c.monster_id == Some(vip_id)
+                    && self.counts_for_automatic_settlement(c)
+            });
             if has_vip && !vip_alive {
                 return BattleOutcome::Victory;
             }
@@ -735,6 +741,14 @@ impl BattleSimulation {
         } else {
             BattleOutcome::Ongoing
         }
+    }
+
+    fn is_unswept_automatic_knockout(&self, id: CombatantId) -> bool {
+        self.unswept_automatic_knockouts.contains(&id)
+    }
+
+    fn counts_for_automatic_settlement(&self, combatant: &Combatant) -> bool {
+        combatant.alive() || self.is_unswept_automatic_knockout(combatant.id)
     }
 
     /// Advances the ATB timeline by `delta_ms`.
@@ -908,18 +922,24 @@ impl BattleSimulation {
                         };
                         if let Some(outcome) = outcome {
                             self.pending_automatic_knockouts.clear();
+                            self.unswept_automatic_knockouts.clear();
                             self.phase = BattlePhase::Ended(outcome);
                             events.push(CombatEvent::BattleEnded { outcome });
                             return events;
                         }
                     }
-                    while let Some(death) = self.pending_automatic_knockouts.pop_front() {
-                        self.finish_knockout(
-                            death.target,
-                            death.attacker,
-                            death.impact,
-                            &mut events,
-                        );
+                    self.pending_automatic_knockouts.retain(|death| {
+                        if death.scans_remaining.is_none() {
+                            self.unswept_automatic_knockouts.push(death.target);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    if matches!(action.stage, AutomaticCastStage::Continue)
+                        && let Some(side) = action.target_side
+                    {
+                        self.sweep_automatic_cast_targets(action.caster, side, &mut events);
                     }
                     self.finish_turn(action.caster, action.side, &mut events);
                     if self.phase != BattlePhase::AtbRunning {
@@ -1104,6 +1124,21 @@ impl BattleSimulation {
                 && !is_disordered
             {
                 self.phase = BattlePhase::AwaitingPlayerCommand(actor_id);
+                break;
+            }
+
+            if automatic_rail
+                && !self.unswept_automatic_knockouts.is_empty()
+                && self
+                    .combatants
+                    .iter()
+                    .filter(|c| c.side != side && self.is_on_field(c))
+                    .all(|c| self.is_unswept_automatic_knockout(c.id))
+            {
+                // Both ready callbacks reject dispatch when every opponent is Dying.
+                if let Some(actor) = self.combatant_mut(actor_id) {
+                    actor.atb_progress = 0.0;
+                }
                 break;
             }
 
@@ -1385,6 +1420,7 @@ impl BattleSimulation {
                 .find(|c| c.side == CombatSide::Player)
         {
             self.pending_automatic_knockouts.clear();
+            self.unswept_automatic_knockouts.clear();
             actor.fled = true;
             events.push(CombatEvent::ActorFled { actor: actor.id });
             let outcome = BattleOutcome::Fled;
@@ -1393,6 +1429,7 @@ impl BattleSimulation {
         } else {
             // QuickEnd cancels the queued actions, kills the monsters directly, and emits victory.
             let cancelled = std::mem::take(&mut self.pending_automatic_knockouts);
+            let unswept = std::mem::take(&mut self.unswept_automatic_knockouts);
             let mut first_pass = true;
             loop {
                 let enemies: Vec<_> = self
@@ -1401,7 +1438,9 @@ impl BattleSimulation {
                     .filter(|c| {
                         c.side == CombatSide::Enemy
                             && (c.alive()
-                                || (first_pass && cancelled.iter().any(|d| d.target == c.id)))
+                                || (first_pass
+                                    && (cancelled.iter().any(|d| d.target == c.id)
+                                        || unswept.contains(&c.id))))
                     })
                     .map(|c| c.id)
                     .collect();
@@ -1544,6 +1583,7 @@ impl BattleSimulation {
                     self.pending_automatic_cast = Some(AutomaticCast {
                         caster: actor_id,
                         side: actor_side,
+                        target_side: self.automatic_cast_target_side(actor_side, target),
                         stage: AutomaticCastStage::Magic(magic_id, target),
                     });
                 } else {
@@ -1559,6 +1599,7 @@ impl BattleSimulation {
                     self.pending_automatic_cast = Some(AutomaticCast {
                         caster: actor_id,
                         side: actor_side,
+                        target_side: self.automatic_cast_target_side(actor_side, target),
                         stage: AutomaticCastStage::Stunt(stunt_id, target),
                     });
                 } else {
@@ -1688,7 +1729,7 @@ impl BattleSimulation {
             let Some(replaced_id) = self
                 .combatants
                 .iter()
-                .find(|c| c.side == CombatSide::Enemy && !c.alive())
+                .find(|c| c.side == CombatSide::Enemy && !self.counts_for_automatic_settlement(c))
                 .map(|c| c.id)
             else {
                 break;
@@ -1698,7 +1739,13 @@ impl BattleSimulation {
             }
         }
 
-        self.promote_reserve_party_on_wipe(events);
+        if !self
+            .combatants
+            .iter()
+            .any(|c| c.side == CombatSide::Player && self.is_unswept_automatic_knockout(c.id))
+        {
+            self.promote_reserve_party_on_wipe(events);
+        }
     }
 
     fn promote_reserve_party_on_wipe(&mut self, events: &mut Vec<CombatEvent>) {
@@ -1736,6 +1783,7 @@ impl BattleSimulation {
                             .pending_automatic_knockouts
                             .iter()
                             .any(|d| d.target == c.id)
+                        && !self.is_unswept_automatic_knockout(c.id)
                 })
             })
         {
@@ -3321,6 +3369,7 @@ impl BattleSimulation {
             self.pending_automatic_cast = Some(AutomaticCast {
                 caster: actor_id,
                 side,
+                target_side: self.combatant(anchor).map(|target| target.side),
                 stage: AutomaticCastStage::Item(impact),
             });
         } else if self.timed_actions && !self.config.quick_combat {
@@ -3465,6 +3514,41 @@ impl BattleSimulation {
             // (0x5584e1, 0x55c7e1); only the single-target path can reach a fallen ally.
             CombatTarget::AllAllies => ActionTargets::group(side),
             CombatTarget::SelfOnly => ActionTargets::Single(Some(actor_id)),
+        }
+    }
+
+    fn automatic_cast_target_side(
+        &self,
+        side: CombatSide,
+        target: CombatTarget,
+    ) -> Option<CombatSide> {
+        match target {
+            CombatTarget::Single(id) => self.combatant(id).map(|actor| actor.side),
+            CombatTarget::SelfOnly | CombatTarget::AllAllies => Some(side),
+            CombatTarget::AllEnemies => Some(match side {
+                CombatSide::Player => CombatSide::Enemy,
+                CombatSide::Enemy => CombatSide::Player,
+            }),
+        }
+    }
+
+    fn sweep_automatic_cast_targets(
+        &mut self,
+        caster: CombatantId,
+        side: CombatSide,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        // The continuation scans the original target team, not just this impact's recipients.
+        let targets: Vec<_> = self
+            .combatants
+            .iter()
+            .filter(|c| c.side == side && self.is_unswept_automatic_knockout(c.id))
+            .map(|c| c.id)
+            .collect();
+        for id in targets {
+            self.unswept_automatic_knockouts
+                .retain(|&target| target != id);
+            self.finish_knockout(id, Some(caster), None, events);
         }
     }
 
@@ -3622,6 +3706,8 @@ impl BattleSimulation {
             if !was_alive && new_hp > 0 {
                 self.pending_automatic_knockouts
                     .retain(|death| death.target != target_id);
+                self.unswept_automatic_knockouts
+                    .retain(|&id| id != target_id);
             }
             return false;
         }
@@ -5936,6 +6022,7 @@ mod tests {
                 (500, CombatSide::Player, Some(BattleOutcome::Defeat)),
                 (50, CombatSide::Player, Some(BattleOutcome::Defeat)),
                 (50, CombatSide::Enemy, Some(BattleOutcome::Victory)),
+                (50, CombatSide::Player, Some(BattleOutcome::Ongoing)),
             ] {
                 let mut caster = make_combatant(0, side, 50, 500, 20);
                 caster.stats.will = 100;
@@ -5956,10 +6043,14 @@ mod tests {
                         target.equip_skills.push(8002);
                     }
                 }
+                let mut combatants = vec![caster, target];
+                if outcome_on_caster_death == Some(BattleOutcome::Ongoing) {
+                    combatants.push(make_combatant(2, CombatSide::Player, 50, 500, 20));
+                }
                 let mut sim = BattleSimulation::from_combatants(
                     gameplay.clone(),
                     catalog.clone(),
-                    vec![caster, target],
+                    combatants,
                     BattleConfig {
                         automatic_entry: true,
                         ..Default::default()
@@ -6011,9 +6102,61 @@ mod tests {
                             .iter()
                             .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 1, .. }))
                     );
-                    assert!(death.iter().any(|e| matches!(e, CombatEvent::BattleEnded { outcome: actual } if *actual == outcome)));
                     assert_eq!(sim.outcome(), outcome);
                     assert!(!sim.has_pending_action());
+                    if outcome == BattleOutcome::Ongoing {
+                        assert!(sim.is_on_field(sim.combatant(1).unwrap()));
+                        assert!(sim.tick(16.0).iter().all(|e| !matches!(
+                            e,
+                            CombatEvent::CombatantDefeated { .. } | CombatEvent::BattleEnded { .. }
+                        )));
+                        assert!(!sim.has_pending_action());
+
+                        if matches!(command, CombatCommand::Stunt { .. }) {
+                            sim.rng = CombatRng::new(2);
+                            assert!(sim.automatic_entry_timeout().iter().any(|e| matches!(
+                                e,
+                                CombatEvent::CombatantDefeated { id: 1, .. }
+                            )));
+                            assert_eq!(sim.outcome(), BattleOutcome::Victory);
+                            continue;
+                        }
+
+                        // A new opponent gives the surviving role a valid cast anchor;
+                        // its continuation also owns the old Dying actor on that team.
+                        sim.combatants
+                            .push(make_combatant(3, CombatSide::Enemy, 20, 500, 20));
+                        let follow_up = match command {
+                            CombatCommand::Magic { magic_id, .. } => CombatCommand::Magic {
+                                magic_id,
+                                target: CombatTarget::Single(3),
+                            },
+                            CombatCommand::Stunt { stunt_id, .. } => CombatCommand::Stunt {
+                                stunt_id,
+                                target: CombatTarget::Single(3),
+                            },
+                            _ => unreachable!(),
+                        };
+                        sim.execute_command(2, follow_up).unwrap();
+                        assert!(
+                            sim.tick(0.0).iter().all(|e| !matches!(
+                                e,
+                                CombatEvent::CombatantDefeated { id: 1, .. }
+                            ))
+                        );
+                        assert!(sim.tick(0.0).is_empty());
+                        assert!(sim.tick(0.0).iter().any(|e| matches!(
+                            e,
+                            CombatEvent::CombatantDefeated {
+                                id: 1,
+                                by: Some(2),
+                                ..
+                            }
+                        )));
+                        assert!(!sim.is_on_field(sim.combatant(1).unwrap()));
+                    } else {
+                        assert!(death.iter().any(|e| matches!(e, CombatEvent::BattleEnded { outcome: actual } if *actual == outcome)));
+                    }
                     continue;
                 }
                 assert_eq!(

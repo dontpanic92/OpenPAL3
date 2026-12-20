@@ -11710,9 +11710,17 @@ publishes, the death listener checks that team (`0x0057ab50`) and emits
 the result for the caster's side (`0x0057a63a..0x0057a670`). Thus a
 terminal same-impact mutual knockout publishes only the caster's death;
 a last player caster loses and a last enemy caster gives victory.
-Yaobow applies this precedence to terminal mutual knockouts. Continued
-battles with surviving casters' teammates, reserves, or later waves
-still need separate evidence for the unswept targets.
+If the caster's death does not end the battle, the target remains
+Dying in its joined roster without holding the action rail. QuickEnd
+does not publish it. A later magic, stunt, or item continuation with
+a living caster sweeps its selected target's team, including Dying
+actors left by earlier actions, and attributes the knockout to the
+caster performing that sweep. Reserves enter from death publication,
+not merely because HP reached zero. The ready callbacks clear the
+selected gauge without dispatch if the opposing iterator only finds
+Dying actors (`0x0057b511`, `0x0057b671` → `0x0052b120`). The timeout's
+stage-level `quick_end` instead walks the joined enemy roster and
+publishes its remaining knockouts directly (`0x0057aabc..0x0057aaf9`).
 
 `QuickUseProperty` starts a bare `UsePropertyTask` child
 (`0x00569fe0` → `0x0055c580`). It polls its returned `EFF14` handle
