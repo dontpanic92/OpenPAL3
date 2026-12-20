@@ -66,6 +66,49 @@ struct CastImpact {
     hit_extra: f32,
 }
 
+#[derive(Clone, Copy)]
+enum StrikeKind {
+    Primary,
+    Combo,
+    Joint(CombatantId),
+    JointCombo(CombatantId),
+    Counter,
+}
+
+#[derive(Clone, Copy)]
+struct StrikeImpact {
+    attacker: CombatantId,
+    target: CombatantId,
+    protected: Option<CombatantId>,
+    group: Option<CombatSide>,
+    kind: StrikeKind,
+}
+
+impl StrikeImpact {
+    fn started(self) -> CombatEvent {
+        CombatEvent::PhysicalStrikeStarted {
+            attacker: self.attacker,
+            target: self.target,
+            protected: self.protected,
+            counter: matches!(self.kind, StrikeKind::Counter),
+        }
+    }
+}
+
+enum StrikeFollowUp {
+    Strike(StrikeImpact),
+    TryCounter(StrikeImpact),
+}
+
+struct PendingPhysical {
+    turn_actor: CombatantId,
+    turn_side: CombatSide,
+    strike: StrikeImpact,
+    follow_ups: VecDeque<StrikeFollowUp>,
+    hit_targets: Vec<CombatantId>,
+    damage: i32,
+}
+
 /// Deterministic PAL4 ATB battle simulation core.
 pub struct BattleSimulation {
     pub gameplay: Rc<GameplayCatalog>,
@@ -101,8 +144,9 @@ pub struct BattleSimulation {
     /// used by `cbRole::equipWeapon` (`0x539beb`) for Yun Tianhe's `120300` sword split.
     pub story_plot: i32,
     pub rng: CombatRng,
-    timed_casts: bool,
+    timed_actions: bool,
     pending_cast: Option<CastImpact>,
+    pending_physical: Option<PendingPhysical>,
 }
 
 impl BattleSimulation {
@@ -383,8 +427,9 @@ impl BattleSimulation {
             last_commands: HashMap::new(),
             story_plot: state.script_globals().first().copied().unwrap_or(0) as i32,
             rng,
-            timed_casts: false,
+            timed_actions: false,
             pending_cast: None,
+            pending_physical: None,
         };
         let mut init_events = Vec::new();
         sim.apply_everlasting_skills_for_all(&mut init_events);
@@ -510,8 +555,9 @@ impl BattleSimulation {
             last_commands: HashMap::new(),
             story_plot: 0,
             rng,
-            timed_casts: false,
+            timed_actions: false,
             pending_cast: None,
+            pending_physical: None,
         };
         let mut init_events = Vec::new();
         sim.apply_everlasting_skills_for_all(&mut init_events);
@@ -608,7 +654,7 @@ impl BattleSimulation {
     pub fn tick(&mut self, delta_ms: f32) -> Vec<CombatEvent> {
         let mut events = Vec::new();
         if !matches!(self.phase, BattlePhase::AtbRunning)
-            || self.pending_cast.is_some()
+            || self.has_pending_action()
             || delta_ms <= 0.0
         {
             return events;
@@ -631,7 +677,7 @@ impl BattleSimulation {
 
         // Find the ready combatant with the highest ATB (tie-break: higher speed, lower id),
         // matching `cbActionSequence::takeActionForMaxSpeed` (`0x00527cb0`).
-        while matches!(self.phase, BattlePhase::AtbRunning) && self.pending_cast.is_none() {
+        while matches!(self.phase, BattlePhase::AtbRunning) && !self.has_pending_action() {
             let next_ready = self
                 .combatants
                 .iter()
@@ -926,7 +972,7 @@ impl BattleSimulation {
     /// finishes off any remaining monsters cleanly (`HP -= HP`) so Quick Combat
     /// never stalls.
     pub fn run_quick_combat(&mut self, max_steps: usize) -> Vec<CombatEvent> {
-        if self.pending_cast.is_some() || !self.can_quick_combat() {
+        if self.has_pending_action() || !self.can_quick_combat() {
             return Vec::new();
         }
         self.config.quick_combat = true;
@@ -1016,7 +1062,11 @@ impl BattleSimulation {
 
         match command {
             CombatCommand::Attack { target } => {
-                self.resolve_basic_attack(actor_id, target, &mut events)?;
+                if self.timed_actions && !self.config.quick_combat {
+                    self.start_timed_physical(actor_id, actor_side, target, &mut events);
+                } else {
+                    self.resolve_basic_attack(actor_id, target, &mut events)?;
+                }
             }
             CombatCommand::Defend => {
                 if let Some(c) = self.combatant_mut(actor_id) {
@@ -1053,7 +1103,7 @@ impl BattleSimulation {
             }
         }
 
-        if self.pending_cast.is_some() {
+        if self.has_pending_action() {
             self.phase = BattlePhase::AtbRunning;
         } else {
             self.finish_turn(actor_id, actor_side, &mut events);
@@ -1347,6 +1397,217 @@ impl BattleSimulation {
         });
     }
 
+    fn start_timed_physical(
+        &mut self,
+        attacker: CombatantId,
+        side: CombatSide,
+        raw_target: CombatantId,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        let Some(target) = self.select_physical_target(side, raw_target) else {
+            return;
+        };
+        let targeting = self
+            .combatant(attacker)
+            .map_or(0, |c| c.physical_atk_target);
+        let (effective_target, protected) = self.check_protect(side, targeting, target);
+        let strike = StrikeImpact {
+            attacker,
+            target: effective_target,
+            protected: protected.map(|_| target),
+            group: self.physical_group_side(attacker, target),
+            kind: StrikeKind::Primary,
+        };
+        events.push(strike.started());
+        self.pending_physical = Some(PendingPhysical {
+            turn_actor: attacker,
+            turn_side: side,
+            strike,
+            follow_ups: VecDeque::new(),
+            hit_targets: Vec::new(),
+            damage: 0,
+        });
+    }
+
+    fn physical_group_side(
+        &self,
+        attacker: CombatantId,
+        target: CombatantId,
+    ) -> Option<CombatSide> {
+        self.combatant(attacker)
+            .filter(|actor| actor.physical_atk_target == 1)
+            .and_then(|_| self.combatant(target).map(|actor| actor.side))
+    }
+
+    pub(super) fn apply_timed_physical_impact(
+        &mut self,
+        attacker: CombatantId,
+    ) -> Vec<CombatEvent> {
+        let Some(mut pending) = self.pending_physical.take() else {
+            return Vec::new();
+        };
+        let strike = pending.strike;
+        let mut events = Vec::new();
+        if attacker == strike.attacker {
+            let mut targets = strike.group.map_or(
+                ActionTargets::Single(Some(strike.target)),
+                ActionTargets::group,
+            );
+            let rage_factor = strike
+                .group
+                .map_or(1.0, |_| self.catalog.formulas.aoe_rage_attenuation());
+            while let Some(id) = targets.next(self) {
+                let Some(source) = self
+                    .combatant(attacker)
+                    .filter(|c| c.alive() && !c.fled)
+                    .cloned()
+                else {
+                    break;
+                };
+                let Some(target) = self.combatant(id).filter(|c| c.alive() && !c.fled).cloned()
+                else {
+                    continue;
+                };
+                let before = events.len();
+                let result = self.resolve_physical_impact(
+                    &source,
+                    &target,
+                    strike.protected.map(|_| id),
+                    rage_factor,
+                    matches!(
+                        strike.kind,
+                        StrikeKind::Joint(_) | StrikeKind::JointCombo(_)
+                    ),
+                    &mut events,
+                );
+                if result.is_some() && !pending.hit_targets.contains(&id) {
+                    pending.hit_targets.push(id);
+                }
+                for event in &events[before..] {
+                    if let CombatEvent::AttackPerformed { damage, .. } = event {
+                        pending.damage = pending.damage.saturating_add(*damage);
+                    }
+                }
+            }
+        }
+        self.pending_physical = Some(pending);
+        events
+    }
+
+    pub(super) fn finish_timed_physical(&mut self, attacker: CombatantId) -> Vec<CombatEvent> {
+        let Some(mut pending) = self.pending_physical.take() else {
+            return Vec::new();
+        };
+        let strike = pending.strike;
+        if strike.attacker != attacker {
+            self.pending_physical = Some(pending);
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        match strike.kind {
+            StrikeKind::Joint(leader) | StrikeKind::JointCombo(leader) => {
+                events.push(CombatEvent::JointAttackTriggered {
+                    leader,
+                    partner: attacker,
+                    target: strike.target,
+                    damage: pending.damage,
+                });
+            }
+            StrikeKind::Counter => events.push(CombatEvent::CounterAttack {
+                attacker,
+                target: strike.target,
+                damage: pending.damage,
+                event_count: 0,
+            }),
+            _ => {}
+        }
+
+        if matches!(strike.kind, StrikeKind::Primary) && strike.protected.is_none() {
+            pending
+                .follow_ups
+                .push_front(StrikeFollowUp::TryCounter(strike));
+        }
+        let combo_kind = match strike.kind {
+            StrikeKind::Primary => Some(StrikeKind::Combo),
+            StrikeKind::Joint(leader) => Some(StrikeKind::JointCombo(leader)),
+            _ => None,
+        };
+        let extra = self
+            .combatant_mut(attacker)
+            .map_or(0, |c| std::mem::take(&mut c.pending_extra_attacks));
+        if let Some(kind) = combo_kind
+            && !pending.hit_targets.is_empty()
+        {
+            for _ in 0..extra {
+                pending
+                    .follow_ups
+                    .push_front(StrikeFollowUp::Strike(StrikeImpact { kind, ..strike }));
+            }
+        }
+        if matches!(strike.kind, StrikeKind::Primary | StrikeKind::Combo)
+            && self
+                .combatant(attacker)
+                .is_some_and(|c| c.alive() && c.side == CombatSide::Player)
+        {
+            let mut joints = Vec::new();
+            for target in pending.hit_targets.drain(..) {
+                if self.combatant(target).is_some_and(Combatant::alive)
+                    && let Some(partner) = self.roll_joint_partner(attacker)
+                {
+                    joints.push(StrikeFollowUp::Strike(StrikeImpact {
+                        attacker: partner,
+                        target,
+                        protected: None,
+                        group: self.physical_group_side(partner, target),
+                        kind: StrikeKind::Joint(attacker),
+                    }));
+                }
+            }
+            for joint in joints.into_iter().rev() {
+                pending.follow_ups.push_front(joint);
+            }
+        }
+        while let Some(next) = pending.follow_ups.pop_front() {
+            let next = match next {
+                StrikeFollowUp::Strike(next) => next,
+                StrikeFollowUp::TryCounter(prev) => {
+                    if !self.roll_counter(prev.attacker, prev.target) {
+                        continue;
+                    }
+                    StrikeImpact {
+                        attacker: prev.target,
+                        target: prev.attacker,
+                        protected: None,
+                        group: self.physical_group_side(prev.target, prev.attacker),
+                        kind: StrikeKind::Counter,
+                    }
+                }
+            };
+            if !self.combatant(next.attacker).is_some_and(Combatant::alive)
+                || !self.combatant(next.target).is_some_and(Combatant::alive)
+            {
+                continue;
+            }
+            if matches!(next.kind, StrikeKind::Joint(_)) {
+                self.prize_tracker.record(PrizeCategory::JointAtk);
+            } else if matches!(next.kind, StrikeKind::Counter)
+                && self
+                    .combatant(next.attacker)
+                    .is_some_and(|c| c.side == CombatSide::Player)
+            {
+                self.prize_tracker.record(PrizeCategory::ReactAtk);
+            }
+            pending.strike = next;
+            pending.hit_targets.clear();
+            pending.damage = 0;
+            events.push(next.started());
+            self.pending_physical = Some(pending);
+            return events;
+        }
+        self.finish_turn(pending.turn_actor, pending.turn_side, &mut events);
+        events
+    }
+
     fn resolve_basic_attack(
         &mut self,
         attacker_id: CombatantId,
@@ -1425,22 +1686,8 @@ impl BattleSimulation {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("missing attacker {attacker_id}"))?;
 
-        // Re-target if chosen target is already dead. Prefer non-Concealed opponents.
-        let target_id = if self.combatant(raw_target_id).is_some_and(Combatant::alive) {
-            raw_target_id
-        } else {
-            let opp = match attacker.side {
-                CombatSide::Player => CombatSide::Enemy,
-                CombatSide::Enemy => CombatSide::Player,
-            };
-            let Some(fallback) = self
-                .alive_ids(opp)
-                .into_iter()
-                .find(|&id| self.combatant(id).is_some_and(Combatant::is_targetable))
-            else {
-                return Ok(());
-            };
-            fallback
+        let Some(target_id) = self.select_physical_target(attacker.side, raw_target_id) else {
+            return Ok(());
         };
 
         // Protect (援护) check when an enemy attacks a low-HP player (`CheckProtect` `0x563360`,
@@ -1456,6 +1703,58 @@ impl BattleSimulation {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("missing target {effective_target_id}"))?;
 
+        let Some(target_died) = self.resolve_physical_impact(
+            &attacker,
+            &target,
+            protected_by,
+            rage_factor,
+            is_joint_attack,
+            events,
+        ) else {
+            return Ok(());
+        };
+
+        self.resolve_eager_physical_follow_ups(
+            &attacker,
+            &target,
+            rage_factor,
+            allow_extra_attacks,
+            allow_joint_attack,
+            allow_counter,
+            is_joint_attack,
+            target_died,
+            events,
+        )
+    }
+
+    fn select_physical_target(
+        &self,
+        attacker_side: CombatSide,
+        raw: CombatantId,
+    ) -> Option<CombatantId> {
+        if self.combatant(raw).is_some_and(Combatant::alive) {
+            return Some(raw);
+        }
+        let opponent = match attacker_side {
+            CombatSide::Player => CombatSide::Enemy,
+            CombatSide::Enemy => CombatSide::Player,
+        };
+        self.alive_ids(opponent)
+            .into_iter()
+            .find(|&id| self.combatant(id).is_some_and(Combatant::is_targetable))
+    }
+
+    fn resolve_physical_impact(
+        &mut self,
+        attacker: &Combatant,
+        target: &Combatant,
+        protected_by: Option<CombatantId>,
+        rage_factor: f32,
+        is_joint_attack: bool,
+        events: &mut Vec<CombatEvent>,
+    ) -> Option<bool> {
+        let attacker_id = attacker.id;
+        let effective_target_id = target.id;
         if attacker.side == CombatSide::Player {
             self.prize_tracker.record(PrizeCategory::PhysicalAtk);
         }
@@ -1469,7 +1768,7 @@ impl BattleSimulation {
             events,
         );
         if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
-            return Ok(());
+            return None;
         }
 
         // `pal4_dump.exe` `cbAttackEffect` (`0x55742c`): `Conceal` (`bodyState == 4`) skips hit/damage.
@@ -1484,7 +1783,7 @@ impl BattleSimulation {
                 damage: 0,
                 reflect_damage: 0,
             });
-            return Ok(());
+            return None;
         }
 
         // Physical attack resolution (`pal4_dump.exe` `0x00557080..0x005574a9`):
@@ -1503,7 +1802,7 @@ impl BattleSimulation {
                 damage: 0,
                 reflect_damage: 0,
             });
-            return Ok(());
+            return None;
         }
 
         // 2. Protect interception (`0x005570aa`, `[esi+0x48] != 0`) unconditionally executes Block
@@ -1523,7 +1822,7 @@ impl BattleSimulation {
                 damage: 1,
                 reflect_damage: 0,
             });
-            return Ok(());
+            return None;
         }
 
         // 3. Crit is rolled next (`0x005570bf`): a Critical Hit bypasses both Block and Miss.
@@ -1558,7 +1857,7 @@ impl BattleSimulation {
                     damage: 1,
                     reflect_damage: 0,
                 });
-                return Ok(());
+                return None;
             }
 
             // 5. Hit/Miss (`0x00557126`): Joint Attack (`[esi+0x49] != 0`) always hits (`0x00557145`).
@@ -1587,7 +1886,7 @@ impl BattleSimulation {
                     damage: 0,
                     reflect_damage: 0,
                 });
-                return Ok(());
+                return None;
             }
         }
 
@@ -1702,59 +2001,63 @@ impl BattleSimulation {
             );
         }
 
+        Some(target_died)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_eager_physical_follow_ups(
+        &mut self,
+        attacker: &Combatant,
+        target: &Combatant,
+        rage_factor: f32,
+        allow_extra_attacks: bool,
+        allow_joint_attack: bool,
+        allow_counter: bool,
+        is_joint_attack: bool,
+        target_died: bool,
+        events: &mut Vec<CombatEvent>,
+    ) -> Result<()> {
+        let attacker_id = attacker.id;
+        let effective_target_id = target.id;
         // Joint attack (`合击`, `pal4_dump.exe` `0x0055786d..0x00557a75`, `0x0054c2f8: push 1`):
         // Roll `param[15]` (`joint_atk_rate`) once, collect all eligible player allies
         // (`can_joint_attack_as_partner` && `atb_progress > param[16]`), and pick one at random.
         // The partner executes the full `cbAttackEffect` pipeline (`0x00556ef0`) with
         // `is_joint_attack = true` (`[esi+0x49] = 1`, skipping Block/Miss/Defend),
         // `allow_joint_attack = false`, `allow_counter = false`, and without resetting partner ATB.
-        if allow_joint_attack && attacker.side == CombatSide::Player && !target_died {
-            let threshold = self.catalog.formulas.joint_atk_atb_threshold();
-            if self.rng.next_probability_wide() <= self.catalog.formulas.joint_atk_rate() as f64 {
-                let eligible_partners: Vec<CombatantId> = self
-                    .combatants
-                    .iter()
-                    .filter(|c| {
-                        c.side == CombatSide::Player
-                            && c.id != attacker_id
-                            && c.can_joint_attack_as_partner()
-                            && c.atb_progress > threshold
-                    })
-                    .map(|c| c.id)
-                    .collect();
-                if !eligible_partners.is_empty() {
-                    let pick = (self.rng.next_u32() as usize) % eligible_partners.len();
-                    let partner_id = eligible_partners[pick];
-                    self.prize_tracker.record(PrizeCategory::JointAtk);
-                    let events_before = events.len();
-                    self.resolve_basic_attack_inner(
-                        partner_id,
-                        effective_target_id,
-                        1.0,
-                        true,
-                        false,
-                        true,
-                        false,
-                        true,
-                        events,
-                    )?;
-                    let joint_damage: i32 = events[events_before..]
-                        .iter()
-                        .filter_map(|e| match e {
-                            CombatEvent::AttackPerformed {
-                                attacker, damage, ..
-                            } if *attacker == partner_id => Some(*damage),
-                            _ => None,
-                        })
-                        .sum();
-                    events.push(CombatEvent::JointAttackTriggered {
-                        leader: attacker_id,
-                        partner: partner_id,
-                        target: effective_target_id,
-                        damage: joint_damage,
-                    });
-                }
-            }
+        if allow_joint_attack
+            && attacker.side == CombatSide::Player
+            && !target_died
+            && let Some(partner_id) = self.roll_joint_partner(attacker_id)
+        {
+            self.prize_tracker.record(PrizeCategory::JointAtk);
+            let events_before = events.len();
+            self.resolve_basic_attack_inner(
+                partner_id,
+                effective_target_id,
+                1.0,
+                true,
+                false,
+                true,
+                false,
+                true,
+                events,
+            )?;
+            let joint_damage: i32 = events[events_before..]
+                .iter()
+                .filter_map(|e| match e {
+                    CombatEvent::AttackPerformed {
+                        attacker, damage, ..
+                    } if *attacker == partner_id => Some(*damage),
+                    _ => None,
+                })
+                .sum();
+            events.push(CombatEvent::JointAttackTriggered {
+                leader: attacker_id,
+                partner: partner_id,
+                target: effective_target_id,
+                damage: joint_damage,
+            });
         }
 
         // Resolve follow-up basic attack(s) queued by `9110` (`连击`, `pal4_dump.exe` `0x00563ee8..0x00563fdf`).
@@ -1797,56 +2100,75 @@ impl BattleSimulation {
         //   not in `Conceal` (`bodyState != 4`, `0x56443a`).
         // - Executes the full `StartAttack` -> `PhysicalAttack` -> `cbAttackEffect` pipeline
         //   (`allow_protect = false`, `allow_counter = false`, `allow_joint_attack = false`).
-        let can_counter = allow_counter && protected_by.is_none();
-        if can_counter {
-            let defender_ok = self.combatant(effective_target_id).is_some_and(|d| {
-                d.alive() && !d.has_status(StatusKind::Bound) && !d.has_status(StatusKind::Sleep)
-            });
-            let attacker_ok = self
-                .combatant(attacker_id)
-                .is_some_and(|a| a.alive() && !a.has_status(StatusKind::Conceal));
-            let counter_rate = self
-                .combatant(effective_target_id)
-                .map(|d| d.effective_counterpunch_rate())
-                .unwrap_or(0.0);
-            if defender_ok && attacker_ok && counter_rate > 0.0 && self.rng.chance(counter_rate) {
-                if target.side == CombatSide::Player {
-                    self.prize_tracker.record(PrizeCategory::ReactAtk);
-                }
-                let events_before = events.len();
-                self.resolve_basic_attack_inner(
-                    effective_target_id,
-                    attacker_id,
-                    1.0,
-                    false,
-                    false,
-                    false,
-                    false,
-                    false,
-                    events,
-                )?;
-                let counter_damage: i32 = events[events_before..]
-                    .iter()
-                    .filter_map(|e| match e {
-                        CombatEvent::AttackPerformed {
-                            attacker, damage, ..
-                        } if *attacker == effective_target_id => Some(*damage),
-                        _ => None,
-                    })
-                    .sum();
-                events.insert(
-                    events_before,
-                    CombatEvent::CounterAttack {
-                        attacker: effective_target_id,
-                        target: attacker_id,
-                        damage: counter_damage,
-                        event_count: events.len() - events_before,
-                    },
-                );
+        if allow_counter && self.roll_counter(attacker_id, effective_target_id) {
+            if target.side == CombatSide::Player {
+                self.prize_tracker.record(PrizeCategory::ReactAtk);
             }
+            let events_before = events.len();
+            self.resolve_basic_attack_inner(
+                effective_target_id,
+                attacker_id,
+                1.0,
+                false,
+                false,
+                false,
+                false,
+                false,
+                events,
+            )?;
+            let counter_damage: i32 = events[events_before..]
+                .iter()
+                .filter_map(|e| match e {
+                    CombatEvent::AttackPerformed {
+                        attacker, damage, ..
+                    } if *attacker == effective_target_id => Some(*damage),
+                    _ => None,
+                })
+                .sum();
+            events.insert(
+                events_before,
+                CombatEvent::CounterAttack {
+                    attacker: effective_target_id,
+                    target: attacker_id,
+                    damage: counter_damage,
+                    event_count: events.len() - events_before,
+                },
+            );
         }
 
         Ok(())
+    }
+
+    fn roll_joint_partner(&mut self, attacker: CombatantId) -> Option<CombatantId> {
+        let threshold = self.catalog.formulas.joint_atk_atb_threshold();
+        if self.rng.next_probability_wide() > self.catalog.formulas.joint_atk_rate() as f64 {
+            return None;
+        }
+        let eligible: Vec<_> = self
+            .combatants
+            .iter()
+            .filter(|c| {
+                c.side == CombatSide::Player
+                    && c.id != attacker
+                    && c.can_joint_attack_as_partner()
+                    && c.atb_progress > threshold
+            })
+            .map(|c| c.id)
+            .collect();
+        (!eligible.is_empty()).then(|| eligible[(self.rng.next_u32() as usize) % eligible.len()])
+    }
+
+    fn roll_counter(&mut self, attacker: CombatantId, defender: CombatantId) -> bool {
+        let defender_ok = self.combatant(defender).is_some_and(|d| {
+            d.alive() && !d.has_status(StatusKind::Bound) && !d.has_status(StatusKind::Sleep)
+        });
+        let attacker_ok = self
+            .combatant(attacker)
+            .is_some_and(|a| a.alive() && !a.has_status(StatusKind::Conceal));
+        let rate = self
+            .combatant(defender)
+            .map_or(0.0, Combatant::effective_counterpunch_rate);
+        defender_ok && attacker_ok && rate > 0.0 && self.rng.chance(rate)
     }
 
     fn check_protect(
@@ -2203,8 +2525,12 @@ impl BattleSimulation {
         Ok(())
     }
 
-    pub(super) fn enable_timed_casts(&mut self) {
-        self.timed_casts = true;
+    pub(super) fn enable_timed_actions(&mut self) {
+        self.timed_actions = true;
+    }
+
+    pub(super) fn has_pending_action(&self) -> bool {
+        self.pending_cast.is_some() || self.pending_physical.is_some()
     }
 
     pub(super) fn pending_cast_caster(&self) -> Option<CombatantId> {
@@ -2212,7 +2538,7 @@ impl BattleSimulation {
     }
 
     fn start_cast(&mut self, cast: CastImpact, events: &mut Vec<CombatEvent>) {
-        if self.timed_casts && !self.config.quick_combat {
+        if self.timed_actions && !self.config.quick_combat {
             self.pending_cast = Some(cast);
         } else {
             self.apply_cast_impacts(cast, None, false, events);

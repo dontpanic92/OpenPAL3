@@ -231,7 +231,7 @@ impl Pal4BattleDirector {
     }
 
     pub fn run_quick_combat(&self) {
-        if self.sim.borrow().pending_cast_caster().is_some() {
+        if self.sim.borrow().has_pending_action() {
             return;
         }
         if !self.sim.borrow().can_quick_combat() {
@@ -722,7 +722,7 @@ impl IDirectorImpl for Pal4BattleDirector {
             CombatPresentation::build(&sim, self.loader.clone(), self.audio.clone())
         };
         let scene = pres.scene();
-        self.sim.borrow_mut().enable_timed_casts();
+        self.sim.borrow_mut().enable_timed_actions();
         *self.presentation.borrow_mut() = Some(pres);
         self.scene_manager.push_scene(scene);
         self.pushed_scene.set(true);

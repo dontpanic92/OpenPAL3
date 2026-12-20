@@ -419,6 +419,12 @@ struct PhysicalStrike {
     cues: Vec<PendingHitCue>,
 }
 
+struct TimedPhysicalPlayback {
+    action: EftActionId,
+    attacker: CombatantId,
+    has_amf_impact: bool,
+}
+
 enum StatusEffectChange {
     Apply {
         kind: StatusKind,
@@ -889,6 +895,7 @@ pub struct CombatPresentation {
     pending_hit_cues: Vec<PendingHitCue>,
     active_physical_strikes: BTreeMap<CombatantId, (AmfEftOwner, CombatantId)>,
     queued_physical_strikes: Vec<PhysicalStrike>,
+    timed_physical: Option<TimedPhysicalPlayback>,
     active_casts: Vec<ActiveCast>,
     timed_cast: Option<TimedCastPlayback>,
     target_ring: Option<ComRc<IEntity>>,
@@ -975,6 +982,7 @@ impl CombatPresentation {
             pending_hit_cues: Vec::new(),
             active_physical_strikes: BTreeMap::new(),
             queued_physical_strikes: Vec::new(),
+            timed_physical: None,
             active_casts: Vec::new(),
             timed_cast: None,
             target_ring: None,
@@ -1302,7 +1310,7 @@ impl CombatPresentation {
         sim: &BattleSimulation,
         catalog: &CombatCatalog,
     ) {
-        self.present_events(events, sim, catalog, None);
+        self.present_events(events, sim, catalog, None, None);
     }
 
     fn present_events(
@@ -1311,6 +1319,7 @@ impl CombatPresentation {
         sim: &BattleSimulation,
         catalog: &CombatCatalog,
         resolved_cast: Option<EftActionId>,
+        resolved_strike: Option<AmfEftOwner>,
     ) {
         let mut last_spell_caster: Option<CombatantId> = None;
         let mut last_spell_target_ef: Option<(String, String)> = None;
@@ -1378,6 +1387,35 @@ impl CombatPresentation {
                     // Original PAL4 `me_join_stage` (`0x53d3a0`) plays `EFF7.eft` when a reserve monster joins.
                     self.play_authored_eft("EFF7", *spawned_id, Some(*spawned_id));
                 }
+                CombatEvent::PhysicalStrikeStarted {
+                    attacker,
+                    target,
+                    protected,
+                    counter,
+                } => {
+                    if let Some(protected) = protected {
+                        self.present_protection(*target, *protected, sim);
+                    }
+                    let owner = self.amf_eft_owner(None);
+                    self.timed_physical = Some(TimedPhysicalPlayback {
+                        action: owner.slots,
+                        attacker: *attacker,
+                        has_amf_impact: self.amf_atk_tick(*attacker, "Z03").is_some(),
+                    });
+                    self.enqueue_physical_strike(
+                        PhysicalStrike {
+                            attacker: *attacker,
+                            target: *target,
+                            owner,
+                            counter: *counter,
+                            after: resolved_strike
+                                .filter(|_| *counter)
+                                .map(|owner| owner.slots),
+                            cues: Vec::new(),
+                        },
+                        sim,
+                    );
+                }
                 CombatEvent::AttackPerformed {
                     attacker,
                     target,
@@ -1393,29 +1431,12 @@ impl CombatPresentation {
                     let counter_source = counter_span
                         .filter(|&(end, source, _)| index < end && source == *attacker)
                         .map(|(_, _, after)| after);
-                    if let Some(protector) = *protected_by {
-                        self.trigger_protect_dash(protector, *target);
-                        // Native `ae_protect_action` (`pal4_dump.exe` `0x53f6a0..0x53f703`):
-                        // hides `CombathintWindow` and displays `Combathint2Window` with
-                        // `GameString[313]` (`0x139`, "援护") at `(0.5, 0.15)` for `2.0s`.
-                        self.show_action_banner(
-                            combat_game_string(&sim.gameplay.game_strings, 313, "援护"),
-                            COMBAT_HINT_DURATION,
-                        );
-                        // Original PAL4 `ae_protect_action` (`0x53d080`) plays `CA46.eft`
-                        // anchored on the protecting party member.
-                        if let Some(actor) = self.actors.get(&protector) {
-                            let _ = self.eft_player.play_camera(
-                                "protect",
-                                PROTECT_CAMERA_EFT,
-                                Some(actor.entity.clone()),
-                                EftCameraPlayback::Blocking,
-                                &self.scene,
-                                &self.loader,
-                            );
-                        }
+                    if resolved_strike.is_none()
+                        && let Some(protector) = *protected_by
+                    {
+                        self.present_protection(protector, *target, sim);
                     }
-                    let owner = self.amf_eft_owner(None);
+                    let owner = resolved_strike.unwrap_or_else(|| self.amf_eft_owner(None));
                     let mut cues = Vec::new();
                     let mut sfx = Vec::new();
                     if let Some(s) = self.resolve_attack_impact_sfx(*attacker, sim, catalog) {
@@ -1486,6 +1507,12 @@ impl CombatPresentation {
                             ..Default::default()
                         });
                     }
+                    if resolved_strike.is_some() {
+                        for cue in cues {
+                            self.fire_hit_cue(cue, sim);
+                        }
+                        continue;
+                    }
                     let strike = PhysicalStrike {
                         attacker: *attacker,
                         target: effective_target,
@@ -1494,17 +1521,7 @@ impl CombatPresentation {
                         after: counter_source.flatten(),
                         cues,
                     };
-                    if strike.after.is_some()
-                        || self.active_physical_strikes.contains_key(attacker)
-                        || self
-                            .queued_physical_strikes
-                            .iter()
-                            .any(|s| s.attacker == *attacker)
-                    {
-                        self.queued_physical_strikes.push(strike);
-                    } else {
-                        self.start_physical_strike(strike, false, sim);
-                    }
+                    self.enqueue_physical_strike(strike, sim);
                 }
                 CombatEvent::TurnReady { .. } => {
                     // An ATB tick can contain several turns in one event batch.
@@ -1548,7 +1565,7 @@ impl CombatPresentation {
                             .map(|strike| strike.owner.slots)
                             .or_else(|| self.active_physical_strikes.get(target).map(|(owner, _)| owner.slots));
                         counter_span = Some((end, *attacker, after));
-                    } else {
+                    } else if resolved_strike.is_none() {
                         self.push_popup(*attacker, "反击".to_string(), PopupKind::Counter, sim);
                     }
                 }
@@ -2312,6 +2329,7 @@ impl CombatPresentation {
         if self.entry_fade > 0.05
             || !self.pending_hit_cues.is_empty()
             || !self.queued_physical_strikes.is_empty()
+            || self.timed_physical.is_some()
             || !self.active_casts.is_empty()
             || self.timed_cast.is_some()
             || self.eft_player.has_blocking_effect()
@@ -2435,6 +2453,11 @@ impl CombatPresentation {
                         if !following_strike_in_place
                             && lunge.phase_elapsed >= lunge.hold_duration
                             && !actor.amf_animation_playing()
+                            && !self.timed_physical.as_ref().is_some_and(|strike| {
+                                lunge
+                                    .amf_owner
+                                    .is_some_and(|owner| owner.slots == strike.action)
+                            })
                             && lunge.amf_owner.is_none_or(|owner| {
                                 !owner.blocks_completion(&self.eft_player, &self.active_casts)
                             })
@@ -2637,6 +2660,7 @@ impl CombatPresentation {
                     revived |= self.deliver_cast_launch(action, access, events);
                 }
                 AmfEftEvent::Attack(action) => {
+                    self.deliver_physical_impact(action, access, events);
                     let ready: Vec<_> = self
                         .pending_hit_cues
                         .extract_if(.., |cue| cue.attack_impact == Some(action))
@@ -2704,6 +2728,7 @@ impl CombatPresentation {
         }
         self.poll_cast_completion();
         revived |= self.finish_timed_cast(access, events);
+        self.finish_timed_physical(access, events);
         let sim = access.read();
         self.advance_physical_strikes(sim);
         if revived {
@@ -2814,6 +2839,113 @@ impl CombatPresentation {
         AmfEftOwner {
             slots: cast.unwrap_or_else(|| self.allocate_eft_action_id()),
             cast,
+        }
+    }
+
+    fn present_protection(
+        &mut self,
+        protector: CombatantId,
+        target: CombatantId,
+        sim: &BattleSimulation,
+    ) {
+        self.trigger_protect_dash(protector, target);
+        self.show_action_banner(
+            combat_game_string(&sim.gameplay.game_strings, 313, "援护"),
+            COMBAT_HINT_DURATION,
+        );
+        if let Some(actor) = self.actors.get(&protector) {
+            let _ = self.eft_player.play_camera(
+                "protect",
+                PROTECT_CAMERA_EFT,
+                Some(actor.entity.clone()),
+                EftCameraPlayback::Blocking,
+                &self.scene,
+                &self.loader,
+            );
+        }
+    }
+
+    fn enqueue_physical_strike(&mut self, strike: PhysicalStrike, sim: &BattleSimulation) {
+        if strike.after.is_some()
+            || self.active_physical_strikes.contains_key(&strike.attacker)
+            || self
+                .queued_physical_strikes
+                .iter()
+                .any(|s| s.attacker == strike.attacker)
+        {
+            self.queued_physical_strikes.push(strike);
+        } else {
+            self.start_physical_strike(strike, false, sim);
+        }
+    }
+
+    fn deliver_physical_impact(
+        &mut self,
+        action: EftActionId,
+        access: &mut SimulationAccess<'_>,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        let Some(strike) = self
+            .timed_physical
+            .as_ref()
+            .filter(|strike| strike.action == action)
+        else {
+            return;
+        };
+        let Some(&(owner, _)) = self
+            .active_physical_strikes
+            .get(&strike.attacker)
+            .filter(|(owner, _)| owner.slots == action)
+        else {
+            return;
+        };
+        if let SimulationAccess::Live(sim) = access {
+            let impact = sim.apply_timed_physical_impact(strike.attacker);
+            if !impact.is_empty() {
+                self.present_events(&impact, sim, &sim.catalog, None, Some(owner));
+                events.extend(impact);
+            }
+        }
+    }
+
+    fn finish_timed_physical(
+        &mut self,
+        access: &mut SimulationAccess<'_>,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        let Some(strike) = self.timed_physical.as_ref() else {
+            return;
+        };
+        if !matches!(access, SimulationAccess::Live(_)) {
+            return;
+        }
+        let Some(&(owner, _)) = self
+            .active_physical_strikes
+            .get(&strike.attacker)
+            .filter(|(owner, _)| owner.slots == strike.action)
+        else {
+            return;
+        };
+        let actor = self.actors.get(&strike.attacker);
+        let at_target = actor.is_some_and(|actor| {
+            actor.lunge.as_ref().is_some_and(|lunge| {
+                lunge.phase == LungePhase::ActionHold && lunge.amf_owner == Some(owner)
+            })
+        });
+        if !self.physical_strike_finished(actor, owner, at_target) {
+            return;
+        }
+        let (action, attacker, fallback) = (strike.action, strike.attacker, !strike.has_amf_impact);
+        if fallback {
+            self.deliver_physical_impact(action, access, events);
+        }
+        if let SimulationAccess::Live(sim) = access {
+            self.timed_physical = None;
+            let completed = sim.finish_timed_physical(attacker);
+            if !completed.is_empty() {
+                self.present_events(&completed, sim, &sim.catalog, None, Some(owner));
+                events.extend(completed);
+            }
         }
     }
 
@@ -3031,7 +3163,7 @@ impl CombatPresentation {
         {
             let impact_events = sim.apply_timed_cast_impact(cast.caster, target);
             if !impact_events.is_empty() {
-                self.present_events(&impact_events, sim, &sim.catalog, Some(action));
+                self.present_events(&impact_events, sim, &sim.catalog, Some(action), None);
                 events.extend(impact_events);
             }
         }
@@ -7013,6 +7145,122 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn live_physical_strike_resolves_both_native_markers_before_follow_ups() {
+        use super::super::{
+            catalog::MonsterDefinition,
+            state::{BattlePhase, CombatCommand},
+        };
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let attacker_def = MonsterDefinition {
+            model: "104".into(),
+            ..Default::default()
+        };
+        let mut target_def = MonsterDefinition {
+            id: 101,
+            model: "101".into(),
+            ..Default::default()
+        };
+        target_def.stats.integers.insert("CA_MAX_HP".into(), 10_000);
+
+        for (group, lethal) in [(false, false), (false, true), (true, true)] {
+            let mut catalog = CombatCatalog::default();
+            catalog.monsters.insert(target_def.id, target_def.clone());
+            let mut attacker = Combatant::from_monster(0, 0, &attacker_def, 0.0);
+            attacker.side = CombatSide::Player;
+            attacker.hp = 10_000;
+            attacker.stats.max_hp = attacker.hp;
+            attacker.stats.physical = 50;
+            attacker.stats.additional_critical = 100.0;
+            attacker.atb_progress = 1.0;
+            attacker.physical_atk_target = i32::from(group);
+            attacker.pending_extra_attacks = u32::from(!lethal);
+            let mut target = Combatant::from_monster(1, 0, &target_def, 0.0);
+            target.hp = if lethal { 1 } else { 10_000 };
+            target.stats.max_hp = 10_000;
+            target.stats.counterpunch_rate = if lethal { 0.0 } else { 1.0 };
+            target.stats.additional_hitting = 10.0;
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(Default::default()),
+                Rc::new(catalog),
+                vec![attacker, target],
+                Default::default(),
+            );
+            if lethal {
+                sim.reserve_enemies.push_back(target_def.id);
+            }
+            sim.enable_timed_actions();
+            sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            pres.scene.load();
+            pres.actors.get_mut(&0).unwrap().ranged_weapon = lethal;
+            let started = sim
+                .submit_command(0, CombatCommand::Attack { target: 1 })
+                .unwrap();
+            assert!(matches!(
+                started.as_slice(),
+                [CombatEvent::PhysicalStrikeStarted {
+                    attacker: 0,
+                    target: 1,
+                    ..
+                }]
+            ));
+            assert_eq!(
+                sim.combatant(1).unwrap().hp,
+                if lethal { 1 } else { 10_000 }
+            );
+            assert!(sim.tick(500.0).is_empty());
+            pres.on_events(&started, &sim, &sim.catalog);
+            let first = pres.timed_physical.as_ref().unwrap().action;
+            let mut trace = Vec::new();
+            let mut counter_results = 0;
+            for _ in 0..200 {
+                let (scale, events) = pres.update_live(0.05, false, &mut sim);
+                assert!(scale > 0.0);
+                let action = pres.timed_physical.as_ref().map(|strike| strike.action);
+                for event in events {
+                    match event {
+                        CombatEvent::AttackPerformed {
+                            attacker,
+                            target,
+                            hit: true,
+                            ..
+                        } => {
+                            trace.push((attacker, target, action));
+                        }
+                        CombatEvent::CounterAttack { .. } => counter_results += 1,
+                        _ => {}
+                    }
+                }
+                if !sim.has_pending_action() {
+                    break;
+                }
+            }
+            assert!(!sim.has_pending_action());
+            assert_eq!(sim.combatant(0).unwrap().atb_progress, 0.0);
+            assert_eq!(trace.first(), Some(&(0, 1, Some(first))));
+            if lethal {
+                assert_eq!(sim.defeated_monsters.len(), 1);
+                assert_eq!(counter_results, 0);
+                if group {
+                    assert_eq!(trace.as_slice(), [(0, 1, Some(first)), (0, 2, Some(first))]);
+                } else {
+                    assert_eq!(trace.as_slice(), [(0, 1, Some(first))]);
+                }
+            } else {
+                assert_eq!(trace.len(), 5, "{trace:?}");
+                assert_eq!(trace[1], (0, 1, Some(first)));
+                assert_eq!(trace[2], trace[3]);
+                assert_ne!(trace[2].2, Some(first));
+                assert_eq!((trace[4].0, trace[4].1), (1, 0));
+                assert_eq!(counter_results, 1);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn lethal_physical_marker_starts_final_hit_without_reentering_reserve() {
         use super::super::{
             catalog::MonsterDefinition,
@@ -7604,7 +7852,7 @@ mod tests {
                 actors,
                 Default::default(),
             );
-            sim.enable_timed_casts();
+            sim.enable_timed_actions();
             sim.phase = BattlePhase::AwaitingPlayerCommand(0);
             let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
             pres.scene.load();

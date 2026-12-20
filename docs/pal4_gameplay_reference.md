@@ -8708,11 +8708,17 @@ branch opens a fresh iterator from that target's side on each callback
 and checks virtual life state via `0x005844e0` before invoking the
 resolver at `0x00557012`. This outer check rejects state 3; Conceal
 is handled inside the attack path, not by choosing a replacement.
-Counter admission begins separately in EndAttack (`0x005643e6`).
-The magic and stunt receivers call the
-skill application on each accepted primary-root message, not just the
-first. Queuing separate combo strikes does not implement these
-multiple impacts inside a single action.
+Counter admission begins separately in EndAttack (`0x005643e6`); the
+combo branch copies the action's actor and target into a new task
+(`0x00563f1f..0x00563fd3`). Yaobow resolves live physical gameplay at
+each owned AMF marker, delivering its damage, reaction and knockout
+to the existing strike owner. A single-target strike does not switch
+to a reserve after a knockout. A group strike can see the entered
+reserve at a later marker. Separate combo and counter strikes have
+their own markers and numbered effect slots. Headless and Quick
+Combat retain their synchronous resolution paths. The magic and
+stunt receivers likewise call the skill application on each accepted
+primary-root message, not just the first.
 
 Yaobow queues the root candidates on cast entry and starts them from
 the live AMF cue or the owning numbered attachment's `ATK`. A replaced
@@ -8778,7 +8784,7 @@ idle model before the next queued status attachment; non-cast revival
 stays immediate. In live combat the owning root notification now runs
 the gameplay callback before presenting its resulting events; each
 subsequent callback sees the state left by the previous one. Physical
-AMF markers do not yet repeat gameplay within a single strike.
+AMF markers similarly resolve within the same strike owner.
 
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
