@@ -5728,8 +5728,19 @@ look-at follows the sampled yaw, pitch and distance from that eye; it
 does not snap to the header point at shot startup. Original `M05/1/MC001`
 shot `003` covers the midpoint and endpoint. Mechanism camera admission
 remains restricted to the already verified mode-1 family.
-Unsupported formats, poles, rolled views and unknown targets retain the
-existing legacy fallback; that fallback is not claimed as native parity.
+Scripted shots can start from a rolled view when its target and camera
+basis are known. Retail captures the stored Euler baseline at
+`0x00591853`–`0x00591867`, derives the angle deltas separately from
+eye/look-at vectors at `0x00591ad4`–`0x00591f68`, and changes only yaw and
+pitch in the ordinary timed update at `0x005921f7`–`0x0059223e`. The
+rolled M05 shot regression distinguishes the Euler baseline from the
+geometric directions and checks that the view retains its starting roll.
+An isolated native startup with the fixture's cached vectors and a
+pitch/yaw/roll of `(20, 30, 15)` produced yaw and pitch deltas of
+approximately `-174.70` and `-13.05` degrees, respectively.
+Mechanism admission is unchanged. Unsupported formats, ambiguous bases,
+poles and unknown targets retain the legacy fallback; that fallback is
+not claimed as native parity.
 At `0x005920e2`–`0x00592101`, retail stores the rounded float elapsed time
 but compares the still-unrounded x87 sum to the duration. Thus a shot can
 publish its endpoint without finishing in that scan. The next scan can
