@@ -4495,9 +4495,14 @@ fn update_instance_tasks(
                     None
                 };
                 if let Some(position) = position {
-                    obj_rt.cur_pos = position;
-                    obj_rt.clump_retained_scale = None;
-                    obj_rt.cam_cur_pos = position;
+                    if matches!(kind, EftObjectKind::Camera(_)) {
+                        if obj_rt.camera_active {
+                            obj_rt.cam_cur_pos = position;
+                        }
+                    } else {
+                        obj_rt.cur_pos = position;
+                        obj_rt.clump_retained_scale = None;
+                    }
                 }
             }
             EftTaskKind::RumpShadow {
@@ -8555,6 +8560,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn eft_track_only_publishes_to_an_active_camera() {
+        let mut player = nested_sub_effect_player();
+        let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+        let effect = Rc::make_mut(&mut root.effect);
+        effect.objects[0].kind = EftObjectKind::Camera(EftCamera::default());
+        let points = vec![[5.0, 0.0, 0.0], [25.0, 0.0, 0.0]];
+        effect.tasks[0] = EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time: 0.0,
+            expect_time: 2.0,
+            kind: EftTaskKind::Track {
+                points: points.clone(),
+                track_time: 2.0,
+                looping: false,
+                result_relative: false,
+                track_type: 2,
+                autoface: false,
+                sampled: true,
+                sampled_points: Some(points),
+                min_time: 0.0,
+            },
+        };
+        root.objects[0].cam_cur_pos = Vec3::new(100.0, 0.0, 0.0);
+        player.active[0] = root;
+
+        player.update(0.0);
+        assert_eq!(player.active[0].objects[0].cam_cur_pos.x, 100.0);
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cam_cur_pos.x, 100.0);
+
+        player.active[0].objects[0].camera_active = true;
+        player.update(0.5);
+        assert_eq!(player.active[0].objects[0].cam_cur_pos.x, 15.0);
     }
 
     #[test]

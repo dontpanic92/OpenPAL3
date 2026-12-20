@@ -9784,6 +9784,11 @@ Strip, and Thunder to `0x004b1e50`. All ten slots were executed without
 state writes. Sampled tracks on these receivers keep native stepping
 when Autoface is set. Camera's separate facing routine (`0x00607420`)
 is not covered by this rule.
+Its translation slot (`0x00607600`) accepts a Track position only when
+loaded and active, for both private and inherited cameras. Direct
+execution in both originals confirmed that rejection preserves the
+previous translation. The Track clock still advances; a camera that
+starts mid-track receives the current position, not a restarted path.
 
 Positive minimum time selects an acceleration at Start
 (`0x00624b78..0x00624be0`). Initial speed is the same rounded
