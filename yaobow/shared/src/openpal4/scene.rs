@@ -1765,8 +1765,15 @@ impl Pal4Scene {
     }
 
     pub(super) fn advance_field_effects(&self, dt: f32, session: &Pal4Session) {
-        // Property ticks its UI effect group, not the scene group. Field save ticks neither.
+        // Standalone save draws the field group without advancing it; Property draws its own.
         if session.menu_tab().is_some() {
+            if session.field_save_active()
+                && let Some(effects) = self.field_effects.borrow().as_ref()
+            {
+                let mut player = effects.player.borrow_mut();
+                player.set_clip_distance(self.applied_clip_distance.get());
+                player.prepare_effect_draws(self.scene.camera().transform().position());
+            }
             return;
         }
         let objects: Vec<_> = self
@@ -3864,6 +3871,74 @@ mod tests {
             scene.advance_field_effects(0.0, &session);
             assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
         }
+    }
+
+    #[test]
+    #[ignore = "requires original HW_XS013.eft and textures; set PAL4_ASSET_ROOT"]
+    fn field_save_draws_ready_thunder_without_advancing_field_effects() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+
+        let assets = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let vfs = mini_fs::MiniFs::new(false)
+            .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(assets));
+        let loader = eft_fixture_loader(vfs);
+        let scene = Pal4Scene::new_empty();
+        let mut session = Pal4Session::new();
+        session.set_menu_host_available(true);
+        session.state_mut().set_player_locked(false);
+        session.state_mut().grant_menu(1, true);
+        session.state_mut().grant_menu(6, true);
+        let name = "HW_XS013";
+        scene.play_script_effect(&loader, name, 1, Vec3::new_zeros());
+        let random = loader.crt_random();
+        let seed = 0x18d70e33;
+        // Warm up the authored Show tasks and land on the Thunder refresh boundary.
+        let expected = (0..20)
+            .find_map(|_| {
+                scene.advance_field_effects(0.025, &session);
+                *random.state() = seed;
+                scene
+                    .field_effects
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .player
+                    .borrow_mut()
+                    .prepare_effect_draws(Vec3::new_zeros());
+                let after = *random.state();
+                (after != seed).then_some(after)
+            })
+            .expect("stock Thunder must reach a visible, draw-only refresh");
+
+        assert!(session.request_field_save());
+        for _ in 0..2 {
+            *random.state() = seed;
+            scene.advance_field_effects(10.0, &session);
+            assert_eq!(
+                *random.state(),
+                expected,
+                "save must redraw the frozen bolt"
+            );
+            assert!(!loader.released_effect_roots.borrow_mut().take(name));
+        }
+        session.close_menu();
+        assert!(session.request_menu(1, false));
+        *random.state() = seed;
+        scene.advance_field_effects(10.0, &session);
+        assert_eq!(
+            *random.state(),
+            seed,
+            "Property must not draw field Thunder"
+        );
+        assert!(session.request_portable_save());
+        scene.advance_field_effects(10.0, &session);
+        assert_eq!(
+            *random.state(),
+            seed,
+            "portable save draws the Property underlay"
+        );
+        assert!(!loader.released_effect_roots.borrow_mut().take(name));
     }
 
     #[test]

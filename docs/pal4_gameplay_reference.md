@@ -14410,6 +14410,17 @@ Adventure instead passes its distinct scene group from `0x00522460`
 to the updater. Yaobow pauses only the field group under Property,
 including the portable save dialog and the return to its underlay.
 
+Standalone save still renders the field scene (`0x0058eed0` →
+`0x005197f0`), including its EFT draw pass (`0x005198d4` →
+`0x00522890` → `0x0062f4c0`). Property instead calls that draw routine
+with its UI singleton (`0x0058f3dd` → `0x004beb40`). This matters for
+Thunder: a visible, in-range ribbon at the refresh boundary consumes
+CRT draws on each render (`0x00649790`), independently of the paused
+update clock. Yaobow prepares field draws under standalone save without
+advancing tasks or emitters; Property and portable save do not prepare
+them. A stock `HW_XS013` fixture checks repeated draw-time CRT consumption,
+frozen playback, and exclusion from both Property and portable save.
+
 The local corpus has 72 saver entries, including M01/1 `save1` (`H_065`,
 radius 60, height-limited). The field trigger uses the GOB's active state
 and examine range. The save-only window closes to adventure and plays
