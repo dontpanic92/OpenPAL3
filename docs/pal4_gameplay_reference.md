@@ -10643,6 +10643,9 @@ item or release its effect gates. Both Update virtuals pass the
 position-reset flag to actor recovery. The role and monster adapters
 restore the caster's own formation slot (`0x00538f7e..0x00538f98`,
 `0x005314fe..0x00531518`; slot getters `0x00537a90`, `0x00530d40`).
+The role adapter also restores its idle yaw: 180 degrees, plus 26 for
+formation slot 2 (`0x00538f9b..0x00538fd5`). The target-facing yaw is
+not retained while the offensive item finishes.
 
 When a turned-back role recovers, the ally scan only restores actors
 playing the default `z01` clip (`0x00539045..0x005390dc`;

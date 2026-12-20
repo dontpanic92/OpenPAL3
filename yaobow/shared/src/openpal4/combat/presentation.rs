@@ -2721,6 +2721,18 @@ impl CombatPresentation {
                             actor.facing_target,
                         );
                     }
+                    if offensive_owner.is_some()
+                        && actor.side == CombatSide::Player
+                        && let Some(role) = sim.combatant(actor_id)
+                    {
+                        let yaw = if role.slot == 2 { 206.0_f32 } else { 180.0_f32 };
+                        actor
+                            .entity
+                            .transform()
+                            .borrow_mut()
+                            .clear_rotation()
+                            .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians());
+                    }
                     let desired_idle = sim
                         .combatant(actor_id)
                         .map(native_idle_clip_for)
@@ -9085,6 +9097,9 @@ mod tests {
         ] {
             let mut player = Combatant::from_monster(0, 0, &def, 0.0);
             player.side = CombatSide::Player;
+            if thrown && group {
+                player.slot = 2;
+            }
             let mut enemy = Combatant::from_monster(1, 0, &def, 0.0);
             enemy.hp = 50;
             enemy.stats.max_hp = 100;
@@ -9311,6 +9326,11 @@ mod tests {
                 assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
                 assert_eq!(pres.actors[&0].last_clip, "Z01");
                 assert_eq!(actor_position(&pres), coordinates(pres.actors[&0].home_pos));
+                let expected_yaw = if thrown { 206.0_f32 } else { 180.0_f32 }.to_radians();
+                let transform = pres.actors[&0].entity.transform();
+                let frame = transform.borrow();
+                assert!((frame.matrix()[0][2] - expected_yaw.sin()).abs() < 1e-6);
+                assert!((frame.matrix()[2][2] - expected_yaw.cos()).abs() < 1e-6);
                 assert!(sim.has_pending_action());
                 assert_eq!(sim.live_item_count(2, item), 2);
             }
