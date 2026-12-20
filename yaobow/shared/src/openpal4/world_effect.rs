@@ -1673,7 +1673,7 @@ impl Pal4VmContext {
 }
 
 #[cfg(all(test, not(vita)))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use radiance::{
         rendering::{
@@ -1702,7 +1702,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Factory(RefCell<Vec<Rc<MemoryObject>>>);
+    pub(in crate::openpal4) struct Factory(RefCell<Vec<Rc<MemoryObject>>>);
     impl ComponentFactory for Factory {
         fn create_texture(&self, _: &TextureDef) -> Box<dyn Texture> {
             unreachable!()
@@ -1720,11 +1720,9 @@ mod tests {
                 imgui::TextureId::new(0),
             )
         }
-        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {
-            unreachable!()
-        }
+        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {}
         fn create_video_player(&self) -> Box<VideoPlayer> {
-            unreachable!()
+            Box::new(VideoPlayer::new())
         }
         fn create_render_target(&self, _: u32, _: u32) -> Box<dyn RenderTarget> {
             unreachable!()

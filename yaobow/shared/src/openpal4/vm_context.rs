@@ -3603,15 +3603,15 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn obstacle_launch_pauses_under_script_lock_and_resumes_at_zero_delta() {
+    fn obstacle_warning_follows_locked_launcher_and_releases_only_after_unlock() {
         use super::*;
         use crate::openpal4::{
             comdef::IPal4ObjectComponent,
             object_component::Pal4ObjectComponent,
             obstacle::ObstacleLaunch,
-            platforms::tests::UnrenderedFactory,
             scene::{WorldGob, object_component},
             scripting::create_script_vm,
+            world_effect::tests::Factory,
         };
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
@@ -3630,7 +3630,7 @@ mod tests {
                 .unwrap(),
         ))
         .unwrap();
-        let factory = Rc::new(UnrenderedFactory(false));
+        let factory = Rc::new(Factory::default());
         let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
         let mut platform = Platform::new();
         let input = CoreInputEngine::new(&mut platform);
@@ -3693,7 +3693,6 @@ mod tests {
 
         vm.tick_world_gobs(1000., 1000., 1000., true);
         assert!(!projectile.enabled());
-        // Expire the countdown without rendering; no warning handle remains in the world scan.
         let component = object_component(&launcher).unwrap();
         let obstacle = component
             .inner::<Pal4ObjectComponent>()
@@ -3704,13 +3703,42 @@ mod tests {
             obstacle.borrow_mut().advance_launch(&launcher, 1000.0, false),
             Some(ObstacleLaunch::Effect(name)) if name == "H_167"
         ));
+        let tag = "obstacle-launch:cookie01_1";
+        vm.vm_context_mut()
+            .play_obstacle_effect(tag, "H_167", &launcher, false);
+        assert!(obstacle
+            .borrow_mut()
+            .start(&launcher, &vm.vm_context().loader.crt_random()));
+        vm.tick_world_gobs(1. / 60., 0., 0., true);
+        let start = launcher.transform().borrow().position();
+        for _ in 0..15 {
+            vm.tick_world_gobs(1. / 60., 0., 0., true);
+        }
+        let position = launcher.transform().borrow().position();
+        assert!(Vec3::sub(&position, &start).norm() > 1.);
+        let effects = vm.vm_context().field_effects.as_ref().unwrap();
+        let anchor = effects.field_obstacle_anchor(tag).unwrap();
+        assert_eq!(
+            (anchor.x, anchor.y, anchor.z),
+            (position.x, position.y, position.z)
+        );
+        assert!(!projectile.enabled());
+
+        for _ in 0..180 {
+            vm.vm_context_mut().tick_world_effects(1. / 60.);
+        }
+        assert!(!vm.vm_context().field_effects.as_ref().unwrap().has_tag(tag));
         vm.tick_world_gobs(0., 0., 0., true);
         assert!(!projectile.enabled(), "a retired warning cannot release while locked");
         vm.vm_context_mut().lock_player(false);
         vm.tick_world_gobs(0., 0., 0., false);
         assert!(projectile.enabled());
+        let origin = launcher.transform().borrow().position();
         let position = projectile.transform().borrow().position();
-        assert_eq!((position.x, position.y, position.z), (10., 20., 30.));
+        assert_eq!(
+            (position.x, position.y, position.z),
+            (origin.x, origin.y, origin.z)
+        );
     }
 
     #[test]

@@ -1137,6 +1137,14 @@ impl EftCombatPlayer {
         true
     }
 
+    #[cfg(all(test, target_os = "windows"))]
+    pub(in crate::openpal4) fn field_obstacle_anchor(&self, tag: &str) -> Option<Vec3> {
+        self.active
+            .iter()
+            .find(|instance| instance.tag.as_deref() == Some(tag))
+            .map(|instance| instance.anchor_pos)
+    }
+
     /// Replaces the tagged camera; owner-managed shots hold until explicitly stopped.
     pub(crate) fn play_camera(
         &mut self,

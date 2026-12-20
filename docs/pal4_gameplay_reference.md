@@ -8702,7 +8702,10 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   then exits when the player controller is inactive or unbound
   (`0x005a3fdd`–`0x005a3ffa`), before contact or either launcher branch.
   Consequently `giPlayerLock` freezes both countdown and release without
-  stopping motion tasks or rewinding an existing warning effect.
+  stopping motion tasks or rewinding an existing warning effect. The
+  warning root is parented to the launcher frame (`0x005a4393` →
+  `0x00639710` → `0x00628070`), so an active warning follows the moving
+  launcher even while the release gate is closed.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored

@@ -2238,6 +2238,12 @@ impl ScriptVm<Pal4VmContext> {
             for target in linked_touches {
                 app.touch_object_motion(&target);
             }
+            // The warning stays attached even when the launcher clock is gated.
+            let tag = (!obstacle.borrow().launch_eff.is_empty())
+                .then(|| format!("obstacle-launch:{}", entity.name()));
+            let effect_active = tag
+                .as_deref()
+                .is_some_and(|tag| app.update_obstacle_effect(tag, &entity));
             if player_locked {
                 return;
             }
@@ -2267,11 +2273,6 @@ impl ScriptVm<Pal4VmContext> {
             if let Some(effect) = impact.triggered_effect {
                 triggered_effects.push(effect);
             }
-            let tag = (!obstacle.borrow().launch_eff.is_empty())
-                .then(|| format!("obstacle-launch:{}", entity.name()));
-            let effect_active = tag
-                .as_deref()
-                .is_some_and(|tag| app.update_obstacle_effect(tag, &entity));
             let launch = obstacle
                 .borrow_mut()
                 .advance_launch(&entity, delta_sec, effect_active);
