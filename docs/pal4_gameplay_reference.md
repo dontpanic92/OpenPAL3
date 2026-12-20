@@ -9517,9 +9517,10 @@ interleaved sequence. Until it can be matched against the port, both
   stop the other launcher's `H_167` when the projectile is hidden.
   This does not verify native initial rendered-frame timing or reproduce
   the full GOM task scheduler.
-- **Task 0 lava EFT:** M14/1 `lava01` and `lava02`
-  each have two 2-second `Move` tasks that author `H_187` with repeat
-  `-1`. Unlike task 22, Move Start registers at the owner's position
+- **Task 0 lava EFT:** M14/1's 13 and M14/3's 8 lava obstacles each
+  have two `Move` tasks that author `H_187` with repeat `-1`.
+  M14/1 `lava01` has two 2-second moves. Unlike task 22, Move Start
+  registers at the owner's position
   (`0x00595280`–`0x005952bf`) and holds a translation-only binding via
   `0x00639790` → `0x006280d0`. The effect's task pass reads that
   frame's position at `0x00629c87`–`0x00629cb0`; it does not parent the
@@ -9543,6 +9544,18 @@ interleaved sequence. Until it can be matched against the port, both
   verifies two simultaneous roots in each direction and checks that
   all four starts use the authored repeat `-1`. This uses the existing
   obstacle motion scheduler; frame-for-frame task timing is not claimed.
+  An audit of all 271 shipped GOB files found no other nonempty movement
+  task effect names: 42 `H_187` Move references and 20 `H_168` task-22
+  references, all on objects whose header type is 10 (obstacle).
+- **Immediate startup boundary:** The native registration helper calls
+  root Start (`0x0062ff1b` → `0x00629880`) before binding the owner. Start
+  resets objects and arms the task list via `0x005ec080`; it does not
+  execute the scripted tasks. Those start in the later tick
+  (`0x00629c6d` → `0x005ec151`). In the owned CPK, `H_167` and `H_168`
+  have no particle objects, and all three `H_187` emitters author
+  zero pre-render time. No pre-attachment particle births or task
+  callbacks were found in this stock slice; that does not verify
+  device-level first-frame rendering.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored
