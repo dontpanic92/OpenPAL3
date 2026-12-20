@@ -986,6 +986,14 @@ impl BattleSimulation {
                 && let Ok(mut step_events) = self.execute_command(actor_id, cmd)
             {
                 events.append(&mut step_events);
+                // Native readiness consumes the selected gauge after dispatch, before
+                // QuickAttack's child scan, even if Protect substituted the strike source.
+                if automatic_rail
+                    && self.pending_automatic_attack.is_some()
+                    && let Some(actor) = self.combatant_mut(actor_id)
+                {
+                    actor.atb_progress = 0.0;
+                }
             } else {
                 // Native readiness clears ATB even when AI enqueues no action.
                 if let Some(actor) = self.combatant_mut(actor_id) {
@@ -4957,13 +4965,37 @@ mod tests {
 
     #[test]
     fn automatic_attack_checks_protect_at_start_and_holds_the_rail_until_completion() {
+        use super::super::ai::{EAES_NORMAL, EATS_NORMAL};
+        use super::super::catalog::{AiConfigDefinition, AiPropertyDefinition};
+
         let mut hero = make_combatant(0, CombatSide::Player, 30, 500, 20);
         hero.hp = 50;
-        let guard = make_combatant(1, CombatSide::Player, 30, 500, 20);
-        let enemy = make_combatant(2, CombatSide::Enemy, 50, 500, 200);
+        let mut guard = make_combatant(1, CombatSide::Player, 30, 500, 20);
+        guard.atb_progress = 0.25;
+        let mut enemy = make_combatant(2, CombatSide::Enemy, 50, 500, 200);
+        enemy.ai_type = 1;
+        enemy.atb_progress = 1.0;
+        let mut catalog = CombatCatalog::default();
+        catalog.ai_configs.insert(
+            1,
+            AiConfigDefinition {
+                ai_type: 1,
+                mate_dead: 1.0,
+                enemy_dead: 1.0,
+                ..Default::default()
+            },
+        );
+        catalog.ai_properties.insert(
+            (1, EATS_NORMAL, EAES_NORMAL),
+            AiPropertyDefinition {
+                normal_atk_rate: 1.0,
+                for_the_dangerous: 1.0,
+                ..Default::default()
+            },
+        );
         let mut sim = BattleSimulation::from_combatants(
             Rc::new(GameplayCatalog::default()),
-            Rc::new(CombatCatalog::default()),
+            Rc::new(catalog),
             vec![hero, guard, enemy],
             BattleConfig {
                 automatic_entry: true,
@@ -4971,12 +5003,21 @@ mod tests {
                 ..Default::default()
             },
         );
-        sim.combatant_mut(2).unwrap().atb_progress = 1.0;
-        let events = sim
-            .execute_command(2, CombatCommand::Attack { target: 0 })
-            .unwrap();
-        assert!(events.is_empty());
+        let events = sim.tick(0.0);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::TurnReady { actor: 2 }))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::AttackPerformed { .. }))
+        );
         assert!(sim.has_pending_action());
+        assert_eq!(sim.combatant(2).unwrap().atb_progress, 0.0);
+        let guard_progress = sim.combatant(1).unwrap().atb_progress;
+        assert!(guard_progress > 0.25);
         assert_eq!(sim.combatant(1).unwrap().hp, 500);
 
         sim.config.favor = [0; 4];
@@ -4995,9 +5036,10 @@ mod tests {
         assert_eq!(sim.combatant(0).unwrap().hp, 49);
         assert_eq!(sim.combatant(1).unwrap().hp, 500);
         sim.combatant_mut(0).unwrap().atb_progress = 1.0;
-        assert_eq!(sim.combatant(2).unwrap().atb_progress, 1.0);
+        assert_eq!(sim.combatant(2).unwrap().atb_progress, 0.0);
         assert!(sim.tick(0.0).is_empty());
-        assert_eq!(sim.combatant(2).unwrap().atb_progress, 1.0);
+        assert_eq!(sim.combatant(2).unwrap().atb_progress, 0.0);
+        assert_eq!(sim.combatant(1).unwrap().atb_progress, guard_progress);
         let events = sim.tick(0.0);
         assert!(
             events

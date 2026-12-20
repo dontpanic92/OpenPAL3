@@ -11543,9 +11543,12 @@ protector as the **source**, not the recipient (`0x005645d2`,
 one-HP block (`0x005570aa` → `0x00557410`). A group-targeting
 protector uses its own targeting mode, so the strike visits the
 original target's team and the block skips the protector itself
-(`0x00556fa8..0x00557012`, `0x00557423`). Both binaries agree. Yaobow
-keeps the original ready actor for its rail bookkeeping; exact
-native rail reset ownership after this substitution remains unverified.
+(`0x00556fa8..0x00557012`, `0x00557423`). Both binaries agree. After
+dispatching the action, the role and monster readiness callbacks
+reset the original ready actor's bar (`0x0057b5c1..0x0057b5d2` and
+`0x0057b68b..0x0057b69e` call rail slot `+0xc`, `0x005293f0`).
+Yaobow consumes that gauge before the strike scan without consuming
+the substituted protector's gauge.
 
 The automatic attack is not a single synchronous damage call. Its
 constructor installs `QuickAttack` (`0x008469a0`); the start hook
