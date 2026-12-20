@@ -441,9 +441,10 @@ impl ActiveCast {
         self.latched
             && actor.is_none_or(|actor| {
                 !actor.lunge.as_ref().is_some_and(|lunge| {
-                    lunge
-                        .amf_owner
-                        .is_some_and(|owner| owner.cast == Some(self.id))
+                    lunge.phase == LungePhase::RunOut
+                        && lunge
+                            .amf_owner
+                            .is_some_and(|owner| owner.cast == Some(self.id))
                 }) && (actor.dead
                     || actor.fled
                     || !actor.last_clip.eq_ignore_ascii_case(&self.clip)
@@ -453,15 +454,7 @@ impl ActiveCast {
                             .combat_animation_finished()
                     }))
             })
-            && (0..5).all(|index| {
-                !effects.has_tag(
-                    &AmfEftSlot {
-                        action: self.id,
-                        index,
-                    }
-                    .tag(),
-                )
-            })
+            && !AmfEftSlot::any_registered(self.id, effects)
     }
 }
 
@@ -720,6 +713,10 @@ struct AmfEftSlot {
 impl AmfEftSlot {
     fn tag(self) -> String {
         format!("amf_ef{}_{}", self.index, self.action.0)
+    }
+
+    fn any_registered(action: EftActionId, effects: &EftCombatPlayer) -> bool {
+        (0..5).any(|index| effects.has_tag(&Self { action, index }.tag()))
     }
 }
 
@@ -2309,7 +2306,7 @@ impl CombatPresentation {
                                     actor_id,
                                     lunge.action_clip.clone(),
                                     Pal4ActorAnimationConfig::OneTime,
-                                    lunge.amf_owner.take(),
+                                    lunge.amf_owner,
                                 ));
                             }
                         }
@@ -2323,6 +2320,15 @@ impl CombatPresentation {
                         );
                         if lunge.phase_elapsed >= lunge.hold_duration
                             && !actor.amf_animation_playing()
+                            && lunge.amf_owner.is_none_or(|owner| {
+                                !AmfEftSlot::any_registered(owner.slots, &self.eft_player)
+                                    && owner.cast.is_none_or(|id| {
+                                        self.active_casts
+                                            .iter()
+                                            .find(|cast| cast.id == id)
+                                            .is_none_or(|cast| cast.latched)
+                                    })
+                            })
                         {
                             if lunge.instant || lunge.run_duration <= 0.001 {
                                 actor.turned_back = false;
@@ -3776,7 +3782,7 @@ impl CombatPresentation {
                     target_pos,
                     instant,
                     action_clip: action_clip.to_string(),
-                    amf_owner: None,
+                    amf_owner,
                     phase_elapsed: 0.0,
                     run_duration: 0.0,
                     hold_duration,
@@ -3870,6 +3876,7 @@ impl CombatPresentation {
             .actors
             .get_mut(&id)
             .and_then(|actor| actor.lunge.as_mut())
+            && lunge.phase == LungePhase::RunOut
         {
             lunge.amf_owner = None;
         }
@@ -6638,6 +6645,38 @@ mod tests {
             }
         }
         assert!(pres.eft_player.has_tag(&alternate_tag));
+        let lunge = pres.actors.get_mut(&0).unwrap().lunge.as_mut().unwrap();
+        lunge.phase_elapsed = lunge.hold_duration;
+        pres.play_actor_clip(0, "Z01", Pal4ActorAnimationConfig::Looping);
+        pres.update(0.0, false, &sim);
+        assert_eq!(
+            pres.actors[&0].lunge.as_ref().unwrap().phase,
+            LungePhase::ActionHold,
+            "a replaced clip cannot release an occupied action slot"
+        );
+        let unrelated = AmfEftSlot {
+            action: pres.amf_eft_owner(None).slots,
+            index: 1,
+        };
+        assert!(pres.dispatch_amf_eft(
+            unrelated,
+            AmfEftCue::Play {
+                effect_name: "H_TH04.2".into(),
+                bind: "hook_ef_pos".into(),
+                caster: 0,
+                action: None,
+            }
+        ));
+        let roots = pres.eft_player.active_count();
+        pres.eft_player.drain_tag(&alternate_tag);
+        assert_eq!(pres.eft_player.active_count(), roots);
+        pres.update(0.0, false, &sim);
+        assert_eq!(
+            pres.actors[&0].lunge.as_ref().unwrap().phase,
+            LungePhase::RunBack,
+            "a detached tail or another action's slot cannot hold run-back"
+        );
+        assert!(pres.eft_player.has_tag(&unrelated.tag()));
     }
 
     #[test]

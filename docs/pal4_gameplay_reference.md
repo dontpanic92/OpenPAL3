@@ -8820,6 +8820,11 @@ in the attached pass. The native base-action destructor (`0x00556030`)
 and task Stop virtual (`0x005566a0`) instead hard-stop all five handles.
 The task runner calls Stop after the completion predicate succeeds
 (`0x005ec114..0x005ec129`); changing the clip alone is not destruction.
+AttackActionTask uses the base five-slot completion predicate
+(`0x00846a0c` → `0x005566d0`). Yaobow retains the action owner through
+the melee hold so run-back also waits for those registrations. A
+stunt additionally waits for its cast latch; unrelated action slots
+and detached tails do not hold the return movement.
 
 The numbered attachment handler has two placement branches.
 `hook_ef_pos` copies the actor's current position and rotation
