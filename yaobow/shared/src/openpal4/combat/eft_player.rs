@@ -195,7 +195,7 @@ struct ActiveEftInstance {
     prepared: bool,
     particle_preroll_pending: bool,
     yaw_rad: f32,
-    root_orientation: Option<Mat44>,
+    root_orientation: Option<EftRootOrientation>,
     parent_scale: Vec3,
     age: f32,
     duration: f32,
@@ -262,6 +262,7 @@ pub(crate) enum EftCameraPlayback {
 pub(super) enum EftRootPlacement {
     Facing,
     Yaw(f32),
+    CameraRelative,
     Orientation {
         basis: Mat44,
         scale: f32,
@@ -287,6 +288,11 @@ pub(in crate::openpal4) fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
         rotation[2][column] = axis.z;
     }
     rotation
+}
+
+enum EftRootOrientation {
+    Fixed(Mat44),
+    Camera(Rc<Cell<Mat44>>),
 }
 
 #[derive(Clone, Default)]
@@ -950,6 +956,7 @@ pub struct EftCombatPlayer {
     shared_random: Option<Rc<crate::openpal4::random::Pal4CrtRandom>>,
     bias_random: Option<Rc<crate::openpal4::random::EftBiasRandom>>,
     pub active_camera: Option<EftCameraPose>,
+    camera_parent: Rc<Cell<Mat44>>,
     pending_camera_restore: Option<EftCameraPose>,
     next_camera_order: u64,
     pub(super) time_scale: f32,
@@ -979,6 +986,7 @@ impl Default for EftCombatPlayer {
             shared_random: None,
             bias_random: None,
             active_camera: None,
+            camera_parent: Rc::new(Cell::new(Mat44::new_identity())),
             pending_camera_restore: None,
             next_camera_order: 0,
             time_scale: 1.0,
@@ -1072,8 +1080,7 @@ impl EftCombatPlayer {
         true
     }
 
-    /// Plays a one-shot `.eft` script that never stalls ATB (`non_blocking = true`),
-    /// used for UI overlay sparkles such as `jdg.eft` (`pal4_dump.exe` `0x54cdfc`).
+    /// Plays a one-shot `.eft` script that never stalls ATB (`non_blocking = true`).
     pub fn play_non_blocking(
         &mut self,
         effect_name: &str,
@@ -1194,7 +1201,7 @@ impl EftCombatPlayer {
             return false;
         };
         instance.anchor_pos = frame.position();
-        instance.root_orientation = Some(*frame.matrix());
+        instance.root_orientation = Some(EftRootOrientation::Fixed(*frame.matrix()));
         true
     }
 
@@ -1630,6 +1637,7 @@ impl EftCombatPlayer {
         let dz = target_pos.z - anchor_pos.z;
         let yaw_rad = match placement {
             EftRootPlacement::Yaw(yaw) => yaw,
+            EftRootPlacement::CameraRelative => 0.0,
             _ if dx * dx + dz * dz > 1e-4 => dx.atan2(dz),
             _ => 0.0,
         };
@@ -1666,15 +1674,23 @@ impl EftCombatPlayer {
         if lifetime == EftLifetime::Owned {
             instance.duration = f32::INFINITY;
         }
+        let camera_relative = matches!(placement, EftRootPlacement::CameraRelative);
         match placement {
             EftRootPlacement::Socket { entity, .. } => {
                 instance.attachment_socket = Some((entity, Vec3::new(0.0, 1.0, 1.0)));
             }
-            EftRootPlacement::Orientation { basis, .. } => instance.root_orientation = Some(basis),
+            EftRootPlacement::Orientation { basis, .. } => {
+                instance.root_orientation = Some(EftRootOrientation::Fixed(basis));
+            }
             _ => {}
         }
         let frame = root_effect_frame(&instance);
         preroll_particles(&mut instance, &frame, &mut loader.crt_random().state());
+        // The immediate JDG caller parents the initialized root only after Start.
+        if camera_relative {
+            instance.root_orientation =
+                Some(EftRootOrientation::Camera(self.camera_parent.clone()));
+        }
         instance.poll_order = self.next_poll_order;
         self.next_poll_order += 1;
         self.active.push(instance);
@@ -2419,6 +2435,7 @@ impl EftCombatPlayer {
         let mut object_ticks = Vec::new();
         let mut attached_ticks = attached_ticks.into_iter().peekable();
         let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
+        let camera_parent = self.camera_parent.clone();
         let (active, live_amf_stop_tags, mut out) =
             self.frame_outputs(previous_camera, wobble_ticks, shared_state.as_deref_mut());
         for (inst_idx, inst) in active.iter().enumerate() {
@@ -2491,6 +2508,20 @@ impl EftCombatPlayer {
             }
         }
 
+        let frame_camera = (*out.active_camera)
+            .map(|mut pose| {
+                if pose.up.is_none() {
+                    let mut frame = Transform::new();
+                    frame.set_position(&pose.eye).look_at(&pose.look_at);
+                    pose.up = Some(transform_particle_vector(frame.matrix(), Vec3::UP));
+                }
+                pose
+            })
+            .or(out.previous_camera);
+        if let Some(pose) = frame_camera {
+            camera_parent.set(effect_camera_parent_frame(pose));
+        }
+
         // Standard particles tick in manager registration order, even without draw resources.
         let mut particles = Vec::new();
         let mut ticks = object_ticks.iter().peekable();
@@ -2505,16 +2536,6 @@ impl EftCombatPlayer {
             update_emitter(object, spec, &frame, dt, draining, out.task_random_seed);
         }
 
-        let frame_camera = (*out.active_camera)
-            .map(|mut pose| {
-                if pose.up.is_none() {
-                    let mut frame = Transform::new();
-                    frame.set_position(&pose.eye).look_at(&pose.look_at);
-                    pose.up = Some(transform_particle_vector(frame.matrix(), Vec3::UP));
-                }
-                pose
-            })
-            .or(out.previous_camera);
         for (inst_idx, _) in object_ticks {
             update_instance_objects(
                 &mut active[inst_idx],
@@ -2990,10 +3011,9 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
     if !inst.prepared || inst.drain.is_some() {
         return 0.0;
     }
-    let detached_frame = inst
-        .attachment_socket
-        .as_ref()
-        .map(|_| root_effect_frame(inst));
+    let detached_frame = (inst.attachment_socket.is_some()
+        || matches!(inst.root_orientation, Some(EftRootOrientation::Camera(_))))
+    .then(|| root_effect_frame(inst));
     inst.attachment_socket = None;
     let mut duration = 0.0_f32;
     let mut alpha_rates = Vec::with_capacity(inst.objects.len());
@@ -3173,18 +3193,37 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
             .map_or_else(Transform::new, |socket| socket.world_transform());
         return place_socket_effect_frame(frame, offset, &inst.parent_scale);
     }
-    let mut frame = inst.root_orientation.map_or_else(
-        || {
+    let mut frame = match &inst.root_orientation {
+        Some(EftRootOrientation::Fixed(basis)) => Transform::from_matrix(*basis),
+        Some(EftRootOrientation::Camera(parent)) => {
+            return *Transform::from_matrix(parent.get())
+                .translate_local(&inst.anchor_pos)
+                .scale_local(&inst.parent_scale)
+                .matrix();
+        }
+        None => {
             let mut frame = Transform::new();
             frame.rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad);
             frame
-        },
-        Transform::from_matrix,
-    );
+        }
+    };
     frame
         .set_position(&inst.anchor_pos)
         .scale_local(&inst.parent_scale);
     *frame.matrix()
+}
+
+fn effect_camera_parent_frame(pose: EftCameraPose) -> Mat44 {
+    let forward = Vec3::normalized(&Vec3::sub(&pose.look_at, &pose.eye));
+    let right = Vec3::normalized(&Vec3::cross(&pose.up.unwrap_or(Vec3::UP), &forward));
+    let up = Vec3::cross(&forward, &right);
+    let mut frame = Mat44::new_identity();
+    for (column, axis) in [right, up, forward, pose.eye].into_iter().enumerate() {
+        frame[0][column] = axis.x;
+        frame[1][column] = axis.y;
+        frame[2][column] = axis.z;
+    }
+    frame
 }
 
 fn place_socket_effect_frame(mut frame: Transform, offset: &Vec3, scale: &Vec3) -> Mat44 {
@@ -9181,7 +9220,7 @@ mod tests {
                 root.attachment_socket = Some((Some(socket), Vec3::new_zeros()));
                 (Vec3::new(0.0, 0.0, 1.0), Vec3::EAST)
             } else {
-                root.root_orientation = Some(*tilt.matrix());
+                root.root_orientation = Some(EftRootOrientation::Fixed(*tilt.matrix()));
                 (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))
             };
             player.update(0.0);
@@ -16564,6 +16603,60 @@ mod tests {
         player.update(0.0);
         assert_eq!(*random.state(), expected);
         assert!(Vec3::sub(&player.collect_sprites()[0].world_pos, &pos).norm() < 1e-5);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn jdg_particles_follow_the_live_camera_after_startup() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let assets = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/effect/Effect",
+            mini_fs::LocalFs::new(&assets.join("gamedata/effect/Effect")),
+        ));
+        loader.crt_random().set_seed_override(Some(1));
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::default();
+        let local = Vec3::new(-108.767_31, 78.726_814, 300.1);
+        assert!(player.play_non_blocking_placed(
+            "jdg",
+            local,
+            local,
+            EftRootPlacement::CameraRelative,
+            &scene,
+            &loader,
+        ));
+        assert!(!player.has_blocking_effect());
+        let pose = EftCameraPose {
+            eye: Vec3::new(0.0, 0.0, 0.0),
+            look_at: Vec3::new(0.0, 0.0, 1.0),
+            up: Some(Vec3::UP),
+        };
+        player.update_with_camera(0.1, Vec3::EAST, Vec3::UP, Some(pose));
+        let before = player.collect_sprites();
+        assert!(
+            !before.is_empty(),
+            "the stock effect must publish visible particles"
+        );
+        let moved = EftCameraPose {
+            eye: Vec3::new(20.0, 10.0, 30.0),
+            look_at: Vec3::new(21.0, 10.0, 30.0),
+            ..pose
+        };
+        player.update_with_camera(0.0, Vec3::EAST, Vec3::UP, Some(moved));
+        let after = player.collect_sprites();
+        for old in before {
+            let Vec3 { x, y, z } = old.world_pos;
+            let expected = Vec3::new(20.0 + z, 10.0 + y, 30.0 - x);
+            assert!(
+                after
+                    .iter()
+                    .any(|new| (Vec3::sub(&new.world_pos, &expected)).norm() < 0.001),
+                "camera-relative sample missing at {expected:?}"
+            );
+        }
     }
 
     #[test]

@@ -1608,21 +1608,13 @@ impl CombatPresentation {
                     // An ATB tick can contain several turns in one event batch.
                     last_eft_action = None;
                     last_action_hit_delay = 0.0;
-                    // Original PAL4 `StaticActionSequence` (`pal4_dump.exe` `0x54cd8d..0x54cdfc`):
-                    // unprojects virtual 800x600 UI point `(750.0, 110.0)` at depth `300.1`
-                    // and plays one-shot non-blocking `jdg.eft`.
-                    let world_pos = unproject_screen_point(
-                        self.cam_pos,
-                        self.cam_target,
-                        ATB_READY_EFT_NORM_X,
-                        ATB_READY_EFT_NORM_Y,
-                        ATB_READY_EFT_DEPTH,
-                        4.0 / 3.0,
-                    );
-                    let _ = self.eft_player.play_non_blocking(
+                    let camera_pos =
+                        atb_ready_camera_position(self.camera_projection_scale(4.0 / 3.0).0);
+                    let _ = self.eft_player.play_non_blocking_placed(
                         "jdg",
-                        world_pos,
-                        self.cam_pos,
+                        camera_pos,
+                        camera_pos,
+                        EftRootPlacement::CameraRelative,
                         &self.scene,
                         &self.loader,
                     );
@@ -6142,33 +6134,13 @@ const ATB_READY_EFT_NORM_X: f32 = 750.0 / 800.0;
 const ATB_READY_EFT_NORM_Y: f32 = 110.0 / 600.0;
 const ATB_READY_EFT_DEPTH: f32 = 300.1;
 
-/// Inverse of `project_world_to_norm_aspect`: unprojects normalized screen
-/// coordinates `(norm_x, norm_y)` (`0..1`) at camera-forward `depth` into world space.
-fn unproject_screen_point(
-    eye: Vec3,
-    target: Vec3,
-    norm_x: f32,
-    norm_y: f32,
-    depth: f32,
-    aspect: f32,
-) -> Vec3 {
-    let forward = normalize3(Vec3::new(
-        target.x - eye.x,
-        target.y - eye.y,
-        target.z - eye.z,
-    ));
-    let right = normalize3(cross3(forward, Vec3::UP));
-    let up = cross3(right, forward);
-    let tan_half_fov = (45.0_f32 * 0.5).to_radians().tan();
-    let aspect = aspect.max(0.1);
-    let ndc_x = (norm_x - 0.5) * 2.0;
-    let ndc_y = (0.5 - norm_y) * 2.0;
-    let x = ndc_x * depth * tan_half_fov * aspect;
-    let y = ndc_y * depth * tan_half_fov;
+fn atb_ready_camera_position(horizontal_projection_scale: f32) -> Vec3 {
+    // The native helper uses the horizontal view window for both axes.
+    let span = 2.0 * f64::from(ATB_READY_EFT_DEPTH) / f64::from(horizontal_projection_scale);
     Vec3::new(
-        eye.x + forward.x * depth + right.x * x + up.x * y,
-        eye.y + forward.y * depth + right.y * x + up.y * y,
-        eye.z + forward.z * depth + right.z * x + up.z * y,
+        ((0.5 - f64::from(ATB_READY_EFT_NORM_X)) * span) as f32,
+        ((0.5 - f64::from(ATB_READY_EFT_NORM_Y)) * span) as f32,
+        ATB_READY_EFT_DEPTH,
     )
 }
 
@@ -11229,34 +11201,11 @@ mod tests {
     }
 
     #[test]
-    fn unproject_atb_ready_sparkle_matches_screen_projection() {
-        let eye = Vec3::new(0.0, 180.0, -360.0);
-        let target = Vec3::new(0.0, 60.0, 0.0);
-        let aspect = 4.0 / 3.0;
-        let world = unproject_screen_point(
-            eye,
-            target,
-            ATB_READY_EFT_NORM_X,
-            ATB_READY_EFT_NORM_Y,
-            ATB_READY_EFT_DEPTH,
-            aspect,
-        );
-        // Re-project through the same camera basis and verify round-trip accuracy.
-        let forward = normalize3(Vec3::new(
-            target.x - eye.x,
-            target.y - eye.y,
-            target.z - eye.z,
-        ));
-        let right = normalize3(cross3(forward, Vec3::UP));
-        let up = cross3(right, forward);
-        let rel = Vec3::new(world.x - eye.x, world.y - eye.y, world.z - eye.z);
-        let z = dot3(rel, forward);
-        let tan_half_fov = (45.0_f32 * 0.5).to_radians().tan();
-        let proj_x = 0.5 + (dot3(rel, right) / (z * tan_half_fov * aspect)) * 0.5;
-        let proj_y = 0.5 - (dot3(rel, up) / (z * tan_half_fov)) * 0.5;
-        assert!((z - ATB_READY_EFT_DEPTH).abs() < 1e-3);
-        assert!((proj_x - ATB_READY_EFT_NORM_X).abs() < 1e-4);
-        assert!((proj_y - ATB_READY_EFT_NORM_Y).abs() < 1e-4);
+    fn atb_ready_sparkle_uses_native_camera_coordinates() {
+        let camera_pos = atb_ready_camera_position(1.0 / (std::f32::consts::FRAC_PI_8).tan());
+        assert!((camera_pos.x + 108.767_31).abs() < 0.00002);
+        assert!((camera_pos.y - 78.726_814).abs() < 0.00002);
+        assert_eq!(camera_pos.z, 300.1);
     }
 
     #[test]

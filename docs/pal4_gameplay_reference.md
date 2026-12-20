@@ -14361,6 +14361,20 @@ object bindings (including repeated references and embedded effects)
 gives 548 task-bound occurrences. Broader battle/field CRT
 interleaving and live original-game comparison remain unverified.
 
+The ATB-ready `jdg` effect uses a different placement path. Its caller
+unprojects `(750,110)` at depth `300.1` into **camera coordinates**
+(`0x0054cd8d..0x0054cdfc`, `0x005e8d70`) and starts the root with that
+translation. Only afterward does it attach the frame to `CombatCamera`
+(`0x0054ce16..0x0054ce32`). Both original unprojection routines returned
+`[-108.76731, 78.726814, 300.1]` for an 800×600 raster and horizontal
+view window `tan(22.5°)`; the helper uses that horizontal window for
+both axes. The shipped effect has a two-second warm-up and uses inherited
+particle frames. Yaobow now warms the detached root before enabling its
+camera parent, then composes the root with the live camera rather than
+turning and pinning the effect at a world position. The asset regression
+rotates and translates the camera and checks that existing particles
+follow it.
+
 ### Combat MT and CRT are independent native random domains
 
 Tracing actual hit rolls (`0x57cc00`) and initial ATB
