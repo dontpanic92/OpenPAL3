@@ -29,6 +29,7 @@ use crate::scripting::angelscript::ScriptModule;
 
 use super::{
     asset_loader::{self, AssetLoader},
+    camera_collision::CameraCollision,
     comdef::{
         IPal4ActorAnimationController, IPal4ActorController, IPal4GameContext,
         IPal4ObjectComponent, IPal4ScriptFactory,
@@ -535,6 +536,7 @@ pub struct Pal4SceneLoader {
     // Accumulated state. `Option<T>` slots are populated by the
     // stage that produces them and consumed by the finaliser.
     scene: Option<ComRc<IScene>>,
+    camera_collision: CameraCollision,
     players: Option<[ComRc<IEntity>; 4]>,
     events: Vec<EvfEvent>,
     game_context: Option<ComRc<IPal4GameContext>>,
@@ -576,6 +578,7 @@ impl Pal4SceneLoader {
             actor_controller_factory,
             next_stage: 0,
             scene: None,
+            camera_collision: CameraCollision::default(),
             players: None,
             events: Vec::new(),
             game_context: None,
@@ -693,9 +696,13 @@ impl Pal4SceneLoader {
     }
 
     fn stage_bsp(&mut self) -> anyhow::Result<()> {
-        let (scene, bsp_entity) = self
-            .asset_loader
-            .load_scene(&self.scene_name, &self.block_name)?;
+        let (scene, bsp_entity) = self.asset_loader.load_scene(
+            &self.scene_name,
+            &self.block_name,
+            self.actor_controller_factory
+                .is_some()
+                .then_some(&mut self.camera_collision),
+        )?;
         bsp_entity.add_tag(TAG_BSP);
         self.scene = Some(scene);
         Ok(())
@@ -878,6 +885,19 @@ impl Pal4SceneLoader {
         let game_context = Pal4GameContext::create(scene.clone());
         let game = game_context.inner::<Pal4GameContext>();
         for (i, event) in events.events.iter().enumerate() {
+            if self.actor_controller_factory.is_some() {
+                let result = event.camera_occluder().and_then(|mesh| {
+                    mesh.map_or(Ok(()), |mesh| self.camera_collision.add_occluder(mesh))
+                });
+                if let Err(error) = result {
+                    log::warn!(
+                        "PAL4 camera EVF {}/{}, {}: {error:#}",
+                        self.scene_name,
+                        self.data_block_for_evf(),
+                        event.name.to_string().unwrap_or_else(|_| format!("#{i}")),
+                    );
+                }
+            }
             let trigger = event
                 .vertices
                 .iter()
@@ -915,14 +935,11 @@ impl Pal4SceneLoader {
             log::warn!("PAL4 party movement requires positive actor diameters: {diameters:?}");
         }
         game.set_player_diameters(diameters);
+        game.set_camera_collision(std::mem::take(&mut self.camera_collision));
 
         let actor_controller = if self.actor_controller_factory.is_some() {
             let input_service = InputService::create(self.input.clone());
             let camera_ctrl = wrap_scene_camera(scene.clone());
-            let ray_caster_wrapped = scene
-                .collision_world()
-                .inner::<CollisionWorldComponent>()
-                .floor_ray_caster();
             let anims: [ComRc<IPal4ActorAnimationController>; 4] = std::array::from_fn(|i| {
                 players[i]
                     .get_component(IPal4ActorAnimationController::uuid())
@@ -935,7 +952,6 @@ impl Pal4SceneLoader {
                 players.clone(),
                 anims,
                 camera_ctrl.clone(),
-                ray_caster_wrapped.clone(),
             );
             let component = controller
                 .query_interface::<radiance::comdef::IComponent>()

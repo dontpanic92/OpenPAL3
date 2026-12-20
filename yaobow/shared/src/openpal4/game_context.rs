@@ -15,6 +15,7 @@ use radiance::math::Vec3;
 use radiance::scene::ISceneExt;
 use radiance::utils::ray_casting::RayCaster;
 
+use super::camera_collision::{CameraAxes, CameraCollision, FollowCameraCollision};
 use super::comdef::{IPal4GameContext, IPal4GameContextImpl};
 use super::platforms::{GROUND_HANDOFF_HEIGHT, PlatformRide, ground_hit};
 
@@ -32,6 +33,9 @@ pub struct Pal4GameContext {
     wall_bypass: RefCell<RayCaster>,
     wall_bypass_contacts: RefCell<Vec<bool>>,
     ignore_static_walls: Cell<bool>,
+    camera_collision: RefCell<CameraCollision>,
+    follow_camera_collision: RefCell<FollowCameraCollision>,
+    camera_tick_delta: Cell<Option<f32>>,
 }
 
 ComObject_Pal4GameContext!(super::Pal4GameContext);
@@ -47,7 +51,43 @@ impl Pal4GameContext {
             wall_bypass: RefCell::new(RayCaster::new()),
             wall_bypass_contacts: RefCell::new(Vec::new()),
             ignore_static_walls: Cell::new(false),
+            camera_collision: RefCell::new(CameraCollision::default()),
+            follow_camera_collision: RefCell::new(FollowCameraCollision::default()),
+            camera_tick_delta: Cell::new(None),
         })
+    }
+
+    pub(super) fn set_camera_collision(&self, collision: CameraCollision) {
+        self.camera_collision.replace(collision);
+    }
+
+    pub(super) fn set_camera_tick_delta(&self, dt: f32) {
+        self.camera_tick_delta.set(Some(dt));
+    }
+
+    pub(super) fn camera_tick_delta(&self, fallback: f32) -> f32 {
+        self.camera_tick_delta.get().unwrap_or(fallback)
+    }
+
+    pub(super) fn follow_camera_radius(&self, axes: &CameraAxes, desired: f32, dt: f32) -> f32 {
+        let (revision, enabled) = self
+            .session
+            .borrow()
+            .upgrade()
+            .map_or((0, true), |session| {
+                let session = session.borrow();
+                (
+                    session.camera_pose_revision(),
+                    session.camera_collide_enabled(),
+                )
+            });
+        self.follow_camera_collision.borrow_mut().update(
+            &self.camera_collision.borrow(),
+            axes,
+            (revision, desired),
+            enabled,
+            dt,
+        )
     }
 
     pub(super) fn set_player_diameters(&self, diameters: [f32; 4]) {

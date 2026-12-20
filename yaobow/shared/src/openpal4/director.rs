@@ -842,6 +842,21 @@ impl IDirectorImpl for OpenPAL4Director {
         let (advance, effective_dt) = self.compute_effective_dt(delta_sec);
         #[cfg(not(feature = "agent"))]
         let (advance, effective_dt) = (true, delta_sec);
+        // Scene components still get a render tick when the story clock is paused.
+        // Follow-camera recovery uses the same step clock as authored camera runs.
+        {
+            let vm = self.vm.borrow();
+            let context = vm.vm_context();
+            if let Some(game) = context.scene.borrow().game_context.as_ref() {
+                let dt = if advance && !context.camera_running() {
+                    effective_dt
+                } else {
+                    0.
+                };
+                game.inner::<super::game_context::Pal4GameContext>()
+                    .set_camera_tick_delta(dt);
+            }
+        }
         {
             let session = self.vm.borrow().vm_context.session_handle();
             let mut session = session.borrow_mut();
@@ -1057,6 +1072,17 @@ impl IDirectorImpl for OpenPAL4Director {
                 vm.execute(effective_dt);
             }
         });
+
+        {
+            let vm = self.vm.borrow();
+            let context = vm.vm_context();
+            if context.camera_running()
+                && let Some(game) = context.scene.borrow().game_context.as_ref()
+            {
+                game.inner::<super::game_context::Pal4GameContext>()
+                    .set_camera_tick_delta(0.);
+            }
+        }
 
         // Reply to any deferred `fire_trigger { wait_until_idle }`
         // calls now that the VM has had its tick this frame. Done

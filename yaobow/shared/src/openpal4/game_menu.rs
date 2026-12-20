@@ -1611,7 +1611,7 @@ impl super::comdef::IPal4ScriptFactoryImpl for Pal4NativeFactory {
         a2: ComRc<super::comdef::IPal4ActorAnimationController>,
         a3: ComRc<super::comdef::IPal4ActorAnimationController>,
         camera: ComRc<radiance::comdef::ICameraControl>,
-        ray: ComRc<radiance::comdef::IRayCaster>,
+        _ray: ComRc<radiance::comdef::IRayCaster>,
     ) -> ComRc<super::comdef::IPal4ActorController> {
         super::party_controller::Pal4PartyController::create(
             game,
@@ -1619,7 +1619,6 @@ impl super::comdef::IPal4ScriptFactoryImpl for Pal4NativeFactory {
             [e0, e1, e2, e3],
             [a0, a1, a2, a3],
             camera,
-            ray,
         )
     }
 

@@ -1,0 +1,395 @@
+use anyhow::{Context, ensure};
+use fileformats::{pal4::evf::EvfCameraOccluder, rwbs::sector::Sector};
+use radiance::math::{Mat44, Vec3};
+
+const PROBE_OFFSET: f32 = 14.96;
+const PRIMARY_MIN: f32 = 19.;
+const RECOVERY_MIN: f32 = 5.;
+const RECOVERY_RATE: f32 = 106.9;
+const BOX_EPSILON: f32 = 0.005;
+
+#[derive(Default)]
+pub(super) struct CameraCollision {
+    meshes: Vec<CameraMesh>,
+}
+
+struct CameraMesh {
+    min: Vec3,
+    max: Vec3,
+    vertices: Vec<Vec3>,
+    indices: Vec<[u16; 3]>,
+    front_only: bool,
+}
+
+impl CameraCollision {
+    pub fn add_bsp(&mut self, sector: &Sector) -> anyhow::Result<()> {
+        match sector {
+            Sector::PlaneSector(plane) => {
+                self.add_bsp(&plane.left_child)?;
+                self.add_bsp(&plane.right_child)
+            }
+            Sector::AtomicSector(atomic) => {
+                let Some(triangles) = atomic.collision_triangles()? else {
+                    return Ok(());
+                };
+                self.add_mesh(
+                    atomic
+                        .vertices
+                        .iter()
+                        .map(|v| Vec3::new(v.x, v.y, v.z))
+                        .collect(),
+                    triangles,
+                    true,
+                )
+            }
+        }
+    }
+
+    pub fn add_occluder(&mut self, mesh: EvfCameraOccluder) -> anyhow::Result<()> {
+        let mut matrix = Mat44::new_identity();
+        let mut frame_index = mesh.frame;
+        for _ in 0..mesh.frames.len() {
+            let frame = mesh
+                .frames
+                .get(frame_index)
+                .context("invalid EVF frame parent")?;
+            matrix = Mat44::multiplied(&crate::loaders::dff::frame_transform(frame), &matrix);
+            if frame.parent == -1 {
+                let vertices = mesh
+                    .geometry
+                    .morph_targets
+                    .first()
+                    .and_then(|target| target.vertices.as_ref())
+                    .context("missing EVF camera vertices")?;
+                return self.add_mesh(
+                    vertices
+                        .iter()
+                        .map(|v| Vec3::crossed_mat(&Vec3::new(v.x, v.y, v.z), &matrix))
+                        .collect(),
+                    mesh.geometry.triangles.iter().map(|t| t.index).collect(),
+                    false,
+                );
+            }
+            frame_index = usize::try_from(frame.parent).context("invalid EVF frame parent")?;
+        }
+        anyhow::bail!("cyclic EVF frame hierarchy");
+    }
+
+    fn add_mesh(
+        &mut self,
+        vertices: Vec<Vec3>,
+        indices: Vec<[u16; 3]>,
+        front_only: bool,
+    ) -> anyhow::Result<()> {
+        if indices.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            indices
+                .iter()
+                .flatten()
+                .all(|&index| usize::from(index) < vertices.len()),
+            "invalid camera triangle index"
+        );
+        let mut min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for v in &vertices {
+            ensure!(
+                [v.x, v.y, v.z].into_iter().all(f32::is_finite),
+                "invalid camera vertex"
+            );
+            min = Vec3::new(min.x.min(v.x), min.y.min(v.y), min.z.min(v.z));
+            max = Vec3::new(max.x.max(v.x), max.y.max(v.y), max.z.max(v.z));
+        }
+        self.meshes.push(CameraMesh {
+            min,
+            max,
+            vertices,
+            indices,
+            front_only,
+        });
+        Ok(())
+    }
+
+    fn cast(&self, origin: Vec3, away: Vec3, limit: f32) -> Option<f32> {
+        let mut nearest = None;
+        for sector in &self.meshes {
+            let bound = nearest.unwrap_or(limit);
+            if sector.intersects(origin, away, bound)
+                && let Some(hit) = sector.cast(origin, away, limit, bound)
+            {
+                nearest = Some(hit);
+            }
+        }
+        nearest
+    }
+}
+
+impl CameraMesh {
+    fn cast(&self, origin: Vec3, away: Vec3, limit: f32, bound: f32) -> Option<f32> {
+        let delta = Vec3::scalar_mul(limit, &away);
+        self.indices
+            .iter()
+            .filter_map(|indices| {
+                let [a, b, c] = indices.map(|index| self.vertices[usize::from(index)]);
+                let ab = Vec3::sub(&b, &a);
+                let ac = Vec3::sub(&c, &a);
+                let cross = Vec3::cross(&delta, &ac);
+                let det = Vec3::dot(&ab, &cross);
+                if det.abs() <= 1e-8 || (self.front_only && det < 0.) {
+                    return None;
+                }
+                let from_a = Vec3::sub(&origin, &a);
+                let u = Vec3::dot(&from_a, &cross) / det;
+                const EDGE_EPSILON: f32 = 1e-5;
+                if !(-EDGE_EPSILON..=1. + EDGE_EPSILON).contains(&u) {
+                    return None;
+                }
+                let cross = Vec3::cross(&from_a, &ab);
+                let v = Vec3::dot(&delta, &cross) / det;
+                let fraction = Vec3::dot(&ac, &cross) / det;
+                let distance = fraction * limit;
+                (v >= -EDGE_EPSILON
+                    && u + v <= 1. + EDGE_EPSILON
+                    && fraction >= -EDGE_EPSILON
+                    && distance <= bound + EDGE_EPSILON * limit)
+                    .then(|| distance.clamp(0., bound))
+            })
+            .min_by(f32::total_cmp)
+    }
+
+    fn intersects(&self, origin: Vec3, away: Vec3, mut end: f32) -> bool {
+        let mut start = 0.0f32;
+        for (origin, dir, min, max) in [
+            (origin.x, away.x, self.min.x, self.max.x),
+            (origin.y, away.y, self.min.y, self.max.y),
+            (origin.z, away.z, self.min.z, self.max.z),
+        ] {
+            if dir == 0. {
+                if origin < min || origin > max {
+                    return false;
+                }
+            } else {
+                let a = (min - origin) / dir;
+                let b = (max - origin) / dir;
+                start = start.max(a.min(b));
+                end = end.min(a.max(b));
+                if start > end {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Hit {
+    point: Vec3,
+    radius: f32,
+}
+
+#[derive(Default)]
+pub(super) struct FollowCameraCollision {
+    orbit: Option<(u64, f32)>,
+    radius: f32,
+    hit: Option<Hit>,
+}
+
+pub(super) struct CameraAxes {
+    pub target: Vec3,
+    pub away: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+}
+
+impl FollowCameraCollision {
+    pub fn update(
+        &mut self,
+        geometry: &CameraCollision,
+        axes: &CameraAxes,
+        orbit: (u64, f32),
+        enabled: bool,
+        dt: f32,
+    ) -> f32 {
+        let desired = orbit.1;
+        if self.orbit != Some(orbit) {
+            self.orbit = Some(orbit);
+            self.radius = desired;
+            self.hit = None;
+        }
+
+        let old_radius = self.radius;
+        if !enabled {
+            return old_radius;
+        }
+        let recovering = old_radius < desired;
+        let trial = if recovering {
+            (old_radius + RECOVERY_RATE * dt).min(desired)
+        } else {
+            desired
+        };
+        let mut primary = None;
+        let mut nearest = trial;
+        for axis in [
+            axes.up,
+            Vec3::scalar_mul(-1., &axes.up),
+            axes.right,
+            Vec3::scalar_mul(-1., &axes.right),
+        ] {
+            let start = Vec3::add(&axes.target, &Vec3::scalar_mul(PROBE_OFFSET, &axis));
+            if let Some(distance) = geometry.cast(start, axes.away, trial)
+                && (primary.is_none() || distance < nearest)
+            {
+                nearest = distance;
+                primary = Some(Vec3::add(&start, &Vec3::scalar_mul(distance, &axes.away)));
+            }
+        }
+        if let Some(point) = primary {
+            let radius = Vec3::sub(&point, &axes.target).norm().max(PRIMARY_MIN);
+            self.hit = Some(Hit { point, radius });
+            self.radius = radius.min(desired);
+        } else if recovering {
+            self.radius = self
+                .hit
+                .filter(|hit| {
+                    let local = Vec3::sub(&hit.point, &axes.target);
+                    let axial = Vec3::dot(&local, &axes.away);
+                    Vec3::dot(&local, &axes.right).abs() <= PROBE_OFFSET + BOX_EPSILON
+                        && Vec3::dot(&local, &axes.up).abs() <= PROBE_OFFSET + BOX_EPSILON
+                        && axial >= -BOX_EPSILON
+                        && axial <= old_radius + BOX_EPSILON
+                })
+                .map_or(trial, |hit| hit.radius);
+        }
+        if recovering {
+            self.radius = self.radius.max(RECOVERY_MIN);
+            self.radius
+        } else {
+            // The full-radius branch records the hit but doesn't rebuild the pose.
+            old_radius
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_camera_world_collision_geometry() {
+        use std::io::Cursor;
+
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::evf::EvfFile};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        for (scene, block, sectors) in [("M17", "2", 9), ("Q01", "Q01", 31), ("Q05", "Q05", 87)] {
+            let path = format!("/gamedata/PALWorld/{scene}/{block}/{block}.bsp");
+            let bytes = vfs.read_to_end(&path).unwrap();
+            let worlds = fileformats::rwbs::read_bsp(&bytes).unwrap();
+            let mut collision = CameraCollision::default();
+            collision.add_bsp(&worlds[0].sector).unwrap();
+            assert_eq!(collision.meshes.len(), sectors, "{path}");
+        }
+
+        let bytes = vfs
+            .read_to_end("/gamedata/scenedata/Q05/Q05/Q05.evf")
+            .unwrap();
+        let events = EvfFile::read(&mut Cursor::new(bytes)).unwrap();
+        let mut occluders = CameraCollision::default();
+        for event in events.events {
+            if let Some(mesh) = event.camera_occluder().unwrap() {
+                occluders.add_occluder(mesh).unwrap();
+            }
+        }
+        assert_eq!(occluders.meshes.len(), 10);
+        let panel = &occluders.meshes[0];
+        let [a, b, c] = panel.indices[0].map(|index| panel.vertices[usize::from(index)]);
+        let center = Vec3::scalar_mul(1. / 3., &Vec3::add(&Vec3::add(&a, &b), &c));
+        let normal = Vec3::normalized(&Vec3::cross(&Vec3::sub(&b, &a), &Vec3::sub(&c, &a)));
+        let origin = Vec3::sub(&center, &Vec3::scalar_mul(10., &normal));
+        assert!((occluders.cast(origin, normal, 20.).unwrap() - 10.).abs() < 0.01);
+    }
+
+    #[test]
+    fn bsp_triangles_reject_backfaces_without_changing_clump_sidedness() {
+        let mut obstacle = panel(Vec3::new(0., 0., 40.));
+        let from = Vec3::new_zeros();
+        assert_eq!(obstacle.cast(from, Vec3::BACK, 100.), Some(40.));
+        obstacle.meshes[0].front_only = true;
+        assert_eq!(obstacle.cast(from, Vec3::BACK, 100.), None);
+        let hit = obstacle
+            .cast(Vec3::new(0., 0., 100.), Vec3::FRONT, 100.)
+            .unwrap();
+        assert!((hit - 60.).abs() < 0.001);
+    }
+
+    fn panel(center: Vec3) -> CameraCollision {
+        let mut world = CameraCollision::default();
+        world
+            .add_mesh(
+                [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)]
+                    .map(|(x, y)| Vec3::new(center.x + x, center.y + y, center.z))
+                    .to_vec(),
+                vec![[0, 1, 2], [0, 2, 3]],
+                false,
+            )
+            .unwrap();
+        world
+    }
+
+    fn axes() -> CameraAxes {
+        CameraAxes {
+            target: Vec3::new_zeros(),
+            away: Vec3::BACK,
+            right: Vec3::EAST,
+            up: Vec3::UP,
+        }
+    }
+
+    #[test]
+    fn offset_hit_is_delayed_one_update_and_recovery_is_rate_limited() {
+        let mut state = FollowCameraCollision::default();
+        let mut axes = axes();
+        let obstacle = panel(Vec3::new(0., PROBE_OFFSET, 40.));
+        assert_eq!(obstacle.cast(axes.target, axes.away, 100.), None);
+        assert_eq!(
+            obstacle.cast(Vec3::new(0., PROBE_OFFSET, 0.), axes.away, 39.),
+            None
+        );
+        assert_eq!(state.update(&obstacle, &axes, (0, 100.), true, 0.1), 100.);
+        let shortened = 40f32.hypot(PROBE_OFFSET);
+        assert!((state.update(&obstacle, &axes, (0, 100.), true, 0.1) - shortened).abs() < 0.001);
+        axes.target.x = 2.; // The old hit is inside the box despite all four probe misses.
+        assert!((state.update(&obstacle, &axes, (0, 100.), true, 0.1) - shortened).abs() < 0.001);
+        axes.target.x = 20.;
+        assert!(
+            (state.update(&obstacle, &axes, (0, 100.), true, 0.1) - shortened - 10.69).abs()
+                < 0.001
+        );
+        assert_eq!(state.update(&obstacle, &axes, (0, 100.), true, 1.), 100.);
+    }
+
+    #[test]
+    fn closest_probe_wins_and_explicit_reset_discards_collision_radius() {
+        let mut state = FollowCameraCollision::default();
+        let axes = axes();
+        let mut obstacles = panel(Vec3::new(0., PROBE_OFFSET, 40.));
+        obstacles
+            .meshes
+            .extend(panel(Vec3::new(-PROBE_OFFSET, 0., 2.)).meshes);
+        assert_eq!(state.update(&obstacles, &axes, (0, 100.), true, 0.1), 100.);
+        assert_eq!(
+            state.update(&obstacles, &axes, (0, 100.), true, 0.1),
+            PRIMARY_MIN
+        );
+        assert_eq!(
+            state.update(&obstacles, &axes, (0, 100.), false, 0.1),
+            PRIMARY_MIN
+        );
+        assert_eq!(state.update(&obstacles, &axes, (1, 100.), false, 0.1), 100.);
+    }
+}

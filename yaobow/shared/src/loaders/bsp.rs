@@ -20,19 +20,18 @@ pub fn create_entity_from_bsp_model<P: AsRef<Path>>(
     name: String,
     config: &DffLoaderConfig,
 ) -> anyhow::Result<ComRc<IEntity>> {
-    let entity = CoreEntity::create(name, true);
-    load_bsp_model(entity.clone(), component_factory, vfs, path, config)?;
-
-    Ok(entity)
+    create_entity_from_bsp_model_with_sector(component_factory, vfs, path, name, config, |_| {})
 }
 
-fn load_bsp_model<P: AsRef<Path>>(
-    entity: ComRc<IEntity>,
+pub(crate) fn create_entity_from_bsp_model_with_sector<P: AsRef<Path>>(
     component_factory: &Rc<dyn ComponentFactory>,
     vfs: &MiniFs,
     path: P,
+    name: String,
     config: &DffLoaderConfig,
-) -> anyhow::Result<()> {
+    visit: impl FnOnce(&Sector),
+) -> anyhow::Result<ComRc<IEntity>> {
+    let entity = CoreEntity::create(name, true);
     let mut data = vec![];
     vfs.open(&path)
         .with_context(|| format!("opening BSP {}", path.as_ref().display()))?
@@ -40,18 +39,19 @@ fn load_bsp_model<P: AsRef<Path>>(
         .with_context(|| format!("reading BSP {}", path.as_ref().display()))?;
     let chunks =
         read_bsp(&data).with_context(|| format!("parsing BSP {}", path.as_ref().display()))?;
-    if !chunks.is_empty() {
+    if let Some(world) = chunks.first() {
+        visit(&world.sector);
         create_geometries(
-            entity,
+            entity.clone(),
             component_factory,
-            &chunks[0].sector,
-            &chunks[0].materials,
+            &world.sector,
+            &world.materials,
             vfs,
             path,
             config,
         );
     }
-    Ok(())
+    Ok(entity)
 }
 
 fn create_geometries<P: AsRef<Path>>(

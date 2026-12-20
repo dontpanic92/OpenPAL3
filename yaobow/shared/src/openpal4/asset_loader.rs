@@ -31,7 +31,7 @@ use crate::{
     loaders::{
         Pal4TextureResolver, TextureResolver,
         anm::{load_amf, load_anm},
-        bsp::create_entity_from_bsp_model,
+        bsp::{create_entity_from_bsp_model, create_entity_from_bsp_model_with_sector},
         dff::{DffLoaderConfig, create_entity_from_dff_chunks, create_entity_from_dff_model},
         smp::load_smp,
     },
@@ -785,10 +785,11 @@ impl AssetLoader {
         Ok(GobFile::read(&mut reader).with_context(|| format!("parsing GOB {}", path))?)
     }
 
-    pub fn load_scene(
+    pub(super) fn load_scene(
         &self,
         scene_name: &str,
         block_name: &str,
+        camera_collision: Option<&mut super::camera_collision::CameraCollision>,
     ) -> anyhow::Result<(ComRc<IScene>, ComRc<IEntity>)> {
         let path = format!(
             "/gamedata/PALWorld/{}/{}/{}.bsp",
@@ -845,7 +846,7 @@ impl AssetLoader {
             Some([ltmap.tint[0], ltmap.tint[1], ltmap.tint[2], ltmap.intensity]);
 
         let scene = CoreScene::create();
-        let entity = create_entity_from_bsp_model(
+        let entity = create_entity_from_bsp_model_with_sector(
             &self.component_factory,
             &self.vfs,
             path,
@@ -863,6 +864,13 @@ impl AssetLoader {
                 billboard_lighting: None,
                 fog_exempt: false,
                 foliage_resolver: None,
+            },
+            |sector| {
+                if let Some(collision) = camera_collision
+                    && let Err(error) = collision.add_bsp(sector)
+                {
+                    log::warn!("PAL4 camera BSP {scene_name}/{block_name}: {error:#}");
+                }
             },
         )?;
 

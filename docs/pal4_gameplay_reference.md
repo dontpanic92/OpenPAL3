@@ -5419,13 +5419,24 @@ excludes them from script trigger registration. Its EVF decoder can recover
 the camera mesh and atomic frame from the bounded clump payload, without
 reading into the next event to satisfy the overstated atomic extension
 length. Original Q01 and Q05 assets cover both the 46-vertex/88-triangle
-`camWall` mesh and four-vertex panels. The scene does not yet query these
-meshes for camera collision.
+`camWall` mesh and four-vertex panels.
 
-Yaobow's follow controller still uses a single ray and immediate
-clamping; its agent now exposes the live eye and target for comparing
-replays, but neither native recovery nor the four-segment geometry is
-implemented here.
+OpenPAL4 now uses the four probes and separate current/desired radii.
+Its scene-local collider uses front-facing triangles from BSP sectors'
+RenderWare collision plugin (including its optional triangle remap) and
+two-sided triangles from frame-transformed class-4 EVF meshes. This
+does not change navigation or movement-event queries. BSP candidate
+selection uses sector bounds rather than the retail collision tree, and
+the older collision plugin format is not supported.
+
+The M17/2 agent replay isolated the camera updates with 50 ms steps. At
+the obstruction, the first update still published radius 469.042; the
+next published 19.000. Returning to clear space published 24.345 on the
+first step and eventually restored 469.042. The same build boarded
+`trans01`, rode it to the far dock, and dismounted above the dock floor;
+the static wall still stopped direct movement and allowed a glancing pass.
+Agent pause/step supplies the camera's delta without changing the party
+component's movement clock.
 
 The Rust VM and p7 controller now share session-owned orbit settings rather
 than independent guessed offsets. Conversion to the controller's existing
@@ -5442,7 +5453,7 @@ In particular, mode5's approximately35.7-unit height is below the existing
 manual pitch clamp and must survive an unlocked update. The existing manual
 limits apply only when the corresponding input actually changes a value.
 The fixed-pivot keyboard section below adds bounded yaw controls.
-Native temporary mouse peeking, collision/distance optimization and
+Native temporary mouse peeking and
 the additional mode0/5 environmental adjustment (`0x00423be0`) remain
 unimplemented; this is unobstructed preset geometry, not complete camera
 controller parity.
@@ -5536,12 +5547,10 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   Preset selection (`0x005eab30`) replaces that flag: modes 0 and 5 enable
   it; modes 1 through 4 disable it. OpenPAL4 uses the preset default unless
   a script overrides it; selecting a preset again clears the override.
-  The Rust party controller still approximates obstruction with a single
-  ray from `ty + 60` against navigation geometry and clamps to `hit - 12`
-  with a minimum distance of 40 from the ray origin.
+  The flag gates the four-probe follow-camera collision path described above.
 - **`giCameraSetDistOptEnable(bool)` (`0x005d4770` -> `0x00662a00`):** writes
   `enable & 0xff` to `[render_ctx + 4]`. Stored in transient session state
-  (enabled by default).
+  (enabled by default). This flag does not gate follow-camera collision.
 - **`giCameraRunCircle(bool)` (`0x005e3bc0..0x005e3d37`):** returns `0` if no
   prepared `.cam` entry exists; otherwise clears the camera queue, enqueues
   every `CameraData` entry in file order, starts playback, returns `1`, and
@@ -5560,8 +5569,8 @@ working camera input after scene cancellation. The original M15/2
 and PNG capture still pass. User-save hashes remain unchanged; owned slots
 and game processes are cleaned up.
 
-Native obstruction geometry, distance recovery, and mode0/5 environmental adjustment remain
-incomplete; bounded fixed-pivot keyboard controls are added below. Multi-record/instant CAM
+Mode0/5 environmental adjustment remains incomplete; bounded fixed-pivot
+keyboard controls are added below. Multi-record/instant CAM
 families, simultaneous object-camera owners, finite/stored/conditional
 controllers and M14 mixed task11-14 programs remain gated.
 

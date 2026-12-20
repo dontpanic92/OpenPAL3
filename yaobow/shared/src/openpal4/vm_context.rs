@@ -1005,6 +1005,7 @@ impl Pal4VmContext {
     pub fn set_camera_transform(&mut self, transform: &Transform) {
         self.object_camera = None;
         self.camera_run = None;
+        self.session.borrow().reset_camera_obstruction();
         self.persistent_state_mut().set_camera_target(None);
         if let Some(scene) = self.scene_manager.scene() {
             scene
@@ -1035,6 +1036,7 @@ impl Pal4VmContext {
     }
 
     fn seek_camera_to(&mut self, target: Vec3) {
+        self.session.borrow().reset_camera_obstruction();
         let [rotation, height, distance] = self.persistent_state().camera_orbit();
         let cr = rotation.cos();
         let sr = rotation.sin();

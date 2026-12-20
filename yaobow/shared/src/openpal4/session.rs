@@ -203,8 +203,9 @@ pub struct Pal4SessionTransient {
     /// battle (including chained groups), consumed by Story mode on
     /// reactivation to hide/cooldown them.
     completed_encounter_monsters: RefCell<Option<(Vec<String>, BattleOutcome)>>,
-    /// Inverted so `Default` enables camera obstruction collision (`giCameraSetCollide`).
+    /// Script override of the selected preset's obstruction flag (`giCameraSetCollide`).
     camera_collide_override: Cell<Option<bool>>,
+    camera_pose_revision: Cell<u64>,
     /// Inverted so `Default` enables camera distance optimization (`giCameraSetDistOptEnable`).
     camera_dist_opt_disabled: Cell<bool>,
 }
@@ -255,6 +256,16 @@ impl Pal4Session {
 
     pub fn set_camera_collide_enabled(&self, enabled: bool) {
         self.transient.camera_collide_override.set(Some(enabled));
+    }
+
+    pub(super) fn camera_pose_revision(&self) -> u64 {
+        self.transient.camera_pose_revision.get()
+    }
+
+    pub(super) fn reset_camera_obstruction(&self) {
+        self.transient
+            .camera_pose_revision
+            .set(self.camera_pose_revision().wrapping_add(1));
     }
 
     pub(crate) fn select_camera_mode(&mut self, mode: i32) -> bool {
@@ -555,6 +566,7 @@ impl Pal4Session {
     pub fn replace_state(&mut self, state: Pal4PersistentState) {
         self.state = state;
         self.transient.camera_collide_override.set(None);
+        self.reset_camera_obstruction();
     }
 
     pub fn app_name(&self) -> &str {

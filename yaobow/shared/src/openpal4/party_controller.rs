@@ -1,10 +1,11 @@
 use std::cell::Cell;
 
 use crosscom::ComRc;
-use radiance::comdef::{ICameraControl, IComponentImpl, IEntity, IRayCaster};
+use radiance::comdef::{ICameraControl, IComponentImpl, IEntity};
 use radiance::math::Vec3;
 use radiance_scripting::comdef::services::IInputService;
 
+use super::camera_collision::CameraAxes;
 use super::comdef::{
     IPal4ActorAnimationController, IPal4ActorController, IPal4ActorControllerImpl, IPal4GameContext,
 };
@@ -46,7 +47,6 @@ pub(crate) struct Pal4PartyController {
     entities: [ComRc<IEntity>; 4],
     animations: [ComRc<IPal4ActorAnimationController>; 4],
     camera: ComRc<ICameraControl>,
-    ray: ComRc<IRayCaster>,
     locked: Cell<bool>,
     facing: Cell<[f32; 2]>,
     facing_seeded: Cell<bool>,
@@ -62,7 +62,6 @@ impl Pal4PartyController {
         entities: [ComRc<IEntity>; 4],
         animations: [ComRc<IPal4ActorAnimationController>; 4],
         camera: ComRc<ICameraControl>,
-        ray: ComRc<IRayCaster>,
     ) -> ComRc<IPal4ActorController> {
         ComRc::from_object(Self {
             game,
@@ -70,7 +69,6 @@ impl Pal4PartyController {
             entities,
             animations,
             camera,
-            ray,
             locked: Cell::new(true),
             facing: Cell::new([0., 1.]),
             facing_seeded: Cell::new(false),
@@ -84,6 +82,11 @@ impl Pal4PartyController {
     }
 
     fn update_camera(&self, tx: f32, ty: f32, tz: f32, dt: f32) {
+        let game = self.game.inner::<Pal4GameContext>();
+        let dt = game.camera_tick_delta(dt);
+        if !dt.is_finite() || dt <= 0. {
+            return;
+        }
         if !self.game.camera_follow_enabled() {
             if self.input.key_down(KEY_Q) {
                 self.game
@@ -132,34 +135,20 @@ impl Pal4PartyController {
         self.game.set_camera_orbit(rotation, height, distance);
 
         let (sr, cr) = rotation.sin_cos();
-        let mut cam_x = distance * (cr + sr) + tx;
-        let mut cam_y = height + ty;
-        let mut cam_z = distance * (cr - sr) + tz;
-        if self.game.camera_collide_enabled() {
-            let oy = ty + 60.;
-            let rdx = cam_x - tx;
-            let rdy = cam_y - oy;
-            let rdz = cam_z - tz;
-            let ray_len = (rdx * rdx + rdy * rdy + rdz * rdz).sqrt();
-            if ray_len > 40. {
-                let inv_len = 1. / ray_len;
-                if let Some(hit) =
-                    self.ray
-                        .cast_ray(tx, oy, tz, rdx * inv_len, rdy * inv_len, rdz * inv_len)
-                {
-                    if hit > 0. && hit < ray_len {
-                        let clamped = (hit - 12.).max(40.);
-                        if clamped < ray_len {
-                            let scale = clamped * inv_len;
-                            cam_x = tx + rdx * scale;
-                            cam_y = oy + rdy * scale;
-                            cam_z = tz + rdz * scale;
-                        }
-                    }
-                }
-            }
-        }
-        self.camera.set_position(cam_x, cam_y, cam_z);
+        let target = Vec3::new(tx, ty, tz);
+        let offset = Vec3::new(distance * (cr + sr), height, distance * (cr - sr));
+        let desired = height.hypot(distance * std::f32::consts::SQRT_2);
+        let away = Vec3::normalized(&offset);
+        let right = Vec3::normalized(&Vec3::new(cr - sr, 0., -cr - sr));
+        let axes = CameraAxes {
+            target,
+            away,
+            right,
+            up: Vec3::cross(&away, &right),
+        };
+        let radius = game.follow_camera_radius(&axes, desired, dt);
+        let eye = Vec3::add(&target, &Vec3::scalar_mul(radius, &away));
+        self.camera.set_position(eye.x, eye.y, eye.z);
         self.camera.look_at(tx, ty, tz);
         self.game.set_camera_target(tx, ty, tz);
     }
@@ -390,7 +379,6 @@ mod tests {
                 .collect(),
         );
         world.attach_static_floor(&floor);
-        let ray = world.floor_ray_caster();
         let camera = wrap_scene_camera(scene);
         let entities = std::array::from_fn(|_| CoreEntity::create("party".into(), true));
         let animations: [ComRc<IPal4ActorAnimationController>; 4] = std::array::from_fn(|_| {
@@ -407,7 +395,6 @@ mod tests {
             entities.clone(),
             animations.clone(),
             camera,
-            ray,
         );
         (controller, animations, entities, game)
     }

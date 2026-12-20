@@ -1,5 +1,6 @@
-use std::io::Read;
+use std::io::{Cursor, Read};
 
+use anyhow::{Context, ensure};
 use byteorder::{LittleEndian, ReadBytesExt};
 use common::read_ext::ReadExt;
 use serde::Serialize;
@@ -99,6 +100,75 @@ pub struct AtomicSector {
 }
 
 impl AtomicSector {
+    /// Triangle references from the modern RenderWare collision plugin.
+    /// A sector without the plugin does not take part in world line queries.
+    pub fn collision_triangles(&self) -> anyhow::Result<Option<Vec<[u16; 3]>>> {
+        let Some(plugin) = self
+            .extensions
+            .iter()
+            .find_map(|extension| match extension {
+                Extension::UnknownPlugin(plugin) if plugin.ty.0 == 0x11d => Some(plugin),
+                _ => None,
+            })
+        else {
+            return Ok(None);
+        };
+        let bytes = plugin.data.as_slice();
+        let mut reader = Cursor::new(bytes);
+        ensure!(
+            reader.read_u32_le()? >= 0x36001,
+            "unsupported legacy BSP collision tree"
+        );
+        let tree = ChunkHeader::read(&mut reader)?;
+        let data = ChunkHeader::read(&mut reader)?;
+        ensure!(
+            tree.ty.0 == 0x2c
+                && (tree.length as usize).checked_add(16) == Some(bytes.len())
+                && data.ty == ChunkType::STRUCT
+                && data.length.checked_add(12) == Some(tree.length),
+            "invalid BSP collision tree chunks"
+        );
+        let flags = reader.read_u32_le()?;
+        reader.set_position(reader.position() + 24); // tree bounds
+        let entries = reader.read_u32_le()? as usize;
+        let branches = reader.read_u32_le()? as usize;
+        let remap = flags & 1 != 0;
+        ensure!(
+            entries <= self.triangles.len(),
+            "too many BSP collision entries"
+        );
+        let start = branches
+            .checked_mul(16)
+            .and_then(|len| (reader.position() as usize).checked_add(len))
+            .context("oversized BSP collision branches")?;
+        let remap_len = if remap {
+            entries
+                .checked_mul(2)
+                .context("oversized BSP collision remap")?
+        } else {
+            0
+        };
+        ensure!(
+            bytes.len().checked_sub(start) == Some(remap_len),
+            "invalid BSP collision tree size"
+        );
+        reader.set_position(start as u64);
+        let triangles = (0..entries)
+            .map(|entry| {
+                let index = if remap {
+                    usize::from(reader.read_u16_le()?)
+                } else {
+                    entry
+                };
+                self.triangles
+                    .get(index)
+                    .map(|triangle| triangle.index)
+                    .context("invalid BSP collision triangle")
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(Some(triangles))
+    }
+
     pub fn read_header(cursor: &mut dyn Read) -> anyhow::Result<ChunkHeader> {
         let header = ChunkHeader::read(cursor)?;
         check_ty!(header.ty, ChunkType::ATOMIC_SECTOR);
