@@ -732,7 +732,10 @@ GBK. Deal now presents configured Begin/EntryBuy/EntrySale/Leave/NormalCnsl
 dialogue and HarshTalkbuy after harsh refusal, and can return from sale to the
 shop. HockShop investment uses shipped
 `Invest_Frame.tga` / `DragBar_bk.tga` at native rectangles; remaining Deal
-graphics and other exact HockShop child artwork remain open. The direct PAL3
+graphics and other exact HockShop child artwork remain open. Its shipped
+`Control/rawbtn0/1/2.tga` and `unrawbtn.tga` now render normal/hover/pressed/
+disabled parent controls at native `[173,111]` with 86×24 and 26-pixel stride.
+The direct PAL3
 Deal `FlagT/M/B.tga` paths are absent from the shipped basedata CPK; the host
 retains the verified flag rectangle and list fallback.
 Deal now also exposes configured Equip/Prop rows and purchases at base price

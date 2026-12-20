@@ -114,6 +114,22 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Sale")));
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Invest")));
     assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Buy")));
+    for (name, rect) in [
+        ("/basedata/basedata/SubGame/HockShop/Control/rawbtn0.tga", [173., 111., 259., 135.]),
+        ("/basedata/basedata/SubGame/HockShop/Control/unrawbtn.tga", [173., 137., 259., 161.]),
+    ] {
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+            if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect)), "{name}");
+    }
+    native.recorder.mouse_pos.replace((180., 120.));
+    native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::ImageRect { texture_com_id, .. }
+        if *texture_com_id == sprite_id("/basedata/basedata/SubGame/HockShop/Control/rawbtn1.tga"))));
+    native.recorder.set_mouse_down(true);
+    native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::ImageRect { texture_com_id, .. }
+        if *texture_com_id == sprite_id("/basedata/basedata/SubGame/HockShop/Control/rawbtn2.tga"))));
+    native.recorder.set_mouse_down(false);
     native.recorder.mouse_pos.replace((400., 215.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0), 4);
@@ -150,8 +166,8 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
 fn shipped_pal3_hockshop_investment_artwork_exists() {
     use mini_fs::StoreExt;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
-    for name in ["Invest_Frame", "DragBar_bk"] {
-        let path = format!("/basedata/basedata/SubGame/HockShop/Invest/{name}.tga");
+    for path in ["Invest/Invest_Frame.tga", "Invest/DragBar_bk.tga", "Control/rawbtn0.tga", "Control/rawbtn1.tga", "Control/rawbtn2.tga", "Control/unrawbtn.tga"] {
+        let path = format!("/basedata/basedata/SubGame/HockShop/{path}");
         assert!(vfs.open(&path).is_ok(), "{path}");
     }
 }

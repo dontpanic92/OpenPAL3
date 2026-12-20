@@ -43,6 +43,7 @@ pub struct Pal3StatusRenderer {
     hockshop: RefCell<Option<ComRc<ISprite>>>,
     hockshop_dialog: [Option<ComRc<ISprite>>; 9],
     hockshop_invest: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
+    hockshop_buttons: RefCell<Option<[ComRc<ISprite>; 4]>>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
     menu_page: Cell<Option<i32>>,
@@ -93,6 +94,7 @@ impl Pal3StatusRenderer {
             hockshop: RefCell::new(None),
             hockshop_dialog: std::array::from_fn(|i| sprites.load_sprite(&format!("/basedata/basedata/ui/flex/dlg{i}.tga"))),
             hockshop_invest: RefCell::new(None),
+            hockshop_buttons: RefCell::new(None),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
             menu_page: Cell::new(None),
@@ -138,12 +140,29 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         }
         let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
+        let mut buttons = self.hockshop_buttons.borrow_mut();
+        if buttons.is_none() {
+            let load = |name: &str| self.sprites.load_sprite(&format!("/basedata/basedata/SubGame/HockShop/Control/{name}.tga"));
+            if let (Some(normal), Some(hover), Some(pressed), Some(disabled)) =
+                (load("rawbtn0"), load("rawbtn1"), load("rawbtn2"), load("unrawbtn")) {
+                *buttons = Some([normal, hover, pressed, disabled]);
+            }
+        }
         for (index, name) in ["Sale", "Buy", "MelonCutting", "DealIn", "Invest", "Rest", "Exhibit"].iter().enumerate() {
-            if flags & (1 << index) != 0 {
-                let x = 265. + (index as f64 / 4.).floor() * 130.;
-                let y = 212. + (index % 4) as f64 * 18.;
-                c.text(x, y, 15., [1., 1., 1., 1.], name);
-                if (x .. x + 110.).contains(&mx) && (y .. y + 18.).contains(&my) && ui.mouse_clicked(0) { return index as i32; }
+            let enabled = flags & (1 << index) != 0;
+            let x = 173.;
+            let y = 111. + index as f64 * 26.;
+            let over = (x .. x + 86.).contains(&mx) && (y .. y + 24.).contains(&my);
+            if let Some(art) = buttons.as_ref() {
+                let state = if !enabled { 3 } else if over && ui.mouse_down(0) { 2 } else if over { 1 } else { 0 };
+                c.sprite(Some(&art[state]), [x, y, x + 86., y + 24.]);
+            }
+            if enabled {
+                c.text(x + 5., y + 3., 15., [1., 1., 1., 1.], name);
+                let old_x = 265. + (index as f64 / 4.).floor() * 130.;
+                let old_y = 212. + (index % 4) as f64 * 18.;
+                let old_over = (old_x .. old_x + 110.).contains(&mx) && (old_y .. old_y + 18.).contains(&my);
+                if (over || old_over) && ui.mouse_clicked(0) { return index as i32; }
             }
         }
         if invest != 0 {
