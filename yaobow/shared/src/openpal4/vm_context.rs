@@ -1022,7 +1022,7 @@ impl Pal4VmContext {
     }
 
     pub fn set_camera_mode(&mut self, mode: i32, auto_seek: bool) {
-        if !self.persistent_state_mut().set_camera_mode(mode) {
+        if !self.session.borrow_mut().select_camera_mode(mode) {
             return;
         }
         let target = if mode == 0 || mode == 5 || auto_seek {
@@ -1944,7 +1944,7 @@ impl Pal4VmContext {
                 }
                 TraversalEvent::Seek => {
                     let mode = self.persistent_state().camera_mode().unwrap_or(0);
-                    self.persistent_state_mut().set_camera_mode(mode);
+                    self.session.borrow_mut().select_camera_mode(mode);
                     self.seek_camera_to(self.leader_pos());
                 }
                 TraversalEvent::Script(script_name) => {
@@ -2108,7 +2108,7 @@ impl Pal4VmContext {
             if self.camera_run.is_none() {
                 if task.auto_seek {
                     let mode = self.persistent_state().camera_mode().unwrap_or(0);
-                    self.persistent_state_mut().set_camera_mode(mode);
+                    self.session.borrow_mut().select_camera_mode(mode);
                     self.seek_camera_to(self.leader_pos());
                 }
                 return false;

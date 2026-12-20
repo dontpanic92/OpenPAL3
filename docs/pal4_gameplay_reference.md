@@ -5510,13 +5510,13 @@ existing prebuilt native dependencies.
 Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
 
 - **`giCameraSetCollide(bool)` (`0x005d3f20`):** writes `(collide == 1)` to
-  `[cam + 0x1a8]` on both camera controllers (`0x8be8c0` / `0x8be8c4`). Stored
-  in transient session state (enabled by default) and exposed to p7 via
-  `IPal4GameContext::camera_collide_enabled()`. When enabled,
-  `actor_controller.p7` casts a ray from the leader's focus height (`ty + 60`)
-  to the desired camera position via `IRayCaster::cast_ray(...)` (backed by
-  `WorldRayCaster` across static and enabled dynamic colliders) and pulls the
-  camera forward (`hit - 12`, minimum distance `40`) on obstruction.
+  `[cam + 0x1a8]` on both camera controllers (`0x8be8c0` / `0x8be8c4`).
+  Preset selection (`0x005eab30`) replaces that flag: modes 0 and 5 enable
+  it; modes 1 through 4 disable it. OpenPAL4 uses the preset default unless
+  a script overrides it; selecting a preset again clears the override.
+  The Rust party controller still approximates obstruction with a single
+  ray from `ty + 60` against navigation geometry and clamps to `hit - 12`
+  with a minimum distance of 40 from the ray origin.
 - **`giCameraSetDistOptEnable(bool)` (`0x005d4770` -> `0x00662a00`):** writes
   `enable & 0xff` to `[render_ctx + 4]`. Stored in transient session state
   (enabled by default).
@@ -5538,8 +5538,7 @@ working camera input after scene cancellation. The original M15/2
 and PNG capture still pass. User-save hashes remain unchanged; owned slots
 and game processes are cleaned up.
 
-This still uses the renderer's unobstructed camera model: native
-collision/distance optimization and mode0/5 environmental adjustment remain
+Native obstruction geometry, distance recovery, and mode0/5 environmental adjustment remain
 incomplete; bounded fixed-pivot keyboard controls are added below. Multi-record/instant CAM
 families, simultaneous object-camera owners, finite/stored/conditional
 controllers and M14 mixed task11-14 programs remain gated.

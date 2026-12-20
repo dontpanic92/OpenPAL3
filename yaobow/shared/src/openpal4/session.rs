@@ -204,7 +204,7 @@ pub struct Pal4SessionTransient {
     /// reactivation to hide/cooldown them.
     completed_encounter_monsters: RefCell<Option<(Vec<String>, BattleOutcome)>>,
     /// Inverted so `Default` enables camera obstruction collision (`giCameraSetCollide`).
-    camera_collide_disabled: Cell<bool>,
+    camera_collide_override: Cell<Option<bool>>,
     /// Inverted so `Default` enables camera distance optimization (`giCameraSetDistOptEnable`).
     camera_dist_opt_disabled: Cell<bool>,
 }
@@ -247,11 +247,22 @@ impl Pal4Session {
     }
 
     pub fn camera_collide_enabled(&self) -> bool {
-        !self.transient.camera_collide_disabled.get()
+        self.transient
+            .camera_collide_override
+            .get()
+            .unwrap_or(!matches!(self.state.camera_mode(), Some(1..=4)))
     }
 
     pub fn set_camera_collide_enabled(&self, enabled: bool) {
-        self.transient.camera_collide_disabled.set(!enabled);
+        self.transient.camera_collide_override.set(Some(enabled));
+    }
+
+    pub(crate) fn select_camera_mode(&mut self, mode: i32) -> bool {
+        if !self.state.set_camera_mode(mode) {
+            return false;
+        }
+        self.transient.camera_collide_override.set(None);
+        true
     }
 
     pub fn camera_dist_opt_enabled(&self) -> bool {
@@ -543,6 +554,7 @@ impl Pal4Session {
     /// an external [`Pal4PersistentState`]).
     pub fn replace_state(&mut self, state: Pal4PersistentState) {
         self.state = state;
+        self.transient.camera_collide_override.set(None);
     }
 
     pub fn app_name(&self) -> &str {
@@ -1010,6 +1022,28 @@ pub type Pal4SessionHandle = Rc<RefCell<Pal4Session>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_modes_restore_authored_collision_defaults() {
+        let mut session = Pal4Session::new();
+        assert!(session.camera_collide_enabled());
+        for mode in 0..=5 {
+            let expected = matches!(mode, 0 | 5);
+            assert!(session.select_camera_mode(mode));
+            assert_eq!(session.camera_collide_enabled(), expected);
+            session.set_camera_collide_enabled(!expected);
+            assert!(!session.select_camera_mode(6));
+            assert_eq!(session.camera_collide_enabled(), !expected);
+            assert!(session.select_camera_mode(mode));
+            assert_eq!(session.camera_collide_enabled(), expected);
+        }
+
+        let mut restored = session.state().clone();
+        assert!(restored.set_camera_mode(2));
+        session.set_camera_collide_enabled(true);
+        session.replace_state(restored);
+        assert!(!session.camera_collide_enabled());
+    }
 
     #[test]
     fn menu_requests_respect_grants_and_block_closing_input_without_changing_script_lock() {
