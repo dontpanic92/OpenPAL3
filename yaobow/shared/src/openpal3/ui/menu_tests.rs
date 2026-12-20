@@ -127,6 +127,16 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
 }
 
 #[test]
+fn row_hud_shows_native_hp_format_and_retry() {
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    crate::openpal3::ui::draw_row_hud(&native.ui, 917);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "917/1000")));
+    crate::openpal3::ui::draw_row_hud(&native.ui, 0);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Retry: Enter")));
+}
+
+#[test]
 fn composition_picker_filters_roles_and_honors_mouse_cancel() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);

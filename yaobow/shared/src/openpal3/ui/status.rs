@@ -15,6 +15,14 @@ use crate::openpal3::comdef::{
     IPal3MenuState, IPal3StatusRenderer, IPal3StatusRendererImpl, IPal3UiAtlas,
 };
 
+pub(crate) fn draw_row_hud(ui: &ComRc<IUiHost>, hp: i32) {
+    let Some(c) = Canvas::fitted(ui, None) else { return; };
+    c.fill([310., 322., 440., 350.], [0.1, 0.1, 0.1, 0.85]);
+    c.fill([310., 322., 310. + 130. * hp.clamp(0, 1000) as f64 / 1000., 350.], [0.15, 0.75, 0.2, 1.]);
+    c.text(345., 326., 18., [1., 1., 1., 1.], &format!("{hp}/1000"));
+    if hp == 0 { c.text(320., 360., 18., [1., 1., 1., 1.], "Retry: Enter"); }
+}
+
 pub struct Pal3StatusRenderer {
     atlas: ComRc<IPal3UiAtlas>,
     sprites: ComRc<ISpriteService>,

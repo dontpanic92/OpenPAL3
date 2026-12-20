@@ -873,6 +873,13 @@ impl AdventureDirectorProps {
             if proc > 0 { self.sce_vm.call_proc(proc as u32); }
             return true;
         }
+        if arena.hp() == 0 && self.input_engine.borrow().get_key_state(Key::Enter).pressed() {
+            let assets = self.sce_vm.state().asset_mgr().clone();
+            if let Err(error) = self.row.as_mut().unwrap().retry(&assets, &self.scene_manager) {
+                log::warn!("PAL3 Row retry failed: {error:#}");
+            }
+            return true;
+        }
         let input = self.input_engine.borrow();
         let left = input.get_key_state(Key::Left).is_down();
         let right = input.get_key_state(Key::Right).is_down();
@@ -887,6 +894,7 @@ impl AdventureDirectorProps {
             }
             Err(error) => log::warn!("PAL3 Row stage update failed: {error:#}"),
         }
+        self.sce_vm.state().render_row_hp(self.row.as_ref().unwrap().hp());
         true
     }
 

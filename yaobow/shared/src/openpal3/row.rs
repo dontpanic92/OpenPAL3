@@ -19,6 +19,36 @@ pub(crate) struct RowArena {
     stage: i32,
     half_size: (f32, f32),
     collision: f32,
+    health: RowHealth,
+    entry_stage: i32,
+}
+
+#[derive(Debug)]
+struct RowHealth {
+    hp: i32,
+    cooldown: f32,
+}
+
+impl Default for RowHealth {
+    fn default() -> Self {
+        Self {
+            hp: 1000,
+            cooldown: 0.,
+        }
+    }
+}
+
+impl RowHealth {
+    fn update(&mut self, dt: f32, collision: bool, random: u32) {
+        if dt <= 0. {
+            return;
+        }
+        self.cooldown = (self.cooldown - dt).max(0.);
+        if collision && self.hp > 0 && self.cooldown == 0. {
+            self.hp = (self.hp - (83 + (random % 34) as i32)).max(0);
+            self.cooldown = 2.;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -223,7 +253,49 @@ impl RowArena {
             stage,
             half_size,
             collision: 0.,
+            health: RowHealth::default(),
+            entry_stage: stage,
         })
+    }
+
+    pub(crate) fn hp(&self) -> i32 {
+        self.health.hp
+    }
+
+    pub(crate) fn retry(
+        &mut self,
+        assets: &Rc<AssetManager>,
+        scenes: &ComRc<ISceneManager>,
+    ) -> anyhow::Result<()> {
+        let (scene, grid) = load_stage(assets, self.entry_stage)?;
+        if self.owns_current_scene(scenes) {
+            scenes.pop_scene();
+        }
+        scene.add_entity(self.ship.clone());
+        scenes.push_scene(scene.clone());
+        self.scene = scene;
+        self.grid = grid;
+        self.stage = self.entry_stage;
+        self.motion.reset();
+        if let Some(point) = grid_point(&self.grid, &self.motion.position) {
+            self.motion.ground(point.height, 0.);
+        }
+        self.ship
+            .transform()
+            .borrow_mut()
+            .set_position(&self.motion.position);
+        self.scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(
+                self.motion.position.x,
+                self.motion.position.y + 260.,
+                self.motion.position.z - 168.,
+            ))
+            .look_at(&self.motion.position);
+        self.collision = 0.;
+        self.health = RowHealth::default();
+        Ok(())
     }
 
     pub(crate) fn update(
@@ -234,12 +306,17 @@ impl RowArena {
         left: bool,
         right: bool,
     ) -> anyhow::Result<bool> {
+        if self.health.hp == 0 {
+            return Ok(false);
+        }
         let previous = self.motion.position;
         self.motion.step(dt, left, right);
+        let mut blocked = false;
         if dt > 0. {
             if let Some(direction) =
                 blocked_corner(&self.grid, &self.motion.position, self.half_size)
             {
+                blocked = true;
                 self.motion.position = previous;
                 if direction {
                     self.collision -= dt * f32::from_bits(0x3f147ae1);
@@ -251,6 +328,11 @@ impl RowArena {
                 self.collision = 0.;
             }
         }
+        self.health.update(
+            dt,
+            blocked,
+            rand::Rng::gen_range(&mut rand::thread_rng(), 0..34),
+        );
         if let Some(point) = grid_point(&self.grid, &self.motion.position) {
             self.motion.ground(point.height, dt);
         }
@@ -407,6 +489,22 @@ mod tests {
     }
 
     #[test]
+    fn native_row_health_damage_and_cooldown() {
+        let mut health = RowHealth::default();
+        assert_eq!(health.hp, 1000);
+        health.update(0.1, true, 0);
+        assert_eq!(health.hp, 917);
+        health.update(1.9, true, 33);
+        assert_eq!(health.hp, 917);
+        health.update(0.2, true, 33);
+        assert_eq!(health.hp, 801);
+        for _ in 0..20 {
+            health.update(2.1, true, 33);
+        }
+        assert_eq!(health.hp, 0);
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_row_enters_and_restores_adventure() {
         let assets = Rc::new(AssetManager::new_for_game(
@@ -453,6 +551,10 @@ mod tests {
             .any(|entity| std::ptr::eq(&**entity, &*arena.ship)));
         arena.motion.position = position_for_flag(&arena.grid, 5);
         assert!(arena.update(&assets, &scenes, 0., false, false).unwrap());
+        arena.health.hp = 0;
+        arena.retry(&assets, &scenes).unwrap();
+        assert_eq!(arena.stage, 1);
+        assert_eq!(arena.hp(), 1000);
         arena.leave(&scenes);
         assert!(field.is_active());
         assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*field));

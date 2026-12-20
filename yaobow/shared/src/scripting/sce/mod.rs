@@ -693,6 +693,9 @@ impl SceState {
     pub(crate) fn set_row_active(&mut self, active: bool, proc: i32) { self.row_active = active; self.row_proc = active.then_some(proc); }
     pub(crate) fn row_active(&self) -> bool { self.row_active }
     pub(crate) fn row_proc(&self) -> Option<i32> { self.row_proc }
+    pub(crate) fn render_row_hp(&self, hp: i32) {
+        self.ui.with_ui_host(|ui| crate::openpal3::ui::draw_row_hud(ui, hp));
+    }
 
     pub(crate) fn start_chat_rest(&mut self, rest: commands::ChatRestState) {
         self.chat_rest = Some(rest);
