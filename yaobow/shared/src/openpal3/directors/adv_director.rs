@@ -351,6 +351,7 @@ impl AdventureDirector {
                 skiing_return_to_cover: false,
                 ghost_hunt: None,
                 encampment: None,
+                encampment_uploader: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -481,6 +482,7 @@ impl AdventureDirector {
                 skiing_return_to_cover: false,
                 ghost_hunt: None,
                 encampment: None,
+                encampment_uploader: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -544,6 +546,7 @@ impl AdventureDirector {
             .sce_vm
             .state_mut()
             .set_world_map_uploader(uploader.clone());
+        props.encampment_uploader = Some(uploader.clone());
         if !props.sce_vm.global_state().story_battle().trial_enabled() {
             return;
         }
@@ -772,6 +775,7 @@ struct AdventureDirectorProps {
     skiing_return_to_cover: bool,
     ghost_hunt: Option<GhostHuntArena>,
     encampment: Option<crate::openpal3::encampment::Encampment>,
+    encampment_uploader: Option<radiance_scripting::services::sprite::SpriteUploader>,
     /// Agent-server bridge. `None` when the embedded HTTP listener
     /// is not running; `Some(_)` gates pause/step + provides the
     /// synthetic-input overlay backing `/v1/input/*`.
@@ -794,7 +798,7 @@ impl AdventureDirectorProps {
         self.sce_vm.state_mut().set_encampment_active(false);
     }
 
-    fn update_encampment(&mut self) -> bool {
+    fn update_encampment(&mut self, dt: f32) -> bool {
         let Some(arena) = &self.encampment else { return false };
         if !arena.owns_current_scene(&self.scene_manager) {
             self.leave_encampment();
@@ -805,6 +809,19 @@ impl AdventureDirectorProps {
             self.leave_encampment();
             return false;
         }
+        let assets = self.sce_vm.state().asset_mgr().clone();
+        if let Some(uploader) = &self.encampment_uploader {
+            self.encampment.as_mut().unwrap().load_ui(&assets, uploader);
+        }
+        if let Some(textures) = self.ui.texture_resolver() {
+            if let Err(error) = self.encampment.as_ref().unwrap().draw(self.ui.ui(), &mut *textures.borrow_mut()) {
+                log::warn!("Cannot draw PAL3 Encampment: {error:#}");
+            }
+        }
+        let click = self.input_engine.borrow().get_key_state(Key::Enter).pressed()
+            || self.input_engine.borrow().get_key_state(Key::Space).pressed();
+        if click { self.encampment.as_mut().unwrap().click_wheel(); }
+        self.encampment.as_mut().unwrap().wheel().update(dt);
         true
     }
 
@@ -1813,7 +1830,7 @@ impl AdventureDirectorProps {
     }
 
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
-        if self.update_encampment() {
+        if self.update_encampment(delta_sec) {
             return None;
         }
         if self.update_appraisal(delta_sec) {
