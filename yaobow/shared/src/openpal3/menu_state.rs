@@ -47,6 +47,7 @@ pub struct Pal3MenuState {
     effects: RefCell<super::menu_effects::ItemEffects>,
     sounds: RefCell<Vec<&'static str>>,
     menu_was_open: Cell<bool>,
+    sword_purification: Cell<Option<(i32, bool)>>,
     thumbnail_uploader: RefCell<Option<radiance_scripting::services::sprite::SpriteUploader>>,
 }
 
@@ -156,6 +157,7 @@ impl Pal3MenuState {
             effects: RefCell::new(super::menu_effects::ItemEffects::default()),
             sounds: RefCell::new(Vec::new()),
             menu_was_open: Cell::new(false),
+            sword_purification: Cell::new(None),
             thumbnail_uploader: RefCell::new(None),
         })
     }
@@ -710,6 +712,52 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     fn sword_cultivation(&self, element: i32, field: i32) -> bool {
         self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3)
             && self.state.borrow().sword_cultivation(element, field)
+    }
+
+    fn sword_purify_start(&self, element: i32, positive: bool) -> bool {
+        if self.sword_purification.get().is_some()
+            || !self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3)
+            || !(0..5).contains(&element) {
+            return false;
+        }
+        let state = self.state.borrow();
+        if state.stats().character(0).and_then(|role| role.equipment()[5]) != Some(6603)
+            || state.inventory().quantity(6408) == 0
+            || state.sword_cultivation(element, 0)
+            || state.sword_cultivation(element, if positive { 1 } else { 2 }) {
+            return false;
+        }
+        self.sword_purification.set(Some((element, positive)));
+        true
+    }
+
+    fn sword_purify_active(&self) -> bool {
+        self.sword_purification.get().is_some()
+    }
+
+    fn sword_purify_result(&self, element: i32, positive: bool, result: i32) -> i32 {
+        if result == -1 || self.sword_purification.get() != Some((element, positive)) {
+            return -1;
+        }
+        if !matches!(result, 0 | 1) {
+            return -1;
+        }
+        self.sword_purification.set(None);
+        let mut state = self.state.borrow_mut();
+        if result == 0 {
+            if state.inventory().quantity(6408) == 0 {
+                return -1;
+            }
+            state.consume_world_item(6408);
+            state.record_sword_cultivation(element, positive);
+        } else {
+            state.fail_sword_cultivation(element);
+        }
+        result
+    }
+
+    fn sword_purify_cancel(&self) {
+        self.sword_purification.set(None);
     }
 
     fn controlled_role(&self) -> i32 {

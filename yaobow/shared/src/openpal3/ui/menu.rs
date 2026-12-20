@@ -41,6 +41,7 @@ pub(super) struct Menu {
     magic_index: i32,
     sword_element: usize,
     sword_positive: bool,
+    sword_purifying: bool,
     sword_skill_hidden: bool,
     sword_page: i32,
     book_category: usize,
@@ -82,6 +83,7 @@ impl Default for Menu {
             magic_index: 0,
             sword_element: 3,
             sword_positive: true,
+            sword_purifying: false,
             sword_skill_hidden: false,
             sword_page: 0,
             book_category: 0,
@@ -126,6 +128,7 @@ impl Menu {
 
     pub fn on_open(&mut self, game: &ComRc<IPal3MenuState>) {
         self.audio.finish(game);
+        game.sword_purify_cancel();
         self.exit_confirmation = false;
         self.held = -1;
         self.click_cycle = 0;
@@ -140,6 +143,8 @@ impl Menu {
 
     pub fn on_close(&mut self, game: &ComRc<IPal3MenuState>) {
         self.audio.finish(game);
+        game.sword_purify_cancel();
+        self.sword_purifying = false;
         self.exit_confirmation = false;
         self.cancel_item();
     }
@@ -148,6 +153,7 @@ impl Menu {
         if (0..=7).contains(&page)
             && (game.menu_page_available(page) || (page == 6 && game.is_pal3a()))
         {
+            if self.tab != page { game.sword_purify_cancel(); }
             self.tab = page;
             self.enter_panel(game);
             self.feedback.clear();
@@ -174,6 +180,7 @@ impl Menu {
         self.sword_skill_hidden = false;
         self.sword_page = 0;
         self.sword_positive = true;
+        self.sword_purifying = false;
         self.cancel_item();
     }
 
@@ -1419,6 +1426,9 @@ impl Menu {
     }
 
     fn paint_sword(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        if self.sword_purifying && !game.sword_purify_active() {
+            self.sword_purifying = false;
+        }
         if self.sword_skill_hidden {
             if self.sword_page != 0 {
                 c.menu_text(280., 456., &format!("御剑页面 {}", self.sword_page), true);
@@ -1443,10 +1453,12 @@ impl Menu {
             ("SwordFrame", 260., 2., 256., 534.),
             ("UnLongjingshi", 672., 48., 112., 112.),
             ("wulingControl", 690., 131., 105., 388.),
-            ("EquipFlag", 162., 76., 120., 31.),
-            ("PurgeFlag", 502., 76., 120., 31.),
         ] {
             c.blit(&format!("{ROOT}Sword/{name}.tga"), x, y, w, h);
+        }
+        if !self.sword_purifying {
+            c.blit(&format!("{ROOT}Sword/EquipFlag.tga"), 162., 76., 120., 31.);
+            c.blit(&format!("{ROOT}Sword/PurgeFlag.tga"), 502., 76., 120., 31.);
         }
         if game.sword_skill_enabled() {
             c.blit(&format!("{ROOT}Sword/yjfx0.tga"), 506., 28., 113., 100.);
@@ -1474,20 +1486,24 @@ impl Menu {
                 for (field, side) in [(2, 0), (1, 1)] {
                     let selected = game.sword_cultivation(i as i32, field);
                     if selected { continue; }
+                    let x = if side == 0 { 694. } else { 730. };
                     c.blit(
                         &format!(
                             "{ROOT}Sword/WuLingBtn/{element}{}.tga",
                             if side == 0 { "_lunar0" } else { "_Positive0" }
                         ),
-                        if side == 0 { 694. } else { 730. },
+                        x,
                         y + f64::from(side),
                         43.,
                         51.,
                     );
+                    if self.button(460 + i as i32 * 2 + side, p.over(x, y + f64::from(side), 43., 51.), p)
+                        && !self.sword_purifying && (side == 1) == self.sword_positive
+                        && game.sword_purify_start(i as i32, self.sword_positive) {
+                        self.sword_element = i;
+                        self.sword_purifying = true;
+                    }
                 }
-            }
-            if self.button(440 + i as i32, p.over(690., *y, 88., 51.), p) {
-                self.sword_element = i;
             }
         }
         let mode = if self.sword_positive { "Lunar" } else { "Positive" };

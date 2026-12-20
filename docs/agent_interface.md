@@ -851,8 +851,10 @@ supports leader/slot editing in both titles; Magic remains browse-only.
 PAL3 Sword purification/Five-Spirit cultivation now renders the native
 `EquipFlag`/`PurgeFlag` artwork and positive/lunar mode toggle. Its native
 five-element perfect/positive/lunar flags and success/confirmation/failure
-transitions are persisted and tested; the actual purification minigame, item
-6408 consumption and live progression trigger remain unwired. This is separate
+transitions are persisted and tested. Side actions now gate on Jingtian's
+weapon `6603`, item `6408` stock and matching mode; the native `0x4ad540`
+outcome consumes one `6408` only on success and leaves failure stock unchanged.
+The full purification interaction and live completion producer remain unwired. This is separate
 from the completed SwordSkill entry/page gating and from PAL3A's intentional
 absence of that tab.
 

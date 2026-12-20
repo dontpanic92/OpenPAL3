@@ -256,6 +256,12 @@ interface IPal3MenuState: IUnknown {
     &str sword_skill_notice();
     // 0 perfect, 1 positive, 2 lunar; element order: water/fire/thunder/wind/earth.
     bool sword_cultivation(int element, int field);
+    // Native purification side gate; requires Jingtian's 6603 and one 6408.
+    bool sword_purify_start(int element, bool positive);
+    bool sword_purify_active();
+    // Native 0x4ad540 handoff: -1 pending, 0 success, 1 failure.
+    int sword_purify_result(int element, bool positive, int result);
+    void sword_purify_cancel();
     int controlled_role();
     int member_count();
     int member_role(int index);

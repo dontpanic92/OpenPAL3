@@ -970,6 +970,55 @@ fn pal3_sword_native_flags_and_positive_lunar_mode() {
 }
 
 #[test]
+fn pal3_sword_purification_native_side_gate_and_item_outcome() {
+    let data = Rc::new(menu_data_with_items(&[
+        (6408, "Longjingshi", 1),
+        (6603, "Zhenyaojian", 11),
+    ]));
+    let native = StatusHarness::new(Some(data.clone()), &[6408]);
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu { tab: 5, ..Menu::default() };
+    assert!(!native.game.sword_purify_start(0, true));
+    native.state.borrow_mut().stats_mut().set_jingtian_weapon(6603, &data);
+    assert!(native.game.sword_purify_start(0, true));
+    assert!(!native.game.sword_purify_start(0, true));
+    assert_eq!(native.game.sword_purify_result(0, true, -1), -1);
+    assert_eq!(native.game.sword_purify_result(1, true, 0), -1);
+    assert_eq!(native.state.borrow().inventory().quantity(6408), 3);
+    assert_eq!(native.game.sword_purify_result(0, true, 0), 0);
+    assert_eq!(native.state.borrow().inventory().quantity(6408), 2);
+    assert!(native.game.sword_cultivation(0, 1));
+    assert!(!native.game.sword_purify_start(0, true));
+    assert!(native.game.sword_purify_start(0, false));
+    assert_eq!(native.game.sword_purify_result(0, false, 1), 1);
+    assert_eq!(native.state.borrow().inventory().quantity(6408), 2);
+    assert!(!native.game.sword_cultivation(0, 2));
+    assert!(native.game.sword_purify_start(0, false));
+    native.game.sword_purify_cancel();
+    assert!(!native.game.sword_purify_active());
+
+    for (press, release, down) in [(true, false, true), (false, true, false)] {
+        menu.paint(&c, &native.game, Pointer { x: 710., y: 160., press, release, down });
+    }
+    assert!(!native.game.sword_purify_active());
+    for (press, release, down) in [(true, false, true), (false, true, false)] {
+        menu.paint(&c, &native.game, Pointer { x: 750., y: 240., press, release, down });
+    }
+    assert!(menu.sword_purifying);
+    assert_eq!(menu.sword_element, 1);
+    assert!(native.game.sword_purify_active());
+    native.recorder.calls.borrow_mut().clear();
+    menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
+    assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == sprite_id("ui/GameMainUI/Sword/PurgeFlag.tga"))));
+    assert_eq!(native.game.sword_purify_result(1, true, 0), 0);
+    menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
+    assert!(!menu.sword_purifying);
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
 fn shipped_pal3_family_game_over_artwork_exists() {
     use mini_fs::StoreExt;
