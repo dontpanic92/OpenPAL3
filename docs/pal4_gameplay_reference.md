@@ -5721,6 +5721,13 @@ a known, unrolled current target: either the shared current target or the
 leader when the transform actually faces that point. The target is cleared
 on block replacement and explicit camera restoration; saved views restore
 their own target with the transform.
+Scripted timed mode 0 uses the same bounded inputs but interpolates the
+captured camera eye to `SCLD_Extend_eye` instead of moving the look-at
+anchor (`0x00591853`–`0x005918f7`, `0x0059217e`–`0x005921cc`). The
+look-at follows the sampled yaw, pitch and distance from that eye; it
+does not snap to the header point at shot startup. Original `M05/1/MC001`
+shot `003` covers the midpoint and endpoint. Mechanism camera admission
+remains restricted to the already verified mode-1 family.
 Unsupported formats, poles, rolled views and unknown targets retain the
 existing legacy fallback; that fallback is not claimed as native parity.
 Zero/invalid simulation deltas cannot advance a camera run, and completion

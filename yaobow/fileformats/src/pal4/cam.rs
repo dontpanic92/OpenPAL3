@@ -126,8 +126,17 @@ impl CameraData {
     /// The bounded noninstant orbit family. Native startup derives angular
     /// deltas from the named cached vectors, not the header's Euler fields.
     pub fn orbit_target(&self) -> Option<CameraOrbitTarget> {
+        self.decode_orbit_target(1)
+    }
+
+    /// The timed variant that interpolates the eye instead of the look-at.
+    pub fn eye_orbit_target(&self) -> Option<CameraOrbitTarget> {
+        self.decode_orbit_target(0)
+    }
+
+    fn decode_orbit_target(&self, coordinate_mode: i32) -> Option<CameraOrbitTarget> {
         if self.is_instant != 0
-            || self.coordinate_mode != 1
+            || self.coordinate_mode != coordinate_mode
             || self.unknown_i1 != -1
             || self.unknown_i2 != -1
             || self.unknown_i5 != 0
@@ -238,7 +247,9 @@ mod tests {
         assert_eq!(data.orbit_target().unwrap().cached_eye, target.cached_eye);
         data.coordinate_mode = 0;
         assert!(data.orbit_target().is_none());
+        assert_eq!(data.eye_orbit_target().unwrap().cached_eye, target.cached_eye);
         data.coordinate_mode = 1;
+        assert!(data.eye_orbit_target().is_none());
         data.is_instant = 1;
         assert!(data.orbit_target().is_none());
         data.is_instant = 0;
