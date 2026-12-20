@@ -8836,6 +8836,12 @@ and reserve entry still run once, synchronously.
 `EndAttack` schedules the counter through the physical attack pipeline
 (`0x005643e6..0x00564591`). The counter summary adds the counter label;
 it does not restart that attack's animation or queue a second impact.
+The combo continuation returns another `PhysicalAttack` task
+(`0x00563ee8..0x00563fda`, vtable `0x00846940`) rather than replacing the
+current animation. Yaobow queues consecutive strikes from the same
+actor, retains a separate marker and five-slot owner for each strike,
+and starts a same-target melee follow-up from the existing strike
+position after the previous impact, clip and slot registrations finish.
 AttackActionTask uses the base five-slot completion predicate
 (`0x00846a0c` → `0x005566d0`). Yaobow retains the action owner through
 the melee hold so run-back also waits for those registrations. A

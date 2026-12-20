@@ -408,6 +408,13 @@ struct PendingHitCue {
     knockout: bool,
 }
 
+struct PhysicalStrike {
+    attacker: CombatantId,
+    target: CombatantId,
+    owner: AmfEftOwner,
+    cues: Vec<PendingHitCue>,
+}
+
 enum StatusEffectChange {
     Apply {
         kind: StatusKind,
@@ -628,7 +635,7 @@ impl ActorVisual {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct AmfEftOwner {
     slots: EftActionId,
     cast: Option<EftActionId>,
@@ -849,6 +856,8 @@ pub struct CombatPresentation {
     active_boss_auras: HashMap<(CombatantId, usize), &'static str>,
     effects_3d: Vec<Active3DEffect>,
     pending_hit_cues: Vec<PendingHitCue>,
+    active_physical_strikes: BTreeMap<CombatantId, (AmfEftOwner, CombatantId)>,
+    queued_physical_strikes: Vec<PhysicalStrike>,
     active_casts: Vec<ActiveCast>,
     target_ring: Option<ComRc<IEntity>>,
     highlighted_target: Option<CombatantId>,
@@ -932,6 +941,8 @@ impl CombatPresentation {
             active_boss_auras: HashMap::new(),
             effects_3d: Vec::new(),
             pending_hit_cues: Vec::new(),
+            active_physical_strikes: BTreeMap::new(),
+            queued_physical_strikes: Vec::new(),
             active_casts: Vec::new(),
             target_ring: None,
             highlighted_target: None,
@@ -1356,40 +1367,15 @@ impl CombatPresentation {
                             );
                         }
                     }
-                    // Native `RunTask` (`0x559b60`: `Z02` at 360 u/s) -> `AttackActionTask`
-                    // (`0x5574fc`: `Z03` + `.amf` `"atk"` cue) -> `RunTask` return (`Z02`).
-                    let is_ranged = self.actors.get(attacker).is_some_and(|a| a.ranged_weapon);
                     let owner = self.amf_eft_owner(None);
-                    let run_out_dur = if is_ranged {
-                        self.play_actor_clip_with_efts(
-                            *attacker,
-                            "Z03",
-                            Pal4ActorAnimationConfig::OneTime,
-                            Some(owner),
-                        );
-                        self.spawn_3d_effect_between(
-                            Effect3DKind::SpellOrb,
-                            *attacker,
-                            effective_target,
-                            40.0,
-                            24.0,
-                            0.38,
-                        );
-                        0.0
-                    } else {
-                        self.trigger_lunge(*attacker, effective_target, "Z03", Some(owner))
-                    };
-                    let atk_tick = self.amf_atk_tick(*attacker, "Z03");
-                    let hit_delay = run_out_dur + atk_tick.map_or(0.26, |tick| tick + 0.2);
-
+                    let mut cues = Vec::new();
                     let mut sfx = Vec::new();
                     if let Some(s) = self.resolve_attack_impact_sfx(*attacker, sim, catalog) {
                         sfx.push(s);
                     }
                     if !hit {
                         // Native `MissTask` (`0x5686bf`: `Z06`) & `ae_attack_missed` (`0x53f649`: `zi0/luokong`).
-                        self.pending_hit_cues.push(PendingHitCue {
-                            delay_sec: hit_delay,
+                        cues.push(PendingHitCue {
                             attack_impact: Some(owner.slots),
                             cast_impact: None,
                             target_id: effective_target,
@@ -1427,8 +1413,7 @@ impl CombatPresentation {
                         } else {
                             None
                         };
-                        self.pending_hit_cues.push(PendingHitCue {
-                            delay_sec: hit_delay,
+                        cues.push(PendingHitCue {
                             attack_impact: Some(owner.slots),
                             cast_impact: None,
                             target_id: effective_target,
@@ -1442,13 +1427,23 @@ impl CombatPresentation {
                         });
                     }
                     if attack_knockout.take() == Some(effective_target) {
-                        self.pending_hit_cues.push(PendingHitCue {
-                            delay_sec: hit_delay,
+                        cues.push(PendingHitCue {
                             attack_impact: Some(owner.slots),
                             target_id: effective_target,
                             knockout: true,
                             ..Default::default()
                         });
+                    }
+                    let strike = PhysicalStrike {
+                        attacker: *attacker,
+                        target: effective_target,
+                        owner,
+                        cues,
+                    };
+                    if self.active_physical_strikes.contains_key(attacker) {
+                        self.queued_physical_strikes.push(strike);
+                    } else {
+                        self.start_physical_strike(strike, false);
                     }
                 }
                 CombatEvent::TurnReady { .. } => {
@@ -2222,6 +2217,7 @@ impl CombatPresentation {
     pub fn is_action_busy(&self) -> bool {
         if self.entry_fade > 0.05
             || !self.pending_hit_cues.is_empty()
+            || !self.queued_physical_strikes.is_empty()
             || !self.active_casts.is_empty()
             || self.eft_player.has_blocking_effect()
         {
@@ -2254,6 +2250,12 @@ impl CombatPresentation {
         let mut pending_lunge_clips = Vec::new();
         let mut arrival_pose_dt = HashMap::new();
         let mut finished_death = false;
+        let mut next_target_by_attacker = BTreeMap::new();
+        for strike in &self.queued_physical_strikes {
+            next_target_by_attacker
+                .entry(strike.attacker)
+                .or_insert(strike.target);
+        }
         for (&actor_id, actor) in &mut self.actors {
             if let Some(mut lunge) = actor.lunge.take() {
                 lunge.phase_elapsed += dt;
@@ -2296,7 +2298,15 @@ impl CombatPresentation {
                             lunge.attack_pos,
                             lunge.target_pos,
                         );
-                        if lunge.phase_elapsed >= lunge.hold_duration
+                        let following_strike_in_place = self
+                            .active_physical_strikes
+                            .get(&actor_id)
+                            .is_some_and(|&(owner, target)| {
+                                lunge.amf_owner == Some(owner)
+                                    && next_target_by_attacker.get(&actor_id) == Some(&target)
+                            });
+                        if !following_strike_in_place
+                            && lunge.phase_elapsed >= lunge.hold_duration
                             && !actor.amf_animation_playing()
                             && lunge.amf_owner.is_none_or(|owner| {
                                 !owner.blocks_completion(&self.eft_player, &self.active_casts)
@@ -2574,6 +2584,7 @@ impl CombatPresentation {
         for cue in timed_out {
             revived |= self.fire_hit_cue(cue, sim);
         }
+        self.advance_physical_strikes();
         if revived {
             self.sync_status_effects(sim, &sim.catalog);
         }
@@ -2684,6 +2695,122 @@ impl CombatPresentation {
             slots: cast.unwrap_or_else(|| self.allocate_eft_action_id()),
             cast,
         }
+    }
+
+    fn start_physical_strike(&mut self, strike: PhysicalStrike, in_place: bool) {
+        let PhysicalStrike {
+            attacker,
+            target,
+            owner,
+            mut cues,
+        } = strike;
+        let actor = self.actors.get(&attacker);
+        let run_out = if actor.is_some_and(|actor| !actor.dead && !actor.fled) {
+            let ranged = actor.is_some_and(|actor| actor.ranged_weapon);
+            if in_place || ranged {
+                if in_place
+                    && let Some(lunge) = self
+                        .actors
+                        .get_mut(&attacker)
+                        .and_then(|a| a.lunge.as_mut())
+                {
+                    lunge.amf_owner = Some(owner);
+                    lunge.phase_elapsed = 0.0;
+                }
+                self.play_actor_clip_with_efts(
+                    attacker,
+                    "Z03",
+                    Pal4ActorAnimationConfig::OneTime,
+                    Some(owner),
+                );
+                if ranged {
+                    self.spawn_3d_effect_between(
+                        Effect3DKind::SpellOrb,
+                        attacker,
+                        target,
+                        40.0,
+                        24.0,
+                        0.38,
+                    );
+                }
+                0.0
+            } else {
+                // Native RunTask (0x559b60) positions the actor before Z03.
+                self.trigger_lunge(attacker, target, "Z03", Some(owner))
+            }
+        } else {
+            0.0
+        };
+        let hit_delay = run_out
+            + self
+                .amf_atk_tick(attacker, "Z03")
+                .map_or(0.26, |tick| tick + 0.2);
+        for cue in &mut cues {
+            cue.delay_sec = hit_delay;
+        }
+        self.pending_hit_cues.extend(cues);
+        self.active_physical_strikes
+            .insert(attacker, (owner, target));
+    }
+
+    fn advance_physical_strikes(&mut self) {
+        let mut ready = Vec::new();
+        let mut handled = BTreeSet::new();
+        for (index, strike) in self.queued_physical_strikes.iter().enumerate() {
+            if !handled.insert(strike.attacker) {
+                continue;
+            }
+            let Some(&(owner, target)) = self.active_physical_strikes.get(&strike.attacker) else {
+                ready.push((index, false));
+                continue;
+            };
+            let actor = self.actors.get(&strike.attacker);
+            let in_place = target == strike.target
+                && actor.is_some_and(|actor| {
+                    !actor.dead
+                        && !actor.fled
+                        && actor.lunge.as_ref().is_some_and(|lunge| {
+                            lunge.phase == LungePhase::ActionHold && lunge.amf_owner == Some(owner)
+                        })
+                });
+            if self.physical_strike_finished(actor, owner, in_place) {
+                ready.push((index, in_place));
+            }
+        }
+        for (offset, (index, in_place)) in ready.into_iter().enumerate() {
+            let strike = self.queued_physical_strikes.remove(index - offset);
+            self.start_physical_strike(strike, in_place);
+        }
+        let mut active = std::mem::take(&mut self.active_physical_strikes);
+        active.retain(|attacker, (owner, _)| {
+            !self.physical_strike_finished(self.actors.get(attacker), *owner, false)
+        });
+        self.active_physical_strikes = active;
+    }
+
+    fn physical_strike_finished(
+        &self,
+        actor: Option<&ActorVisual>,
+        owner: AmfEftOwner,
+        in_place: bool,
+    ) -> bool {
+        !owner.blocks_completion(&self.eft_player, &self.active_casts)
+            && !self
+                .pending_hit_cues
+                .iter()
+                .any(|cue| cue.attack_impact == Some(owner.slots))
+            && actor.is_none_or(|actor| {
+                actor.dead
+                    || actor.fled
+                    || if in_place {
+                        actor.lunge.as_ref().is_some_and(|lunge| {
+                            lunge.phase_elapsed >= lunge.hold_duration
+                                && !actor.amf_animation_playing()
+                        })
+                    } else {
+                        actor.lunge.is_none() && actor.action_recover_timer <= 0.0
+                    }
+            })
     }
 
     fn register_cast(
@@ -3601,6 +3728,11 @@ impl CombatPresentation {
     fn pending_knockouts(&self) -> BTreeSet<CombatantId> {
         self.pending_hit_cues
             .iter()
+            .chain(
+                self.queued_physical_strikes
+                    .iter()
+                    .flat_map(|strike| &strike.cues),
+            )
             .filter(|cue| cue.knockout)
             .map(|cue| cue.target_id)
             .collect()
@@ -6490,6 +6622,98 @@ mod tests {
         publish(10.0);
         pres.update(0.0, false, &sim);
         assert_eq!(pres.popups.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn consecutive_melee_strikes_keep_distinct_markers_and_wait_for_their_slots() {
+        use super::super::catalog::MonsterDefinition;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        let mut attacker = Combatant::from_monster(0, 0, &def, 0.0);
+        attacker.side = CombatSide::Player;
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            Rc::new(Default::default()),
+            vec![attacker, Combatant::from_monster(1, 2, &def, 0.0)],
+            Default::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        let mut events = Vec::new();
+        for damage in [12, 23] {
+            events.push(CombatEvent::HpChanged {
+                target: 1,
+                delta: -damage,
+                new_hp: 100 - damage,
+                attack_impact: true,
+            });
+            events.push(CombatEvent::AttackPerformed {
+                attacker: 0,
+                target: 1,
+                protected_by: None,
+                hit: true,
+                blocked: false,
+                crit: false,
+                damage,
+                reflect_damage: 0,
+            });
+        }
+        pres.on_events(&events, &sim, &sim.catalog);
+        let first = pres.active_physical_strikes[&0].0.slots;
+        let second = pres.queued_physical_strikes[0].owner.slots;
+        assert_ne!(first, second);
+        assert_eq!(pres.pending_hit_cues.len(), 1);
+        assert!((0..30).any(|_| {
+            pres.update(0.05, false, &sim);
+            pres.actors[&0].lunge.as_ref().unwrap().phase == LungePhase::ActionHold
+        }));
+        let slot = AmfEftSlot {
+            action: first,
+            index: 4,
+        };
+        assert!(pres.dispatch_amf_eft(
+            slot,
+            AmfEftCue::Play {
+                effect_name: "H_TH04.2".into(),
+                bind: "hook_ef_pos".into(),
+                caster: 0,
+                action: None,
+            }
+        ));
+        let model = pres.actors[&0].entity.clone();
+        let publish = |dt| {
+            model
+                .inner::<CoreEntity>()
+                .publish_animation_before_scene(dt)
+        };
+        publish(10.0);
+        let lunge = pres.actors.get_mut(&0).unwrap().lunge.as_mut().unwrap();
+        lunge.phase_elapsed = lunge.hold_duration;
+        let strike_position = lunge.attack_pos;
+        pres.update(0.0, false, &sim);
+        assert!(pres.popups.iter().any(|popup| popup.text == "-12"));
+        assert!(!pres.popups.iter().any(|popup| popup.text == "-23"));
+        assert_eq!(pres.active_physical_strikes[&0].0.slots, first);
+
+        pres.dispatch_amf_eft(slot, AmfEftCue::Stop);
+        pres.update(0.0, false, &sim);
+        assert!(pres.queued_physical_strikes.is_empty());
+        assert_eq!(pres.active_physical_strikes[&0].0.slots, second);
+        let lunge = pres.actors[&0].lunge.as_ref().unwrap();
+        assert_eq!(lunge.phase, LungePhase::ActionHold);
+        assert!(Vec3::sub(&lunge.attack_pos, &strike_position).norm() < 1e-4);
+        assert!(!pres.popups.iter().any(|popup| popup.text == "-23"));
+
+        publish(pres.amf_atk_tick(0, "Z03").unwrap() + 0.01);
+        pres.update(0.0, false, &sim);
+        assert!(pres.popups.iter().any(|popup| popup.text == "-23"));
+        assert!(pres.pending_hit_cues.is_empty());
     }
 
     #[test]
