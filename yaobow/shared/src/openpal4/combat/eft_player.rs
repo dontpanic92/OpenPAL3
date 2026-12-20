@@ -4442,14 +4442,19 @@ fn update_instance_tasks(
                     (!sampled && *track_type == 1 && matches!(kind, EftObjectKind::DynamicStrip(_)))
                         .then_some(points.as_slice())
                 });
+                let camera = match kind {
+                    EftObjectKind::Camera(camera) => Some(camera),
+                    _ => None,
+                };
+                let mut facing = None;
                 let position = if let Some(points) = native_points
                     && min_time.is_finite()
-                    && (!autoface || ignores_facing)
+                    && (!autoface || ignores_facing || camera.is_some())
                     && track_time.is_finite()
                     && *track_time > 0.0
                     && points.len() >= 2
                 {
-                    if just_started {
+                    let position = if just_started {
                         clock.modeled_track_points = track_modeling.map(|matrix| {
                             points
                                 .iter()
@@ -4473,7 +4478,18 @@ fn update_instance_tasks(
                             .linear_track
                             .as_mut()
                             .and_then(|track| track.advance(points, *looping, dt))
+                    };
+                    if *autoface
+                        && position.is_some()
+                        && obj_rt.camera_active
+                        && camera.is_some_and(|camera| !camera.inherit_current)
+                        && let Some(track) = clock.linear_track.as_ref()
+                    {
+                        let points = clock.modeled_track_points.as_deref().unwrap_or(points);
+                        // The native terminal update indexes past the modeled points.
+                        facing = points.get(track.next_point).copied();
                     }
+                    position
                 } else if let Some(sampled) = sample_track_points(
                     points,
                     t - st.start_time,
@@ -4495,9 +4511,21 @@ fn update_instance_tasks(
                     None
                 };
                 if let Some(position) = position {
-                    if matches!(kind, EftObjectKind::Camera(_)) {
+                    if let Some(camera) = camera {
                         if obj_rt.camera_active {
                             obj_rt.cam_cur_pos = position;
+                            if let Some(facing) = facing {
+                                if obj_rt.camera.locked.unwrap_or(camera.lock_look_at) {
+                                    obj_rt.camera.saved_rotation = Some(obj_rt.cur_rot);
+                                    obj_rt.camera.locked = Some(false);
+                                }
+                                // The facing adapter treats the absolute path point as a direction.
+                                let forward = normalize_eft_direction(vec3_from(facing));
+                                let right =
+                                    normalize_eft_direction(Vec3::cross(&Vec3::UP, &forward));
+                                let up = normalize_eft_direction(Vec3::cross(&forward, &right));
+                                obj_rt.cur_rot = camera_frame_euler(right, up, forward);
+                            }
                         }
                     } else {
                         obj_rt.cur_pos = position;
@@ -8597,6 +8625,74 @@ mod tests {
         player.active[0].objects[0].camera_active = true;
         player.update(0.5);
         assert_eq!(player.active[0].objects[0].cam_cur_pos.x, 15.0);
+    }
+
+    #[test]
+    fn eft_camera_track_autoface_uses_the_next_modeled_point_as_a_direction() {
+        for inherit_current in [false, true] {
+            let mut player = nested_sub_effect_player();
+            let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+            let effect = Rc::make_mut(&mut root.effect);
+            effect.objects[0].kind = EftObjectKind::Camera(EftCamera {
+                inherit_current,
+                lock_look_at: true,
+                ..Default::default()
+            });
+            let points = vec![[5.0, 0.0, 0.0], [10.0, 3.0, 15.0], [-11.0, 22.0, 5.0]];
+            effect.tasks[0] = EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 2.0,
+                kind: EftTaskKind::Track {
+                    points: points.clone(),
+                    track_time: 2.0,
+                    looping: false,
+                    result_relative: true,
+                    track_type: 2,
+                    autoface: true,
+                    sampled: true,
+                    sampled_points: Some(points),
+                    min_time: 0.0,
+                },
+            };
+            root.objects[0].base_pos = Vec3::new(200.0, 0.0, 0.0);
+            root.objects[0].camera_active = true;
+            root.objects[0].cur_rot = Vec3::new(101.0, 102.0, 103.0);
+            player.active[0] = root;
+            for (dt, eye, angles) in [
+                (0.0, [5.0, 0.0, 0.0], [350.55243, 33.690292, 0.0]),
+                (1.0, [10.0, 3.0, 15.0], [298.7771, 294.44592, 0.0]),
+            ] {
+                player.update(dt);
+                let camera = &player.active[0].objects[0];
+                assert_eq!(
+                    [
+                        camera.cam_cur_pos.x,
+                        camera.cam_cur_pos.y,
+                        camera.cam_cur_pos.z
+                    ],
+                    eye
+                );
+                let rotation = camera.cur_rot;
+                let expected = if inherit_current {
+                    assert_eq!(camera.camera.locked, None);
+                    assert!(camera.camera.saved_rotation.is_none());
+                    [101.0, 102.0, 103.0]
+                } else {
+                    assert_eq!(camera.camera.locked, Some(false));
+                    let saved = camera.camera.saved_rotation.unwrap();
+                    assert_eq!([saved.x, saved.y, saved.z], [101.0, 102.0, 103.0]);
+                    angles
+                };
+                for (actual, expected) in [rotation.x, rotation.y, rotation.z]
+                    .into_iter()
+                    .zip(expected)
+                {
+                    assert!((actual - expected).abs() < 0.001, "{actual} != {expected}");
+                }
+            }
+        }
     }
 
     #[test]

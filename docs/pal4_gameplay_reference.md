@@ -9789,6 +9789,16 @@ loaded and active, for both private and inherited cameras. Direct
 execution in both originals confirmed that rejection preserves the
 previous translation. The Track clock still advances; a camera that
 starts mid-track receives the current position, not a restarted path.
+Sampled Camera Autoface passes the next modeled point directly as a
+direction, without subtracting the eye. After translation, the facing
+adapter builds a normalized basis around world Y and publishes absolute
+Euler angles through Rotate (`0x006079c0`), saving and clearing an
+existing look-at lock. Inherited cameras still accept translation but
+reject rotation. Both original builds executed these callbacks and
+produced the same angles for the non-axis-aligned fixture. On finite
+completion, native Update can read beyond the last point when Autoface
+is set; Yaobow retains the last valid heading instead of reading beyond
+the path. No stock binding in the scanned corpus enables Autoface.
 
 Positive minimum time selects an acceleration at Start
 (`0x00624b78..0x00624be0`). Initial speed is the same rounded
