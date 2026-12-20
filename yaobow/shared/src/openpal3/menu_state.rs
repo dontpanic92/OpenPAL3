@@ -47,8 +47,16 @@ pub struct Pal3MenuState {
     effects: RefCell<super::menu_effects::ItemEffects>,
     sounds: RefCell<Vec<&'static str>>,
     menu_was_open: Cell<bool>,
-    sword_purification: Cell<Option<(i32, bool)>>,
+    sword_purification: RefCell<Option<SwordPurification>>,
     thumbnail_uploader: RefCell<Option<radiance_scripting::services::sprite::SpriteUploader>>,
+}
+
+#[derive(Default)]
+struct SwordPurification {
+    element: i32,
+    positive: bool,
+    stock: Vec<(u32, i32)>,
+    total: i32,
 }
 
 enum AudioPersistence {
@@ -157,7 +165,7 @@ impl Pal3MenuState {
             effects: RefCell::new(super::menu_effects::ItemEffects::default()),
             sounds: RefCell::new(Vec::new()),
             menu_was_open: Cell::new(false),
-            sword_purification: Cell::new(None),
+            sword_purification: RefCell::new(None),
             thumbnail_uploader: RefCell::new(None),
         })
     }
@@ -715,7 +723,7 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn sword_purify_start(&self, element: i32, positive: bool) -> bool {
-        if self.sword_purification.get().is_some()
+        if self.sword_purification.borrow().is_some()
             || !self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3)
             || !(0..5).contains(&element) {
             return false;
@@ -727,22 +735,24 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             || state.sword_cultivation(element, if positive { 1 } else { 2 }) {
             return false;
         }
-        self.sword_purification.set(Some((element, positive)));
+        *self.sword_purification.borrow_mut() = Some(SwordPurification {
+            element, positive, ..Default::default()
+        });
         true
     }
 
     fn sword_purify_active(&self) -> bool {
-        self.sword_purification.get().is_some()
+        self.sword_purification.borrow().is_some()
     }
 
     fn sword_purify_result(&self, element: i32, positive: bool, result: i32) -> i32 {
-        if result == -1 || self.sword_purification.get() != Some((element, positive)) {
+        if result == -1 || !self.sword_purification.borrow().as_ref()
+            .is_some_and(|purify| purify.element == element && purify.positive == positive) {
             return -1;
         }
         if !matches!(result, 0 | 1) {
             return -1;
         }
-        self.sword_purification.set(None);
         let mut state = self.state.borrow_mut();
         if result == 0 {
             if state.inventory().quantity(6408) == 0 {
@@ -750,6 +760,7 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             }
             state.consume_world_item(6408);
             state.record_sword_cultivation(element, positive);
+            *self.sword_purification.borrow_mut() = None;
         } else {
             state.fail_sword_cultivation(element);
         }
@@ -757,7 +768,79 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn sword_purify_cancel(&self) {
-        self.sword_purification.set(None);
+        if let Some(purify) = self.sword_purification.borrow_mut().take() {
+            let mut state = self.state.borrow_mut();
+            for (id, count) in purify.stock {
+                state.inventory_mut().add_stack(id, count);
+            }
+        }
+    }
+
+    fn sword_purify_confirm(&self) -> bool {
+        let purify = self.sword_purification.borrow();
+        let Some(purify) = purify.as_ref() else { return false; };
+        if purify.total <= 0 { return false; }
+        self.state.borrow_mut().confirm_sword_cultivation(purify.element);
+        true
+    }
+
+    fn sword_stock_count(&self, category: i32) -> i32 {
+        let Some(data) = self.data.as_ref() else { return 0; };
+        let Some(category) = [7, 11, 12, 13, 9].get(category as usize) else { return 0; };
+        self.state.borrow().inventory().stacks().iter().filter(|stack| {
+            stack.count > 0 && data.item(stack.id).is_some_and(|item| item.category == *category)
+        }).count() as i32
+    }
+
+    fn sword_stock_item(&self, category: i32, index: i32) -> i32 {
+        let Some(data) = self.data.as_ref() else { return 0; };
+        let Some(category) = [7, 11, 12, 13, 9].get(category as usize) else { return 0; };
+        let Ok(index) = usize::try_from(index) else { return 0; };
+        self.state.borrow().inventory().stacks().iter().filter(|stack| {
+            stack.count > 0 && data.item(stack.id).is_some_and(|item| item.category == *category)
+        }).nth(index).map_or(0, |stack| stack.id as i32)
+    }
+
+    fn sword_stock_quantity(&self, id: i32) -> i32 {
+        let Ok(id) = u32::try_from(id) else { return 0; };
+        self.sword_purification.borrow().as_ref().and_then(|purify| {
+            purify.stock.iter().find(|(stock, _)| *stock == id).map(|(_, count)| *count)
+        }).unwrap_or(0)
+    }
+
+    fn sword_stock_total(&self) -> i32 {
+        self.sword_purification.borrow().as_ref().map_or(0, |purify| purify.total)
+    }
+
+    fn sword_stock_add(&self, id: i32) -> bool {
+        let Ok(id) = u32::try_from(id) else { return false; };
+        let Some(item) = self.data.as_ref().and_then(|data| data.item(id)) else { return false; };
+        if ![7, 11, 12, 13, 9].contains(&item.category) || item.sword_cost <= 0 { return false; }
+        let mut purify = self.sword_purification.borrow_mut();
+        let Some(purify) = purify.as_mut() else { return false; };
+        if purify.total + item.sword_cost > 300 || purify.stock.len() >= 99 { return false; }
+        let mut state = self.state.borrow_mut();
+        if !state.consume_world_item(id) { return false; }
+        if let Some((_, count)) = purify.stock.iter_mut().find(|(stock, _)| *stock == id) {
+            *count += 1;
+        } else {
+            purify.stock.push((id, 1));
+        }
+        purify.total += item.sword_cost;
+        true
+    }
+
+    fn sword_stock_remove(&self, id: i32) -> bool {
+        let Ok(id) = u32::try_from(id) else { return false; };
+        let Some(item) = self.data.as_ref().and_then(|data| data.item(id)) else { return false; };
+        let mut purify = self.sword_purification.borrow_mut();
+        let Some(purify) = purify.as_mut() else { return false; };
+        let Some(index) = purify.stock.iter().position(|(stock, _)| *stock == id) else { return false; };
+        purify.stock[index].1 -= 1;
+        if purify.stock[index].1 == 0 { purify.stock.remove(index); }
+        purify.total = (purify.total - item.sword_cost).max(0);
+        self.state.borrow_mut().inventory_mut().add_stack(id, 1);
+        true
     }
 
     fn controlled_role(&self) -> i32 {

@@ -256,6 +256,8 @@ pub struct PersistentState {
     #[serde(default)]
     sword_cultivation: [[bool; 3]; 5],
     #[serde(default)]
+    sword_cultivation_count: i32,
+    #[serde(default)]
     composition_skills: [[bool; 8]; 5],
     #[serde(
         default,
@@ -350,6 +352,7 @@ impl PersistentState {
             sword_skill: false,
             sword_pages: [false; 2],
             sword_cultivation: [[false; 3]; 5],
+            sword_cultivation_count: 0,
             composition_skills: [[false; 8]; 5],
             big_map_options: Vec::new(),
             big_map_flags: Vec::new(),
@@ -628,6 +631,7 @@ impl PersistentState {
     pub fn confirm_sword_cultivation(&mut self, element: i32) -> bool {
         let Ok(element) = usize::try_from(element) else { return false };
         let Some(flags) = self.sword_cultivation.get_mut(element) else { return false };
+        self.sword_cultivation_count = (self.sword_cultivation_count.max(0) + 1).min(9);
         if !flags[1] && !flags[2] { return false; }
         flags[0] = true;
         true
@@ -637,7 +641,12 @@ impl PersistentState {
         let Ok(element) = usize::try_from(element) else { return false };
         let Some(flags) = self.sword_cultivation.get_mut(element) else { return false };
         flags[0] = false;
+        self.sword_cultivation_count = (self.sword_cultivation_count - 1).max(0);
         true
+    }
+
+    pub fn sword_cultivation_count(&self) -> i32 {
+        self.sword_cultivation_count
     }
 
     pub fn composition_skill(&self, role: i32, category: i32) -> bool {

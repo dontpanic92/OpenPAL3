@@ -42,6 +42,8 @@ pub(super) struct Menu {
     sword_element: usize,
     sword_positive: bool,
     sword_purifying: bool,
+    sword_confirmation: bool,
+    sword_stock_category: i32,
     sword_skill_hidden: bool,
     sword_page: i32,
     book_category: usize,
@@ -84,6 +86,8 @@ impl Default for Menu {
             sword_element: 3,
             sword_positive: true,
             sword_purifying: false,
+            sword_confirmation: false,
+            sword_stock_category: 0,
             sword_skill_hidden: false,
             sword_page: 0,
             book_category: 0,
@@ -145,6 +149,8 @@ impl Menu {
         self.audio.finish(game);
         game.sword_purify_cancel();
         self.sword_purifying = false;
+        self.sword_confirmation = false;
+        self.sword_confirmation = false;
         self.exit_confirmation = false;
         self.cancel_item();
     }
@@ -181,6 +187,7 @@ impl Menu {
         self.sword_page = 0;
         self.sword_positive = true;
         self.sword_purifying = false;
+        self.sword_stock_category = 0;
         self.cancel_item();
     }
 
@@ -231,6 +238,16 @@ impl Menu {
     }
 
     fn panel_keys(&mut self, game: &ComRc<IPal3MenuState>, keys: BrowserKeys) -> bool {
+        if self.tab == 5 && self.sword_purifying && keys.cancel {
+            game.sword_purify_cancel();
+            self.sword_purifying = false;
+            self.sword_confirmation = false;
+            return true;
+        }
+        if self.tab == 5 && self.sword_purifying && (keys.left || keys.right) {
+            self.sword_stock_category = (self.sword_stock_category + if keys.left { 4 } else { 1 }) % 5;
+            return true;
+        }
         if self.tab == 6 && (keys.left || keys.right) {
             self.move_handbook(game, if keys.left { -1 } else { 1 });
             return true;
@@ -1428,6 +1445,7 @@ impl Menu {
     fn paint_sword(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
         if self.sword_purifying && !game.sword_purify_active() {
             self.sword_purifying = false;
+            self.sword_confirmation = false;
         }
         if self.sword_skill_hidden {
             if self.sword_page != 0 {
@@ -1522,6 +1540,54 @@ impl Menu {
             32.,
         );
         c.menu_text(280., 456., "净化与五灵养成", false);
+        if self.sword_purifying {
+            if self.sword_confirmation {
+                save_load::paint_confirmation(c, p, "净化");
+                if self.button(560, p.over(276., 277., 90., 26.), p) {
+                    game.sword_purify_result(self.sword_element as i32, self.sword_positive, 0);
+                    self.sword_confirmation = false;
+                } else if self.button(561, p.over(442., 277., 90., 26.), p) {
+                    game.sword_purify_result(self.sword_element as i32, self.sword_positive, 1);
+                    self.sword_confirmation = false;
+                }
+                return;
+            }
+            for (category, label) in ["衣", "武", "12", "13", "鞋"].iter().enumerate() {
+                let x = 280. + category as f64 * 42.;
+                c.menu_text(x, 115., label, category as i32 == self.sword_stock_category);
+                if self.button(500 + category as i32, p.over(x, 110., 35., 25.), p) {
+                    self.sword_stock_category = category as i32;
+                }
+            }
+            let count = game.sword_stock_count(self.sword_stock_category);
+            for row in 0..count.min(10) {
+                let id = game.sword_stock_item(self.sword_stock_category, row);
+                let y = 150. + row as f64 * 22.;
+                c.menu_text(280., y, &game.item_name(id), false);
+                c.menu_text(415., y, &format!("{}", game.sword_stock_quantity(id)), false);
+                c.menu_text(440., y, "+", p.over(440., y, 18., 18.));
+                c.menu_text(465., y, "-", p.over(465., y, 18., 18.));
+                if self.button(520 + row, p.over(440., y, 18., 18.), p) {
+                    game.sword_stock_add(id);
+                }
+                if self.button(540 + row, p.over(465., y, 18., 18.), p) {
+                    game.sword_stock_remove(id);
+                }
+            }
+            c.menu_text(280., 410., &format!("{}/300", game.sword_stock_total()), true);
+            for (id, x, name) in [(550, 226., "Yes"), (551, 472., "No")] {
+                let over = p.over(x, 502., 96., 26.);
+                c.blit(&format!("{ROOT}MUIDialog/Normal/{name}{}.tga", variant(over, p.down)), x, 502., 96., 26.);
+                if self.button(id, over, p) {
+                    if id == 550 {
+                        self.sword_confirmation = game.sword_purify_confirm();
+                    } else {
+                        game.sword_purify_cancel();
+                        self.sword_purifying = false;
+                    }
+                }
+            }
+        }
         if !self.feedback.is_empty() {
             c.menu_text(269., 524., &self.feedback, true);
         }

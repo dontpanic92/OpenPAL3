@@ -995,6 +995,8 @@ fn pal3_sword_purification_native_side_gate_and_item_outcome() {
     assert_eq!(native.game.sword_purify_result(0, false, 1), 1);
     assert_eq!(native.state.borrow().inventory().quantity(6408), 2);
     assert!(!native.game.sword_cultivation(0, 2));
+    assert!(native.game.sword_purify_active());
+    native.game.sword_purify_cancel();
     assert!(native.game.sword_purify_start(0, false));
     native.game.sword_purify_cancel();
     assert!(!native.game.sword_purify_active());
@@ -1016,6 +1018,71 @@ fn pal3_sword_purification_native_side_gate_and_item_outcome() {
     assert_eq!(native.game.sword_purify_result(1, true, 0), 0);
     menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
     assert!(!menu.sword_purifying);
+}
+
+#[test]
+fn pal3_sword_stock_native_categories_cost_cap_and_cancel_restoration() {
+    use fileformats::pal3::gdb::ItemDefinition;
+    let data = Rc::new(crate::openpal3::loaders::stats::test_data_with_items(&[
+        ItemDefinition { id: 6408, category: 1, ..Default::default() },
+        ItemDefinition { id: 7000, name: "Stock".into(), category: 7, sword_cost: 100, ..Default::default() },
+        ItemDefinition { id: 7001, name: "Cost".into(), category: 7, sword_cost: 1, ..Default::default() },
+        ItemDefinition { id: 7002, name: "No cost".into(), category: 7, ..Default::default() },
+    ]));
+    let native = StatusHarness::new(Some(data.clone()), &[6408, 7000, 7001, 7002]);
+    native.state.borrow_mut().stats_mut().set_jingtian_weapon(6603, &data);
+    assert!(native.game.sword_purify_start(0, true));
+    assert_eq!(native.game.sword_stock_count(0), 3);
+    assert_eq!(native.game.sword_stock_item(0, 0), 7000);
+    assert!(!native.game.sword_stock_add(7002));
+    assert!(native.game.sword_stock_add(7000));
+    assert!(native.game.sword_stock_add(7000));
+    assert!(native.game.sword_stock_add(7000));
+    assert_eq!(native.game.sword_stock_total(), 300);
+    assert!(!native.game.sword_stock_add(7001));
+    assert!(native.game.sword_stock_remove(7000));
+    assert_eq!(native.game.sword_stock_total(), 200);
+    assert_eq!(native.state.borrow().inventory().quantity(7000), 1);
+    assert!(native.game.sword_purify_confirm());
+    assert_eq!(native.state.borrow().sword_cultivation_count(), 1);
+    native.game.sword_purify_cancel();
+    assert_eq!(native.state.borrow().inventory().quantity(7000), 3);
+    assert_eq!(native.game.sword_stock_total(), 0);
+}
+
+#[test]
+fn pal3_sword_stock_confirmation_produces_native_outcome() {
+    use fileformats::pal3::gdb::ItemDefinition;
+    let data = Rc::new(crate::openpal3::loaders::stats::test_data_with_items(&[
+        ItemDefinition { id: 6408, category: 1, ..Default::default() },
+        ItemDefinition { id: 7000, name: "Stock".into(), category: 7, sword_cost: 100, ..Default::default() },
+    ]));
+    let native = StatusHarness::new(Some(data.clone()), &[6408, 7000]);
+    native.state.borrow_mut().stats_mut().set_jingtian_weapon(6603, &data);
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu { tab: 5, sword_element: 0, ..Menu::default() };
+    let click = |menu: &mut Menu, x, y| {
+        for (press, release, down) in [(true, false, true), (false, true, false)] {
+            menu.paint(&c, &native.game, Pointer { x, y, press, release, down });
+        }
+    };
+    assert!(native.game.sword_purify_start(0, true));
+    menu.sword_purifying = true;
+    assert!(native.game.sword_stock_add(7000));
+    click(&mut menu, 230., 510.);
+    assert!(menu.sword_confirmation);
+    click(&mut menu, 450., 285.);
+    assert!(!menu.sword_confirmation);
+    assert!(native.game.sword_purify_active());
+    assert_eq!(native.state.borrow().inventory().quantity(6408), 3);
+    click(&mut menu, 230., 510.);
+    click(&mut menu, 280., 285.);
+    assert!(!native.game.sword_purify_active());
+    assert!(native.game.sword_cultivation(0, 1));
+    assert_eq!(native.state.borrow().inventory().quantity(6408), 2);
+    assert_eq!(native.state.borrow().inventory().quantity(7000), 2);
 }
 
 #[test]

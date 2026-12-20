@@ -296,6 +296,7 @@ pub struct ItemDefinition {
     pub image: String,
     pub description: String,
     pub price: i32,
+    pub sword_cost: i32,
     pub category: u8,
     pub subtype: u8,
     pub usable_by: [bool; 5],
@@ -348,6 +349,7 @@ pub fn read_items(bytes: &[u8]) -> io::Result<Vec<ItemDefinition>> {
                 image: text(&record[0x42..0x60])?,
                 description: text(&record[0x60..0x260])?,
                 price: i32::from_le_bytes(record[0x260..0x264].try_into().unwrap()),
+                sword_cost: i32::from_le_bytes(record[0x270..0x274].try_into().unwrap()),
                 category: record[0x264],
                 subtype: record[0x265],
                 // Native equipment predicate 0x469eb0 indexes by the party role directly.

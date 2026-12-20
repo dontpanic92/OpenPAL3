@@ -854,7 +854,10 @@ five-element perfect/positive/lunar flags and success/confirmation/failure
 transitions are persisted and tested. Side actions now gate on Jingtian's
 weapon `6603`, item `6408` stock and matching mode; the native `0x4ad540`
 outcome consumes one `6408` only on success and leaves failure stock unchanged.
-The full purification interaction and live completion producer remain unwired. This is separate
+Stock categories `7/11/12/13/9` now support add/remove with native GDB `0x270`
+costs and the 300 cap; cancellation restores stock. The native Yes/No
+confirmation now produces the live `0`/`1` outcome. The separate J131
+pixel transition and particle presentation remain unwired. This is separate
 from the completed SwordSkill entry/page gating and from PAL3A's intentional
 absence of that tab.
 

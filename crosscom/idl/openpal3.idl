@@ -262,6 +262,13 @@ interface IPal3MenuState: IUnknown {
     // Native 0x4ad540 handoff: -1 pending, 0 success, 1 failure.
     int sword_purify_result(int element, bool positive, int result);
     void sword_purify_cancel();
+    bool sword_purify_confirm();
+    int sword_stock_count(int category);
+    int sword_stock_item(int category, int index);
+    int sword_stock_quantity(int id);
+    int sword_stock_total();
+    bool sword_stock_add(int id);
+    bool sword_stock_remove(int id);
     int controlled_role();
     int member_count();
     int member_role(int index);
