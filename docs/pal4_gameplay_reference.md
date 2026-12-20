@@ -10658,7 +10658,12 @@ them; finite groups still retire naturally. Smooth stop removes the
 registered handle (`0x00639c02..0x00639c2b`)
 and transfers the effect to the detached countdown queue. Expiry there
 does not dispatch PlayEnd (`0x006312bd..0x006312fc`), unlike retirement
-in the attached pass. The native base-action destructor (`0x00556030`)
+in the attached pass. This transfer still happens when the task group
+has already finished: the drain routine returns zero (`0x00629c2e`),
+and smooth Stop queues that value (`0x00639c30..0x00639c3e`). A looping
+root stopped between task teardown and reprepare therefore returns to
+the cache on the next detached poll instead of replaying.
+The native base-action destructor (`0x00556030`)
 and task Stop virtual (`0x005566a0`) instead hard-stop all five handles.
 The task runner calls Stop after the completion predicate succeeds
 (`0x005ec114..0x005ec129`); changing the clip alone is not destruction.

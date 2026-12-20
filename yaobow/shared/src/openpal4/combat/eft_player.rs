@@ -1522,6 +1522,15 @@ impl EftCombatPlayer {
                 inst.non_blocking = true;
                 stop_instance_cameras(inst, &mut self.pending_camera_restore);
                 begin_instance_drain(inst);
+                // Smooth Stop unregisters even a completed group with no tail.
+                if inst.drain.is_none() {
+                    inst.drain = Some(EftDrain {
+                        elapsed: 0.0,
+                        duration: 0.0,
+                        alpha_rates: Vec::new(),
+                        detached_frame: None,
+                    });
+                }
             }
         }
     }
@@ -10710,6 +10719,35 @@ mod tests {
         player.update(0.125);
         assert_eq!(player.pending_sounds, ["nested.wav"]);
         assert_eq!(player.active_count(), 1);
+    }
+
+    #[test]
+    fn smooth_stop_between_loop_completion_and_replay_retires_the_root() {
+        let mut player = nested_sub_effect_player();
+        let mut root = player.active[0].objects[0].sub_instance.take().unwrap();
+        root.looping = true;
+        root.tag = Some("loop".into());
+        Rc::make_mut(&mut root.effect).tasks[0].expect_time = 0.0;
+        let cache = Rc::new(RefCell::new(ReleasedEffectRoots::default()));
+        root.cached_root = Some((cache.clone(), "loop".into()));
+        player.active[0] = *root;
+
+        player.update(0.125); // Start
+        player.update(0.125); // Finish the final task
+        player.update(0.125); // Tear down the group, leaving the root registered
+        assert!(player.has_tag("loop"));
+
+        player.drain_tag("loop");
+        assert!(!player.has_tag("loop"));
+        assert_eq!(
+            player.active_count(),
+            1,
+            "cache return waits for manager poll"
+        );
+        player.update(0.125);
+        assert_eq!(player.active_count(), 0, "the loop must not reprepare");
+        assert!(cache.borrow_mut().take_root("loop").is_some());
+        assert!(player.pending_notifications.is_empty());
     }
 
     #[test]
