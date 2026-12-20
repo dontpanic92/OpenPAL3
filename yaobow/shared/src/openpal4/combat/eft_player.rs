@@ -1719,12 +1719,12 @@ impl EftCombatPlayer {
                 EftObjectKind::Clump(c) if !c.dummy => {
                     match self.acquire_clump(&c.file_name, scene, loader, false) {
                         Ok(Some((e, k, i))) => (Some(e), Some((k, i))),
-                        Err(()) if depth == 0 => {
-                            log::warn!("PAL4 EFT root could not load clump {}", c.file_name);
+                        Err(()) => {
+                            log::warn!("PAL4 EFT could not load required clump {}", c.file_name);
                             self.release_objects(runtimes);
                             return None;
                         }
-                        Ok(None) | Err(()) => (None, None),
+                        Ok(None) => (None, None),
                     }
                 }
                 _ => (None, None),
@@ -2095,33 +2095,33 @@ impl EftCombatPlayer {
                 }
             }
 
-            let sub_instance = if depth < MAX_SUBEFFECT_DEPTH {
-                if let EftObjectKind::SubEffect(sub) = &obj.kind {
-                    sub.effect.as_ref().and_then(|child| {
-                        let sub_scale = Vec3::new(
-                            parent_scale.x * base_scale.x,
-                            parent_scale.y * base_scale.y,
-                            parent_scale.z * base_scale.z,
-                        );
-                        self.build_instance(
-                            None,
-                            Rc::new((**child).clone()),
-                            anchor_pos,
-                            target_pos,
-                            yaw_rad + base_rot.y.to_radians(),
-                            sub_scale,
-                            true,
-                            false,
-                            scene,
-                            loader,
-                            depth + 1,
-                            reuse_emitters,
-                        )
-                        .map(Box::new)
-                    })
-                } else {
-                    None
-                }
+            let sub_instance = if depth < MAX_SUBEFFECT_DEPTH
+                && let EftObjectKind::SubEffect(sub) = &obj.kind
+                && let Some(child) = sub.effect.as_deref()
+            {
+                let sub_scale = Vec3::new(
+                    parent_scale.x * base_scale.x,
+                    parent_scale.y * base_scale.y,
+                    parent_scale.z * base_scale.z,
+                );
+                let Some(child) = self.build_instance(
+                    None,
+                    Rc::new(child.clone()),
+                    anchor_pos,
+                    target_pos,
+                    yaw_rad + base_rot.y.to_radians(),
+                    sub_scale,
+                    true,
+                    false,
+                    scene,
+                    loader,
+                    depth + 1,
+                    reuse_emitters,
+                ) else {
+                    self.release_objects(runtimes);
+                    return None;
+                };
+                Some(Box::new(child))
             } else {
                 None
             };
@@ -10782,58 +10782,79 @@ mod tests {
     #[test]
     fn missing_required_clump_recycles_partial_build_without_registering_slot() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
-        use fileformats::pal4::eft::{EftClump, EftObject};
+        use fileformats::pal4::eft::{EftClump, EftObject, EftSubEffect};
         use radiance::scene::CoreScene;
 
         let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
         let scene = CoreScene::create();
-        let entity = CoreEntity::create("cached clump".into(), false);
-        let mut player = EftCombatPlayer::new();
-        player
-            .clump_pool
-            .insert("CACHED".into(), vec![(entity.clone(), false)]);
-        player.cache.insert(
-            "INCOMPLETE".into(),
-            Some(Rc::new(EftEffect {
-                objects: ["CACHED", "MISSING"]
-                    .map(|name| EftObject {
-                        label: String::new(),
-                        kind: EftObjectKind::Clump(EftClump {
-                            file_name: name.into(),
-                            ..Default::default()
-                        }),
-                    })
-                    .into(),
+        let clump = |name: &str| EftObject {
+            label: String::new(),
+            kind: EftObjectKind::Clump(EftClump {
+                file_name: name.into(),
                 ..Default::default()
-            })),
-        );
+            }),
+        };
         let origin = Vec3::new_zeros();
         let action = EftActionId(1);
         let slot = AmfEftSlot { action, index: 0 };
-        assert!(!player.play_amf_attachment(
-            slot,
-            Some(action),
-            true,
-            "INCOMPLETE",
-            origin,
-            origin,
-            EftRootPlacement::Facing,
-            &scene,
-            &loader,
-        ));
-        assert!(!player.has_tag(&slot.tag()));
-        assert_eq!(player.active_count(), 0);
-        assert!(!entity.visible());
-        assert!(!player.clump_pool["CACHED"][0].1);
-        player.update(0.0);
-        assert!(player.pending_notifications.is_empty());
-        assert!(
-            loader
-                .released_effect_roots
-                .borrow_mut()
-                .take_root("INCOMPLETE")
-                .is_none()
-        );
+        for depth in [0, 2] {
+            let mut effect = EftEffect {
+                objects: vec![clump("CACHED"), clump("MISSING")],
+                ..Default::default()
+            };
+            for _ in 0..depth {
+                effect = EftEffect {
+                    objects: vec![
+                        clump("CACHED"),
+                        EftObject {
+                            label: String::new(),
+                            kind: EftObjectKind::SubEffect(EftSubEffect {
+                                effect: Some(Box::new(effect)),
+                                ..Default::default()
+                            }),
+                        },
+                    ],
+                    ..Default::default()
+                };
+            }
+            let mut player = EftCombatPlayer::new();
+            player.clump_pool.insert(
+                "CACHED".into(),
+                (0..=depth)
+                    .map(|_| (CoreEntity::create("cached clump".into(), true), false))
+                    .collect(),
+            );
+            player
+                .cache
+                .insert("INCOMPLETE".into(), Some(Rc::new(effect)));
+            assert!(!player.play_amf_attachment(
+                slot,
+                Some(action),
+                true,
+                "INCOMPLETE",
+                origin,
+                origin,
+                EftRootPlacement::Facing,
+                &scene,
+                &loader,
+            ));
+            assert!(!player.has_tag(&slot.tag()));
+            assert_eq!(player.active_count(), 0);
+            assert!(
+                player.clump_pool["CACHED"]
+                    .iter()
+                    .all(|(entity, busy)| !entity.visible() && !busy)
+            );
+            player.update(0.0);
+            assert!(player.pending_notifications.is_empty());
+            assert!(
+                loader
+                    .released_effect_roots
+                    .borrow_mut()
+                    .take_root("INCOMPLETE")
+                    .is_none()
+            );
+        }
     }
 
     #[test]
