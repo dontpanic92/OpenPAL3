@@ -276,6 +276,56 @@ impl UiManagerImmediateExt for radiance::radiance::UiManager {
     }
 }
 
+pub fn draw_overlay_image(
+    texture_com_id: i32,
+    rect: [f32; 4],
+    uv: [f32; 4],
+    color: [f32; 4],
+    rotation: f32,
+    blend: radiance::imgui::additive::OverlayBlend<i32>,
+) {
+    use radiance::imgui::additive::{OverlayBlend, OverlayImage, OverlayMask, add_image};
+
+    with_frame("draw_overlay_image", |frame| {
+        let mut textures = frame.textures.borrow_mut();
+        let Some(texture) = textures.resolve(i64::from(texture_com_id)) else {
+            return;
+        };
+        let blend = match blend {
+            OverlayBlend::Additive => OverlayBlend::Additive,
+            OverlayBlend::Alpha => OverlayBlend::Alpha,
+            OverlayBlend::Cutout(cutoff) => OverlayBlend::Cutout(cutoff),
+            OverlayBlend::Dissolve { threshold, mask } => {
+                let mask = if let Some(mask) = mask {
+                    let Some(texture) = textures.resolve(i64::from(mask.texture)) else {
+                        return;
+                    };
+                    Some(OverlayMask {
+                        texture,
+                        uv: mask.uv,
+                    })
+                } else {
+                    None
+                };
+                OverlayBlend::Dissolve { threshold, mask }
+            }
+        };
+        let scale = if frame.dpi_scale > 0.0 {
+            frame.dpi_scale
+        } else {
+            1.0
+        };
+        add_image(OverlayImage {
+            texture,
+            rect: rect.map(|v| v * scale),
+            uv,
+            color,
+            rotation,
+            blend,
+        });
+    });
+}
+
 pub(super) fn with_frame<R>(
     label: &str,
     body: impl FnOnce(&ImguiFrameState<'_>) -> R,

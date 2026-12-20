@@ -64,7 +64,9 @@ impl VulkanMaterial {
     pub(super) fn alpha_blend_variant(&self) -> Self {
         let mut key = self.key;
         key.blend = BlendMode::AlphaBlend;
-        key.depth = DepthMode::TestOnly;
+        if key.depth != DepthMode::TestOnlyLessEqual {
+            key.depth = DepthMode::TestOnly;
+        }
         Self {
             debug_name: self.debug_name.clone(),
             key,

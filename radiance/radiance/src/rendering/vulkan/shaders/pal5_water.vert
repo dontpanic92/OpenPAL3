@@ -31,16 +31,20 @@ layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 misc;        // x = alphaTest, y = transScale, z = refrBump, w = fogExempt
     vec4 uv_xform;    // x = waveUvScale, y = waveSpeed
     vec4 reflectance; // xyz = WaveColor, w = reflBump
-    vec4 emissive;
+    vec4 emissive;    // xyz = sun glint color, w = wave profile
 } mat;
 
 layout(location = 0) in vec3 position;
 layout(location = 2) in vec2 inTexCoord;
+layout(location = 4) in uint prelightColor;
 
 layout(location = 0) out vec3 fragWorldPos;
 layout(location = 1) out vec4 fragUv12; // xy = octave 1, zw = octave 2
 layout(location = 2) out vec4 fragUv34; // xy = octave 3, zw = octave 4
 layout(location = 3) out vec4 fragClipPos;
+layout(location = 4) out vec2 fragMaskUv;
+layout(location = 5) out float fragPrelightAlpha;
+layout(location = 6) out vec3 fragLocalToEye;
 
 mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
                  vec4(0.0, -1.0, 0.0, 0.0),
@@ -53,13 +57,25 @@ void main() {
     gl_Position = clipPos;
     fragWorldPos = world.xyz;
     fragClipPos = clipPos;
+    fragMaskUv = inTexCoord;
+    fragPrelightAlpha = float(prelightColor >> 24u) / 255.0;
+    fragLocalToEye = mat.emissive.w > 2.5
+        ? (vec4(0.0, 0.0, 0.0, 1.0) * inverse(perInstanceUbo.model * perFrameUbo.view)).xyz - position
+        : vec3(0.0);
 
     float uvScale = mat.uv_xform.x;
     float speed = mat.uv_xform.y;
     // Match `waterX2.vsh`: world XZ * wave_uv_scale (e.g. 0.01 -> 1 tile per
     // 100 world units) with 4 scrolling octaves (1x, 2x, 4x, 8x).
     float t = perFrameUbo.timeParams.x * speed;
-    vec2 baseUv = world.xz * uvScale;
+    vec2 baseUv = (mat.emissive.w > 2.5 ? position.xz : world.xz) * uvScale;
+    if (mat.emissive.w > 0.5) {
+        // Retail scales seconds by 0.01, then multiplies by 200/400/200/100.
+        // Fold those factors together; octaves 1 and 3 share the offset.
+        fragUv12 = vec4(baseUv + vec2(2.0 * t, 0.0), baseUv * 2.0 + vec2(4.0 * t, 0.0));
+        fragUv34 = vec4(baseUv * 4.0 + vec2(2.0 * t, 0.0), baseUv * 8.0 + vec2(t, 0.0));
+        return;
+    }
     fragUv12.xy = baseUv + vec2(t * 0.20, t * 0.02);
     fragUv12.zw = baseUv * 2.0 + vec2(t * 0.40, -t * 0.03);
     fragUv34.xy = baseUv * 4.0 + vec2(-t * 0.20, t * 0.05);

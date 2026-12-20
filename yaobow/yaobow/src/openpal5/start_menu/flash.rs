@@ -10,7 +10,11 @@ pub const FRAME_INTERVAL_SEC: f32 = 0.030;
 const STARTUP_EFFECT: u32 = 37;
 // Includes the black hold after the final card fades at frame 616.
 const STARTUP_HANDOFF_SEC: f32 = 20.6;
+const PREQUEL_STARTUP_COMPOSITE: u32 = 976;
 const TITLE_EFFECTS: &[u32] = &[20, 21, 22, 23, 25, 27, 28, 29, 30, 31, 32];
+const PREQUEL_MENU_READY_SEC: f32 = 3.55;
+const PREQUEL_BUTTON_FADE_START_SEC: f32 = 3.50;
+const PREQUEL_BUTTON_FADE_END_SEC: f32 = 4.90;
 pub const DISSOLVE_LEVELS: usize = 16;
 
 // Relative title-event times observed in the original, rounded to its update ticks.
@@ -46,21 +50,34 @@ pub struct FlashTrack {
     pub mask_id: Option<u32>,
     pub additive: bool,
     pub cutout: bool,
+    dissolve_rate: f32,
+    pub layer: i32,
     pub frames: Vec<FlashFrame>,
 }
 
 #[derive(Debug, Clone)]
 pub struct FlashTimeline {
     pub tracks: Vec<FlashTrack>,
+    prequel: Option<PrequelEffects>,
+}
+
+#[derive(Debug, Clone)]
+struct PrequelEffects {
+    reveal: f32,
+    opening: Vec<(f32, u32)>,
+    harbor: Vec<(f32, u32)>,
 }
 
 pub struct StartupSplash {
     pub tracks: Vec<FlashTrack>,
     elapsed: Cell<Option<f32>>,
+    handoff_sec: f32,
+    frame_interval: f32,
+    skippable: bool,
 }
 
 impl StartupSplash {
-    pub fn load(vfs: &MiniFs) -> anyhow::Result<Self> {
+    pub fn load(vfs: &MiniFs, game: GameType) -> anyhow::Result<Self> {
         let ini = vfs.read_to_end("/Config/Data/flash.ini")?;
         let file = flash_file_for_id(&String::from_utf8_lossy(&ini), STARTUP_EFFECT)
             .map(str::to_owned)
@@ -68,9 +85,28 @@ impl StartupSplash {
         let bytes = vfs.read_to_end(format!("/flash/{file}"))?;
         let tracks = parse_tracks(&String::from_utf8_lossy(&bytes), STARTUP_EFFECT)?;
         anyhow::ensure!(!tracks.is_empty(), "startup effect has no drawable tracks");
+        let prequel = game == GameType::PAL5Q;
+        let handoff_sec = if prequel {
+            let table = vfs.read_to_end("/Config/SETable.tb")?;
+            // v114's native reader skips a four-byte word before effect payloads.
+            fileformats::pal5::special_effect::indexed_record(&table, PREQUEL_STARTUP_COMPOSITE)
+                .filter(|record| record.get(4..8) == Some(&7u32.to_le_bytes()))
+                .and_then(|record| Some(f32::from_le_bytes(record.get(8..12)?.try_into().ok()?)))
+                .filter(|duration| duration.is_finite() && *duration > 0.0)
+                .ok_or_else(|| anyhow::anyhow!("invalid Prequel startup composite duration"))?
+        } else {
+            STARTUP_HANDOFF_SEC
+        };
         Ok(Self {
             tracks,
             elapsed: Cell::new(None),
+            handoff_sec,
+            frame_interval: if prequel {
+                1.0 / 30.0
+            } else {
+                FRAME_INTERVAL_SEC
+            },
+            skippable: !prequel,
         })
     }
 
@@ -80,11 +116,11 @@ impl StartupSplash {
             .get()
             .map_or(0.0, |time| time + delta_sec.max(0.0));
         self.elapsed.set(Some(elapsed));
-        (!skip && elapsed < STARTUP_HANDOFF_SEC).then_some(elapsed)
+        (!(self.skippable && skip) && elapsed < self.handoff_sec).then_some(elapsed)
     }
 
     pub fn sample(&self, elapsed: f32) -> impl Iterator<Item = (&FlashTrack, FlashFrame, usize)> {
-        let frame = (elapsed / FRAME_INTERVAL_SEC).round() + 1.0;
+        let frame = (elapsed / self.frame_interval).round() + 1.0;
         self.tracks.iter().rev().filter_map(move |track| {
             let sample = sample_track(track, frame)?;
             (sample.alpha > 0.0).then_some((track, sample, 0))
@@ -94,29 +130,161 @@ impl StartupSplash {
 
 impl FlashTimeline {
     pub fn load(vfs: &MiniFs, game: GameType) -> anyhow::Result<Self> {
+        Self::load_with_entry(vfs, game, false)
+    }
+
+    pub fn load_harbor_return(vfs: &MiniFs) -> anyhow::Result<Self> {
+        Self::load_with_entry(vfs, GameType::PAL5Q, true)
+    }
+
+    fn load_with_entry(vfs: &MiniFs, game: GameType, harbor_return: bool) -> anyhow::Result<Self> {
         let ini = vfs.read_to_end("/Config/Data/flash.ini")?;
         let text = String::from_utf8_lossy(&ini);
         let mut tracks = Vec::new();
-        let effects = if game == GameType::PAL5Q {
-            &[285]
+        let prequel = if game == GameType::PAL5Q {
+            let table = vfs.read_to_end("/Config/SETable.tb")?;
+            let (reveal, opening) = if harbor_return {
+                (0.0, Vec::new())
+            } else {
+                Self::prequel_effect(&table, 943)?
+            };
+            let (_, harbor) = Self::prequel_effect(&table, 944)?;
+            log::debug!(
+                "PAL5Q title effects: 943 has {} flash cues, harbor 944 starts at {reveal:.2}s with {} cues",
+                opening.len(),
+                harbor.len(),
+            );
+            Some(PrequelEffects {
+                reveal,
+                opening,
+                harbor,
+            })
         } else {
-            TITLE_EFFECTS
+            None
         };
-        for &id in effects {
+        let mut effects = prequel.as_ref().map_or_else(
+            || TITLE_EFFECTS.to_vec(),
+            |prequel| {
+                prequel
+                    .opening
+                    .iter()
+                    .chain(&prequel.harbor)
+                    .map(|&(_, id)| id)
+                    .collect()
+            },
+        );
+        effects.sort_unstable();
+        effects.dedup();
+        for id in effects {
             let Some(file) = flash_file_for_id(&text, id) else {
+                anyhow::ensure!(
+                    prequel.is_none(),
+                    "Prequel title flash {id} is not registered"
+                );
                 continue;
             };
             let bytes = vfs.read_to_end(format!("/flash/{file}"))?;
-            tracks.extend(parse_tracks(&String::from_utf8_lossy(&bytes), id)?);
+            let effect = parse_tracks(&String::from_utf8_lossy(&bytes), id)?;
+            anyhow::ensure!(
+                prequel.is_none() || !effect.is_empty(),
+                "Prequel title flash {id} has no tracks"
+            );
+            tracks.extend(effect);
         }
         anyhow::ensure!(!tracks.is_empty(), "title effects have no drawable tracks");
-        Ok(Self { tracks })
+        Ok(Self { tracks, prequel })
     }
 
-    pub fn settled_logo(&self) -> impl Iterator<Item = (&FlashTrack, FlashFrame, usize)> {
-        self.tracks
-            .iter()
-            .filter_map(|track| sample_track(track, 1.0).map(|frame| (track, frame, 0)))
+    pub fn scene_reveal(&self) -> f32 {
+        self.prequel
+            .as_ref()
+            .map_or(SCENE_REVEAL_SEC, |prequel| prequel.reveal)
+    }
+
+    pub fn is_prequel(&self) -> bool {
+        self.prequel.is_some()
+    }
+
+    pub fn menu_ready(&self) -> f32 {
+        self.prequel.as_ref().map_or(MENU_READY_SEC, |prequel| {
+            prequel.reveal + PREQUEL_MENU_READY_SEC
+        })
+    }
+
+    pub fn sample_prequel(&self, elapsed: f32) -> Vec<(&FlashTrack, FlashFrame, f32)> {
+        let Some(prequel) = &self.prequel else {
+            return Vec::new();
+        };
+        let (events, time) = if elapsed < prequel.reveal {
+            (&prequel.opening, elapsed)
+        } else {
+            (&prequel.harbor, elapsed - prequel.reveal)
+        };
+        let mut layers = Vec::new();
+        for &(start, id) in events.iter().filter(|&&(start, _)| start <= time) {
+            let age = time - start;
+            let frame = (age / FRAME_INTERVAL_SEC).round() + 1.0;
+            let first = layers.len();
+            for track in self
+                .tracks
+                .iter()
+                .rev()
+                .filter(|track| track.effect_id == id)
+            {
+                if track.frames.last().is_some_and(|last| frame <= last.frame)
+                    && let Some(sample) = sample_track(track, frame)
+                    && sample.alpha > 0.0
+                {
+                    layers.push((
+                        track,
+                        sample,
+                        prequel_dissolve_threshold(track.dissolve_rate, age),
+                    ));
+                }
+            }
+            // Layer numbers are local to a flash, not comparable across cues.
+            layers[first..].sort_by_key(|(track, _, _)| track.layer);
+        }
+        layers
+    }
+
+    fn prequel_effect(table: &[u8], id: u32) -> anyhow::Result<(f32, Vec<(f32, u32)>)> {
+        fn word(bytes: &[u8], offset: usize) -> Option<u32> {
+            Some(u32::from_le_bytes(
+                bytes.get(offset..offset + 4)?.try_into().ok()?,
+            ))
+        }
+        let parse = || {
+            // These two type-7 records have no sound entries and one camera
+            // model entry before the count of fixed-size flash children.
+            if !table.starts_with(b"SED\0") {
+                return None;
+            }
+            let index = word(table, 12)? as usize;
+            let entry = table
+                .get(index..)?
+                .chunks_exact(12)
+                .find(|entry| word(entry, 0) == Some(id - 1))?;
+            let (offset, length) = (word(entry, 4)? as usize, word(entry, 8)? as usize);
+            let record = table.get(offset..offset.checked_add(length)?)?;
+            if word(record, 4)? != 7 || word(record, 20)? != 0 || word(record, 24)? != 1 {
+                return None;
+            }
+            let duration = f32::from_bits(word(record, 8)?);
+            let length = (word(record, 44)? as usize).checked_mul(24)?;
+            let children = record.get(48..48usize.checked_add(length)?)?;
+            let events = children
+                .chunks_exact(24)
+                .map(|child| {
+                    let delay = f32::from_bits(word(child, 20)?);
+                    (word(child, 0)? == 2 && delay.is_finite() && delay >= 0.0)
+                        .then_some((delay, word(child, 4)?))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            (duration.is_finite() && duration > 0.0 && !events.is_empty())
+                .then_some((duration, events))
+        };
+        parse().ok_or_else(|| anyhow::anyhow!("invalid Prequel title composite {id}"))
     }
 
     pub fn sample(
@@ -145,6 +313,12 @@ impl FlashTimeline {
     }
 
     pub fn button_reveal(&self, index: usize, has_dlc: bool, elapsed: f32) -> (f32, f32) {
+        if let Some(prequel) = &self.prequel {
+            // All seven retail buttons fade together at their final size.
+            let start = prequel.reveal + PREQUEL_BUTTON_FADE_START_SEC;
+            let end = prequel.reveal + PREQUEL_BUTTON_FADE_END_SEC;
+            return (((elapsed - start) / (end - start)).clamp(0.0, 1.0), 1.0);
+        }
         // The shipped six-button reveal has separate plate and glyph tracks.
         // Use the glyph timing with the live button artwork, including DLC.
         const GLYPHS: [u32; 6] = [10449, 10450, 10451, 10452, 10453, 10454];
@@ -208,6 +382,15 @@ fn dissolve_level(effect: u32, age: f32) -> usize {
     (threshold * (DISSOLVE_LEVELS - 1) as f32).round() as usize
 }
 
+fn prequel_dissolve_threshold(rate: f32, age: f32) -> f32 {
+    // Retail subtracts 0.0001 * elapsed_ms * rate on every update. Sample
+    // that sum at the cadence measured from retail footage, not host FPS.
+    const REFERENCE_HZ: f32 = 144.0;
+    let ticks = age * REFERENCE_HZ;
+    let elapsed_ms_sum = (1000.0 / REFERENCE_HZ) * ticks * (ticks + 1.0) * 0.5;
+    (1.0 - 0.0001 * elapsed_ms_sum * rate).clamp(0.0, 1.0)
+}
+
 pub fn masked_alpha(source: u8, mask: u8, level: usize) -> u8 {
     let threshold = level as f32 / (DISSOLVE_LEVELS - 1) as f32;
     ((3.0 * (source as f32 / 255.0 - threshold)).clamp(0.0, 1.0) * mask as f32).round() as u8
@@ -243,7 +426,7 @@ pub fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack
             index += 1;
             continue;
         }
-        let Some((sprite_id, mask_id, additive, cutout, frame)) =
+        let Some((sprite_id, mask_id, additive, cutout, dissolve_rate, layer, frame)) =
             parse_header(header, lines[index + 1..index + 5].try_into()?)
         else {
             index += 1;
@@ -258,6 +441,8 @@ pub fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack
                 mask_id,
                 additive,
                 cutout,
+                dissolve_rate,
+                layer,
                 frames: vec![frame],
             });
         }
@@ -272,7 +457,7 @@ pub fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack
 fn parse_header(
     header: &str,
     bounds: [&str; 4],
-) -> Option<(u32, Option<u32>, bool, bool, FlashFrame)> {
+) -> Option<(u32, Option<u32>, bool, bool, f32, i32, FlashFrame)> {
     let (prefix, values) = header.rsplit_once('$')?;
     let semicolon: Vec<_> = values.split(';').collect();
     if semicolon.len() < 10 {
@@ -303,11 +488,18 @@ fn parse_header(
     let y_b: f32 = bounds[1].trim().parse().ok()?;
     let x_a: f32 = bounds[2].trim().parse().ok()?;
     let x_b: f32 = bounds[3].trim().parse().ok()?;
+    let dissolve_rate = semicolon[9]
+        .split(['(', ',', ')'])
+        .find_map(|part| part.trim().strip_prefix("redOffset="))
+        .and_then(|offset| offset.parse::<i32>().ok())
+        .map_or(0.0, |offset| offset as f32 / 255.0);
     Some((
         sprite_id,
         mask_id,
         additive,
         semicolon[0] == "3",
+        dissolve_rate,
+        semicolon[3].parse().ok()?,
         FlashFrame {
             frame,
             alpha: (opacity / 100.0).clamp(0.0, 1.0),
@@ -357,6 +549,9 @@ mod tests {
         let splash = StartupSplash {
             tracks: Vec::new(),
             elapsed: Cell::new(None),
+            handoff_sec: STARTUP_HANDOFF_SEC,
+            frame_interval: FRAME_INTERVAL_SEC,
+            skippable: true,
         };
         assert_eq!(splash.advance(60.0, false), Some(0.0));
         assert_eq!(splash.advance(0.5, false), Some(0.5));
@@ -369,7 +564,7 @@ mod tests {
     fn installed_startup_plays_the_four_cards_before_the_black_handoff() {
         let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
         let vfs = super::super::create_menu_vfs(&root, shared::GameType::PAL5);
-        let splash = StartupSplash::load(&vfs).unwrap();
+        let splash = StartupSplash::load(&vfs, GameType::PAL5).unwrap();
         assert!(splash.sample(0.0).next().is_none());
         for (elapsed, sprite_id) in [(2.0, 10525), (7.0, 10526), (12.0, 10644), (16.0, 10527)] {
             let mut cards = splash.sample(elapsed);
@@ -387,6 +582,32 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH to point at a local PAL5Q installation"]
+    fn installed_prequel_startup_plays_all_five_cards_and_ignores_skip() {
+        let root = std::env::var("PAL5Q_ASSET_PATH").expect("PAL5Q_ASSET_PATH");
+        let vfs = super::super::create_menu_vfs(&root, GameType::PAL5Q);
+        let splash = StartupSplash::load(&vfs, GameType::PAL5Q).unwrap();
+        for (elapsed, sprite_id) in [
+            (2.0, 10525),
+            (8.0, 10526),
+            (13.0, 10644),
+            (18.0, 11214),
+            (23.0, 10527),
+        ] {
+            let mut cards = splash.sample(elapsed);
+            let (track, frame, _) = cards.next().unwrap();
+            assert_eq!(track.sprite_id, sprite_id);
+            assert_eq!(frame.alpha, 1.0);
+            assert!(cards.next().is_none());
+        }
+        assert_eq!(splash.advance(0.0, false), Some(0.0));
+        assert_eq!(splash.advance(7.0, true), Some(7.0));
+        assert_eq!(splash.advance(18.75, true), Some(25.75));
+        assert!(splash.sample(25.75).next().is_none());
+        assert_eq!(splash.advance(0.25, false), None);
+    }
+
+    #[test]
     fn parses_and_interpolates_flash_track() {
         let text = "test$10$0;64;64;-1;1;0;0;100;100;(redMultiplier=1, greenMultiplier=1, blueMultiplier=1, alphaMultiplier=0)\n0\n-64\n0\n64\n\
 test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMultiplier=1, alphaMultiplier=1)\n30\n-30\n32\n-32\n";
@@ -400,11 +621,12 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
 
     #[test]
     fn parses_nested_sprite_references_without_squaring_opacity() {
-        let text = "logo$10441$4$10442;1024;512;-16383;11;30;0;100;100;(alphaMultiplier=0.3)\n130\n-382\n503.95\n-520.05\n";
+        let text = "logo$10441$4$10442;1024;512;-16383;11;30;0;100;100;(alphaMultiplier=0.3, redOffset=7)\n130\n-382\n503.95\n-520.05\n";
         let tracks = parse_tracks(text, 20).unwrap();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].sprite_id, 10441);
         assert_eq!(tracks[0].mask_id, Some(10442));
+        assert_eq!(tracks[0].dissolve_rate, 7.0 / 255.0);
         assert!((tracks[0].frames[0].alpha - 0.3).abs() < 1e-6);
     }
 
@@ -419,6 +641,7 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
             (35, None, false)
         );
         assert!(track.cutout);
+        assert_eq!(track.dissolve_rate, 30.0 / 255.0);
         assert_eq!(sample_track(track, 1.0).unwrap().alpha, 0.8);
     }
 
@@ -448,13 +671,16 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
             tracks: [20, 21, 27, 31]
                 .map(|id| FlashTrack {
                     cutout: false,
+                    dissolve_rate: 0.0,
                     effect_id: id,
                     sprite_id: id,
                     mask_id: None,
                     additive: false,
+                    layer: 0,
                     frames: frames.clone(),
                 })
                 .to_vec(),
+            prequel: None,
         };
         let sample = timeline.sample(0.9);
         let sample: Vec<_> = sample.collect();

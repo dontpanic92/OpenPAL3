@@ -45,6 +45,8 @@ pub enum DepthMode {
     Skybox,
     /// Test and write depth, accepting equal depths.
     TestWriteLessEqual,
+    /// Test depth without writing it, accepting equal depths.
+    TestOnlyLessEqual,
 }
 
 /// Cull mode for a material.
@@ -133,6 +135,8 @@ pub struct MaterialParams {
     /// constant, far-distance fog wash. Defaults to `false`; when the scene
     /// has no fog the flag is inert.
     pub fog_exempt: bool,
+    /// Sort this translucent surface after world transparency, including water.
+    pub after_water: bool,
     /// Draw after ordinary scene transparency, independently of shader choice.
     pub render_last: bool,
     /// Draw with the skybox in the reference image for color visibility probes.
@@ -179,6 +183,7 @@ impl Default for MaterialParams {
             uv_scale: [1.0, 1.0],
             uv_offset: [0.0, 0.0],
             fog_exempt: false,
+            after_water: false,
             render_last: false,
             visibility_background: false,
             casts_shadow: false,

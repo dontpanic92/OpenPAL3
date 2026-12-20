@@ -10,6 +10,7 @@ pub mod agent;
 pub mod commands;
 pub mod context;
 pub mod director;
+mod profile;
 pub mod service;
 mod start_menu;
 mod transition;
@@ -17,7 +18,7 @@ mod transition;
 pub use director::Pal5StoryDirector;
 pub use service::Pal5Service;
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
@@ -27,6 +28,7 @@ use radiance::audio::AudioMemorySource;
 use radiance::comdef::{IApplication, IApplicationExt, IDirector};
 use radiance::radiance::UiManager;
 use radiance::scene::CoreScene;
+use radiance_scripting::services::ImguiTextureCache;
 
 use shared::GameType;
 #[cfg(feature = "agent")]
@@ -66,6 +68,9 @@ fn register_ui_font(ui: &UiManager, vfs: &MiniFs, game: GameType) {
 ///
 /// Returns `None` when the scriptlist can't be read (e.g. missing PAL5
 /// assets at `asset_path`) so the caller can surface a clear error.
+pub(super) const PREQUEL_TITLE_FADE_WAIT: f32 = 2.0;
+type TitleTextureCache = Rc<RefCell<ImguiTextureCache>>;
+
 pub fn create_story_director(
     app: ComRc<IApplication>,
     asset_path: &str,
@@ -80,6 +85,8 @@ pub fn create_story_director(
         agent_bridge,
         None,
         None,
+        None,
+        false,
         None,
     )
 }
@@ -100,6 +107,8 @@ pub fn create_story_director_with_music(
         None,
         Some(music),
         None,
+        false,
+        None,
     )
 }
 
@@ -119,6 +128,8 @@ pub fn create_story_director_from_slot(
         Some(slot),
         None,
         None,
+        false,
+        None,
     )
 }
 
@@ -130,6 +141,8 @@ fn create_story_director_with_slot(
     load_slot: Option<i32>,
     music: Option<Box<dyn AudioMemorySource>>,
     entry_script: Option<u32>,
+    title_fade_complete: bool,
+    title_texture_cache: Option<TitleTextureCache>,
 ) -> Option<ComRc<IDirector>> {
     let engine_rc = app.engine();
     let engine = engine_rc.borrow();
@@ -171,7 +184,7 @@ fn create_story_director_with_slot(
     // manager (scripts push the real scene via BeginScene/ChangeMap).
     scene_manager.push_scene(CoreScene::create());
 
-    let context = Pal5ScriptContext::new(
+    let mut context = Pal5ScriptContext::new(
         game,
         asset_loader,
         script_index,
@@ -182,6 +195,9 @@ fn create_story_director_with_slot(
         input_engine.clone(),
         ui.clone(),
     );
+    if title_fade_complete {
+        context.complete_opening_title_fade();
+    }
 
     match Pal5StoryDirector::with_agent_bridge(
         context,
@@ -192,7 +208,7 @@ fn create_story_director_with_slot(
         ui,
         entry_script,
     ) {
-        Ok(director) => {
+        Ok(mut director) => {
             if let Some(music) = music {
                 director.context().borrow_mut().replace_bgm(music);
             }
@@ -201,6 +217,18 @@ fn create_story_director_with_slot(
                     log::error!("PAL5: failed to load start-menu slot {slot}: {error}");
                     return None;
                 }
+            }
+            if game == GameType::PAL5Q {
+                let asset_path = asset_path.to_owned();
+                director.set_harbor_return(move || {
+                    ComRc::<IDirector>::from_object(
+                        start_menu::Pal5StartMenuDirector::return_to_harbor(
+                            app.clone(),
+                            &asset_path,
+                            title_texture_cache.clone(),
+                        ),
+                    )
+                });
             }
             Some(ComRc::<IDirector>::from_object(director))
         }

@@ -25,8 +25,8 @@ pub struct SkinnedMeshComponent {
     v_bone_id: Vec<[usize; 4]>,
     v_weights: Vec<[f32; 4]>,
     bond_poses: Vec<Mat44>,
-    skin_mats_cache: RefCell<Vec<Mat44>>,
-    last_skin_mats: RefCell<Vec<Mat44>>,
+    skin_mats_cache: RefCell<Vec<SkinMatrix>>,
+    last_skin_mats: RefCell<Vec<SkinMatrix>>,
     skinned_once: Cell<bool>,
     model_sphere_center: Cell<Option<[f32; 3]>>,
     camera_clip_distance: Cell<Option<f32>>,
@@ -180,15 +180,22 @@ impl SkinnedMeshComponent {
             .set_rendering_component(Some(Rc::new(component)));
     }
 
-    fn compute_skin_mats(&self, out: &mut Vec<Mat44>) {
+    fn compute_skin_mats(&self, out: &mut Vec<SkinMatrix>) {
         out.clear();
         for (bond_pose, bone) in self.bond_poses.iter().zip(self.bones.iter()) {
             let world = bone.world_transform();
-            out.push(Mat44::multiplied(world.matrix(), bond_pose));
+            out.push(SkinMatrix::new(Mat44::multiplied(
+                world.matrix(),
+                bond_pose,
+            )));
         }
     }
 
-    fn update_vertex_buffer(&self, mut vertex_buffer: RefMut<VertexBuffer>, skin_mats: &[Mat44]) {
+    fn update_vertex_buffer(
+        &self,
+        mut vertex_buffer: RefMut<VertexBuffer>,
+        skin_mats: &[SkinMatrix],
+    ) {
         // When there are no bones (e.g. a degenerate/test armature), fall back
         // to copying the raw mesh-space vertices through unchanged.
         if self.bones.is_empty() {
@@ -211,6 +218,8 @@ impl SkinnedMeshComponent {
 
         for i in 0..vertex_buffer.count() {
             let v = self.geometry.vertices.position(i).unwrap();
+            let source_normal = self.geometry.vertices.normal(i);
+            let source_tangent = self.geometry.vertices.tangent(i);
             let ids = &self.v_bone_id[i];
             let weights = &self.v_weights[i];
 
@@ -223,21 +232,15 @@ impl SkinnedMeshComponent {
                 if w == 0.0 {
                     continue;
                 }
-                let bone_id = ids[k];
-                if bone_id >= skin_mats.len() {
+                let Some(matrix) = skin_mats.get(ids[k]) else {
                     continue;
+                };
+                accumulate(&mut blended, w, matrix.position(v));
+                if let Some(normal) = source_normal {
+                    accumulate(&mut blended_normal, w, matrix.direction(normal));
                 }
-                let contrib = Vec3::crossed_mat(v, &skin_mats[bone_id]);
-                blended = Vec3::add(&blended, &Vec3::scalar_mul(w, &contrib));
-                if let Some(normal) = self.geometry.vertices.normal(i) {
-                    let normal_contrib = transform_normal(normal, &skin_mats[bone_id]);
-                    blended_normal =
-                        Vec3::add(&blended_normal, &Vec3::scalar_mul(w, &normal_contrib));
-                }
-                if let Some(tangent) = self.geometry.vertices.tangent(i) {
-                    let tangent_contrib = transform_normal(tangent, &skin_mats[bone_id]);
-                    blended_tangent =
-                        Vec3::add(&blended_tangent, &Vec3::scalar_mul(w, &tangent_contrib));
+                if let Some(tangent) = source_tangent {
+                    accumulate(&mut blended_tangent, w, matrix.direction(tangent));
                 }
                 total_weight += w;
             }
@@ -252,60 +255,47 @@ impl SkinnedMeshComponent {
                     blended
                 }
             } else {
-                let bone_id = ids[0];
-                if bone_id < skin_mats.len() {
-                    Vec3::crossed_mat(v, &skin_mats[bone_id])
-                } else {
-                    *v
-                }
+                skin_mats
+                    .get(ids[0])
+                    .map_or(*v, |matrix| matrix.position(v))
             };
 
             vertex_buffer.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| {
                 *p = final_v;
             });
-            if self.geometry.vertices.normal(i).is_some() {
+            if let Some(source_normal) = source_normal {
                 let final_normal = if total_weight > 0.0 {
                     let normal = if (total_weight - 1.0).abs() > 1e-4 {
                         Vec3::scalar_mul(1.0 / total_weight, &blended_normal)
                     } else {
                         blended_normal
                     };
-                    normalize_or(normal, *self.geometry.vertices.normal(i).unwrap())
+                    normalize_or(normal, *source_normal)
                 } else {
                     let bone_id = ids[0];
-                    let normal = if bone_id < skin_mats.len() {
-                        transform_normal(
-                            self.geometry.vertices.normal(i).unwrap(),
-                            &skin_mats[bone_id],
-                        )
-                    } else {
-                        *self.geometry.vertices.normal(i).unwrap()
-                    };
-                    normalize_or(normal, *self.geometry.vertices.normal(i).unwrap())
+                    let normal = skin_mats
+                        .get(bone_id)
+                        .map_or(*source_normal, |matrix| matrix.direction(source_normal));
+                    normalize_or(normal, *source_normal)
                 };
                 vertex_buffer.set_component(i, VertexComponents::NORMAL, |n: &mut Vec3| {
                     *n = final_normal
                 });
             }
-            if self.geometry.vertices.tangent(i).is_some() {
+            if let Some(source_tangent) = source_tangent {
                 let final_tangent = if total_weight > 0.0 {
                     let tangent = if (total_weight - 1.0).abs() > 1e-4 {
                         Vec3::scalar_mul(1.0 / total_weight, &blended_tangent)
                     } else {
                         blended_tangent
                     };
-                    normalize_or(tangent, *self.geometry.vertices.tangent(i).unwrap())
+                    normalize_or(tangent, *source_tangent)
                 } else {
                     let bone_id = ids[0];
-                    let tangent = if bone_id < skin_mats.len() {
-                        transform_normal(
-                            self.geometry.vertices.tangent(i).unwrap(),
-                            &skin_mats[bone_id],
-                        )
-                    } else {
-                        *self.geometry.vertices.tangent(i).unwrap()
-                    };
-                    normalize_or(tangent, *self.geometry.vertices.tangent(i).unwrap())
+                    let tangent = skin_mats
+                        .get(bone_id)
+                        .map_or(*source_tangent, |matrix| matrix.direction(source_tangent));
+                    normalize_or(tangent, *source_tangent)
                 };
                 vertex_buffer.set_component(i, VertexComponents::TANGENT, |t: &mut Vec3| {
                     *t = final_tangent
@@ -315,12 +305,46 @@ impl SkinnedMeshComponent {
     }
 }
 
-fn transform_normal(normal: &Vec3, matrix: &Mat44) -> Vec3 {
-    Vec3::new(
-        normal.x * matrix[0][0] + normal.y * matrix[0][1] + normal.z * matrix[0][2],
-        normal.x * matrix[1][0] + normal.y * matrix[1][1] + normal.z * matrix[1][2],
-        normal.x * matrix[2][0] + normal.y * matrix[2][1] + normal.z * matrix[2][2],
-    )
+#[derive(Clone, Copy)]
+struct SkinMatrix {
+    matrix: Mat44,
+    position_divisor: f32,
+}
+
+impl SkinMatrix {
+    fn new(matrix: Mat44) -> Self {
+        let [a, b, c, d] = matrix.floats()[3];
+        let w = a + b + c + d;
+        Self {
+            matrix,
+            position_divisor: if w == 0.0 { 1.0 } else { w },
+        }
+    }
+
+    fn position(&self, v: &Vec3) -> Vec3 {
+        let [x, y, z, _] = self.matrix.floats();
+        let w = self.position_divisor;
+        Vec3::new(
+            (v.x * x[0] + v.y * x[1] + v.z * x[2] + x[3]) / w,
+            (v.x * y[0] + v.y * y[1] + v.z * y[2] + y[3]) / w,
+            (v.x * z[0] + v.y * z[1] + v.z * z[2] + z[3]) / w,
+        )
+    }
+
+    fn direction(&self, v: &Vec3) -> Vec3 {
+        let [x, y, z, _] = self.matrix.floats();
+        Vec3::new(
+            v.x * x[0] + v.y * x[1] + v.z * x[2],
+            v.x * y[0] + v.y * y[1] + v.z * y[2],
+            v.x * z[0] + v.y * z[1] + v.z * z[2],
+        )
+    }
+}
+
+fn accumulate(target: &mut Vec3, weight: f32, value: Vec3) {
+    target.x += weight * value.x;
+    target.y += weight * value.y;
+    target.z += weight * value.z;
 }
 
 fn normalize_or(vector: Vec3, fallback: Vec3) -> Vec3 {
@@ -344,6 +368,7 @@ impl IComponentImpl for SkinnedMeshComponent {
     fn on_unloading(&self) {}
 
     fn on_updating(&self, _delta_sec: f32) {
+        let _timer = crate::perf::timer("mesh.skin_update_ns");
         if self.camera_clip_distance.get().is_some()
             && self.armature.animation_state() != AnimationState::NoAnimation
         {
@@ -377,7 +402,7 @@ impl IComponentImpl for SkinnedMeshComponent {
                 && skin_mats
                     .iter()
                     .zip(last.iter())
-                    .all(|(a, b)| a.floats() == b.floats())
+                    .all(|(a, b)| a.matrix.floats() == b.matrix.floats())
             {
                 return;
             }

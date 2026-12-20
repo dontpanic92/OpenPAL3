@@ -3037,34 +3037,54 @@ fn check_vertex_lighting(
                 })
                 .unwrap();
         }
-        let ubos =
-            [
-                Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame])
-                    .unwrap(),
-            ];
+        let mut ubos = [Buffer::new_dynamic_buffer_with_data(
+            allocator,
+            BufferType::Uniform,
+            std::slice::from_ref(&per_frame),
+        )
+        .unwrap()];
         let sets = descriptors
             .allocate_per_frame_descriptor_sets(&ubos)
             .unwrap();
         descriptors.write_shadow_map_binding(&sets, shadow_map.image_view(), shadow_map.sampler());
-        let pixels = target.render_with(1., |device, cb, pipelines| {
-            let pipeline = pipelines.create_pipeline_if_not_exist(&material);
-            device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
-            device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
-            device.cmd_bind_descriptor_sets(
-                cb,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline.pipeline_layout().vk_pipeline_layout(),
-                0,
-                &[
-                    sets[0],
-                    frame.descriptor_set(),
-                    object.vk_descriptor_set(),
-                    frame.material_descriptor_set(&material),
-                ],
-                &[frame.get_offset(object.dub_index()) as u32],
-            );
-            unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
-        });
+        let draw = |target: &mut QuadReadback<'_>| {
+            target.render_with(1., |device, cb, pipelines| {
+                let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+                device.cmd_bind_pipeline(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.vk_pipeline(),
+                );
+                device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
+                device.cmd_bind_descriptor_sets(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.pipeline_layout().vk_pipeline_layout(),
+                    0,
+                    &[
+                        sets[0],
+                        frame.descriptor_set(),
+                        object.vk_descriptor_set(),
+                        frame.material_descriptor_set(&material),
+                    ],
+                    &[frame.get_offset(object.dub_index()) as u32],
+                );
+                unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
+            })
+        };
+        let pixels = draw(target);
+        if (terrain || skin || skin_normal || program == ShaderProgram::StaticVertexGloss)
+            && !shadow_path
+            && point_radius.is_none()
+        {
+            per_frame.set_harbor_reflection_world_clip(0.0);
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            let clipped = draw(target);
+            let bottom = (target.extent.height as usize - 1) * target.extent.width as usize * 4;
+            assert_ne!(&pixels[bottom..bottom + 4], &[20, 40, 60, 80]);
+            assert_eq!(&clipped[bottom..bottom + 4], &[20, 40, 60, 80]);
+            assert_eq!(&clipped[..4], &pixels[..4]);
+        }
         if tree_wind {
             let bottom_left =
                 (target.extent.height as usize - 1) * target.extent.width as usize * 4;
@@ -3211,11 +3231,12 @@ fn check_title_lighting(
             [0.4, 0.2, 0.1],
         )));
         per_frame.set_fog(fog.then_some(([0.2, 0.3, 0.4], 0., 1.)));
-        let ubos =
-            [
-                Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame])
-                    .unwrap(),
-            ];
+        let mut ubos = [Buffer::new_dynamic_buffer_with_data(
+            allocator,
+            BufferType::Uniform,
+            std::slice::from_ref(&per_frame),
+        )
+        .unwrap()];
         let frame_sets = descriptors
             .allocate_per_frame_descriptor_sets(&ubos)
             .unwrap();
@@ -3289,27 +3310,37 @@ fn check_title_lighting(
         entity.set_rendering_component(Some(Rc::new(component)));
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
         frame.prepare(&[entity]);
-        let pixels = target.render_with(1., |device, cb, pipelines| {
-            let pipeline = pipelines.create_pipeline_if_not_exist(&material);
-            device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
-            device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
-            device.cmd_bind_descriptor_sets(
-                cb,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline.pipeline_layout().vk_pipeline_layout(),
-                0,
-                &[
-                    frame_sets[0],
-                    frame.descriptor_set(),
-                    object.vk_descriptor_set(),
-                    frame.material_descriptor_set(&material),
-                ],
-                &[frame.get_offset(object.dub_index()) as u32],
-            );
-            unsafe {
-                device.vk_device().cmd_draw(cb, 6, 1, 0, 0);
-            }
-        });
+        let draw = |target: &mut QuadReadback<'_>| {
+            target.render_with(1., |device, cb, pipelines| {
+                let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+                device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
+                device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
+                device.cmd_bind_descriptor_sets(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.pipeline_layout().vk_pipeline_layout(),
+                    0,
+                    &[
+                        frame_sets[0],
+                        frame.descriptor_set(),
+                        object.vk_descriptor_set(),
+                        frame.material_descriptor_set(&material),
+                    ],
+                    &[frame.get_offset(object.dub_index()) as u32],
+                );
+                unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
+            })
+        };
+        let pixels = draw(target);
+        if program == ShaderProgram::Pal5NormalLit {
+            per_frame.set_harbor_reflection_world_clip(0.0);
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            let clipped = draw(target);
+            let bottom = (target.extent.height as usize - 1) * target.extent.width as usize * 4;
+            assert_ne!(&pixels[bottom..bottom + 4], &[20, 40, 60, 80]);
+            assert_eq!(&clipped[bottom..bottom + 4], &[20, 40, 60, 80]);
+            assert_eq!(&clipped[..4], &pixels[..4]);
+        }
         let highlight = (0.5f64 / 0.27f64.sqrt()).powi(32);
         let expected = match case {
             1 => [96., 43.2, 13.6],

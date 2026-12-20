@@ -1,3 +1,4 @@
+use super::water_reflection::is_harbor_water;
 use super::{device::Device, material::VulkanMaterial};
 use super::{pipeline::Pipeline, render_pass::RenderPass};
 use crate::rendering::MaterialKey;
@@ -13,7 +14,9 @@ pub struct PipelineManager {
     _depth_format: vk::Format,
     extent: vk::Extent2D,
     render_pass: RenderPass,
-    pipelines: HashMap<MaterialKey, Pipeline>,
+    pipelines: HashMap<(MaterialKey, bool, bool), Pipeline>,
+    scatter_source: bool,
+    water_mask: bool,
 }
 
 impl PipelineManager {
@@ -51,11 +54,31 @@ impl PipelineManager {
             extent,
             render_pass,
             pipelines: HashMap::new(),
+            scatter_source: false,
+            water_mask: false,
         }
     }
 
+    pub(super) fn for_scatter_source(mut self) -> Self {
+        self.scatter_source = true;
+        self
+    }
+
+    pub(super) fn for_water_mask(mut self) -> Self {
+        self.water_mask = true;
+        self
+    }
+
+    pub(super) fn pipeline_key(&self, material: &VulkanMaterial) -> (MaterialKey, bool, bool) {
+        let occluder = self.scatter_source
+            && material.key().depth != crate::rendering::DepthMode::Skybox
+            && !material.params().visibility_background;
+        (*material.key(), occluder, is_harbor_water(material))
+    }
+
     pub fn create_pipeline_if_not_exist(&mut self, material: &VulkanMaterial) -> &Pipeline {
-        let key = *material.key();
+        let key = self.pipeline_key(material);
+        let (_, occluder, _) = key;
         if !self.pipelines.contains_key(&key) {
             self.pipelines.insert(
                 key,
@@ -65,15 +88,13 @@ impl PipelineManager {
                     &self.render_pass,
                     material,
                     self.extent,
+                    occluder,
+                    self.water_mask,
                 ),
             );
         }
 
         self.pipelines.get(&key).unwrap()
-    }
-
-    pub fn get_pipeline(&mut self, key: &MaterialKey) -> &Pipeline {
-        self.pipelines.get(key).unwrap()
     }
 
     pub fn render_pass(&self) -> &RenderPass {

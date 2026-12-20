@@ -9,7 +9,10 @@ use super::pipeline_manager::PipelineManager;
 use super::render_object::VulkanRenderObject;
 use super::shadow_map::ShadowMap;
 use super::uniform_buffers::PerFrameUniformBuffer;
-use super::water_reflection::{WATER_REFLECTION_SIZE, WaterReflectionPass};
+use super::water_reflection::{
+    HarborRefractionSnapshot, HarborWaterPass, WATER_REFLECTION_SIZE, WaterReflectionPass,
+    uses_harbor_refraction,
+};
 use super::{adhoc_command_runner::AdhocCommandRunner, device::Device};
 use super::{
     buffer::{Buffer, BufferType},
@@ -67,9 +70,21 @@ pub struct SwapChain {
     /// Lazily-allocated 512×512 planar reflection pass for PAL5 water planes.
     /// Stays `None` until a scene draws a `ShaderProgram::Pal5Water` object.
     water_reflection: Option<WaterReflectionPass>,
+    harbor_water: Option<HarborWaterPass>,
+    harbor_water_unavailable: bool,
+    harbor_snapshot_unavailable: bool,
     color_visibility: Option<super::color_visibility::ColorVisibilityTarget>,
+    light_scatter: Option<super::light_scatter::LightScatterPass>,
+    light_scatter_unavailable: bool,
 
     device_fn: ash::khr::swapchain::Device,
+}
+
+struct SceneTarget {
+    render_pass: vk::RenderPass,
+    framebuffer: vk::Framebuffer,
+    color: vk::Image,
+    extent: vk::Extent2D,
 }
 
 impl SwapChain {
@@ -110,11 +125,12 @@ impl SwapChain {
                  TRANSFER_DST usage; falling back to Native rendering."
             );
         }
-        let extra_usage = if use_logical {
+        let mut extra_usage = if use_logical {
             vk::ImageUsageFlags::TRANSFER_DST
         } else {
             vk::ImageUsageFlags::empty()
         };
+        extra_usage |= capabilities.supported_usage_flags & vk::ImageUsageFlags::TRANSFER_SRC;
         let handle = creation_helpers::create_swapchain_with_usage(
             &device_fn,
             surface,
@@ -267,7 +283,12 @@ impl SwapChain {
             logical,
             bloom: None,
             water_reflection: None,
+            harbor_water: None,
+            harbor_water_unavailable: false,
+            harbor_snapshot_unavailable: false,
             color_visibility: None,
+            light_scatter: None,
+            light_scatter_unavailable: false,
             device_fn,
         })
     }
@@ -396,8 +417,12 @@ impl SwapChain {
         shadow_tile_size: Option<u32>,
         bloom: Option<Bloom>,
         pal3_screen_effect: bool,
-        water_reflection_ubo: Option<&PerFrameUniformBuffer>,
+        water_reflection_ubo: Option<&super::water_reflection::ReflectionCameras>,
+        reflection_sun: &[Rc<VulkanRenderObject>],
+        reflection_only: &[Rc<VulkanRenderObject>],
+        main_ubo: &PerFrameUniformBuffer,
         color_visibility: Option<&super::color_visibility::ColorVisibilityRequest>,
+        scatter: Option<(&crate::scene::Camera, (crate::math::Vec3, f32))>,
     ) -> Result<vk::CommandBuffer, vk::Result> {
         // Lazily allocate bloom resources on the first frame that requests
         // bloom; if allocation fails, log and fall back to non-bloom rendering.
@@ -435,6 +460,78 @@ impl SwapChain {
 
         let command_buffer = self.command_buffers[image_index];
         let per_frame_descriptor_set = self.per_frame_descriptor_sets[image_index];
+        let harbor_requested = water_reflection_ubo.is_some()
+            && transparent_objects
+                .iter()
+                .any(|obj| uses_harbor_refraction(obj));
+        if harbor_requested && self.harbor_water.is_none() && !self.harbor_water_unavailable {
+            let extent = self
+                .logical
+                .as_ref()
+                .map_or(self.capabilities.current_extent, |logical| {
+                    logical.logical_extent
+                });
+            match HarborWaterPass::new(
+                &self.instance,
+                self.physical_device,
+                self.device.clone(),
+                &self.allocator,
+                &self.descriptor_manager,
+                &self.shadow_map,
+                self.format.format,
+                self.depth_format,
+                self.images.len(),
+                extent,
+            ) {
+                Ok(pass) => self.harbor_water = Some(pass),
+                Err(err) => {
+                    log::error!("Harbor water targets could not be created: {err}");
+                    self.harbor_water_unavailable = true;
+                }
+            }
+        }
+        let harbor_active = harbor_requested && self.harbor_water.is_some();
+        if water_reflection_ubo.is_some() && !harbor_active && self.water_reflection.is_none() {
+            match WaterReflectionPass::new(
+                &self.instance,
+                self.physical_device,
+                self.device.clone(),
+                &self.allocator,
+                self.descriptor_manager.clone(),
+                &self.shadow_map,
+                self.format.format,
+                self.depth_format,
+                self.images.len(),
+                vk::Extent2D {
+                    width: WATER_REFLECTION_SIZE,
+                    height: WATER_REFLECTION_SIZE,
+                },
+            ) {
+                Ok(pass) => self.water_reflection = Some(pass),
+                Err(e) => log::error!("WaterReflectionPass creation failed: {e}"),
+            }
+        }
+        let reflection = if harbor_active {
+            self.harbor_water.as_ref().map(|pass| &pass.reflection)
+        } else {
+            self.water_reflection.as_ref()
+        };
+        if water_reflection_ubo.is_some()
+            && let Some(pass) = reflection
+        {
+            self.descriptor_manager.write_water_reflection_binding(
+                per_frame_descriptor_set,
+                pass.color_view(image_index),
+                pass.sampler(),
+            );
+        }
+        if harbor_active && let Some(pass) = &self.harbor_water {
+            self.descriptor_manager.write_water_refraction_binding(
+                per_frame_descriptor_set,
+                pass.refraction.color_view(image_index),
+                pass.refraction.sampler(),
+            );
+        }
 
         let begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -473,44 +570,32 @@ impl SwapChain {
             );
         }
 
-        // Lazily-allocated 512×512 planar reflection pass for PAL5 water.
-        if let Some(refl_ubo) = water_reflection_ubo {
-            if self.water_reflection.is_none() {
-                match WaterReflectionPass::new(
-                    &self.instance,
-                    self.physical_device,
-                    self.device.clone(),
-                    &self.allocator,
-                    self.descriptor_manager.clone(),
-                    &self.shadow_map,
-                    self.format.format,
-                    self.depth_format,
-                    self.images.len(),
-                ) {
-                    Ok(pass) => {
-                        for (i, &ds) in self.per_frame_descriptor_sets.iter().enumerate() {
-                            self.descriptor_manager.write_water_reflection_binding(
-                                ds,
-                                pass.color_view(i),
-                                pass.sampler(),
-                            );
-                        }
-                        self.water_reflection = Some(pass);
-                    }
-                    Err(e) => {
-                        log::error!("WaterReflectionPass creation failed ({}); disabling.", e);
-                    }
-                }
-            }
-            if let Some(refl) = self.water_reflection.as_mut() {
-                refl.update_ubo(image_index, refl_ubo);
+        if let Some(cameras) = water_reflection_ubo {
+            let (sky_ds, sun_ds) = if harbor_active {
+                self.harbor_water
+                    .as_mut()
+                    .map_or((None, None), |pass| {
+                        (
+                            Some(pass.sky_camera_frames.write(image_index, &cameras.sky)),
+                            cameras
+                                .sun
+                                .as_ref()
+                                .map(|ubo| pass.sun_camera_frames.write(image_index, ubo)),
+                        )
+                    })
+            } else {
+                (None, None)
+            };
+            let reflection = if harbor_active {
+                self.harbor_water.as_mut().map(|pass| &mut pass.reflection)
+            } else {
+                self.water_reflection.as_mut()
+            };
+            if let Some(refl) = reflection {
+                let refl_ds = refl.update_ubo(image_index, &cameras.world);
                 let refl_rp = refl.render_pass();
                 let refl_fb = refl.framebuffer(image_index);
-                let refl_ds = refl.per_frame_descriptor_set(image_index);
-                let refl_extent = vk::Extent2D {
-                    width: WATER_REFLECTION_SIZE,
-                    height: WATER_REFLECTION_SIZE,
-                };
+                let refl_extent = refl.extent;
                 let refl_begin = vk::RenderPassBeginInfo::default()
                     .render_pass(refl_rp)
                     .framebuffer(refl_fb)
@@ -530,21 +615,94 @@ impl SwapChain {
                     crate::math::Rect {
                         x: 0.0,
                         y: 0.0,
-                        width: WATER_REFLECTION_SIZE as f32,
-                        height: WATER_REFLECTION_SIZE as f32,
+                        width: refl_extent.width as f32,
+                        height: refl_extent.height as f32,
                     },
                 );
-                self.bind_per_frame_set_if_any(
+                let pipelines = if harbor_active {
+                    &mut self.harbor_water.as_mut().unwrap().scene_pipelines
+                } else {
+                    &mut self.pipeline_manager
+                };
+                let is_sky = |obj: &&Rc<VulkanRenderObject>| {
+                    obj.material().key().depth == crate::rendering::DepthMode::Skybox
+                };
+                if let Some(sky_ds) = sky_ds {
+                    Self::bind_scene_set(
+                        &self.device,
+                        pipelines,
+                        command_buffer,
+                        sky_ds,
+                        [opaque_objects, cutout_objects, &[]],
+                    );
+                    Self::draw_bucket(
+                        &self.device,
+                        pipelines,
+                        command_buffer,
+                        opaque_objects.iter().filter(is_sky),
+                        dub_manager,
+                    );
+                }
+                Self::bind_scene_set(
+                    &self.device,
+                    pipelines,
                     command_buffer,
                     refl_ds,
-                    opaque_objects,
-                    cutout_objects,
-                    &[],
+                    [
+                        opaque_objects,
+                        cutout_objects,
+                        if harbor_active { reflection_only } else { &[] },
+                    ],
                 );
-                self.draw_bucket_grouped(command_buffer, opaque_objects, dub_manager);
-                self.draw_bucket_grouped(command_buffer, cutout_objects, dub_manager);
+                Self::draw_bucket(
+                    &self.device,
+                    pipelines,
+                    command_buffer,
+                    opaque_objects
+                        .iter()
+                        .filter(|obj| sky_ds.is_none() || !is_sky(obj))
+                        .chain(cutout_objects)
+                        .chain(reflection_only.iter().filter(|_| harbor_active)),
+                    dub_manager,
+                );
+                if let Some(sun_ds) = sun_ds {
+                    Self::bind_scene_set(
+                        &self.device,
+                        pipelines,
+                        command_buffer,
+                        sun_ds,
+                        [&[], &[], reflection_sun],
+                    );
+                    Self::draw_bucket(
+                        &self.device,
+                        pipelines,
+                        command_buffer,
+                        reflection_sun.iter(),
+                        dub_manager,
+                    );
+                }
                 self.device.cmd_end_render_pass(command_buffer);
             }
+        }
+
+        let fullscreen_composite = bloom.is_some() || pal3_screen_effect;
+        let snapshot = if harbor_active {
+            self.prepare_harbor_snapshot(image_index, main_ubo, viewport, fullscreen_composite)
+        } else {
+            None
+        };
+        if harbor_active && snapshot.is_none() {
+            crate::perf::count("vulkan.harbor_refraction_replay", 1);
+            self.record_harbor_refraction(
+                command_buffer,
+                image_index,
+                main_ubo,
+                opaque_objects,
+                cutout_objects,
+                transparent_objects,
+                dub_manager,
+                &clear_values,
+            );
         }
 
         if let Some((probe, target)) = color_visibility.zip(self.color_visibility.as_mut()) {
@@ -562,6 +720,55 @@ impl SwapChain {
             });
         }
 
+        let scatter = scatter
+            .and_then(|(camera, (offset, exposure))| {
+                let extent = self.capabilities.current_extent;
+                let (Viewport::CustomViewport(mut rect) | Viewport::FullExtent(mut rect)) =
+                    viewport;
+                if let Some(logical) = &self.logical {
+                    let x = extent.width as f32 / logical.logical_extent.width as f32;
+                    let y = extent.height as f32 / logical.logical_extent.height as f32;
+                    rect.x *= x;
+                    rect.width *= x;
+                    rect.y *= y;
+                    rect.height *= y;
+                }
+                let constants = super::light_scatter::scatter_constants(
+                    camera, offset, exposure, rect, extent,
+                )?;
+                if self.light_scatter.is_none() && !self.light_scatter_unavailable {
+                    match super::light_scatter::LightScatterPass::new(
+                        &self.instance,
+                        self.physical_device,
+                        self.device.clone(),
+                        &self.allocator,
+                        &self.descriptor_manager,
+                        self.format.format,
+                        extent,
+                        self.imgui_render_pass(),
+                        self.images.len(),
+                    ) {
+                        Ok(pass) => self.light_scatter = Some(pass),
+                        Err(err) => {
+                            log::error!("LightScatterPass creation failed ({err}); disabling.");
+                            self.light_scatter_unavailable = true;
+                        }
+                    }
+                }
+                self.light_scatter.as_mut()?.record(
+                    command_buffer,
+                    image_index,
+                    rect,
+                    &constants,
+                    per_frame_descriptor_set,
+                    [opaque_objects, cutout_objects, transparent_objects],
+                    dub_manager,
+                    &clear_values,
+                );
+                Some(())
+            })
+            .is_some();
+
         if self.logical.is_some() {
             self.record_logical_path(
                 command_buffer,
@@ -576,44 +783,32 @@ impl SwapChain {
                 &clear_values,
                 bloom,
                 pal3_screen_effect,
+                scatter,
+                snapshot,
             )?;
-        } else if bloom.is_some() || pal3_screen_effect {
+        } else if fullscreen_composite {
             // Native mode with bloom:
             //   1. Render 3D scene + quads into offscreen scene color target.
             //   2. Run bright-pass + 512×512 ping-pong blur.
             //   3. Composite scene + bloom into swapchain, then draw ImGui.
-            let scene_rp = self.bloom.as_ref().unwrap().scene_render_pass();
-            let scene_fb = self.bloom.as_ref().unwrap().scene_framebuffer(image_index);
-            let scene_begin = vk::RenderPassBeginInfo::default()
-                .render_pass(scene_rp)
-                .framebuffer(scene_fb)
-                .render_area(
-                    vk::Rect2D::default()
-                        .offset(vk::Offset2D::default().x(0).y(0))
-                        .extent(self.capabilities.current_extent),
-                )
-                .clear_values(&clear_values);
-            self.device.cmd_begin_render_pass(
+            let fullscreen_pass = self.bloom.as_ref().unwrap();
+            let scene = SceneTarget {
+                render_pass: fullscreen_pass.scene_render_pass(),
+                framebuffer: fullscreen_pass.scene_framebuffer(image_index),
+                color: fullscreen_pass.scene_image(image_index),
+                extent: self.capabilities.current_extent,
+            };
+            self.record_scene_color(
                 command_buffer,
-                &scene_begin,
-                vk::SubpassContents::INLINE,
-            );
-            if let Viewport::CustomViewport(rect) = viewport {
-                self.device.cmd_set_viewport(command_buffer, rect);
-            } else if let Viewport::FullExtent(rect) = viewport {
-                self.device.cmd_set_viewport(command_buffer, rect);
-            }
-            self.bind_per_frame_set_if_any(
-                command_buffer,
+                image_index,
+                scene,
+                viewport,
+                &clear_values,
                 per_frame_descriptor_set,
-                opaque_objects,
-                cutout_objects,
-                transparent_objects,
+                [opaque_objects, cutout_objects, transparent_objects],
+                dub_manager,
+                snapshot,
             );
-            self.draw_bucket_grouped(command_buffer, opaque_objects, dub_manager);
-            self.draw_bucket_grouped(command_buffer, cutout_objects, dub_manager);
-            self.draw_bucket_ordered(command_buffer, transparent_objects, dub_manager);
-            dub_manager.record_quads(&self.device, command_buffer, &mut self.pipeline_manager);
             self.device.cmd_end_render_pass(command_buffer);
 
             if let Some(bloom_cfg) = bloom {
@@ -651,6 +846,7 @@ impl SwapChain {
                     bloom_cfg,
                 );
             }
+            self.composite_light_scatter(command_buffer, image_index, scatter);
             self.imgui
                 .as_ref()
                 .unwrap()
@@ -658,53 +854,25 @@ impl SwapChain {
                 .record_command_buffer(ui_frame, command_buffer);
             self.device.cmd_end_render_pass(command_buffer);
         } else {
-            let framebuffer = self.framebuffers[image_index];
-            let render_pass_begin_info = vk::RenderPassBeginInfo::default()
-                .render_pass(self.pipeline_manager.render_pass().vk_render_pass())
-                .framebuffer(framebuffer)
-                .render_area(
-                    vk::Rect2D::default()
-                        .offset(vk::Offset2D::default().x(0).y(0))
-                        .extent(self.capabilities.current_extent),
-                )
-                .clear_values(&clear_values);
-
-            self.device.cmd_begin_render_pass(
+            let scene = SceneTarget {
+                render_pass: self.pipeline_manager.render_pass().vk_render_pass(),
+                framebuffer: self.framebuffers[image_index],
+                color: self.images[image_index],
+                extent: self.capabilities.current_extent,
+            };
+            self.record_scene_color(
                 command_buffer,
-                &render_pass_begin_info,
-                vk::SubpassContents::INLINE,
-            );
-
-            if let Viewport::CustomViewport(rect) = viewport {
-                self.device.cmd_set_viewport(command_buffer, rect);
-            } else if let Viewport::FullExtent(rect) = viewport {
-                self.device.cmd_set_viewport(command_buffer, rect);
-            }
-
-            // Three transparency buckets are submitted in order:
-            //   1. Opaque   (blend off, depth-write on) — grouped by MaterialKey
-            //      to minimize pipeline switches.
-            //   2. Cutout   (AlphaTest: blend off, discard) — same grouping.
-            //   3. Transparent (AlphaBlend/Additive/Multiply: depth-write off) —
-            //      drawn in the order received (caller back-to-front-sorts);
-            //      neighboring objects sharing a material are still grouped.
-            //
-            // Set 0 (per-frame UBO) is bound exactly once below — it has no
-            // dynamic offset and identical layout across every material's
-            // pipeline layout, so a single bind is valid for the whole frame.
-            // See `draw_groups` for the set 1/2/3 rebind cadence.
-            self.bind_per_frame_set_if_any(
-                command_buffer,
+                image_index,
+                scene,
+                viewport,
+                &clear_values,
                 per_frame_descriptor_set,
-                opaque_objects,
-                cutout_objects,
-                transparent_objects,
+                [opaque_objects, cutout_objects, transparent_objects],
+                dub_manager,
+                snapshot,
             );
-            self.draw_bucket_grouped(command_buffer, opaque_objects, dub_manager);
-            self.draw_bucket_grouped(command_buffer, cutout_objects, dub_manager);
-            self.draw_bucket_ordered(command_buffer, transparent_objects, dub_manager);
-            dub_manager.record_quads(&self.device, command_buffer, &mut self.pipeline_manager);
 
+            self.composite_light_scatter(command_buffer, image_index, scatter);
             self.imgui
                 .as_ref()
                 .unwrap()
@@ -717,6 +885,242 @@ impl SwapChain {
         self.device.end_command_buffer(command_buffer)?;
 
         Ok(command_buffer)
+    }
+
+    fn composite_light_scatter(&self, command: vk::CommandBuffer, image: usize, active: bool) {
+        if active && let Some(pass) = &self.light_scatter {
+            pass.composite(command, image);
+        }
+    }
+
+    fn prepare_harbor_snapshot(
+        &mut self,
+        image: usize,
+        ubo: &PerFrameUniformBuffer,
+        viewport: Viewport,
+        fullscreen_composite: bool,
+    ) -> Option<(usize, vk::DescriptorSet)> {
+        let (extent, layout) = if let Some(logical) = &self.logical {
+            (logical.logical_extent, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+        } else if fullscreen_composite {
+            (
+                self.capabilities.current_extent,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            )
+        } else if self
+            .capabilities
+            .supported_usage_flags
+            .contains(vk::ImageUsageFlags::TRANSFER_SRC)
+        {
+            (
+                self.capabilities.current_extent,
+                vk::ImageLayout::PRESENT_SRC_KHR,
+            )
+        } else {
+            return None;
+        };
+        let (Viewport::CustomViewport(rect) | Viewport::FullExtent(rect)) = viewport;
+        if self.harbor_snapshot_unavailable
+            || [rect.x, rect.y, rect.width, rect.height]
+                .into_iter()
+                .any(|v| !v.is_finite() || v.fract() != 0.0 || v < 0.0)
+            || rect.width == 0.0
+            || rect.height == 0.0
+            || rect.x + rect.width > extent.width as f32
+            || rect.y + rect.height > extent.height as f32
+        {
+            return None;
+        }
+        let harbor = self.harbor_water.as_mut()?;
+        let index = if let Some(index) = harbor
+            .snapshots
+            .iter()
+            .position(|p| p.final_layout == layout)
+        {
+            index
+        } else {
+            let properties = unsafe {
+                self.instance
+                    .vk_instance()
+                    .get_physical_device_format_properties(self.physical_device, self.format.format)
+            };
+            if !properties.optimal_tiling_features.contains(
+                vk::FormatFeatureFlags::BLIT_SRC
+                    | vk::FormatFeatureFlags::BLIT_DST
+                    | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR,
+            ) {
+                self.harbor_snapshot_unavailable = true;
+                log::warn!("Harbor refraction: active color format does not support a linear blit");
+                return None;
+            }
+            match HarborRefractionSnapshot::new(
+                self.device.clone(),
+                &self.descriptor_manager,
+                self.format.format,
+                self.depth_format,
+                extent,
+                layout,
+            ) {
+                Ok(snapshot) => harbor.snapshots.push(snapshot),
+                Err(error) => {
+                    self.harbor_snapshot_unavailable = true;
+                    log::error!("Harbor refraction: cannot split the scene pass: {error}");
+                    return None;
+                }
+            }
+            harbor.snapshots.len() - 1
+        };
+        Some((index, harbor.refraction.update_ubo(image, ubo)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_scene_color(
+        &mut self,
+        command: vk::CommandBuffer,
+        image: usize,
+        target: SceneTarget,
+        viewport: Viewport,
+        clear_values: &[vk::ClearValue],
+        frame_set: vk::DescriptorSet,
+        [opaque, cutout, transparent]: [&[Rc<VulkanRenderObject>]; 3],
+        draws: &DrawFrame,
+        snapshot: Option<(usize, vk::DescriptorSet)>,
+    ) {
+        let (Viewport::CustomViewport(rect) | Viewport::FullExtent(rect)) = viewport;
+        let device = self.device.as_ref();
+        let begin_scene = |pass, clear_values: &[vk::ClearValue]| {
+            let begin = vk::RenderPassBeginInfo::default()
+                .render_pass(pass)
+                .framebuffer(target.framebuffer)
+                .render_area(vk::Rect2D::default().extent(target.extent))
+                .clear_values(clear_values);
+            device.cmd_begin_render_pass(command, &begin, vk::SubpassContents::INLINE);
+            device.cmd_set_viewport(command, rect);
+        };
+        let Some((index, mask_set)) = snapshot else {
+            begin_scene(target.render_pass, clear_values);
+            self.bind_per_frame_set_if_any(command, frame_set, opaque, cutout, transparent);
+            self.draw_bucket_grouped(command, opaque, draws);
+            self.draw_bucket_grouped(command, cutout, draws);
+            self.draw_bucket_ordered(command, transparent, draws);
+            draws.record_quads(&self.device, command, &mut self.pipeline_manager);
+            return;
+        };
+        let split = transparent
+            .iter()
+            .position(|obj| {
+                obj.material().key().program == crate::rendering::ShaderProgram::Pal5Water
+            })
+            .expect("harbor refraction requires a visible water surface");
+        crate::perf::count("vulkan.harbor_refraction_snapshot", 1);
+        let (before_water, after_water) = transparent.split_at(split);
+        let harbor = self.harbor_water.as_mut().unwrap();
+        let capture = &mut harbor.snapshots[index];
+        begin_scene(capture.scene.render_pass().vk_render_pass(), clear_values);
+        Self::bind_scene_set(
+            device,
+            &mut capture.scene,
+            command,
+            frame_set,
+            [opaque, cutout, before_water],
+        );
+        Self::draw_bucket(
+            device,
+            &mut capture.scene,
+            command,
+            opaque.iter().chain(cutout).chain(before_water),
+            draws,
+        );
+        Self::bind_scene_set(
+            device,
+            &mut capture.mask,
+            command,
+            mask_set,
+            [&[], &[], after_water],
+        );
+        Self::draw_bucket(
+            device,
+            &mut capture.mask,
+            command,
+            after_water.iter().filter(|obj| uses_harbor_refraction(obj)),
+            draws,
+        );
+        device.cmd_end_render_pass(command);
+
+        harbor.downsample_refraction(command, image, target.color, rect);
+
+        let capture = &mut harbor.snapshots[index];
+        begin_scene(capture.resume.vk_render_pass(), &[]);
+        Self::bind_scene_set(
+            device,
+            &mut capture.scene,
+            command,
+            frame_set,
+            [&[], &[], after_water],
+        );
+        Self::draw_bucket(device, &mut capture.scene, command, after_water.iter(), draws);
+        draws.record_quads(device, command, &mut capture.scene);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_harbor_refraction(
+        &mut self,
+        command: vk::CommandBuffer,
+        image: usize,
+        ubo: &PerFrameUniformBuffer,
+        opaque: &[Rc<VulkanRenderObject>],
+        cutout: &[Rc<VulkanRenderObject>],
+        transparent: &[Rc<VulkanRenderObject>],
+        draws: &DrawFrame,
+        clear_values: &[vk::ClearValue],
+    ) {
+        let pass = self.harbor_water.as_mut().unwrap();
+        let target = &mut pass.refraction;
+        let per_frame = target.update_ubo(image, ubo);
+        let extent = target.extent;
+        let begin = vk::RenderPassBeginInfo::default()
+            .render_pass(target.render_pass())
+            .framebuffer(target.framebuffer(image))
+            .render_area(vk::Rect2D::default().extent(extent))
+            .clear_values(clear_values);
+        self.device
+            .cmd_begin_render_pass(command, &begin, vk::SubpassContents::INLINE);
+        self.device.cmd_set_viewport(
+            command,
+            crate::math::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: extent.width as f32,
+                height: extent.height as f32,
+            },
+        );
+        Self::bind_scene_set(
+            &self.device,
+            &mut pass.scene_pipelines,
+            command,
+            per_frame,
+            [opaque, cutout, transparent],
+        );
+        Self::draw_bucket(
+            &self.device,
+            &mut pass.scene_pipelines,
+            command,
+            opaque
+                .iter()
+                .chain(cutout)
+                .chain(transparent.iter().take_while(|obj| {
+                    obj.material().key().program != crate::rendering::ShaderProgram::Pal5Water
+                })),
+            draws,
+        );
+        Self::draw_bucket(
+            &self.device,
+            &mut pass.mask_pipelines,
+            command,
+            transparent.iter().filter(|obj| uses_harbor_refraction(obj)),
+            draws,
+        );
+        self.device.cmd_end_render_pass(command);
     }
 
     /// Record a command buffer that renders `opaque`/`cutout`/`transparent`
@@ -741,6 +1145,8 @@ impl SwapChain {
         clear_values: &[vk::ClearValue],
         bloom: Option<Bloom>,
         pal3_screen_effect: bool,
+        scatter: bool,
+        snapshot: Option<(usize, vk::DescriptorSet)>,
     ) -> Result<(), vk::Result> {
         // SAFETY: caller only enters this branch when `self.logical`
         // is `Some` (checked in `record_command_buffers`).
@@ -755,36 +1161,22 @@ impl SwapChain {
         let swapchain_extent = self.capabilities.current_extent;
 
         // ----- 1. Offscreen scene pass -----
-        let scene_begin = vk::RenderPassBeginInfo::default()
-            .render_pass(offscreen_rp)
-            .framebuffer(offscreen_fb)
-            .render_area(
-                vk::Rect2D::default()
-                    .offset(vk::Offset2D::default().x(0).y(0))
-                    .extent(logical_extent),
-            )
-            .clear_values(clear_values);
-        self.device.cmd_begin_render_pass(
+        self.record_scene_color(
             command_buffer,
-            &scene_begin,
-            vk::SubpassContents::INLINE,
-        );
-
-        // The camera viewport is in scene-target pixels, before DPI upscaling.
-        let (Viewport::CustomViewport(rect) | Viewport::FullExtent(rect)) = viewport;
-        self.device.cmd_set_viewport(command_buffer, rect);
-
-        self.bind_per_frame_set_if_any(
-            command_buffer,
+            image_index,
+            SceneTarget {
+                render_pass: offscreen_rp,
+                framebuffer: offscreen_fb,
+                color: offscreen_color,
+                extent: logical_extent,
+            },
+            viewport,
+            clear_values,
             per_frame_descriptor_set,
-            opaque_objects,
-            cutout_objects,
-            transparent_objects,
+            [opaque_objects, cutout_objects, transparent_objects],
+            dub_manager,
+            snapshot,
         );
-        self.draw_bucket_grouped(command_buffer, opaque_objects, dub_manager);
-        self.draw_bucket_grouped(command_buffer, cutout_objects, dub_manager);
-        self.draw_bucket_ordered(command_buffer, transparent_objects, dub_manager);
-        dub_manager.record_quads(&self.device, command_buffer, &mut self.pipeline_manager);
 
         self.device.cmd_end_render_pass(command_buffer);
         // Offscreen color is now in TRANSFER_SRC_OPTIMAL (RP final layout).
@@ -875,6 +1267,7 @@ impl SwapChain {
                     bloom_cfg,
                 );
             }
+            self.composite_light_scatter(command_buffer, image_index, scatter);
             self.imgui
                 .as_ref()
                 .unwrap()
@@ -984,6 +1377,7 @@ impl SwapChain {
             &imgui_begin,
             vk::SubpassContents::INLINE,
         );
+        self.composite_light_scatter(command_buffer, image_index, scatter);
         self.imgui
             .as_ref()
             .unwrap()

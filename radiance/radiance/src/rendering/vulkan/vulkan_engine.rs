@@ -70,6 +70,7 @@ type SceneLightsSnapshot = (
     Option<crate::scene::Pal3Fog>,
     Option<([f32; 3], f32)>,
     Option<crate::scene::ProjectedSunShadows>,
+    Option<(Vec3, f32)>,
 );
 
 pub struct VulkanRenderingEngine {
@@ -341,6 +342,7 @@ impl RenderingEngine for VulkanRenderingEngine {
             pal3_emissive_factor,
             pal3_fog,
             grass_lighting,
+            _,
             _,
         ) = Self::collect_scene_lights(&scene);
         let elapsed = engine_elapsed();
@@ -817,6 +819,7 @@ impl VulkanRenderingEngine {
                 .grass_color
                 .map(|rgb| (rgb, lighting.grass_shadow_ambient.unwrap_or(1.0))),
             lighting.projected_sun_shadows,
+            lighting.light_scatter,
         )
     }
 
@@ -980,7 +983,7 @@ impl VulkanRenderingEngine {
                     }
                 }
 
-                let refl_ubo = self.scratch.primary_water_y.map(|water_y| {
+                let refl_ubo = self.scratch.primary_water.map(|(water_y, harbor)| {
                     let refl_view = super::water_reflection::mirrored_view_matrix(cam, water_y);
                     let mut r = PerFrameUniformBuffer::new(&refl_view, proj);
                     r.set_lighting(lighting.0, &lighting.1);
@@ -996,7 +999,23 @@ impl VulkanRenderingEngine {
                             r.use_projected_shadow_regions();
                         }
                     }
-                    r
+                    if harbor {
+                        r.set_harbor_reflection_world_clip(water_y);
+                    }
+                    let sky = PerFrameUniformBuffer::for_harbor_reflection_sky(
+                        &refl_view,
+                        proj,
+                        cam.near_clip(),
+                    );
+                    let sun = (harbor && !self.scratch.reflection_sun.is_empty()).then(|| {
+                        let view = super::water_reflection::harbor_sun_reflection_view(
+                            &refl_view,
+                            cam.transform().position().y,
+                            water_y,
+                        );
+                        PerFrameUniformBuffer::new(&view, proj)
+                    });
+                    super::water_reflection::ReflectionCameras { world: r, sky, sun }
                 });
 
                 (ubo, refl_ubo)
@@ -1021,7 +1040,11 @@ impl VulkanRenderingEngine {
                 lighting.5,
                 self.pal3_screen_effect,
                 water_reflection_ubo.as_ref(),
+                &self.scratch.reflection_sun,
+                &self.scratch.reflection_only,
+                &ubo,
                 color_visibility.as_ref(),
+                camera.zip(lighting.11),
             )
             .unwrap();
 

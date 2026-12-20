@@ -114,6 +114,10 @@ pub enum DffGlossLighting {
     Pal5Title,
     /// PAL5 gameplay vertex lighting for plain skinned materials.
     Pal5Skin,
+    /// PAL5Q title pedestrians use authored atomic and MatFX states.
+    Pal5HarborSkin,
+    /// Keep authored vertex colors on unlit PAL5 socket-effect geometry.
+    Pal5PrelitEffect,
     /// Vertex gloss for ordinary opaque, dynamically-lit map geometry.
     StaticVertex,
 }
@@ -1018,7 +1022,7 @@ fn create_geometry(
         vertices,
         normals,
         geometry.prelit.as_deref().filter(|_| {
-            normal_maps
+            (normal_maps || gloss_lighting == DffGlossLighting::Pal5PrelitEffect)
                 && !light
                 // Title tree cards use gloss; only their UV-animated cloud/water peers are prelit.
                 && !(gloss_lighting == DffGlossLighting::Pal5Title
@@ -1066,6 +1070,64 @@ fn create_geometry(
                     center.bounding_sphere_z,
                 ]);
         }
+    }
+}
+
+fn dff_prt_flags(material: &Material) -> &str {
+    material
+        .prt
+        .as_deref()
+        .and_then(|tag| tag.strip_prefix('['))
+        .and_then(|tag| tag.split_once(']'))
+        .map_or("", |(flags, _)| flags)
+}
+
+#[derive(Default, Clone, Copy)]
+struct HarborSkinState {
+    no_cull: bool,
+    alpha_test: bool,
+    no_depth_write: bool,
+}
+
+fn harbor_skin_state(materials: &[Material]) -> HarborSkinState {
+    // Retail accumulates material flags onto the atomic before drawing its groups.
+    let mut state = HarborSkinState::default();
+    for flags in materials.iter().map(dff_prt_flags) {
+        state.no_cull |= flags.contains(['$', 'x', 'X']);
+        state.alpha_test |= flags.contains('(');
+        state.no_depth_write |= flags.contains('*');
+    }
+    state
+}
+
+impl HarborSkinState {
+    fn apply(self, mut material: MaterialDef) -> MaterialDef {
+        use radiance::rendering::DepthMode;
+
+        if self.no_cull {
+            material = material.with_cull(CullMode::None);
+        }
+        if self.alpha_test || self.no_depth_write {
+            let mut params = *material.params();
+            params.casts_shadow |=
+                matches!(material.blend(), BlendMode::Opaque | BlendMode::AlphaTest);
+            // At full atomic opacity, the 8-bit alpha test accepts >= 200.
+            params.alpha_ref = if self.alpha_test { 199.5 / 255.0 } else { 0.0 };
+            let blend = if material.blend() == BlendMode::Additive {
+                BlendMode::Additive
+            } else {
+                BlendMode::AlphaBlend
+            };
+            material = material
+                .with_blend(blend)
+                .with_depth(if self.no_depth_write {
+                    DepthMode::TestOnlyLessEqual
+                } else {
+                    DepthMode::TestWriteLessEqual
+                })
+                .with_params(params);
+        }
+        material
     }
 }
 
@@ -1120,6 +1182,12 @@ pub(crate) fn create_geometry_internal(
         .collect();
 
     let mut material_to_indices: Vec<(u16, MaterialGroupedIndices)> = Vec::new();
+    let pal5_skin = matches!(
+        gloss_lighting,
+        DffGlossLighting::Pal5Skin | DffGlossLighting::Pal5HarborSkin
+    ) && skin_info.is_some();
+    let harbor_state = (gloss_lighting == DffGlossLighting::Pal5HarborSkin && pal5_skin)
+        .then(|| harbor_skin_state(materials));
 
     struct MaterialGroupedIndices {
         material: MaterialDef,
@@ -1177,7 +1245,8 @@ pub(crate) fn create_geometry_internal(
                             path.as_ref(),
                             texture_resolver,
                             has_normals,
-                            normal_maps,
+                            // Retail routes harbor skin normal maps through the MatFX slot.
+                            normal_maps && harbor_state.is_none(),
                         )
                     }
                 } else if let (Some(tint), Some(_)) =
@@ -1299,7 +1368,7 @@ pub(crate) fn create_geometry_internal(
                     p.ambient = [1.0, 1.0, spec_scale, 32.0];
                     md = md.with_params(p);
                     #[cfg(not(vita))]
-                    if gloss_lighting == DffGlossLighting::Pal5Skin && skin_info.is_some() {
+                    if pal5_skin {
                         md = md.with_program(radiance::rendering::ShaderProgram::Pal5SkinNormalLit);
                     }
                 }
@@ -1313,9 +1382,7 @@ pub(crate) fn create_geometry_internal(
                         DffGlossLighting::StaticVertex if blend == BlendMode::Opaque => {
                             Some(ShaderProgram::StaticVertexGloss)
                         }
-                        DffGlossLighting::Pal5Skin if skin_info.is_some() => {
-                            Some(ShaderProgram::Pal5SkinLit)
-                        }
+                        _ if pal5_skin => Some(ShaderProgram::Pal5SkinLit),
                         _ => None,
                     };
                     if let Some(program) = program {
@@ -1387,6 +1454,15 @@ pub(crate) fn create_geometry_internal(
                 if let Some(name) = material.userdata_name.as_deref() {
                     md = md.with_debug_name(name);
                 }
+                if gloss_lighting == DffGlossLighting::Pal5PrelitEffect
+                    && prelit.is_some()
+                    && dff_prt_flags(material).contains('$')
+                {
+                    md = md.with_cull(CullMode::None);
+                }
+                if let Some(state) = harbor_state {
+                    md = state.apply(md);
+                }
                 if force_unique_materials {
                     md = md.make_unique();
                 }
@@ -1421,6 +1497,7 @@ pub(crate) fn create_geometry_internal(
         group.indices.push(t.index[2] as u32);
     }
 
+    let mut shared_tangents = None;
     let r_geometries = material_to_indices
         .into_iter()
         .map(|(_, v)| {
@@ -1446,7 +1523,6 @@ pub(crate) fn create_geometry_internal(
                 needs_second_uv |=
                     v.material.program() == radiance::rendering::ShaderProgram::TexturedDualUv;
             }
-            let single = [r_texcoords[0].clone()];
             let duplicated;
             let geom_texcoords: &[Vec<radiance::components::mesh::TexCoord>] = if needs_second_uv {
                 if r_texcoords.len() >= 2 {
@@ -1460,10 +1536,8 @@ pub(crate) fn create_geometry_internal(
                     duplicated = [r_texcoords[0].clone(), r_texcoords[0].clone()];
                     &duplicated
                 }
-            } else if r_texcoords.len() <= 1 {
-                &r_texcoords
             } else {
-                &single
+                &r_texcoords[..r_texcoords.len().min(1)]
             };
             let normal_mapped = v.material.program() == radiance::rendering::ShaderProgram::Pal5NormalLit;
             #[cfg(not(vita))]
@@ -1490,16 +1564,18 @@ pub(crate) fn create_geometry_internal(
                     v.material,
                 )
             } else if normal_mapped {
-                let tangents = generate_tangents(
-                    &r_vertices,
-                    r_normals.expect("normal-mapped DFF requires normals"),
-                    &r_texcoords[0],
-                    &triangles,
-                );
+                let tangents = shared_tangents.get_or_insert_with(|| {
+                    generate_tangents(
+                        &r_vertices,
+                        r_normals.expect("normal-mapped DFF requires normals"),
+                        &r_texcoords[0],
+                        triangles,
+                    )
+                });
                 radiance::components::mesh::Geometry::new_with_tangents(
                     &r_vertices,
                     r_normals,
-                    Some(&tangents),
+                    Some(tangents),
                     geom_texcoords,
                     v.indices,
                     v.material,
@@ -1540,16 +1616,18 @@ pub(crate) fn create_geometry_internal(
                 })
                 .collect();
 
-            for r_geometry in r_geometries {
+            for mut r_geometry in r_geometries {
                 let child = CoreEntity::create(format!("{}_geom", entity.name()), true);
+                let (indices, weights) =
+                    compact_skin_geometry(&mut r_geometry, &bone_id, &skin_info.v_weights);
 
                 let mesh_component = SkinnedMeshComponent::new(
                     child.clone(),
                     component_factory.clone(),
                     r_geometry,
                     skin_info.armature.clone(),
-                    bone_id.clone(),
-                    skin_info.v_weights.clone(),
+                    indices,
+                    weights,
                     skin_info.bond_poses.clone(),
                 );
 
@@ -1562,6 +1640,44 @@ pub(crate) fn create_geometry_internal(
             }
         }
     }
+}
+
+fn compact_skin_geometry(
+    geometry: &mut radiance::components::mesh::Geometry,
+    bone_ids: &[[usize; 4]],
+    weights: &[[f32; 4]],
+) -> (Vec<[usize; 4]>, Vec<[f32; 4]>) {
+    let vertices = &geometry.vertices;
+    let mut remap = vec![u32::MAX; vertices.count()];
+    let mut referenced = Vec::new();
+    for &source in &geometry.indices {
+        let slot = &mut remap[source as usize];
+        if *slot == u32::MAX {
+            *slot = referenced.len() as u32;
+            referenced.push(source as usize);
+        }
+    }
+    if referenced.len() == vertices.count() {
+        return (bone_ids.to_vec(), weights.to_vec());
+    }
+
+    // Each material previously skinned the whole atomic, including vertices
+    // referenced only by other materials. Keep each vertex's complete layout.
+    let stride = vertices.layout().size();
+    let data = vertices.data();
+    let mut compact = Vec::with_capacity(referenced.len() * stride);
+    for &index in &referenced {
+        compact.extend_from_slice(&data[index * stride..(index + 1) * stride]);
+    }
+    geometry.vertices =
+        radiance::rendering::VertexBuffer::new_with_data_blob(vertices.components(), compact);
+    for index in &mut geometry.indices {
+        *index = remap[*index as usize];
+    }
+    (
+        referenced.iter().map(|&index| bone_ids[index]).collect(),
+        referenced.iter().map(|&index| weights[index]).collect(),
+    )
 }
 
 fn generate_tangents(
@@ -2351,6 +2467,47 @@ fn apply_mask_alpha(main: &mut image::RgbaImage, mask: &image::RgbaImage) {
 }
 
 #[cfg(test)]
+mod harbor_skin_tests {
+    use super::*;
+    use radiance::rendering::{DepthMode, ShaderProgram};
+
+    #[test]
+    fn harbor_skin_combines_render_flags_across_the_atomic() {
+        let tag = |prt: &str| Material {
+            prt: Some(prt.into()),
+            ..Default::default()
+        };
+        let base = MaterialDef::builder(ShaderProgram::TexturedDynamicLit)
+            .blend(BlendMode::Opaque)
+            .cull(CullMode::Back)
+            .build();
+        let blended =
+            harbor_skin_state(&[tag("[m("), tag("[m(]"), tag("[m*X$]")]).apply(base.clone());
+        assert_eq!(blended.blend(), BlendMode::AlphaBlend);
+        assert_eq!(blended.depth(), DepthMode::TestOnlyLessEqual);
+        assert_eq!(blended.cull(), CullMode::None);
+        assert!(blended.params().casts_shadow);
+        assert!(199.0 / 255.0 < blended.params().alpha_ref);
+        assert!(200.0 / 255.0 >= blended.params().alpha_ref);
+
+        let cutout = harbor_skin_state(&[tag("[m($]")]).apply(base.clone());
+        assert_eq!(cutout.blend(), BlendMode::AlphaBlend);
+        assert_eq!(cutout.depth(), DepthMode::TestWriteLessEqual);
+        assert_eq!(cutout.cull(), CullMode::None);
+        assert_eq!(cutout.params().alpha_ref, blended.params().alpha_ref);
+
+        let additive =
+            harbor_skin_state(&[tag("[m*x]")]).apply(base.clone().with_blend(BlendMode::Additive));
+        assert_eq!(additive.blend(), BlendMode::Additive);
+        assert_eq!(additive.depth(), DepthMode::TestOnlyLessEqual);
+        assert_eq!(additive.params().alpha_ref, 0.0);
+
+        let untagged = harbor_skin_state(&[tag("name[m(*x$]"), tag("[m(*x$")]).apply(base.clone());
+        assert_eq!(untagged.key(), base.key());
+    }
+}
+
+#[cfg(test)]
 mod lightmap_cache_key_tests {
     //! PAL4 BSP texture-cache isolation: two scenes that ship same-named
     //! baked atlases (e.g. M01/1 and Q01/Q01 both bundle a
@@ -2665,9 +2822,18 @@ mod lightmap_cache_key_tests {
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let resolver = ConstResolver(one_by_one_png());
         let source_colors = [0x00fffef6, 0x19c6c6c6, 0x98fffef6];
-        use DffGlossLighting::{Default as DefaultGloss, Pal5Skin, Pal5Title, StaticVertex};
+        use DffGlossLighting::{
+            Default as DefaultGloss, Pal5PrelitEffect, Pal5Skin, Pal5Title, StaticVertex,
+        };
         for (normal_maps, lit, profile, alpha, expected_program) in [
             (true, false, DefaultGloss, 255, ShaderProgram::Pal4Effect),
+            (
+                false,
+                false,
+                Pal5PrelitEffect,
+                255,
+                ShaderProgram::Pal4Effect,
+            ),
             (true, true, DefaultGloss, 255, ShaderProgram::Pal5NormalLit),
             (
                 false,
@@ -2730,6 +2896,7 @@ mod lightmap_cache_key_tests {
                         ..Default::default()
                     }),
                     userdata_name: Some("prelit-regression-uv".into()),
+                    prt: Some("[C$*]wake".into()),
                     ..Default::default()
                 }],
                 morph_targets: vec![GeometryMorphTarget {
@@ -2777,9 +2944,9 @@ mod lightmap_cache_key_tests {
                 true,
                 None,
                 false,
-                true,
+                profile != Pal5PrelitEffect,
                 normal_maps,
-                false,
+                profile == Pal5PrelitEffect,
                 None,
                 profile,
             );
@@ -2788,7 +2955,6 @@ mod lightmap_cache_key_tests {
             let meshes = mesh.get_geometries();
             assert_eq!(meshes.len(), 1);
             let mesh = &meshes[0];
-            let prelit = normal_maps && !lit;
             assert_eq!(mesh.material.program(), expected_program);
             if expected_program == ShaderProgram::StaticVertexGloss {
                 assert_eq!(
@@ -2799,10 +2965,17 @@ mod lightmap_cache_key_tests {
             if profile == Pal5Title && lit {
                 assert_eq!(mesh.material.params().ambient, [1., 1., 0.3, 32.]);
             }
-            if prelit {
+            if expected_program == ShaderProgram::Pal4Effect {
                 assert_eq!(mesh.material.blend(), BlendMode::AlphaBlend);
                 assert_eq!(mesh.material.depth(), DepthMode::TestOnly);
-                assert_eq!(mesh.material.cull(), CullMode::Back);
+                assert_eq!(
+                    mesh.material.cull(),
+                    if profile == Pal5PrelitEffect {
+                        CullMode::None
+                    } else {
+                        CullMode::Back
+                    }
+                );
                 assert!(mesh.material.debug_name().contains("prelit-regression-uv"));
                 assert!(mesh.vertices.normal(0).is_none());
                 let offset = mesh
@@ -3221,6 +3394,45 @@ mod hierarchy_tests {
 #[cfg(test)]
 mod bond_pose_tests {
     use super::*;
+
+    #[test]
+    fn skinned_material_keeps_only_indexed_vertices_and_their_bone_weights() {
+        use radiance::components::mesh::{Geometry, TexCoord};
+        use radiance::rendering::SimpleMaterialDef;
+
+        let positions = [0., 1., 2., 3., 4.].map(|x| Vec3::new(x, 0., 0.));
+        let normals = [Vec3::UP; 5];
+        let tangents = [Vec3::new(1., 0., 0.); 5];
+        let uvs = vec![
+            (0..5).map(|i| TexCoord::new(i as f32, 0.)).collect(),
+            (0..5).map(|i| TexCoord::new(0., i as f32)).collect(),
+        ];
+        let original = Geometry::new_with_tangents(
+            &positions,
+            Some(&normals),
+            Some(&tangents),
+            &uvs,
+            vec![3, 0, 4, 4, 0, 3],
+            SimpleMaterialDef::create2("skin-compaction-test", None),
+        );
+        let mut compact = original.clone();
+        let bones = std::array::from_fn::<_, 5, _>(|i| [i, 7, 0, 0]);
+        let weights =
+            std::array::from_fn::<_, 5, _>(|i| [i as f32 / 4., 1. - i as f32 / 4., 0., 0.]);
+        let (compact_bones, compact_weights) =
+            compact_skin_geometry(&mut compact, &bones, &weights);
+        assert_eq!(compact.vertices.count(), 3);
+        let stride = original.vertices.layout().size();
+        for (&old, &new) in original.indices.iter().zip(&compact.indices) {
+            let (old, new) = (old as usize, new as usize);
+            assert_eq!(compact_bones[new], bones[old]);
+            assert_eq!(compact_weights[new], weights[old]);
+            assert_eq!(
+                &compact.vertices.data()[new * stride..(new + 1) * stride],
+                &original.vertices.data()[old * stride..(old + 1) * stride],
+            );
+        }
+    }
 
     /// A rigid RW bind matrix whose `right`/`up`/`at` rows carry non-zero
     /// padding in their 4th slot — the shape shipped by `PALActor/279`.

@@ -13,10 +13,12 @@
 mod actors;
 mod attachments;
 mod camera;
+mod difficulty;
 mod point_light;
 mod scene_title;
 mod ui;
 
+pub(super) use point_light::socket_anchor;
 pub use ui::decode_gbk;
 
 use std::cell::RefCell;
@@ -82,6 +84,8 @@ pub struct Pal5SaveData {
     #[serde(default)]
     pub player_weapons: HashMap<i32, i32>,
     pub flags: HashMap<i32, i32>,
+    #[serde(default)]
+    difficulty: difficulty::Difficulty,
     pub inventory: HashMap<i32, i32>,
     pub money: i32,
     pub magics: Vec<i32>,
@@ -144,6 +148,7 @@ struct ActiveChoice {
 
 pub struct Pal5ScriptContext {
     game: shared::GameType,
+    pub(super) game_cycle: u32,
     asset_loader: Rc<AssetLoader>,
     script_index: Rc<ScriptIndex>,
     scene_manager: ComRc<ISceneManager>,
@@ -177,6 +182,8 @@ pub struct Pal5ScriptContext {
     interactables: Vec<Interactable>,
     active_battle: Option<ActiveBattle>,
     active_choice: Option<ActiveChoice>,
+    difficulty: difficulty::Difficulty,
+    difficulty_picker: Option<difficulty::Picker>,
     pause_menu_open: bool,
     pause_slot_summaries: [Option<String>; 5],
     pause_status_msg: Option<String>,
@@ -209,10 +216,12 @@ pub struct Pal5ScriptContext {
     wide_screen: bool,
 
     sleep_sec: f32,
+    opening_title_fade_complete: bool,
     script_active: bool,
     pending_script: Option<u32>,
     needs_vm_reset: bool,
     finished: bool,
+    return_to_harbor: bool,
 }
 
 impl Pal5ScriptContext {
@@ -234,6 +243,7 @@ impl Pal5ScriptContext {
         let ui_atlas = ui::UiAtlas::load(asset_loader.vfs());
         Self {
             game,
+            game_cycle: super::profile::game_cycle(game),
             asset_loader,
             script_index,
             scene_manager,
@@ -264,6 +274,8 @@ impl Pal5ScriptContext {
             interactables: Vec::new(),
             active_battle: None,
             active_choice: None,
+            difficulty: difficulty::Difficulty::default(),
+            difficulty_picker: None,
             pause_menu_open: false,
             pause_slot_summaries: [None, None, None, None, None],
             pause_status_msg: None,
@@ -292,10 +304,12 @@ impl Pal5ScriptContext {
             movie_texture: None,
             wide_screen: false,
             sleep_sec: 0.0,
+            opening_title_fade_complete: false,
             script_active: true,
             pending_script: None,
             needs_vm_reset: false,
             finished: false,
+            return_to_harbor: false,
         }
     }
 
@@ -309,9 +323,36 @@ impl Pal5ScriptContext {
         &self.asset_loader
     }
 
+    pub(super) fn global_restart(&mut self) {
+        self.return_to_harbor = true;
+    }
+
+    pub(super) fn take_return_to_harbor(&mut self) -> bool {
+        std::mem::take(&mut self.return_to_harbor)
+    }
+
+    pub(super) fn stop_presentation_for_title(&mut self) {
+        self.dismiss_dialog();
+        self.bgm.stop();
+        for sound in &self.sounds {
+            sound.borrow_mut().stop();
+        }
+        self.video_player.stop();
+    }
+
     pub fn set_sleep(&mut self, sec: f32) {
-        self.sleep_sec = sec.max(0.0);
+        let credit = if std::mem::take(&mut self.opening_title_fade_complete) {
+            super::PREQUEL_TITLE_FADE_WAIT
+        } else {
+            0.0
+        };
+        self.sleep_sec = (sec - credit).max(0.0);
         self.anykey_latch = false;
+    }
+
+    pub(super) fn complete_opening_title_fade(&mut self) {
+        self.opening_title_fade_complete = true;
+        self.actdrop.set_darkness(InterpValue::new(1.0, 1.0, 0.0));
     }
 
     pub fn is_sleeping(&self) -> bool {
@@ -378,10 +419,15 @@ impl Pal5ScriptContext {
             party: self.party.clone(),
             player_weapons: self.player_weapons.clone(),
             flags: self.flags.clone(),
+            difficulty: self.difficulty,
             inventory: self.inventory.clone(),
             money: self.money,
             magics: self.magics.clone(),
         }
+    }
+
+    pub(super) fn game(&self) -> shared::GameType {
+        self.game
     }
 
     pub fn save_slot_path(game: shared::GameType, slot: i32) -> std::path::PathBuf {
@@ -416,6 +462,8 @@ impl Pal5ScriptContext {
         self.scene_title = None;
         self.active_battle = None;
         self.active_choice = None;
+        self.difficulty_picker = None;
+        self.difficulty = data.difficulty;
         self.pause_menu_open = false;
         self.pause_status_msg = None;
         self.wide_screen = false;
@@ -597,6 +645,7 @@ impl Pal5ScriptContext {
         self.update_battle();
         self.update_choice();
         self.update_pause_menu();
+        self.update_difficulty_picker();
     }
 
     pub(super) fn update_camera_effects(&mut self, delta_sec: f32) {
@@ -777,6 +826,9 @@ impl Pal5ScriptContext {
                 self.bgm.set_data(data, codec);
                 self.bgm.set_gain(1.0);
                 self.bgm.play(true);
+                if self.game == shared::GameType::PAL5Q {
+                    super::profile::unlock_soundtrack(id as u32);
+                }
             }
             Err(e) => log::error!("PAL5: PlayMusic({id}) failed: {e}"),
         }
@@ -870,6 +922,10 @@ impl Pal5ScriptContext {
     }
 
     pub fn effect_fade_out(&mut self, _arg: f64, speed: f64) {
+        // The title director already faded the harbor before starting NewGame.
+        if self.opening_title_fade_complete {
+            return;
+        }
         let sp = (speed as f32).max(0.05);
         self.actdrop.set_darkness(InterpValue::new(0.0, 1.0, sp));
     }
@@ -1026,6 +1082,7 @@ mod tests {
             party: vec![1, 2],
             player_weapons: HashMap::from([(2, 2073)]),
             flags,
+            difficulty: difficulty::Difficulty::Hard,
             inventory,
             money: 1500,
             magics: vec![101, 102],

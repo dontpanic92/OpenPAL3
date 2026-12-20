@@ -38,6 +38,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 shadowParams;       // x = enabled, y = bias, z = 1/size, w = pcf radius
     vec4 fogColor;           // rgb = linear fog color
     vec4 fogParams;          // x = enabled, y = start depth, z = end depth
+    vec4 timeParams;         // z = harbor reflection mode, w = water height
 } perFrameUbo;
 
 layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
@@ -117,6 +118,10 @@ float sunVisibility(vec3 worldPos) {
 }
 
 void main() {
+    if (perFrameUbo.timeParams.z == 2.0 && fragWorldPos.y < perFrameUbo.timeParams.w) {
+        discard;
+    }
+
     // PAL5 terrain vertices assign uv1 = (worldZ / 160, worldX / 160)
     // (2×2 repeats per 320-unit patch, transposed relative to world XZ).
     vec2 tileUV = fragWorldPos.zx * mat.uv_xform.xy;

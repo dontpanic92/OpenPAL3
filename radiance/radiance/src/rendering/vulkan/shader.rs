@@ -335,7 +335,9 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
             "pal5_water",
             PAL5_WATER_VERT,
             PAL5_WATER_FRAG,
-            VertexComponents::POSITION | VertexComponents::TEXCOORD,
+            VertexComponents::POSITION
+                | VertexComponents::TEXCOORD
+                | VertexComponents::DIFFUSE_ARGB,
         ),
         ShaderProgram::TerrainSplat => ShaderProgramData::new(
             "terrain_splat",

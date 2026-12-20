@@ -339,6 +339,11 @@ impl DescriptorManager {
                     .dst_binding(2)
                     .dst_array_element(0)
                     .image_info(&water_image_info),
+                vk::WriteDescriptorSet::default()
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .dst_set(descriptor_sets[i])
+                    .dst_binding(3)
+                    .image_info(&water_image_info),
             ];
             self.device
                 .update_descriptor_sets(&write_descriptor_sets, &[])
@@ -355,6 +360,25 @@ impl DescriptorManager {
         image_view: vk::ImageView,
         sampler: vk::Sampler,
     ) {
+        self.write_water_binding(descriptor_set, 2, image_view, sampler);
+    }
+
+    pub(super) fn write_water_refraction_binding(
+        &self,
+        descriptor_set: vk::DescriptorSet,
+        image_view: vk::ImageView,
+        sampler: vk::Sampler,
+    ) {
+        self.write_water_binding(descriptor_set, 3, image_view, sampler);
+    }
+
+    fn write_water_binding(
+        &self,
+        descriptor_set: vk::DescriptorSet,
+        binding: u32,
+        image_view: vk::ImageView,
+        sampler: vk::Sampler,
+    ) {
         let image_info = [vk::DescriptorImageInfo::default()
             .sampler(sampler)
             .image_view(image_view)
@@ -362,7 +386,7 @@ impl DescriptorManager {
         let writes = [vk::WriteDescriptorSet::default()
             .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .dst_set(descriptor_set)
-            .dst_binding(2)
+            .dst_binding(binding)
             .dst_array_element(0)
             .image_info(&image_info)];
         self.device.update_descriptor_sets(&writes, &[]);
@@ -550,6 +574,11 @@ impl DescriptorManager {
                 .stage_flags(vk::ShaderStageFlags::FRAGMENT),
             vk::DescriptorSetLayoutBinding::default()
                 .binding(2)
+                .descriptor_count(1)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(3)
                 .descriptor_count(1)
                 .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                 .stage_flags(vk::ShaderStageFlags::FRAGMENT),

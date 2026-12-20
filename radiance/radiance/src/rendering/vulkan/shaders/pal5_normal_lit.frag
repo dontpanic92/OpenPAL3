@@ -18,6 +18,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 shadowParams;
     vec4 fogColor;
     vec4 fogParams;
+    vec4 timeParams;
 } perFrameUbo;
 
 layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
@@ -95,8 +96,8 @@ float sunVisibility(vec3 worldPos) {
 }
 
 vec3 tangentSpaceNormal(vec3 normalSample, vec3 geometricNormal, vec3 tangentInput) {
-    if (TITLE_LIGHTING) {
-        // The unshadowed title shader interpolates a light-aligned basis, not UV tangents.
+    if (TITLE_LIGHTING || PAL5_SKIN) {
+        // The native shader interpolates the vertex basis, not a per-pixel orthonormalization.
         vec3 mapped = normalize(normalSample - 0.5);
         return tangentInput * mapped.x + fragBitangent * mapped.y + fragNormal * mapped.z;
     }
@@ -112,8 +113,14 @@ vec3 tangentSpaceNormal(vec3 normalSample, vec3 geometricNormal, vec3 tangentInp
 }
 
 void main() {
+    if (perFrameUbo.timeParams.z == 2.0 &&
+            fragWorldPos.y < perFrameUbo.timeParams.w) {
+        discard;
+    }
     vec4 diffuseSample = texture(texSampler[0], fragTexCoord);
-    if (ALPHA_TEST && diffuseSample.a < mat.misc.x) {
+    float outAlpha = diffuseSample.a * mat.tint.a;
+    if ((ALPHA_TEST && diffuseSample.a < mat.misc.x) ||
+            (PAL5_SKIN && !ALPHA_TEST && outAlpha < mat.misc.x)) {
         discard;
     }
 
@@ -134,7 +141,7 @@ void main() {
     vec3 specular = vec3(0.0);
     if (perFrameUbo.sunDir.w > 0.5) {
         vec3 lightDir = normalize(perFrameUbo.sunDir.xyz);
-        float geomNdl = dot(geomNormal, lightDir);
+        float geomNdl = dot(PAL5_SKIN ? fragNormal : geomNormal, lightDir);
         float mapNdl = dot(normal, lightDir);
         vec3 sunDiff = perFrameUbo.sunColor.rgb * (TITLE_LIGHTING ? 1.0 : 0.6);
         if (geomNdl > 0.0) {
@@ -151,13 +158,17 @@ void main() {
             if (mapNdl > 0.0 && visS > 0.0) {
                 vec3 viewPosition = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
                 vec3 viewDir = TITLE_LIGHTING ? fragViewDirection : normalize(-viewPosition);
+                if (PAL5_SKIN) {
+                    viewDir = perFrameUbo.shadowParams.x > 0.5
+                        ? normalize(fragViewDirection) : fragViewDirection;
+                }
                 vec3 viewLightDir = normalize((vec4(lightDir, 0.0) * perFrameUbo.view).xyz);
                 vec3 viewNormal = (vec4(normal, 0.0) * perFrameUbo.view).xyz;
-                if (!TITLE_LIGHTING) {
+                if (!TITLE_LIGHTING && !PAL5_SKIN) {
                     viewNormal = normalize(viewNormal);
                 }
                 vec3 reflected = reflect(-viewLightDir, viewNormal);
-                if (TITLE_LIGHTING) {
+                if (TITLE_LIGHTING || PAL5_SKIN) {
                     reflected = normalize(reflected);
                 }
                 float specScale = mat.reflectance.z > 0.0 ? mat.reflectance.z : 0.7;
@@ -200,7 +211,6 @@ void main() {
         lit += perFrameUbo.lightColor[i].rgb * ndl * atten;
     }
 
-    float outAlpha = diffuseSample.a * mat.tint.a;
     vec3 rgb = diffuseSample.rgb * lit * mat.tint.a + specular * outAlpha;
     outColor = vec4(min(rgb, vec3(outAlpha)), outAlpha);
 

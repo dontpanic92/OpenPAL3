@@ -19,7 +19,8 @@ use super::device::Device;
 use super::image::Image;
 use super::image_view::ImageView;
 use super::instance::Instance;
-use super::render_pass::RenderPass;
+use super::pipeline_manager::PipelineManager;
+use super::render_pass::{RefractionSplit, RenderPass};
 use super::shadow_map::ShadowMap;
 use super::uniform_buffers::PerFrameUniformBuffer;
 
@@ -28,15 +29,326 @@ pub const WATER_REFLECTION_SIZE: u32 = 512;
 pub(super) struct WaterReflectionPass {
     device: Rc<Device>,
     render_pass: RenderPass,
-    _color_images: Vec<Image>,
+    color_images: Vec<Image>,
     color_views: Vec<ImageView>,
     _depth_images: Vec<Image>,
     _depth_views: Vec<ImageView>,
     framebuffers: Vec<vk::Framebuffer>,
     sampler: vk::Sampler,
+    camera_frames: WaterCameraFrames,
+    pub(super) extent: vk::Extent2D,
+}
+
+pub(super) struct HarborWaterPass {
+    pub reflection: WaterReflectionPass,
+    pub refraction: WaterReflectionPass,
+    pub sky_camera_frames: WaterCameraFrames,
+    pub sun_camera_frames: WaterCameraFrames,
+    pub scene_pipelines: PipelineManager,
+    pub mask_pipelines: PipelineManager,
+    pub snapshots: Vec<HarborRefractionSnapshot>,
+}
+
+pub(super) struct HarborRefractionSnapshot {
+    pub scene: PipelineManager,
+    pub mask: PipelineManager,
+    pub resume: RenderPass,
+    pub final_layout: vk::ImageLayout,
+}
+
+impl HarborRefractionSnapshot {
+    pub fn new(
+        device: Rc<Device>,
+        descriptors: &Rc<DescriptorManager>,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+        extent: vk::Extent2D,
+        final_layout: vk::ImageLayout,
+    ) -> Result<Self, vk::Result> {
+        let render_pass = |split| {
+            RenderPass::for_refraction_split(
+                device.clone(),
+                color_format,
+                depth_format,
+                final_layout,
+                split,
+            )
+        };
+        let pipelines = || -> Result<PipelineManager, vk::Result> {
+            Ok(PipelineManager::with_render_pass(
+                device.clone(),
+                descriptors,
+                color_format,
+                depth_format,
+                extent,
+                render_pass(RefractionSplit::Capture)?,
+            ))
+        };
+        Ok(Self {
+            scene: pipelines()?,
+            mask: pipelines()?.for_water_mask(),
+            resume: render_pass(RefractionSplit::Resume)?,
+            final_layout,
+        })
+    }
+}
+
+pub(super) struct ReflectionCameras {
+    pub world: PerFrameUniformBuffer,
+    pub sky: PerFrameUniformBuffer,
+    pub sun: Option<PerFrameUniformBuffer>,
+}
+
+pub(super) struct WaterCameraFrames {
     uniform_buffers: Vec<Buffer>,
     descriptor_sets: Vec<vk::DescriptorSet>,
     descriptor_manager: Rc<DescriptorManager>,
+}
+
+impl WaterCameraFrames {
+    fn new(
+        allocator: &Rc<vk_mem::Allocator>,
+        descriptor_manager: Rc<DescriptorManager>,
+        shadow_map: &ShadowMap,
+        image_count: usize,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let uniform_buffers = (0..image_count)
+            .map(|_| {
+                Buffer::new_dynamic_buffer(
+                    allocator,
+                    BufferType::Uniform,
+                    std::mem::size_of::<PerFrameUniformBuffer>(),
+                    1,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let descriptor_sets =
+            descriptor_manager.allocate_per_frame_descriptor_sets(&uniform_buffers)?;
+        descriptor_manager.write_shadow_map_binding(
+            &descriptor_sets,
+            shadow_map.image_view(),
+            shadow_map.sampler(),
+        );
+        Ok(Self {
+            uniform_buffers,
+            descriptor_sets,
+            descriptor_manager,
+        })
+    }
+
+    pub(super) fn write(
+        &mut self,
+        image_index: usize,
+        ubo: &PerFrameUniformBuffer,
+    ) -> vk::DescriptorSet {
+        self.uniform_buffers[image_index].copy_memory_from(std::slice::from_ref(ubo));
+        self.descriptor_sets[image_index]
+    }
+}
+
+impl Drop for WaterCameraFrames {
+    fn drop(&mut self) {
+        self.descriptor_manager
+            .free_per_frame_descriptor_sets(&self.descriptor_sets);
+    }
+}
+
+pub(super) fn uses_harbor_refraction(object: &super::render_object::VulkanRenderObject) -> bool {
+    is_harbor_water(object.material())
+}
+
+pub(super) fn is_harbor_water(material: &super::material::VulkanMaterial) -> bool {
+    material.key().program == crate::rendering::ShaderProgram::Pal5Water
+        && material.params().emissive[3] > 2.5
+}
+
+impl HarborWaterPass {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        instance: &Instance,
+        physical_device: vk::PhysicalDevice,
+        device: Rc<Device>,
+        allocator: &Rc<vk_mem::Allocator>,
+        descriptors: &Rc<DescriptorManager>,
+        shadow_map: &ShadowMap,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+        image_count: usize,
+        extent: vk::Extent2D,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let half = vk::Extent2D {
+            width: (extent.width / 2).max(1),
+            height: (extent.height / 2).max(1),
+        };
+        let target = |extent, extra_usage| {
+            WaterReflectionPass::with_usage(
+                instance,
+                physical_device,
+                device.clone(),
+                allocator,
+                descriptors.clone(),
+                shadow_map,
+                color_format,
+                depth_format,
+                image_count,
+                extent,
+                extra_usage,
+            )
+        };
+        let reflection = target(extent, vk::ImageUsageFlags::empty())?;
+        let refraction = target(half, vk::ImageUsageFlags::TRANSFER_DST)?;
+        let sky_camera_frames =
+            WaterCameraFrames::new(allocator, descriptors.clone(), shadow_map, image_count)?;
+        let sun_camera_frames =
+            WaterCameraFrames::new(allocator, descriptors.clone(), shadow_map, image_count)?;
+        let scene_pipelines = PipelineManager::with_render_pass(
+            device.clone(),
+            descriptors,
+            color_format,
+            depth_format,
+            extent,
+            RenderPass::new_offscreen(device.clone(), color_format, depth_format),
+        );
+        let mask_pipelines = PipelineManager::with_render_pass(
+            device.clone(),
+            descriptors,
+            color_format,
+            depth_format,
+            half,
+            RenderPass::new_offscreen(device, color_format, depth_format),
+        )
+        .for_water_mask();
+        Ok(Self {
+            reflection,
+            refraction,
+            sky_camera_frames,
+            sun_camera_frames,
+            scene_pipelines,
+            mask_pipelines,
+            snapshots: Vec::new(),
+        })
+    }
+
+    pub fn downsample_refraction(
+        &self,
+        command: vk::CommandBuffer,
+        image: usize,
+        source: vk::Image,
+        viewport: crate::math::Rect,
+    ) {
+        let dest = self.refraction.color_images[image].vk_image();
+        let subresource = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .level_count(1)
+            .layer_count(1);
+        let barrier = |image, old_layout, new_layout, from, to| {
+            vk::ImageMemoryBarrier::default()
+                .image(image)
+                .subresource_range(subresource)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .old_layout(old_layout)
+                .new_layout(new_layout)
+                .src_access_mask(from)
+                .dst_access_mask(to)
+        };
+        let device = &self.refraction.device;
+        device.cmd_pipeline_barrier(
+            command,
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &[
+                barrier(
+                    source,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                    vk::AccessFlags::TRANSFER_READ,
+                ),
+                barrier(
+                    dest,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                ),
+            ],
+        );
+        let layers = vk::ImageSubresourceLayers::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .layer_count(1);
+        let offsets = |extent: vk::Extent2D| {
+            [
+                vk::Offset3D::default(),
+                vk::Offset3D {
+                    x: extent.width as i32,
+                    y: extent.height as i32,
+                    z: 1,
+                },
+            ]
+        };
+        device.cmd_blit_image(
+            command,
+            source,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            dest,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &[vk::ImageBlit::default()
+                .src_subresource(layers)
+                .src_offsets([
+                    vk::Offset3D {
+                        x: viewport.x as i32,
+                        y: viewport.y as i32,
+                        z: 0,
+                    },
+                    vk::Offset3D {
+                        x: (viewport.x + viewport.width) as i32,
+                        y: (viewport.y + viewport.height) as i32,
+                        z: 1,
+                    },
+                ])
+                .dst_subresource(layers)
+                .dst_offsets(offsets(self.refraction.extent))],
+            vk::Filter::LINEAR,
+        );
+        let depth_stages = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+        device.cmd_pipeline_barrier(
+            command,
+            vk::PipelineStageFlags::TRANSFER | depth_stages,
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags::FRAGMENT_SHADER
+                | depth_stages,
+            vk::DependencyFlags::empty(),
+            &[vk::MemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE)
+                .dst_access_mask(
+                    vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                        | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                )],
+            &[],
+            &[
+                barrier(
+                    source,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::AccessFlags::TRANSFER_READ,
+                    vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                ),
+                barrier(
+                    dest,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                ),
+            ],
+        );
+    }
 }
 
 impl WaterReflectionPass {
@@ -51,6 +363,36 @@ impl WaterReflectionPass {
         color_format: vk::Format,
         depth_format: vk::Format,
         image_count: usize,
+        extent: vk::Extent2D,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_usage(
+            instance,
+            physical_device,
+            device,
+            allocator,
+            descriptor_manager,
+            shadow_map,
+            color_format,
+            depth_format,
+            image_count,
+            extent,
+            vk::ImageUsageFlags::empty(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_usage(
+        instance: &Instance,
+        physical_device: vk::PhysicalDevice,
+        device: Rc<Device>,
+        allocator: &Rc<vk_mem::Allocator>,
+        descriptor_manager: Rc<DescriptorManager>,
+        shadow_map: &ShadowMap,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+        image_count: usize,
+        extent: vk::Extent2D,
+        extra_usage: vk::ImageUsageFlags,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let render_pass = RenderPass::new_offscreen(device.clone(), color_format, depth_format);
 
@@ -59,15 +401,16 @@ impl WaterReflectionPass {
         let mut depth_images = Vec::with_capacity(image_count);
         let mut depth_views = Vec::with_capacity(image_count);
         let mut framebuffers = Vec::with_capacity(image_count);
-        let mut uniform_buffers = Vec::with_capacity(image_count);
+        let camera_frames =
+            WaterCameraFrames::new(allocator, descriptor_manager, shadow_map, image_count)?;
 
         for _ in 0..image_count {
             let color_img = Image::new_color_attachment_image_with(
                 allocator,
-                WATER_REFLECTION_SIZE,
-                WATER_REFLECTION_SIZE,
+                extent.width,
+                extent.height,
                 color_format,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED | extra_usage,
             )?;
             let color_view = ImageView::new_color_image_view(
                 device.clone(),
@@ -79,8 +422,8 @@ impl WaterReflectionPass {
                 &instance.vk_instance(),
                 physical_device,
                 allocator,
-                WATER_REFLECTION_SIZE,
-                WATER_REFLECTION_SIZE,
+                extent.width,
+                extent.height,
             )?;
             let depth_view = ImageView::new_depth_image_view(
                 device.clone(),
@@ -92,24 +435,16 @@ impl WaterReflectionPass {
             let fb_info = vk::FramebufferCreateInfo::default()
                 .render_pass(render_pass.vk_render_pass())
                 .attachments(&attachments)
-                .width(WATER_REFLECTION_SIZE)
-                .height(WATER_REFLECTION_SIZE)
+                .width(extent.width)
+                .height(extent.height)
                 .layers(1);
             let fb = device.create_framebuffer(&fb_info)?;
-
-            let ubo = Buffer::new_dynamic_buffer(
-                allocator,
-                BufferType::Uniform,
-                std::mem::size_of::<PerFrameUniformBuffer>(),
-                1,
-            )?;
 
             color_images.push(color_img);
             color_views.push(color_view);
             depth_images.push(depth_img);
             depth_views.push(depth_view);
             framebuffers.push(fb);
-            uniform_buffers.push(ubo);
         }
 
         let sampler_info = vk::SamplerCreateInfo::default()
@@ -121,26 +456,17 @@ impl WaterReflectionPass {
             .mipmap_mode(vk::SamplerMipmapMode::LINEAR);
         let sampler = device.create_sampler(&sampler_info)?;
 
-        let descriptor_sets =
-            descriptor_manager.allocate_per_frame_descriptor_sets(&uniform_buffers)?;
-        descriptor_manager.write_shadow_map_binding(
-            &descriptor_sets,
-            shadow_map.image_view(),
-            shadow_map.sampler(),
-        );
-
         Ok(Self {
             device,
             render_pass,
-            _color_images: color_images,
+            color_images,
             color_views,
             _depth_images: depth_images,
             _depth_views: depth_views,
             framebuffers,
             sampler,
-            uniform_buffers,
-            descriptor_sets,
-            descriptor_manager,
+            camera_frames,
+            extent,
         })
     }
 
@@ -160,19 +486,17 @@ impl WaterReflectionPass {
         self.sampler
     }
 
-    pub(super) fn per_frame_descriptor_set(&self, image_index: usize) -> vk::DescriptorSet {
-        self.descriptor_sets[image_index]
-    }
-
-    pub(super) fn update_ubo(&mut self, image_index: usize, ubo: &PerFrameUniformBuffer) {
-        self.uniform_buffers[image_index].copy_memory_from(std::slice::from_ref(ubo));
+    pub(super) fn update_ubo(
+        &mut self,
+        image_index: usize,
+        ubo: &PerFrameUniformBuffer,
+    ) -> vk::DescriptorSet {
+        self.camera_frames.write(image_index, ubo)
     }
 }
 
 impl Drop for WaterReflectionPass {
     fn drop(&mut self) {
-        self.descriptor_manager
-            .free_per_frame_descriptor_sets(&self.descriptor_sets);
         self.device.destroy_sampler(self.sampler);
         for &fb in &self.framebuffers {
             self.device.destroy_framebuffer(fb);
@@ -192,4 +516,61 @@ pub(super) fn mirrored_view_matrix(cam: &Camera, water_y: f32) -> Mat44 {
     let mut refl_xform = Transform::new();
     refl_xform.set_position(&refl_eye).look_at(&refl_target);
     Mat44::inversed(refl_xform.matrix())
+}
+
+pub(super) fn harbor_sun_reflection_view(
+    reflected_view: &Mat44,
+    eye_y: f32,
+    water_y: f32,
+) -> Mat44 {
+    // The harbor sun's offset and facing are unchanged; its entire clump
+    // follows the reflected eye. Move only this draw by the eye displacement.
+    let mut follow_eye = Mat44::new_identity();
+    follow_eye[1][3] = 2.0 * (water_y - eye_y);
+    Mat44::multiplied(reflected_view, &follow_eye)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reflected_harbor_frustum_includes_geometry_outside_the_main_view() {
+        let mut camera = Camera::new_with_params(0.7, 16.0 / 9.0, 10.0, 5_000.0);
+        camera.set_perspective_vertical_half_tan(0.25);
+        camera
+            .transform_mut()
+            .set_position(&Vec3::new(0.0, 100.0, 0.0))
+            .look_at(&Vec3::new(0.0, 0.0, -100.0));
+        let reflected_view = mirrored_view_matrix(&camera, 0.0);
+        let reflected = camera.frustum_for_view(&reflected_view);
+        let main = camera.frustum();
+        let min = [-5.0, 95.0, -205.0];
+        let max = [5.0, 105.0, -195.0];
+        assert!(!crate::math::aabb_visible(min, max, &main));
+        assert!(crate::math::aabb_visible(min, max, &reflected));
+        assert!(!crate::math::aabb_visible(
+            [-5.0, 295.0, -205.0],
+            [5.0, 305.0, -195.0],
+            &reflected,
+        ));
+    }
+
+    #[test]
+    fn reflected_harbor_sun_keeps_its_offset_from_the_active_eye() {
+        let mut camera = Camera::new_with_params(0.7, 16.0 / 9.0, 10.0, 5_000.0);
+        let eye = Vec3::new(40.0, 110.0, -70.0);
+        camera
+            .transform_mut()
+            .set_position(&eye)
+            .look_at(&Vec3::new(200.0, 20.0, 60.0));
+        let view = mirrored_view_matrix(&camera, 10.0);
+        let sun_view = harbor_sun_reflection_view(&view, eye.y, 10.0);
+        let main_sun = Vec3::add(&eye, &Vec3::new(340.0, 220.0, 75.0));
+        let reflected_sun = Vec3::new(main_sun.x, main_sun.y - 200.0, main_sun.z);
+        let expected = Vec3::crossed_mat(&reflected_sun, &view);
+        let actual = Vec3::crossed_mat(&main_sun, &sun_view);
+        assert!(Vec3::sub(&actual, &expected).norm2() < 1e-6);
+        assert!(Vec3::sub(&Vec3::crossed_mat(&main_sun, &view), &expected).norm2() > 1e4);
+    }
 }

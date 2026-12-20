@@ -1,22 +1,27 @@
 use super::*;
 
 #[test]
-fn effect_material_cache_separates_fog_and_render_last_states() {
+fn effect_material_cache_separates_fog_and_ordering_states() {
     use crate::rendering::ShaderProgram;
-    let identities: Vec<_> = [(false, false), (false, true), (true, false), (true, true)]
-        .into_iter()
-        .map(|(fog_exempt, render_last)| {
-            MaterialIdentity::from(
-                &MaterialDef::builder(ShaderProgram::Pal4Effect)
-                    .params(MaterialParams {
-                        fog_exempt,
-                        render_last,
-                        ..Default::default()
-                    })
-                    .build(),
-            )
-        })
-        .collect();
+    let identities = [
+        (false, false, false),
+        (false, false, true),
+        (false, true, false),
+        (true, false, false),
+        (true, false, true),
+    ]
+    .map(|(fog_exempt, after_water, render_last)| {
+        MaterialIdentity::from(
+            &MaterialDef::builder(ShaderProgram::Pal4Effect)
+                .params(MaterialParams {
+                    fog_exempt,
+                    after_water,
+                    render_last,
+                    ..Default::default()
+                })
+                .build(),
+        )
+    });
     for (index, identity) in identities.iter().enumerate() {
         assert!(identities[..index].iter().all(|other| other != identity));
     }

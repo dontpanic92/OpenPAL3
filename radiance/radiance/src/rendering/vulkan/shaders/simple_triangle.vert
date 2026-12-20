@@ -52,7 +52,7 @@ mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
 void main() {
     vec4 world = vec4(position, 1.0) * perInstanceUbo.model;
     gl_Position = world * perFrameUbo.view * perFrameUbo.proj * clip;
-    if (SKYBOX) {
+    if (SKYBOX && perFrameUbo.timeParams.z != 1.0) {
         gl_Position.z = gl_Position.w;
     }
     fragWorldPos = world.xyz;

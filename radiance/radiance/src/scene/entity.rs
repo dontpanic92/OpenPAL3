@@ -32,6 +32,7 @@ pub struct CoreEntityProps {
     name: String,
     tags: HashSet<String>,
     world_transform: Transform,
+    world_translation_offset: Option<Vec3>,
     last_local_version: u64,
     children: Vec<ComRc<IEntity>>,
     visible: bool,
@@ -61,6 +62,7 @@ impl CoreEntity {
                 name,
                 tags: HashSet::new(),
                 world_transform: Transform::new(),
+                world_translation_offset: None,
                 last_local_version: 0,
                 children: vec![],
                 visible,
@@ -73,6 +75,13 @@ impl CoreEntity {
 
     pub(crate) fn invalidate_world_transform(&self) {
         self.props_mut().last_local_version = 0;
+    }
+
+    /// Add a world-axis displacement after composing this entity with its parent.
+    pub fn set_world_translation_offset(&self, offset: Option<Vec3>) {
+        let mut props = self.props_mut();
+        props.world_translation_offset = offset;
+        props.last_local_version = 0;
     }
 
     pub fn props(&self) -> Ref<'_, CoreEntityProps> {
@@ -305,9 +314,13 @@ impl CoreEntity {
         let mut props = self.props_mut();
         let dirty = parent_dirty || props.last_local_version != local_version;
         if dirty {
-            props
-                .world_transform
-                .set_matrix(Mat44::multiplied(parent_transform.matrix(), local.matrix()));
+            let mut world = Mat44::multiplied(parent_transform.matrix(), local.matrix());
+            if let Some(offset) = props.world_translation_offset {
+                world[0][3] += offset.x;
+                world[1][3] += offset.y;
+                world[2][3] += offset.z;
+            }
+            props.world_transform.set_matrix(world);
             props.last_local_version = local_version;
         }
         drop(local);

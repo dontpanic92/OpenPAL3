@@ -28,6 +28,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 shadowParams;       // x = enabled, y = bias, z = 1/size, w = pcf radius
     vec4 fogColor;           // rgb = linear fog color
     vec4 fogParams;          // x = enabled, y = start depth, z = end depth
+    vec4 timeParams;
 } perFrameUbo;
 
 layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
@@ -108,9 +109,14 @@ float sunVisibility(vec3 worldPos) {
 }
 
 void main() {
+    if ((VERTEX_GLOSS || PAL5_SKIN) && perFrameUbo.timeParams.z == 2.0 &&
+            fragWorldPos.y < perFrameUbo.timeParams.w) {
+        discard;
+    }
     vec4 sampled = texture(texSampler, fragTexCoord);
     float outAlpha = sampled.a * mat.tint.a;
-    if (ALPHA_TEST && (ALPHA_BLEND ? outAlpha : sampled.a) < mat.misc.x) {
+    if ((ALPHA_TEST || (PAL5_SKIN && mat.misc.x > 0.0)) &&
+            (ALPHA_BLEND ? outAlpha : sampled.a) < mat.misc.x) {
         discard;
     }
 

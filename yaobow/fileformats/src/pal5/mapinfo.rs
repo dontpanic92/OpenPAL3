@@ -1,4 +1,4 @@
-//! PAL5 `MapInfo.ini` per-map config decoder (sun light + scene extent).
+//! PAL5 `MapInfo.ini` per-map config decoder (sun light, visibility, and atmosphere).
 //!
 //! `Config/Data.pkg::\MapInfo.ini` can provide an explicit sun position.
 //! Each map is a numbered `[N]` section keyed by `Name=`; the
@@ -37,6 +37,11 @@ pub struct MapSun {
     pub grass_shadow_ambient: f32,
     /// Base visibility distance before applying the user's `VisibleRange` percentage.
     pub vis_len_scale: u32,
+    /// Explicit override of the environment's distance fog.
+    pub use_fog: Option<bool>,
+    /// PAL5Q radial light scattering exposure, separate from distance fog and HDR.
+    /// A nonpositive exposure disables the pass.
+    pub scatter_exposure: f32,
 }
 
 /// Parsed `MapInfo.ini`: per-map name -> sun config.
@@ -56,13 +61,17 @@ impl MapInfoFile {
         let mut grass_shadow_ambient = 1.0;
         let mut underwater = false;
         let mut vis_len_scale = DEFAULT_VIS_LEN_SCALE;
+        let mut use_fog = None;
+        let mut scatter_exp = 0;
 
         let mut flush = |name: &mut Option<String>,
                          sun: &mut [Option<f32>; 3],
                          center: (f32, f32),
                          grass_shadow_ambient,
                          underwater,
-                         vis_len_scale| {
+                         vis_len_scale,
+                         use_fog,
+                         scatter_exp: i32| {
             if let Some(n) = name.take() {
                 let position = match *sun {
                     [Some(x), Some(y), Some(z)]
@@ -95,6 +104,12 @@ impl MapInfoFile {
                             grass_shadow_ambient
                         },
                         vis_len_scale,
+                        use_fog,
+                        scatter_exposure: if scatter_exp == 0 {
+                            0.03
+                        } else {
+                            (f64::from(scatter_exp) * 0.01) as f32
+                        },
                     },
                 );
             }
@@ -111,11 +126,15 @@ impl MapInfoFile {
                     grass_shadow_ambient,
                     underwater,
                     vis_len_scale,
+                    use_fog,
+                    scatter_exp,
                 );
                 center = (2560.0, 2560.0);
                 grass_shadow_ambient = 1.0;
                 underwater = false;
                 vis_len_scale = DEFAULT_VIS_LEN_SCALE;
+                use_fog = None;
+                scatter_exp = 0;
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
@@ -135,6 +154,10 @@ impl MapInfoFile {
                     }
                 }
                 "UnderWater" => underwater = v.parse::<i32>().is_ok_and(|value| value != 0),
+                "UseFog" => use_fog = v.parse::<i32>().ok().map(|value| value != 0),
+                _ if k.eq_ignore_ascii_case("ScatterExp") => {
+                    scatter_exp = v.parse().unwrap_or_default();
+                }
                 "VisLenScale" => {
                     vis_len_scale = v
                         .parse()
@@ -158,6 +181,8 @@ impl MapInfoFile {
             grass_shadow_ambient,
             underwater,
             vis_len_scale,
+            use_fog,
+            scatter_exp,
         );
         Self { maps }
     }
@@ -171,6 +196,32 @@ impl MapInfoFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distance_fog_override_does_not_leak_between_maps() {
+        let maps = MapInfoFile::parse(
+            "[9998]\nName=jiemian\nUseFog=0\n[1]\nName=default\n[2]\nName=foggy\nUseFog=1\n",
+        );
+        assert_eq!(maps.sun("jiemian").unwrap().use_fog, Some(false));
+        assert_eq!(maps.sun("default").unwrap().use_fog, None);
+        assert_eq!(maps.sun("foggy").unwrap().use_fog, Some(true));
+    }
+
+    #[test]
+    fn prequel_scatter_exposure_is_independent_of_fog_and_defaults_per_map() {
+        let maps = MapInfoFile::parse(
+            "[9998]\nName=jiemian\nUseFog=0\nscatterExp=12\n\
+             [1]\nName=default\n\
+             [2]\nName=zero\nScatterExp=0\n\
+             [3]\nName=disabled\nScatterExp=-1\n",
+        );
+        let harbor = maps.sun("jiemian").unwrap();
+        assert_eq!(harbor.use_fog, Some(false));
+        assert_eq!(harbor.scatter_exposure, 0.12);
+        assert_eq!(maps.sun("default").unwrap().scatter_exposure, 0.03);
+        assert_eq!(maps.sun("zero").unwrap().scatter_exposure, 0.03);
+        assert_eq!(maps.sun("disabled").unwrap().scatter_exposure, -0.01);
+    }
 
     #[test]
     fn map_with_sun_normalizes_relative_to_center() {

@@ -57,7 +57,7 @@ pub(super) struct BloomPass {
     // Native-mode offscreen scene target (None in Logical mode, which reuses
     // LogicalRenderPath's offscreen color images).
     scene_render_pass: Option<RenderPass>,
-    _scene_images: Vec<Image>,
+    scene_images: Vec<Image>,
     _scene_views: Vec<ImageView>,
     scene_framebuffers: Vec<vk::Framebuffer>,
 
@@ -126,7 +126,9 @@ impl BloomPass {
                         swapchain_extent.width,
                         swapchain_extent.height,
                         color_format,
-                        vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+                        vk::ImageUsageFlags::COLOR_ATTACHMENT
+                            | vk::ImageUsageFlags::SAMPLED
+                            | vk::ImageUsageFlags::TRANSFER_SRC,
                     )?;
                     let view = ImageView::new_color_image_view(
                         device.clone(),
@@ -293,6 +295,7 @@ impl BloomPass {
             std::mem::size_of::<BrightPushConstants>() as u32,
             bloom_render_pass,
             bloom_extent,
+            false,
         )?;
         let (blur_pipeline_layout, blur_pipeline) = Self::create_fullscreen_pipeline(
             &device,
@@ -302,6 +305,7 @@ impl BloomPass {
             std::mem::size_of::<BlurPushConstants>() as u32,
             bloom_render_pass,
             bloom_extent,
+            false,
         )?;
         let (composite_pipeline_layout, composite_pipeline) = Self::create_fullscreen_pipeline(
             &device,
@@ -311,6 +315,7 @@ impl BloomPass {
             std::mem::size_of::<CompositePushConstants>() as u32,
             composite_render_pass,
             swapchain_extent,
+            false,
         )?;
         let (pal3_pipeline_layout, pal3_pipeline) = Self::create_fullscreen_pipeline(
             &device,
@@ -320,12 +325,13 @@ impl BloomPass {
             4,
             composite_render_pass,
             swapchain_extent,
+            false,
         )?;
 
         Ok(Self {
             device,
             scene_render_pass,
-            _scene_images: scene_images,
+            scene_images,
             _scene_views: scene_views,
             scene_framebuffers,
             bloom_render_pass,
@@ -364,6 +370,10 @@ impl BloomPass {
             .as_ref()
             .expect("scene_render_pass only exists in Native mode")
             .vk_render_pass()
+    }
+
+    pub(super) fn scene_image(&self, image: usize) -> vk::Image {
+        self.scene_images[image].vk_image()
     }
 
     pub(super) fn scene_framebuffer(&self, image_index: usize) -> vk::Framebuffer {
@@ -557,7 +567,7 @@ impl BloomPass {
         self.device.cmd_end_render_pass(command_buffer);
     }
 
-    fn create_bloom_render_pass(
+    pub(super) fn create_bloom_render_pass(
         device: &Rc<Device>,
         color_format: vk::Format,
     ) -> Result<vk::RenderPass, vk::Result> {
@@ -632,7 +642,7 @@ impl BloomPass {
         Ok((img, view, fb))
     }
 
-    fn write_single_sampler(
+    pub(super) fn write_single_sampler(
         device: &Rc<Device>,
         set: vk::DescriptorSet,
         view: vk::ImageView,
@@ -680,7 +690,7 @@ impl BloomPass {
         device.update_descriptor_sets(&writes, &[]);
     }
 
-    fn create_shader_module(
+    pub(super) fn create_shader_module(
         device: &Rc<Device>,
         bytes: &[u8],
     ) -> Result<vk::ShaderModule, Box<dyn std::error::Error>> {
@@ -690,7 +700,7 @@ impl BloomPass {
         Ok(device.create_shader_module(&info)?)
     }
 
-    fn create_fullscreen_pipeline(
+    pub(super) fn create_fullscreen_pipeline(
         device: &Rc<Device>,
         vert_module: vk::ShaderModule,
         frag_module: vk::ShaderModule,
@@ -698,6 +708,7 @@ impl BloomPass {
         push_constant_size: u32,
         render_pass: vk::RenderPass,
         extent: vk::Extent2D,
+        additive: bool,
     ) -> Result<(vk::PipelineLayout, vk::Pipeline), vk::Result> {
         let set_layouts = [set_layout];
         let pc_ranges = [vk::PushConstantRange::default()
@@ -747,8 +758,14 @@ impl BloomPass {
             .depth_test_enable(false)
             .depth_write_enable(false);
         let color_blend_attachments = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(false)
-            .color_write_mask(vk::ColorComponentFlags::RGBA)];
+            .blend_enable(additive)
+            .src_color_blend_factor(vk::BlendFactor::ONE)
+            .dst_color_blend_factor(vk::BlendFactor::ONE)
+            .color_write_mask(if additive {
+                vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B
+            } else {
+                vk::ColorComponentFlags::RGBA
+            })];
         let color_blending =
             vk::PipelineColorBlendStateCreateInfo::default().attachments(&color_blend_attachments);
 
@@ -767,7 +784,13 @@ impl BloomPass {
 
         let pipelines = device
             .create_graphics_pipelines(&info)
-            .map_err(|(_, e)| e)?;
+            .map_err(|(pipelines, e)| {
+                for pipeline in pipelines.into_iter().filter(|p| *p != vk::Pipeline::null()) {
+                    device.destroy_pipeline(pipeline);
+                }
+                device.destroy_pipeline_layout(pipeline_layout);
+                e
+            })?;
         Ok((pipeline_layout, pipelines[0]))
     }
 }

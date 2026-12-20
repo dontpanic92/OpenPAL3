@@ -86,17 +86,62 @@ impl TextureResolver for Pal5TextureResolver {
         model_path: &Path,
         texture_name: &str,
     ) -> Option<Vec<u8>> {
-        let candidates = pal5_texture_candidates(model_path, texture_name);
-
-        let mut data = vec![];
-        let _ = vfs
-            .try_open_files(&candidates)
-            .ok()?
-            .read_to_end(&mut data)
-            .ok()?;
-
-        Some(data)
+        read_pal5_texture(vfs, &pal5_texture_candidates(model_path, texture_name))
     }
+}
+
+#[cfg(feature = "pal5-runtime")]
+pub(crate) struct Pal5RoleTextureResolver<'a>(pub &'a str);
+
+#[cfg(feature = "pal5-runtime")]
+impl TextureResolver for Pal5RoleTextureResolver<'_> {
+    fn resolve_texture(
+        &self,
+        vfs: &MiniFs,
+        model_path: &Path,
+        texture_name: &str,
+    ) -> Option<Vec<u8>> {
+        read_pal5_texture(
+            vfs,
+            &pal5_role_texture_candidates(model_path, texture_name, self.0),
+        )
+    }
+}
+
+#[cfg(feature = "pal5-runtime")]
+fn read_pal5_texture(vfs: &MiniFs, candidates: &[PathBuf]) -> Option<Vec<u8>> {
+    let mut data = vec![];
+    vfs.try_open_files(candidates)
+        .ok()?
+        .read_to_end(&mut data)
+        .ok()?;
+    Some(data)
+}
+
+#[cfg(feature = "pal5-runtime")]
+fn pal5_role_texture_candidates(
+    model_path: &Path,
+    texture_name: &str,
+    folder: &str,
+) -> Vec<PathBuf> {
+    let mut paths = pal5_texture_candidates(model_path, texture_name);
+    if !texture_name.contains(['\\', '/']) {
+        let folder = folder.replace('\\', "/");
+        let folder = Path::new(&folder);
+        if !folder.as_os_str().is_empty()
+            && folder
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            let path = Path::new("/Texture")
+                .join(folder)
+                .join(format!("{texture_name}.dds"));
+            if !paths.contains(&path) {
+                paths.insert(1, path);
+            }
+        }
+    }
+    paths
 }
 
 /// Builds the ordered list of VFS paths to probe for a PAL5 texture
@@ -269,7 +314,7 @@ impl TextureResolver for Swd5TextureResolver {
 
 #[cfg(all(test, feature = "pal5-runtime"))]
 mod pal5_texture_tests {
-    use super::pal5_texture_candidates;
+    use super::{pal5_role_texture_candidates, pal5_texture_candidates};
     use std::path::{Path, PathBuf};
 
     fn p(s: &str) -> PathBuf {
@@ -399,5 +444,21 @@ mod pal5_texture_tests {
         assert!(body.contains(&p("/Texture/NpcP5/linweiyang/linweiyang.dds")));
         let weapon = pal5_texture_candidates(model, "changlijian");
         assert!(weapon.contains(&p("/Texture/ArmsP5/linweiyang/changlijian.dds")));
+    }
+
+    #[test]
+    fn pal5_role_texture_lookup_includes_the_authored_directory() {
+        let model = Path::new("/Model/Effect/LHuiling/EXW_SZ1_zhanli.dff");
+        assert_eq!(
+            pal5_role_texture_candidates(model, "NPC_213_D", "MonsterP5\\shanzei\\"),
+            vec![
+                p("/Texture/Effect/LHuiling/NPC_213_D.dds"),
+                p("/Texture/MonsterP5/shanzei/NPC_213_D.dds"),
+            ]
+        );
+        assert_eq!(
+            pal5_role_texture_candidates(model, "NpcP5\\xiahou\\NPC_368_D", "MonsterP5\\shanzei\\"),
+            vec![p("/Texture/NpcP5/xiahou/NPC_368_D.dds")]
+        );
     }
 }

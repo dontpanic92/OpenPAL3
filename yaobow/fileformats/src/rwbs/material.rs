@@ -69,6 +69,8 @@ pub struct Material {
     /// without the entry (the typical case for non-water materials).
     /// PAL5's UV-animation plugin (`0x135`) supplies the same binding key.
     pub userdata_name: Option<String>,
+    /// PAL5 material render tags from the separate `PLUGIN_USERDATA prt` entry.
+    pub prt: Option<String>,
     /// Baked lightmap atlas texture parsed from the material's `0x120`
     /// EXTENSION chunk (`extension::LightMapPlugin`, MatFX type 4 / Dual).
     /// The texture's `name` is the atlas (e.g. `"Cylinder1746LightingMap"`);
@@ -113,16 +115,12 @@ impl Material {
         let header = ChunkHeader::read(cursor)?;
         check_ty!(header.ty, ChunkType::EXTENSION);
 
-        // Parse the EXTENSION body and extract the userdata `name` link.
-        // Materials carry no per-vertex skin data, so the `vertices_count`
-        // threaded through `Extension::read_data` only as `SkinPlugin`
-        // context isn't relevant here. The parsed extensions are
-        // discarded after the name extraction so `Material` stays `Clone`
-        // (the Extension enum isn't Clone-able without a much larger
-        // patch and isn't needed for any downstream consumer today).
+        // Materials carry no per-vertex skin data; keep only the fields
+        // consumed by the renderer rather than retaining all extensions.
         let extensions = Extension::read_data(cursor, header.length, 0)?;
-        let userdata_name = userdata_name_from_extensions(&extensions)
+        let userdata_name = userdata_string(&extensions, "name")
             .or_else(|| uv_anim_name_from_extensions(&extensions));
+        let prt = userdata_string(&extensions, "prt");
         let (lightmap, bump_map, env_map) = matfx_textures_from_extensions(&extensions);
         let dual_uv = extensions.iter().find_map(|extension| match extension {
             Extension::LightMapPlugin(plugin) if plugin.matfx_type() == Some(6) => Some(plugin),
@@ -140,6 +138,7 @@ impl Material {
             specular,
             diffuse,
             userdata_name,
+            prt,
             lightmap,
             bump_map,
             env_map,
@@ -156,10 +155,10 @@ impl Material {
     }
 }
 
-fn userdata_name_from_extensions(extensions: &[Extension]) -> Option<String> {
+fn userdata_string(extensions: &[Extension], key: &str) -> Option<String> {
     for ext in extensions {
         if let Extension::UserDataPlugin(udp) = ext {
-            if let Some(items) = udp.data().get("name") {
+            if let Some(items) = udp.data().get(key) {
                 if let Some(UserData::String(s)) = items.first() {
                     return Some(s.clone());
                 }
@@ -337,25 +336,19 @@ mod tests {
 
     #[test]
     fn material_extracts_userdata_name_link_for_uva_lookup() {
-        // Construct a MATERIAL with a single PLUGIN_USERDATA entry of
-        // form `name = "Material #6662438"` — the exact shape PAL4 water
-        // materials use to link to their `.uva` UV-animation.
-        // PLUGIN_USERDATA body for one entry "name" → ["Material #6662438"]:
-        //   u32 entry_count = 1
-        //   entry:
-        //     u32 name_len + bytes ("name")
-        //     u32 type = 3 (string)
-        //     u32 item_count = 1
-        //     u32 str_len + bytes
-        let value = b"Material #6662438\0";
         let mut udp_body: Vec<u8> = Vec::new();
-        udp_body.extend(&1u32.to_le_bytes());
-        udp_body.extend(&5u32.to_le_bytes());
-        udp_body.extend(b"name\0");
-        udp_body.extend(&3u32.to_le_bytes());
-        udp_body.extend(&1u32.to_le_bytes());
-        udp_body.extend(&(value.len() as u32).to_le_bytes());
-        udp_body.extend(value);
+        udp_body.extend(&2u32.to_le_bytes());
+        for (key, value) in [
+            (&b"name\0"[..], &b"Material #6662438\0"[..]),
+            (&b"prt\0"[..], &b"[C$*]wake\0"[..]),
+        ] {
+            udp_body.extend(&(key.len() as u32).to_le_bytes());
+            udp_body.extend(key);
+            udp_body.extend(&3u32.to_le_bytes());
+            udp_body.extend(&1u32.to_le_bytes());
+            udp_body.extend(&(value.len() as u32).to_le_bytes());
+            udp_body.extend(value);
+        }
 
         let mut udp_chunk: Vec<u8> = Vec::new();
         write_header(&mut udp_chunk, 0x11F, udp_body.len() as u32);
@@ -377,6 +370,7 @@ mod tests {
         let mut cursor = Cursor::new(body);
         let mat = Material::read(&mut cursor).expect("parse material");
         assert_eq!(mat.userdata_name.as_deref(), Some("Material #6662438"));
+        assert_eq!(mat.prt.as_deref(), Some("[C$*]wake"));
     }
 
     #[test]

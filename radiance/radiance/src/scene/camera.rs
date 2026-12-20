@@ -139,7 +139,11 @@ impl Camera {
     /// here.
     pub fn frustum(&self) -> Frustum {
         let view = Mat44::inversed(&self.transform.matrix());
-        let m = Mat44::multiplied(&self.projection, &view);
+        self.frustum_for_view(&view)
+    }
+
+    pub(crate) fn frustum_for_view(&self, view: &Mat44) -> Frustum {
+        let m = Mat44::multiplied(&self.projection, view);
         let r = m.floats();
 
         // Row order: [left, right, bottom, top, near, far].

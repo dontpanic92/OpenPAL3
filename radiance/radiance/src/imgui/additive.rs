@@ -11,10 +11,29 @@ pub struct OverlayImage {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum OverlayBlend {
+pub enum OverlayBlend<T = imgui::TextureId> {
     Additive,
     Alpha,
     Cutout(f32),
+    Dissolve {
+        threshold: f32,
+        mask: Option<OverlayMask<T>>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OverlayMask<T> {
+    pub texture: T,
+    pub uv: [f32; 4],
+}
+
+impl<T: Copy> OverlayBlend<T> {
+    pub fn mask(self) -> Option<OverlayMask<T>> {
+        match self {
+            Self::Dissolve { mask, .. } => mask,
+            _ => None,
+        }
+    }
 }
 
 thread_local! {

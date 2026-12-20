@@ -62,6 +62,17 @@ void main() {
         fragViewDirection = normalize(-(world * perFrameUbo.view).xyz);
     }
     if (PAL5_SKIN) {
+        vec3 bitangent = cross(fragTangent, fragNormal);
+        if (perFrameUbo.shadowParams.x > 0.5) {
+            // skin_attach_n_sm builds its basis from the sun, not the mesh UVs.
+            vec3 lightTangent = cross(-perFrameUbo.sunDir.xyz, fragNormal);
+            if (dot(lightTangent, lightTangent) > 1e-8) {
+                fragTangent = normalize(lightTangent);
+                bitangent = cross(fragNormal, fragTangent);
+            }
+        }
+        fragBitangent = dot(bitangent, bitangent) > 1e-8 ? normalize(bitangent) : vec3(0);
+        fragViewDirection = normalize(-(world * perFrameUbo.view).xyz);
         fragPointLight = vec3(0);
         for (int i = 0; i < int(perFrameUbo.ambient.w); ++i) {
             fragPointLight += pal5PointLight(fragNormal, world.xyz, perFrameUbo.lightPos[i],

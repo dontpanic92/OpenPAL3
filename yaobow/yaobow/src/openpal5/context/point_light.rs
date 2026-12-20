@@ -129,7 +129,7 @@ impl Pal5ScriptContext {
     }
 }
 
-pub(super) fn socket_anchor(actor: &ComRc<IEntity>, socket: u8) -> ComRc<IEntity> {
+pub(in crate::openpal5) fn socket_anchor(actor: &ComRc<IEntity>, socket: u8) -> ComRc<IEntity> {
     socket_slot(socket)
         .and_then(|slot| {
             let tag = format!("[@{}]", char::from(socket));

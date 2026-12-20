@@ -195,6 +195,8 @@ pub struct SceneLighting {
     pub pal3_fog: Option<Pal3Fog>,
     /// Optional post-process bloom applied to the 3D scene before UI/ImGui.
     pub bloom: Option<Bloom>,
+    /// Camera-relative vector to the scatter source and its additive exposure.
+    pub light_scatter: Option<(Vec3, f32)>,
     /// Scene-wide grass tint; absent means the atlas colors are unmodified.
     pub grass_color: Option<[f32; 3]>,
     /// Fraction of grass color retained in full shadow, defaulting to one.
@@ -213,6 +215,7 @@ impl SceneLighting {
             fog: None,
             pal3_fog: None,
             bloom: None,
+            light_scatter: None,
             grass_color: None,
             grass_shadow_ambient: None,
         }
@@ -231,6 +234,7 @@ impl SceneLighting {
             fog: None,
             pal3_fog: None,
             bloom: None,
+            light_scatter: None,
             grass_color: None,
             grass_shadow_ambient: None,
         }

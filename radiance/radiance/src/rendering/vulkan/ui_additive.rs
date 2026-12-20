@@ -15,6 +15,7 @@ struct Vertex {
     position: [f32; 2],
     uv: [f32; 2],
     color: [f32; 4],
+    mask_uv: [f32; 2],
 }
 
 pub(super) struct AdditiveUi {
@@ -43,10 +44,10 @@ impl AdditiveUi {
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&binding),
             )
             .unwrap();
-        let layouts = [descriptor_layout];
+        let layouts = [descriptor_layout; 2];
         let constants = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::FRAGMENT)
-            .size(4)];
+            .size(std::mem::size_of::<[f32; 3]>() as u32)];
         let layout = device
             .create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
@@ -109,6 +110,11 @@ impl AdditiveUi {
                 .binding(0)
                 .format(vk::Format::R32G32B32A32_SFLOAT)
                 .offset(16),
+            vk::VertexInputAttributeDescription::default()
+                .location(3)
+                .binding(0)
+                .format(vk::Format::R32G32_SFLOAT)
+                .offset(32),
         ];
         let input = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&bindings)
@@ -171,7 +177,7 @@ impl AdditiveUi {
         command: vk::CommandBuffer,
         data: &imgui::DrawData,
         images: &[OverlayImage],
-        descriptors: &[Option<vk::DescriptorSet>],
+        descriptors: &[Option<[vk::DescriptorSet; 2]>],
     ) {
         self.frame = (self.frame + 1) % self.buffers.len();
         if images.is_empty() || data.display_size[0] <= 0. || data.display_size[1] <= 0. {
@@ -181,16 +187,17 @@ impl AdditiveUi {
         for image in images {
             let [x0, y0, x1, y1] = image.rect;
             let [u0, v0, u1, v1] = image.uv;
+            let [mu0, mv0, mu1, mv1] = image.blend.mask().map_or([0.; 4], |mask| mask.uv);
             let (sin, cos) = image.rotation.sin_cos();
             let cx = (x0 + x1) * 0.5;
             let cy = (y0 + y1) * 0.5;
-            for (x, y, u, v) in [
-                (x0, y0, u0, v0),
-                (x1, y0, u1, v0),
-                (x1, y1, u1, v1),
-                (x0, y0, u0, v0),
-                (x1, y1, u1, v1),
-                (x0, y1, u0, v1),
+            for (x, y, u, v, mu, mv) in [
+                (x0, y0, u0, v0, mu0, mv0),
+                (x1, y0, u1, v0, mu1, mv0),
+                (x1, y1, u1, v1, mu1, mv1),
+                (x0, y0, u0, v0, mu0, mv0),
+                (x1, y1, u1, v1, mu1, mv1),
+                (x0, y1, u0, v1, mu0, mv1),
             ] {
                 let (x, y) = if image.rotation == 0.0 {
                     (x, y)
@@ -205,6 +212,7 @@ impl AdditiveUi {
                     ],
                     uv: [u, v],
                     color: image.color,
+                    mask_uv: [mu, mv],
                 });
             }
         }
@@ -249,12 +257,20 @@ impl AdditiveUi {
             vk.cmd_bind_vertex_buffers(command, 0, &[buffer.as_ref().unwrap().vk_buffer()], &[0]);
             let mut bound_pipeline = vk::Pipeline::null();
             for (i, descriptor) in descriptors.iter().enumerate() {
-                if let Some(descriptor) = descriptor {
-                    let (pipeline, cutoff) = match images[i].blend {
-                        OverlayBlend::Additive => (self.pipelines[0], -1.0),
-                        OverlayBlend::Alpha => (self.pipelines[1], -1.0),
-                        OverlayBlend::Cutout(cutoff) => (self.pipelines[1], cutoff),
+                if let Some(descriptors) = descriptor {
+                    let (pipeline, params) = match images[i].blend {
+                        OverlayBlend::Additive => (self.pipelines[0], [-1., -1., 0.]),
+                        OverlayBlend::Alpha => (self.pipelines[1], [-1., -1., 0.]),
+                        OverlayBlend::Cutout(cutoff) => (self.pipelines[1], [cutoff, -1., 0.]),
+                        OverlayBlend::Dissolve { threshold, mask } => (
+                            self.pipelines[1],
+                            [-1., threshold, if mask.is_some() { 3. } else { 6. }],
+                        ),
                     };
+                    let mut bytes = [0; 12];
+                    for (dst, value) in bytes.chunks_exact_mut(4).zip(params) {
+                        dst.copy_from_slice(&value.to_ne_bytes());
+                    }
                     if pipeline != bound_pipeline {
                         vk.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline);
                         bound_pipeline = pipeline;
@@ -264,14 +280,14 @@ impl AdditiveUi {
                         self.layout,
                         vk::ShaderStageFlags::FRAGMENT,
                         0,
-                        &cutoff.to_ne_bytes(),
+                        &bytes,
                     );
                     vk.cmd_bind_descriptor_sets(
                         command,
                         vk::PipelineBindPoint::GRAPHICS,
                         self.layout,
                         0,
-                        &[*descriptor],
+                        descriptors,
                         &[],
                     );
                     vk.cmd_draw(command, 6, 1, i as u32 * 6, 0);

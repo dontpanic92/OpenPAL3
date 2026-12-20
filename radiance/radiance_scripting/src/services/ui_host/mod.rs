@@ -35,7 +35,9 @@ mod frame;
 mod text;
 mod widgets;
 
-pub use frame::{ImguiFrameState, UiManagerImmediateExt, with_imgui_frame, with_ui_host};
+pub use frame::{
+    ImguiFrameState, UiManagerImmediateExt, draw_overlay_image, with_imgui_frame, with_ui_host,
+};
 pub(crate) use text::{native_pixel_alignment, native_sc_text_runs, native_text_lines};
 
 use text::TextBufferRegistry;

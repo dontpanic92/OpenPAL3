@@ -175,7 +175,15 @@ impl ImguiRenderer {
         }
         let descriptors = images
             .iter()
-            .map(|image| self.renderer.textures().get(image.texture).copied())
+            .map(|image| {
+                let textures = self.renderer.textures();
+                let primary = textures.get(image.texture).copied()?;
+                let mask = match image.blend.mask() {
+                    Some(mask) => textures.get(mask.texture).copied()?,
+                    None => primary,
+                };
+                Some([primary, mask])
+            })
             .collect::<Vec<_>>();
         self.additive
             .draw(command_buffer, draw_data, &images, &descriptors);

@@ -315,7 +315,10 @@ fn panel_pictures(node: &roxmltree::Node, prefix: &str) -> anyhow::Result<Pictur
     })
 }
 
-fn absolute_rect(node: &roxmltree::Node, root: &roxmltree::Node) -> anyhow::Result<Rect> {
+pub(in crate::openpal5) fn absolute_rect(
+    node: &roxmltree::Node,
+    root: &roxmltree::Node,
+) -> anyhow::Result<Rect> {
     let mut x = 0.0;
     let mut y = 0.0;
     let mut current = Some(*node);

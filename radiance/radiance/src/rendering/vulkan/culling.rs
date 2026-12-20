@@ -41,6 +41,7 @@ fn material_sort_key(obj: &VulkanRenderObject) -> (bool, u8, u8, u8, u8, usize) 
 struct TransparentDrawKey {
     depth_writing: bool,
     render_last: bool,
+    after_water: bool,
     order: Option<(u8, u64)>,
     distance_sq: f32,
     entity: usize,
@@ -53,6 +54,7 @@ impl TransparentDrawKey {
             .depth_writing
             .cmp(&self.depth_writing)
             .then(self.render_last.cmp(&other.render_last))
+            .then(self.after_water.cmp(&other.after_water))
             .then(self.order.cmp(&other.order))
             .then_with(|| {
                 if !self.depth_writing && self.order.is_none() && other.order.is_none() {
@@ -77,12 +79,15 @@ pub(super) struct FrameScratch {
     pub(super) cutout: Vec<Rc<VulkanRenderObject>>,
     transparent: Vec<(TransparentDrawKey, Rc<VulkanRenderObject>)>,
     pub(super) transparent_ordered: Vec<Rc<VulkanRenderObject>>,
+    pub(super) reflection_sun: Vec<Rc<VulkanRenderObject>>,
+    reflection_candidates: Vec<CasterCandidate>,
+    pub(super) reflection_only: Vec<Rc<VulkanRenderObject>>,
     pub(super) visible_for_prepare: Vec<(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)>,
     caster_candidates_opaque: Vec<CasterCandidate>,
     caster_candidates_cutout: Vec<CasterCandidate>,
     pub(super) shadow_casters: Vec<Vec<Rc<VulkanRenderObject>>>,
     pub(super) shadow_for_prepare: Vec<(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)>,
-    pub(super) primary_water_y: Option<f32>,
+    pub(super) primary_water: Option<(f32, bool)>,
 }
 
 impl FrameScratch {
@@ -92,12 +97,15 @@ impl FrameScratch {
             cutout: Vec::new(),
             transparent: Vec::new(),
             transparent_ordered: Vec::new(),
+            reflection_sun: Vec::new(),
+            reflection_candidates: Vec::new(),
+            reflection_only: Vec::new(),
             visible_for_prepare: Vec::new(),
             caster_candidates_opaque: Vec::new(),
             caster_candidates_cutout: Vec::new(),
             shadow_casters: (0..CASCADE_COUNT).map(|_| Vec::new()).collect(),
             shadow_for_prepare: Vec::new(),
-            primary_water_y: None,
+            primary_water: None,
         }
     }
 
@@ -106,11 +114,14 @@ impl FrameScratch {
         self.cutout.clear();
         self.transparent.clear();
         self.transparent_ordered.clear();
+        self.reflection_sun.clear();
+        self.reflection_candidates.clear();
+        self.reflection_only.clear();
         self.visible_for_prepare.clear();
         self.caster_candidates_opaque.clear();
         self.caster_candidates_cutout.clear();
         self.shadow_for_prepare.clear();
-        self.primary_water_y = None;
+        self.primary_water = None;
     }
 
     pub(super) fn clear_shadow_casters(&mut self) {
@@ -218,6 +229,12 @@ impl FrameScratch {
                 let instance = PerInstanceUniformBuffer::with_crown(&world, crown, tree_lod)
                     .with_tree_wind(wind);
                 let blend = material.key().blend;
+                if blend == BlendMode::AlphaBlend && material.params().visibility_background {
+                    if !visible {
+                        self.visible_for_prepare.push((vro.clone(), instance));
+                    }
+                    self.reflection_sun.push(vro.clone());
+                }
                 let order = rendering.transparent_order(ro_idx);
                 if order.is_some() {
                     if visible {
@@ -227,6 +244,7 @@ impl FrameScratch {
                                 // Explicit EFT registration takes precedence over material depth.
                                 depth_writing: false,
                                 render_last: true,
+                                after_water: false,
                                 order,
                                 distance_sq: 0.0,
                                 entity: entity_idx,
@@ -236,6 +254,13 @@ impl FrameScratch {
                         ));
                     }
                     continue;
+                }
+                if !visible
+                    && !billboard_caster
+                    && matches!(blend, BlendMode::Opaque | BlendMode::AlphaTest)
+                {
+                    self.reflection_candidates
+                        .push((vro.clone(), world_aabb, instance));
                 }
                 if shadows_enabled {
                     let candidates = match blend {
@@ -296,7 +321,15 @@ impl FrameScratch {
                             && dist_sq < nearest_water_dist_sq
                         {
                             nearest_water_dist_sq = dist_sq;
-                            self.primary_water_y = Some(wy);
+                            // Authored Prequel waterX2 stores its reflection plane as a
+                            // signed integer. Keep the drawn water at its authored height.
+                            let water_y = if material.params().emissive[3] > 1.5 {
+                                wy.trunc()
+                            } else {
+                                wy
+                            };
+                            let harbor = super::water_reflection::uses_harbor_refraction(vro);
+                            self.primary_water = Some((water_y, harbor));
                         }
                         self.visible_for_prepare.push((vro.clone(), instance));
                         self.transparent.push((
@@ -304,6 +337,7 @@ impl FrameScratch {
                                 depth_writing: material.key().depth
                                     == DepthMode::TestWriteLessEqual,
                                 render_last: material.params().render_last,
+                                after_water: material.params().after_water,
                                 order: None,
                                 distance_sq: dist_sq,
                                 entity: entity_idx,
@@ -314,6 +348,20 @@ impl FrameScratch {
                     }
                 }
             }
+        }
+        if let Some((water_y, true)) = self.primary_water {
+            let view = super::water_reflection::mirrored_view_matrix(camera, water_y);
+            let frustum = camera.frustum_for_view(&view);
+            for (obj, bounds, instance) in self.reflection_candidates.drain(..) {
+                if bounds.is_some_and(|(min, max)| crate::math::aabb_visible(min, max, &frustum)) {
+                    self.visible_for_prepare.push((obj.clone(), instance));
+                    self.reflection_only.push(obj);
+                }
+            }
+            self.reflection_only
+                .sort_unstable_by_key(|obj| material_sort_key(obj));
+        } else {
+            self.reflection_candidates.clear();
         }
         crate::perf::gauge("vulkan.render.total_vros", total_count);
         crate::perf::gauge("vulkan.render.culled_vros", culled_count);
@@ -521,6 +569,7 @@ mod tests {
             object,
             distance_sq,
             render_last,
+            after_water: false,
             order,
         };
         let mut draws = [
@@ -531,6 +580,20 @@ mod tests {
             ("ordinary strip", key(2, 0, 1.0, true, Some((4, 4)))),
             ("near scene", key(3, 0, 3.0, false, None)),
             ("far scene", key(4, 0, 12.0, false, None)),
+            (
+                "near wake",
+                TransparentDrawKey {
+                    after_water: true,
+                    ..key(7, 0, 1.0, false, None)
+                },
+            ),
+            (
+                "far wake",
+                TransparentDrawKey {
+                    after_water: true,
+                    ..key(8, 0, 38.0, false, None)
+                },
+            ),
             (
                 "near depth-writing leaf",
                 TransparentDrawKey {
@@ -554,6 +617,8 @@ mod tests {
                 "far depth-writing leaf",
                 "far scene",
                 "near scene",
+                "far wake",
+                "near wake",
                 "ordinary strip",
                 "trail source",
                 "unrelated source",

@@ -99,6 +99,12 @@ function __pal5_loop()
   end
 end
 
+local raw_show_model_dialog = ui.ShowModelDlg
+function ui.ShowModelDlg()
+  raw_show_model_dialog()
+  global.Wait(0)
+end
+
 function __pal5_main()
   __pal5_set_script_active(1)
   NewGame()
@@ -418,6 +424,7 @@ extern "C" fn pal5_load(state: *mut lua_State) -> i32 {
 pub fn create_lua_vm(
     context: std::rc::Rc<RefCell<Pal5ScriptContext>>,
 ) -> anyhow::Result<Lua5032Vm<Pal5ScriptContext>> {
+    let prequel = context.borrow().game() == shared::GameType::PAL5Q;
     let vm = Lua5032Vm::create(context);
 
     // Engine hooks used by the harness.
@@ -445,6 +452,15 @@ pub fn create_lua_vm(
     cmd!(vm, "global", "PlayMusic", global_play_music, a: number, b: number);
     cmd!(vm, "global", "GetMusicID", global_get_music_id => num);
     cmd!(vm, "global", "GetGameStat", global_get_game_stat => num);
+    cmd!(vm, "global", "GetGameMode", global_get_game_mode => num);
+    if prequel {
+        cmd!(vm, "global", "GetGameCycle", global_get_game_cycle => num);
+        cmd!(vm, "global", "SetGameCycle", global_set_game_cycle, cycle: number);
+        cmd!(vm, "global", "Restart", global_restart);
+    } else {
+        vm.register_namespaced("global", "Restart", Some(pal5_stub));
+    }
+    cmd!(vm, "global", "ClearTimer", global_clear_timer);
     cmd!(vm, "global", "MusicFadeIn", global_music_fade_in, a: number);
     cmd!(vm, "global", "MusicFadeOut", global_music_fade_out, a: number);
     cmd!(vm, "global", "PlaySound", global_play_sound, a: number, b: number);
@@ -553,6 +569,7 @@ pub fn create_lua_vm(
     vm.register_namespaced("ui", "PopoChoose", Some(pal5_ui_popo_choose));
     cmd!(vm, "ui", "Message", ui_message, t: string);
     cmd!(vm, "ui", "CloseStartMenu", ui_close_start_menu);
+    cmd!(vm, "ui", "ShowModelDlg", ui_show_model_dialog);
     cmd!(vm, "ui", "SetDialogFontSize", ui_set_dialog_font_size, a: number);
 
     // ---- map ----
@@ -589,7 +606,6 @@ const STUBS: &[(&str, &str)] = &[
     ("global", "EndSceu67ne"),
     ("global", "PlaySoundLoop"),
     ("global", "Print"),
-    ("global", "Restart"),
     ("global", "SetSoundVolume"),
     ("global", "StopLastSound"),
     ("global", "WaitForNpcDisappear"),

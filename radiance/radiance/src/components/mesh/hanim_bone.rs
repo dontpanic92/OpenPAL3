@@ -19,6 +19,7 @@ ComObject_HAnimBoneComponent!(super::HAnimBoneComponent);
 
 struct HAnimBoneProps {
     bond_pose: Mat44,
+    local_rotation_offset: Option<Mat44>,
     frames: Vec<AnimKeyFrame>,
     last_time: f32,
     max_time: f32,
@@ -96,6 +97,9 @@ impl HAnimBoneProps {
         );
 
         let mut frame_mat = rotation.to_rotate_matrix();
+        if let Some(offset) = &self.local_rotation_offset {
+            frame_mat.multiply(offset);
+        }
         frame_mat[0][3] = position.x;
         frame_mat[1][3] = position.y;
         frame_mat[2][3] = position.z;
@@ -112,6 +116,7 @@ impl HAnimBoneComponent {
             id,
             props: RefCell::new(HAnimBoneProps {
                 bond_pose: Mat44::new_identity(),
+                local_rotation_offset: None,
                 frames: vec![],
                 last_time: 0.,
                 max_time: 0.,
@@ -127,6 +132,10 @@ impl IHAnimBoneComponentImpl for HAnimBoneComponent {
 }
 
 impl HAnimBoneComponent {
+    pub fn set_local_rotation_offset(&self, rotation: Mat44) {
+        self.props.borrow_mut().local_rotation_offset = Some(rotation);
+    }
+
     /// Inherent counterpart to the formerly-IDL `set_keyframes`.
     ///
     /// A bone whose animation carries no track at all is legal in the

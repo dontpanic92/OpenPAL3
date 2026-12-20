@@ -19,7 +19,7 @@ use radiance::{
 };
 
 use crate::loaders::{
-    FoliageCard, FoliageResolver, Pal5TextureResolver, TextureResolver,
+    FoliageCard, FoliageResolver, Pal5RoleTextureResolver, Pal5TextureResolver, TextureResolver,
     dff::{
         BillboardLighting, DffGlossLighting, DffLoaderConfig, create_entity_from_dff_chunks_ref,
     },
@@ -93,6 +93,7 @@ pub struct BattleTeam {
 
 pub struct AssetLoader {
     vfs: Rc<MiniFs>,
+    pub(super) game: crate::GameType,
     component_factory: Rc<dyn ComponentFactory>,
     pub index: HashMap<u32, AssetItem>,
     npc_models: HashMap<i32, (i32, Vec3)>,
@@ -110,6 +111,7 @@ pub struct AssetLoader {
     title_lighting: bool,
     retail_pal5_scene: bool,
     video_options: VideoOptions,
+    light_scatter: bool,
     foliage_resolver: Option<Pal5FoliageResolver>,
     /// Parsed `.dff` clump cache keyed by normalised VFS path. PAL5 `.nod`
     /// scenes instantiate the same trees/rocks/props dozens to hundreds of
@@ -127,28 +129,40 @@ impl AssetLoader {
         vfs: Rc<MiniFs>,
         game: crate::GameType,
     ) -> Rc<Self> {
-        Self::new_with_options(component_factory, vfs, false, game == crate::GameType::PAL5)
+        Self::new_with_options(component_factory, vfs, game, false)
     }
 
     pub fn new_for_title(component_factory: Rc<dyn ComponentFactory>, vfs: Rc<MiniFs>) -> Rc<Self> {
-        Self::new_with_options(component_factory, vfs, true, false)
+        Self::new_with_options(component_factory, vfs, crate::GameType::PAL5, true)
     }
 
     fn new_with_options(
         component_factory: Rc<dyn ComponentFactory>,
         vfs: Rc<MiniFs>,
+        game: crate::GameType,
         title_lighting: bool,
-        retail_pal5_scene: bool,
     ) -> Rc<Self> {
+        let retail_pal5_scene = game == crate::GameType::PAL5 && !title_lighting;
         let (index, animation_paths) = load_role_tables(&vfs);
         let foliage_resolver = load_foliage_resolver(&vfs);
-        let video_options = if retail_pal5_scene {
-            vfs.read_to_end("/Config/option.ini")
-                .ok()
-                .map(|options| VideoOptions::read(&String::from_utf8_lossy(&options)))
-                .unwrap_or_default()
+        let prequel = game == crate::GameType::PAL5Q;
+        let options = if retail_pal5_scene || prequel {
+            vfs.read_to_end("/Config/option.ini").ok()
         } else {
-            VideoOptions::default()
+            None
+        };
+        let options = options.as_deref().map(String::from_utf8_lossy);
+        let light_scatter = prequel
+            && options
+                .as_ref()
+                .is_some_and(|text| read_light_scatter_option(text));
+        let video_options = match options.as_ref().map(|text| VideoOptions::read(text)) {
+            Some(options) if retail_pal5_scene => options,
+            Some(options) => VideoOptions {
+                shadow_quality: options.shadow_quality,
+                ..VideoOptions::default()
+            },
+            None => VideoOptions::default(),
         };
         let npc_models = load_npc_models(&vfs);
         let npc_names = load_npc_names(&vfs);
@@ -171,6 +185,7 @@ impl AssetLoader {
         Rc::new(Self {
             component_factory,
             vfs,
+            game,
             index,
             npc_models,
             npc_names,
@@ -187,6 +202,7 @@ impl AssetLoader {
             title_lighting,
             retail_pal5_scene,
             video_options,
+            light_scatter,
             foliage_resolver,
             dff_cache: RefCell::new(HashMap::new()),
             uva_cache: RefCell::new(HashMap::new()),
@@ -205,13 +221,29 @@ impl AssetLoader {
         self.video_options.sun_effects_enabled()
     }
 
-    pub(super) fn sun_shadows_enabled(&self) -> bool {
-        self.video_options
-            .sun_shadows_enabled(std::env::var("PAL5_NO_SHADOWS").ok().as_deref())
+    pub(super) fn light_scatter_enabled(&self) -> bool {
+        self.light_scatter
     }
 
-    pub(super) fn projected_sun_shadows(&self) -> Option<radiance::scene::ProjectedSunShadows> {
+    pub(super) fn sun_shadows_enabled(&self, map: &str) -> bool {
+        let options = if self.uses_projected_sun_shadows(map) {
+            self.video_options
+        } else {
+            VideoOptions::default()
+        };
+        options.sun_shadows_enabled(std::env::var("PAL5_NO_SHADOWS").ok().as_deref())
+    }
+
+    fn uses_projected_sun_shadows(&self, map: &str) -> bool {
         self.retail_pal5_scene
+            || (self.game == crate::GameType::PAL5Q && map.eq_ignore_ascii_case("jiemian"))
+    }
+
+    pub(super) fn projected_sun_shadows(
+        &self,
+        map: &str,
+    ) -> Option<radiance::scene::ProjectedSunShadows> {
+        self.uses_projected_sun_shadows(map)
             .then(|| self.video_options.projected_sun_shadows())
     }
 
@@ -473,8 +505,20 @@ impl AssetLoader {
     }
 
     pub fn load_model(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_model_ex(model_path, false, false, 1.0)
+        self.load_model_ex(model_path, false, false, 1.0, None, &self.texture_resolver)
             .map(|(model, _)| model)
+    }
+
+    pub fn load_harbor_pedestrian(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_model_ex(
+            model_path,
+            false,
+            false,
+            1.0,
+            Some(DffGlossLighting::Pal5HarborSkin),
+            &self.texture_resolver,
+        )
+        .map(|(model, _)| model)
     }
 
     pub fn weapon_models(&self, item_id: i32) -> Option<[u32; 2]> {
@@ -495,21 +539,44 @@ impl AssetLoader {
     }
 
     pub fn load_attachment_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
-        let asset = self
-            .index
-            .get(&model_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown attachment model {model_id}"))?;
-        let path = asset.file_path.to_string();
-        anyhow::ensure!(path.to_ascii_lowercase().ends_with(".dff"));
+        let (_, path) = self.socket_model_asset(model_id)?;
         let entity = self.load_model(&path)?;
-        // The socket replaces each RenderWare clump root, not its children.
-        // Keep the latter's authored geometry and helper-frame transforms.
+        // Ordinary attachments replace the clump root, not its child frames.
         for root in entity.children() {
             root.transform()
                 .borrow_mut()
                 .set_matrix(radiance::math::Mat44::new_identity());
         }
         Ok(entity)
+    }
+
+    pub fn load_socket_effect_model(
+        &self,
+        model_id: u32,
+        unlit: bool,
+    ) -> anyhow::Result<ComRc<IEntity>> {
+        let (asset, path) = self.socket_model_asset(model_id)?;
+        let folder = asset.folder_folder.to_string();
+        let resolver = Pal5RoleTextureResolver(&folder);
+        self.load_model_ex(
+            &path,
+            unlit,
+            false,
+            1.0,
+            unlit.then_some(DffGlossLighting::Pal5PrelitEffect),
+            &resolver,
+        )
+        .map(|(model, _)| model)
+    }
+
+    fn socket_model_asset(&self, model_id: u32) -> anyhow::Result<(&AssetItem, String)> {
+        let asset = self
+            .index
+            .get(&model_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown attachment model {model_id}"))?;
+        let path = asset.file_path.to_string();
+        anyhow::ensure!(path.to_ascii_lowercase().ends_with(".dff"));
+        Ok((asset, path))
     }
 
     pub(super) fn load_static_prop(
@@ -522,12 +589,14 @@ impl AssetLoader {
             false,
             self.retail_pal5_scene,
             placement_height_scale,
+            None,
+            &self.texture_resolver,
         )
     }
 
     /// Like [`load_model`](Self::load_model), but opts the model's materials out of scene fog.
     pub fn load_model_fog_exempt(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_model_ex(model_path, true, false, 1.0)
+        self.load_model_ex(model_path, true, false, 1.0, None, &self.texture_resolver)
             .map(|(model, _)| model)
     }
 
@@ -610,6 +679,8 @@ impl AssetLoader {
         fog_exempt: bool,
         static_prop: bool,
         placement_height_scale: f32,
+        gloss_override: Option<DffGlossLighting>,
+        texture_resolver: &dyn TextureResolver,
     ) -> anyhow::Result<(ComRc<IEntity>, Rc<Vec<Clump>>)> {
         // PAL5's `role_*.bin` stores Windows backslash separators in
         // `file_path`; normalise to forward slashes so downstream log
@@ -627,7 +698,7 @@ impl AssetLoader {
             model_path.clone(),
             true,
             &DffLoaderConfig {
-                texture_resolver: &self.texture_resolver,
+                texture_resolver,
                 keep_right_to_render_only: false,
                 hide_tagged_part_meshes: self.retail_pal5_scene,
                 force_unique_materials: uva.is_some(),
@@ -636,7 +707,9 @@ impl AssetLoader {
                 bsp_lightmap_tint: None,
                 dynamic_lighting: !fog_exempt,
                 normal_maps: !fog_exempt,
-                gloss_lighting: if self.title_lighting && !fog_exempt {
+                gloss_lighting: if let Some(gloss) = gloss_override {
+                    gloss
+                } else if self.title_lighting && !fog_exempt {
                     DffGlossLighting::Pal5Title
                 } else if static_prop && uva.is_none() {
                     DffGlossLighting::StaticVertex
@@ -970,6 +1043,22 @@ fn load_path_list(vfs: &MiniFs, path: &str) -> HashMap<i32, String> {
         .collect()
 }
 
+fn read_light_scatter_option(options: &str) -> bool {
+    let mut system = false;
+    for line in options.lines().map(str::trim) {
+        if line.starts_with('[') {
+            system = line.eq_ignore_ascii_case("[system]");
+        } else if system
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("LightScatter")
+        {
+            return value.trim().parse::<i32>().is_ok_and(|value| value != 0);
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy)]
 struct VideoOptions {
     terrain_quality: u32,
     grass_dist: u32,
@@ -1131,6 +1220,17 @@ fn load_role_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prequel_light_scatter_is_a_system_setting_independent_of_hdr() {
+        assert!(read_light_scatter_option(
+            "[system]\nHDR=0\nlightscatter=1\n[video]\nLightScatter=0"
+        ));
+        assert!(!read_light_scatter_option(
+            "[system]\nHDR=1\nLightScatter=0\n[video]\nLightScatter=1"
+        ));
+        assert!(!read_light_scatter_option("[video]\nLightScatter=1"));
+    }
     use fileformats::pal5::env::EnvFile;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
 
@@ -1162,6 +1262,39 @@ mod tests {
             textured += 1;
         }
         assert!(textured > 0);
+    }
+
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH with a local PAL5Q installation"]
+    fn installed_harbor_effects_resolve_their_role_textures() {
+        let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, crate::GameType::PAL5Q.pkg_key());
+        let (index, _) = load_role_tables(&vfs);
+        for id in [13570, 13580].into_iter().chain(13588..=13596) {
+            let asset = &index[&id];
+            let path = format!("/Model/{}", asset.file_path.to_string().replace('\\', "/"));
+            let clumps = read_dff(&vfs.read_to_end(&path).unwrap()).unwrap();
+            let folder = asset.folder_folder.to_string();
+            let resolver = Pal5RoleTextureResolver(&folder);
+            let mut textured = 0;
+            for texture in clumps
+                .iter()
+                .flat_map(|clump| &clump.geometries)
+                .flat_map(|geometry| &geometry.materials)
+                .filter_map(|material| material.texture.as_ref())
+            {
+                let bytes = resolver
+                    .resolve_texture(&vfs, Path::new(&path), &texture.name)
+                    .unwrap_or_else(|| panic!("model {id}: missing texture {}", texture.name));
+                assert!(
+                    image::load_from_memory(&bytes).is_ok(),
+                    "model {id}: undecodable texture {}",
+                    texture.name
+                );
+                textured += 1;
+            }
+            assert!(textured > 0, "model {id}: no textured materials");
+        }
     }
 
     #[test]

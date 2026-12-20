@@ -1,62 +1,139 @@
-//! PAL5 animated water planes (`envinfo.env` + `Shader/waterX2.*` + `Shader/wavesbump.tga`).
+//! PAL5 animated water planes (`envinfo.env` + `Shader/waterX2.*` + `wavesbump.tga`).
 //!
 //! Each `EnvWater` record in `envinfo.env` defines a horizontal water plane
-//! centered at `position`, rotated by `rotation_deg`, and scaled by `scale`
-//! from a base `149.4 × 139.2` unit quad (derived from the shipped `aabb_min` /
-//! `aabb_max` extents across `kuangfengzhai`, `kaifeng`, `sn_shushan`, and
-//! `quanshuiyuantou1`).
+//! centered at `position`, rotated by `rotation_deg`, and scaled by `scale`.
+//! Axis-aligned planes carry authored X/Z bounds; their size is not fixed.
 
+use anyhow::{Context, Result, ensure};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal5::env::EnvWater;
+use fileformats::rwbs::read_dff;
 use radiance::comdef::{IEntity, IEntityExt, IStaticMeshComponent};
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::Vec3;
 use radiance::rendering::{
-    AddressMode, BlendMode, CullMode, MaterialDef, MaterialParams, SamplerDef, ShaderProgram,
-    TextureStore,
+    AddressMode, BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, MipmapMode,
+    SamplerDef, ShaderProgram, TextureDef, TextureStore,
 };
 use radiance::scene::CoreEntity;
+use std::sync::Arc;
 
 use super::asset_loader::AssetLoader;
 
-/// Virtual filesystem path to PAL5's shipped tiling water wave normal map.
 const WAVES_BUMP_PATH: &str = "/Shader/wavesbump.tga";
+const PREQUEL_WAVES_BUMP_PATH: &str = "/Texture/shader/wavesbump.tga";
 
-/// Base half-extents of PAL5's unscaled water quad (world units).
-/// Verified against `aabb_max / scale` across shipped `envinfo.env` files:
-/// X ≈ ±74.7, Z ≈ ±69.6.
-const BASE_HALF_X: f32 = 74.7;
-const BASE_HALF_Z: f32 = 69.6;
+fn load_water_texture(
+    asset_loader: &AssetLoader,
+    path: &str,
+    format: image::ImageFormat,
+) -> Arc<TextureDef> {
+    TextureStore::get_or_update_raw(path, || {
+        let result = asset_loader
+            .vfs()
+            .read_to_end(path)
+            .map_err(image::ImageError::IoError)
+            .and_then(|raw| image::load_from_memory_with_format(&raw, format));
+        match result {
+            Ok(img) => Some(img.to_rgba8()),
+            Err(err) => {
+                log::warn!("Failed to load PAL5 water texture {path}: {err}");
+                None
+            }
+        }
+    })
+}
+
+fn local_water_bounds(water: &EnvWater) -> ([f32; 2], [f32; 2]) {
+    let bounds = |axis| {
+        let min: f32 = water.aabb_min[axis];
+        let max: f32 = water.aabb_max[axis];
+        (min.is_finite() && max.is_finite() && min < max)
+            .then(|| [min / water.scale[axis], max / water.scale[axis]])
+    };
+    // Rotated records can store axis-aligned bounds of the transformed
+    // plane. Do not treat those bounds as dimensions and rotate them again.
+    if water.rotation_deg == [0.0; 3]
+        && let (Some(x), Some(z)) = (bounds(0), bounds(2))
+    {
+        return (x, z);
+    }
+    ([-74.7, 74.7], [-69.6, 69.6])
+}
+
+struct HarborWaterMesh {
+    positions: Vec<Vec3>,
+    colors: Vec<u32>,
+    uvs: Vec<TexCoord>,
+    indices: Vec<u32>,
+}
+
+fn load_harbor_water_mesh(loader: &AssetLoader, id: u32) -> Result<HarborWaterMesh> {
+    let asset = loader
+        .index
+        .get(&id)
+        .context("water model ID is not indexed")?;
+    let path = format!("/Model/{}", asset.file_path.to_string().replace('\\', "/"));
+    let bytes = loader.vfs().read_to_end(&path)?;
+    let clumps = read_dff(&bytes).with_context(|| format!("reading {path}"))?;
+    // The harbor model also contains an untextured quad; only the surface grid
+    // carries the prelight alpha and mask UVs consumed by waterX2.
+    let (geo, colors, uv) = clumps
+        .iter()
+        .flat_map(|clump| &clump.geometries)
+        .find_map(|geo| Some((geo, geo.prelit.as_ref()?, geo.texcoord_sets.first()?)))
+        .context("water model has no prelit, textured surface")?;
+    let vertices = geo
+        .morph_targets
+        .first()
+        .and_then(|target| target.vertices.as_ref())
+        .context("water surface has no vertices")?;
+    ensure!(
+        !vertices.is_empty() && vertices.len() == uv.len() && vertices.len() == colors.len(),
+        "water surface has inconsistent vertex attributes"
+    );
+    let indices: Vec<_> = geo
+        .triangles
+        .iter()
+        .flat_map(|tri| tri.index.map(u32::from))
+        .collect();
+    ensure!(
+        !indices.is_empty()
+            && indices
+                .iter()
+                .all(|&index| (index as usize) < vertices.len()),
+        "water surface has invalid triangle indices"
+    );
+    Ok(HarborWaterMesh {
+        positions: vertices.iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect(),
+        colors: colors.clone(),
+        uvs: uv.iter().map(|uv| TexCoord::new(uv.u, uv.v)).collect(),
+        indices,
+    })
+}
 
 /// Build animated water-plane entities for all [`EnvWater`] records in a scene.
 pub fn build_water_entities(
     asset_loader: &AssetLoader,
     waters: &[EnvWater],
+    harbor_refraction: bool,
 ) -> Vec<ComRc<IEntity>> {
     if waters.is_empty() {
         return Vec::new();
     }
 
-    let bump_tex = TextureStore::get_or_update_straight("pal5_wavesbump", || {
-        let raw = asset_loader.vfs().read_to_end(WAVES_BUMP_PATH).ok()?;
-        image::load_from_memory_with_format(&raw, image::ImageFormat::Tga)
-            .ok()
-            .map(|img| img.to_rgba8())
-    });
-
-    let sampler = SamplerDef {
+    let prequel = asset_loader.game == crate::GameType::PAL5Q;
+    let mut sampler = SamplerDef {
         address_u: AddressMode::Repeat,
         address_v: AddressMode::Repeat,
         ..SamplerDef::default()
     };
+    if prequel {
+        // Mip averaging flattens the slopes before the narrow crest highlight.
+        sampler.mipmap_mode = MipmapMode::Disabled;
+    }
 
-    let verts = vec![
-        Vec3::new(-BASE_HALF_X, 0.0, -BASE_HALF_Z),
-        Vec3::new(BASE_HALF_X, 0.0, -BASE_HALF_Z),
-        Vec3::new(BASE_HALF_X, 0.0, BASE_HALF_Z),
-        Vec3::new(-BASE_HALF_X, 0.0, BASE_HALF_Z),
-    ];
     let texcoords = vec![
         TexCoord::new(0.0, 0.0),
         TexCoord::new(1.0, 0.0),
@@ -72,7 +149,42 @@ pub fn build_water_entities(
         {
             continue;
         }
+        let ([x0, x1], [z0, z1]) = local_water_bounds(w);
+        let verts = [
+            Vec3::new(x0, 0.0, z0),
+            Vec3::new(x1, 0.0, z0),
+            Vec3::new(x1, 0.0, z1),
+            Vec3::new(x0, 0.0, z1),
+        ];
 
+        let profile = w.prequel.filter(|_| prequel);
+        let authored_mesh =
+            profile
+                .filter(|_| harbor_refraction)
+                .and_then(
+                    |profile| match load_harbor_water_mesh(asset_loader, profile.mesh_id) {
+                        Ok(mesh) => Some(mesh),
+                        Err(error) => {
+                            log::warn!(
+                                "Failed to load PAL5Q harbor water mesh {}: {error:#}",
+                                profile.mesh_id
+                            );
+                            None
+                        }
+                    },
+                );
+        let normal_path = match profile {
+            Some(profile) => format!("/Texture/shader/wavesbump{}.tga", profile.wave_texture),
+            None if prequel => PREQUEL_WAVES_BUMP_PATH.to_string(),
+            None => WAVES_BUMP_PATH.to_string(),
+        };
+        let bump_tex = load_water_texture(asset_loader, &normal_path, image::ImageFormat::Tga);
+        let mask = profile
+            .map(|profile| format!("/Texture/shader/mask{}.dds", profile.coverage_mask))
+            .map(|path| load_water_texture(asset_loader, &path, image::ImageFormat::Dds))
+            .filter(|texture| texture.is_loaded());
+        let has_mask = mask.is_some();
+        let specular = profile.map_or([0.0; 3], |profile| profile.specular_color);
         let params = MaterialParams {
             tint: [
                 w.water_color[0],
@@ -84,30 +196,88 @@ pub fn build_water_entities(
                 w.wave_color[0],
                 w.wave_color[1],
                 w.wave_color[2],
-                w.refl_bump,
+                if profile.is_some() {
+                    w.wave_uv_scale
+                } else {
+                    w.refl_bump
+                },
             ],
-            alpha_ref: 0.0,
+            alpha_ref: if has_mask { 1.0 } else { 0.0 },
             intensity: w.trans_scale,
             ambient_floor: w.refr_bump,
-            uv_scale: [w.wave_uv_scale.max(1e-4), w.wave_speed],
+            uv_scale: if profile.is_some() {
+                // Prequel waterX2 c5.y scales XZ; c5.x scales the time offset.
+                [w.refl_bump, w.refr_bump]
+            } else {
+                [w.wave_uv_scale.max(1e-4), w.wave_speed]
+            },
+            emissive: [
+                specular[0],
+                specular[1],
+                specular[2],
+                if authored_mesh.is_some() {
+                    3.0
+                } else if profile.is_some() {
+                    2.0
+                } else if prequel {
+                    1.0
+                } else {
+                    0.0
+                },
+            ],
             ..MaterialParams::default()
         };
 
         let material = MaterialDef::builder(ShaderProgram::Pal5Water)
             .debug_name(format!("pal5_water_{}_{}", idx, w.id))
-            .textures_with_samplers(vec![bump_tex.clone()], vec![sampler.clone()])
+            .textures_with_samplers(
+                vec![bump_tex.clone(), mask.unwrap_or(bump_tex)],
+                if authored_mesh.is_some() {
+                    // waterX2 sets linear min/mag on both; only the wave map wraps.
+                    vec![
+                        SamplerDef {
+                            anisotropy: false,
+                            ..sampler.clone()
+                        },
+                        SamplerDef {
+                            address_u: AddressMode::Clamp,
+                            address_v: AddressMode::Clamp,
+                            anisotropy: false,
+                            ..SamplerDef::default()
+                        },
+                    ]
+                } else {
+                    vec![sampler.clone(), SamplerDef::default()]
+                },
+            )
             .blend(BlendMode::AlphaBlend)
+            .depth(if authored_mesh.is_some() {
+                DepthMode::TestOnlyLessEqual
+            } else {
+                DepthMode::TestOnly
+            })
             .cull(CullMode::None)
             .params(params)
             .build();
 
-        let geometry = Geometry::new(
-            &verts,
-            None,
-            std::slice::from_ref(&texcoords),
-            indices.clone(),
-            material,
-        );
+        let geometry = match authored_mesh {
+            Some(mesh) => Geometry::new_with_colors(
+                &mesh.positions,
+                None,
+                &mesh.colors,
+                &[mesh.uvs],
+                mesh.indices,
+                material,
+            ),
+            None => Geometry::new_with_colors(
+                &verts,
+                None,
+                &[u32::MAX; 4],
+                std::slice::from_ref(&texcoords),
+                indices.clone(),
+                material,
+            ),
+        };
 
         let entity = CoreEntity::create(format!("PAL5_WATER_{}_{}", idx, w.id), true);
         let mesh = StaticMeshComponent::new(

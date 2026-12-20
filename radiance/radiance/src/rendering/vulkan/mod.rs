@@ -16,6 +16,7 @@ mod image;
 mod image_view;
 mod imgui;
 mod instance;
+mod light_scatter;
 mod logical_target;
 mod material;
 mod pipeline;

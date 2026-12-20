@@ -5,7 +5,6 @@ use ash::vk;
 use super::draw_frame::DrawFrame;
 use super::render_object::VulkanRenderObject;
 use super::swapchain::SwapChain;
-use crate::rendering::MaterialKey;
 
 impl SwapChain {
     /// Record the directional shadow depth pass: render each cascade's
@@ -174,6 +173,22 @@ impl SwapChain {
         cutout: &[Rc<VulkanRenderObject>],
         transparent: &[Rc<VulkanRenderObject>],
     ) {
+        Self::bind_scene_set(
+            &self.device,
+            &mut self.pipeline_manager,
+            command_buffer,
+            per_frame_descriptor_set,
+            [opaque, cutout, transparent],
+        );
+    }
+
+    pub(super) fn bind_scene_set(
+        device: &super::device::Device,
+        pipelines: &mut super::pipeline_manager::PipelineManager,
+        command_buffer: vk::CommandBuffer,
+        per_frame_descriptor_set: vk::DescriptorSet,
+        [opaque, cutout, transparent]: [&[Rc<VulkanRenderObject>]; 3],
+    ) {
         let first = opaque
             .first()
             .or_else(|| cutout.first())
@@ -183,11 +198,9 @@ impl SwapChain {
         };
         // Make sure the pipeline (and therefore its pipeline_layout)
         // exists before we borrow its layout for the set-0 bind.
-        self.pipeline_manager
-            .create_pipeline_if_not_exist(obj.material());
-        let pipeline = self.pipeline_manager.get_pipeline(obj.material().key());
+        let pipeline = pipelines.create_pipeline_if_not_exist(obj.material());
         let layout = pipeline.pipeline_layout().vk_pipeline_layout();
-        self.device.cmd_bind_descriptor_sets(
+        device.cmd_bind_descriptor_sets(
             command_buffer,
             vk::PipelineBindPoint::GRAPHICS,
             layout,
@@ -256,7 +269,7 @@ impl SwapChain {
         objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
         dub_manager: &DrawFrame,
     ) {
-        let mut last_key: Option<MaterialKey> = None;
+        let mut last_key = None;
         let mut pipeline_layout = vk::PipelineLayout::null();
         let mut last_material_ptr: *const super::material::VulkanMaterial = std::ptr::null();
         let mut last_vertex_buffer: vk::Buffer = vk::Buffer::null();
@@ -264,7 +277,7 @@ impl SwapChain {
 
         for object in objects {
             let object_material = object.material();
-            let key = *object_material.key();
+            let key = pipelines.pipeline_key(object_material);
             if Some(key) != last_key {
                 let pipeline = pipelines.create_pipeline_if_not_exist(object_material);
                 pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();

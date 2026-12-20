@@ -1,4 +1,7 @@
 use super::*;
+use std::collections::BTreeSet;
+
+use crate::openpal5::profile;
 
 // (First music ID, first system-string ID, track count), in native tab order.
 const TABS: [(u32, u32, usize); 5] = [
@@ -15,6 +18,7 @@ struct State {
     tab: usize,
     selected: Option<u32>,
     pressed: Option<Target>,
+    unlocked: BTreeSet<u32>,
 }
 
 pub(in crate::openpal5::start_menu) struct MusicGallery {
@@ -48,7 +52,15 @@ impl MusicGallery {
     }
 
     pub(in crate::openpal5::start_menu) fn open(&self) {
-        *self.state.borrow_mut() = State::default();
+        *self.state.borrow_mut() = State {
+            unlocked: profile::unlocked_soundtrack(),
+            ..State::default()
+        };
+    }
+
+    #[cfg(all(test, windows))]
+    pub(in crate::openpal5::start_menu) fn unlocked(&self) -> BTreeSet<u32> {
+        self.state.borrow().unlocked.clone()
     }
 
     pub(in crate::openpal5::start_menu) fn render(
@@ -79,7 +91,7 @@ impl MusicGallery {
         let (first, first_label, count) = TABS[state.tab];
         if next || previous {
             let tracks = (first..first + count as u32)
-                .filter(|&id| menu.audio.has_music(id))
+                .filter(|id| state.unlocked.contains(id) && menu.audio.has_music(*id))
                 .collect::<Vec<_>>();
             if !tracks.is_empty() {
                 let position = tracks.iter().position(|&id| Some(id) == state.selected);
@@ -115,21 +127,25 @@ impl MusicGallery {
                     let height = rect.height / ROWS_PER_COLUMN as f32;
                     for index in start..count.min(start + ROWS_PER_COLUMN) {
                         let id = first + index as u32;
-                        if !menu.audio.has_music(id) {
-                            continue;
-                        }
+                        let playable = state.unlocked.contains(&id) && menu.audio.has_music(id);
                         let row = Rect {
                             y: rect.y + height * (index - start) as f32,
                             height,
                             ..rect
                         };
-                        let hovered = pointer.button(row, Target::MusicTrack(id), true, 1201);
-                        let label_id = first_label + index as u32;
+                        let hovered = pointer.button(row, Target::MusicTrack(id), playable, 1201);
+                        let label_id = if playable {
+                            first_label + index as u32
+                        } else {
+                            70
+                        };
                         let fallback = id.to_string();
-                        let text = self
-                            .labels
-                            .get(&label_id)
-                            .map_or(fallback.as_str(), String::as_str);
+                        let fallback = if playable {
+                            fallback.as_str()
+                        } else {
+                            "（未开启）"
+                        };
+                        let text = self.labels.get(&label_id).map_or(fallback, String::as_str);
                         menu.draw_panel_text(
                             row,
                             text,

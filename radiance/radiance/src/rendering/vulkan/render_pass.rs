@@ -8,6 +8,12 @@ pub struct RenderPass {
     render_pass: vk::RenderPass,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RefractionSplit {
+    Capture,
+    Resume,
+}
+
 impl RenderPass {
     pub fn new(device: Rc<Device>, color_format: vk::Format, depth_format: vk::Format) -> Self {
         Self::new_with_color_final_layout(
@@ -64,11 +70,30 @@ impl RenderPass {
             depth_format,
             vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             true,
+            None,
         )?;
         Ok(Self {
             device,
             render_pass,
         })
+    }
+
+    pub(super) fn for_refraction_split(
+        device: Rc<Device>,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+        final_layout: vk::ImageLayout,
+        split: RefractionSplit,
+    ) -> VkResult<Self> {
+        let render_pass = Self::create_render_pass(
+            &device,
+            color_format,
+            depth_format,
+            final_layout,
+            false,
+            Some(split),
+        )?;
+        Ok(Self { device, render_pass })
     }
 
     /// Render pass for an imgui-only pass that draws on top of an
@@ -102,6 +127,7 @@ impl RenderPass {
             depth_format,
             color_final_layout,
             false,
+            None,
         )
         .unwrap();
         Self {
@@ -163,25 +189,49 @@ impl RenderPass {
         depth_format: vk::Format,
         color_final_layout: vk::ImageLayout,
         color_visibility: bool,
+        split: Option<RefractionSplit>,
     ) -> VkResult<vk::RenderPass> {
+        let resume = split == Some(RefractionSplit::Resume);
+        let capture = split == Some(RefractionSplit::Capture);
+        let load = if resume {
+            vk::AttachmentLoadOp::LOAD
+        } else {
+            vk::AttachmentLoadOp::CLEAR
+        };
         let color_attachment = vk::AttachmentDescription::default()
             .format(color_format)
             .samples(vk::SampleCountFlags::TYPE_1)
-            .load_op(vk::AttachmentLoadOp::CLEAR)
+            .load_op(load)
             .store_op(vk::AttachmentStoreOp::STORE)
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(vk::ImageLayout::UNDEFINED)
-            .final_layout(color_final_layout);
+            .initial_layout(if resume {
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+            } else {
+                vk::ImageLayout::UNDEFINED
+            })
+            .final_layout(if capture {
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+            } else {
+                color_final_layout
+            });
 
         let depth_attachment = vk::AttachmentDescription::default()
             .format(depth_format)
             .samples(vk::SampleCountFlags::TYPE_1)
-            .load_op(vk::AttachmentLoadOp::CLEAR)
-            .store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .load_op(load)
+            .store_op(if capture {
+                vk::AttachmentStoreOp::STORE
+            } else {
+                vk::AttachmentStoreOp::DONT_CARE
+            })
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(vk::ImageLayout::UNDEFINED)
+            .initial_layout(if resume {
+                vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            } else {
+                vk::ImageLayout::UNDEFINED
+            })
             .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
 
         let color_attachment_reference = vk::AttachmentReference::default()

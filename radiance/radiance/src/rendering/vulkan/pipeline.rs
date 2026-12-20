@@ -22,6 +22,8 @@ impl Pipeline {
         render_pass: &RenderPass,
         material: &VulkanMaterial,
         extent: vk::Extent2D,
+        scatter_occluder: bool,
+        water_mask: bool,
     ) -> Self {
         let descriptor_set_layouts = descriptor_manager.get_vk_descriptor_set_layouts(material);
         let pipeline_layout = PipelineLayout::new(device.clone(), &descriptor_set_layouts);
@@ -32,6 +34,9 @@ impl Pipeline {
             &extent,
             material.shader(),
             material.key(),
+            scatter_occluder,
+            water_mask,
+            super::water_reflection::is_harbor_water(material),
         )
         .unwrap()[0];
 
@@ -57,6 +62,9 @@ impl Pipeline {
         extent: &vk::Extent2D,
         shader: &VulkanShader,
         key: &MaterialKey,
+        scatter_occluder: bool,
+        water_mask: bool,
+        harbor_water: bool,
     ) -> Result<Vec<vk::Pipeline>, Box<dyn Error>> {
         let entry_point = CString::new("main").unwrap();
         let vert_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
@@ -83,6 +91,7 @@ impl Pipeline {
             ))
             .to_ne_bytes(),
             u32::from(key.depth == DepthMode::Skybox).to_ne_bytes(),
+            u32::from(water_mask).to_ne_bytes(),
         ]
         .concat();
         let spec_map_entries = [
@@ -117,6 +126,10 @@ impl Pipeline {
             vk::SpecializationMapEntry::default()
                 .constant_id(7)
                 .offset(28)
+                .size(std::mem::size_of::<u32>()),
+            vk::SpecializationMapEntry::default()
+                .constant_id(8)
+                .offset(32)
                 .size(std::mem::size_of::<u32>()),
         ];
         let spec_info = vk::SpecializationInfo::default()
@@ -276,6 +289,9 @@ impl Pipeline {
             | (ShaderProgram::Pal3Particle | ShaderProgram::Pal3aShadow, BlendMode::AlphaBlend) => {
                 (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
             }
+            (ShaderProgram::Pal5Water, BlendMode::AlphaBlend) if harbor_water => {
+                (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
+            }
             (ShaderProgram::Pal3Particle | ShaderProgram::Pal3Lightmap, BlendMode::Additive) => {
                 (vk::BlendFactor::ONE, vk::BlendFactor::ONE)
             }
@@ -291,7 +307,12 @@ impl Pipeline {
                 ShaderProgram::Pal3Prop | ShaderProgram::Pal3Lightmap | ShaderProgram::Pal3Geom
             ) && key.blend == BlendMode::AlphaTest);
 
-        let pipeline_color_blend_attachment_state =
+        let (blend_enable, src_color, dst_color) = if scatter_occluder {
+            (true, vk::BlendFactor::ZERO, vk::BlendFactor::ZERO)
+        } else {
+            (blend_enable, src_color, dst_color)
+        };
+        let mut pipeline_color_blend_attachment_state =
             vk::PipelineColorBlendAttachmentState::default()
                 .color_write_mask(
                     vk::ColorComponentFlags::R
@@ -306,6 +327,11 @@ impl Pipeline {
                 .src_alpha_blend_factor(src_alpha)
                 .dst_alpha_blend_factor(dst_alpha)
                 .alpha_blend_op(vk::BlendOp::ADD);
+        if water_mask {
+            pipeline_color_blend_attachment_state = pipeline_color_blend_attachment_state
+                .color_write_mask(vk::ColorComponentFlags::A)
+                .blend_enable(false);
+        }
 
         let attachments = [pipeline_color_blend_attachment_state];
         let pipeline_color_blending_state_create_info =
@@ -315,14 +341,21 @@ impl Pipeline {
 
         let (depth_test, depth_write) = match key.depth {
             DepthMode::TestWrite | DepthMode::TestWriteLessEqual => (true, true),
-            DepthMode::TestOnly | DepthMode::Skybox => (true, false),
+            DepthMode::TestOnly | DepthMode::TestOnlyLessEqual | DepthMode::Skybox => (true, false),
             DepthMode::Disabled => (false, false),
         };
         let depth_stencil_state_create_info = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(depth_test)
-            .depth_write_enable(depth_write)
+            .depth_test_enable(depth_test || water_mask)
+            .depth_write_enable(depth_write && !water_mask)
             .depth_compare_op(
-                if matches!(key.depth, DepthMode::Skybox | DepthMode::TestWriteLessEqual) {
+                if water_mask
+                    || matches!(
+                        key.depth,
+                        DepthMode::Skybox
+                            | DepthMode::TestWriteLessEqual
+                            | DepthMode::TestOnlyLessEqual
+                    )
+                {
                     vk::CompareOp::LESS_OR_EQUAL
                 } else {
                     vk::CompareOp::LESS

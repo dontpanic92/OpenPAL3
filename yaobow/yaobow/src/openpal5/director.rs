@@ -69,6 +69,7 @@ pub struct Pal5StoryDirector {
     input: Rc<RefCell<dyn InputEngine>>,
     scene_manager: ComRc<ISceneManager>,
     ui: Rc<UiManager>,
+    return_to_harbor: Option<Box<dyn Fn() -> ComRc<IDirector>>>,
 }
 
 ComObject_Pal5StoryDirector!(super::Pal5StoryDirector);
@@ -136,7 +137,19 @@ impl Pal5StoryDirector {
             input,
             scene_manager,
             ui,
+            return_to_harbor: None,
         })
+    }
+
+    pub(super) fn set_harbor_return(&mut self, create: impl Fn() -> ComRc<IDirector> + 'static) {
+        self.return_to_harbor = Some(Box::new(create));
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn set_test_entry(&self, source: &[u8], entry: &str) -> anyhow::Result<()> {
+        let mut vm = self.vm.borrow_mut();
+        vm.load_chunk(source, "test entry")?;
+        vm.start_function(entry)
     }
 
     /// Clone the shared script-context handle. Used by the loader's
@@ -282,6 +295,7 @@ impl IDirectorImpl for Pal5StoryDirector {
                 && !c.is_sleeping()
                 && !c.is_battle_active()
                 && !c.is_choice_active()
+                && !c.is_difficulty_picker_active()
                 && (c.is_script_active() || c.has_pending_script())
         };
         if should_resume {
@@ -297,7 +311,18 @@ impl IDirectorImpl for Pal5StoryDirector {
             }
         }
 
-        None
+        let mut context = self.context.borrow_mut();
+        if !context.take_return_to_harbor() {
+            return None;
+        }
+        let Some(create) = &self.return_to_harbor else {
+            log::error!("PAL5Q: story director has no harbor return factory");
+            return None;
+        };
+        context.stop_presentation_for_title();
+        drop(context);
+        self.scene_manager.unload_all_scenes();
+        Some(create())
     }
 
     fn deactivate(&self) {}

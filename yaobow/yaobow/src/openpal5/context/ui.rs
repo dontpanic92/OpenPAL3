@@ -773,7 +773,7 @@ impl UiAtlas {
         }
     }
 
-    fn draw(
+    pub(super) fn draw(
         &mut self,
         vfs: &MiniFs,
         factory: &dyn ComponentFactory,

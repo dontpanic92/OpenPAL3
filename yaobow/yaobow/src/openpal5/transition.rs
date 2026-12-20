@@ -8,8 +8,11 @@ use radiance::comdef::{
 
 use shared::GameType;
 
+use super::TitleTextureCache;
+
 pub enum TransitionAction {
     NewGame(Option<Box<dyn AudioMemorySource>>),
+    PrequelNewGame,
     LoadSlot(i32),
     Dlc(u32, Option<Box<dyn AudioMemorySource>>),
 }
@@ -18,6 +21,7 @@ pub struct Pal5TransitionDirector {
     app: ComRc<IApplication>,
     asset_path: String,
     game: GameType,
+    texture_cache: Option<TitleTextureCache>,
     action: RefCell<Option<TransitionAction>>,
     painted: Cell<bool>,
     failed: Cell<bool>,
@@ -31,11 +35,13 @@ impl Pal5TransitionDirector {
         asset_path: &str,
         game: GameType,
         action: TransitionAction,
+        texture_cache: Option<TitleTextureCache>,
     ) -> Self {
         Self {
             app,
             asset_path: asset_path.to_string(),
             game,
+            texture_cache,
             action: RefCell::new(Some(action)),
             painted: Cell::new(false),
             failed: Cell::new(false),
@@ -44,41 +50,24 @@ impl Pal5TransitionDirector {
 
     fn build_story(&self) -> Option<ComRc<IDirector>> {
         let action = self.action.borrow_mut().take()?;
-        match action {
-            TransitionAction::NewGame(Some(music)) => super::create_story_director_with_music(
-                self.app.clone(),
-                &self.asset_path,
-                self.game,
-                music,
-                #[cfg(feature = "agent")]
-                None,
-            ),
-            TransitionAction::NewGame(None) => super::create_story_director(
-                self.app.clone(),
-                &self.asset_path,
-                self.game,
-                #[cfg(feature = "agent")]
-                None,
-            ),
-            TransitionAction::LoadSlot(slot) => super::create_story_director_from_slot(
-                self.app.clone(),
-                &self.asset_path,
-                self.game,
-                slot,
-                #[cfg(feature = "agent")]
-                None,
-            ),
-            TransitionAction::Dlc(script, music) => super::create_story_director_with_slot(
-                self.app.clone(),
-                &self.asset_path,
-                self.game,
-                #[cfg(feature = "agent")]
-                None,
-                None,
-                music,
-                Some(script),
-            ),
-        }
+        let (slot, music, script, title_fade_complete) = match action {
+            TransitionAction::NewGame(music) => (None, music, None, false),
+            TransitionAction::PrequelNewGame => (None, None, None, true),
+            TransitionAction::LoadSlot(slot) => (Some(slot), None, None, false),
+            TransitionAction::Dlc(script, music) => (None, music, Some(script), false),
+        };
+        super::create_story_director_with_slot(
+            self.app.clone(),
+            &self.asset_path,
+            self.game,
+            #[cfg(feature = "agent")]
+            None,
+            slot,
+            music,
+            script,
+            title_fade_complete,
+            self.texture_cache.clone(),
+        )
     }
 }
 
@@ -124,7 +113,23 @@ impl IUiLayerImpl for Pal5TransitionDirector {
         ui.begin_window_fullscreen("##pal5_transition", 128);
         let x = ui.display_size_x() as f32 * 0.5 - 60.0;
         let y = ui.display_size_y() as f32 * 0.5;
-        ui.text_at(x, y, 0.9, 0.9, 0.9, 1.0, "读取中...");
+        if matches!(
+            *self.action.borrow(),
+            Some(TransitionAction::PrequelNewGame)
+        ) {
+            ui.fill_rect(
+                0.0,
+                0.0,
+                ui.display_size_x() as f32,
+                ui.display_size_y() as f32,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+            );
+        } else {
+            ui.text_at(x, y, 0.9, 0.9, 0.9, 1.0, "读取中...");
+        }
         ui.end_window_fullscreen();
         self.app
             .engine()

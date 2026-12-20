@@ -91,6 +91,11 @@ pub struct UvAnimationComponent {
 ComObject_UvAnimationComponent!(super::UvAnimationComponent);
 
 impl UvAnimationComponent {
+    pub fn restart(&self) {
+        self.elapsed.set(0.);
+        apply_uv_xform_recursive(&self.entity, 0., &self.anims_by_material);
+    }
+
     pub fn create(
         entity: ComRc<IEntity>,
         anims_by_material: HashMap<String, MaterialUvAnim>,

@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use anyhow::Context;
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use mini_fs::MiniFs;
@@ -10,7 +11,7 @@ use radiance::comdef::{
 use radiance::components::mesh::skinned_mesh::AnimKeyFrame;
 use radiance::components::skybox::SkyboxComponent;
 use radiance::math::{Mat44, Quaternion, Vec3};
-use radiance::rendering::ComponentFactory;
+use radiance::rendering::{ComponentFactory, RenderingEngine};
 use radiance::scene::{Bloom, CoreScene, DirectionalLight, Fog, ISceneExt, SceneLighting};
 use shared::GameType;
 use shared::loaders::anm::load_anm;
@@ -19,6 +20,8 @@ use shared::openpal5::asset_loader::AssetLoader;
 use shared::openpal5::scene::Pal5Scene;
 
 const PREQUEL_CAMERA: &str = "/Model/Effect/Camera/CAMW_BTHM_matou";
+const PREQUEL_HARBOR_VERTICAL_HALF_TAN: f32 = 0.80625;
+const PREQUEL_GULL_FLIGHT: u32 = 13122;
 
 pub struct TitleScene {
     pub scene: ComRc<IScene>,
@@ -33,6 +36,7 @@ pub struct TitleScene {
 struct PrequelBackdrop {
     map: Pal5Scene,
     camera_tracks: Vec<Vec<AnimKeyFrame>>,
+    actors: super::harbor::HarborActors,
 }
 
 struct CameraDff {
@@ -252,11 +256,18 @@ impl TitleScene {
             .ok_or_else(|| anyhow::anyhow!("map 9999 is missing from MapInfo.ini"))?;
         let (camera_parent, camera_tracks) = load_prequel_camera(&vfs)?;
         let map = Pal5Scene::load(&loader, map_name)?;
+        let cycle = super::super::profile::game_cycle(GameType::PAL5Q);
+        let actors = super::harbor::stage(&loader, &map, cycle);
+        // The retail effect copies only the animated frame into the main camera.
         let scene = map.scene.clone();
-        let mut lighting = scene.lighting().clone();
-        // The Prequel's MapInfo entry for this title map specifies UseFog=0.
-        lighting.fog = None;
-        scene.set_lighting(lighting);
+        // The title entry starts at 0.375; retail widens the main projection
+        // by 2.15 under the white flash, before the first visible harbor shot.
+        scene
+            .camera_mut()
+            .set_perspective_vertical_half_tan(PREQUEL_HARBOR_VERTICAL_HALF_TAN);
+        if let Err(error) = animate_prequel_gulls(&loader, &scene) {
+            log::warn!("PAL5Q title scene: cannot animate the harbor gulls: {error:#}");
+        }
         let skybox = scene
             .entities()
             .into_iter()
@@ -280,9 +291,22 @@ impl TitleScene {
             skybox,
             pending_flights: Vec::new(),
             elapsed: 0.0,
-            prequel: Some(PrequelBackdrop { map, camera_tracks }),
+            prequel: Some(PrequelBackdrop {
+                map,
+                camera_tracks,
+                actors,
+            }),
         };
         title.update(0.0);
+        let camera = title.scene.camera();
+        log::info!(
+            "PAL5Q title map 9999 ({map_name}): eye {:?}, vertical view window {:.4}, clip {:.2}..{:.2}, fog off",
+            camera.transform().position(),
+            camera.projection_matrix()[1][1].abs().recip(),
+            camera.near_clip(),
+            camera.far_clip(),
+        );
+        drop(camera);
         Ok(title)
     }
 
@@ -327,6 +351,18 @@ impl TitleScene {
             position,
             rotation,
         ));
+    }
+
+    pub fn update_camera_effects(&mut self, delta_sec: f32, engine: &mut dyn RenderingEngine) {
+        if let Some(prequel) = &mut self.prequel {
+            prequel.map.update_camera_effects(delta_sec, engine);
+        }
+    }
+
+    pub fn update_harbor(&mut self, delta_sec: f32) {
+        if let Some(prequel) = &mut self.prequel {
+            prequel.actors.update(delta_sec);
+        }
     }
 
     fn camera_matrix(parent: Mat44, position: Vec3, rotation: Quaternion) -> Mat44 {
@@ -547,21 +583,78 @@ fn load_title_flight(
         "[@7]cankao07",
         "[@7]cankao07",
     ] {
-        let locator = find_flight_locator(&flight, tag)
+        let locator = find_flight_locator(&flight, &|name| name == tag)
             .ok_or_else(|| anyhow::anyhow!("missing title crane locator {tag}"))?;
         locator.attach(load_title_crane(loader)?);
     }
     Ok(flight)
 }
 
-fn find_flight_locator(entity: &ComRc<IEntity>, tag: &str) -> Option<ComRc<IEntity>> {
-    if entity.has_tag(tag) {
+fn find_flight_locator(
+    entity: &ComRc<IEntity>,
+    matches_tag: &impl Fn(&str) -> bool,
+) -> Option<ComRc<IEntity>> {
+    if entity.tags().iter().any(|tag| matches_tag(tag)) {
         return Some(entity.clone());
     }
     entity
         .children()
         .into_iter()
-        .find_map(|child| find_flight_locator(&child, tag))
+        .find_map(|child| find_flight_locator(&child, matches_tag))
+}
+
+fn animate_prequel_gulls(loader: &AssetLoader, scene: &ComRc<IScene>) -> anyhow::Result<()> {
+    let flight = loader
+        .index
+        .get(&PREQUEL_GULL_FLIGHT)
+        .context("missing gull flight role")?;
+    let path = format!("/Model/{}", flight.file_path.to_string().replace('\\', "/"));
+    let carrier = scene
+        .entities()
+        .into_iter()
+        .find(|entity| entity.name() == path)
+        .context("missing gull flight node")?;
+    let play = |entity: &ComRc<IEntity>, model: u32| -> anyhow::Result<()> {
+        let path = loader
+            .animation_path(model as i32, 0)
+            .context("missing clip 0")?;
+        let frames = load_anm(loader.vfs(), format!("/Model/{path}"))
+            .with_context(|| format!("loading gull animation {path}"))?;
+        anyhow::ensure!(!frames.is_empty(), "empty gull animation {path}");
+        let armature = entity
+            .get_component(IArmatureComponent::uuid())
+            .and_then(|component| component.query_interface::<IArmatureComponent>())
+            .with_context(|| format!("missing armature for {path}"))?;
+        armature.set_animation(frames, vec![]);
+        armature.set_looping(true);
+        armature.play();
+        Ok(())
+    };
+    let mounted = flight
+        .attachments
+        .iter()
+        .filter(|attachment| attachment.kind == 1)
+        .map(|attachment| {
+            let slot = char::from(u8::try_from(attachment.mount)?);
+            let tag = format!("[@{slot}]");
+            let locator = find_flight_locator(&carrier, &|name| name.starts_with(&tag))
+                .with_context(|| format!("missing gull locator {tag}"))?;
+            let bird = loader.load_attachment_model(attachment.resource_id)?;
+            bird.transform().borrow_mut().set_position(&Vec3::new(
+                attachment.offset[0],
+                attachment.offset[1],
+                attachment.offset[2],
+            ));
+            play(&bird, attachment.resource_id)?;
+            Ok((locator, bird))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    play(&carrier, PREQUEL_GULL_FLIGHT)?;
+    remove_rendering_geometry(&carrier);
+    for (locator, bird) in mounted {
+        locator.attach(bird);
+    }
+    Ok(())
 }
 
 fn remove_rendering_geometry(entity: &ComRc<IEntity>) {
@@ -624,12 +717,115 @@ mod tests {
         for (row, expected) in [0.21191, 0.20348, 0.95587].into_iter().enumerate() {
             assert!((-initial[row][2] - expected).abs() < 0.001);
         }
+        for (time, forward) in [
+            (8.0, [0.20545, 0.20348, 0.95728]),
+            (14.0, [0.18245, 0.20348, 0.96193]),
+        ] {
+            let pose = prequel_camera_matrix(&parent, &tracks, time);
+            for (row, expected) in forward.into_iter().enumerate() {
+                assert!((-pose[row][2] - expected).abs() < 0.001);
+                assert!((pose[row][3] - initial[row][3]).abs() < 0.1);
+            }
+        }
         let env = EnvFile::read(&vfs.read_to_end("/Map/jiemian/envinfo.env").unwrap()).unwrap();
         assert_eq!(env.skybox_asset_id(), Some(28001));
         assert!(vfs.exists(&"/Model/BuildingP5W/sky/_skybox_mingzhouhh.dff"));
         for (x, z) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             assert!(vfs.exists(&format!("/Map/jiemian/jiemian_{x}_{z}.mp")));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
+    fn installed_prequel_title_loads_camera_gulls_and_water() {
+        let root = std::env::var("PAL5Q_ASSET_PATH").expect("PAL5Q_ASSET_PATH");
+        let vfs = super::super::create_menu_vfs(&root, GameType::PAL5Q);
+        let mut platform = radiance::application::Platform::new();
+        let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
+            .expect("hidden title rendering engine");
+        let mut title = TitleScene::load(
+            Rc::new(vfs),
+            engine.rendering_component_factory(),
+            GameType::PAL5Q,
+        )
+        .unwrap();
+        assert!(title.scene.lighting().fog.is_none());
+        assert!(title.scene.lighting().projected_sun_shadows.is_some());
+        for aspect in [4.0 / 3.0, 16.0 / 9.0] {
+            title.scene.camera_mut().set_aspect(aspect);
+            title.update(1.0);
+            let camera = title.scene.camera();
+            let matrix = camera.projection_matrix();
+            assert!((matrix[1][1].abs().recip() - 0.80625).abs() < 0.0001);
+            assert!((matrix[0][0].abs().recip() - 0.80625 * aspect).abs() < 0.0001);
+            assert_eq!(camera.near_clip(), 10.0);
+            assert_eq!(camera.far_clip(), 5000.0);
+        }
+        let water = title
+            .scene
+            .entities()
+            .into_iter()
+            .find(|entity| entity.name() == "PAL5_WATER_0_132")
+            .unwrap();
+        let mesh = water.get_component(IStaticMeshComponent::uuid()).unwrap();
+        let geometry = mesh
+            .inner::<radiance::components::mesh::StaticMeshComponent>()
+            .get_geometries();
+        let positions = geometry[0].vertices.to_position_vec();
+        let bounds = |coordinate: fn(&Vec3) -> f32| {
+            positions
+                .iter()
+                .map(coordinate)
+                .fold([f32::INFINITY, f32::NEG_INFINITY], |[min, max], value| {
+                    [min.min(value), max.max(value)]
+                })
+        };
+        for (actual, expected) in bounds(|p| p.x)
+            .into_iter()
+            .chain(bounds(|p| p.z))
+            .zip([-10125.0, 10125.0, -8100.0, 8100.0])
+        {
+            assert!((actual - expected).abs() < 0.01, "{actual} != {expected}");
+        }
+        let material = &geometry[0].material;
+        let textures = material.textures();
+        assert_eq!(textures[0].name(), "/Texture/shader/wavesbump0.tga");
+        assert_eq!(textures[1].name(), "/Texture/shader/mask9.dds");
+        assert!(textures.iter().all(|texture| texture.is_loaded()));
+        assert_eq!(&material.params().emissive[..3], &[3.8, 1.6, 1.6]);
+
+        let carrier = title
+            .scene
+            .entities()
+            .into_iter()
+            .find(|entity| entity.name().ends_with("/EXY_HJ_hoqx01.dff"))
+            .unwrap();
+        let birds: Vec<_> = (1..=9)
+            .map(|slot| {
+                let tag = format!("[@{slot}]");
+                let locator =
+                    find_flight_locator(&carrier, &|name| name.starts_with(&tag)).unwrap();
+                let birds = locator.children();
+                let bird = birds
+                    .into_iter()
+                    .find(|child| child.name().contains("/EXY_HJ_haiou"))
+                    .unwrap();
+                assert!(bird.get_component(IArmatureComponent::uuid()).is_some());
+                bird
+            })
+            .collect();
+        title.scene.load();
+        title.scene.update(0.01);
+        let initial: Vec<_> = birds
+            .iter()
+            .map(|bird| bird.world_transform().position())
+            .collect();
+        title.scene.update(0.5);
+        for (bird, initial) in birds.iter().zip(initial) {
+            assert!(Vec3::sub(&bird.world_transform().position(), &initial).norm2() > 0.001);
+        }
+        title.scene.unload();
     }
 
     #[cfg(windows)]
@@ -736,7 +932,7 @@ mod tests {
                 "[@6]cankao06",
                 "[@7]cankao07",
             ] {
-                let locator = find_flight_locator(flight, tag).unwrap();
+                let locator = find_flight_locator(flight, &|name| name == tag).unwrap();
                 assert_eq!(
                     locator.children().len(),
                     if tag == "[@7]cankao07" { 2 } else { 1 }

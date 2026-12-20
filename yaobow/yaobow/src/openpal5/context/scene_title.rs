@@ -157,19 +157,7 @@ fn title_flashes(table: &[u8], id: u32) -> Option<impl Iterator<Item = (u32, f32
             bytes.get(offset..offset + 4)?.try_into().ok()?,
         ))
     }
-    if !table.starts_with(b"SED\0") {
-        return None;
-    }
-    // Like the sprite table, SETable stores script IDs as zero-based keys.
-    let index = word(table, 12)? as usize;
-    let key = id.checked_sub(1)?;
-    let entry = table
-        .get(index..table.len().checked_sub(4)?)?
-        .chunks_exact(12)
-        .find(|entry| word(entry, 0) == Some(key))?;
-    let offset = word(entry, 4)? as usize;
-    let len = word(entry, 8)? as usize;
-    let record = table.get(offset..offset.checked_add(len)?)?;
+    let record = fileformats::pal5::special_effect::indexed_record(table, id)?;
     if word(record, 4)? != 7 {
         return None;
     }

@@ -16,11 +16,14 @@ use packfs::pkg::pkg_fs::PkgFs;
 use radiance::comdef::{
     IApplication, IApplicationExt, IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl,
 };
+use radiance::imgui::additive::{OverlayBlend, OverlayMask};
 use radiance::input::{InputEngine, Key};
 use radiance::radiance::UiManager;
 use radiance::rendering::{ComponentFactory, VideoPlayer};
 use radiance::video::VideoStreamState;
-use radiance_scripting::services::{ImguiTextureCache, texture_cache::next_handle_com_id};
+use radiance_scripting::services::{
+    ImguiTextureCache, texture_cache::next_handle_com_id, ui_host::draw_overlay_image,
+};
 
 use super::context::{Pal5SaveData, Pal5ScriptContext};
 use super::transition::{Pal5TransitionDirector, TransitionAction};
@@ -28,15 +31,13 @@ use shared::GameType;
 
 mod audio;
 pub(super) mod flash;
-mod layout;
+mod harbor;
+pub(super) mod layout;
 mod panels;
 mod scene;
 
-use audio::MenuAudio;
-use flash::{
-    DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, MENU_READY_SEC, SCENE_REVEAL_SEC,
-    StartupSplash,
-};
+use audio::{MenuAudio, PREQUEL_TITLE_TRACK};
+use flash::{DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, StartupSplash};
 use layout::{MenuAction, MenuLayout, PanelKind, Rect};
 use panels::music;
 use scene::TitleScene;
@@ -192,9 +193,12 @@ pub struct Pal5StartMenuDirector {
     standard_layout: MenuLayout,
     widescreen_layout: MenuLayout,
     title_scene: RefCell<Option<TitleScene>>,
+    harbor_return: bool,
+    texture_cache: Option<super::TitleTextureCache>,
     scene_pushed: Cell<bool>,
     scene_frame_started: Cell<bool>,
     logo: Option<SpriteFrame>,
+    fade_overlay: Option<i32>,
     button_masks: HashMap<u32, ButtonHitMask>,
     flash: Option<FlashTimeline>,
     splash: Option<StartupSplash>,
@@ -214,6 +218,7 @@ pub struct Pal5StartMenuDirector {
     music_gallery: Option<music::MusicGallery>,
     save_slots: RefCell<Vec<SaveSlot>>,
     new_game: Cell<bool>,
+    new_game_fade: Cell<Option<f32>>,
 }
 
 ComObject_Pal5StartMenuDirector!(super::Pal5StartMenuDirector);
@@ -223,7 +228,25 @@ impl Pal5StartMenuDirector {
         app: ComRc<IApplication>,
         asset_path: &str,
         game: GameType,
-        texture_cache: Option<Rc<std::cell::RefCell<ImguiTextureCache>>>,
+        texture_cache: Option<super::TitleTextureCache>,
+    ) -> Self {
+        Self::with_entry(app, asset_path, game, texture_cache, false)
+    }
+
+    pub(super) fn return_to_harbor(
+        app: ComRc<IApplication>,
+        asset_path: &str,
+        texture_cache: Option<super::TitleTextureCache>,
+    ) -> Self {
+        Self::with_entry(app, asset_path, GameType::PAL5Q, texture_cache, true)
+    }
+
+    fn with_entry(
+        app: ComRc<IApplication>,
+        asset_path: &str,
+        game: GameType,
+        texture_cache: Option<super::TitleTextureCache>,
+        harbor_return: bool,
     ) -> Self {
         let vfs = Rc::new(create_menu_vfs(asset_path, game));
         let (input, audio_engine, ui, component_factory, scene_manager) = {
@@ -260,12 +283,20 @@ impl Pal5StartMenuDirector {
             }
         };
 
-        let flash = FlashTimeline::load(&vfs, game)
-            .map_err(|error| log::warn!("PAL5 start menu: title intro unavailable: {error}"))
-            .ok();
-        let splash = StartupSplash::load(&vfs)
-            .map_err(|error| log::debug!("PAL5 start menu: startup splash unavailable: {error}"))
-            .ok();
+        let flash = if harbor_return {
+            FlashTimeline::load_harbor_return(&vfs)
+        } else {
+            FlashTimeline::load(&vfs, game)
+        }
+        .map_err(|error| log::warn!("PAL5 start menu: title intro unavailable: {error}"))
+        .ok();
+        let splash = if harbor_return {
+            None
+        } else {
+            StartupSplash::load(&vfs, game)
+                .map_err(|error| log::debug!("PAL5 start menu: startup splash unavailable: {error}"))
+                .ok()
+        };
         let cg_available = std::array::from_fn(|id| vfs.open(&format!("/Movie/{id}.bik")).is_ok());
         let dlc_chapters = if game == GameType::PAL5Q {
             Vec::new()
@@ -274,7 +305,7 @@ impl Pal5StartMenuDirector {
         };
         let music_gallery = (game == GameType::PAL5Q).then(|| music::MusicGallery::load(&vfs));
         super::register_ui_font(&ui, &vfs, game);
-        let (logo, sprites, textures, button_masks) =
+        let (logo, sprites, mut textures, button_masks) =
             match (uvlist.as_ref(), texture_cache.as_ref()) {
                 (Some(uvlist), Some(cache)) => load_assets(
                     &vfs,
@@ -287,6 +318,25 @@ impl Pal5StartMenuDirector {
                 ),
                 _ => (None, HashMap::new(), Vec::new(), HashMap::new()),
             };
+        let fade_overlay = texture_cache
+            .as_ref()
+            .filter(|_| game == GameType::PAL5Q)
+            .and_then(|cache| {
+                let texture_com_id = next_handle_com_id();
+                let mut cache = cache.borrow_mut();
+                if cache
+                    .upload_pixels(texture_com_id, &[0, 0, 0, 255], 1, 1)
+                    .is_none()
+                {
+                    log::warn!("PAL5Q title: could not upload the fade overlay");
+                    return None;
+                }
+                textures.push(UploadedTexture {
+                    texture_com_id,
+                    pending_forgets: cache.pending_forgets_sink(),
+                });
+                Some(texture_com_id as i32)
+            });
         let splash = splash.filter(|splash| {
             splash.tracks.iter().all(|track| {
                 track
@@ -315,7 +365,11 @@ impl Pal5StartMenuDirector {
             app,
             scene_manager,
             input,
-            audio: MenuAudio::new(vfs.clone(), audio_engine),
+            audio: MenuAudio::new(
+                vfs.clone(),
+                audio_engine,
+                game == GameType::PAL5Q && title_scene.is_some(),
+            ),
             ui,
             component_factory: component_factory.clone(),
             video_player: RefCell::new(component_factory.create_video_player()),
@@ -327,9 +381,12 @@ impl Pal5StartMenuDirector {
             standard_layout,
             widescreen_layout,
             title_scene: RefCell::new(title_scene),
+            harbor_return,
+            texture_cache,
             scene_pushed: Cell::new(false),
             scene_frame_started: Cell::new(false),
             logo: if game == GameType::PAL5Q { None } else { logo },
+            fade_overlay,
             button_masks,
             flash,
             splash,
@@ -353,6 +410,7 @@ impl Pal5StartMenuDirector {
             music_gallery,
             save_slots: RefCell::new(Vec::new()),
             new_game: Cell::new(false),
+            new_game_fade: Cell::new(None),
         }
     }
 
@@ -443,6 +501,58 @@ impl Pal5StartMenuDirector {
         ui.image_batch(&kinds, &textures, &commands);
     }
 
+    fn draw_prequel_flash(
+        &self,
+        ui: &ComRc<IUiHost>,
+        scale: f32,
+        timeline: &FlashTimeline,
+        elapsed: f32,
+    ) {
+        let center_x = ui.display_size_x() as f32 * 0.5;
+        let center_y = ui.display_size_y() as f32 * 0.5;
+        let x = |v| center_x + v * scale;
+        let y = |v| center_y + v * scale;
+        let sprite = |id: u32| {
+            id.checked_sub(1)
+                .and_then(|id| self.sprites.get(&id))?
+                .first()
+        };
+        for (track, frame, threshold) in timeline.sample_prequel(elapsed) {
+            let Some(source) = sprite(track.sprite_id) else {
+                continue;
+            };
+            let blend = if let Some(id) = track.mask_id {
+                let Some(mask) = sprite(id) else {
+                    continue;
+                };
+                OverlayBlend::Dissolve {
+                    threshold,
+                    mask: Some(OverlayMask {
+                        texture: mask.texture_com_id,
+                        uv: [mask.u0, mask.v0, mask.u1, mask.v1],
+                    }),
+                }
+            } else if track.cutout {
+                OverlayBlend::Dissolve {
+                    threshold,
+                    mask: None,
+                }
+            } else if track.additive {
+                OverlayBlend::Additive
+            } else {
+                OverlayBlend::Alpha
+            };
+            draw_overlay_image(
+                source.texture_com_id,
+                [x(frame.x0), y(frame.y0), x(frame.x1), y(frame.y1)],
+                [source.u0, source.v0, source.u1, source.v1],
+                [1.0, 1.0, 1.0, frame.alpha],
+                frame.rotation,
+                blend,
+            );
+        }
+    }
+
     fn render_menu(&self, ui: &ComRc<IUiHost>, delta_sec: f32) {
         let (layout, scale, offset_x, offset_y) = self.transform(ui);
         let previous = self.intro_elapsed.get();
@@ -468,13 +578,14 @@ impl Pal5StartMenuDirector {
             self.audio.play_music(self.theme_music());
         }
         let mut elapsed = previous.map_or(0.0, |time| time + delta_sec.max(0.0));
-        let animated_intro = self.flash.is_some() && self.game != GameType::PAL5Q;
-        let skipped = !starting_splash
-            && animated_intro
-            && elapsed < MENU_READY_SEC
+        let reveal = self.flash.as_ref().map_or(0.0, FlashTimeline::scene_reveal);
+        let ready = self.flash.as_ref().map_or(0.0, FlashTimeline::menu_ready);
+        let skipped = self.game != GameType::PAL5Q
+            && !starting_splash
+            && elapsed < ready
             && self.skip_intro_requested(ui);
         if skipped {
-            elapsed = MENU_READY_SEC;
+            elapsed = ready;
         }
         self.intro_elapsed.set(Some(elapsed));
         if let MenuScreen::Panel(kind) = self.screen.get() {
@@ -499,13 +610,13 @@ impl Pal5StartMenuDirector {
             self.screen.set(MenuScreen::Root);
         }
         if let Some(flash) = &self.flash {
-            if animated_intro {
-                self.draw_flash(ui, scale, flash.sample(elapsed));
-                if elapsed < SCENE_REVEAL_SEC || skipped {
-                    return;
-                }
+            if self.game == GameType::PAL5Q {
+                self.draw_prequel_flash(ui, scale, flash, elapsed);
             } else {
-                self.draw_flash(ui, scale, flash.settled_logo());
+                self.draw_flash(ui, scale, flash.sample(elapsed));
+            }
+            if elapsed < reveal || skipped {
+                return;
             }
         } else if let Some(logo) = &self.logo {
             let width = 1024.0 * scale;
@@ -529,7 +640,7 @@ impl Pal5StartMenuDirector {
         }
         let mouse_x = ui.mouse_pos_x();
         let mouse_y = ui.mouse_pos_y();
-        let menu_ready = !animated_intro || elapsed >= MENU_READY_SEC;
+        let menu_ready = elapsed >= ready && self.new_game_fade.get().is_none();
         let clicked = ui.mouse_clicked(0);
         let mouse_down = ui.mouse_down(0);
         let input = self.input.borrow();
@@ -574,13 +685,9 @@ impl Pal5StartMenuDirector {
                 menu_ready && self.keyboard_focus.get() && self.focused_button.get() == index;
             let runtime = &mut runtimes[index];
             runtime.advance(hovered || focused, delta_sec);
-            let (alpha, reveal_scale) = self
-                .flash
-                .as_ref()
-                .filter(|_| animated_intro)
-                .map_or((1.0, 1.0), |flash| {
-                    flash.button_reveal(index, layout.buttons.len() == 7, elapsed)
-                });
+            let (alpha, reveal_scale) = self.flash.as_ref().map_or((1.0, 1.0), |flash| {
+                flash.button_reveal(index, layout.buttons.len() == 7, elapsed)
+            });
             let pressed = (hovered && mouse_down) || (focused && keyboard_confirm);
             if alpha > 0.0
                 && let Some(frame) =
@@ -592,21 +699,35 @@ impl Pal5StartMenuDirector {
                     .map_or([0.5; 2], |mask| mask.center);
                 let x = rect.x + rect.width * center[0] * (1.0 - reveal_scale);
                 let y = rect.y + rect.height * center[1] * (1.0 - reveal_scale);
-                ui.image_rect_tinted(
-                    frame.texture_com_id,
-                    x,
-                    y,
-                    x + rect.width * reveal_scale,
-                    y + rect.height * reveal_scale,
-                    frame.u0,
-                    frame.v0,
-                    frame.u1,
-                    frame.v1,
-                    1.0,
-                    1.0,
-                    1.0,
-                    alpha,
-                );
+                let right = x + rect.width * reveal_scale;
+                let bottom = y + rect.height * reveal_scale;
+                if self.game == GameType::PAL5Q {
+                    // Draw above the logo glow, not in the earlier ImGui pass.
+                    draw_overlay_image(
+                        frame.texture_com_id,
+                        [x, y, right, bottom],
+                        [frame.u0, frame.v0, frame.u1, frame.v1],
+                        [1.0, 1.0, 1.0, alpha],
+                        0.0,
+                        OverlayBlend::Alpha,
+                    );
+                } else {
+                    ui.image_rect_tinted(
+                        frame.texture_com_id,
+                        x,
+                        y,
+                        right,
+                        bottom,
+                        frame.u0,
+                        frame.v0,
+                        frame.u1,
+                        frame.v1,
+                        1.0,
+                        1.0,
+                        1.0,
+                        alpha,
+                    );
+                }
             }
 
             if button.enabled && hovered && clicked {
@@ -675,7 +796,7 @@ impl Pal5StartMenuDirector {
 
     fn theme_music(&self) -> u32 {
         if self.game == GameType::PAL5Q {
-            299
+            PREQUEL_TITLE_TRACK
         } else {
             100
         }
@@ -936,20 +1057,33 @@ fn load_assets(
                 continue;
             };
             if let Some(mask) = track.mask_id.and_then(|id| id.checked_sub(1)) {
-                if let (Some(source), Some(mask_pixels)) = (
-                    sprite_pixels(vfs, uvlist, id, &mut decoded),
-                    sprite_pixels(vfs, uvlist, mask, &mut decoded),
-                ) && let Some(frames) = load_dissolve(source, mask_pixels, cache, &mut textures)
-                {
-                    sprites.insert(id, frames);
+                if flash.is_prequel() {
+                    ensure_sprite(
+                        mask,
+                        vfs,
+                        uvlist,
+                        cache,
+                        &mut uploaded,
+                        &mut textures,
+                        &mut sprites,
+                    );
+                } else {
+                    if let (Some(source), Some(mask_pixels)) = (
+                        sprite_pixels(vfs, uvlist, id, &mut decoded),
+                        sprite_pixels(vfs, uvlist, mask, &mut decoded),
+                    ) && let Some(frames) =
+                        load_dissolve(source, mask_pixels, cache, &mut textures)
+                    {
+                        sprites.insert(id, frames);
+                        continue;
+                    }
+                    if let Some(frames) =
+                        load_frame(vfs, uvlist, cache, mask, &mut uploaded, &mut textures)
+                    {
+                        sprites.insert(id, frames);
+                    }
                     continue;
                 }
-                if let Some(frames) =
-                    load_frame(vfs, uvlist, cache, mask, &mut uploaded, &mut textures)
-                {
-                    sprites.insert(id, frames);
-                }
-                continue;
             }
             ensure_sprite(
                 id,
@@ -1060,8 +1194,7 @@ fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant
         synthetic_layout(widescreen)
     });
     if game == GameType::PAL5Q {
-        // The shipped title DLC control overlaps New Game and references
-        // unrelated UV entries. Its native visibility rules are unverified.
+        // Pal5QDLC.ini directs players to the in-game DLC button, not the title menu.
         menu.buttons
             .retain(|button| button.action != MenuAction::Dlc);
         menu.panels.retain(|panel| panel.kind != PanelKind::Dlc);
@@ -1070,7 +1203,29 @@ fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant
             .map_err(anyhow::Error::from)
             .and_then(|bytes| layout::parse_music_panel(&bytes))
         {
-            Ok(panel) => menu.panels.push(panel),
+            Ok(panel) => {
+                menu.panels.push(panel);
+                let music = menu
+                    .buttons
+                    .iter()
+                    .position(|button| button.action == MenuAction::Music);
+                let history = menu
+                    .buttons
+                    .iter()
+                    .position(|button| button.action == MenuAction::History);
+                if let (Some(music), Some(history)) = (music, history) {
+                    // The 1280 XML reverses these slots relative to the retail
+                    // menu and the 1440 XML. Keep navigation in visual order.
+                    if menu.buttons[music].rect.x > menu.buttons[history].rect.x {
+                        let x = menu.buttons[music].rect.x;
+                        menu.buttons[music].rect.x = menu.buttons[history].rect.x;
+                        menu.buttons[history].rect.x = x;
+                    }
+                    if music > history {
+                        menu.buttons.swap(music, history);
+                    }
+                }
+            }
             Err(error) => {
                 log::warn!(
                     "PAL5Q start menu: {} unavailable: {error}",
@@ -1141,11 +1296,50 @@ impl IDirectorImpl for Pal5StartMenuDirector {
     fn activate(&self) {
         log::info!("PAL5 start menu activated");
         self.scene_frame_started.set(false);
+        if self.harbor_return && !self.scene_pushed.get() {
+            if let Some(title) = self.title_scene.borrow().as_ref() {
+                self.scene_manager.push_scene(title.scene.clone());
+                self.scene_pushed.set(true);
+            }
+        }
     }
 
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        let new_game = self.new_game.replace(false);
+        if self.game == GameType::PAL5Q && new_game {
+            self.new_game_fade.set(Some(0.0));
+            self.audio.stop_latest_wave();
+        } else if let Some(elapsed) = self.new_game_fade.get() {
+            let elapsed = elapsed + delta_sec.max(0.0);
+            self.new_game_fade.set(Some(elapsed));
+            self.audio.set_music_gain(1.0 - elapsed.min(1.0));
+            if elapsed >= super::PREQUEL_TITLE_FADE_WAIT {
+                return Some(ComRc::<IDirector>::from_object(
+                    Pal5TransitionDirector::new(
+                        self.app.clone(),
+                        &self.asset_path,
+                        self.game,
+                        TransitionAction::PrequelNewGame,
+                        self.texture_cache.clone(),
+                    ),
+                ));
+            }
+        }
         // The first update's delta includes asset loading, not visible animation time.
-        if self.intro_elapsed.get().is_some() && self.scene_frame_started.replace(true) {
+        let intro_elapsed = self.intro_elapsed.get();
+        let scene_ready = intro_elapsed.is_some_and(|elapsed| {
+            self.game != GameType::PAL5Q
+                || elapsed >= self.flash.as_ref().map_or(0.0, FlashTimeline::scene_reveal)
+        });
+        if self.game == GameType::PAL5Q
+            && intro_elapsed.is_some_and(|elapsed| elapsed > 0.0)
+            && self.new_game_fade.get().is_none()
+        {
+            if let Some(title_scene) = self.title_scene.borrow_mut().as_mut() {
+                title_scene.update_harbor(delta_sec);
+            }
+        }
+        if scene_ready && self.scene_frame_started.replace(true) {
             if let Some(title_scene) = self.title_scene.borrow_mut().as_mut() {
                 if !self.scene_pushed.get() {
                     log::debug!(
@@ -1155,6 +1349,10 @@ impl IDirectorImpl for Pal5StartMenuDirector {
                     self.scene_pushed.set(true);
                 }
                 title_scene.update(delta_sec);
+                if self.game == GameType::PAL5Q {
+                    let renderer = self.app.engine().borrow().rendering_engine();
+                    title_scene.update_camera_effects(delta_sec, &mut *renderer.borrow_mut());
+                }
             }
         }
         if let Some(slot) = self.pending_load_slot.take() {
@@ -1163,6 +1361,7 @@ impl IDirectorImpl for Pal5StartMenuDirector {
                 &self.asset_path,
                 self.game,
                 TransitionAction::LoadSlot(slot),
+                self.texture_cache.clone(),
             );
             return Some(ComRc::<IDirector>::from_object(transition));
         }
@@ -1172,10 +1371,11 @@ impl IDirectorImpl for Pal5StartMenuDirector {
                 &self.asset_path,
                 self.game,
                 TransitionAction::Dlc(script, self.audio.take_music()),
+                self.texture_cache.clone(),
             );
             return Some(ComRc::<IDirector>::from_object(transition));
         }
-        if !self.new_game.replace(false) {
+        if !new_game || self.game == GameType::PAL5Q {
             return None;
         }
         let transition = Pal5TransitionDirector::new(
@@ -1183,6 +1383,7 @@ impl IDirectorImpl for Pal5StartMenuDirector {
             &self.asset_path,
             self.game,
             TransitionAction::NewGame(self.audio.take_music()),
+            self.texture_cache.clone(),
         );
         Some(ComRc::<IDirector>::from_object(transition))
     }
@@ -1201,7 +1402,12 @@ impl IDirectorImpl for Pal5StartMenuDirector {
 
 impl IUiLayerImpl for Pal5StartMenuDirector {
     fn render(&self, ui: ComRc<IUiHost>, delta_sec: f32) {
-        self.audio.update();
+        self.audio.update(
+            self.intro_elapsed
+                .get()
+                .filter(|_| self.new_game_fade.get().is_none())
+                .map(|_| delta_sec),
+        );
         if self.video_player.borrow().get_state() == VideoStreamState::Playing {
             let input = self.input.borrow();
             if input.get_key_state(Key::Space).pressed()
@@ -1237,6 +1443,32 @@ impl IUiLayerImpl for Pal5StartMenuDirector {
         ui.begin_window_fullscreen("##pal5_start_menu", 128);
         self.render_menu(&ui, delta_sec);
         ui.end_window_fullscreen();
+        if let Some(elapsed) = self.new_game_fade.get() {
+            let alpha = elapsed.min(1.0);
+            if let Some(texture) = self.fade_overlay {
+                // Queue after the logo overlays, which Vulkan draws after ImGui.
+                draw_overlay_image(
+                    texture,
+                    [
+                        -1.0,
+                        -1.0,
+                        ui.display_size_x() as f32 + 1.0,
+                        ui.display_size_y() as f32 + 1.0,
+                    ],
+                    [0.0, 0.0, 1.0, 1.0],
+                    [1.0, 1.0, 1.0, alpha],
+                    0.0,
+                    OverlayBlend::Alpha,
+                );
+            } else {
+                let frame = self.ui.ui();
+                frame
+                    .get_foreground_draw_list()
+                    .add_rect([0.0, 0.0], frame.io().display_size, [0.0, 0.0, 0.0, alpha])
+                    .filled(true)
+                    .build();
+            }
+        }
         self.ui.ui().set_mouse_cursor(None);
     }
 }
@@ -1247,7 +1479,7 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
     let widescreen = load_layout(vfs, layout::LayoutVariant::Widescreen.path()).unwrap();
     let uvlist = UvListFile::read(&vfs.read_to_end("/Config/uvlist.tb").unwrap()).unwrap();
     let flash = FlashTimeline::load(vfs, GameType::PAL5).unwrap();
-    let splash = StartupSplash::load(vfs).unwrap();
+    let splash = StartupSplash::load(vfs, GameType::PAL5).unwrap();
     let cache = Rc::new(RefCell::new(ImguiTextureCache::new(factory)));
     let dlc = panels::load_dlc(vfs);
     let (logo, sprites, _textures, masks) = load_assets(
@@ -1288,6 +1520,586 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL; opens an owned window"]
+    fn installed_prequel_logo_flash_hands_off_to_the_harbor() {
+        use radiance::application::Application;
+        use radiance::comdef::{IEntityExt, ISceneExt};
+        use radiance::rendering::{RenderingEngineOptions, SceneScaleMode};
+
+        let root = std::env::var("PAL5Q_ASSET_PATH").expect("PAL5Q_ASSET_PATH");
+        let options = if std::env::var_os("PAL5_TITLE_LOGICAL").is_some() {
+            RenderingEngineOptions {
+                scene_scale_mode: SceneScaleMode::Logical,
+                logical_extent: Some((1280, 960)),
+            }
+        } else {
+            RenderingEngineOptions::default()
+        };
+        let app = ComRc::<IApplication>::from_object(Application::with_options(options));
+        let callback_app = app.clone();
+        app.add_engine_ready_callback(Box::new(move || {
+            let app = callback_app;
+            let cache = radiance_scripting::install_imgui_ui_renderer(&app);
+            let engine = app.engine();
+            let engine = engine.borrow();
+            let manager = engine.scene_manager();
+            let director = ComRc::<IDirector>::from_object(Pal5StartMenuDirector::new(
+                app.clone(),
+                &root,
+                GameType::PAL5Q,
+                Some(cache),
+            ));
+            manager.set_director(director.clone());
+            let title = director.inner::<Pal5StartMenuDirector>();
+            assert!(
+                title.splash.is_some(),
+                "all five startup sprites must upload"
+            );
+            {
+                use radiance::comdef::IArmatureComponent;
+                use radiance::components::mesh::skinned_mesh::ArmatureComponent;
+
+                let scene = title.title_scene.borrow().as_ref().unwrap().scene.clone();
+                if std::env::var_os("PAL5_TITLE_BLOOM").is_some() {
+                    let mut lighting = scene.lighting().clone();
+                    lighting.bloom = Some(radiance::scene::Bloom::new([1.0; 3], [0.0; 3], 1));
+                    scene.set_lighting(lighting);
+                }
+                let ship = scene
+                    .entities()
+                    .into_iter()
+                    .find(|entity| {
+                        let p = entity.transform().borrow().position();
+                        [p.x, p.y, p.z] == [7180., -40., 4245.]
+                    })
+                    .expect("ship 527 at its authored mooring");
+                let armature = ship
+                    .get_component(IArmatureComponent::uuid())
+                    .unwrap()
+                    .query_interface::<IArmatureComponent>()
+                    .unwrap();
+                title.intro_elapsed.set(Some(0.0));
+                assert!(title.update(32.0).is_none());
+                assert!(
+                    armature.inner::<ArmatureComponent>().animation_looping(),
+                    "the title's startup delta must not start the sailing clip"
+                );
+            }
+            let capture_dir = std::env::var_os("PAL5_TITLE_CAPTURE_DIR");
+            if radiance::perf::enabled() {
+                let frames = std::env::var("PAL5_TITLE_PROFILE_FRAMES")
+                    .ok()
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .filter(|&value| value != 0)
+                    .unwrap_or(60);
+                for _ in 0..10 {
+                    title.intro_elapsed.set(Some(21.1));
+                    engine.update(1.0 / 60.0);
+                }
+                let before = std::time::Instant::now();
+                for _ in 0..frames {
+                    engine.update(1.0 / 60.0);
+                }
+                eprintln!(
+                    "PAL5Q harbor frame avg ({frames} frames): {:.2?}",
+                    before.elapsed() / frames
+                );
+                for (name, value) in radiance::perf::snapshot() {
+                    eprintln!("{name}: {}", value.format_value());
+                }
+                if std::env::var_os("PAL5_TITLE_EXPECT_SNAPSHOT").is_some() {
+                    let metrics = radiance::perf::snapshot();
+                    assert!(metrics.iter().any(|(name, value)| {
+                        *name == "vulkan.harbor_refraction_snapshot"
+                            && matches!(value, radiance::perf::MetricSnapshot::Counter { total, .. } if *total >= u64::from(frames))
+                    }), "the harbor must use the active-camera snapshot");
+                    assert!(
+                        !metrics.iter().any(|(name, _)| *name == "vulkan.harbor_refraction_replay"),
+                        "supported harbor targets must not replay pre-water geometry"
+                    );
+                }
+            }
+            for time in [11.3, 15.9, 16.75, 18.3, 19.45, 20.2, 20.5, 21.1] {
+                title.intro_elapsed.set(Some(time - 1.0 / 60.0));
+                engine.update(1.0 / 60.0);
+                let frame = engine
+                    .rendering_engine()
+                    .borrow_mut()
+                    .capture_last_frame()
+                    .expect("presented PAL5Q title frame");
+                if let Some(directory) = &capture_dir {
+                    image::save_buffer(
+                        std::path::Path::new(&directory)
+                            .join(format!("prequel-title-{time:.2}.png")),
+                        &frame.rgba,
+                        frame.width,
+                        frame.height,
+                        image::ColorType::Rgba8,
+                    )
+                    .unwrap();
+                }
+                let area = (frame.width * frame.height) as usize;
+                let pixels = frame.rgba.chunks_exact(4);
+                match time {
+                    11.3 => {
+                        // The lettering is the saturated purple region over the crystal and matte.
+                        let purple = pixels
+                            .filter(|p| p[1] < 55 && p[0].min(p[2]) > p[1] + 30)
+                            .count();
+                        assert!(purple > area / 150, "the opening lettering is obscured");
+                    }
+                    15.9 => {
+                        let white = pixels.filter(|p| p[..3].iter().all(|&c| c > 230)).count();
+                        assert!(white > area * 9 / 10, "missing the full-screen flash");
+                    }
+                    20.5 => {
+                        let colored = pixels
+                            .skip((frame.height * 2 / 3 * frame.width) as usize)
+                            .filter(|p| p[0].abs_diff(p[2]) > 25)
+                            .count();
+                        assert!(colored > area / 12, "the settled harbor is obscured");
+                    }
+                    21.1 => {
+                        let (width, height) = (frame.width as f32, frame.height as f32);
+                        let layout = title.layout_for_display(width, height);
+                        let scale = (width / layout.width).min(height / layout.height);
+                        let button = layout
+                            .buttons
+                            .iter()
+                            .find(|button| button.action == MenuAction::NewGame)
+                            .unwrap();
+                        let center = title.button_masks[&button.pictures.normal].center;
+                        let rect = button.rect.scaled(
+                            scale,
+                            (width - layout.width * scale) * 0.5,
+                            (height - layout.height * scale) * 0.5,
+                        );
+                        let x = (rect.x + rect.width * center[0]) as usize;
+                        let y = (rect.y + rect.height * center[1]) as usize;
+                        let radius = (14.0 * scale).ceil() as usize;
+                        let dark = (y - radius..y + radius)
+                            .flat_map(|row| {
+                                let start = (row * frame.width as usize + x - radius) * 4;
+                                frame.rgba[start..start + radius * 8].chunks_exact(4)
+                            })
+                            .filter(|p| p[..3].iter().all(|&c| c < 25))
+                            .count();
+                        assert!(
+                            dark > radius * radius,
+                            "logo glow washed out the New Game button plate ({dark} dark pixels)"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            let harbor = title.title_scene.borrow().as_ref().unwrap().scene.clone();
+            let water = harbor
+                .entities()
+                .into_iter()
+                .find(|entity| entity.name() == "PAL5_WATER_0_132")
+                .expect("authored harbor water");
+            {
+                use radiance::components::mesh::StaticMeshComponent;
+                use radiance::rendering::{AddressMode, DepthMode, FilterMode, VertexComponents};
+
+                let mesh = water
+                    .get_component(radiance::comdef::IStaticMeshComponent::uuid())
+                    .unwrap()
+                    .query_interface::<radiance::comdef::IStaticMeshComponent>()
+                    .unwrap();
+                let geometry = mesh.inner::<StaticMeshComponent>().get_geometries();
+                assert_eq!(geometry.len(), 1);
+                assert_eq!(geometry[0].indices.len(), 15_000);
+                assert_eq!(geometry[0].material.depth(), DepthMode::TestOnlyLessEqual);
+                let [wave, mask] = geometry[0].material.samplers() else {
+                    panic!("expected the harbor wave and mask samplers");
+                };
+                assert_eq!([wave.address_u, wave.address_v], [AddressMode::Repeat; 2]);
+                assert_eq!([mask.address_u, mask.address_v], [AddressMode::Clamp; 2]);
+                for sampler in [wave, mask] {
+                    assert_eq!(
+                        [sampler.min_filter, sampler.mag_filter],
+                        [FilterMode::Linear; 2]
+                    );
+                    assert!(!sampler.anisotropy);
+                }
+                let vertices = &geometry[0].vertices;
+                assert_eq!(vertices.count(), 2_601);
+                let first = vertices.position(0).unwrap();
+                assert_eq!([first.x, first.y, first.z], [-10125., 0., 8100.]);
+                let color = vertices
+                    .layout()
+                    .get_offset(VertexComponents::DIFFUSE_ARGB)
+                    .unwrap();
+                let stride = vertices.data().len() / vertices.count();
+                assert!(
+                    vertices
+                        .data()
+                        .chunks_exact(stride)
+                        .all(|v| v[color + 3] == 127)
+                );
+            }
+            let loader = shared::openpal5::asset_loader::AssetLoader::new(
+                title.component_factory.clone(),
+                title.vfs.clone(),
+                GameType::PAL5Q,
+            );
+            let env = loader.load_map_env("jiemian").unwrap();
+            let fallback =
+                shared::openpal5::water::build_water_entities(&loader, &env.waters, false);
+            assert_eq!(fallback.len(), 1);
+            let capture_water = || {
+                engine.update(0.0);
+                engine
+                    .rendering_engine()
+                    .borrow_mut()
+                    .capture_last_frame()
+                    .unwrap()
+            };
+            {
+                use radiance::comdef::{IComponent, IStaticMeshComponent};
+                use radiance::components::mesh::StaticMeshComponent;
+                use radiance::rendering::{MaterialDef, TextureStore};
+
+                let component = water.get_component(IStaticMeshComponent::uuid()).unwrap();
+                let mesh = component.query_interface::<IStaticMeshComponent>().unwrap();
+                let mesh = mesh.inner::<StaticMeshComponent>();
+                let original = mesh.get_geometries()[0].material.clone();
+                let capture = |material| {
+                    mesh.replace_material(0, material);
+                    component
+                        .query_interface::<IComponent>()
+                        .unwrap()
+                        .on_loading();
+                    capture_water()
+                };
+                // Isolate the actual glint contribution from the reflected scenery.
+                let mut params = *original.params();
+                params.uv_scale[1] = 0.0;
+                let with = capture(original.clone().with_params(params));
+                params.tint[..3].fill(0.0);
+                params.emissive[..3].fill(0.0);
+                let without = capture(original.clone().with_params(params));
+
+                // Flat waves give every visible water pixel the same crest, at quarter coverage.
+                let solid = |name, rgba| {
+                    TextureStore::get_or_update_raw(name, || {
+                        Some(image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba)))
+                    })
+                };
+                let textures = vec![
+                    solid("title-test-flat-water", [128, 128, 255, 255]),
+                    solid("title-test-quarter-mask", [64, 0, 0, 255]),
+                ];
+                let capture_crest = |intensity| {
+                    let mut params = params;
+                    params.tint[..3].fill(intensity);
+                    params.ambient[..3].fill(1.0);
+                    capture(
+                        MaterialDef::builder(original.program())
+                            .textures_with_samplers(textures.clone(), original.samplers().to_vec())
+                            .blend(original.blend())
+                            .depth(original.depth())
+                            .cull(original.cull())
+                            .params(params)
+                            .build(),
+                    )
+                };
+                let flat = capture_crest(0.0);
+                let bright = capture_crest(4.0);
+                let brighter = capture_crest(8.0);
+                mesh.replace_material(0, original);
+                component
+                    .query_interface::<IComponent>()
+                    .unwrap()
+                    .on_loading();
+
+                assert_eq!((with.width, with.height), (without.width, without.height));
+                let start = (with.width * (with.height * 2 / 3) * 4) as usize;
+                let highlights = with.rgba[start..]
+                    .chunks_exact(4)
+                    .zip(without.rgba[start..].chunks_exact(4))
+                    .filter(|(on, off)| on[0] > off[0].saturating_add(16))
+                    .count();
+                assert!(
+                    highlights > (with.width * with.height) as usize / 1000,
+                    "the harbor water lost its glints: {highlights} brightened pixels"
+                );
+                let responsive = flat.rgba[start..]
+                    .chunks_exact(4)
+                    .zip(bright.rgba[start..].chunks_exact(4))
+                    .zip(brighter.rgba[start..].chunks_exact(4))
+                    .filter(|&((base, bright), brighter)| {
+                        bright[0] > base[0].saturating_add(12)
+                            && bright[0].abs_diff(brighter[0]) <= 2
+                    })
+                    .count();
+                assert!(
+                    responsive > (with.width * with.height) as usize / 100,
+                    "the crest must saturate before applying coverage: {responsive} pixels"
+                );
+            }
+            let profile_water = |label| {
+                if radiance::perf::enabled() {
+                    for _ in 0..5 {
+                        engine.update(0.0);
+                    }
+                    let start = std::time::Instant::now();
+                    for _ in 0..30 {
+                        engine.update(0.0);
+                    }
+                    eprintln!(
+                        "PAL5Q harbor water {label}: {:.2?}/frame",
+                        start.elapsed() / 30
+                    );
+                }
+            };
+            let dual = capture_water();
+            profile_water("dual");
+            water.set_visible(false);
+            harbor.add_entity(fallback[0].clone());
+            let single = capture_water();
+            profile_water("single");
+            fallback[0].set_visible(false);
+            water.set_visible(true);
+            assert_eq!((dual.width, dual.height), (single.width, single.height));
+            let region_start = (dual.width * (dual.height * 2 / 3) * 4) as usize;
+            let changed_water_pixels = dual.rgba[region_start..]
+                .chunks_exact(4)
+                .zip(single.rgba[region_start..].chunks_exact(4))
+                .filter(|(dual, single)| {
+                    dual[..3]
+                        .iter()
+                        .zip(single.iter())
+                        .any(|(&a, &b)| a.abs_diff(b) > 16)
+                })
+                .count();
+            assert!(
+                changed_water_pixels > (dual.width * dual.height) as usize / 250,
+                "the two-input water path did not change the rendered harbor"
+            );
+            let sky_end = (dual.width * (dual.height / 4) * 4) as usize;
+            assert_eq!(dual.rgba[..sky_end], single.rgba[..sky_end]);
+            if let Some(directory) = &capture_dir {
+                for (label, frame) in [("dual", dual), ("single", single)] {
+                    image::save_buffer(
+                        std::path::Path::new(directory).join(format!("harbor-water-{label}.png")),
+                        &frame.rgba,
+                        frame.width,
+                        frame.height,
+                        image::ColorType::Rgba8,
+                    )
+                    .unwrap();
+                }
+            }
+            let active = harbor.lighting().clone();
+            if active.light_scatter.is_some() {
+                let mut disabled = active.clone();
+                disabled.light_scatter = None;
+                let capture = || {
+                    engine.update(0.0);
+                    engine
+                        .rendering_engine()
+                        .borrow_mut()
+                        .capture_last_frame()
+                        .unwrap()
+                };
+                harbor.set_lighting(disabled);
+                let without = capture();
+                harbor.set_lighting(active);
+                let with = capture();
+                assert_eq!((with.width, with.height), (without.width, without.height));
+                let sky_bytes = (with.width * with.height / 8 * 4) as usize;
+                let brightened = with.rgba[..sky_bytes]
+                    .chunks_exact(4)
+                    .zip(without.rgba[..sky_bytes].chunks_exact(4))
+                    .filter(|(on, off)| on[2] > off[2].saturating_add(5))
+                    .count();
+                assert!(
+                    brightened > sky_bytes / 40,
+                    "scattering did not brighten the harbor sky"
+                );
+                if let Some(directory) = &capture_dir {
+                    for (label, frame) in [("off", without), ("on", with)] {
+                        image::save_buffer(
+                            std::path::Path::new(directory)
+                                .join(format!("harbor-scatter-{label}.png")),
+                            &frame.rgba,
+                            frame.width,
+                            frame.height,
+                            image::ColorType::Rgba8,
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            title.activate_action(MenuAction::NewGame, 0);
+            engine.update(0.0);
+            engine.update(0.5);
+            engine.update(0.0);
+            assert!(
+                title.scene_pushed.get(),
+                "the harbor must remain during the fade"
+            );
+            let capture = || {
+                engine
+                    .rendering_engine()
+                    .borrow_mut()
+                    .capture_last_frame()
+                    .unwrap()
+            };
+            let mid_fade = capture();
+            assert!(
+                mid_fade.rgba.chunks_exact(4).any(|pixel| pixel[2] > 45),
+                "the title cut to black instead of fading"
+            );
+            engine.update(0.5);
+            engine.update(0.0);
+            let black = capture();
+            assert_eq!(title.new_game_fade.get(), Some(1.0));
+            assert!(
+                black.rgba.chunks_exact(4).all(|pixel| pixel[..3] == [0; 3]),
+                "the title did not finish fading after one second"
+            );
+            engine.update(0.75);
+            assert!(
+                title.scene_pushed.get(),
+                "the harbor was closed before the authored wait"
+            );
+            engine.update(0.25);
+            assert!(
+                !title.scene_pushed.get(),
+                "the harbor did not close after the authored wait"
+            );
+            for _ in 0..4 {
+                engine.update(0.0);
+            }
+            let picker = capture();
+            assert!(
+                picker
+                    .rgba
+                    .chunks_exact(4)
+                    .filter(|pixel| pixel[1] > 80)
+                    .count()
+                    > 5_000,
+                "the difficulty picker did not appear after the title fade"
+            );
+            engine
+                .ui_manager()
+                .update(1.0 / 60.0, |_| manager.unset_director());
+            app.request_exit();
+        }));
+        app.initialize();
+        app.run();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL; opens an owned window"]
+    fn installed_prequel_story_restart_starts_fresh_harbor_title() {
+        use super::super::profile;
+        use radiance::application::Application;
+        use radiance::comdef::{IEntityExt, ISceneExt};
+        use radiance::scene::ISceneManagerExt;
+
+        let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+        let app = ComRc::<IApplication>::from_object(Application::new());
+        let callback_app = app.clone();
+        app.add_engine_ready_callback(Box::new(move || {
+            let app = callback_app;
+            let profile_dir = std::env::temp_dir().join(format!(
+                "yaobow-pal5q-ending-test-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&profile_dir).unwrap();
+            profile::TEST_PROFILE_DIR.set(Some(profile_dir.clone()));
+
+            let cache = radiance_scripting::install_imgui_ui_renderer(&app);
+            let story = super::super::create_story_director_with_slot(
+                app.clone(),
+                &root,
+                GameType::PAL5Q,
+                #[cfg(feature = "agent")]
+                None,
+                None,
+                None,
+                None,
+                false,
+                Some(cache.clone()),
+            )
+            .expect("installed Prequel story");
+            let track_ids = [170, 223, 224, 221, 222];
+            let music_calls = track_ids
+                .iter()
+                .map(|id| format!("global.PlayMusic({id}, 0);"))
+                .collect::<String>();
+            let ending = format!(
+                "function Ending() global.SetGameCycle(global.GetGameCycle() + 1); \
+                 {music_calls} global.PlayMusic(-1, 0); global.Restart(); global.Wait(10) end"
+            );
+            story
+                .inner::<super::super::Pal5StoryDirector>()
+                .set_test_entry(ending.as_bytes(), "Ending")
+                .unwrap();
+            let engine = app.engine();
+            let engine = engine.borrow();
+            let manager = engine.scene_manager();
+            manager.set_director(story);
+            manager.push_scene(radiance::scene::CoreScene::create());
+            assert_eq!(manager.scenes().len(), 2);
+
+            engine.update(1.0 / 60.0);
+            let director = manager.director().expect("title successor");
+            assert!(
+                director
+                    .query_interface::<crate::comdef::IPal5StoryDirector>()
+                    .is_none()
+            );
+            let title = director.inner::<Pal5StartMenuDirector>();
+            assert!(title.scene_pushed.get());
+            assert_eq!(manager.scenes().len(), 1);
+            assert_eq!(profile::game_cycle(GameType::PAL5Q), 2);
+            assert!(
+                !manager.scene().unwrap().entities().iter().any(|entity| {
+                    let position = entity.transform().borrow().position();
+                    [position.x, position.z] == [7906., 3595.]
+                }),
+                "the restarted harbor must not stage the first-cycle greeter"
+            );
+            assert!(title.splash.is_none());
+            assert!(title.intro_elapsed.get().is_none());
+            assert!(Rc::ptr_eq(title.texture_cache.as_ref().unwrap(), &cache));
+            let flash = title.flash.as_ref().expect("authored effect 944");
+            assert_eq!(flash.scene_reveal(), 0.0);
+            assert!(flash.menu_ready() > 0.0);
+            assert!(flash.tracks.iter().all(|track| title
+                .sprites
+                .contains_key(&(track.sprite_id - 1))));
+
+            engine.update(1.0 / 60.0);
+            assert_eq!(title.intro_elapsed.get(), Some(0.0));
+            assert_eq!(manager.scenes().len(), 1);
+            title.activate_action(MenuAction::Music, 0);
+            assert_eq!(
+                title.music_gallery.as_ref().unwrap().unlocked(),
+                track_ids.into_iter().collect()
+            );
+            engine
+                .ui_manager()
+                .update(1.0 / 60.0, |_| manager.unset_director());
+            assert!(manager.scenes().is_empty());
+            profile::TEST_PROFILE_DIR.set(None);
+            std::fs::remove_file(profile_dir.join("game_cycle.json")).unwrap();
+            std::fs::remove_file(profile_dir.join("soundtrack.json")).unwrap();
+            std::fs::remove_dir(profile_dir).unwrap();
+            app.request_exit();
+        }));
+        app.initialize();
+        app.run();
+    }
+
     #[test]
     #[ignore = "requires PAL5Q_ASSET_PATH with a local PAL5Q installation"]
     fn installed_prequel_menu_uses_its_own_layouts_music_and_logo() {
@@ -1301,13 +2113,22 @@ mod tests {
             layout::LayoutVariant::Widescreen,
         ] {
             let menu = load_game_layout(&vfs, game, variant);
-            assert_eq!(menu.buttons.len(), 7);
-            assert!(
-                !menu
-                    .buttons
+            assert_eq!(
+                menu.buttons
                     .iter()
-                    .any(|button| button.action == MenuAction::Dlc)
+                    .map(|button| button.action)
+                    .collect::<Vec<_>>(),
+                [
+                    MenuAction::NewGame,
+                    MenuAction::LoadGame,
+                    MenuAction::CgReplay,
+                    MenuAction::Music,
+                    MenuAction::History,
+                    MenuAction::Info,
+                    MenuAction::Quit,
+                ]
             );
+            assert!(menu.buttons.windows(2).all(|p| p[0].rect.x < p[1].rect.x));
             let music = menu
                 .buttons
                 .iter()
@@ -1346,7 +2167,60 @@ mod tests {
             }
         }
         let logo = FlashTimeline::load(&vfs, game).unwrap();
-        let (track, frame, _) = logo.settled_logo().next().unwrap();
+        let visible = |time| {
+            logo.sample_prequel(time)
+                .into_iter()
+                .map(|(track, _, _)| track.effect_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(visible(0.0), [27]);
+        assert_eq!(visible(1.0), [27, 271]);
+        assert!(!visible(5.99).contains(&278));
+        assert!(visible(6.0).contains(&278));
+        let threshold = |time, effect| {
+            logo.sample_prequel(time)
+                .into_iter()
+                .find(|(track, _, _)| track.effect_id == effect)
+                .unwrap()
+                .2
+        };
+        assert_eq!(threshold(1.0, 271), 1.0);
+        assert!((0.79..0.83).contains(&threshold(1.4, 271)));
+        assert_eq!(threshold(2.0, 271), 0.0);
+        assert!(threshold(7.5, 280) > 0.49);
+        assert_eq!(threshold(9.2, 280), 0.0);
+        let opening = visible(7.5);
+        let matte = opening.iter().rposition(|&id| id == 279).unwrap();
+        let lettering = opening.iter().position(|&id| id == 280).unwrap();
+        assert!(matte < lettering);
+        assert_eq!(logo.scene_reveal(), 16.0);
+        assert_eq!(logo.menu_ready(), 19.55);
+        let fade_end = 20.9;
+        for index in 0..7 {
+            assert_eq!(logo.button_reveal(index, false, 19.45), (0.0, 1.0));
+            let (alpha, scale) = logo.button_reveal(index, false, 20.2);
+            assert!((alpha - 0.5).abs() < 0.001);
+            assert_eq!(scale, 1.0);
+            assert_eq!(logo.button_reveal(index, false, fade_end), (1.0, 1.0));
+        }
+        assert!(visible(15.9).contains(&30));
+        assert!(!visible(16.0).contains(&27));
+        let settled = logo.sample_prequel(fade_end);
+        assert!(settled.iter().any(|(track, _, _)| track.effect_id == 286));
+        assert!(!settled.iter().any(|(track, _, _)| track.effect_id == 284));
+        assert_eq!(visible(fade_end), [286, 288, 287, 285]);
+        for track in &logo.tracks {
+            for id in std::iter::once(track.sprite_id).chain(track.mask_id) {
+                assert!(
+                    sprite_pixels(&vfs, &uvlist, id - 1, &mut pixels).is_some(),
+                    "missing flash sprite {id}"
+                );
+            }
+        }
+        let (track, frame, _) = settled
+            .into_iter()
+            .find(|(track, _, _)| track.effect_id == 285)
+            .unwrap();
         assert_eq!(track.sprite_id, 10785);
         assert!(frame.alpha > 0.0);
         assert_eq!(

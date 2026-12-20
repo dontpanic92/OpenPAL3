@@ -165,12 +165,16 @@ impl IPal5ServiceImpl for Pal5Service {
         ));
 
         #[cfg(feature = "agent")]
-        super::create_story_director(
+        super::create_story_director_with_slot(
             self.app.clone(),
             asset_path,
             game,
-            #[cfg(feature = "agent")]
             self.agent_bridge.borrow().clone(),
+            None,
+            None,
+            None,
+            false,
+            self.texture_cache.borrow().clone(),
         )
     }
 }

@@ -162,6 +162,25 @@ mod tests {
         mgr.deallocate_buffer(42);
         assert_eq!(mgr.allocate_buffer(), 42);
     }
+
+    #[test]
+    fn harbor_reflection_sky_extends_only_the_depth_range() {
+        let camera = crate::scene::Camera::new_with_params(0.7, 16.0 / 9.0, 10.0, 5_000.0);
+        let world = camera.projection_matrix();
+        let sky = PerFrameUniformBuffer::for_harbor_reflection_sky(
+            &Mat44::new_identity(),
+            world,
+            camera.near_clip(),
+        );
+        for row in [0, 1, 3] {
+            assert_eq!(sky.projection[row], world[row]);
+        }
+        let ndc_depth = |p: &Mat44, eye_z: f32| (p[2][2] * eye_z + p[2][3]) / -eye_z;
+        assert!((ndc_depth(&sky.projection, -10.0) + 1.0).abs() < 1e-6);
+        assert!((ndc_depth(&sky.projection, -50_000.0) - 1.0).abs() < 1e-6);
+        assert!(ndc_depth(&sky.projection, -20_000.0) < 1.0);
+        assert!(ndc_depth(world, -20_000.0) > 1.0);
+    }
 }
 
 #[repr(C)]
@@ -203,7 +222,9 @@ pub struct PerFrameUniformBuffer {
     fog_params: [f32; 4],
     /// Animation clock: `x` = elapsed time in seconds since engine start
     /// (monotonic, wrapped to a large period to keep precision), `y` = PAL3
-    /// emissive factor, `zw` reserved. Appended so the std140 offsets of every
+    /// emissive factor, `z` = harbor reflection mode (1 = finite-depth sky,
+    /// 2 = clip terrain), `w` = terrain clip height when `z` is 2.
+    /// Appended so the std140 offsets of every
     /// pre-existing field — which the lit/terrain/simple shaders declare up
     /// to `fogParams` — are unchanged.
     time_params: [f32; 4],
@@ -217,6 +238,21 @@ pub struct PerFrameUniformBuffer {
 pub const MAX_SCENE_LIGHTS: usize = 16;
 
 impl PerFrameUniformBuffer {
+    pub(super) fn for_harbor_reflection_sky(view: &Mat44, projection: &Mat44, near: f32) -> Self {
+        let far = 50_000.0;
+        let mut projection = *projection;
+        projection[2][2] = -(far + near) / (far - near);
+        projection[2][3] = -2.0 * near * far / (far - near);
+        let mut frame = Self::new(view, &projection);
+        frame.time_params[2] = 1.0;
+        frame
+    }
+
+    pub(super) fn set_harbor_reflection_world_clip(&mut self, water_y: f32) {
+        self.time_params[2] = 2.0;
+        self.time_params[3] = water_y;
+    }
+
     pub fn new(view: &Mat44, projection: &Mat44) -> Self {
         Self {
             view: *view,

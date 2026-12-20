@@ -1,7 +1,8 @@
 //! PAL5 `envinfo.env` per-map atmosphere decoder.
 //!
 //! Each map ships `Map/<map>/envinfo.env`: a GameBox container
-//! (`magic = 0x0001e240`, version 20) like `.mp`/`.nod`, but its body is
+//! (`magic = 0x0001e240`, typically version 20 in PAL5, 21 in PAL5Q)
+//! like `.mp`/`.nod`, but its body is
 //! stored **uncompressed** (the file's packed and unpacked sizes are
 //! always equal). The 12-byte GameBox header is followed by a fixed
 //! lighting/atmosphere header and — on some maps — a variable trailing
@@ -120,7 +121,7 @@ pub struct EnvLensFlare {
 }
 
 /// Per-map animated water plane (`Shader/waterX2.vsh` + `waterX2.psh`)
-/// decoded from `envinfo.env`'s 116-byte water record array.
+/// decoded from the `envinfo.env` water record array.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct EnvWater {
     pub id: u32,
@@ -137,6 +138,16 @@ pub struct EnvWater {
     pub aabb_max: [f32; 3],
     pub aabb_min: [f32; 3],
     pub fresnel_bias: f32,
+    pub prequel: Option<EnvWaterPrequel>,
+}
+
+/// Water material extension in PAL5Q's version-21 records.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct EnvWaterPrequel {
+    pub mesh_id: u32,
+    pub wave_texture: u32,
+    pub coverage_mask: u32,
+    pub specular_color: [f32; 3],
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -252,7 +263,7 @@ impl EnvFile {
         // water-plane array:
         //   u8 has_sun (if 1, 12 bytes: u32 asset_id, u32 distance, f32 scale)
         //   u8 has_flares (if 1, u32 count + count * 28 bytes)
-        //   u32 water_count + water_count * 116-byte EnvWater records
+        //   u32 water_count + water_count * versioned EnvWater records
         let mut sun = None;
         let mut lens_flares = Vec::new();
         let mut waters = Vec::new();
@@ -324,23 +335,25 @@ impl EnvFile {
             }
             let water_count = u32::from_le_bytes(body[off..off + 4].try_into().ok()?) as usize;
             off += 4;
-            let bytes_needed = water_count.checked_mul(116)?;
+            let water_stride = if version == 21 { 140 } else { 116 };
+            let bytes_needed = water_count.checked_mul(water_stride)?;
             if off.checked_add(bytes_needed)? > body.len() {
                 return Some((parsed_sun, parsed_flares, Vec::new(), None));
             }
             let mut out = Vec::with_capacity(water_count);
             for i in 0..water_count {
-                let base = off + i * 116;
-                let wid = u32::from_le_bytes(body[base..base + 4].try_into().ok()?);
+                let base = off + i * water_stride;
+                let word = |offset: usize| {
+                    let o = base + offset;
+                    u32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]])
+                };
+                let wid = word(0);
                 // Guard against the two 4-byte-shifted editor records in `kaifeng`
                 // where a float sits in the `id` slot.
                 if wid > 10_000 {
                     continue;
                 }
-                let wf = |idx: usize| -> f32 {
-                    let o = base + 4 + idx * 4;
-                    f32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]])
-                };
+                let wf = |idx: usize| f32::from_bits(word(4 + idx * 4));
                 out.push(EnvWater {
                     id: wid,
                     water_color: [wf(0), wf(1), wf(2)],
@@ -355,7 +368,13 @@ impl EnvFile {
                     scale: [wf(17), wf(18), wf(19)],
                     aabb_max: [wf(20), wf(21), wf(22)],
                     aabb_min: [wf(23), wf(24), wf(25)],
-                    fresnel_bias: wf(26),
+                    fresnel_bias: if version == 21 { wf(27) } else { wf(26) },
+                    prequel: (version == 21).then(|| EnvWaterPrequel {
+                        mesh_id: word(108),
+                        wave_texture: word(116),
+                        coverage_mask: word(120),
+                        specular_color: [wf(30), wf(31), wf(32)],
+                    }),
                 });
             }
             Some((parsed_sun, parsed_flares, out, Some(off + bytes_needed)))
@@ -677,6 +696,43 @@ mod tests {
         assert!((w.position[1] - 576.61).abs() < 1e-3);
         assert!((w.wave_uv_scale - 5.0).abs() < 1e-6);
         assert!((w.fresnel_bias - 0.2).abs() < 1e-6);
+        assert!(w.prequel.is_none());
+    }
+
+    #[test]
+    fn decodes_multiple_prequel_water_materials() {
+        let mut raw = make_env([0.8; 3], [1.0; 3], 0.0, 45.0, [0; 4], 0.08, 0.82, 28001);
+        raw[4..8].copy_from_slice(&21u32.to_le_bytes());
+        raw.extend_from_slice(&[0, 0, 0]);
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        for (id, wave, mask) in [(132u32, 0u32, 9u32), (133, 3, 4)] {
+            raw.extend_from_slice(&id.to_le_bytes());
+            raw.extend_from_slice(&[0; 104]);
+            raw.extend_from_slice(&29_003u32.to_le_bytes());
+            raw.extend_from_slice(&0.2f32.to_le_bytes());
+            raw.extend_from_slice(&wave.to_le_bytes());
+            raw.extend_from_slice(&mask.to_le_bytes());
+            for value in [3.8f32, 1.6, 1.6] {
+                raw.extend_from_slice(&value.to_le_bytes());
+            }
+            raw.extend_from_slice(&[0; 4]);
+        }
+
+        let env = EnvFile::read(&raw).unwrap();
+        assert_eq!(env.waters.len(), 2);
+        assert_eq!(env.waters[0].fresnel_bias, 0.2);
+        assert_eq!(
+            env.waters[0].prequel,
+            Some(EnvWaterPrequel {
+                mesh_id: 29_003,
+                wave_texture: 0,
+                coverage_mask: 9,
+                specular_color: [3.8, 1.6, 1.6],
+            })
+        );
+        assert_eq!(env.waters[1].id, 133);
+        let second = env.waters[1].prequel.unwrap();
+        assert_eq!((second.wave_texture, second.coverage_mask), (3, 4));
     }
 
     #[test]

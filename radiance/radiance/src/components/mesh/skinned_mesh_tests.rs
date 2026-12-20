@@ -29,10 +29,27 @@ fn skin_matrix_rotates_normals_without_translation() {
     matrix[0][3] = 200.0;
     matrix[1][3] = -50.0;
 
-    let normal = transform_normal(&Vec3::new(1.0, 0.0, 0.0), &matrix);
+    let normal = SkinMatrix::new(matrix).direction(&Vec3::new(1.0, 0.0, 0.0));
     assert!((normal.x - 0.0).abs() < 1e-6);
     assert!((normal.y - 1.0).abs() < 1e-6);
     assert!((normal.z - 0.0).abs() < 1e-6);
+}
+
+#[test]
+fn cached_skin_position_preserves_matrix_divisor_and_zero_fallback() {
+    let mut matrix = Mat44::new_identity();
+    matrix[0] = [2.0, -1.0, 0.5, 10.0];
+    matrix[1][3] = 4.0;
+    let point = Vec3::new(7.0, 3.0, -8.0);
+    for row in [[0.0, 0.0, 0.0, 1.0], [1.0, -2.0, 3.0, 2.0], [0.0; 4]] {
+        matrix[3] = row;
+        let expected = Vec3::crossed_mat(&point, &matrix);
+        let actual = SkinMatrix::new(matrix).position(&point);
+        assert_eq!(
+            [actual.x, actual.y, actual.z],
+            [expected.x, expected.y, expected.z]
+        );
+    }
 }
 
 #[test]

@@ -43,6 +43,11 @@ impl Pal5Scene {
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
         let scene = CoreScene::create();
         let map_lighting = asset_loader.load_map_lighting(scene_name);
+        let use_fog = asset_loader.game != crate::GameType::PAL5Q
+            || map_lighting
+                .as_ref()
+                .and_then(|map| map.use_fog)
+                .unwrap_or(true);
         let far = map_lighting
             .as_ref()
             .map(|map| map.vis_len_scale)
@@ -98,7 +103,7 @@ impl Pal5Scene {
                     .unwrap_or(3600.0);
                 let fog_start = env.fog_param_a * fog_far;
                 let fog_end = env.fog_param_b * fog_far;
-                let fog = if fog_end > fog_start + 1.0 {
+                let fog = if use_fog && fog_end > fog_start + 1.0 {
                     Some(radiance::scene::Fog::new(
                         [env.fog_color[0], env.fog_color[1], env.fog_color[2]],
                         fog_start,
@@ -108,12 +113,13 @@ impl Pal5Scene {
                     None
                 };
 
-                let sun_shadows = asset_loader.sun_shadows_enabled();
+                let sun_shadows = asset_loader.sun_shadows_enabled(scene_name);
                 let mut lighting =
                     radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
                         .with_sun_shadows(sun_shadows);
-                lighting.projected_sun_shadows =
-                    asset_loader.projected_sun_shadows().map(|mut profile| {
+                lighting.projected_sun_shadows = asset_loader
+                    .projected_sun_shadows(scene_name)
+                    .map(|mut profile| {
                         if scene_name.eq_ignore_ascii_case("kuangfengzhai") {
                             // Retail uses a separate 76-degree shadow camera,
                             // preserving the sun's azimuth but not its elevation.
@@ -125,6 +131,13 @@ impl Pal5Scene {
                         profile
                     });
                 lighting.fog = fog;
+                if scene_name.eq_ignore_ascii_case("jiemian")
+                    && asset_loader.light_scatter_enabled()
+                    && let Some(map) = &map_lighting
+                    && map.scatter_exposure > 0.0
+                {
+                    lighting.light_scatter = Some((sun.direction, map.scatter_exposure));
+                }
                 lighting.grass_color = Some(env.grass_color);
                 lighting.grass_shadow_ambient =
                     map_lighting.as_ref().map(|map| map.grass_shadow_ambient);
@@ -187,8 +200,11 @@ impl Pal5Scene {
                 // Animated water planes (`Shader/waterX2.*` + `wavesbump.tga`)
                 // authored in `envinfo.env`.
                 if !env.waters.is_empty() {
-                    let water_entities =
-                        super::water::build_water_entities(asset_loader, &env.waters);
+                    let water_entities = super::water::build_water_entities(
+                        asset_loader,
+                        &env.waters,
+                        scene_name.eq_ignore_ascii_case("jiemian"),
+                    );
                     let count = water_entities.len();
                     for entity in water_entities {
                         scene.add_entity(entity);
@@ -414,6 +430,12 @@ impl Pal5Scene {
         let camera = self.scene.camera();
         if let Some(sun) = &self.sun {
             let offset = sun.update(camera.transform().position());
+            let scatter = self.scene.lighting().light_scatter;
+            if let Some((_, exposure)) = scatter {
+                let mut lighting = self.scene.lighting().clone();
+                lighting.light_scatter = Some((offset, exposure));
+                self.scene.set_lighting(lighting);
+            }
             if let Some(flare) = &mut self.lens_flare {
                 flare.update(&camera, offset, engine);
             }

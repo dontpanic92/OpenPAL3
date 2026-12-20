@@ -39,6 +39,7 @@ fn main() {
             build_vulkan_shader("shadow_depth_cutout.vert");
             build_vulkan_shader("shadow_depth_cutout.frag");
             build_vulkan_shader("bloom.vert");
+            build_vulkan_shader("light_scatter.frag");
             build_vulkan_shader("bloom_bright.frag");
             build_vulkan_shader("bloom_blur.frag");
             build_vulkan_shader("bloom_composite.frag");
