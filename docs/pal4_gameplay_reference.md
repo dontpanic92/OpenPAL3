@@ -11517,6 +11517,15 @@ In both binaries, `giConfigCombatParam` registers `0x005d3410`
 config clears it (`0x00578b33`). An explicit `giConfigCombatParam` is
 therefore distinct from a `giStartCombat` with default parameters.
 
+While Ask is waiting, phase zero uses the adventure scene render path
+even before mode 1 is selected (`0x0058a075..0x0058a093`). The scene
+render submits the field EFT group; the battle renderer takes its
+UI-only branch (`0x005754fc`). The combat-state tick skips both EFT
+updates: the battle phase dispatch falls through for zero, and this
+state ticks UI rather than the adventure scene (`0x0058a0c0`).
+The prompt therefore draws frozen field EFT, not a live adventure
+scene or a pre-rendered battle backdrop.
+
 Automatic entry renders the adventure scene (`0x0058a067..0x0058a0b4`),
 but the combat-state tick at `0x0058a0c0` still calls the battle
 simulation and UI; it does not call the ordinary adventure scene tick.
