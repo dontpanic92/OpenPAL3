@@ -8654,6 +8654,20 @@ Yaobow currently initializes the latch as satisfied when no cast root
 started. The original's deferred root launch and per-target impact
 callbacks remain separate parity work.
 
+Native magic and stunt actions start with the latch set
+(`0x00564fd9`/`0x00565032`/`0x00565083` and
+`0x00569172`/`0x005691f0`/`0x0056923e`). Their animation marker
+handlers lowercase the name, then match the `atk` prefix, not the
+whole name (`0x00558ae0`, `0x0055b570`). The match invokes attach-cast
+and clears the latch while attempting to start the primary effect.
+Emulation of both native branches accepted `atk` and `atk2` and passed
+`attack`, `at`, and `ef1` to the shared marker handler. An attached
+effect's `ATK` can also invoke attach-cast; it is not itself a per-target
+impact. A primary `cbCast` effect's `ATK` uses the area's impact path
+for `hook_area`; otherwise it reads the effect's `cbTarget` pointer
+and impacts only that actor (`0x0055942a..0x00559454`,
+`0x0055beb7..0x0055bedf`).
+
 The stunt vtable also uses `0x00558a40` for completion. Basic attack,
 magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared
 handler at `0x00556170`. `efN` starts an attachment from the event
