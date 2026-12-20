@@ -11555,6 +11555,11 @@ constructor installs `QuickAttack` (`0x008469a0`); the start hook
 creates the physical strike at `0x005645b0..0x0056465b`. If Protect
 returns a substitute, the hook also writes it back to action field
 `+0x2c`, so the continuation reads the same actor as the strike.
+The bare `cbAttackEffect` uses vtable `0x008466e4` and enters the
+physical hit directly (`0x00556f10` → `0x00556f20`). It does not fire
+`ESTT_ON_ATTACK` (14), which is a separate callback in the ordinary
+attack task (`0x008469f4` → `0x00557550`). The post-hit triggers in
+the shared strike still run.
 The continuation (`0x00564670`) checks for battle phases 2–5 before
 selecting the next task. If the actor in `+0x2c` is Dying (state 3,
 `0x005844c0`), it returns `QuickDead` with `EndAction` as its

@@ -2242,14 +2242,17 @@ impl BattleSimulation {
             self.prize_tracker.record(PrizeCategory::PhysicalAtk);
         }
 
-        // `ESTT_ON_ATTACK` (14): skills / active statuses on attacker that fire on attacking
-        // (e.g. `17008` ThunderPoison: -15% HP to self when attacking).
-        self.fire_triggers_for(
-            attacker_id,
-            super::skills::ESTT_ON_ATTACK,
-            attacker_id,
-            events,
-        );
+        let automatic_strike = self.config.automatic_entry && !self.config.quick_combat;
+        // Trigger 14 belongs to the ordinary attack task (0x00557550), not QuickAttack's
+        // bare cbAttackEffect. The physical hit triggers below are shared.
+        if !automatic_strike {
+            self.fire_triggers_for(
+                attacker_id,
+                super::skills::ESTT_ON_ATTACK,
+                attacker_id,
+                events,
+            );
+        }
         if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
             return None;
         }
@@ -2452,9 +2455,8 @@ impl BattleSimulation {
 
         // Trigger equipped/innate `ESTT_HIT_TARGET` (4) on target and
         // `ESTT_HIT_TARGET_FOR_SELF` (13) on attacker (`pal4_dump.exe` `0x0050e8f0`).
-        self.automatic_hit_trigger_actors = (self.config.automatic_entry
-            && !self.config.quick_combat)
-            .then_some((attacker_id, effective_target_id));
+        self.automatic_hit_trigger_actors =
+            automatic_strike.then_some((attacker_id, effective_target_id));
         self.fire_triggers_for(
             attacker_id,
             super::skills::ESTT_HIT_TARGET,
@@ -5363,6 +5365,45 @@ mod tests {
                 },
             ]
         ));
+    }
+
+    #[test]
+    fn automatic_strike_skips_the_ordinary_on_attack_trigger_task() {
+        use super::super::skills::ESTT_ON_ATTACK;
+
+        for automatic_entry in [false, true] {
+            let mut sim = automatic_knockout_fixture(false);
+            sim.config.automatic_entry = automatic_entry;
+            sim.pending_automatic_attack = None;
+            let mut gameplay = GameplayCatalog::default();
+            gameplay.skills.insert(
+                17008,
+                make_skill(
+                    ESTT_ON_ATTACK,
+                    9118,
+                    0,
+                    0,
+                    [1.0, 0.0, 0.0, 2.0, -50.0, 0.0, 0.0, 0.0, 0.0],
+                ),
+            );
+            sim.gameplay = Rc::new(gameplay);
+            let hero = sim.combatant_mut(0).unwrap();
+            hero.hp = 1;
+            hero.equip_skills.push(17008);
+            let mut events = sim
+                .execute_command(0, CombatCommand::Attack { target: 1 })
+                .unwrap();
+            if automatic_entry {
+                events = sim.tick(16.0);
+            }
+            assert_eq!(sim.combatant(0).unwrap().hp, i32::from(automatic_entry));
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, CombatEvent::AttackPerformed { attacker: 0, .. })),
+                automatic_entry
+            );
+        }
     }
 
     #[test]
