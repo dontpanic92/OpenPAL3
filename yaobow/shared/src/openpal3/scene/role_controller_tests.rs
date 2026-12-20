@@ -1081,6 +1081,87 @@ fn hy_flight_eases_over_native_speed_and_waits_for_the_role_in_both_titles() {
     }
 }
 
+#[test]
+fn hy_follow_uses_native_target_roles_speed_and_acceleration_in_both_titles() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        assert_eq!(
+            hy_follow_target_role(game),
+            if game == crate::GameType::PAL3A { 3 } else { 1 }
+        );
+        assert!(
+            Vec3::sub(
+                &hy_follow_target(Vec3::new_zeros(), Vec3::new(0., 0., -1.), 0.),
+                &Vec3::new(20., 60., 10.),
+            )
+            .norm()
+                < 0.001
+        );
+        assert!(
+            Vec3::sub(
+                &hy_follow_target(Vec3::new_zeros(), Vec3::new(1., 0., 0.), 5.),
+                &Vec3::new(-10., 65., 20.),
+            )
+            .norm()
+                < 0.001
+        );
+        let entity = CoreEntity::create("hy-follow".into(), true);
+        let (controller, _) = fixture_for_game(entity.clone(), game);
+        let role = controller.inner::<RoleController>();
+        role.set_native_movement_mode(10);
+        role.advance_hy_follow(
+            Vec3::new(100., 0., 0.),
+            Vec3::new(1., 0., 0.),
+            RoleState::Walking,
+            1. / 60.,
+        );
+        assert!((entity.transform().borrow().position().x - 470. / 3600.).abs() < 0.001);
+        assert_eq!(role.state(), RoleState::Walking);
+        role.advance_hy_follow(
+            Vec3::new(100., 0., 0.),
+            Vec3::new(1., 0., 0.),
+            RoleState::Idle,
+            1. / 60.,
+        );
+        assert!((entity.transform().borrow().position().x - 470. * 3. / 3600.).abs() < 0.001);
+        assert_eq!(role.state(), RoleState::Idle);
+        role.set_native_movement_mode(0);
+        let stopped = entity.transform().borrow().position().x;
+        role.advance_hy_follow(
+            Vec3::new(200., 0., 0.),
+            Vec3::new(1., 0., 0.),
+            RoleState::Running,
+            1.,
+        );
+        assert_eq!(entity.transform().borrow().position().x, stopped);
+        let mut follow = HyFollow::default();
+        assert!(
+            Vec3::sub(
+                &follow.advance(Vec3::new_zeros(), Vec3::new(0.004, 0., 0.), 1. / 60.),
+                &Vec3::new(0.004, 0., 0.),
+            )
+            .norm()
+                < 0.001
+        );
+        assert!(
+            Vec3::sub(
+                &follow.advance(Vec3::new_zeros(), Vec3::new(1., 0., 0.), 1. / 60.),
+                &Vec3::new(1. / 30., 0., 0.),
+            )
+            .norm()
+                < 0.001
+        );
+        follow.velocity = Vec3::new(300., 0., 0.);
+        assert!(
+            Vec3::sub(
+                &follow.advance(Vec3::new_zeros(), Vec3::new(1., 0., 0.), 1. / 60.),
+                &Vec3::new(1., 0., 0.),
+            )
+            .norm()
+                < 0.001
+        );
+    }
+}
+
 fn clock_clip(entity: ComRc<IEntity>) -> ComRc<IAnimatedMeshComponent> {
     let (_, clip) = fixture_for_entity(entity);
     clip.inner::<AnimatedMeshComponent>()

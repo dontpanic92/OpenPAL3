@@ -632,8 +632,9 @@ sets presence 1 and movement 10 with texture `109` (PAL3) or `106` (PAL3A),
 and mode 2 sets presence 1, movement 0 and the work flag. Modes outside 0–2
 change only the raw value. `HY_FLY` (89) now starts role-5 movement mode 11
 and waits for the native 144-unit/second cosine-eased flight to its target in
-both titles (native PAL3 `0x419790` / PAL3A `0x41763e`). The mode-10 special
-movement update is not yet implemented.
+both titles (native PAL3 `0x419790` / PAL3A `0x41763e`). Mode 10 now follows
+role 1 in PAL3 and role 3 in PAL3A, with the same native right/forward offsets
+20/−10 and 60-unit height; speed is capped at 300 and acceleration at 470.
 `ScrEft` (141) now clears both native screen-effect flags, then selects effect
 0 or frame 1; other values leave both off. The flags persist independently
 across save/load. The frame uses the native fullscreen `EffectScn/Frame.Tga`

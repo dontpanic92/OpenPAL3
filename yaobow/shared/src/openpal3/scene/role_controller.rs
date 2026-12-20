@@ -76,6 +76,53 @@ struct HyFlight {
     duration: f32,
 }
 
+#[derive(Clone, Copy)]
+struct HyFollow {
+    velocity: Vec3,
+    action: u8,
+}
+
+impl Default for HyFollow {
+    fn default() -> Self {
+        Self {
+            velocity: Vec3::new_zeros(),
+            action: 0,
+        }
+    }
+}
+
+impl HyFollow {
+    fn advance(&mut self, position: Vec3, target: Vec3, delta: f32) -> Vec3 {
+        let delta = if delta < 0.0005 { 0.0005 } else { delta };
+        let difference = Vec3::sub(&target, &position);
+        let distance = difference.norm();
+        if distance < 0.005 {
+            return target;
+        }
+        let desired_speed = (distance / 60. - 0.01).max(0.) * 300.;
+        let desired_speed = desired_speed.min(300.);
+        let desired = Vec3::scalar_mul(desired_speed / distance, &difference);
+        let acceleration = Vec3::scalar_mul(1. / delta, &Vec3::sub(&desired, &self.velocity));
+        let acceleration_length = acceleration.norm();
+        let acceleration = if acceleration_length > 470. {
+            Vec3::scalar_mul(470. / acceleration_length, &acceleration)
+        } else {
+            acceleration
+        };
+        self.velocity = Vec3::add(&self.velocity, &Vec3::scalar_mul(delta, &acceleration));
+        let proposed = Vec3::add(&position, &Vec3::scalar_mul(delta, &self.velocity));
+        if self.velocity.norm2() < 2. {
+            return target;
+        }
+        let projection = Vec3::dot(&Vec3::sub(&proposed, &position), &difference) / distance;
+        if projection - distance > -0.1 {
+            target
+        } else {
+            proposed
+        }
+    }
+}
+
 pub fn create_mv3_entity(
     asset_mgr: Rc<AssetManager>,
     role_name: &str,
@@ -185,6 +232,7 @@ pub struct RoleController {
     previous_native_control_mode: Cell<u32>,
     hy_work: Cell<bool>,
     hy_flight: Cell<Option<HyFlight>>,
+    hy_follow: Cell<Option<HyFollow>>,
     player_slide_direction: Cell<Vec3>,
 }
 
@@ -199,6 +247,21 @@ fn hy_texture(game: crate::GameType) -> &'static str {
     } else {
         "109"
     }
+}
+
+pub(crate) fn hy_follow_target_role(game: crate::GameType) -> i32 {
+    if game == crate::GameType::PAL3A { 3 } else { 1 }
+}
+
+pub(crate) fn hy_follow_target(position: Vec3, facing: Vec3, height: f32) -> Vec3 {
+    let right = Vec3::cross(&facing, &Vec3::UP);
+    let offset = Vec3::add(
+        &Vec3::scalar_mul(20., &right),
+        &Vec3::scalar_mul(-10., &facing),
+    );
+    let mut target = Vec3::add(&position, &offset);
+    target.y = height + 60.;
+    target
 }
 
 impl EncounterRoleOwner {
@@ -312,6 +375,7 @@ impl RoleController {
             previous_native_control_mode: Cell::new(0),
             hy_work: Cell::new(false),
             hy_flight: Cell::new(None),
+            hy_follow: Cell::new(None),
             player_slide_direction: Cell::new(Vec3::new_zeros()),
         };
         if asset_mgr.game().is_pal3_family() {
@@ -605,6 +669,10 @@ impl RoleController {
         self.native_control_mode.set(mode);
     }
 
+    pub(crate) fn hy_follow_enabled(&self) -> bool {
+        self.native_movement_mode.get() == 10
+    }
+
     pub(crate) fn apply_hy_mode(&self, mode: i32) {
         match mode {
             0 => {
@@ -644,6 +712,58 @@ impl RoleController {
             self.reapply_script_scale();
         }
         self.run();
+    }
+
+    pub(crate) fn advance_hy_follow(
+        &self,
+        target: Vec3,
+        facing: Vec3,
+        action: RoleState,
+        delta: f32,
+    ) {
+        if self.native_movement_mode.get() != 10 {
+            return;
+        }
+        let mut follow = self.hy_follow.get().unwrap_or_default();
+        let action = match action {
+            RoleState::Walking => 1,
+            RoleState::Running => 2,
+            _ => 0,
+        };
+        if follow.action != action {
+            follow.action = action;
+            match action {
+                1 => self.walk(),
+                2 => self.run(),
+                _ => self.idle(),
+            }
+        }
+        let position = self.entity.transform().borrow().position();
+        let next = follow.advance(position, target, delta);
+        let direction = if Vec3::sub(&next, &position).norm2() > 0.000001 {
+            Vec3::sub(&next, &position)
+        } else {
+            follow.velocity = facing;
+            facing
+        };
+        if let Some(mut pose) = self.script_pose.get() {
+            pose.logical = next;
+            pose.physical.x = next.x;
+            pose.physical.z = next.z;
+            pose.previous = pose.physical;
+            self.set_script_pose(pose);
+        } else {
+            self.entity.transform().borrow_mut().set_position(&next);
+        }
+        let direction = Vec3::new(direction.x, 0., direction.z);
+        if direction.norm2() > 0.000001 {
+            self.entity
+                .transform()
+                .borrow_mut()
+                .look_at(&Vec3::add(&next, &direction));
+            self.reapply_script_scale();
+        }
+        self.hy_follow.set(Some(follow));
     }
 
     fn advance_hy_flight(&self, delta: f32) {
@@ -1967,7 +2087,9 @@ impl IComponentImpl for RoleController {
                     return;
                 }
             }
-            self.advance_script_movement(delta_sec);
+            if !matches!(self.native_movement_mode.get(), 10 | 11) {
+                self.advance_script_movement(delta_sec);
+            }
             if native.is_some() {
                 return;
             }

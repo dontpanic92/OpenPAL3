@@ -1847,6 +1847,7 @@ impl AdventureDirectorProps {
 
         if let Some(scene) = self.scene_manager.scn_scene() {
             let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
+            scene.update_hy_follow(delta_sec);
             #[cfg(not(vita))]
             scene.update_scene_emitters(delta_sec, self.sce_vm.global_state_mut());
             let player = self

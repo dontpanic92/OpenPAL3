@@ -4377,6 +4377,34 @@ impl ScnScene {
         }
     }
 
+    pub(crate) fn update_hy_follow(&self, delta: f32) {
+        let Some(entity) = self.get_role_entity(5) else {
+            return;
+        };
+        let Some(controller) = RoleController::get_role_controller(entity) else {
+            return;
+        };
+        let role = controller.inner::<RoleController>();
+        if !role.hy_follow_enabled() {
+            return;
+        }
+        let target_id = super::role_controller::hy_follow_target_role(self.asset_mgr.game());
+        let Some(target) = self.get_role_entity(target_id) else {
+            return;
+        };
+        let Some(target_controller) = RoleController::get_role_controller(target.clone()) else {
+            return;
+        };
+        let target_controller = target_controller.inner::<RoleController>();
+        let position = target.transform().borrow().position();
+        let forward = target_controller.horizontal_facing();
+        let height = target_controller
+            .script_logical_height()
+            .unwrap_or(position.y);
+        let target = super::role_controller::hy_follow_target(position, forward, height);
+        role.advance_hy_follow(target, forward, target_controller.state(), delta);
+    }
+
     /// Native 0x407350..0x4073d1 battle-arena terrain lookup: read raw byte 5
     /// (`distance_to_border >> 8`) of the nav tile under `role_id` on its
     /// current nav layer, defaulting to `2` when out of bounds or missing.
