@@ -12253,8 +12253,9 @@ null; the reader deletes the model wrapper, clears its pointer at
 `+0x48`, and returns false (`0x0060950a`–`0x006095c9`). There is no
 alternate model lookup on that path. Combat's EFT loader likewise
 does not substitute a model from a different directory with the same
-filename. The object factory propagates
-the failed reader (`0x0063daaa..0x0063dab8`); root preparation stops
+filename or strip an authored suffix before appending `.dff`. The
+clump corpus check uses that runtime loader. The object factory
+propagates the failed reader (`0x0063daaa..0x0063dab8`); root preparation stops
 and clears objects created before the failure (`0x00628e36`,
 `0x0062953a..0x0062957f`). Registration returns an empty handle
 (`0x00630353..0x0063037e`). Combat likewise rejects these four root

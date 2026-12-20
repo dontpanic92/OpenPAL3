@@ -1133,10 +1133,7 @@ impl AssetLoader {
     /// path such as `"HY\\404\\404"` or `"HY\\fazhen\\fazhen"`.
     pub fn load_effect_clump_rel(&self, rel_path: &str) -> Option<ComRc<IEntity>> {
         let normalized = rel_path.trim().replace('\\', "/");
-        let trimmed = normalized
-            .trim_start_matches('/')
-            .trim_end_matches(".dff")
-            .trim_end_matches(".DFF");
+        let trimmed = normalized.trim_start_matches('/');
         if trimmed.is_empty() {
             return None;
         }

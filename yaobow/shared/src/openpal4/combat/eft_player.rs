@@ -13382,6 +13382,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         let key = "HY\\SJ\\SJ";
         assert!(loader.load_effect_clump_rel("HY\\missing\\SJ").is_none());
+        assert!(loader.load_effect_clump_rel("HY\\SJ\\SJ.dff").is_none());
         player.cache.insert(
             "CLUMP".into(),
             Some(Rc::new(EftEffect {

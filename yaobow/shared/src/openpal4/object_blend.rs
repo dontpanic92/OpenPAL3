@@ -630,11 +630,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_eft_clump_materials_accept_instance_local_rgba() {
-        use crate::loaders::{
-            Pal4TextureResolver,
-            dff::{DffLoaderConfig, create_entity_from_dff_model},
-        };
-        use common::store_ext::StoreExt2;
         use fileformats::pal4::eft::{EftEffect, EftFile, EftObjectKind};
         use std::collections::BTreeSet;
 
@@ -654,15 +649,9 @@ pub(super) mod tests {
             }
         }
 
-        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
-        let vfs = packfs::init_virtual_fs(&root, None);
-        let factory: Rc<dyn ComponentFactory> = Rc::new(Factory::default());
-        let config = DffLoaderConfig::new(&Pal4TextureResolver);
+        let (root, loader) = original_eft_test_loader();
         let mut paths = BTreeSet::new();
-        for entry in
-            std::fs::read_dir(std::path::Path::new(&root).join("gamedata/effect/Effect/script"))
-                .unwrap()
-        {
+        for entry in std::fs::read_dir(root.join("script")).unwrap() {
             let path = entry.unwrap().path();
             if !path
                 .extension()
@@ -673,34 +662,12 @@ pub(super) mod tests {
             let bytes = std::fs::read(path).unwrap();
             collect(&EftFile::read(&bytes).unwrap().decode(), &mut paths);
         }
-        let available: Vec<_> = paths
-            .iter()
-            .filter_map(|name| {
-                let stem = name
-                    .trim()
-                    .trim_start_matches('/')
-                    .trim_end_matches(".dff")
-                    .trim_end_matches(".DFF");
-                if stem.is_empty() {
-                    return None;
-                }
-                let leaf = stem.rsplit('/').next().unwrap();
-                let path = [stem.to_owned(), format!("HY/{leaf}/{leaf}")]
-                    .into_iter()
-                    .flat_map(|stem| {
-                        ["dff", "DFF"].map(move |extension| {
-                            format!("/gamedata/effect/Effect/clump/{stem}.{extension}")
-                        })
-                    })
-                    .find(|path| vfs.exists(path));
-                path.map(|path| (name, path))
-            })
-            .collect();
-        assert!(!available.is_empty());
-        for (name, path) in &available {
-            let entity =
-                create_entity_from_dff_model(&factory, &vfs, path, (*name).clone(), true, &config)
-                    .unwrap();
+        let mut unresolved = Vec::new();
+        for name in &paths {
+            let Some(entity) = loader.load_effect_clump_rel(name) else {
+                unresolved.push(name.as_str());
+                continue;
+            };
             let model = Model::new_clump(&entity)
                 .unwrap_or_else(|| panic!("unsupported original EFT clump: {name}"));
             assert!(model.set_color(Some([53, 73, 253, 127])), "{name}");
@@ -722,14 +689,20 @@ pub(super) mod tests {
         }
         eprintln!(
             "Verified all {} available original runtime EFT clump layouts from {} references",
-            available.len(),
+            paths.len() - unresolved.len(),
             paths.len()
         );
-        let unresolved: Vec<_> = paths
-            .iter()
-            .filter(|name| !available.iter().any(|(resolved, _)| resolved == name))
-            .collect();
-        eprintln!("Unresolved runtime clump references: {unresolved:?}");
+        assert!(paths.len() > unresolved.len());
+        let known_missing = [
+            "HY/JL_1/JL_Z01",
+            "HY/JL_2/JL_Z02",
+            "HY/JL_3/JL_Z03",
+            "HY/JL_4/JL_Z04",
+        ];
+        assert!(
+            unresolved.iter().all(|name| known_missing.contains(name)),
+            "Unexpected unresolved EFT clumps: {unresolved:?}"
+        );
     }
 
     fn original_eft_test_loader() -> (
