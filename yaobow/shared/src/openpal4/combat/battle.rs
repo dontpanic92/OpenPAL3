@@ -208,6 +208,7 @@ pub struct BattleSimulation {
     pending_physical: Option<PendingPhysical>,
     pending_automatic_attack: Option<AutomaticAttack>,
     pending_automatic_cast: Option<AutomaticCast>,
+    automatic_cast_source: Option<CombatantId>,
     pending_automatic_knockouts: VecDeque<AutomaticKnockout>,
     automatic_round_start_actor: Option<CombatantId>,
     automatic_hit_trigger_actors: Option<(CombatantId, CombatantId)>,
@@ -497,6 +498,7 @@ impl BattleSimulation {
             pending_physical: None,
             pending_automatic_attack: None,
             pending_automatic_cast: None,
+            automatic_cast_source: None,
             pending_automatic_knockouts: VecDeque::new(),
             automatic_round_start_actor: None,
             automatic_hit_trigger_actors: None,
@@ -631,6 +633,7 @@ impl BattleSimulation {
             pending_physical: None,
             pending_automatic_attack: None,
             pending_automatic_cast: None,
+            automatic_cast_source: None,
             pending_automatic_knockouts: VecDeque::new(),
             automatic_round_start_actor: None,
             automatic_hit_trigger_actors: None,
@@ -829,7 +832,7 @@ impl BattleSimulation {
                     return events;
                 }
             }
-            None if published_knockout => {
+            None if published_knockout && self.pending_automatic_cast.is_none() => {
                 let outcome = self.outcome();
                 if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
                     self.advance_chain_wave(&mut events);
@@ -844,10 +847,16 @@ impl BattleSimulation {
         if let Some(mut action) = self.pending_automatic_cast.take() {
             let result = match action.stage {
                 AutomaticCastStage::Magic(magic, target) => {
-                    Some(self.resolve_magic(action.caster, magic, target, &mut events))
+                    self.automatic_cast_source = Some(action.caster);
+                    let result = self.resolve_magic(action.caster, magic, target, &mut events);
+                    self.automatic_cast_source = None;
+                    Some(result)
                 }
                 AutomaticCastStage::Stunt(stunt, target) => {
-                    Some(self.resolve_stunt(action.caster, stunt, target, &mut events))
+                    self.automatic_cast_source = Some(action.caster);
+                    let result = self.resolve_stunt(action.caster, stunt, target, &mut events);
+                    self.automatic_cast_source = None;
+                    Some(result)
                 }
                 AutomaticCastStage::Retiring => {
                     action.stage = AutomaticCastStage::Continue;
@@ -855,6 +864,24 @@ impl BattleSimulation {
                     return events;
                 }
                 AutomaticCastStage::Continue => {
+                    if let Some(death) = self
+                        .pending_automatic_knockouts
+                        .iter_mut()
+                        .find(|death| death.target == action.caster)
+                    {
+                        // The original checks the caster for QuickDead before the target sweep.
+                        death.scans_remaining.get_or_insert(3);
+                        self.pending_automatic_cast = Some(action);
+                        return events;
+                    }
+                    while let Some(death) = self.pending_automatic_knockouts.pop_front() {
+                        self.finish_knockout(
+                            death.target,
+                            death.attacker,
+                            death.impact,
+                            &mut events,
+                        );
+                    }
                     self.finish_turn(action.caster, action.side, &mut events);
                     if self.phase != BattlePhase::AtbRunning {
                         return events;
@@ -3565,6 +3592,14 @@ impl BattleSimulation {
                     impact: attack_impact,
                     scans_remaining: Some(3),
                 });
+        } else if let Some(caster) = self.automatic_cast_source {
+            self.pending_automatic_knockouts
+                .push_back(AutomaticKnockout {
+                    target: target_id,
+                    attacker: attacker_id.or((target_id != caster).then_some(caster)),
+                    impact: attack_impact,
+                    scans_remaining: None,
+                });
         } else if let Some((source, defender)) = self.automatic_hit_trigger_actors
             && (target_id == source || target_id == defender)
         {
@@ -5784,6 +5819,16 @@ mod tests {
                 [1.0, 0.0, 0.0, 2.0, -50.0, 0.0, 0.0, 0.0, 0.0],
             ),
         );
+        gameplay.skills.insert(
+            8002,
+            make_skill(
+                super::super::skills::ESTT_HITTED_AND_REACT,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -50.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
         gameplay.magics.insert(
             901,
             MagicDefinition {
@@ -5840,41 +5885,81 @@ mod tests {
                 (30, 20),
             ),
         ] {
-            let mut caster = make_combatant(0, CombatSide::Player, 50, 500, 20);
-            caster.stats.additional_hitting = 10.0;
-            caster.mp = 30;
-            caster.rage = 30;
-            let target = make_combatant(1, CombatSide::Enemy, 20, 500, 20);
-            let mut sim = BattleSimulation::from_combatants(
-                gameplay.clone(),
-                catalog.clone(),
-                vec![caster, target],
-                BattleConfig {
-                    automatic_entry: true,
-                    ..Default::default()
-                },
-            );
-            sim.enable_timed_actions();
-            assert!(sim.execute_command(0, command).unwrap().is_empty());
-            assert!(sim.has_pending_action());
-            assert_eq!(sim.combatant(1).unwrap().hp, 500);
-            let caster = sim.combatant(0).unwrap();
-            assert_eq!((caster.mp, caster.rage), (30, 30));
+            for (hp, retaliates) in [(500, false), (50, false), (500, true)] {
+                let mut caster = make_combatant(0, CombatSide::Player, 50, 500, 20);
+                caster.stats.additional_hitting = 10.0;
+                caster.mp = 30;
+                caster.rage = 30;
+                let mut target = make_combatant(1, CombatSide::Enemy, 20, hp, 20);
+                if retaliates {
+                    caster.hp = 50;
+                    target.equip_skills.push(8002);
+                }
+                let mut sim = BattleSimulation::from_combatants(
+                    gameplay.clone(),
+                    catalog.clone(),
+                    vec![caster, target],
+                    BattleConfig {
+                        automatic_entry: true,
+                        ..Default::default()
+                    },
+                );
+                sim.enable_timed_actions();
+                assert!(sim.execute_command(0, command.clone()).unwrap().is_empty());
+                assert!(sim.has_pending_action());
+                assert_eq!(sim.combatant(1).unwrap().hp, hp);
+                let caster = sim.combatant(0).unwrap();
+                assert_eq!((caster.mp, caster.rage), (30, 30));
 
-            let impact = sim.tick(0.0);
-            assert!(
-                impact
-                    .iter()
-                    .any(|e| matches!(e, CombatEvent::CastTargetImpact { target: 1, .. }))
-            );
-            assert_eq!(sim.combatant(1).unwrap().hp, 450);
-            let caster = sim.combatant(0).unwrap();
-            assert_eq!((caster.mp, caster.rage), remaining);
-            assert!(sim.pending_cast_caster().is_none());
-            assert!(sim.tick(0.0).is_empty());
-            assert!(sim.has_pending_action());
-            sim.tick(0.0);
-            assert!(!sim.has_pending_action());
+                let impact = sim.tick(0.0);
+                assert!(
+                    impact
+                        .iter()
+                        .any(|e| matches!(e, CombatEvent::CastTargetImpact { target: 1, .. }))
+                );
+                assert!(
+                    !impact
+                        .iter()
+                        .any(|e| matches!(e, CombatEvent::CombatantDefeated { .. }))
+                );
+                assert_eq!(sim.combatant(1).unwrap().hp, hp - 50);
+                let caster = sim.combatant(0).unwrap();
+                assert_eq!((caster.mp, caster.rage), remaining);
+                assert!(sim.pending_cast_caster().is_none());
+                assert!(sim.tick(0.0).is_empty());
+                assert!(sim.has_pending_action());
+                assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+                let completion = sim.tick(0.0);
+                if retaliates {
+                    assert_eq!(sim.combatant(0).unwrap().hp, 0);
+                    assert!(completion.is_empty());
+                    for dt in [16.0, 16.0, 0.0] {
+                        assert!(sim.tick(dt).is_empty());
+                        assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+                    }
+                    let death = sim.tick(16.0);
+                    assert!(
+                        death
+                            .iter()
+                            .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 0, .. }))
+                    );
+                    assert_eq!(sim.outcome(), BattleOutcome::Defeat);
+                    assert!(!sim.has_pending_action());
+                    continue;
+                }
+                assert_eq!(
+                    completion.iter().any(|e| matches!(
+                        e,
+                        CombatEvent::CombatantDefeated {
+                            id: 1,
+                            by: Some(0),
+                            ..
+                        }
+                    )),
+                    hp == 50
+                );
+                assert!(!sim.has_pending_action());
+            }
         }
     }
 

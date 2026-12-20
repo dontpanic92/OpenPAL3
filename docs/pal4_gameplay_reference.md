@@ -11699,10 +11699,14 @@ cost and applies the impact (`0x005583d0` → `0x005583f0`/`0x00558420`,
 `0x0055b010` → `0x0055b030`/`0x0055b070`). Yaobow runs those impacts
 on the next action scan without entering the arena animation/EFT
 pipeline. The child retires before the action releases the rail.
-The native continuation's death publication is separate from the
-impact. `QuickUseProperty` also uses a separate child and polls an EFT
-handle for completion (`0x0055c580`, `0x0055c590`); it does not share the
-magic/stunt retirement rule.
+The native continuation publishes knocked-out targets directly after
+retirement (`0x005653aa..0x005653ed`, `0x0056991a..0x0056995d`),
+but takes `QuickDead` first if the caster is Dying (`0x0056536d`,
+`0x005698dd`). Yaobow separates lethal HP changes from those death
+notifications. Exact settlement precedence for simultaneous caster
+and target deaths remains unverified. `QuickUseProperty` also uses a
+separate child and polls an EFT handle for completion (`0x0055c580`,
+`0x0055c590`); it does not share the magic/stunt retirement rule.
 
 The `quick_end` event is wired to `0x0057aa30`
 (`0x005798e8..0x00579909`), which clears the action pipeline and defeats
