@@ -1,0 +1,228 @@
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use radiance::{
+    audio::{AudioMemorySource, AudioSourceState, Codec},
+    math::Transform,
+};
+
+use super::asset_loader::AssetLoader;
+
+#[derive(Default)]
+pub(super) struct FloorSurface {
+    rgb: Option<[u8; 3]>,
+}
+
+impl FloorSurface {
+    pub(super) fn refresh(&mut self, prelight: Option<[u32; 3]>) {
+        let Some(prelight) = prelight else {
+            return;
+        };
+        let [a, b, c] = prelight.map(|color| {
+            let [r, g, b, _] = color.to_le_bytes();
+            [r, g, b]
+        });
+        if a == b || a == c {
+            self.rgb = Some(a);
+        } else if b == c {
+            self.rgb = Some(b);
+        }
+    }
+
+    fn sound(&self) -> Option<&'static str> {
+        Some(match self.rgb? {
+            [255, 204, 153] => "WF011",
+            [153, 51, 0] => "WF013",
+            [255, 153, 0] => "WF015",
+            [150, 150, 150] | [255, 0, 0] => "WF017",
+            [51, 204, 204] => "WF019",
+            [255, 255, 255] | [204, 153, 255] | [255, 0, 255] => "WF021",
+            [255, 255, 153] => "WF023",
+            [128, 128, 0] => "WF037",
+            [153, 204, 255] | [51, 102, 255] => "WF039",
+            [204, 255, 204] => "WF041",
+            [255, 153, 204] => "WF053",
+            _ => return None,
+        })
+    }
+}
+
+pub(super) struct FieldFootsteps {
+    surface: Rc<RefCell<FloorSurface>>,
+    transform: Rc<RefCell<Transform>>,
+    leader: Rc<Cell<usize>>,
+    actor_index: usize,
+    sources: Vec<Box<dyn AudioMemorySource>>,
+}
+
+impl FieldFootsteps {
+    pub(super) fn new(
+        surface: Rc<RefCell<FloorSurface>>,
+        transform: Rc<RefCell<Transform>>,
+        leader: Rc<Cell<usize>>,
+        actor_index: usize,
+    ) -> Self {
+        Self {
+            surface,
+            transform,
+            leader,
+            actor_index,
+            sources: Vec::new(),
+        }
+    }
+
+    pub(super) fn on_marker(&mut self, marker: &str, loader: &AssetLoader) {
+        if self.leader.get() != self.actor_index || !matches!(marker, "FL" | "FR") {
+            return;
+        }
+        let Some(sound) = self.surface.borrow().sound() else {
+            return;
+        };
+        let data = match loader.load_sound(sound, "wav") {
+            Ok(data) => data,
+            Err(error) => {
+                log::warn!("PAL4 footstep {sound}: {error:#}");
+                return;
+            }
+        };
+        let mut source = loader.audio_engine().create_source();
+        let pos = self.transform.borrow().position();
+        source.set_data(data, Codec::Wav);
+        source.set_relative(false);
+        source.set_position([pos.x, pos.y, pos.z]);
+        source.set_reference_distance(300.);
+        source.set_max_distance(600.);
+        source.play(false);
+        log::debug!("PAL4 field footstep {marker}: {sound}");
+        self.sources.push(source);
+    }
+
+    pub(super) fn update(&mut self) {
+        self.sources.retain_mut(|source| {
+            source.update();
+            source.state() != AudioSourceState::Stopped
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_rgb_majority_selects_sound_independently_of_alpha() {
+        let a = |alpha| u32::from_le_bytes([255, 204, 153, alpha]);
+        let b = |alpha| u32::from_le_bytes([153, 51, 0, alpha]);
+        let near_a = u32::from_le_bytes([255, 204, 152, 255]);
+        let mut surface = FloorSurface::default();
+        surface.refresh(Some([a(0), b(0), a(255)]));
+        assert_eq!(surface.sound(), Some("WF011"));
+        surface.refresh(Some([a(0), b(0), near_a]));
+        assert_eq!(surface.sound(), Some("WF011"));
+        surface.refresh(Some([a(0), b(255), b(0)]));
+        surface.refresh(None);
+        assert_eq!(surface.sound(), Some("WF013"));
+        surface.refresh(Some([near_a, near_a, a(255)]));
+        assert_eq!(surface.sound(), None);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_q01_support_drives_authored_footsteps() {
+        use crate::openpal4::{
+            actor::Pal4ActorAnimationController, game_context::Pal4GameContext,
+            platforms::tests::UnrenderedFactory,
+        };
+        use crosscom::ComRc;
+        use radiance::{
+            audio::{AudioEngine, SoftwareAudioEngine},
+            comdef::IAnimationEventObserver,
+            components::{collision::CollisionWorldComponent, mesh::armature::ArmatureComponent},
+            input::{Axis, AxisState, InputEngine, Key, KeyState},
+            math::Vec3,
+            scene::{CoreEntity, CoreScene, IEntityExt, ISceneExt},
+        };
+
+        struct UnusedInput;
+        impl InputEngine for UnusedInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                unreachable!()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                unreachable!()
+            }
+        }
+
+        let root = std::env::var("PAL4_ASSET_ROOT").expect("set PAL4_ASSET_ROOT");
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            Rc::new(UnrenderedFactory(false)),
+            audio.clone(),
+            Rc::new(RefCell::new(UnusedInput)),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let scene = CoreScene::create();
+        let floor = loader.load_scene_floor("Q01", "Q01").unwrap();
+        scene
+            .collision_world()
+            .inner::<CollisionWorldComponent>()
+            .attach_static_floor(&floor);
+        let game = Pal4GameContext::create(scene);
+        let game = game.inner::<Pal4GameContext>();
+        game.set_player_diameters([40.; 4]);
+
+        let actor = CoreEntity::create("Footstep test actor".into(), true);
+        let armature = ComRc::from_object(ArmatureComponent::new(
+            actor.clone(),
+            actor.clone(),
+            Vec::new(),
+        ));
+        let animation =
+            Pal4ActorAnimationController::create("101".into(), loader.clone(), armature);
+        animation
+            .inner::<Pal4ActorAnimationController>()
+            .set_field_footsteps(FieldFootsteps::new(
+                game.floor_surface.clone(),
+                actor.transform(),
+                game.leader_index(),
+                0,
+            ));
+        let observer = animation
+            .query_interface::<IAnimationEventObserver>()
+            .unwrap();
+        let markers = loader.load_amf("101", "C04");
+        for (position, expected_sound, marker) in [
+            (Vec3::new(413.08, 61.25, 246.02), "WF011", "FL"),
+            (Vec3::new(455.12, 64.66, 193.74), "WF013", "FR"),
+        ] {
+            let ground_y = game.movement_ground(0, position).unwrap();
+            assert!((ground_y - position.y).abs() < 0.05, "{ground_y}");
+            assert_eq!(game.floor_surface.borrow().sound(), Some(expected_sound));
+            let marker = markers.iter().find(|event| event.name == marker).unwrap();
+            actor.set_position(position.x, ground_y, position.z);
+            audio.set_listener(
+                [position.x, ground_y, position.z],
+                [0., 0., -1.],
+                [0., 1., 0.],
+            );
+            let mut pcm = vec![0.; 44_100 * 2];
+            observer.on_animation_event("other");
+            game.set_current_leader(1);
+            observer.on_animation_event(&marker.name);
+            game.set_current_leader(0);
+            audio.mixer().render_stereo_f32(&mut pcm);
+            assert!(
+                pcm.iter().all(|&sample| sample == 0.),
+                "no step before marker"
+            );
+            observer.on_animation_event(&marker.name);
+            audio.mixer().render_stereo_f32(&mut pcm);
+            assert!(
+                pcm.iter().any(|&sample| sample.abs() > 0.001),
+                "{expected_sound}"
+            );
+        }
+    }
+}

@@ -4208,11 +4208,19 @@ and clears the accumulator on a nonempty path, and does not clear it when
 the path is empty (`0x00426120`–`0x004261c5`). Its full scene-route scope and
 the consumers of the separate alpha attribute remain unverified.
 
-An authored Q01/Q01 candidate for a crossing replay is the shared triangle
-edge between world centroids `(413.08, 61.25, 246.02)` and
-`(455.12, 64.66, 193.74)`, obtained by applying the floor atomic's frame
-translation. These triangles select `WF011` and `WF013`, respectively.
-This identifies adjacent support geometry, not an observed audio transition.
+OpenPAL4 carries raw prelight with the winning support hit. It refreshes
+the cached RGB after ordinary movement accepts that support, without
+changing the floor height, ties, or platform handoff. The active leader's
+`FL` and `FR` markers play the cached sample through the Sound channel at
+the actor position, with reference and maximum distances of 300 and 600
+respectively. This does not implement the scripted-movement or
+platform-carry refresh paths, the separate timer, or the alpha attribute.
+
+The Q01/Q01 crossing fixture uses adjacent triangles with world centroids
+`(413.08, 61.25, 246.02)` and `(455.12, 64.66, 193.74)`, obtained by applying
+the floor atomic's frame translation. The owned-data test casts against
+`Q01_floor.dff`, obtains `WF011` and `WF013` respectively, and verifies that
+the authored `C04` markers produce audio through the headless mixer.
 
 The native evidence distinguishes controllers from rollback scheduling:
 

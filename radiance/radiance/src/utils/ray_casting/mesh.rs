@@ -1,6 +1,8 @@
+use std::rc::Rc;
+
 use crate::math::Vec3;
 
-use super::AARayDirection;
+use super::{AARayDirection, RayHit};
 
 struct Triangle {
     indices: [u32; 3],
@@ -170,6 +172,7 @@ impl Triangle {
 pub struct Mesh {
     vertices: Vec<Vec3>,
     triangles: Vec<Triangle>,
+    prelight: Option<Rc<[u32]>>,
 }
 
 impl Mesh {
@@ -185,7 +188,7 @@ impl Mesh {
             })
     }
 
-    pub fn new(vertices: Vec<Vec3>, indices: Vec<u32>) -> Self {
+    pub fn new(vertices: Vec<Vec3>, indices: Vec<u32>, prelight: Option<Rc<[u32]>>) -> Self {
         let mut triangles = Vec::new();
         for i in (0..indices.len()).step_by(3) {
             triangles.push(Triangle::new(
@@ -194,43 +197,42 @@ impl Mesh {
             ));
         }
 
+        let prelight = prelight.filter(|colors| colors.len() == vertices.len());
         Self {
             vertices,
             triangles,
+            prelight,
         }
     }
 
-    pub fn cast_aaray(&self, ray_origin: &Vec3, aaray: AARayDirection) -> Option<f32> {
-        let mut min_distance = None;
-        for triangle in &self.triangles {
-            if let Some(distance) = triangle.cast_aaray(ray_origin, aaray, &self.vertices) {
-                if let Some(md) = min_distance {
-                    if distance < md {
-                        min_distance = Some(distance);
-                    }
-                } else {
-                    min_distance = Some(distance);
-                }
-            }
-        }
-
-        min_distance
+    pub(super) fn cast_aaray_hit(&self, origin: &Vec3, direction: AARayDirection) -> Option<RayHit> {
+        self.nearest_triangle(|triangle| triangle.cast_aaray(origin, direction, &self.vertices))
     }
 
-    pub fn cast_ray(&self, ray_origin: &Vec3, ray_direction: &Vec3) -> Option<f32> {
-        let mut min_distance = None;
+    pub fn cast_ray(&self, origin: &Vec3, direction: &Vec3) -> Option<f32> {
+        self.cast_ray_hit(origin, direction).map(|hit| hit.depth)
+    }
+
+    pub(super) fn cast_ray_hit(&self, origin: &Vec3, direction: &Vec3) -> Option<RayHit> {
+        self.nearest_triangle(|triangle| triangle.cast_ray(origin, direction, &self.vertices))
+    }
+
+    fn nearest_triangle(&self, cast: impl Fn(&Triangle) -> Option<f32>) -> Option<RayHit> {
+        let mut nearest: Option<(f32, &Triangle)> = None;
         for triangle in &self.triangles {
-            if let Some(distance) = triangle.cast_ray(ray_origin, ray_direction, &self.vertices) {
-                if let Some(md) = min_distance {
-                    if distance < md {
-                        min_distance = Some(distance);
-                    }
-                } else {
-                    min_distance = Some(distance);
-                }
+            if let Some(depth) = cast(triangle)
+                && nearest.is_none_or(|(best, _)| depth < best)
+            {
+                nearest = Some((depth, triangle));
             }
         }
-
-        min_distance
+        let (depth, triangle) = nearest?;
+        Some(RayHit {
+            depth,
+            prelight: self
+                .prelight
+                .as_ref()
+                .map(|rgba| triangle.indices.map(|index| rgba[index as usize])),
+        })
     }
 }

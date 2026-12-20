@@ -31,6 +31,7 @@ pub fn bake_entity_collider(ray_caster: &mut RayCaster, entity: &ComRc<IEntity>)
         let world_matrix = *entity.world_transform().matrix();
         let mesh_inner = mesh.inner::<StaticMeshComponent>();
         let geometries = mesh_inner.get_geometries();
+        let prelight = mesh_inner.collision_prelight();
         for geometry in geometries.iter() {
             let v = geometry
                 .vertices
@@ -39,7 +40,7 @@ pub fn bake_entity_collider(ray_caster: &mut RayCaster, entity: &ComRc<IEntity>)
                 .map(|v| transform_point(&world_matrix, &v))
                 .collect();
             let i = geometry.indices.clone();
-            ray_caster.add_mesh(v, i);
+            ray_caster.add_mesh_with_prelight(v, i, prelight.clone());
         }
     }
 }

@@ -991,10 +991,19 @@ impl Pal4SceneLoader {
             let input_service = InputService::create(self.input.clone());
             let camera_ctrl = wrap_scene_camera(scene.clone());
             let anims: [ComRc<IPal4ActorAnimationController>; 4] = std::array::from_fn(|i| {
-                players[i]
+                let controller = players[i]
                     .get_component(IPal4ActorAnimationController::uuid())
                     .and_then(|c| c.query_interface::<IPal4ActorAnimationController>())
-                    .expect("player must carry an IPal4ActorAnimationController component")
+                    .expect("player must carry an IPal4ActorAnimationController component");
+                controller
+                    .inner::<super::actor::Pal4ActorAnimationController>()
+                    .set_field_footsteps(super::floor_audio::FieldFootsteps::new(
+                        game.floor_surface.clone(),
+                        players[i].transform(),
+                        game.leader_index(),
+                        i,
+                    ));
+                controller
             });
             let leap_marker = self.asset_loader.load_object(
                 "PAL4LeapPreview",

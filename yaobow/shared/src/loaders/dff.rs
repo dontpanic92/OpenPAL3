@@ -1053,13 +1053,15 @@ fn create_geometry(
     );
     if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
         let center = &geometry.morph_targets[0];
-        component
-            .inner::<StaticMeshComponent>()
-            .set_model_sphere_center([
-                center.bounding_sphere_x,
-                center.bounding_sphere_y,
-                center.bounding_sphere_z,
-            ]);
+        let mesh = component.inner::<StaticMeshComponent>();
+        mesh.set_model_sphere_center([
+            center.bounding_sphere_x,
+            center.bounding_sphere_y,
+            center.bounding_sphere_z,
+        ]);
+        if let Some(prelight) = geometry.prelit.as_deref() {
+            mesh.set_collision_prelight(prelight);
+        }
     }
     for child in entity.children().into_iter().skip(children_before) {
         if let Some(component) = child.get_component(ISkinnedMeshComponent::uuid()) {

@@ -18,6 +18,7 @@ use crate::comdef::IEntityExt;
 pub struct StaticMeshComponent {
     entity: ComRc<IEntity>,
     geometries: RefCell<Vec<Geometry>>,
+    collision_prelight: RefCell<Option<Rc<[u32]>>>,
     model_bounds: Cell<Option<(Vec3, Vec3)>>,
     model_oriented_bounds: Cell<Option<(Mat44, Vec3)>>,
     model_sphere_center: Cell<Option<[f32; 3]>>,
@@ -42,6 +43,7 @@ impl StaticMeshComponent {
         Self {
             entity,
             geometries: RefCell::new(geometries),
+            collision_prelight: RefCell::new(None),
             model_bounds: Cell::new(None),
             model_oriented_bounds: Cell::new(None),
             model_sphere_center: Cell::new(None),
@@ -61,6 +63,14 @@ impl StaticMeshComponent {
     /// into [`replace_material`].
     pub fn get_geometries(&self) -> std::cell::Ref<'_, [Geometry]> {
         std::cell::Ref::map(self.geometries.borrow(), |v| v.as_slice())
+    }
+
+    pub fn set_collision_prelight(&self, rgba: &[u32]) {
+        *self.collision_prelight.borrow_mut() = Some(Rc::from(rgba));
+    }
+
+    pub(crate) fn collision_prelight(&self) -> Option<Rc<[u32]>> {
+        self.collision_prelight.borrow().clone()
     }
 
     pub fn model_bounds(&self) -> Option<(Vec3, Vec3)> {

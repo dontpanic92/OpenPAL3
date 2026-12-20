@@ -158,6 +158,18 @@ fn leap_selects_collision_by_flight_support_after_releasing_platform_carry() {
 }
 
 pub(in crate::openpal4) struct UnrenderedFactory(pub bool);
+
+struct TestTexture(u32, u32);
+impl Texture for TestTexture {
+    fn width(&self) -> u32 {
+        self.0
+    }
+
+    fn height(&self) -> u32 {
+        self.1
+    }
+}
+
 impl ComponentFactory for UnrenderedFactory {
     fn supports_camera_clip(&self) -> bool {
         self.0
@@ -169,15 +181,16 @@ impl ComponentFactory for UnrenderedFactory {
         &self,
         _: &[u8],
         _: u32,
-        _: u32,
-        _: u32,
+        width: u32,
+        height: u32,
         _: Option<imgui::TextureId>,
     ) -> (Box<dyn Texture>, imgui::TextureId) {
-        unreachable!()
+        (
+            Box::new(TestTexture(width, height)),
+            imgui::TextureId::new(0),
+        )
     }
-    fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {
-        unreachable!()
-    }
+    fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {}
     fn create_render_object(
         &self,
         _: VertexBuffer,

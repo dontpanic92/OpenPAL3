@@ -17,6 +17,7 @@ use radiance::utils::ray_casting::RayCaster;
 
 use super::camera_collision::{CameraAxes, CameraCollision, FollowCameraCollision};
 use super::comdef::{IPal4GameContext, IPal4GameContextImpl};
+use super::floor_audio::FloorSurface;
 use super::platforms::{GROUND_HANDOFF_HEIGHT, PlatformRide, floating_floor_hit, ground_hit};
 
 const MOVEMENT_PROBE_RADIUS: f32 = 18.;
@@ -39,6 +40,7 @@ pub struct Pal4GameContext {
     follow_camera_collision: RefCell<FollowCameraCollision>,
     camera_tick_delta: Cell<Option<f32>>,
     field_tick_delta: Cell<Option<f32>>,
+    pub(super) floor_surface: Rc<RefCell<FloorSurface>>,
 }
 
 pub(super) enum MovementEvfKind {
@@ -77,6 +79,7 @@ impl Pal4GameContext {
             follow_camera_collision: RefCell::new(FollowCameraCollision::default()),
             camera_tick_delta: Cell::new(None),
             field_tick_delta: Cell::new(None),
+            floor_surface: Rc::default(),
         })
     }
 
@@ -426,6 +429,7 @@ impl Pal4GameContext {
         {
             return None;
         }
+        self.floor_surface.borrow_mut().refresh(support.prelight);
         Some(support.height)
     }
 

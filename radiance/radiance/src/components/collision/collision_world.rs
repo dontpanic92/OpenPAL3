@@ -36,7 +36,7 @@ use crate::components::collision::{
 };
 use crate::math::{Mat44, Transform, Vec3};
 use crate::scene::CoreEntity;
-use crate::utils::ray_casting::{AARayDirection, RayCaster};
+use crate::utils::ray_casting::{AARayDirection, RayCaster, RayHit};
 
 pub struct CollisionWorldComponent {
     /// World-space static collider geometry other than authored floors,
@@ -85,9 +85,13 @@ impl CollisionWorldComponent {
     }
 
     pub fn static_floor_depth(&self, origin: &Vec3) -> Option<f32> {
+        self.static_floor_hit(origin).map(|hit| hit.depth)
+    }
+
+    pub fn static_floor_hit(&self, origin: &Vec3) -> Option<RayHit> {
         self.static_floor
             .borrow()
-            .cast_aaray(origin, AARayDirection::NY)
+            .cast_aaray_hit(origin, AARayDirection::NY)
     }
 
     /// Sweep only the selected platform, or only authored static floor geometry.
@@ -146,16 +150,25 @@ impl CollisionWorldComponent {
         origin: &Vec3,
         eligible: impl Fn(&ComRc<IEntity>) -> bool,
     ) -> Option<(ComRc<IEntity>, f32)> {
+        self.dynamic_floor_contact_filtered(origin, eligible)
+            .map(|(entity, hit)| (entity, hit.depth))
+    }
+
+    pub fn dynamic_floor_contact_filtered(
+        &self,
+        origin: &Vec3,
+        eligible: impl Fn(&ComRc<IEntity>) -> bool,
+    ) -> Option<(ComRc<IEntity>, RayHit)> {
         self.dynamic_colliders
             .borrow()
             .iter()
             .filter(|collider| eligible(&collider.entity))
             .filter_map(|collider| {
                 collider
-                    .cast_ray(origin, &Vec3::new(0., -1., 0.))
-                    .map(|depth| (collider.entity.clone(), depth))
+                    .cast_ray_hit(origin, &Vec3::new(0., -1., 0.))
+                    .map(|hit| (collider.entity.clone(), hit))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .min_by(|a, b| a.1.depth.total_cmp(&b.1.depth))
     }
 
     /// Register a world-space segment-crossing event region from its
@@ -322,6 +335,10 @@ struct DynamicCollider {
 
 impl DynamicCollider {
     fn cast_ray(&self, origin: &Vec3, direction: &Vec3) -> Option<f32> {
+        self.cast_ray_hit(origin, direction).map(|hit| hit.depth)
+    }
+
+    fn cast_ray_hit(&self, origin: &Vec3, direction: &Vec3) -> Option<RayHit> {
         if !self.entity.enabled() {
             return None;
         }
@@ -333,7 +350,7 @@ impl DynamicCollider {
             *self.caster.borrow_mut() = caster;
             self.pose.set(pose);
         }
-        self.caster.borrow().cast_ray(origin, direction)
+        self.caster.borrow().cast_ray_hit(origin, direction)
     }
 }
 

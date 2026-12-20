@@ -53,6 +53,7 @@ pub struct Pal4ActorAnimationController {
     weapons_visible: Cell<bool>,
     weapon_visibility_revision: Rc<Cell<u64>>,
     combat_events: RefCell<Option<Rc<RefCell<Vec<String>>>>>,
+    field_footsteps: RefCell<Option<super::floor_audio::FieldFootsteps>>,
 }
 
 ComObject_Pal4ActorAnimationController!(super::Pal4ActorAnimationController);
@@ -75,6 +76,7 @@ impl Pal4ActorAnimationController {
             weapons_visible: Cell::new(true),
             weapon_visibility_revision: Rc::new(Cell::new(0)),
             combat_events: RefCell::new(None),
+            field_footsteps: RefCell::new(None),
         });
 
         armature.add_animation_event_observer(
@@ -151,6 +153,10 @@ impl IPal4ActorAnimationControllerImpl for Pal4ActorAnimationController {
 }
 
 impl Pal4ActorAnimationController {
+    pub(super) fn set_field_footsteps(&self, footsteps: super::floor_audio::FieldFootsteps) {
+        *self.field_footsteps.borrow_mut() = Some(footsteps);
+    }
+
     /// Inherent counterpart to the formerly-IDL `play_animation`.
     pub fn play_animation(
         &self,
@@ -376,6 +382,11 @@ impl IPal4ActorAnimationControllerExt for ComRc<IPal4ActorAnimationController> {
 
 impl IAnimationEventObserverImpl for Pal4ActorAnimationController {
     fn on_animation_event(&self, event_name: &str) {
+        if matches!(event_name, "FL" | "FR")
+            && let Some(footsteps) = self.field_footsteps.borrow_mut().as_mut()
+        {
+            footsteps.on_marker(event_name, &self.asset_loader);
+        }
         let lower = event_name.to_ascii_lowercase();
         if (lower.starts_with("ef") || lower.starts_with("atk"))
             && let Some(markers) = self.combat_events.borrow().as_ref()
@@ -399,7 +410,11 @@ impl IAnimationEventObserverImpl for Pal4ActorAnimationController {
 impl IComponentImpl for Pal4ActorAnimationController {
     fn on_loading(&self) {}
 
-    fn on_updating(&self, _: f32) {}
+    fn on_updating(&self, _: f32) {
+        if let Some(footsteps) = self.field_footsteps.borrow_mut().as_mut() {
+            footsteps.update();
+        }
+    }
 
     fn on_unloading(&self) {}
 }

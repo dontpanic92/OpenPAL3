@@ -474,6 +474,7 @@ pub(crate) struct PlatformRide {
 pub(super) struct GroundHit {
     pub height: f32,
     pub platform: Option<ComRc<IEntity>>,
+    pub prelight: Option<[u32; 3]>,
 }
 
 pub(super) const GROUND_HANDOFF_HEIGHT: f32 = 10.;
@@ -487,22 +488,24 @@ pub(super) fn ground_hit(
     let origin = Vec3::new(point.x, point.y + rise, point.z);
     let limit = rise + drop;
     let floor = world
-        .static_floor_depth(&origin)
-        .filter(|depth| *depth <= limit);
-    let deck = floating_floor_hit(world, &origin);
+        .static_floor_hit(&origin)
+        .filter(|hit| hit.depth <= limit);
+    let deck = floating_floor_contact(world, &origin);
     // The movement selector (0x428980) visits static before floating and
     // replaces the candidate only on a strictly higher hit.
-    if let Some((platform, depth)) = deck {
-        if depth <= limit && floor.is_none_or(|floor| depth < floor) {
+    if let Some((platform, hit)) = deck {
+        if hit.depth <= limit && floor.is_none_or(|floor| hit.depth < floor.depth) {
             return Some(GroundHit {
-                height: origin.y - depth,
+                height: origin.y - hit.depth,
                 platform: Some(platform),
+                prelight: hit.prelight,
             });
         }
     }
-    floor.map(|depth| GroundHit {
-        height: origin.y - depth,
+    floor.map(|hit| GroundHit {
+        height: origin.y - hit.depth,
         platform: None,
+        prelight: hit.prelight,
     })
 }
 
@@ -510,7 +513,14 @@ pub(super) fn floating_floor_hit(
     world: &CollisionWorldComponent,
     origin: &Vec3,
 ) -> Option<(ComRc<IEntity>, f32)> {
-    world.dynamic_floor_hit_filtered(origin, |entity| {
+    floating_floor_contact(world, origin).map(|(entity, hit)| (entity, hit.depth))
+}
+
+fn floating_floor_contact(
+    world: &CollisionWorldComponent,
+    origin: &Vec3,
+) -> Option<(ComRc<IEntity>, radiance::utils::ray_casting::RayHit)> {
+    world.dynamic_floor_contact_filtered(origin, |entity| {
         entity.visible()
             && object_component(entity)
                 .is_some_and(|component| component.inner::<Pal4ObjectComponent>().platform.get())
