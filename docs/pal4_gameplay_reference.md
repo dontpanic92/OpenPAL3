@@ -8712,9 +8712,10 @@ the resulting resource notifications drive both recovery numbers through
 `0x0053fa50`. Yaobow queues cast HP/MP recovery popups and the existing
 HP recovery effects with the same action/target cue used for damage.
 Area cues release all queued recovery for that cast; a per-target cue
-releases only its target's. Item and other non-cast recovery remains
-immediate. Status changes resulting from a cast likewise wait for its
-impact. Native `onAddState` and `onRemoveState` start/stop the matching
+releases only its target's. The immunity popup (`0x0053f810`) also
+waits for the originating impact when the attached skill triggers it.
+Non-cast recovery and immunity remain immediate. Cast status changes
+likewise wait for impact. Native `onAddState` and `onRemoveState` start/stop the matching
 attachment before posting the state notification (`0x0052c2e3`,
 `0x0052c333`). Yaobow preserves the simulation's remove-before-add order
 and excludes pending attachment keys from snapshot reconciliation until

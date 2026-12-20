@@ -1904,7 +1904,18 @@ impl CombatPresentation {
                 }
                 CombatEvent::ImmunityTriggered { target } => {
                     // Native `ae_immunity_state_a/b` (`pal4_dump.exe` `0x53f89f`): `zi0/mianyi`.
-                    self.push_popup(*target, "免疫".to_string(), PopupKind::Immune, sim);
+                    let popup = ("免疫".to_string(), PopupKind::Immune);
+                    if cast_impact.is_some() {
+                        self.pending_hit_cues.push(PendingHitCue {
+                            delay_sec: last_action_hit_delay,
+                            cast_impact,
+                            target_id: *target,
+                            popup: Some(popup),
+                            ..Default::default()
+                        });
+                    } else {
+                        self.push_popup(*target, popup.0, popup.1, sim);
+                    }
                 }
                 CombatEvent::DefendStarted { actor } => {
                     // Native `FendOff` (`pal4_dump.exe` `0x5682fb`): `Z05`.
@@ -6989,8 +7000,9 @@ mod tests {
                     },
                     CombatEvent::CastTargetImpact {
                         target: 2,
-                        event_count: 2,
+                        event_count: 3,
                     },
+                    CombatEvent::ImmunityTriggered { target: 0 },
                     CombatEvent::HpChanged {
                         target: 0,
                         delta: 22,
@@ -7079,15 +7091,16 @@ mod tests {
             assert_eq!(pres.popups[0].kind, PopupKind::Miss);
             if bind != "hook_area" {
                 assert_eq!(pres.popups.len(), 1);
-                assert_eq!(pres.pending_hit_cues.len(), 2);
+                assert_eq!(pres.pending_hit_cues.len(), 3);
                 pres.eft_player.pending_notifications.extend(impacts.next());
                 pres.update(0.0, false, &sim);
             }
-            assert_eq!(pres.popups.len(), 3);
-            assert_eq!(pres.popups[1].kind, PopupKind::Heal);
-            assert_eq!(pres.popups[1].text, "+22");
-            assert_eq!(pres.popups[2].kind, PopupKind::MpHeal);
-            assert_eq!(pres.popups[2].text, "+7");
+            assert_eq!(pres.popups.len(), 4);
+            assert_eq!(pres.popups[1].kind, PopupKind::Immune);
+            assert_eq!(pres.popups[2].kind, PopupKind::Heal);
+            assert_eq!(pres.popups[2].text, "+22");
+            assert_eq!(pres.popups[3].kind, PopupKind::MpHeal);
+            assert_eq!(pres.popups[3].text, "+7");
             assert!(pres.pending_hit_cues.is_empty());
             if bind == "hook_ef_pos" {
                 for target in [1, 2] {
@@ -7104,8 +7117,15 @@ mod tests {
                 remaining.reverse();
                 pres.eft_player.pending_notifications.extend(remaining);
                 pres.update(0.0, false, &sim);
-                assert_eq!(pres.popups[3].text, "-2");
-                assert_eq!(pres.popups[4].text, "-1");
+                assert_eq!(pres.popups[4].text, "-2");
+                assert_eq!(pres.popups[5].text, "-1");
+                assert!(pres.pending_hit_cues.is_empty());
+                pres.on_events(
+                    &[CombatEvent::ImmunityTriggered { target: 1 }],
+                    &sim,
+                    &sim.catalog,
+                );
+                assert_eq!(pres.popups.last().unwrap().kind, PopupKind::Immune);
                 assert!(pres.pending_hit_cues.is_empty());
             }
             pres.eft_player.pending_notifications.extend([
