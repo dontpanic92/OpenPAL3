@@ -21,5 +21,6 @@ pub mod movie_gallery;
 pub mod save_slots;
 pub mod scene;
 pub mod states;
+mod sword_visuals;
 pub mod ui;
 pub mod ui_atlas;

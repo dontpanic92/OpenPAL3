@@ -269,6 +269,9 @@ interface IPal3MenuState: IUnknown {
     int sword_stock_total();
     bool sword_stock_add(int id);
     bool sword_stock_remove(int id);
+    int sword_visual_texture(bool active, bool positive, int now);
+    // 0 texture, 1 x, 2 y, 3 size, 4 r, 5 g, 6 b, 7 a.
+    int sword_visual_particle(int index, int field);
     int controlled_role();
     int member_count();
     int member_role(int index);

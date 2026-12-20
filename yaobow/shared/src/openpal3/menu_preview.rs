@@ -7,9 +7,10 @@ use std::{
 use crosscom::ComRc;
 use fileformats::pal3::gdb::ItemDefinition;
 use radiance::{
-    comdef::{IAnimatedMeshComponent, IAnimatedMeshComponentExt, IComponent, IEntity, IEntityExt, IScene},
+    comdef::{IAnimatedMeshComponent, IAnimatedMeshComponentExt, IComponent, IEntity, IEntityExt, IScene, IStaticMeshComponent},
+    components::mesh::StaticMeshComponent,
     math::Vec3,
-    rendering::{RenderTarget, RenderingEngine},
+    rendering::{RenderTarget, RenderingEngine, TextureStore},
     scene::{CoreEntity, CoreScene, ISceneExt},
 };
 use radiance_scripting::{
@@ -51,6 +52,8 @@ pub(crate) struct MenuPreview {
     book_turn_direction: Option<i32>,
     angle: f32,
     last_frame: Instant,
+    sword_image: Option<(u64, image::RgbaImage)>,
+    sword_applied: u64,
 }
 
 impl MenuPreview {
@@ -66,6 +69,8 @@ impl MenuPreview {
             book_turn_direction: None,
             angle: 0.,
             last_frame: Instant::now(),
+            sword_image: None,
+            sword_applied: 0,
         }
     }
 
@@ -93,6 +98,20 @@ impl MenuPreview {
             self.requested_turn.set(Some(0));
         }
         self.book_turn.as_ref().map_or(0, |preview| preview.texture.texture_id())
+    }
+
+    pub fn set_sword_texture(&mut self, image: &image::RgbaImage, revision: u64) {
+        if self.sword_image.as_ref().is_some_and(|(old, _)| *old == revision) { return; }
+        self.sword_image = Some((revision, image.clone()));
+    }
+
+    fn apply_sword_texture(&mut self) {
+        if self.selected != Some(Selection::Page(5)) { return; }
+        let Some((revision, image)) = &self.sword_image else { return; };
+        if self.sword_applied == *revision { return; }
+        let Some(preview) = &self.active else { return; };
+        if !apply_sword_texture_to_entity(&preview.entity, image) { return; }
+        self.sword_applied = *revision;
     }
 
     fn request_selection(&self, selection: Selection) -> i32 {
@@ -129,10 +148,12 @@ impl MenuPreview {
         if selection != self.selected {
             self.active = None;
             self.selected = selection;
+            self.sword_applied = 0;
             if let Some(selection) = selection {
                 self.active = self.prepare(selection);
             }
         }
+        self.apply_sword_texture();
         let Some(preview) = &mut self.active else {
             return;
         };
@@ -273,6 +294,22 @@ impl MenuPreview {
     }
 }
 
+fn apply_sword_texture_to_entity(entity: &ComRc<IEntity>, image: &image::RgbaImage) -> bool {
+    let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) else { return false; };
+    let mesh = component.inner::<StaticMeshComponent>();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = format!("pal3-sword-j131-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let texture = TextureStore::get_or_update_straight(&name, || Some(image.clone()));
+    for index in 0..mesh.geometry_count() {
+        let material = mesh.get_geometries()[index].material.clone();
+        if !material.textures().is_empty() {
+            mesh.replace_material(index, material.with_texture(0, texture.clone()));
+        }
+    }
+    component.on_loading();
+    true
+}
+
 fn handbook_turn_name(direction: i32) -> &'static str {
     match direction { -1 => "pgup", 1 => "pgdw", _ => "close" }
 }
@@ -348,6 +385,24 @@ mod tests {
         assert_eq!(preview.request_handbook_turn(1), 0);
         assert_eq!(preview.requested_turn.take(), Some(1));
         assert_eq!(preview.requested_turn.get(), None);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_sword_j131_texture_binds_to_native_model() {
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None)),
+            crate::GameType::PAL3,
+        ));
+        let entity = create_menu_preview(&assets.component_factory(), assets.texture_source(),
+            "/basedata/basedata/ui/GameMainUI/SWORD/Data/Sword.pol", None).unwrap();
+        let image = image::RgbaImage::from_pixel(512, 256, image::Rgba([1, 2, 3, 255]));
+        assert!(apply_sword_texture_to_entity(&entity, &image));
+        let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
+        let mesh = component.inner::<StaticMeshComponent>();
+        assert!(mesh.get_geometries().iter().any(|geometry| geometry.material.textures().first()
+            .is_some_and(|texture| texture.name().starts_with("pal3-sword-j131-"))));
     }
 
     #[test]

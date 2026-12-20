@@ -48,6 +48,7 @@ pub struct Pal3MenuState {
     sounds: RefCell<Vec<&'static str>>,
     menu_was_open: Cell<bool>,
     sword_purification: RefCell<Option<SwordPurification>>,
+    sword_visuals: RefCell<Option<super::sword_visuals::SwordVisuals>>,
     thumbnail_uploader: RefCell<Option<radiance_scripting::services::sprite::SpriteUploader>>,
 }
 
@@ -166,6 +167,7 @@ impl Pal3MenuState {
             sounds: RefCell::new(Vec::new()),
             menu_was_open: Cell::new(false),
             sword_purification: RefCell::new(None),
+            sword_visuals: RefCell::new(None),
             thumbnail_uploader: RefCell::new(None),
         })
     }
@@ -290,6 +292,16 @@ impl Pal3MenuState {
         *self.thumbnail_uploader.borrow_mut() = Some(uploader);
     }
 
+    pub(crate) fn install_sword_visuals(&self, assets: &super::asset_manager::AssetManager,
+        uploader: radiance_scripting::services::sprite::SpriteUploader) {
+        if self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3) {
+            match super::sword_visuals::SwordVisuals::load(assets, uploader) {
+                Ok(visuals) => *self.sword_visuals.borrow_mut() = Some(visuals),
+                Err(error) => log::warn!("PAL3 Sword visuals unavailable: {error}"),
+            }
+        }
+    }
+
     pub(crate) fn render_preview(
         &self,
         open: bool,
@@ -309,6 +321,9 @@ impl Pal3MenuState {
             self.effects.borrow_mut().clear();
         }
         if let Some(preview) = self.preview.borrow_mut().as_mut() {
+            if let Some(visuals) = self.sword_visuals.borrow().as_ref() {
+                preview.set_sword_texture(visuals.image(), visuals.revision());
+            }
             preview.render(open, engine);
         }
     }
@@ -760,6 +775,9 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             }
             state.consume_world_item(6408);
             state.record_sword_cultivation(element, positive);
+            if let Some(visuals) = self.sword_visuals.borrow_mut().as_mut() {
+                visuals.start(element, positive);
+            }
             *self.sword_purification.borrow_mut() = None;
         } else {
             state.fail_sword_cultivation(element);
@@ -841,6 +859,14 @@ impl IPal3MenuStateImpl for Pal3MenuState {
         purify.total = (purify.total - item.sword_cost).max(0);
         self.state.borrow_mut().inventory_mut().add_stack(id, 1);
         true
+    }
+
+    fn sword_visual_texture(&self, active: bool, positive: bool, now: i32) -> i32 {
+        self.sword_visuals.borrow_mut().as_mut().map_or(0, |visuals| visuals.update(active, positive, now))
+    }
+
+    fn sword_visual_particle(&self, index: i32, field: i32) -> i32 {
+        self.sword_visuals.borrow().as_ref().map_or(0, |visuals| visuals.particle(index, field))
     }
 
     fn controlled_role(&self) -> i32 {

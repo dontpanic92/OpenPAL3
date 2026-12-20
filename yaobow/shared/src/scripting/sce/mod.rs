@@ -1595,6 +1595,11 @@ impl SceState {
             ));
         self.menu_state
             .inner::<crate::openpal3::menu_state::Pal3MenuState>()
+            .install_sword_visuals(&self.asset_mgr, radiance_scripting::services::sprite::SpriteUploader::new(
+                &cache.borrow(),
+            ));
+        self.menu_state
+            .inner::<crate::openpal3::menu_state::Pal3MenuState>()
             .install_preview(crate::openpal3::menu_preview::MenuPreview::new(
                 self.asset_mgr.clone(),
                 cache,

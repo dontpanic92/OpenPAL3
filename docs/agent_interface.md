@@ -856,8 +856,10 @@ weapon `6603`, item `6408` stock and matching mode; the native `0x4ad540`
 outcome consumes one `6408` only on success and leaves failure stock unchanged.
 Stock categories `7/11/12/13/9` now support add/remove with native GDB `0x270`
 costs and the 300 cap; cancellation restores stock. The native Yes/No
-confirmation now produces the live `0`/`1` outcome. The separate J131
-pixel transition and particle presentation remain unwired. This is separate
+confirmation now produces the live `0`/`1` outcome. The shipped J131 source
+`512×256` and destination `128×256` now drive the native five-element/two-side
+pixel transition on the Sword POL texture, with native five-step channel
+updates and flare/star particles. This is separate
 from the completed SwordSkill entry/page gating and from PAL3A's intentional
 absence of that tab.
 

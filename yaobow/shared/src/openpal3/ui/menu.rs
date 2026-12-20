@@ -1482,6 +1482,20 @@ impl Menu {
             c.blit(&format!("{ROOT}Sword/yjfx0.tga"), 506., 28., 113., 100.);
         }
         paint_page_preview(c, game, 5);
+        game.sword_visual_texture(self.sword_purifying, self.sword_positive, c.ui.time_milliseconds());
+        for index in 0..168 {
+            let texture = game.sword_visual_particle(index, 0);
+            if texture == 0 { continue; }
+            let x = game.sword_visual_particle(index, 1) as f64;
+            let y = game.sword_visual_particle(index, 2) as f64;
+            let size = game.sword_visual_particle(index, 3) as f64;
+            c.image_tinted(texture, [x, y, x + size, y + size], [
+                game.sword_visual_particle(index, 4) as f64 / 255.,
+                game.sword_visual_particle(index, 5) as f64 / 255.,
+                game.sword_visual_particle(index, 6) as f64 / 255.,
+                game.sword_visual_particle(index, 7) as f64 / 255.,
+            ]);
+        }
         for (i, (element, y)) in [
             ("shui", 146.),
             ("huo", 219.),

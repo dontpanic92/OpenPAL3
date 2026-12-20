@@ -1209,6 +1209,31 @@ fn shipped_pal3_sword_flags_and_mode_art_is_in_the_native_atlas() {
 }
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_sword_particles_render_in_native_region() {
+    use radiance_scripting::services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache};
+    let data = Rc::new(menu_data_with_items(&[(6408, "Longjingshi", 1), (6603, "Zhenyaojian", 11)]));
+    let native = StatusHarness::new(Some(data.clone()), &[6408]);
+    native.state.borrow_mut().stats_mut().set_jingtian_weapon(6603, &data);
+    assert!(native.game.sword_purify_start(0, true));
+    let assets = crate::openpal3::asset_manager::AssetManager::new_for_game(
+        crate::openpal3::scene::alpha_test_factory(),
+        Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None)),
+        crate::GameType::PAL3,
+    );
+    let cache = ImguiTextureCache::new(crate::openpal3::scene::alpha_test_factory());
+    native.game.inner::<Pal3MenuState>().install_sword_visuals(&assets, SpriteUploader::new(&cache));
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu { tab: 5, sword_element: 0, sword_purifying: true, ..Menu::default() };
+    menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TintedImageRect { rect, color, .. } if rect[0] >= 370. && rect[0] < 410.
+            && rect[1] == 62. && rect[2] - rect[0] == 32. && color[0] >= 224. / 255.)));
+}
+
+#[test]
 fn formation_mouse_and_keyboard_actions_work_in_both_titles() {
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
         let data = Rc::new(menu_data().with_game_for_test(game));
