@@ -339,7 +339,7 @@ impl Pal4MenuState {
                     block.select(level);
                     (x, z, exploring)
                 }
-                MinimapUpdate::ObstaclePosition { x, z, exploring } => (x, z, exploring),
+                MinimapUpdate::MechanismPosition { x, z, exploring } => (x, z, exploring),
             };
             if let Some(layer) = block.active_layer() {
                 Self::update_minimap_layer(layer, x, z, exploring, uploader);
@@ -1815,9 +1815,9 @@ mod tests {
             level: Cell::new(0),
         };
         let session = Pal4Session::new();
-        session.record_obstacle_minimap_position(Vec3::new(20., 0., 40.));
+        session.record_mechanism_minimap_position(Vec3::new(20., 0., 40.));
         session.set_minimap_expmode(1);
-        session.record_obstacle_minimap_position(Vec3::new(60., 0., 40.));
+        session.record_mechanism_minimap_position(Vec3::new(60., 0., 40.));
         session.set_minimap_expmode(0);
         Pal4MenuState::update_minimap_block(
             &block,

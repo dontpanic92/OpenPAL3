@@ -4269,10 +4269,14 @@ position and actor rotation; only the markers play audio. The standalone effects
 their temporary scene geometry on completion. OpenPAL4 applies the authored
 scene switch to both visual dispatch paths, without affecting marker WAVs
 or the obstacle clock. The retail `setControlMode` command and the remaining
-native controller/climb guards are not wired. Platform carry and the alpha
-attribute are not implemented here. Retail carry calls the same floor processor
-after moving the rider (`0x0059c682`–`0x0059c6c2`); that processor reads the
-active movement selector (`+0x08`), not the separate rider latch (`+0x7c`).
+native controller/climb guards are not wired. The alpha attribute is still
+unverified. Retail carry publishes the rider's new minimap position and calls
+the same floor processor (`0x0059c682`–`0x0059c6c2`). The translation path
+does not reselect support before that call. The floor processor reuses the
+active movement selector (`+0x08`), not the separate rider latch (`+0x7c`)
+or a fresh ray at the carried position. OpenPAL4 publishes the transported
+position to the minimap and preserves the cached sound until the next
+accepted floor selection.
 
 The Q01/Q01 crossing fixture uses adjacent triangles with world centroids
 `(413.08, 61.25, 246.02)` and `(455.12, 64.66, 193.74)`, obtained by applying

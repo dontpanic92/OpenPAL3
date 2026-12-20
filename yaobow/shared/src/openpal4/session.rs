@@ -215,7 +215,7 @@ pub struct Pal4SessionTransient {
 #[derive(Debug, PartialEq)]
 pub(super) enum MinimapUpdate {
     SelectLevel(i32),
-    ObstaclePosition { x: f32, z: f32, exploring: bool },
+    MechanismPosition { x: f32, z: f32, exploring: bool },
 }
 
 /// One active PAL4 playthrough. Owns the serializable game progress and
@@ -251,18 +251,18 @@ impl Pal4Session {
             .push(MinimapUpdate::SelectLevel(level));
     }
 
-    pub(super) fn record_obstacle_minimap_position(&self, position: Vec3) {
+    pub(super) fn record_mechanism_minimap_position(&self, position: Vec3) {
         self.transient
             .pending_minimap_updates
             .borrow_mut()
-            .push(MinimapUpdate::ObstaclePosition {
+            .push(MinimapUpdate::MechanismPosition {
                 x: position.x,
                 z: position.z,
                 exploring: self.minimap_exploring(),
             });
     }
 
-    pub(super) fn clear_obstacle_minimap_positions(&self) {
+    pub(super) fn clear_mechanism_minimap_positions(&self) {
         self.transient
             .pending_minimap_updates
             .borrow_mut()

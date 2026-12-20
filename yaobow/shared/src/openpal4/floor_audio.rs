@@ -33,7 +33,7 @@ impl FloorSurface {
         }
     }
 
-    fn sound(&self) -> Option<&'static str> {
+    pub(super) fn sound(&self) -> Option<&'static str> {
         Some(match self.rgb? {
             [255, 204, 153] => "WF011",
             [153, 51, 0] => "WF013",

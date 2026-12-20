@@ -425,13 +425,17 @@ impl Pal4GameContext {
         let from = transform.borrow().position();
         if let Some(position) = self.obstacle_destination(leader, from, step) {
             transform.borrow_mut().set_position(&position);
-            if let Some(session) = self.session.borrow().upgrade() {
-                session.borrow().record_obstacle_minimap_position(position);
-            }
+            self.record_mechanism_minimap_position(position);
         }
         self.foot_visuals
             .borrow_mut()
             .submit_obstacle(leader, delta, &self.floor_surface.borrow());
+    }
+
+    pub(super) fn record_mechanism_minimap_position(&self, position: Vec3) {
+        if let Some(session) = self.session.borrow().upgrade() {
+            session.borrow().record_mechanism_minimap_position(position);
+        }
     }
 
     fn obstacle_destination(&self, leader: usize, from: Vec3, step: Vec3) -> Option<Vec3> {
@@ -778,7 +782,7 @@ mod tests {
         assert_eq!((accepted.x, accepted.y), (-2., 3.));
         assert_eq!(
             session.borrow().take_minimap_updates(),
-            [super::super::session::MinimapUpdate::ObstaclePosition {
+            [super::super::session::MinimapUpdate::MechanismPosition {
                 x: -2.,
                 z: 0.,
                 exploring: true,

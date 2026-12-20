@@ -611,7 +611,42 @@ fn original_m14_transport_buttons_use_real_meshes_and_physical_interaction_gates
 
 #[test]
 fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation() {
-    let scene = Pal4Scene::new_empty();
+    use crate::openpal4::{
+        game_context::Pal4GameContext,
+        session::{MinimapUpdate, Pal4Session},
+    };
+    use radiance::{
+        comdef::IStaticMeshComponent, components::mesh::static_mesh::StaticMeshComponent,
+    };
+
+    let mut scene = Pal4Scene::new_empty();
+    let session = Rc::new(RefCell::new(Pal4Session::new()));
+    let context = Pal4GameContext::create(scene.scene.clone());
+    scene.game_context = Some(context.clone());
+    let game = context.inner::<Pal4GameContext>();
+    game.set_session(Rc::downgrade(&session));
+    game.set_player_diameters([40.; 4]);
+    game.floor_surface
+        .borrow_mut()
+        .refresh(Some([u32::from_le_bytes([255, 204, 153, 255]); 3]));
+    let floor = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
+    floor
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(10., 5., 18.));
+    let mesh = floor
+        .get_component(IStaticMeshComponent::uuid())
+        .unwrap()
+        .query_interface::<IStaticMeshComponent>()
+        .unwrap();
+    let mesh = mesh.inner::<StaticMeshComponent>();
+    let vertices = mesh.get_geometries()[0].vertices.to_position_vec().len();
+    mesh.set_collision_prelight(&vec![u32::from_le_bytes([153, 51, 0, 255]); vertices]);
+    scene
+        .scene
+        .collision_world()
+        .inner::<CollisionWorldComponent>()
+        .attach_static_floor(&floor);
     let platform = CoreEntity::create("platform".into(), true);
     scene.players[0]
         .transform()
@@ -631,6 +666,7 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
     scene.carry_platform_rider();
     let position = scene.players[0].transform().borrow().position();
     assert_eq!([position.x, position.y, position.z], [2., 3., 0.]);
+    assert!(session.borrow().take_minimap_updates().is_empty());
     platform
         .transform()
         .borrow_mut()
@@ -640,6 +676,17 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
     assert!((position.x - 10.).abs() < 0.0001);
     assert_eq!(position.y, 8.);
     assert!((position.z - 18.).abs() < 0.0001);
+    assert_eq!(
+        session.borrow().take_minimap_updates(),
+        [MinimapUpdate::MechanismPosition {
+            x: position.x,
+            z: position.z,
+            exploring: true,
+        }],
+    );
+    assert_eq!(game.floor_surface.borrow().sound(), Some("WF011"));
+    assert_eq!(game.movement_ground(0, position), Some(8.));
+    assert_eq!(game.floor_surface.borrow().sound(), Some("WF013"));
     for player in &scene.players[1..] {
         assert_eq!(
             player.transform().borrow().matrix().floats(),

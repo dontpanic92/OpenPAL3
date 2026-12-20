@@ -658,6 +658,10 @@ impl Pal4Scene {
             .rotate_axis_angle(&Vec3::UP, angle)
             .set_position(&moved);
         ride.rider_position = moved;
+        if let Some(game) = &self.game_context {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .record_mechanism_minimap_position(moved);
+        }
     }
 }
 
