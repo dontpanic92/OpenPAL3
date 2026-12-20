@@ -1583,7 +1583,7 @@ impl Pal4SceneLoader {
                     }
                 }
                 let research = component.research_function();
-                if research.is_empty() {
+                if !uses_legacy_ladder_examine(&self.scene_name, &self.block_name, &research) {
                     continue;
                 }
                 let trigger_distance = component.trigger_distance();
@@ -2159,15 +2159,12 @@ impl Pal4Scene {
             return None;
         }
 
-        // The scene collision world holds a proximity trigger per
-        // interactable GOB (payload `tag` = research-function,
-        // `radius` = `trigger_distance`); it measures horizontal (XZ)
-        // distance, ignoring Y on purpose — tall props like the Q01/Q01
-        // ladders anchor at one end of the climb path while the player
-        // stands at the other; the research handler re-snaps the player
-        // onto the destination once invoked. Ask for the nearest volume
-        // within its own radius and read back its research-function tag.
         let position = self.players[leader].world_transform().position();
+        self.interaction_at(position, self.player_interaction_diameters[leader])
+    }
+
+    fn interaction_at(&self, position: Vec3, tolerance: f32) -> Option<SceneInteraction> {
+        // NPC talk and the two Q01 ladder handlers retain their existing probes.
         let nearest = self
             .scene
             .collision_world()
@@ -2218,14 +2215,7 @@ impl Pal4Scene {
             } else {
                 component.entry().active != 0
             };
-            if (!reward_available
-                && !switch_available
-                && !camera_available
-                && !traversal_available
-                && !quake_available)
-                && !item_activation_available
-                || !active
-            {
+            if !active {
                 continue;
             }
             let origin = entity.world_transform().position();
@@ -2235,7 +2225,6 @@ impl Pal4Scene {
                 .and_then(GobProperty::value_i32)
                 .unwrap_or(0)
                 != 0;
-            let tolerance = self.player_interaction_diameters[leader];
             if height_limited
                 && !(origin.y > position.y - tolerance && origin.y < position.y + tolerance)
             {
@@ -2245,8 +2234,7 @@ impl Pal4Scene {
             let dz = origin.z - position.z;
             let candidate = (dx * dx + dz * dz).sqrt();
             if candidate <= component.trigger_distance() && candidate < distance {
-                distance = candidate;
-                interaction = Some(if quake_available {
+                let selected = if quake_available {
                     SceneInteraction::Quake(entity)
                 } else if item_activation_available {
                     SceneInteraction::ItemActivation(entity)
@@ -2256,9 +2244,22 @@ impl Pal4Scene {
                     SceneInteraction::Camera(entity)
                 } else if switch_available {
                     SceneInteraction::Switch(entity)
-                } else {
+                } else if reward_available {
                     SceneInteraction::Reward(entity)
-                });
+                } else {
+                    if !component.active.get() {
+                        continue;
+                    }
+                    let research = component.research_function();
+                    if research.is_empty()
+                        || uses_legacy_ladder_examine(&self.scene_name, &self.block_name, &research)
+                    {
+                        continue;
+                    }
+                    SceneInteraction::Script(research)
+                };
+                distance = candidate;
+                interaction = Some(selected);
             }
         }
         interaction
@@ -2542,6 +2543,13 @@ impl Pal4Scene {
 /// Look up an object entity's [`Pal4ObjectComponent`] (its GOB index +
 /// load-time transform), if present. Object entities carry one; markers
 /// and other entities do not.
+fn uses_legacy_ladder_examine(scene: &str, block: &str, research: &str) -> bool {
+    // These anchors are at one end of the climb path, away from the approach.
+    scene.eq_ignore_ascii_case("Q01")
+        && (block.eq_ignore_ascii_case("Q01") || block.eq_ignore_ascii_case("Q01Y"))
+        && matches!(research, "func1012" | "func1013")
+}
+
 pub(crate) fn object_component(entity: &ComRc<IEntity>) -> Option<ComRc<IPal4ObjectComponent>> {
     entity
         .get_component(IPal4ObjectComponent::uuid())
@@ -3051,14 +3059,115 @@ mod tests {
     /// `TAG_OBJECT` tag query can find it — the test-side equivalent of
     /// what `stage_gob_objects` does at load.
     fn add_test_object(s: &Pal4Scene, entity: ComRc<IEntity>, snap: Mat44) {
+        add_test_gob(s, entity, test_gob_entry(), GobObjectType::MARKER, snap);
+    }
+
+    fn add_test_gob(
+        s: &Pal4Scene,
+        entity: ComRc<IEntity>,
+        entry: fileformats::pal4::gob::GobEntry,
+        kind: u32,
+        snap: Mat44,
+    ) {
         entity.add_tag(TAG_OBJECT);
         entity.add_component(
             IPal4ObjectComponent::uuid(),
-            Pal4ObjectComponent::create(test_gob_entry(), GobObjectType::MARKER, snap)
+            Pal4ObjectComponent::create(entry, kind, snap)
                 .query_interface::<IComponent>()
                 .unwrap(),
         );
         s.scene.add_entity(entity);
+    }
+
+    #[test]
+    fn scripted_examine_ranks_eligible_origins_and_keeps_first_at_a_tie() {
+        use fileformats::pal4::gob::GobPropertyI32;
+
+        let scene = Pal4Scene::new_empty();
+        let add = |name: &str, x, height_limited| {
+            let entity = CoreEntity::create(name.into(), true);
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(x, 0., 0.));
+            entity.update_world_transform(&Transform::new());
+            let mut entry = test_gob_entry();
+            entry.research_function = name.into();
+            entry.trigger_distance = 60.;
+            if height_limited {
+                entry
+                    .properties
+                    .push(GobProperty::GobPropertyI32(GobPropertyI32 {
+                        ty: 1,
+                        name: GobFixedProperty::HEIGHT_LIMIT.into(),
+                        value: 1,
+                    }));
+            }
+            let snap = *entity.world_transform().matrix();
+            add_test_gob(&scene, entity.clone(), entry, GobObjectType::GENERIC, snap);
+            entity
+        };
+        let first = add("first", 0., false);
+        add("second", 80., true);
+
+        let examine = |x, y| match scene.interaction_at(Vec3::new(x, y, 0.), 30.) {
+            Some(SceneInteraction::Script(name)) => Some(name),
+            None => None,
+            _ => panic!("expected a scripted examine"),
+        };
+        assert_eq!(examine(45., 0.).as_deref(), Some("second"));
+        assert_eq!(examine(40., 0.).as_deref(), Some("first"));
+        assert_eq!(examine(45., 30.).as_deref(), Some("first"));
+        assert_eq!(examine(-60., 0.).as_deref(), Some("first"));
+        assert_eq!(examine(-61., 0.), None);
+        first.set_enabled(false);
+        assert_eq!(examine(35., 0.).as_deref(), Some("second"));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m10_overlapping_examine_callbacks_select_the_nearer_origin() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let bytes = vfs
+            .read_to_end("/gamedata/scenedata/M10/1/GameObjs.gob")
+            .unwrap();
+        let gob = GobFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let scene = Pal4Scene::new_empty();
+        let origins = ["mario001", "mario002"].map(|name| {
+            let (index, entry) = gob
+                .entries
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.name.to_string().is_ok_and(|value| value == name))
+                .unwrap_or_else(|| panic!("missing M10/1 object {name}"));
+            let origin = Vec3::from(entry.position);
+            let entity = CoreEntity::create(name.into(), true);
+            entity.transform().borrow_mut().set_position(&origin);
+            entity.update_world_transform(&Transform::new());
+            let snap = *entity.world_transform().matrix();
+            add_test_gob(
+                &scene,
+                entity,
+                entry.clone(),
+                gob.header.object_types[index],
+                snap,
+            );
+            origin
+        });
+        for (t, expected) in [(0.4, "func7006"), (0.6, "func7005")] {
+            let position = Vec3::lerp(&origins[0], &origins[1], t);
+            assert!(origins.iter().all(|origin| {
+                (origin.x - position.x).hypot(origin.z - position.z) < 60.
+            }));
+            assert!(matches!(
+                scene.interaction_at(position, 30.),
+                Some(SceneInteraction::Script(name)) if name == expected
+            ));
+        }
     }
 
     /// Reset after a set-position call must restore the snapshot

@@ -3722,6 +3722,18 @@ merging is order-dependent. The actor loader now computes and caches the same
 diameter during its existing parse, rather than guessing a height constant.
 Invalid sphere data is ignored and coincident centers avoid division by zero.
 
+Ordinary scripted examine callbacks use the same live GOB origin, authored
+radius, and height check as other GOB interactions. A later candidate
+replaces the first only if it is strictly closer, as at native
+`0x005a6703`–`0x005a6718`. In M10/1, the 60-unit radii of `mario001`
+(`func7006`) and `mario002` (`func7005`) overlap; the selected callback changes
+across the midpoint. NPC talk is unchanged. Q01/Q01Y's `func1012` and
+`func1013` ladder handlers retain their existing mesh-extent admission so
+the approach at the other end of the climb does not depend on anchor distance.
+Live F input selected `func7005` in the M10 overlap and still started
+Q01's `func1013` at its authored endpoint `(756, -378, 951)`, outside
+the second ladder's 60-unit anchor radius.
+
 Validation: 58 PAL4 library tests pass with original assets enabled, including
 metadata parsing, signed/silent/capped grants, equipment instance counts,
 physical selection and transient feedback reset. The release build, affected
@@ -4912,6 +4924,22 @@ rotates the shipped `JDumy` mesh using the first valid static/floating
 hit within 100 units vertically. It renders the DFF's base material,
 not the retail companion reflection effect.
 
+The marker companion's eight little-endian words include the reflection
+enable flag at byte 8 and a `0.5` scalar at byte 20, both forwarded by
+the retail loader. The 64×64 RGB reflection texture is separate from the
+128×256 RGB base texture. The setup installs an atomic pipeline
+(`0x0066c840` → `0x007a63f0`) and writes material state into the plugin
+registered as `0x133` (`0x007a5d20`), not standard DFF MatFX `0x120`.
+The renderer uploads the scalar in pixel constant `c1.w` and binds
+reflection at sampler 3 (`0x007a6efc`–`0x007a6fbf`). The marker's
+combine flag selects the multiply-after-add variant: the shader adds
+the normal-projected reflection, scaled by the authored gain, to the
+lit color before multiplying by the diffuse texture. If the external
+normal map is unavailable, the material setup can generate the normal
+input from the diffuse texture (`0x0066c7cf` → `0x0066c300`). This
+identifies the material branch, not yet its full normal generation
+and vertex-basis behavior.
+
 OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1.
 They scan in registration order with class 3. In retail, the class-1
 callback checks the active registry for a duplicate current-scene key
@@ -5597,8 +5625,9 @@ mode 5 with following enabled at `0x0656`, before unlocking at `0x0690`.
 This is a fixed shot during scripted traversal, not evidence of an
 unlocked, persistently fixed subscene camera.
 
-A live OpenPAL4 replay fired the original M07/6 EVF callback and let its
-unchanged script enter block 7. While the leader moved from approximately
+A live OpenPAL4 replay stepped the leader outside and then in contact with
+the M07/6 volume, without invoking the callback directly. Contact started
+`func7005` and its unchanged script entered block 7. While the leader moved from approximately
 `(-1290.14, 177.57, 1698.21)` to `(-1265.38, -0.43, 1548.47)`, the
 camera held eye `(-1235.89, 285.86, 1218.18)` and target
 `(-1293.33, 0, 1814.74)`, matching the shipped camera record. The
