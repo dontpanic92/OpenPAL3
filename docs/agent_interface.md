@@ -696,15 +696,16 @@ is a native null screen. PAL3A mode 2 is Deal, 4 returns to the menu root,
 loading screen. PAL3A modes 1, 7–12 and 16 return null in the native factory.
 Native PAL3/PAL3A mode 2 uses `UI/Assistant/Deal`; PAL3 mode 3 uses
 `UI/GameMainUI/Communal/Smelt_word.tga`; mode 7 owns the HockShop/Invest
-and Appraisal screens; mode 9 uses `SubGame/KillFlyer`. These do not yet
-all have standalone Rust screen routing. Native opcode 100 (`0x436c00`)
+and Appraisal screens; mode 9 uses `SubGame/KillFlyer`. Their dedicated Rust
+entry paths are wired below. Native opcode 100 (`0x436c00`)
 loads Deal data from operand through `0x457490`/`0x457f00`, switches to mode 2
 and waits. Opcode 146 (`0x436a10`) stores the smelting operand at `0xdba240`,
 switches to mode 3 and waits. Opcode 103 (`0x436c60`) stores the HockShop
 operand at `0xdba244`, switches to parent mode 7 and waits; standalone
 Appraisal remains opcode 104/mode 8.
 PAL3 `SwitchRS` mode 7 now opens the HockShop parent dialog shell at
-`[250,200,550,300]` using `DlgBackground.tga`; it does not enter Appraisal.
+`[250,200,550,300]` using `DlgBackground.tga` when available, with the shipped
+`ui/flex/dlg0..8.tga` fallback; it does not enter Appraisal.
 The parent now loads native `HockShopLevel.hsl`, including per-level feature
 flags, purchase discounts, inventory counts, category weights and dividend
 modifiers; level E gates its visible Sale and Invest options. Invest checks native positive-money/level
@@ -732,7 +733,8 @@ GBK. Deal now presents configured Begin/EntryBuy/EntrySale/Leave/NormalCnsl
 dialogue and HarshTalkbuy after harsh refusal, and can return from sale to the
 shop. HockShop investment uses shipped
 `Invest_Frame.tga` / `DragBar_bk.tga` at native rectangles; remaining Deal
-graphics and other exact HockShop child artwork remain open. Its shipped
+graphics and other exact HockShop child artwork are not evidenced in the
+shipped archive (the `Buy` directory is empty). Its shipped
 `Control/rawbtn0/1/2.tga` and `unrawbtn.tga` now render normal/hover/pressed/
 disabled parent controls at native `[173,111]` with 86×24 and 26-pixel stride.
 The direct PAL3
@@ -747,9 +749,10 @@ PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
 at their original rectangles; Escape closes this visual entry. Native recipe
 category 12 and item fields `0x308`/`0x30c` now enumerate owned input pairs;
 confirming consumes one of each and grants the output after 5 seconds.
-PAL3 `SwitchRS` mode 2 now shows the native Deal flag at
-`[360,136,428,168]`; Escape closes this visual entry. PAL3A uses the same
-host Deal list when its direct flag asset is unavailable.
+PAL3 `SwitchRS` mode 2 requests the native Deal flag at
+`[360,136,428,168]`; the direct asset is absent from the shipped basedata CPK,
+so the host Deal list remains the fallback. Escape closes this visual entry.
+PAL3A uses the same host Deal list when its direct flag asset is unavailable.
 PAL3 mode 9 and opcode 105 enter the KillFlyer UI: shipped `Kill`, `Kill_pa`,
 and `Flyer_gold` artwork are wired, with the native start control and three
 initial fly positions. Opcode 105 waits for screen exit; Escape is a host exit
