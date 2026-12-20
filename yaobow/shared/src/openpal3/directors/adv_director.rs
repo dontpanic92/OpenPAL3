@@ -739,6 +739,12 @@ impl IDirectorImpl for AdventureDirector {
         if props.sce_vm.state().switch_loading() {
             props.sce_vm.state().render_loading(-1., effective_dt);
         }
+        if props.sce_vm.state().smelting() {
+            props.sce_vm.state().render_smelting();
+            if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {
+                props.sce_vm.state_mut().set_smelting(false);
+            }
+        }
         if let Some(started) = props.sce_vm.state().kill_flyer() {
             if props.sce_vm.state().render_kill_flyer(started) {
                 props.sce_vm.state_mut().start_kill_flyer();

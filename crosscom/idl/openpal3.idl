@@ -337,6 +337,7 @@ interface IPal3StatusRenderer: IUnknown {
     // Returns true once the native progress widget has reached its target.
     bool render_loading(IUiHost ui, float progress, float dt);
     bool render_kill_flyer(IUiHost ui, bool started);
+    void render_smelting(IUiHost ui);
 
     // Open (`true`) or close (`false`) the full-screen character-status
     // (状态) menu overlay. Lets the agent server pop the menu without a

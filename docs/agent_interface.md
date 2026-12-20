@@ -701,6 +701,9 @@ and waits. Opcode 146 (`0x436a10`) stores the smelting operand at `0xdba240`,
 switches to mode 3 and waits. Opcode 103 (`0x436c60`) stores the HockShop
 operand at `0xdba244`, switches to parent mode 7 and waits; standalone
 Appraisal remains opcode 104/mode 8.
+PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
+at their original rectangles; Escape closes this visual entry. Full smelting
+gameplay and opcode 146 operand handling are not implemented.
 PAL3 mode 9 and opcode 105 enter the KillFlyer UI: shipped `Kill`, `Kill_pa`,
 and `Flyer_gold` artwork are wired, with the native start control and three
 initial fly positions. Opcode 105 waits for screen exit; Escape is a host exit

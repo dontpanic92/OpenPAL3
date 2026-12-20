@@ -30,6 +30,7 @@ pub struct Pal3StatusRenderer {
     kill_flyer: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>)>>,
     kill_flyer_state: RefCell<KillFlyer>,
     kill_flyer_started: Cell<bool>,
+    smelting: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
     menu_page: Cell<Option<i32>>,
@@ -75,6 +76,7 @@ impl Pal3StatusRenderer {
             kill_flyer: RefCell::new(None),
             kill_flyer_state: RefCell::new(KillFlyer::default()),
             kill_flyer_started: Cell::new(false),
+            smelting: RefCell::new(None),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
             menu_page: Cell::new(None),
@@ -86,6 +88,20 @@ impl Pal3StatusRenderer {
 }
 
 impl IPal3StatusRendererImpl for Pal3StatusRenderer {
+    fn render_smelting(&self, ui: ComRc<IUiHost>) {
+        let Some(c) = Canvas::fitted(&ui, None) else { return };
+        let mut cache = self.smelting.borrow_mut();
+        if cache.is_none() {
+            let flag = self.sprites.load_sprite("/basedata/basedata/UI/Assistant/Deal/FlagT.tga");
+            let word = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/Communal/Smelt_word.tga");
+            if let (Some(flag), Some(word)) = (flag, word) { *cache = Some((flag, word)); }
+        }
+        let Some((flag, word)) = cache.as_ref() else { return };
+        c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
+        c.sprite(Some(flag), [360., 136., 428., 168.]);
+        c.sprite(Some(word), [265., 150., 281., 182.]);
+    }
+
     fn render_kill_flyer(&self, ui: ComRc<IUiHost>, started: bool) -> bool {
         let Some(c) = Canvas::fitted(&ui, None) else { return false };
         let mut cache = self.kill_flyer.borrow_mut();

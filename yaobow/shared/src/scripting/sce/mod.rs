@@ -195,6 +195,7 @@ pub struct SceState {
     encampment_active: bool,
     switch_loading: bool,
     kill_flyer: Option<bool>,
+    smelting: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -309,11 +310,18 @@ impl SceState {
             encampment_active: false,
             switch_loading: false,
             kill_flyer: None,
+            smelting: false,
         }
     }
 
     pub(crate) fn set_switch_loading(&mut self, active: bool) { self.switch_loading = active; }
     pub(crate) fn switch_loading(&self) -> bool { self.switch_loading }
+
+    pub(crate) fn set_smelting(&mut self, active: bool) { self.smelting = active; }
+    pub(crate) fn smelting(&self) -> bool { self.smelting }
+    pub(crate) fn render_smelting(&self) {
+        self.ui.with_ui_host(|ui| self.status_renderer.render_smelting(ui.clone()));
+    }
 
     pub(crate) fn set_kill_flyer(&mut self, active: bool) {
         self.kill_flyer = active.then_some(false);

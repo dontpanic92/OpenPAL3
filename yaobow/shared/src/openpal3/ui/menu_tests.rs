@@ -59,6 +59,21 @@ fn shipped_pal3_kill_flyer_entry_artwork_exists() {
 }
 
 #[test]
+fn smelting_native_flag_and_word_use_original_rectangles() {
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    native.renderer.render_smelting(native.ui.clone());
+    for (name, rect) in [
+        ("/basedata/basedata/UI/Assistant/Deal/FlagT.tga", [360., 136., 428., 168.]),
+        ("/basedata/basedata/UI/GameMainUI/Communal/Smelt_word.tga", [265., 150., 281., 182.]),
+    ] {
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+            if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect)), "{name}");
+    }
+}
+
+#[test]
 fn composition_picker_filters_roles_and_honors_mouse_cancel() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
