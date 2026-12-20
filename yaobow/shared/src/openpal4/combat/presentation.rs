@@ -27,8 +27,8 @@ use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
     eft_player::{
-        EftActionId, EftActionOwner, EftCameraPose, EftCombatPlayer, EftParticleSprite,
-        EftRootPlacement, WeaponBladeSockets,
+        EftActionId, EftActionOwner, EftCameraPose, EftCombatPlayer, EftNotification,
+        EftParticleSprite, EftRootPlacement, WeaponBladeSockets,
     },
     state::{CombatEvent, CombatSide, Combatant, CombatantId, StatusKind},
 };
@@ -2498,7 +2498,14 @@ impl CombatPresentation {
         self.eft_player
             .update_with_camera(raw_dt, cam_right, cam_up, Some(current_view));
         let mut revived = false;
-        for (what, owner) in std::mem::take(&mut self.eft_player.pending_messages) {
+        for notification in std::mem::take(&mut self.eft_player.pending_notifications) {
+            let (what, owner) = match notification {
+                EftNotification::PlayEnd(action) => {
+                    self.latch_cast(action);
+                    continue;
+                }
+                EftNotification::Message(what, owner) => (what, owner),
+            };
             if what.eq_ignore_ascii_case("ATK") {
                 match owner {
                     Some(EftActionOwner::Cast(action, target)) => {
@@ -2520,9 +2527,8 @@ impl CombatPresentation {
                 }
             } else if what.eq_ignore_ascii_case("ENDACT")
                 && let Some(EftActionOwner::Cast(action, _)) = owner
-                && let Some(cast) = self.active_casts.iter_mut().find(|cast| cast.id == action)
             {
-                cast.latched = true;
+                self.latch_cast(action);
             }
         }
         let timed_out: Vec<_> = self
@@ -2738,12 +2744,13 @@ impl CombatPresentation {
         }
     }
 
-    fn poll_cast_completion(&mut self) {
-        for id in self.eft_player.completed_casts.drain(..) {
-            if let Some(cast) = self.active_casts.iter_mut().find(|cast| cast.id == id) {
-                cast.latched = true;
-            }
+    fn latch_cast(&mut self, action: EftActionId) {
+        if let Some(cast) = self.active_casts.iter_mut().find(|cast| cast.id == action) {
+            cast.latched = true;
         }
+    }
+
+    fn poll_cast_completion(&mut self) {
         self.active_casts
             .retain(|cast| !cast.finished(self.actors.get(&cast.caster), &self.eft_player));
     }
@@ -6408,12 +6415,14 @@ mod tests {
         pres.register_cast(action, 0, "j01", CastLaunch::default());
         pres.active_casts[0].latched = false;
         pres.eft_player
-            .completed_casts
-            .push(EftActionId(action.0 + 1));
-        pres.poll_cast_completion();
+            .pending_notifications
+            .push(EftNotification::PlayEnd(EftActionId(action.0 + 1)));
+        pres.update(0.0, false, &sim);
         assert!(!pres.active_casts[0].latched);
-        pres.eft_player.completed_casts.push(action);
-        pres.poll_cast_completion();
+        pres.eft_player
+            .pending_notifications
+            .push(EftNotification::PlayEnd(action));
+        pres.update(0.0, false, &sim);
         assert!(pres.active_casts[0].latched && pres.is_action_busy());
 
         let model = &pres.actors[&0].entity;
@@ -6527,7 +6536,9 @@ mod tests {
             });
         }
 
-        pres.eft_player.pending_messages.push(("atk".into(), None));
+        pres.eft_player
+            .pending_notifications
+            .push(EftNotification::Message("atk".into(), None));
         pres.update(0.0, false, &sim);
         assert!(pres.popups.is_empty());
         let mut before_launch = 0.0;
@@ -6698,14 +6709,13 @@ mod tests {
         pres.eft_player.update(0.2);
         let targets: Vec<_> = pres
             .eft_player
-            .pending_messages
+            .pending_notifications
             .iter()
-            .filter_map(|(what, owner)| match owner {
-                Some(EftActionOwner::Cast(action, Some(target)))
-                    if *action == id && what == "ATK" =>
-                {
-                    Some(*target)
-                }
+            .filter_map(|notification| match notification {
+                EftNotification::Message(
+                    what,
+                    Some(EftActionOwner::Cast(action, Some(target))),
+                ) if *action == id && what == "ATK" => Some(*target),
                 _ => None,
             })
             .collect();
@@ -6826,11 +6836,11 @@ mod tests {
                 assert_eq!(translations, [[70.0, 2.0, -99.0], [-44.0, 2.0, -70.0]]);
             }
             let first_frames = pres.eft_player.cast_root_frames(id);
-            pres.eft_player.pending_messages.extend([
-                ("ENDACT".into(), Some(EftActionOwner::Cast(id, expected[0]))),
-                ("ATK".into(), Some(EftActionOwner::Attachment(id))),
-                ("ENDACT".into(), Some(EftActionOwner::Attachment(id))),
-                (
+            pres.eft_player.pending_notifications.extend([
+                EftNotification::PlayEnd(id),
+                EftNotification::Message("ATK".into(), Some(EftActionOwner::Attachment(id))),
+                EftNotification::Message("ENDACT".into(), Some(EftActionOwner::Attachment(id))),
+                EftNotification::Message(
                     "ENDACT".into(),
                     Some(EftActionOwner::Cast(EftActionId(id.0 + 1), None)),
                 ),
@@ -6843,33 +6853,37 @@ mod tests {
                 assert_eq!(frame.floats(), first.floats());
             }
             pres.eft_player.update(0.2);
-            let messages = std::mem::take(&mut pres.eft_player.pending_messages);
+            let messages = std::mem::take(&mut pres.eft_player.pending_notifications);
             assert_eq!(
                 messages
                     .iter()
-                    .filter_map(|(what, owner)| match owner {
-                        Some(EftActionOwner::Cast(action, target))
-                            if *action == id && what == "ATK" =>
-                            Some(*target),
+                    .filter_map(|notification| match notification {
+                        EftNotification::Message(
+                            what,
+                            Some(EftActionOwner::Cast(action, target)),
+                        ) if *action == id && what == "ATK" => Some(*target),
                         _ => None,
                     })
                     .collect::<Vec<_>>(),
                 expected.repeat(2)
             );
             pres.eft_player
-                .pending_messages
-                .push(("ENDACT".into(), Some(EftActionOwner::Cast(id, expected[0]))));
+                .pending_notifications
+                .push(EftNotification::Message(
+                    "ENDACT".into(),
+                    Some(EftActionOwner::Cast(id, expected[0])),
+                ));
             pres.update(0.0, false, &sim);
             assert!(pres.active_casts[0].latched);
 
-            let mut impacts = messages.into_iter().filter(|(what, _)| what == "ATK");
-            pres.eft_player.pending_messages.extend(impacts.next());
+            let mut impacts = messages.into_iter().filter(|notification| matches!(notification, EftNotification::Message(what, _) if what == "ATK"));
+            pres.eft_player.pending_notifications.extend(impacts.next());
             pres.update(0.0, false, &sim);
             assert_eq!(pres.popups[0].kind, PopupKind::Miss);
             if bind != "hook_area" {
                 assert_eq!(pres.popups.len(), 1);
                 assert_eq!(pres.pending_hit_cues.len(), 2);
-                pres.eft_player.pending_messages.extend(impacts.next());
+                pres.eft_player.pending_notifications.extend(impacts.next());
                 pres.update(0.0, false, &sim);
             }
             assert_eq!(pres.popups.len(), 3);
@@ -6891,12 +6905,18 @@ mod tests {
                 // Deliver the second pair in the opposite order within one tick.
                 let mut remaining: Vec<_> = impacts.collect();
                 remaining.reverse();
-                pres.eft_player.pending_messages.extend(remaining);
+                pres.eft_player.pending_notifications.extend(remaining);
                 pres.update(0.0, false, &sim);
                 assert_eq!(pres.popups[3].text, "-2");
                 assert_eq!(pres.popups[4].text, "-1");
                 assert!(pres.pending_hit_cues.is_empty());
             }
+            pres.eft_player.pending_notifications.extend([
+                EftNotification::Message("ATK".into(), Some(EftActionOwner::Attachment(id))),
+                EftNotification::PlayEnd(id),
+            ]);
+            pres.update(0.0, false, &sim);
+            assert!(pres.active_casts[0].latched);
         }
     }
 
@@ -7366,10 +7386,12 @@ mod tests {
         assert!(!pres.eft_player.has_tag(&new));
 
         let impact = |pres: &mut CombatPresentation, target| {
-            pres.eft_player.pending_messages.push((
-                "ATK".into(),
-                Some(EftActionOwner::Cast(action, Some(target))),
-            ));
+            pres.eft_player
+                .pending_notifications
+                .push(EftNotification::Message(
+                    "ATK".into(),
+                    Some(EftActionOwner::Cast(action, Some(target))),
+                ));
             pres.update(0.0, false, &sim);
         };
         impact(&mut pres, 1);
@@ -7440,10 +7462,12 @@ mod tests {
         assert!(!pres.eft_player.has_tag(&new));
         let popups_before = pres.popups.len();
         for (target, expected_dead) in [(1, true), (2, false)] {
-            pres.eft_player.pending_messages.push((
-                "ATK".into(),
-                Some(EftActionOwner::Cast(revive, Some(target))),
-            ));
+            pres.eft_player
+                .pending_notifications
+                .push(EftNotification::Message(
+                    "ATK".into(),
+                    Some(EftActionOwner::Cast(revive, Some(target))),
+                ));
             pres.update(0.0, false, &sim);
             assert_eq!(pres.actors[&2].dead, expected_dead);
             assert_eq!(pres.eft_player.has_tag(&new), !expected_dead);

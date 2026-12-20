@@ -144,6 +144,18 @@ pub(super) enum EftActionOwner {
     Attachment(EftActionId),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum EftNotification {
+    Message(String, Option<EftActionOwner>),
+    PlayEnd(EftActionId),
+}
+
+fn notify_play_end(notifications: &mut Vec<EftNotification>, owner: Option<EftActionOwner>) {
+    if let Some(EftActionOwner::Cast(action, _)) = owner {
+        notifications.push(EftNotification::PlayEnd(action));
+    }
+}
+
 struct ActiveEftInstance {
     tag: Option<String>,
     action: Option<EftActionOwner>,
@@ -713,7 +725,7 @@ struct EftUpdateOutputs<'a> {
     #[cfg(test)]
     pending_sounds: &'a mut Vec<String>,
     load_sound: Option<&'a EftSoundLoader>,
-    pending_messages: &'a mut Vec<(String, Option<EftActionOwner>)>,
+    pending_notifications: &'a mut Vec<EftNotification>,
     task_random_seed: &'a mut u32,
     bias_random: Option<&'a crate::openpal4::random::EftBiasRandom>,
 }
@@ -883,8 +895,7 @@ pub struct EftCombatPlayer {
     load_sound: Option<Box<EftSoundLoader>>,
     /// Authored `MessageTask` cues (`"ATK"`, `"ENDACT"`) emitted on their scheduled timestamp,
     /// paired with the cast owning the root effect, if any.
-    pub(super) pending_messages: Vec<(String, Option<EftActionOwner>)>,
-    pub(super) completed_casts: Vec<EftActionId>,
+    pub(super) pending_notifications: Vec<EftNotification>,
 }
 
 impl Default for EftCombatPlayer {
@@ -908,8 +919,7 @@ impl Default for EftCombatPlayer {
             #[cfg(test)]
             pending_sounds: Vec::new(),
             load_sound: None,
-            pending_messages: Vec::new(),
-            completed_casts: Vec::new(),
+            pending_notifications: Vec::new(),
         }
     }
 }
@@ -1959,7 +1969,7 @@ impl EftCombatPlayer {
             #[cfg(test)]
             pending_sounds: &mut self.pending_sounds,
             load_sound: self.load_sound.as_deref(),
-            pending_messages: &mut self.pending_messages,
+            pending_notifications: &mut self.pending_notifications,
             task_random_seed: match shared_state.as_mut() {
                 Some(seed) => &mut **seed,
                 None => &mut self.task_random_seed,
@@ -1972,6 +1982,7 @@ impl EftCombatPlayer {
                 // Native manager polls the stored countdown before the object pass.
                 if drain.duration <= 0.0 {
                     finished_indices.push(inst_idx);
+                    notify_play_end(out.pending_notifications, inst.action);
                     continue;
                 }
                 drain.duration -= dt;
@@ -1989,6 +2000,7 @@ impl EftCombatPlayer {
                         preroll_particles(inst, &frame, out.task_random_seed);
                     } else {
                         finished_indices.push(inst_idx);
+                        notify_play_end(out.pending_notifications, inst.action);
                     }
                     continue;
                 }
@@ -2015,6 +2027,7 @@ impl EftCombatPlayer {
                 stop_instance_cameras(inst, out.active_camera);
                 out.camera_writes.truncate(camera_start);
                 finished_indices.push(inst_idx);
+                notify_play_end(out.pending_notifications, inst.action);
             }
         }
 
@@ -2035,9 +2048,6 @@ impl EftCombatPlayer {
 
         for idx in finished_indices.into_iter().rev() {
             let inst = self.active.remove(idx);
-            if let Some(EftActionOwner::Cast(action, _)) = inst.action {
-                self.completed_casts.push(action);
-            }
             self.release_instance(inst);
         }
 
@@ -3356,7 +3366,8 @@ fn update_instance(
             }
             EftTaskKind::Message { what } => {
                 if just_started && !what.is_empty() {
-                    out.pending_messages.push((what.clone(), inst.action));
+                    out.pending_notifications
+                        .push(EftNotification::Message(what.clone(), inst.action));
                 }
             }
             EftTaskKind::Track {
@@ -6955,57 +6966,65 @@ mod tests {
         });
 
         player.update(0.2);
-        assert!(player.pending_messages.is_empty());
+        assert!(player.pending_notifications.is_empty());
         assert!(player.has_blocking_effect());
 
         player.update(0.2);
-        assert_eq!(player.pending_messages.len(), 1);
-        assert_eq!(player.pending_messages[0].0, "ATK");
+        assert_eq!(
+            player.pending_notifications,
+            [EftNotification::Message("ATK".into(), None)]
+        );
         assert!(player.has_blocking_effect());
 
-        player.pending_messages.clear();
+        player.pending_notifications.clear();
         player.update(0.5);
-        assert_eq!(player.pending_messages, [("ENDACT".into(), None)]);
+        assert_eq!(
+            player.pending_notifications,
+            [EftNotification::Message("ENDACT".into(), None)]
+        );
         assert!(player.has_blocking_effect());
         assert_eq!(player.active_count(), 1);
 
-        player.pending_messages.clear();
+        player.pending_notifications.clear();
         restart_instance(&mut player.active[0]);
         let action = EftActionId(17);
         player.active[0].action = Some(EftActionOwner::Cast(action, None));
         player.update(0.9);
         assert_eq!(
-            player.pending_messages,
+            player.pending_notifications,
             [
-                ("ATK".into(), Some(EftActionOwner::Cast(action, None))),
-                ("ENDACT".into(), Some(EftActionOwner::Cast(action, None)))
+                EftNotification::Message("ATK".into(), Some(EftActionOwner::Cast(action, None))),
+                EftNotification::Message("ENDACT".into(), Some(EftActionOwner::Cast(action, None)))
             ]
         );
         assert!(!player.has_blocking_effect());
-        assert!(player.completed_casts.is_empty());
         assert_eq!(player.active_count(), 1);
 
-        player.pending_messages.clear();
+        player.pending_notifications.clear();
         restart_instance(&mut player.active[0]);
         player.active[0].action = Some(EftActionOwner::Attachment(action));
         player.active[0].tag = Some("slot".into());
         player.update(0.9);
         assert_eq!(
-            player.pending_messages.last(),
-            Some(&("ENDACT".into(), Some(EftActionOwner::Attachment(action))))
+            player.pending_notifications.last(),
+            Some(&EftNotification::Message(
+                "ENDACT".into(),
+                Some(EftActionOwner::Attachment(action))
+            ))
         );
         assert!(player.has_blocking_effect());
-        assert!(player.completed_casts.is_empty());
 
-        player.pending_messages.clear();
+        player.pending_notifications.clear();
         player.active[0].action = Some(EftActionOwner::Cast(action, None));
         player.active[0].tag = None;
         for _ in 0..4 {
             player.update(0.1);
         }
         assert_eq!(player.active_count(), 0);
-        assert_eq!(player.completed_casts, [action]);
-        assert!(player.pending_messages.is_empty());
+        assert_eq!(
+            player.pending_notifications,
+            [EftNotification::PlayEnd(action)]
+        );
     }
 
     #[test]
@@ -9137,6 +9156,51 @@ mod tests {
     }
 
     #[test]
+    fn natural_play_end_is_emitted_on_retirement_in_root_visit_order() {
+        let id = EftActionId(42);
+        for (owner, ends_cast) in [
+            (Some(EftActionOwner::Cast(id, None)), true),
+            (Some(EftActionOwner::Attachment(id)), false),
+            (None, false),
+        ] {
+            let mut player = nested_sub_effect_player();
+            let root = &mut player.active[0];
+            root.action = owner;
+            root.task_clocks.fill(EftTaskClock {
+                finished_at: Some(0.0),
+                ..Default::default()
+            });
+            assert!(has_finite_task_group(root));
+            player.update(0.1);
+            assert_eq!(player.active_count(), 1);
+            assert!(player.pending_notifications.is_empty());
+
+            let mut later = nested_sub_effect_player().active.pop().unwrap();
+            later.action = Some(EftActionOwner::Attachment(id));
+            Rc::make_mut(&mut later.effect).tasks = vec![EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 0.0,
+                kind: EftTaskKind::Message { what: "ATK".into() },
+            }];
+            later.task_clocks = vec![EftTaskClock::default()];
+            player.active.push(later);
+            player.update(0.1);
+            assert_eq!(player.active_count(), 1);
+            let expected: Vec<_> = ends_cast
+                .then_some(EftNotification::PlayEnd(id))
+                .into_iter()
+                .chain([EftNotification::Message(
+                    "ATK".into(),
+                    Some(EftActionOwner::Attachment(id)),
+                )])
+                .collect();
+            assert_eq!(player.pending_notifications, expected);
+        }
+    }
+
+    #[test]
     fn embedded_messages_cannot_trigger_the_root_action_or_unlock_it() {
         let mut player = nested_sub_effect_player();
         let root = &mut player.active[0];
@@ -9156,8 +9220,11 @@ mod tests {
 
         player.update(0.1);
         assert_eq!(
-            player.pending_messages,
-            [("ATK".into(), None), ("ENDACT".into(), None)]
+            player.pending_notifications,
+            [
+                EftNotification::Message("ATK".into(), None),
+                EftNotification::Message("ENDACT".into(), None)
+            ]
         );
         assert!(player.has_blocking_effect());
     }
@@ -9973,7 +10040,7 @@ mod tests {
         let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
         assert_eq!(child.drain.as_ref().unwrap().elapsed, 0.75);
         assert!(child.task_clocks[1].elapsed.is_none());
-        assert!(player.pending_messages.is_empty());
+        assert!(player.pending_notifications.is_empty());
         player.update(0.0625);
         assert_eq!(
             player.active_count(),
@@ -10430,8 +10497,10 @@ mod tests {
         player.update(0.25);
         assert_eq!(player.active[0].task_clocks[1].elapsed, Some(0.0));
         player.update(0.25);
-        assert_eq!(player.pending_messages.len(), 1);
-        assert_eq!(player.pending_messages[0].0, "absolute");
+        assert_eq!(
+            player.pending_notifications,
+            [EftNotification::Message("absolute".into(), None)]
+        );
         player.update(0.25);
         player.update(0.25);
         assert!(player.active[0].objects[0].sub_playing);
@@ -10439,10 +10508,17 @@ mod tests {
         assert!(!player.active[0].objects[0].sub_playing);
         assert_eq!(player.active[0].task_clocks[1].finished_at, Some(1.3125));
         player.update(0.25);
-        assert_eq!(player.pending_messages.len(), 1, "equality is not ready");
+        assert_eq!(
+            player.pending_notifications.len(),
+            1,
+            "equality is not ready"
+        );
         player.update(0.0625);
-        assert_eq!(player.pending_messages.len(), 2);
-        assert_eq!(player.pending_messages[1].0, "after-stop");
+        assert_eq!(player.pending_notifications.len(), 2);
+        assert_eq!(
+            player.pending_notifications[1],
+            EftNotification::Message("after-stop".into(), None)
+        );
         assert_eq!(
             player.active_count(),
             1,
@@ -10482,9 +10558,12 @@ mod tests {
         player.update(0.25);
         assert_eq!(
             player
-                .pending_messages
+                .pending_notifications
                 .iter()
-                .map(|(what, _)| what.as_str())
+                .filter_map(|event| match event {
+                    EftNotification::Message(what, _) => Some(what.as_str()),
+                    _ => None,
+                })
                 .collect::<Vec<_>>(),
             ["long", "short", "immediate"]
         );
@@ -10492,9 +10571,12 @@ mod tests {
         player.update(0.25);
         assert_eq!(player.active[0].task_clocks[1].finished_at, Some(0.5));
         player.update(0.25);
-        assert_eq!(player.pending_messages.len(), 3);
+        assert_eq!(player.pending_notifications.len(), 3);
         player.update(0.125);
-        assert_eq!(player.pending_messages[3].0, "dependent");
+        assert_eq!(
+            player.pending_notifications[3],
+            EftNotification::Message("dependent".into(), None)
+        );
         assert!(player.active[0].task_clocks[0].finished_at.is_none());
     }
 
@@ -10517,13 +10599,16 @@ mod tests {
         tasks[1].wait_time = 0.0;
         parent.task_clocks.truncate(2);
         player.update(0.25);
-        assert!(player.pending_messages.is_empty());
+        assert!(player.pending_notifications.is_empty());
         player.update(0.25);
-        assert_eq!(player.pending_messages[0].0, "indefinite");
+        assert_eq!(
+            player.pending_notifications[0],
+            EftNotification::Message("indefinite".into(), None)
+        );
         assert_eq!(player.active[0].task_clocks[0].elapsed, Some(0.0));
         player.update(0.5);
         assert_eq!(player.active_count(), 1);
-        assert_eq!(player.pending_messages.len(), 1);
+        assert_eq!(player.pending_notifications.len(), 1);
         assert!(player.active[0].task_clocks[1].elapsed.is_none());
         player.update(1.0);
         assert_eq!(
@@ -10559,7 +10644,7 @@ mod tests {
         player.update(0.75);
         assert_eq!(player.active_count(), 1);
         assert!(player.active[0].task_clocks[0].finished_at.is_none());
-        assert!(player.pending_messages.is_empty());
+        assert!(player.pending_notifications.is_empty());
         player.stop_tag("target_pick");
         assert_eq!(player.active_count(), 0);
     }
