@@ -1936,11 +1936,15 @@ impl Pal4Scene {
         self.actor_controller.clone()
     }
 
-    /// Update the engine-side `Pal4GameContext`'s active leader index.
-    /// Script-side actor controllers read this via
-    /// `IPal4GameContext::current_leader()` and self-gate per-frame.
-    /// No-op on the placeholder scene returned by `new_empty`.
-    pub fn set_active_leader(&self, player_id: usize) {
+    pub(super) fn set_active_leader(&self, previous: usize, player_id: usize, in_team: bool) {
+        // The native leader swap removes only the outgoing actor, and only if
+        // the destination is in the party. Insertion does not clear its hands.
+        if in_team
+            && previous != player_id
+            && let Some(actor) = self.players.get(previous)
+        {
+            self.detach_script_hand_effects(actor);
+        }
         if let Some(ctx) = &self.game_context {
             ctx.inner::<Pal4GameContext>().set_current_leader(player_id);
         }
@@ -3918,8 +3922,9 @@ mod tests {
                     mini_fs::LocalFs::new(&data.join("effect/Effect")),
                 ),
         );
-        let scene = Pal4Scene::new_empty();
+        let mut scene = Pal4Scene::new_empty();
         let actor = loader.load_actor("LiuMengli", "106", None).unwrap();
+        scene.players[2] = actor.clone();
         scene.scene.add_entity(actor.clone());
         let right = find_eft_socket(&actor, "hook_ef_rhand").unwrap();
         let left = find_eft_socket(&actor, "hook_ef_lhand").unwrap();
@@ -3998,6 +4003,20 @@ mod tests {
                 &frame
             );
         }
+
+        let incoming = loader.load_actor("incoming", "106", None).unwrap();
+        scene.players[1] = incoming.clone();
+        scene.scene.add_entity(incoming.clone());
+        scene.attach_script_hand_effect(&loader, &actor, "H_TL03.2", true);
+        scene.attach_script_hand_effect(&loader, &incoming, "H_138_1", false);
+        let incoming_tag = script_hand_effect_tag(&incoming, false);
+        for (next, in_team) in [(2, true), (1, false)] {
+            scene.set_active_leader(2, next, in_team);
+            assert!(group.player.borrow().has_tag(&left_tag));
+        }
+        scene.set_active_leader(2, 1, true);
+        assert!(!group.player.borrow().has_tag(&left_tag));
+        assert!(group.player.borrow().has_tag(&incoming_tag));
     }
 
     #[test]

@@ -14827,8 +14827,23 @@ the actor before any reinsertion (`0x005d2b70`, `0x005d45b0` →
 and smooth-stop both hands even when the requested operation is Show.
 Yaobow applies the same cleanup to these three script commands without
 changing unrelated visibility setters. The asset regression checks both
-Hide and Show leave independent, detached tails. Other native
-actor-wide cleanup callers and rendered comparison remain separate.
+Hide and Show leave independent, detached tails.
+
+The leader setter exits when the index is unchanged (`0x00440f67`)
+and does not remove the old actor when the new leader is outside the
+team (`0x00440f96..0x00440fa2`). For a different in-team leader,
+`0x00441022` removes the old actor through the same hand cleanup;
+`0x0044102f` inserts the new one without clearing its slots. The
+stock model/effect regression checks all three cases. This changes
+only hand ownership, not the existing leader visibility policy.
+
+All five `giNpcDelete` sites are in `Q06::func2027` and target
+`MN012` through `MN016`, the same five names created by that function.
+The `Q06` NPC hand attach/detach instead targets `MN001` in
+`func2002`. The original delete path also calls `0x0051c670`, but
+there is no stock hand-effect overlap demonstrated for these five
+dynamic NPCs. Their create/delete handlers remain separate work,
+as does rendered comparison.
 
 ### Authored field GOB effect coverage
 

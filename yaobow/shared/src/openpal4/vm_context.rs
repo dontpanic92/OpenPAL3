@@ -756,14 +756,23 @@ impl Pal4VmContext {
 
     pub fn set_leader(&mut self, leader: i32) {
         let leader = leader as usize;
-        self.session.borrow_mut().state_mut().set_leader(leader);
+        let (previous, in_team) = {
+            let mut session = self.session.borrow_mut();
+            let state = session.state_mut();
+            let previous = state.leader();
+            let in_team = state.player(leader).is_some_and(|player| player.in_team);
+            state.set_leader(leader);
+            (previous, in_team)
+        };
         self.enable_player(leader, true);
         // Route the (single) per-scene actor controller to the new
         // leader's entity. Without this, the previous leader's
         // controller would keep ticking floor/wall raycasts against
         // its own (now hidden) entity — manifesting as "invisible
         // walls" or "phasing through walls" after a leader switch.
-        self.scene.borrow().set_active_leader(leader);
+        self.scene
+            .borrow()
+            .set_active_leader(previous, leader, in_team);
     }
 
     pub(super) fn set_script_leader(&mut self, leader: i32) {
