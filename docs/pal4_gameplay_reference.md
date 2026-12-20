@@ -12540,7 +12540,10 @@ duration`; it does not feed displayed, byte-rounded colors back into its
 integration. Rollback chooses a duration using the CRT draw at
 `0x0061c453`; the return leg reuses that duration.
 
-Update `0x0061c510` accumulates all four channels and writes
+Update `0x0061c510` rounds the RGB products before adding them to the
+accumulators, but keeps the alpha product wide through the addition.
+Both native builds preserve an alpha residual in the cancellation case
+covered by the combat regression. Publication writes
 `truncate(value * 255 + 0.5)` narrowed to a byte. The conversion explicitly
 selects truncation for a 32-bit x87 `FISTP`
 (`0x0061c66f..0x0061c719`); wrapping is distinct from saturation. Invalid

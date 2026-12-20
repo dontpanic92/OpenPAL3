@@ -290,6 +290,11 @@ pub(super) fn number(node: &Pal4Node, name: &str) -> Option<f32> {
         .filter(|value| value.is_finite())
 }
 
+pub(super) fn advance_change_color_alpha(alpha: f32, velocity: f32, delta: f32) -> f32 {
+    // ChangeColor spills RGB deltas to float but retains the alpha product (0x61c5f8).
+    (f64::from(alpha) + f64::from(velocity) * f64::from(delta)) as f32
+}
+
 pub(super) fn child<'a>(node: &'a Pal4Node, name: &str) -> Option<&'a Pal4Node> {
     let mut matching = node.children.iter().filter(|child| child.name == name);
     let value = matching.next()?;
