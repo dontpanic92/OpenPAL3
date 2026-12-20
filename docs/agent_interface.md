@@ -643,6 +643,10 @@ helper is a no-op. The button's downstream skill action is not implemented.
 flag for every nonzero value in both titles. PAL3 has 38 entries; PAL3A has 16.
 Native saves retain only each option's low byte; the runtime flags are not
 serialized. The world-map UI itself remains unimplemented.
+`SwitchRS` (102) now decodes literals and variables in both titles. Mode 0
+returns to adventure by closing the status menu; mode 4 opens that menu in
+PAL3, while mode 3 opens it in PAL3A. Other native modes are still unsupported
+and reported explicitly, including world-map mode 13.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

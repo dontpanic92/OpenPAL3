@@ -496,6 +496,22 @@ fn scripted_switch_to_menu_opens_and_keeps_the_native_menu_open_in_both_titles()
 }
 
 #[test]
+fn switch_rs_opens_the_title_menu_and_returns_to_adventure() {
+    use crate::scripting::sce::commands::SceCommandSwitchRs;
+    for (game, mode) in [(crate::GameType::PAL3, 4), (crate::GameType::PAL3A, 3)] {
+        let data = Rc::new(menu_data().with_game_for_test(game));
+        let native = StatusHarness::new(Some(data), &[]);
+        assert!(!native.renderer.is_menu_open());
+        assert!(SceCommandSwitchRs::apply(&native.renderer, game, mode));
+        assert!(native.renderer.is_menu_open());
+        assert!(!SceCommandSwitchRs::apply(&native.renderer, game, 13));
+        assert!(native.renderer.is_menu_open());
+        assert!(SceCommandSwitchRs::apply(&native.renderer, game, 0));
+        assert!(!native.renderer.is_menu_open());
+    }
+}
+
+#[test]
 fn pal3a_native_tabs_exclude_pal3_sword_and_handbook() {
     let data = Rc::new(
         menu_data_with_items(&[(7000, "PAL3A cloth", 7)])

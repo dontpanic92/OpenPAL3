@@ -1206,8 +1206,12 @@ impl SceProcContext {
                 command!(self, SceCommandFadeInWhite)
             }
             102 => {
-                // SwitchRS
-                nop_command!(self, SwitchRS, i32)
+                let operand = if access_local_var & 1 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                Some(Box::new(SceCommandSwitchRs(operand)))
             }
             104 => {
                 // APPR Entry (`0x437080`)
@@ -1671,6 +1675,52 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn switch_rs_decodes_literals_and_variables_for_both_titles() {
+        for pal3a in [false, true] {
+            let mut inst = vec![];
+            for (flag, operand) in [(0, 4i32), (1, -1), (0, 13)] {
+                inst.extend_from_slice(&102u16.to_le_bytes());
+                inst.extend_from_slice(&(flag as u16).to_le_bytes());
+                if flag == 0 {
+                    inst.extend_from_slice(&operand.to_le_bytes());
+                } else {
+                    inst.extend_from_slice(&(operand as i16).to_le_bytes());
+                }
+            }
+            inst.extend_from_slice(&156u16.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1, offset: 0, name: "switch".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc { id: 1, name: "switch".into(), local_vars: vec![], inst },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            for expected in [
+                "SceCommandSwitchRs(Literal(4))",
+                "SceCommandSwitchRs(Variable(-1))",
+                "SceCommandSwitchRs(Literal(13))",
+            ] {
+                let command = context.decode_next_cmd(pal3a).unwrap();
+                assert_eq!(command.debug(), expected);
+                assert!(!command.blocks_script());
+            }
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandXjPic"
+            );
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn big_map_elements_decode_reversed_literals_and_variable_widths_for_both_titles() {
