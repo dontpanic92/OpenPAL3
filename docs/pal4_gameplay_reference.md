@@ -11498,8 +11498,12 @@ parameter node (`0x00628fcc..0x00629037`). Decoding gives an authored
 task class precedence over the node tag. If an admitted task has no
 class, preparation now reports the failure and unwinds prepared objects
 instead of falling back to the node tag. The original raises a C++
-exception at `0x006290b1`; Yaobow rejects the start without reproducing
-the exception or claiming parity for other unregistered classes.
+exception at `0x006290b1` when task creation fails; unregistered object
+classes return null at `0x0063da44..0x0063da96`. Yaobow rejects
+unsupported object and admitted task classes instead of registering
+invisible objects or inert tasks. Raw decoding still preserves their
+class names for inspection; the runtime does not recreate the task
+exception or claim to implement undocumented registered classes.
 The native parser enumerates only `Object` children of `ObjectList` and
 only `TASK` children of `TaskList` (first match at `0x005f5060`, subsequent
 same-tag sibling at `0x005f5110`). Other nodes do not allocate object

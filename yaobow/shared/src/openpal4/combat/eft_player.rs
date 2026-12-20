@@ -1854,15 +1854,11 @@ impl EftCombatPlayer {
                         self.release_objects(runtimes);
                         return None;
                     }
-                    EftObjectKind::Other { position, .. } => (
-                        vec3_from(*position),
-                        Vec3::new(0.0, 0.0, 0.0),
-                        Vec3::new(1.0, 1.0, 1.0),
-                        None,
-                        None,
-                        Vec3::new(0.0, 0.0, 0.0),
-                        Vec3::new(0.0, 0.0, 0.0),
-                    ),
+                    EftObjectKind::Other { class_name, .. } => {
+                        log::warn!("Unsupported PAL4 EFT object class {class_name:?}");
+                        self.release_objects(runtimes);
+                        return None;
+                    }
                 };
 
             if let Some(ref e) = entity {
@@ -2192,15 +2188,17 @@ impl EftCombatPlayer {
             });
         }
 
-        if let Some(task) = effect
-            .tasks
-            .iter()
-            .find(|task| matches!(task.kind, EftTaskKind::MissingClass))
-        {
-            log::warn!(
-                "PAL4 EFT task for object {} has no authored class",
-                task.object_index
-            );
+        for task in &effect.tasks {
+            match &task.kind {
+                EftTaskKind::MissingClass => log::warn!(
+                    "PAL4 EFT task for object {} has no authored class",
+                    task.object_index
+                ),
+                EftTaskKind::Other(class_name) => {
+                    log::warn!("Unsupported PAL4 EFT task class {class_name:?}");
+                }
+                _ => continue,
+            }
             self.release_objects(runtimes);
             return None;
         }
@@ -13545,12 +13543,35 @@ mod tests {
             modified[offset] = modified[offset].to_ascii_lowercase();
             files.touch(script, modified);
         }
+        for (script, list) in [
+            ("unknown_task_class.eft", b"TaskParamList".as_slice()),
+            ("unknown_object_class.eft", b"OxnList".as_slice()),
+        ] {
+            let mut modified = bytes.clone();
+            let list_offset = bytes
+                .windows(list.len())
+                .position(|name| name == list)
+                .unwrap();
+            let key = b"Attr_Class_Name";
+            let key_offset = bytes[list_offset..]
+                .windows(key.len())
+                .position(|name| name == key)
+                .unwrap();
+            modified[list_offset + key_offset + key.len() + 4] = b'?';
+            files.touch(script, modified);
+        }
         let loader =
             eft_fixture_loader(MiniFs::new(false).mount("/gamedata/effect/Effect/script", files));
         let scene = CoreScene::create();
         let origin = Vec3::new_zeros();
         let mut player = EftCombatPlayer::new();
-        for name in ["no_objects", "no_tasks", "no_task_class"] {
+        for name in [
+            "no_objects",
+            "no_tasks",
+            "no_task_class",
+            "unknown_task_class",
+            "unknown_object_class",
+        ] {
             assert!(
                 !player.play_non_blocking(name, origin, origin, &scene, &loader),
                 "{name}"
