@@ -4764,10 +4764,18 @@ a glancing response that still allows movement. The first list registers
 in the surveyed retail PALWorld and scene packages, so OpenPAL4 does not
 add a speculative collision stage for them. The original EVF registration
 (`0x0051b43b`–`0x0051b47d`) skips class 5 entirely for movement collision.
-OpenPAL4 now also excludes it from passive movement triggers: crossing
+OpenPAL4 excludes class 5 from passive movement triggers: crossing
 M08/2's `ctrl01` and `ctrl02` volumes must not invoke their callbacks
 through this path. This does not change GOB interaction or explicit script
 dispatch.
+
+The floor selector (`0x00428980`) also selects the active collision
+instance, and the next horizontal dispatch uses it (`0x00428930`).
+The main instance receives the static wall mesh at `0x00518d39` and
+EVF classes 0–3. The floating instance receives class 0 separately
+(`0x0051b489`–`0x0051b4a7`), but not the static wall mesh or classes 1–3.
+OpenPAL4 uses that subset while the leader owns floating support;
+dismount restores the main collision set. Camera collision is unaffected.
 
 The retail factory table (`0x005b63f0`) distinguishes ordinary EVFs:
 

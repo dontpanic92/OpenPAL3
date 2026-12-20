@@ -1253,6 +1253,56 @@ fn stationary_rider_survives_a_missed_query_but_a_moved_or_disabled_rider_does_n
 }
 
 #[test]
+fn floating_support_uses_only_class_zero_collision() {
+    use super::super::game_context::{MovementEvfKind, Pal4GameContext};
+
+    let scene = Pal4Scene::new_empty();
+    let context = Pal4GameContext::create(scene.scene.clone());
+    let game = context.inner::<Pal4GameContext>();
+    game.set_player_diameters([80.; 4]);
+    let world = scene.scene.collision_world();
+    let wall = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
+    world.inner::<CollisionWorldComponent>().attach_collider(&wall);
+    let attach = |id, kind| {
+        game.attach_movement_evf(
+            id,
+            kind,
+            vec![
+                Vec3::new(54., -60., -100.),
+                Vec3::new(54., 100., -100.),
+                Vec3::new(54., 100., 100.),
+                Vec3::new(54., -60., 100.),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        );
+    };
+    attach(0, MovementEvfKind::Script("entry".into()));
+    let approach = Vec3::new(-24., -30., 0.);
+    let crossing = Vec3::new(82., 0., 0.);
+    assert_eq!(game.resolve_movement_step(0, approach, crossing).norm2(), 0.);
+    assert!(game.take_pending_events().is_empty());
+
+    let ride = game.platform_rider();
+    *ride.borrow_mut() = Some(PlatformRide {
+        platform: CoreEntity::create("support".into(), true),
+        leader: 0,
+        position: Vec3::new(0., 0., 0.),
+        yaw: 0.,
+        rider_position: approach,
+    });
+    assert_eq!(game.resolve_movement_step(0, approach, crossing).x, crossing.x);
+    assert!(game.take_pending_events().is_empty());
+    attach(1, MovementEvfKind::Barrier);
+    assert_eq!(game.resolve_movement_step(0, approach, crossing).norm2(), 0.);
+    assert!(game.take_pending_events().is_empty());
+
+    ride.borrow_mut().take();
+    game.detach_movement_evf(1);
+    game.resolve_movement_step(0, Vec3::new(24., -30., 0.), Vec3::new(34., 0., 0.));
+    assert_eq!(game.take_pending_events(), ["entry"]);
+}
+
+#[test]
 #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
 fn original_linear_platforms_are_complete_and_other_task_families_stay_gated() {
     use super::super::mechanisms::ObjectMotion;

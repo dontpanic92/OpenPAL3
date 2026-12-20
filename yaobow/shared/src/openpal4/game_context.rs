@@ -274,7 +274,14 @@ impl Pal4GameContext {
         });
     }
 
-    fn resolve_movement_evfs(&self, leader: usize, from: Vec3, step: Vec3, diameter: f32) -> Vec3 {
+    fn resolve_movement_evfs(
+        &self,
+        leader: usize,
+        from: Vec3,
+        step: Vec3,
+        diameter: f32,
+        floating_support: bool,
+    ) -> Vec3 {
         let centers = movement_probe_centers(from, diameter);
         let feet_ray = Vec3::new(0., -2.5 * MOVEMENT_PROBE_RADIUS, 0.);
         let mut resolved = step;
@@ -291,6 +298,9 @@ impl Pal4GameContext {
                 for (center, accumulated) in centers.iter().zip(&mut separation) {
                     separate_movement_probe(&region.geometry, center, &mut resolved, accumulated);
                 }
+                continue;
+            }
+            if floating_support {
                 continue;
             }
             let contacting = centers.iter().any(|center| {
@@ -322,6 +332,13 @@ impl Pal4GameContext {
         resolved
     }
 
+    fn has_floating_support(&self, leader: usize) -> bool {
+        self.platform_rider
+            .borrow()
+            .as_ref()
+            .is_some_and(|ride| ride.belongs_to(leader))
+    }
+
     pub(super) fn resolve_movement_step(&self, leader: usize, from: Vec3, step: Vec3) -> Vec3 {
         self.resolve_collision_step(leader, from, step, true)
     }
@@ -337,18 +354,23 @@ impl Pal4GameContext {
         let world = self.scene.collision_world();
         let world = world.inner::<CollisionWorldComponent>();
         let valid_diameter = diameter.is_finite() && diameter > 0.;
-        let (resolved, wall_responded) =
-            if valid_diameter && static_walls && !self.ignore_static_walls.get() {
-                resolve_static_walls(&world.static_colliders(), from, step, diameter)
-            } else {
-                (step, false)
-            };
+        let floating_support = self.has_floating_support(leader);
+        // The floating registry has class-0 barriers, but no static wall mesh.
+        let (resolved, wall_responded) = if valid_diameter
+            && static_walls
+            && !floating_support
+            && !self.ignore_static_walls.get()
+        {
+            resolve_static_walls(&world.static_colliders(), from, step, diameter)
+        } else {
+            (step, false)
+        };
         // Native navigation enters the EVF stage only if the wall stage did
         // not respond, including when a wall response still allows sliding.
         if wall_responded || !valid_diameter {
             return resolved;
         }
-        self.resolve_movement_evfs(leader, from, resolved, diameter)
+        self.resolve_movement_evfs(leader, from, resolved, diameter, floating_support)
     }
 
     pub(super) fn movement_ground(&self, leader: usize, point: Vec3) -> Option<f32> {
@@ -366,11 +388,7 @@ impl Pal4GameContext {
             0.35 * diameter,
             0.53 * diameter,
         )?;
-        let riding = self
-            .platform_rider
-            .borrow()
-            .as_ref()
-            .is_some_and(|ride| ride.belongs_to(leader));
+        let riding = self.has_floating_support(leader);
         if riding != support.platform.is_some()
             && (support.height - point.y).abs() > GROUND_HANDOFF_HEIGHT
         {
@@ -597,7 +615,13 @@ impl IPal4GameContextImpl for Pal4GameContext {
         let leader = self.current_leader.get();
         let diameter = self.player_diameters.get()[leader];
         if diameter.is_finite() && diameter > 0. {
-            self.resolve_movement_evfs(leader, origin, Vec3::new(mx, my, mz), diameter);
+            self.resolve_movement_evfs(
+                leader,
+                origin,
+                Vec3::new(mx, my, mz),
+                diameter,
+                self.has_floating_support(leader),
+            );
         }
     }
 }
