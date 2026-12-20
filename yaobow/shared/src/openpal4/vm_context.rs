@@ -156,6 +156,7 @@ pub struct Pal4VmContext {
     object_camera: Option<ObjectCameraTask>,
     traversal_controller: Option<TraversalRun>,
     field_foot_effects: Option<EftCombatPlayer>,
+    field_foot_visuals_enabled: bool,
     pending_task_scripts: Vec<String>,
 
     /// Plot fast-forward toggle, driven by the PAL4 debug overlay.
@@ -379,6 +380,7 @@ impl Pal4VmContext {
             object_camera: None,
             traversal_controller: None,
             field_foot_effects: None,
+            field_foot_visuals_enabled: true,
             pending_task_scripts: Vec::new(),
             scene,
             dialog_box: DialogBox::new(ui),
@@ -1693,6 +1695,21 @@ impl Pal4VmContext {
     pub fn note_block_loaded(&mut self, scene_name: &str) {
         if let Some(mut effects) = self.field_foot_effects.take() {
             effects.release_group();
+        }
+        {
+            let session = self.session.borrow();
+            if let Some(enabled) = session
+                .catalog()
+                .scene_foot_visuals(scene_name, session.state().block_name())
+            {
+                self.field_foot_visuals_enabled = enabled;
+            }
+            if let Some(game) = self.scene.borrow().game_context.as_ref() {
+                game.inner::<super::game_context::Pal4GameContext>()
+                    .foot_visuals
+                    .borrow_mut()
+                    .set_scene_suppressed(!self.field_foot_visuals_enabled);
+            }
         }
         self.persistent_state_mut().set_camera_quake(None);
         self.cancel_traversal_controller();

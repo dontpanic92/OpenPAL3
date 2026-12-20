@@ -308,12 +308,19 @@ pub struct GameplayCatalog {
     pub help_tips: Vec<HelpTipDefinition>,
     pub scene_names: HashMap<(String, String), String>,
     pub scene_earthball: HashMap<(String, String), bool>,
+    scene_foot_visuals: HashMap<(String, String), bool>,
     pub story_descriptions: BTreeMap<i32, (String, String)>,
     pub game_strings: BTreeMap<i32, String>,
     pub monster_species_count: usize,
 }
 
 impl GameplayCatalog {
+    pub(super) fn scene_foot_visuals(&self, scene: &str, section: &str) -> Option<bool> {
+        self.scene_foot_visuals
+            .get(&(scene.to_ascii_uppercase(), section.to_ascii_uppercase()))
+            .copied()
+    }
+
     pub fn player_magics_for_element(&self, element: usize) -> Vec<&MagicDefinition> {
         self.magics
             .values()
@@ -972,6 +979,10 @@ impl GameplayCatalog {
                 let section = row.text("SECTION")?;
                 self.scene_names
                     .insert((scene.clone(), section.clone()), row.text("NAME")?);
+                self.scene_foot_visuals.insert(
+                    (scene.to_ascii_uppercase(), section.to_ascii_uppercase()),
+                    row.integer("TYPE")? != 1,
+                );
                 if let Ok(earthball) = row.integer("EARTHBALL") {
                     self.scene_earthball.insert((scene, section), earthball > 0);
                 }

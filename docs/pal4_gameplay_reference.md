@@ -4247,6 +4247,11 @@ at `0x00629cc0`. The dispatch is also conditional on a bound actor and
 hook, a nonzero controller mode, the scene/control-mode switch (`+0x70`),
 and no active native climb controller (`+0x2dc`, entered via `0x0059ad73`).
 These guards run after the timer's reset, not before accumulation.
+`Pal4db.Scene.TYPE` is bound at row offset `+0x34` (`0x004ff787`–`0x004ff798`).
+Both block transition paths (`0x00519374`–`0x00519386`,
+`0x00519760`–`0x00519772`) disable the switch for `TYPE == 1`, enable it
+for other values, and leave it alone when no row matches. For example,
+Q01/N01 disables it; Q01/Q01 and M17/2 enable it.
 
 OpenPAL4 carries raw prelight with the winning support hit. It refreshes
 the cached RGB after ordinary movement accepts that support, without
@@ -4258,10 +4263,11 @@ surface without snapping the authored position or refreshing for another
 party member. In ordinary field control, both the markers and the
 per-obstacle clock queue the same visual one-shots at the current hook
 position; only the markers play audio. The standalone effects retire
-their temporary scene geometry on completion. Retail's alternate scene
-control modes and native climb controller do not yet have corresponding
-foot-visual guards in OpenPAL4. Platform carry and the alpha attribute
-are not implemented here. Retail carry calls the same floor processor
+their temporary scene geometry on completion. OpenPAL4 applies the authored
+scene switch to both visual dispatch paths, without affecting marker WAVs
+or the obstacle clock. The retail `setControlMode` command and the remaining
+native controller/climb guards are not wired. Platform carry and the alpha
+attribute are not implemented here. Retail carry calls the same floor processor
 after moving the rider (`0x0059c682`–`0x0059c6c2`); that processor reads the
 active movement selector (`+0x08`), not the separate rider latch (`+0x7c`).
 

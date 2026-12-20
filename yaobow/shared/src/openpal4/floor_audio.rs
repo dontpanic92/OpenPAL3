@@ -99,16 +99,24 @@ fn bottom_hook(actor: &ComRc<IEntity>) -> Option<HookTransforms> {
 #[derive(Default)]
 pub(super) struct FieldFootVisuals {
     obstacle_clock: ObstacleFootClock,
+    scene_suppressed: bool,
     hooks: [Option<HookTransforms>; 4],
     pending: Vec<(&'static str, Vec3)>,
 }
 
 impl FieldFootVisuals {
+    pub(super) fn set_scene_suppressed(&mut self, suppressed: bool) {
+        self.scene_suppressed = suppressed;
+    }
+
     pub(super) fn bind_actor(&mut self, index: usize, actor: &ComRc<IEntity>) {
         self.hooks[index] = bottom_hook(actor);
     }
 
     fn queue(&mut self, actor: usize, effect: &'static str) {
+        if self.scene_suppressed {
+            return;
+        }
         let Some(path) = &self.hooks[actor] else {
             return;
         };
@@ -216,6 +224,28 @@ mod tests {
     }
 
     #[test]
+    fn scene_suppression_drops_dispatch_without_pausing_the_obstacle_clock() {
+        let actor = radiance::scene::CoreEntity::create("leader".into(), true);
+        actor.attach(radiance::scene::CoreEntity::create(
+            "hook_ef_bottom".into(),
+            true,
+        ));
+        let mut visuals = FieldFootVisuals::default();
+        visuals.bind_actor(0, &actor);
+        let mut surface = FloorSurface::default();
+        surface.refresh(Some([u32::from_le_bytes([255, 204, 153, 255]); 3]));
+        visuals.set_scene_suppressed(true);
+        visuals.submit_obstacle(0, 0.3, &surface);
+        assert!(visuals.take_pending().is_empty());
+        visuals.submit_obstacle(0, 0.1, &surface);
+        visuals.set_scene_suppressed(false);
+        visuals.submit_obstacle(0, 0.05, &surface);
+        assert!(visuals.take_pending().is_empty());
+        visuals.submit_obstacle(0, 0.06, &surface);
+        assert_eq!(visuals.take_pending()[0].0, "foot_2");
+    }
+
+    #[test]
     fn exact_rgb_majority_selects_sound_independently_of_alpha() {
         let a = |alpha| u32::from_le_bytes([255, 204, 153, alpha]);
         let b = |alpha| u32::from_le_bytes([153, 51, 0, alpha]);
@@ -269,6 +299,11 @@ mod tests {
             packfs::init_virtual_fs(&root, None),
         );
         let scene = CoreScene::create();
+        let catalog = loader.gameplay_catalog().unwrap();
+        assert_eq!(catalog.scene_foot_visuals("q01", "Q01"), Some(true));
+        assert_eq!(catalog.scene_foot_visuals("Q01", "N01"), Some(false));
+        assert_eq!(catalog.scene_foot_visuals("M17", "2"), Some(true));
+        assert_eq!(catalog.scene_foot_visuals("Q01", "missing"), None);
         let floor = loader.load_scene_floor("Q01", "Q01").unwrap();
         scene
             .collision_world()
@@ -342,6 +377,13 @@ mod tests {
                 "{expected_sound}"
             );
         }
+        let mut pcm = vec![0.; 44_100 * 2];
+        audio.mixer().render_stereo_f32(&mut pcm);
+        game.foot_visuals.borrow_mut().set_scene_suppressed(true);
+        observer.on_animation_event("FR");
+        audio.mixer().render_stereo_f32(&mut pcm);
+        assert!(game.foot_visuals.borrow_mut().take_pending().is_empty());
+        assert!(pcm.iter().any(|&sample| sample.abs() > 0.001));
 
         let above_wf011 = Vec3::new(413.08, 121.25, 246.02);
         assert!(game.movement_ground(0, above_wf011).is_none());
