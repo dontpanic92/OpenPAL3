@@ -14275,8 +14275,7 @@ inventories type-8 GOBs independently of runtime admission. The local
 copy has 1,329 entries in 173 of 362 enumerated blocks, with 144 authored
 names. Repeat counts are `-1` on 1,173 entries, `1` on 155, and `2` on
 one. The three bounded adapter names (`H_077`, `H_168`, `H_187`) account
-for 16 entries before applying their metadata gates. The remaining
-entries are not admitted by the bounded world host. The most common is
+for 16 entries before applying their metadata gates. The most common is
 `H_075` (102 entries), including `M16/1`'s `effect002`.
 
 All but two entries have a matching EFT basename in the two script
@@ -14286,6 +14285,23 @@ resolution inside each EFT. GOB registration differs from the
 position-only script path: native activation sets a live frame on the
 deferred handle (`0x0059bc83..0x0059bc93`) before starting it. Disabling
 the GOB smooth-stops that handle (`0x0059bca0..0x0059bcb3`).
+
+The generic fallback uses the same scene-owned EFT player as field
+scripts, without replacing the three bounded adapters. Native GOB
+registration passes signed repeats (default zero) and overrides the root
+`DistanceClip` flag (GOB default on; `0x0059bbd1`, `0x0063034e`). Both
+originals pass local translation `(0,1,1)` and attach the resulting root
+as an ordinary child of the live GOB frame (`0x00628070`). Unlike a
+combat socket attachment, it has no extra X-axis quarter turn. Re-enable
+hard-stops the prior attached root; disable detaches at the last world
+matrix and drains, and object teardown hard-stops an attached handle
+(`0x0059b760`). The activation save uses explicit `STORE`; the separate
+`effect-saver` callback at `0x0059b930` is not implemented by this path.
+
+The stock M16 `H_075` test observes geometry, live translation/rotation/
+scale, replacement, detached retirement and scene teardown. This does
+not verify all 144 resource graphs or unify the bounded host's task and
+particle scheduling with the general player.
 
 ### Weapon HEF strips
 

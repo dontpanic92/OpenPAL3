@@ -305,16 +305,30 @@ pub struct Pal4Scene {
     pub(crate) field_monsters: Vec<FieldMonster>,
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
-    script_effects: RefCell<Option<ScriptEffects>>,
+    field_effects: RefCell<Option<Rc<FieldEffects>>>,
     effect_playback_seq: Cell<u64>,
     applied_clip_distance: Cell<f32>,
 }
 
-struct ScriptEffects(EftCombatPlayer);
+pub(super) struct FieldEffects {
+    pub(super) player: RefCell<EftCombatPlayer>,
+    pub(super) loader: Rc<AssetLoader>,
+}
 
-impl Drop for ScriptEffects {
+impl FieldEffects {
+    fn new(loader: &Rc<AssetLoader>) -> Rc<Self> {
+        let mut player = EftCombatPlayer::new();
+        player.use_asset_sounds(loader.clone(), loader.audio_engine());
+        Rc::new(Self {
+            player: RefCell::new(player),
+            loader: loader.clone(),
+        })
+    }
+}
+
+impl Drop for FieldEffects {
     fn drop(&mut self) {
-        self.0.release_group();
+        self.player.get_mut().release_group();
     }
 }
 
@@ -484,7 +498,7 @@ impl Pal4Scene {
             field_monsters: Vec::new(),
             platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
-            script_effects: RefCell::new(None),
+            field_effects: RefCell::new(None),
             effect_playback_seq: Cell::new(0),
             applied_clip_distance: Cell::new(1200.),
         }
@@ -572,6 +586,7 @@ pub struct Pal4SceneLoader {
     /// Field monsters loaded from `mstInfo.mst` during `stage_npcs`.
     field_monsters: Vec<FieldMonster>,
     world_gobs: WorldGobs,
+    field_effects: Option<Rc<FieldEffects>>,
     effect_playback_seq: Cell<u64>,
 }
 
@@ -682,6 +697,7 @@ impl Pal4SceneLoader {
             npc_talk: HashMap::new(),
             field_monsters: Vec::new(),
             world_gobs: BTreeMap::new(),
+            field_effects: None,
             effect_playback_seq: Cell::new(0),
         }
     }
@@ -1340,11 +1356,12 @@ impl Pal4SceneLoader {
                     }
 
                     let mut effect = if object_type == GobObjectType::EFFECT {
-                        let Some(effect) = super::world_effect::ObjectEffect::load(
-                            entry,
-                            object_type,
-                            &self.asset_loader,
-                        ) else {
+                        use super::world_effect::ObjectEffect;
+                        let Some(effect) = ObjectEffect::load(entry, i, &self.asset_loader, || {
+                            self.field_effects
+                                .get_or_insert_with(|| FieldEffects::new(&self.asset_loader))
+                                .clone()
+                        }) else {
                             continue;
                         };
                         Some(effect)
@@ -1706,7 +1723,7 @@ impl Pal4SceneLoader {
             field_monsters: std::mem::take(&mut self.field_monsters),
             platform_rider,
             world_gobs: std::mem::take(&mut self.world_gobs),
-            script_effects: RefCell::new(None),
+            field_effects: RefCell::new(self.field_effects.take()),
             effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
             applied_clip_distance: Cell::new(1200.),
         })
@@ -1721,15 +1738,15 @@ impl Pal4Scene {
         repeats: i32,
         position: Vec3,
     ) {
-        let mut effects = self.script_effects.borrow_mut();
-        let player = &mut effects
-            .get_or_insert_with(|| {
-                let mut player = EftCombatPlayer::new();
-                player.use_asset_sounds(loader.clone(), loader.audio_engine());
-                ScriptEffects(player)
-            })
-            .0;
-        if !player.play_script_effect(name, repeats, position, &self.scene, loader) {
+        let mut effects = self.field_effects.borrow_mut();
+        let effects = effects.get_or_insert_with(|| FieldEffects::new(loader));
+        if !effects.player.borrow_mut().play_script_effect(
+            name,
+            repeats,
+            position,
+            &self.scene,
+            loader,
+        ) {
             log::warn!("Could not play PAL4 field EFT {name:?}");
         }
     }
@@ -1742,11 +1759,12 @@ impl Pal4Scene {
             )
         };
         let view = self.scene.camera().transform().clone();
-        let mut effects = self.script_effects.borrow_mut();
+        let effects = self.field_effects.borrow();
         let (right, up) = camera_axes(view.matrix());
-        let Some(ScriptEffects(player)) = effects.as_mut() else {
+        let Some(effects) = effects.as_ref() else {
             return (right, up);
         };
+        let mut player = effects.player.borrow_mut();
         player.set_clip_distance(self.applied_clip_distance.get());
         player.update_with_camera(dt, right, up, Some(EftCameraPose::from_view(&view)));
         if let Some(pose) = player.active_camera {
@@ -3747,6 +3765,135 @@ mod tests {
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+    }
+
+    #[test]
+    #[ignore = "requires original M16/1 GameObjs.gob and H_075 resources; set PAL4_ASSET_ROOT"]
+    fn stock_h075_gob_replaces_and_drains_its_live_frame_root() {
+        use super::super::{object_blend::tests::eft_fixture_loader, world_effect::ObjectEffect};
+        use common::store_ext::StoreExt2;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let stock = packfs::init_virtual_fs(&root, None);
+        let mut block = mini_fs::RamFs::new();
+        block.touch(
+            "GameObjs.gob",
+            stock
+                .read_to_end("/gamedata/scenedata/M16/1/GameObjs.gob")
+                .unwrap(),
+        );
+        let effects = std::path::Path::new(&root).join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/scenedata/M16/1", block)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&effects)),
+        );
+        let gob = loader.load_gob("M16", "1").unwrap();
+        let (index, entry) = gob
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.name.to_string().unwrap() == "effect002")
+            .unwrap();
+        assert_eq!(gob.header.object_types[index], GobObjectType::EFFECT);
+        assert_ne!(entry.active, 0);
+
+        let scene = Pal4Scene::new_empty();
+        let group = FieldEffects::new(&loader);
+        *scene.field_effects.borrow_mut() = Some(group.clone());
+        let owner = CoreEntity::create("effect002".to_string(), true);
+        owner.add_tag(TAG_OBJECT);
+        owner
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::from(entry.position));
+        let component = Pal4ObjectComponent::create(
+            entry.clone(),
+            GobObjectType::EFFECT,
+            *owner.transform().borrow().matrix(),
+        );
+        let effect = ObjectEffect::load(entry, index, &loader, || group.clone()).unwrap();
+        assert!(effect.is_stored());
+        *component.inner::<Pal4ObjectComponent>().effect.borrow_mut() = Some(effect);
+        owner.add_component(
+            IPal4ObjectComponent::uuid(),
+            component.query_interface::<IComponent>().unwrap(),
+        );
+        scene.scene.add_entity(owner.clone());
+
+        let tag = format!("gob:{index}");
+        let expected = || {
+            *owner
+                .transform()
+                .borrow()
+                .clone()
+                .translate_local(&Vec3::new(0., 1., 1.))
+                .matrix()
+        };
+        scene.enable_object("effect002", true).unwrap();
+        assert_eq!(
+            group
+                .player
+                .borrow()
+                .effect_root_frame("H_075")
+                .unwrap()
+                .floats(),
+            expected().floats(),
+        );
+        scene
+            .scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::from(entry.position));
+        let mut visible = false;
+        for _ in 0..120 {
+            scene.tick_script_effects(1. / 30.);
+            visible |= group.player.borrow().has_visible_tag_geometry(&tag);
+        }
+        assert!(
+            visible,
+            "the admitted stock H_075 never submitted visible geometry"
+        );
+        owner
+            .transform()
+            .borrow_mut()
+            .translate_local(&Vec3::new(13., -7., 8.))
+            .rotate_axis_angle_local(&Vec3::UP, 0.6)
+            .scale_local(&Vec3::new(2., 2., 2.));
+        let last_frame = expected();
+        let last_frame = last_frame.floats();
+        assert_eq!(
+            group.player.borrow().tag_root_frame(&tag).unwrap().floats(),
+            last_frame
+        );
+
+        scene.enable_object("effect002", true).unwrap();
+        assert!(!loader.released_effect_roots.borrow_mut().take("H_075"));
+        scene.enable_object("effect002", false).unwrap();
+        assert!(!group.player.borrow().has_tag(&tag));
+        owner
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new_zeros());
+        assert_eq!(
+            group
+                .player
+                .borrow()
+                .effect_root_frame("H_075")
+                .unwrap()
+                .floats(),
+            last_frame,
+        );
+        for _ in 0..600 {
+            scene.tick_script_effects(1. / 30.);
+        }
+        assert!(group.player.borrow().effect_root_frame("H_075").is_none());
+        assert!(loader.released_effect_roots.borrow_mut().take("H_075"));
+        assert!(!loader.released_effect_roots.borrow_mut().take("H_075"));
+        scene.enable_object("effect002", true).unwrap();
+        drop(group);
+        drop(scene);
+        assert!(loader.released_effect_roots.borrow_mut().take("H_075"));
     }
 
     #[test]

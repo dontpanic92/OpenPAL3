@@ -303,6 +303,10 @@ pub(super) enum EftRootPlacement {
         entity: Option<ComRc<IEntity>>,
         scale: f32,
     },
+    GobFrame {
+        entity: ComRc<IEntity>,
+        distance_clip: bool,
+    },
 }
 
 pub(in crate::openpal4) fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
@@ -324,6 +328,7 @@ pub(in crate::openpal4) fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
 enum EftRootOrientation {
     Fixed(Mat44),
     Camera(Rc<Cell<Mat44>>),
+    GobFrame(ComRc<IEntity>),
 }
 
 #[derive(Clone, Default)]
@@ -1521,7 +1526,7 @@ impl EftCombatPlayer {
     }
 
     #[cfg(test)]
-    pub(super) fn tag_root_frame(&self, tag: &str) -> Option<Mat44> {
+    pub(in crate::openpal4) fn tag_root_frame(&self, tag: &str) -> Option<Mat44> {
         self.active
             .iter()
             .find(|inst| inst.tag.as_deref() == Some(tag))
@@ -1529,7 +1534,7 @@ impl EftCombatPlayer {
     }
 
     #[cfg(test)]
-    pub(super) fn effect_root_frame(&self, key: &str) -> Option<Mat44> {
+    pub(in crate::openpal4) fn effect_root_frame(&self, key: &str) -> Option<Mat44> {
         self.active
             .iter()
             .find(|inst| {
@@ -1679,6 +1684,33 @@ impl EftCombatPlayer {
         )
     }
 
+    pub(in crate::openpal4) fn play_gob_effect(
+        &mut self,
+        tag: &str,
+        name: &str,
+        repeats: i32,
+        distance_clip: bool,
+        owner: &ComRc<IEntity>,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        let local_offset = Vec3::new(0.0, 1.0, 1.0);
+        self.play_internal(
+            Some(tag),
+            name,
+            local_offset,
+            local_offset,
+            true,
+            EftLifetime::Script(repeats),
+            EftRootPlacement::GobFrame {
+                entity: owner.clone(),
+                distance_clip,
+            },
+            scene,
+            loader,
+        )
+    }
+
     fn play_internal(
         &mut self,
         tag: Option<&str>,
@@ -1693,9 +1725,15 @@ impl EftCombatPlayer {
     ) -> bool {
         self.shared_random = Some(loader.crt_random());
         self.bias_random = Some(loader.eft_bias_random.clone());
-        let Some((key, effect)) = loader.acquire_effect_script(effect_name) else {
+        let Some((key, mut effect)) = loader.acquire_effect_script(effect_name) else {
             return false;
         };
+        if let EftRootPlacement::GobFrame { distance_clip, .. } = &placement {
+            let clip = if *distance_clip { 1.0 } else { 0.0 };
+            if effect.distance_clip != clip {
+                Rc::make_mut(&mut effect).distance_clip = clip;
+            }
+        }
 
         let dx = target_pos.x - anchor_pos.x;
         let dz = target_pos.z - anchor_pos.z;
@@ -1748,6 +1786,9 @@ impl EftCombatPlayer {
             }
             EftRootPlacement::Orientation { basis, .. } => {
                 instance.root_orientation = Some(EftRootOrientation::Fixed(basis));
+            }
+            EftRootPlacement::GobFrame { entity, .. } => {
+                instance.root_orientation = Some(EftRootOrientation::GobFrame(entity));
             }
             _ => {}
         }
@@ -3097,9 +3138,15 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         return 0.0;
     }
     let detached_frame = (inst.attachment_socket.is_some()
-        || matches!(inst.root_orientation, Some(EftRootOrientation::Camera(_))))
+        || matches!(
+            inst.root_orientation,
+            Some(EftRootOrientation::Camera(_) | EftRootOrientation::GobFrame(_))
+        ))
     .then(|| root_effect_frame(inst));
     inst.attachment_socket = None;
+    if matches!(inst.root_orientation, Some(EftRootOrientation::GobFrame(_))) {
+        inst.root_orientation = None;
+    }
     let mut duration = 0.0_f32;
     let mut alpha_rates = Vec::with_capacity(inst.objects.len());
     for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
@@ -3284,6 +3331,14 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
             return *Transform::from_matrix(parent.get())
                 .translate_local(&inst.anchor_pos)
                 .scale_local(&inst.parent_scale)
+                .matrix();
+        }
+        Some(EftRootOrientation::GobFrame(owner)) => {
+            return *owner
+                .transform()
+                .borrow()
+                .clone()
+                .translate_local(&inst.anchor_pos)
                 .matrix();
         }
         None => {
@@ -3552,6 +3607,11 @@ fn update_instance_tasks(
             offset,
             &inst.parent_scale,
         )),
+        _ if parent_frame.is_none()
+            && matches!(inst.root_orientation, Some(EftRootOrientation::GobFrame(_))) =>
+        {
+            Some(*Transform::new().set_position(&inst.anchor_pos).matrix())
+        }
         _ => None,
     };
     if first_task == 0 {

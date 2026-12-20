@@ -356,6 +356,10 @@ pub(super) mod tests {
     }
 
     impl ComponentFactory for Factory {
+        fn supports_pal4_effects(&self) -> bool {
+            true
+        }
+
         fn supports_color_override(&self, material: &MaterialDef) -> bool {
             matches!(
                 material.program(),

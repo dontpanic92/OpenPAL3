@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell, RefMut},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
@@ -35,7 +35,7 @@ use super::{
         text,
     },
     object_component::Pal4ObjectComponent,
-    scene::object_component,
+    scene::{FieldEffects, object_component},
     vm_context::Pal4VmContext,
 };
 
@@ -1396,6 +1396,16 @@ enum EffectKind {
     Strip(Box<StripHost>),
     Dust(Box<DustHost>),
     Wall(Box<WallHost>),
+    Generic(GobEffect),
+}
+
+struct GobEffect {
+    tag: String,
+    name: String,
+    repeats: i32,
+    distance_clip: bool,
+    stored: bool,
+    group: Weak<FieldEffects>,
 }
 
 pub(crate) struct ObjectEffect {
@@ -1409,7 +1419,9 @@ pub(crate) fn advance_scene_effects<'a>(
     delta: f32,
     publish_camera: impl FnOnce() -> (Vec3, Vec3),
 ) {
-    let mut effects: Vec<_> = effects.collect();
+    let mut effects: Vec<_> = effects
+        .filter(|(_, effect)| !matches!(effect.kind, EffectKind::Generic(_)))
+        .collect();
     // The manager services all roots before visiting the particle class in append order.
     for (entity, effect) in &mut effects {
         effect.advance_tasks(delta, entity);
@@ -1430,14 +1442,15 @@ pub(crate) fn advance_scene_effects<'a>(
 
 impl ObjectEffect {
     pub(super) fn release_group(mut self) {
-        let mut roots = self.released_roots.borrow_mut();
         match &mut self.kind {
             EffectKind::Strip(host) => {
+                let mut roots = self.released_roots.borrow_mut();
                 for _ in 0..(usize::from(host.active.is_some()) + host.retiring.len()) {
                     roots.release("H_168".into());
                 }
             }
             EffectKind::Dust(host) => {
+                let mut roots = self.released_roots.borrow_mut();
                 for instance in host
                     .active
                     .iter_mut()
@@ -1447,6 +1460,7 @@ impl ObjectEffect {
                 }
             }
             EffectKind::Wall(host) => {
+                let mut roots = self.released_roots.borrow_mut();
                 for instance in host
                     .active
                     .iter_mut()
@@ -1455,17 +1469,60 @@ impl ObjectEffect {
                     release_particles(&mut roots, "H_187", &mut instance.particles);
                 }
             }
+            EffectKind::Generic(effect) => {
+                if let Some(group) = effect.group.upgrade() {
+                    group.player.borrow_mut().stop_tag(&effect.tag);
+                }
+            }
         }
     }
 
     pub(crate) fn is_stored(&self) -> bool {
-        matches!(self.kind, EffectKind::Strip(_) | EffectKind::Wall(_))
+        match &self.kind {
+            EffectKind::Strip(_) | EffectKind::Wall(_) => true,
+            EffectKind::Generic(effect) => effect.stored,
+            EffectKind::Dust(_) => false,
+        }
     }
 
-    pub(crate) fn load(entry: &GobEntry, kind: u32, loader: &AssetLoader) -> Option<Self> {
+    pub(super) fn load_generic(
+        entry: &GobEntry,
+        index: usize,
+        loader: &AssetLoader,
+        group: impl FnOnce() -> Rc<FieldEffects>,
+    ) -> Option<Self> {
+        let name = entry
+            .get_parameter(Effect::NAME)
+            .and_then(GobProperty::value_string)
+            .filter(|name| !name.is_empty())?;
+        let parameter = |key| entry.get_parameter(key).and_then(GobProperty::value_i32);
+        Some(Self {
+            kind: EffectKind::Generic(GobEffect {
+                tag: format!("gob:{index}"),
+                name: name.into(),
+                repeats: parameter(Effect::TIMES).unwrap_or(0),
+                distance_clip: parameter(Effect::DISTANCE_CLIP).unwrap_or(1) != 0,
+                stored: entry
+                    .get_property(Fixed::STORE)
+                    .and_then(GobProperty::value_i32)
+                    .is_some_and(|store| store != 0),
+                group: Rc::downgrade(&group()),
+            }),
+            playback_order: 0,
+            released_roots: loader.released_effect_roots.clone(),
+        })
+    }
+
+    pub(super) fn load(
+        entry: &GobEntry,
+        index: usize,
+        loader: &AssetLoader,
+        group: impl FnOnce() -> Rc<FieldEffects>,
+    ) -> Option<Self> {
         if !loader.component_factory().supports_pal4_effects() {
             return None;
         }
+        let kind = GobObjectType::EFFECT;
         if metadata(entry, kind) {
             let definition = match Definition::load(loader) {
                 Ok(definition) => definition,
@@ -1531,7 +1588,7 @@ impl ObjectEffect {
                 })),
             });
         }
-        None
+        Self::load_generic(entry, index, loader, group)
     }
 
     pub(crate) fn set_scene_active(
@@ -1579,6 +1636,32 @@ impl ObjectEffect {
             }
             EffectKind::Dust(host) => host.set_active(scene, owner, active, &self.released_roots),
             EffectKind::Wall(host) => host.set_active(scene, owner, active, &self.released_roots),
+            EffectKind::Generic(effect) => {
+                let Some(group) = effect.group.upgrade() else {
+                    return;
+                };
+                let mut player = group.player.borrow_mut();
+                if active {
+                    player.stop_tag(&effect.tag);
+                    if !player.play_gob_effect(
+                        &effect.tag,
+                        &effect.name,
+                        effect.repeats,
+                        effect.distance_clip,
+                        owner,
+                        scene,
+                        &group.loader,
+                    ) {
+                        log::warn!(
+                            "Could not play PAL4 GOB EFT {:?} on {}",
+                            effect.name,
+                            owner.name()
+                        );
+                    }
+                } else {
+                    player.drain_tag(&effect.tag);
+                }
+            }
         }
     }
 
@@ -1634,13 +1717,14 @@ impl ObjectEffect {
             }
             EffectKind::Dust(host) => host.advance_particles(delta, &self.released_roots),
             EffectKind::Wall(host) => host.advance(delta, owner, &self.released_roots),
+            EffectKind::Generic(_) => {}
         }
     }
 
     fn publish_particle_meshes(&self, camera_right: Vec3, camera_up: Vec3) {
         let publish = |slot: &ParticleSlot| slot.sync_mesh(camera_right, camera_up);
         match &self.kind {
-            EffectKind::Strip(_) => {}
+            EffectKind::Strip(_) | EffectKind::Generic(_) => {}
             EffectKind::Dust(host) => {
                 for instance in host
                     .draining
