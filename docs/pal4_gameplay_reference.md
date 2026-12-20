@@ -13279,6 +13279,16 @@ and three Clump. None enables CheckChange. The shaped clone renderer,
 copy-age/color behavior, and clone cleanup are independent of the
 sampling clock.
 
+For supported clone types, `CheckChange` now uses the clone path rather
+than projected glow. On the first due tick it captures unconditionally;
+later due ticks reset the sampling clock and capture only when a source
+RGB byte differs or an affine-frame component differs by at least the
+stored `0.01` tolerance (`0x00621983..0x00621cf0`). Alpha and matrix
+padding are ignored. Both original builds accepted either exact
+threshold boundary and rejected sub-threshold motion. Existing copies
+continue aging on skipped captures. No shipped binding enables the flag,
+so verification uses synthetic input.
+
 Combat now draws static straight-strip afterimages with the source
 texture, UVs, cull mode and geometry. The task captures the current
 world frame and color before later tasks can change them

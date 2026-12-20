@@ -2023,11 +2023,7 @@ impl EftCombatPlayer {
                     .iter()
                     .filter(|task| task.object_index == idx)
                     .filter_map(|task| match &task.kind {
-                        EftTaskKind::RumpShadow {
-                            max_count,
-                            check_change: false,
-                            ..
-                        } => Some(*max_count),
+                        EftTaskKind::RumpShadow { max_count, .. } => Some(*max_count),
                         _ => None,
                     })
                     .max()
@@ -4539,14 +4535,12 @@ fn update_instance_tasks(
                 check_change,
             } => {
                 let kind = &inst.effect.objects[task.object_index].kind;
-                if !check_change
-                    && (matches!(
-                        kind,
-                        EftObjectKind::Billboard(_) | EftObjectKind::Cylinder(_)
-                    ) || (matches!(kind, EftObjectKind::Clump(_))
-                        && !obj_rt.rump.clumps.is_empty())
-                        || matches!(kind, EftObjectKind::Strip(spec)
-                            if obj_rt.quad_entity.is_some() && strip_supports_rump(spec)))
+                if matches!(
+                    kind,
+                    EftObjectKind::Billboard(_) | EftObjectKind::Cylinder(_)
+                ) || (matches!(kind, EftObjectKind::Clump(_)) && !obj_rt.rump.clumps.is_empty())
+                    || matches!(kind, EftObjectKind::Strip(spec)
+                        if obj_rt.quad_entity.is_some() && strip_supports_rump(spec))
                 {
                     if just_started {
                         stop_rump_trail(kind, obj_rt);
@@ -4592,7 +4586,9 @@ fn update_instance_tasks(
                         };
                         obj_rt
                             .rump
-                            .advance(dt, *fps, *life, *max_count, frame, obj_rt.cur_color);
+                            .advance(dt, *fps, *life, *max_count, *check_change, || {
+                                (frame(), pack_argb_f32(obj_rt.cur_color))
+                            });
                         if just_completed {
                             stop_rump_trail(kind, obj_rt);
                         }
@@ -5832,8 +5828,8 @@ impl EftRumpTrail {
         fps: f32,
         life: f32,
         max_count: usize,
-        frame: impl FnOnce() -> Mat44,
-        rgba: [f32; 4],
+        check_change: bool,
+        capture: impl FnOnce() -> (Mat44, u32),
     ) {
         let capacity = max_count.min(if self.clumps.is_empty() {
             MAX_QUAD_RUMP_COPIES
@@ -5843,7 +5839,21 @@ impl EftRumpTrail {
         if capacity == 0 || life <= 0.0 {
             return;
         }
-        if self.sample_due(dt, fps) {
+        let next = self.sample_due(dt, fps).then(capture);
+        if let Some((frame, argb)) = next
+            && (!check_change
+                || self.samples.first().is_none_or(|previous| {
+                    // The native affine frame test excludes matrix padding and alpha.
+                    (previous.source_argb ^ argb) & 0x00ff_ffff != 0
+                        || (0..3).any(|row| {
+                            (0..4).any(|col| {
+                                (f64::from(previous.frame[row][col]) - f64::from(frame[row][col]))
+                                    .abs()
+                                    >= f64::from(0.01_f32)
+                            })
+                        })
+                }))
+        {
             // Native takes the final clone in its preallocated rank list, then moves it to the front.
             let slot = (self.next_slot + capacity - 1) % capacity;
             self.next_slot = slot;
@@ -5853,10 +5863,10 @@ impl EftRumpTrail {
             self.samples.insert(
                 0,
                 EftRumpSample {
-                    frame: frame(),
+                    frame,
                     slot,
                     age: 0.0,
-                    source_argb: pack_argb_f32(rgba),
+                    source_argb: argb,
                     argb: 0,
                 },
             );
@@ -8375,6 +8385,47 @@ mod tests {
             let position = player.active[0].objects[0].cur_pos;
             assert_eq!([position.x, position.y, position.z], [x, 0.0, 0.0]);
         }
+    }
+
+    #[test]
+    fn eft_rump_check_change_skips_unchanged_captures_but_ages_existing_copies() {
+        let mut player = nested_sub_effect_player();
+        let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+        Rc::make_mut(&mut root.effect).tasks[0].kind = EftTaskKind::RumpShadow {
+            fps: 16.0,
+            life: 1.0,
+            max_count: 3,
+            check_change: true,
+        };
+        player.active[0] = root;
+        let counts = |player: &EftCombatPlayer| {
+            let obj = &player.active[0].objects[0];
+            assert!(obj.particles.is_empty());
+            obj.rump.samples.len()
+        };
+
+        player.update(0.0);
+        player.update(0.0625);
+        assert_eq!(counts(&player), 0);
+        player.update(0.0625);
+        assert_eq!(counts(&player), 1);
+
+        let object = &mut player.active[0].objects[0];
+        object.cur_pos.x = 0.005;
+        object.cur_color[3] = 0.5;
+        player.update(0.125);
+        assert_eq!(counts(&player), 1);
+        assert_eq!(player.active[0].objects[0].rump.samples[0].age, 0.1875);
+
+        player.active[0].objects[0].cur_pos.x = 0.01;
+        player.update(0.0625);
+        assert_eq!(counts(&player), 1);
+        player.update(0.0625);
+        assert_eq!(counts(&player), 2);
+
+        player.active[0].objects[0].cur_color[0] = 0.5;
+        player.update(0.125);
+        assert_eq!(counts(&player), 3);
     }
 
     #[test]
@@ -11140,7 +11191,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_fallback_billboard_and_afterimage_use_the_full_parent_frame() {
+    fn nested_billboard_and_afterimage_use_the_full_parent_frame() {
         for (rotation, expected) in [
             ([90.0, 0.0, 0.0], [15.0, 0.0, 30.0]),
             ([0.0, 0.0, 90.0], [-15.0, 0.0, 0.0]),
@@ -11170,10 +11221,14 @@ mod tests {
             player.update(0.25);
             let expected = vec3_from(expected);
             let sprites = player.collect_sprites_with_view(Some((expected, 2.0)));
-            assert_eq!(sprites.len(), 2);
-            for sprite in sprites {
-                assert!(Vec3::sub(&sprite.world_pos, &expected).norm() < 0.00001);
-            }
+            assert_eq!(sprites.len(), 1);
+            assert!(Vec3::sub(&sprites[0].world_pos, &expected).norm() < 0.00001);
+            let child = player.active[0].objects[0].sub_instance.as_ref().unwrap();
+            let samples = &child.objects[0].rump.samples;
+            assert_eq!(samples.len(), 1);
+            let frame = &samples[0].frame;
+            let position = Vec3::new(frame[0][3], frame[1][3], frame[2][3]);
+            assert!(Vec3::sub(&position, &expected).norm() < 0.00001);
         }
     }
 
