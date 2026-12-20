@@ -7,10 +7,10 @@ use std::{
 use crosscom::ComRc;
 use fileformats::pal3::gdb::ItemDefinition;
 use radiance::{
-    comdef::{IEntity, IEntityExt, IScene},
+    comdef::{IAnimatedMeshComponent, IAnimatedMeshComponentExt, IComponent, IEntity, IEntityExt, IScene},
     math::Vec3,
     rendering::{RenderTarget, RenderingEngine},
-    scene::{CoreScene, ISceneExt},
+    scene::{CoreEntity, CoreScene, ISceneExt},
 };
 use radiance_scripting::{
     comdef::services::IRenderTarget,
@@ -23,6 +23,7 @@ use super::{asset_manager::AssetManager, loaders::pol::create_menu_preview};
 enum Selection {
     Item { id: i32, equipment: bool },
     Page(i32),
+    Handbook(i32),
 }
 
 struct ActivePreview {
@@ -72,6 +73,10 @@ impl MenuPreview {
         self.request_selection(Selection::Page(page))
     }
 
+    pub fn request_handbook(&self, id: i32) -> i32 {
+        self.request_selection(Selection::Handbook(id))
+    }
+
     fn request_selection(&self, selection: Selection) -> i32 {
         self.requested.set(Some(selection));
         if self.selected == Some(selection) {
@@ -108,7 +113,7 @@ impl MenuPreview {
                 .clear_rotation()
                 .rotate_axis_angle(&Vec3::new(0., 1., 0.), self.angle.to_radians());
         }
-        preview.scene.update(0.);
+        preview.scene.update(if matches!(self.selected, Some(Selection::Handbook(_))) { dt } else { 0. });
         engine.render_scene_to_target(preview.scene.clone(), &mut **preview.target.borrow_mut());
     }
 
@@ -167,9 +172,17 @@ impl MenuPreview {
                 };
                 (entity, framing)
             }
+            Selection::Handbook(id) => {
+                let data = self.assets.stats_data();
+                let role = data.combat_role(u32::try_from(id).ok()?)?;
+                if role.model.is_empty() { return None; }
+                let entity = handbook_entity(&self.assets, &role.model, id)?;
+                let scale = if self.assets.game() == crate::GameType::PAL3 { 220. } else { handbook_scale(role.kind, id) };
+                (entity, (scale, 228., 368.))
+            }
         };
         let scene = CoreScene::create();
-        if matches!(selection, Selection::Page(_)) {
+        if matches!(selection, Selection::Page(_) | Selection::Handbook(_)) {
             scene.set_lighting(radiance::scene::SceneLighting::new([1.; 3], Vec::new()));
         }
         scene.add_entity(entity.clone());
@@ -216,6 +229,29 @@ impl MenuPreview {
     }
 }
 
+fn handbook_scale(kind: u8, id: i32) -> f32 {
+    match kind {
+        6 if id == 7409 => 340.,
+        6 => 220.,
+        4 if matches!(id, 7361 | 720) => 260.,
+        4 if id == 7730 => 220.,
+        3 if matches!(id, 713 | 723) => 260.,
+        3 if matches!(id, 716 | 706) => 450.,
+        2 | 5 if matches!(id, 7707 | 722 | 719 | 7370 | 709 | 702) => 220.,
+        2 | 5 if matches!(id, 7345 | 7412 | 705) => 300.,
+        _ => 180.,
+    }
+}
+
+fn handbook_entity(assets: &Rc<AssetManager>, model: &str, id: i32) -> Option<ComRc<IEntity>> {
+    let entity = CoreEntity::create(format!("Handbook {id}"), true);
+    let (_, animation) = assets.load_role_anim_first(entity.clone(), model, &["z1", "c01"])?;
+    animation.set_loop_playback(true);
+    animation.play(true);
+    entity.add_component(IAnimatedMeshComponent::uuid(), animation.query_interface::<IComponent>()?);
+    Some(entity)
+}
+
 fn item_paths(item: &ItemDefinition) -> Option<(String, String)> {
     if item.model.is_empty() || item.model.eq_ignore_ascii_case("NONE") {
         return None;
@@ -245,6 +281,26 @@ fn framing(item: &ItemDefinition, equipment: bool) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handbook_model_scale_matches_native_role_exceptions() {
+        assert_eq!(handbook_scale(1, 710), 180.);
+        assert_eq!(handbook_scale(6, 7409), 340.);
+        assert_eq!(handbook_scale(4, 720), 260.);
+        assert_eq!(handbook_scale(3, 706), 450.);
+        assert_eq!(handbook_scale(2, 705), 300.);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_handbook_model_loads_native_z1() {
+        let vfs = Rc::new(packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None));
+        let assets = Rc::new(AssetManager::new_for_game(super::super::scene::alpha_test_factory(), vfs, crate::GameType::PAL3A));
+        let data = assets.stats_data();
+        let role = data.combat_role(701).unwrap();
+        let entity = handbook_entity(&assets, &role.model, 701).unwrap();
+        assert!(entity.get_component(IAnimatedMeshComponent::uuid()).is_some());
+    }
 
     #[test]
     fn item_preview_uses_model_plus_texture_suffix_and_native_framing() {

@@ -904,6 +904,27 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     fn handbook_description(&self, id: i32) -> &str {
         self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?)).map_or("", |role| role.description.as_str())
     }
+
+    fn handbook_attribute(&self, id: i32, index: i32) -> i32 {
+        if index == 11 {
+            return self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?)).map_or(0, |role| role.experience);
+        }
+        let pal3 = self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3);
+        let attribute = match index { 0 => 0, 1 => 2, 2 => 7, 3 => 8, 4 if pal3 => 10, 5 if pal3 => 9, 4 => 9, 5 => 10, 6 => 11, 7 => 3, 8 => 4, 9 => 5, 10 => 6, _ => return 0 };
+        self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?))
+            .map_or(0, |role| role.attributes[attribute])
+    }
+
+    fn handbook_spell(&self, id: i32, index: i32) -> i32 {
+        let index = usize::try_from(index).ok().filter(|&index| index < 4);
+        self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?))
+            .and_then(|role| index.map(|index| role.spells[index])).unwrap_or(0) as i32
+    }
+
+    fn handbook_preview_texture(&self, id: i32) -> i32 {
+        if !self.state.borrow().handbook_records().contains(&u32::try_from(id).unwrap_or(0)) { return 0; }
+        self.preview.borrow().as_ref().map_or(0, |preview| preview.request_handbook(id))
+    }
 }
 
 impl Pal3MenuState {
@@ -1508,7 +1529,9 @@ mod tests {
         use fileformats::pal3::gdb::RoleDefinition;
         let data = Rc::new(crate::openpal3::loaders::stats::test_data_with_combat_for_game(
             crate::GameType::PAL3A,
-            &[RoleDefinition { id: 701, kind: 4, name: "God".into(), description: "record".into(), ..Default::default() }],
+            &[RoleDefinition { id: 701, kind: 4, name: "God".into(), description: "record".into(),
+                attributes: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21], experience: 99,
+                spells: [100, 0, 101, 0], ..Default::default() }],
             &[], &[],
         ));
         let state = Rc::new(RefCell::new(PersistentState::new("test".into())));
@@ -1521,6 +1544,10 @@ mod tests {
         assert_eq!(ui.handbook_id(0, 0), 701);
         assert_eq!(ui.handbook_name(701), "God");
         assert_eq!(ui.handbook_description(701), "record");
+        assert_eq!((0..12).map(|i| ui.handbook_attribute(701, i)).collect::<Vec<_>>(), [10, 12, 17, 18, 19, 20, 21, 13, 14, 15, 16, 99]);
+        assert_eq!((0..4).map(|i| ui.handbook_spell(701, i)).collect::<Vec<_>>(), [100, 0, 101, 0]);
+        assert_eq!(ui.handbook_attribute(701, -1), 0);
+        assert_eq!(ui.handbook_spell(701, 4), 0);
         let restored: PersistentState = serde_json::from_str(&serde_json::to_string(&*state.borrow()).unwrap()).unwrap();
         assert_eq!(restored.handbook_records(), &[701]);
     }
@@ -1537,6 +1564,25 @@ mod tests {
             assert_eq!(role.kind, kind);
             assert!(!role.name.is_empty());
             assert!(!role.description.is_empty());
+            let state = Rc::new(RefCell::new(PersistentState::new("test".into())));
+            state.borrow_mut().unlock_handbook(id);
+            let ui = Pal3MenuState::create(state, Some(data.clone()));
+            assert_eq!(ui.handbook_count(category), 1);
+            assert_eq!(ui.handbook_id(category, 0), id as i32);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_handbook_gdb_records_match_native_categories() {
+        use crate::openpal3::asset_manager::AssetManager;
+        let vfs = Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None));
+        let assets = AssetManager::new_for_game(crate::openpal3::scene::alpha_test_factory(), vfs, crate::GameType::PAL3);
+        let data = assets.stats_data();
+        for (id, kind, category) in [(701, 1, 4), (708, 6, 5)] {
+            let role = data.combat_role(id).unwrap();
+            assert_eq!(role.kind, kind);
+            assert!(!role.name.is_empty());
             let state = Rc::new(RefCell::new(PersistentState::new("test".into())));
             state.borrow_mut().unlock_handbook(id);
             let ui = Pal3MenuState::create(state, Some(data.clone()));

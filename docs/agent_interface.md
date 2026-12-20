@@ -818,9 +818,15 @@ shipped palettes and captured role ownership. Encampment's wheel and role-head
 geometry and confirmation control bounds now follow native setup; its reward
 notice now uses native text; the native reward-dialog `DlgBackground.tga` path
 is absent from the shipped PAL3 CPK, so its full artwork remains unimplemented. Its initial prompt
-now uses the shipped Note artwork and `Lang380`. PAL3A handbook
+now uses the shipped Note artwork and `Lang380`. Both titles' handbook
 records now use shipped GDB role names/descriptions and native category mapping;
-defeated enemy roles in slots 5–10 unlock records persistently. The combat
+defeated enemy roles in slots 5–10 unlock records persistently (PAL3 `0x4ed7bc`,
+PAL3A `0x4df75d`). Native record
+fields (`0x482140` / `0x47daf0`) also expose HP/MP, five elements, attack/defense/speed/luck,
+experience and four spell names. GDB role models now preview with native `z1`
+(`0x4825c3` / `0x47df3e` action 50), anchor `228,368` and PAL3A role-specific
+scale (`0x47fd22`; PAL3 uses 220);
+rendered comparison remains separate. The combat
 ledger also retains unsupported synthetic resource/status profiles; those
 profiles are controlled rejection gates, while the shipped action audit has no
 failures.

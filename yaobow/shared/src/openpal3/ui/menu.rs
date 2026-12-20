@@ -1498,7 +1498,7 @@ impl Menu {
         if game.is_pal3a() {
             c.blit("UI/Menu/background.tga", 0., 0., 800., 600.);
         }
-        paint_page_preview(c, game, 6);
+        if !game.is_pal3a() { paint_page_preview(c, game, 6); }
         for (i, name) in ["Gods", "Immortal", "Ghost", "Demon", "Human", "Magic"]
             .iter()
             .enumerate()
@@ -1525,7 +1525,7 @@ impl Menu {
         if count == 0 {
             c.blit(&format!("{root}UnUp.tga"), 68., 368., 22., 36.);
             c.blit(&format!("{root}UnDw.tga"), 690., 368., 22., 36.);
-            c.menu_text(156., 500., if game.is_pal3a() { "图鉴记录尚未解锁" } else { "图鉴记录尚未接入" }, true);
+            c.menu_text(156., 500., "图鉴记录尚未解锁", true);
             return;
         }
         self.book_index = self.book_index.min(count - 1);
@@ -1538,9 +1538,24 @@ impl Menu {
         if self.button(470, p.over(68., 368., 22., 36.), p) { self.book_index = self.book_index.saturating_sub(1); }
         if self.button(471, p.over(690., 368., 22., 36.), p) { self.book_index = (self.book_index + 1).min(count - 1); }
         let id = game.handbook_id(self.book_category as i32, self.book_index as i32);
+        let preview = game.handbook_preview_texture(id);
+        if preview != 0 { c.image(preview, [0., 0., 800., 600.], [0., 0., 1., 1.]); }
         c.menu_text(156., 140., game.handbook_name(id), true);
-        for (index, line) in wrap_description(game.handbook_description(id), 40).iter().take(14).enumerate() {
+        for (index, line) in wrap_description(game.handbook_description(id), 28).iter().take(8).enumerate() {
             c.menu_text(156., 180. + index as f64 * 20., line, false);
+        }
+        {
+            let labels = if game.is_pal3a() { ["精", "神", "水", "火", "风", "雷", "土", "武", "防", "速", "运", "经验"] }
+                else { ["精", "神", "水", "火", "雷", "风", "土", "武", "防", "速", "运", "经验"] };
+            for (index, label) in labels.iter().enumerate() {
+                c.menu_text(460., 180. + index as f64 * 22., &format!("{label} {}", game.handbook_attribute(id, index as i32)), false);
+            }
+            for index in 0..4 {
+                let spell = game.handbook_spell(id, index);
+                if spell != 0 {
+                    c.menu_text(590., 180. + index as f64 * 22., game.magic_name(spell), false);
+                }
+            }
         }
     }
 

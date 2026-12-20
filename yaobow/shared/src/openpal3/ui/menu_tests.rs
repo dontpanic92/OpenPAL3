@@ -780,12 +780,13 @@ fn switch_rs_pal3a_standalone_handbook_uses_native_art_without_toolbar_tab() {
 
 #[test]
 fn pal3a_handbook_renders_unlocked_gdb_record() {
-    use fileformats::pal3::gdb::RoleDefinition;
+    use fileformats::pal3::gdb::{MagicDefinition, RoleDefinition};
     use crate::scripting::sce::commands::SceCommandSwitchRs;
     let data = Rc::new(crate::openpal3::loaders::stats::test_data_with_combat_for_game(
         crate::GameType::PAL3A,
-        &[RoleDefinition { id: 701, kind: 4, name: "God".into(), description: "record".into(), ..Default::default() }],
-        &[], &[],
+        &[RoleDefinition { id: 701, kind: 4, name: "God".into(), description: "record".into(), attributes: [42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            spells: [100, 0, 0, 0], ..Default::default() }],
+        &[MagicDefinition { id: 100, name: "Spell".into(), ..Default::default() }], &[],
     ));
     let native = StatusHarness::new(Some(data), &[]);
     native.recorder.set_display_size(800, 600);
@@ -795,6 +796,24 @@ fn pal3a_handbook_renders_unlocked_gdb_record() {
     native.frame(0., 0., false, 16);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "God")));
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "record")));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "精 42")));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Spell")));
+}
+
+#[test]
+fn pal3_handbook_renders_unlocked_gdb_record() {
+    use fileformats::pal3::gdb::RoleDefinition;
+    let data = Rc::new(crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3, &[RoleDefinition { id: 701, kind: 1, name: "Human".into(), description: "record".into(), ..Default::default() }], &[], &[],
+    ));
+    let native = StatusHarness::new(Some(data), &[]);
+    native.recorder.set_display_size(800, 600);
+    native.state.borrow_mut().unlock_handbook(701);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu { tab: 6, book_category: 4, ..Menu::default() };
+    menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Human")));
 }
 
 #[test]
